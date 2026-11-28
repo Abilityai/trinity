@@ -315,8 +315,14 @@
       <button type="button" @click="endAssignMode">Done</button>
     </div>
 
-    <!-- Empty state: zones on, none derivable -->
-    <div v-if="showZones && zones.length === 0 && placedAgents.length && !assignMode" class="gv-emptyzones">
+    <!-- The core pair landing on a fresh install (ent#1419): said, not shown half -->
+    <div v-if="pairHeld" class="gv-emptyzones" role="status" data-testid="grid-pair-arriving">
+      <span>Your Chief of Staff and Company Brain are arriving…</span>
+    </div>
+
+    <!-- Empty state: zones on, none derivable. Not on a fresh install that has
+         only what it came with (ent#1419): nothing there carries a department yet. -->
+    <div v-else-if="showZones && zones.length === 0 && placedAgents.length && !assignMode && !onlyWhatCame" class="gv-emptyzones">
       <b>No departments yet.</b>
       <span>Zones appear when agents carry a department.</span>
       <button type="button" @click="openNewDept">New department</button>
@@ -377,7 +383,7 @@ import {
 } from '@/utils/gridWidgets'
 import { zoneAt, firstLoadLayout, firstLoadFit, firstLoadBoard, firstViewObstacles, orgMeta } from '@/utils/gridOrg'
 import { useFirstRunStore } from '@/stores/firstRun'
-import { coreAgentOrder } from '@/utils/firstSession'
+import { CORE_AGENT_ROLES, coreAgentOrder } from '@/utils/firstSession'
 import { useOrgOverlay } from '@/composables/useOrgOverlay'
 
 /**
@@ -469,8 +475,49 @@ function fitView() {
 // --- layout ---
 const layout = computed(() => gridStore.layout)
 
+// trinity-enterprise#1419: the first seconds of a fresh install. The seed pass
+// creates the core pair one after the other, so for a few seconds one of them
+// stood alone on the Grid. While the board is the untouched first-load
+// arrangement of an install that has only what it came with, the one present
+// is held back (with a note) until the other lands — at most PAIR_WAIT_MS, and
+// never again in a browser that has seen the pair together (a Chief of Staff
+// deleted later must not hide the Brain). Declared before `placedAgents`, and
+// reaching the stores directly, so setup's own sync never meets a binding
+// that is not initialised yet.
+const PAIR_WAIT_MS = 30000
+const PAIR_SEEN_KEY = 'trinity-grid-core-pair-seen'
+const CORE_PAIR = Object.keys(CORE_AGENT_ROLES)
+const pairWaitOver = ref(false)
+const pairTimer = setTimeout(() => { pairWaitOver.value = true }, PAIR_WAIT_MS)
+onBeforeUnmount(() => clearTimeout(pairTimer))
+const pairSeen = ref((() => {
+  try { return Boolean(localStorage.getItem(PAIR_SEEN_KEY)) } catch { return true }
+})())
+const rosterNow = () => props.orgAgents || props.agents
+// A fresh install with nothing of the person's own yet: only the agents it came with.
+const onlyWhatCame = computed(() => {
+  const fr = useFirstRunStore()
+  if (!fr.loaded || fr.freshInstall !== true) return false
+  const came = new Set([...(fr.seededAgents || []), ...coreAgentOrder(fr.coreAgents)])
+  return rosterNow().every((a) => a.is_system || came.has(a.name))
+})
+watch(
+  () => CORE_PAIR.every((n) => rosterNow().some((a) => a.name === n)),
+  (both) => {
+    if (!both || pairSeen.value) return
+    pairSeen.value = true
+    try { localStorage.setItem(PAIR_SEEN_KEY, '1') } catch { /* held once more at most, for PAIR_WAIT_MS */ }
+  },
+  { immediate: true }
+)
+const pairHeld = computed(() => {
+  if (pairSeen.value || pairWaitOver.value || !onlyWhatCame.value || !useFleetGridStore().layoutIsAuto) return null
+  const here = CORE_PAIR.filter((n) => rosterNow().some((a) => a.name === n))
+  return here.length === 1 ? here[0] : null
+})
+
 const placedAgents = computed(() =>
-  props.agents.filter((a) => layout.value[a.name])
+  props.agents.filter((a) => layout.value[a.name] && a.name !== pairHeld.value)
 )
 
 /**
