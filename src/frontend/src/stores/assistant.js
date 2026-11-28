@@ -21,7 +21,7 @@ import { defineStore } from 'pinia'
 import api from '../api'
 import { useOnboardingStore } from './onboarding'
 import { buildContext, buildFleet, describePage } from '../utils/assistantContext'
-import { acceptCards, buildOutcome, cardButton, cardLabel, cardNote, CLAUDE_KINDS, claudeCard, claudeSwitchFor, credentialLine, outcomeLine, runCard, useClaude, validBuild, webLink, withBrain } from '../utils/assistantCards'
+import { acceptCards, buildOutcome, CARD_ACTIONS, cardButton, cardLabel, cardNote, CLAUDE_KINDS, claudeCard, claudeReadBack, claudeSwitchFor, credentialLine, outcomeLine, readBackOutcome, runCard, switchingWords, useClaude, validBuild, webLink, withBrain } from '../utils/assistantCards'
 import { useAgentsStore } from './agents'
 import { useAuthStore } from './auth'
 import { useFirstRunStore } from './firstRun'
@@ -54,6 +54,8 @@ const neverOpened = () => {
   }
 }
 const JOB_POLL_LIMIT = 450 // 30 minutes
+const CLAUDE_POLL_MS = 5000      // ent#1419: a switch read back while its agents restart
+const CLAUDE_POLL_LIMIT = 60     // 5 minutes
 // trinity-enterprise#1330: right after setup the status can be read before the
 // instance's account report has landed, and says so with `bind.state: 'pending'`.
 // It is read again after each of these waits; after the last one the panel
@@ -1011,7 +1013,10 @@ export const useAssistantStore = defineStore('assistant', {
         nextId = Math.max(nextId, (parseInt(m.id.slice(1), 10) || 0) + 1)
         for (const c of m.cards || []) {
           nextId = Math.max(nextId, (parseInt(String(c.id).slice(1), 10) || 0) + 1)
-          if (c.state === 'running') c.state = 'open'          // a click whose answer the reload lost: ask again
+          // ent#1419: a switch the reload interrupted ran on the instance: followed, never offered again.
+          if (c.state === 'running' && c.card?.action === 'use-claude') Object.assign(c, { state: 'making', since: Date.now() })
+          // A change the page can read back is asked about only if it did not take (recheckCard).
+          else if (c.state === 'running' && !CARD_ACTIONS[c.card?.action]?.held) c.state = 'open'   // a click whose answer the reload lost: ask again
         }
       }
       this.messages = messages
@@ -1024,8 +1029,58 @@ export const useAssistantStore = defineStore('assistant', {
           if (c.card.action === 'job') this.followJob(m.id, c.id, route)
           if (c.card.action === 'run') this.followRun(m.id, c.id, route)
           if (c.card.action === 'brain') this.followBrain(m.id, c.id, route)
+          if (c.card.action === 'use-claude') this.followClaude(m.id, c.id, route)
         }
       }
+      for (const m of this.messages) {
+        for (const c of m.cards || []) if (c.state === 'running') this.recheckCard(m.id, c.id)
+      }
+    },
+
+    /**
+     * ent#1419: a switch onto the Claude credential whose answer the page did
+     * not get (it came too late, or the page was reloaded): read where the
+     * card's agents stand until none is still moving, then say that.
+     */
+    async followClaude(messageId, cardId, route) {
+      const find = () => this.messages.find((m) => m.id === messageId)?.cards?.find((c) => c.id === cardId)
+      if (!find()?.card?.agents?.length) return
+      let seen = null
+      for (let i = 0; i < CLAUDE_POLL_LIMIT; i++) {
+        await wait(CLAUDE_POLL_MS)
+        const entry = find()
+        if (!entry || entry.state !== 'making') return
+        seen = await claudeReadBack(api, entry.card)
+        if (!seen) continue
+        if (!seen.moving.length && !seen.off.length) break
+        entry.progress = seen.moving.length ? `Restarting ${seen.moving.join(', ')}` : switchingWords(entry.card)
+      }
+      const entry = find()
+      if (!entry || entry.state !== 'making') return
+      const outcome = readBackOutcome(seen, entry.label)
+      entry.state = outcome.kind
+      entry.reason = outcome.reason
+      this.keep()
+      useAgentsStore().fetchAgents().catch(() => {})
+      await this.comeBack(outcome.line, route)
+    },
+
+    /**
+     * ent#1419: a change the reload caught mid-way that the page can read
+     * back: done when it took, asked again only when it did not.
+     */
+    async recheckCard(messageId, cardId) {
+      const entry = this.messages.find((m) => m.id === messageId)?.cards?.find((c) => c.id === cardId)
+      const spec = CARD_ACTIONS[entry?.card?.action]
+      if (!entry || !spec?.held) return
+      let held = false
+      try {
+        held = await spec.held(api, entry.card)
+      } catch { /* unreadable: asked again, as before */ }
+      if (entry.state !== 'running') return
+      entry.state = held ? 'done' : 'open'
+      if (held) entry.reason = 'It was made before the page reloaded.'
+      this.keep()
     },
 
     /** The panel was opened or closed. Opening it is reading it. */
@@ -1118,7 +1173,14 @@ export const useAssistantStore = defineStore('assistant', {
       } else if (entry.card.action === 'feedback') {
         outcome = await this.sendFeedback(entry.card, entry.label, route)
       } else if (entry.card.action === 'use-claude') {
+        // ent#1419: each agent restarts in turn; the card shows that, with nothing to press.
+        entry.state = 'making'
+        entry.progress = switchingWords(entry.card)
+        entry.since = Date.now()
+        this.keep()
         outcome = await useClaude(api, entry.card, entry.label)
+        if (entry.state !== 'making') return
+        if (outcome.lost) return this.followClaude(messageId, cardId, route)
       } else {
         const result = await runCard(api, entry.card, this.fleet)
         outcome = { kind: result.kind, reason: result.reason || '', line: outcomeLine(result.kind, entry.label, result.reason) }
