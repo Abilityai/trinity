@@ -26,6 +26,8 @@ import { useAgentsStore } from './agents'
 import { useAuthStore } from './auth'
 import { useFirstRunStore } from './firstRun'
 import { examplesOutOfSight, examplesShownOnRequest, examplesToHide, firstResultSeen, inFirstSession, markFirstResultSeen, resultPath } from '../utils/firstSession'
+import { OFFER_LABEL as PRIVATE_LABEL, OFFER_NOTE as PRIVATE_NOTE, markPrivateOffer, offerable as privateOfferable, privateLine, privateOfferAnswered } from '../utils/privateAccess'
+import { usePrivateAccessStore } from './privateAccess'
 import { BRAIN_SETUP_MESSAGE, brainButton, brainContext, brainLabel, brainLine, brainNote, brainOfferAnswered, chiefWords, markBrainOffer, offerable, readyWords } from '../utils/companyBrain'
 
 export const FEATURE_ID = 'assistant'
@@ -713,6 +715,48 @@ export const useAssistantStore = defineStore('assistant', {
       await this.comeBack(line, route)
       // ent#1409: the company brain is offered after the first result, never before it.
       if (firstResult) await this.offerBrain()
+      // ent#1420: and, on a self-serve instance, making it private. Once.
+      if (firstResult) await this.offerPrivate()
+    },
+
+    /**
+     * ent#1420: offer to make this instance private, once, after the first
+     * result. Only on a self-serve instance whose gateway says it is available
+     * and still public; a "Not now" is kept and it is not offered again here
+     * (Settings always has it). The card holds no state of its own: it shows
+     * the gateway's record, read live.
+     */
+    async offerPrivate() {
+      if (privateOfferAnswered() || !this.status?.leads_setup) return
+      const record = await usePrivateAccessStore().load()
+      if (!privateOfferable(record)) return
+      markPrivateOffer('offered')
+      this.messages.push({
+        id: newId(),
+        role: 'assistant',
+        content: '',
+        cards: [{
+          id: newId(), card: { action: 'private-access' }, label: PRIVATE_LABEL, note: PRIVATE_NOTE,
+          state: 'open', reason: '', progress: '', picked: '', since: Date.now(), fraction: null,
+        }],
+      })
+      if (!this.panelOpen) this.unread += 1
+      this.keep()
+    },
+
+    /** ent#1420: the person said no to the offer. Kept; the public instance carries on as it is. */
+    declinePrivate(messageId, cardId) {
+      const entry = this.messages.find((m) => m.id === messageId)?.cards?.find((c) => c.id === cardId)
+      markPrivateOffer('declined')
+      if (entry) entry.state = 'declined'
+      this.keep()
+    },
+
+    /** ent#1420: the person asked for private access; the assistant hears it, never the invitation. */
+    async askedPrivate(route) {
+      markPrivateOffer('accepted')
+      await this.comeBack(privateLine(usePrivateAccessStore().record,
+        'The person asked to make this instance private; the card walks them through installing Tailscale, opening the invitation, checking the connection and closing the public door.'), route)
     },
 
     /** ent#1409: where the company brain stands, as the instance says it; null when it cannot be asked. */

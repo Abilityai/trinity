@@ -10236,6 +10236,29 @@
         "grid"
       ],
       "description": "Mounted FleetGrid on a fresh install: no department banner while only the seeded agents are there, one of the core pair is held back (with a note) until the other lands, at most 30 s and never again once the pair was seen together."
+    },
+    {
+      "file": "../src/frontend/tests/unit/privateAccess1420.mount.spec.js",
+      "feature": "trinity-enterprise#1420",
+      "added": "2026-11-28",
+      "categories": [
+        "unit",
+        "frontend",
+        "assistant"
+      ],
+      "description": "trinity-enterprise#1420 frontend: the make-private offer after the first result (once; a no kept; not on a non-self-serve instance or when the gateway has no private access), the in-use warning, the steps read from the record, close unavailable until the check passed, the invitation never kept or sent to the assistant, the nav mark while closed, reopen in Settings."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_1420_private_access.py",
+      "feature": "trinity-enterprise#1420",
+      "added": "2026-11-28",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise",
+        "assistant"
+      ],
+      "description": "trinity-enterprise#1420 backend: private-access routes over the gateway's record — offered only on a self-serve instance, read live with nothing kept, refusals by name, the invitation once with no-store and never logged, the connection check through detect_tailnet_visit, the instance-admin gate on every route, the in-use counts."
     }
   ]
 }

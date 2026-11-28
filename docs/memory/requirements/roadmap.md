@@ -83,6 +83,12 @@
 - **Gating**: OSS-core, un-gated — the endpoint is the open install's; the card renders only where the assistant panel does.
 - **Tests**: `tests/unit/test_ent1409_brain_state.py` (incl. the shipped agent-server files router over the template's `Brain/` layout), `src/frontend/tests/unit/assistantCompanyBrain1409.mount.spec.js`. Journey J25 (skeleton).
 
+
+#### 16.5.1d Make This Instance Private (trinity-enterprise#1420)
+- **Status**: 🚧 In progress
+- **What**: on a self-serve instance the assistant offers, once after the first result (and always in Settings → General), to make the instance answer only over Tailscale, with a live line per step: install Tailscale, open the invitation, check my connection, close the public door. Closed: a quiet "Private: Tailscale only" mark in the nav bar and "Reopen to the internet" in Settings.
+- **Honest state**: every state shown is read live from the instance's private-access route, which keeps no copy; close stays unavailable until the connection check has passed; the invitation link is shown once and kept in page memory only.
+- **Gating**: renders only where the assistant's status says the instance is self-serve (`leads_setup`) and the route says it is available; anywhere else nothing is read and nothing new is shown.
 #### 16.5.1b First-Run Overlay (trinity-enterprise#581, epic ent#54)
 - **Status**: 🚧 In progress
 - **Problem**: five first-run surfaces from five issues (hardening guide #2380, front desk ent#319, activation checklist ent#238, finish-setup card #2381/ent#437, onboarding wizard ent#52) rendered inline in the Dashboard flow. #2380 stopped them stacking, but each still reflowed the page and dismissing one revealed the next — four dismissals deep on a fresh droplet.
