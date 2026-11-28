@@ -175,14 +175,89 @@ def test_a_clear_of_an_admins_row_the_feature_follows_is_a_decline(client_as, st
     assert KEY not in store and r.json()["followed_by"] is None
 
 
-def test_the_admins_writes_leave_a_hold_or_another_features_mark_as_it_is(client_as, store):
-    hold = json.dumps({"reopening": "private_access", "at": 9.0})
-    store[MARK] = hold
+def test_the_admins_put_changes_the_role_only_and_keeps_the_hold_and_fence(client_as, store):
+    """Validation DPuL02kwcTQnjwaUKvGOTQ: a reopen hold sits BESIDE the role, so
+    the admin's PUT during the hold still finds whose the value is."""
+    store[KEY], store[MARK] = None, json.dumps({"by": "private_access", "at": 9.0, "hold": 10.0})
+    client_as(_user()).put(PATH, json={"enabled": False})
+    assert json.loads(store[MARK]) == {"yielded": "private_access", "at": 9.0, "hold": 10.0}
+    assert store[KEY] == "false"
+
+
+@pytest.mark.parametrize("role", ["by", "yielded"])
+def test_a_clear_during_a_hold_is_a_decline(client_as, store, role):
+    store[MARK] = json.dumps({role: "private_access", "at": 9.0, "hold": 10.0})
+    r = client_as(_user()).delete(PATH)
+    assert r.status_code == 200, r.text
+    assert json.loads(store[MARK]) == {"declined": "private_access"}
+
+
+def test_the_admins_writes_leave_another_features_mark_as_it_is(client_as, store):
+    other = json.dumps({"something_else": "another_feature", "at": 9.0})
+    store[MARK] = other
     client = client_as(_user())
     client.put(PATH, json={"enabled": True})
-    assert store[MARK] == hold and store[KEY] == "true"
+    assert store[MARK] == other and store[KEY] == "true"
     client.delete(PATH)
-    assert store[MARK] == hold and KEY not in store
+    assert store[MARK] == other and KEY not in store
+
+
+# -- a follower reads its source before the admin's write (DPuL02kwcTQnjwaUKvGOTQ) --
+
+@pytest.fixture()
+def reader(monkeypatch):
+    from services import settings_service
+
+    monkeypatch.setattr(settings_service, "_mcp_external_access_readers", [])
+    return settings_service
+
+
+@pytest.mark.parametrize("verb", ["put", "delete"])
+def test_a_registered_follower_reads_before_the_admins_write_and_the_write_lands_on_it(
+        client_as, store, reader, verb):
+    """A door closed somewhere this instance has not looked yet: the follower's
+    read writes its `on` first, so the admin's Clear (or PUT) is read as theirs."""
+    seen = []
+
+    async def read():
+        seen.append(db.get_setting_value(KEY))
+        reader.update_mcp_external_access(lambda c: {KEY: "true", MARK: OURS})
+
+    reader.register_mcp_external_access_reader(read)
+    client = client_as(_user())
+    r = client.delete(PATH) if verb == "delete" else client.put(PATH, json={"enabled": False})
+    assert r.status_code == 200, r.text
+    assert seen == [None]
+    expected = {"declined": "private_access"} if verb == "delete" else {"yielded": "private_access"}
+    assert json.loads(store[MARK]) == expected
+
+
+def test_a_refused_write_reads_nothing(client_as, store, reader):
+    calls = []
+
+    async def read():
+        calls.append(1)
+
+    reader.register_mcp_external_access_reader(read)
+    r = client_as(_user(role="creator", username="c")).delete(PATH)
+    assert r.status_code == 403 and calls == []
+
+
+def test_a_follower_that_fails_or_hangs_never_blocks_the_admins_write(client_as, store, reader, monkeypatch):
+    import asyncio
+
+    async def boom():
+        raise RuntimeError("gateway down")
+
+    async def hang():
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(reader, "MCP_EXTERNAL_ACCESS_READ_TIMEOUT_SECONDS", 0.05)
+    reader.register_mcp_external_access_reader(boom)
+    reader.register_mcp_external_access_reader(hang)
+    r = client_as(_user()).put(PATH, json={"enabled": True})
+    assert r.status_code == 200, r.text
+    assert store[KEY] == "true"
 
 
 def test_a_refused_write_leaves_the_mark(client_as, store):

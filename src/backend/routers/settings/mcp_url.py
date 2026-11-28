@@ -53,6 +53,7 @@ from services.settings_service import (
     admin_clear_mcp_external_access,
     admin_set_mcp_external_access,
     mcp_external_access_mark_feature,
+    read_mcp_external_access_followers,
     parse_mcp_external_access_mark,
     get_mcp_external_access_env_value,
     get_anthropic_api_key,
@@ -351,7 +352,10 @@ async def update_mcp_external_access(
     """
     assert_admin(current_user)
 
-    # ent#1421: the value and the mark move in one serialized step.
+    # ent#1421: a feature that follows the switch reads its source first, so
+    # the admin's write lands on a mark that knows what it would have done;
+    # then the value and the mark move in one serialized step.
+    await read_mcp_external_access_followers()
     admin_set_mcp_external_access(body.enabled)
     await _audit_mcp_external_access(request, current_user, "set", body.enabled)
     return _mcp_external_access_state(request)
@@ -368,7 +372,9 @@ async def delete_mcp_external_access(
 
     # ent#1421, trinity-pm rulings: a Clear while a feature set or follows the
     # switch is the admin's choice the feature must not undo; the mark becomes
-    # a decline, in the same serialized step as the row.
+    # a decline, in the same serialized step as the row. The feature reads
+    # its source first, as on PUT, so a door closed elsewhere is known.
+    await read_mcp_external_access_followers()
     if admin_clear_mcp_external_access():
         await _audit_mcp_external_access(request, current_user, "clear")
     return _mcp_external_access_state(request)

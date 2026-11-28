@@ -135,8 +135,8 @@ MCP_EXTERNAL_ACCESS_SET_BY_KEY = "mcp_external_access_set_by"
 # follows the switch but the value is the admin's (their PUT, or a row they
 # had already written). `declined`: the admin cleared while the feature
 # followed it, and the feature must not turn it on again. A feature may keep
-# roles of its own beside these (a hold while it reopens, a fence time `at`);
-# the admin's writes leave those as they are.
+# fields of its own beside the role (a hold while it reopens, a fence time
+# `at`); the admin's PUT changes the role only and leaves those as they are.
 MCP_EXTERNAL_ACCESS_ROLES = ("by", "yielded", "declined")
 
 TEMPLATE_REGISTRY_URL_KEY = "template_registry_url"
@@ -1491,8 +1491,36 @@ def update_mcp_external_access(decide):
 
 
 def _mcp_external_access_mark_after(mark: Optional[dict], role: str, feature: str) -> str:
-    kept = {k: v for k, v in (mark or {}).items() if k == "at"}
+    # The role changes; what the feature keeps beside it (a hold, a fence time) stays.
+    kept = {k: v for k, v in (mark or {}).items() if k not in MCP_EXTERNAL_ACCESS_ROLES}
     return json.dumps({**kept, role: feature})
+
+
+# trinity-enterprise#1421: a feature that follows the switch may need to read
+# its own source first, so an admin's typed write lands on a mark that says
+# what the feature would have done (a door closed somewhere this instance has
+# not looked yet). Each reader is an async callable; it takes the same
+# serialized step as everyone else. Bounded and best-effort: a reader that
+# fails or is slow never blocks the admin's write.
+MCP_EXTERNAL_ACCESS_READ_TIMEOUT_SECONDS = 8.0
+_mcp_external_access_readers: list = []
+
+
+def register_mcp_external_access_reader(read) -> None:
+    """Register `read()` (async) to run before the admin's typed PUT and Clear."""
+    if read not in _mcp_external_access_readers:
+        _mcp_external_access_readers.append(read)
+
+
+async def read_mcp_external_access_followers() -> None:
+    """Run every registered reader, each bounded. Never raises."""
+    import asyncio
+
+    for read in list(_mcp_external_access_readers):
+        try:
+            await asyncio.wait_for(read(), MCP_EXTERNAL_ACCESS_READ_TIMEOUT_SECONDS)
+        except Exception:  # noqa: BLE001 - the admin's write goes ahead
+            logger.warning("external MCP access: a follower could not read its source first", exc_info=True)
 
 
 def admin_set_mcp_external_access(enabled: bool) -> None:
