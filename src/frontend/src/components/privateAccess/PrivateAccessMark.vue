@@ -10,9 +10,13 @@
     to="/settings?tab=general#private-access"
     class="flex items-center rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-action-primary-500/40"
     title="This instance answers only over Tailscale. Reopen it in Settings."
+    :aria-label="`${MARK}. Reopen it in Settings.`"
     data-testid="private-access-nav-mark"
   >
-    <BaseBadge variant="locked" size="sm" dot>{{ MARK }}</BaseBadge>
+    <!-- Quiet: the neutral badge, not the rose locked family. Below `sm` the
+         dot alone, so it never runs under the right-hand cluster; the words
+         stay for a screen reader. -->
+    <BaseBadge variant="neutral" size="sm" dot><span class="sr-only sm:not-sr-only" data-testid="private-access-nav-mark-words">{{ MARK }}</span></BaseBadge>
   </router-link>
 </template>
 

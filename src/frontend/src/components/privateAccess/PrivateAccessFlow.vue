@@ -44,7 +44,7 @@
     <!-- On the way, or closed: one line per step. -->
     <template v-else-if="shown(record)">
       <p v-if="isClosed(record)" class="flex items-center gap-2">
-        <BaseBadge variant="locked" dot data-testid="private-access-mark">{{ MARK }}</BaseBadge>
+        <BaseBadge variant="neutral" dot data-testid="private-access-mark">{{ MARK }}</BaseBadge>
       </p>
       <ol v-else class="space-y-2" data-testid="private-access-steps">
         <li v-for="s in lines" :key="s.key" class="flex items-start gap-2" :data-testid="`private-access-step-${s.key}`" :data-status="s.status">
@@ -87,7 +87,7 @@
                 @click="store.readInvitation()"
               >Show my invitation</BaseButton>
               <div v-else class="space-y-1">
-                <p class="text-gray-600 dark:text-gray-300">The invitation was already shown. If you did not accept it, ask for a new one.</p>
+                <p class="text-gray-600 dark:text-gray-300">The invitation was already shown. If you did not accept it, ask for a new one. The earlier link then stops working.</p>
                 <BaseButton size="sm" variant="secondary" :loading="store.busy === 'ask'" loading-label="Asking…" data-testid="private-access-ask-again" @click="ask">
                   Ask for a new invitation
                 </BaseButton>
