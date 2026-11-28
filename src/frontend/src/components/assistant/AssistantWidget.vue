@@ -751,7 +751,7 @@ import { useNetworkStore } from '../../stores/network'
 import { irreversibleTool, toolWords, webLink } from '../../utils/assistantCards'
 import { describePage } from '../../utils/assistantContext'
 import { starterGroups } from '../../utils/assistantStarters'
-import { CORE_AGENT_ROLES, OPENING, coreTeamSentence, inFirstSession, isFirstSession, openingGroup } from '../../utils/firstSession'
+import { CORE_AGENT_ROLES, coreTeamSentence, inFirstSession, isFirstSession, openingGroup, openingWith } from '../../utils/firstSession'
 import { renderMarkdown } from '../../utils/markdown'
 
 defineProps({
@@ -782,6 +782,7 @@ const ENDED = Object.freeze({ done: 'Finished', refused: "Didn't finish", unsure
 const BUILT = Object.freeze({ running: 'Creating', done: 'Created', refused: "Couldn't create", unsure: 'Partly created' })
 const heading = (c) => (FOLLOWED.includes(c.card.action) && c.state !== 'making' && ENDED[c.state])
   || (c.card.action === 'build' && BUILT[c.state])
+  || (c.card.action === 'use-claude' && c.state === 'making' && 'Switching')
   || (c.card.action === 'tool' && !irreversibleTool(c.card) && 'Needs your OK')
   || HEADING[c.card.action] || 'Needs your OK'
 
@@ -858,7 +859,7 @@ watch(coreSeen, async (now) => {
   ])
   if (helloNamed === null || helloTeam().length <= helloNamed.length) return
   helloNamed = helloTeam()
-  store.rewelcome(hello())
+  store.rewelcome(opening())
 })
 // trinity-enterprise#1355: while the first session runs, no settings steps are raised (checkpoint 4).
 const firstSessionOn = computed(() => inFirstSession(store.status, store.fleet, firstRun.seededAgents || []))
@@ -876,10 +877,14 @@ const prepared = ref(false)      // open() has read the fleet and which agents a
 const openingDecided = computed(() => prepared.value && Boolean(store.status) && !store.settling)
 function startTalking() {
   if (!isOpen.value || !openingDecided.value || store.messages.length) return
-  if (firstSession.value) return store.welcome(OPENING)
-  if (store.status.profile_known) return
-  store.welcome(hello())
+  if (!firstSession.value && store.status.profile_known) return
+  store.welcome(opening())
   if (store.messages.length === 1 && store.messages[0].local) helloNamed = helloTeam()
+}
+// ent#1419: the self-serve first session opens with its one question, and one
+// line naming the core agents already on the Grid; anyone else gets the hello.
+function opening() {
+  return firstSession.value ? openingWith(helloTeam()) : hello()
 }
 watch(openingDecided, (now) => { if (now) startTalking() })
 

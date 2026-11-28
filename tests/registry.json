@@ -10205,6 +10205,39 @@
       "description": "trinity-enterprise#1409, mounted: after the first result only, one card introduces the team the instance came with ('Already on your team: Corbin, your Chief of Staff; and Cornelius, your company brain'); a 'Not now' never comes back; a deleted brain leaves only the Chief of Staff, neither offers nothing, no Chief of Staff offers the brain alone; an unreadable brain says so; accepting runs /first-run --empty with no command typed, follows the run and ends with the note count, where documents go and how to start the Chief of Staff (name, then a transcript or an email); the turn context carries the brain's state."
     },
     {
+      "file": "../src/frontend/tests/unit/assistantOpeningCore1419.mount.spec.js",
+      "feature": "trinity-enterprise#1419",
+      "added": "2026-11-28",
+      "categories": [
+        "unit",
+        "frontend",
+        "assistant"
+      ],
+      "description": "Mounted AssistantWidget, assistant-led first session: the opening names the Chief of Staff and Company Brain already on the Grid in one line before its question, and is rewritten when a core agent arrives after it."
+    },
+    {
+      "file": "../src/frontend/tests/unit/assistantUseClaudeRestart1419.mount.spec.js",
+      "feature": "trinity-enterprise#1419",
+      "added": "2026-11-28",
+      "categories": [
+        "unit",
+        "frontend",
+        "assistant"
+      ],
+      "description": "Mounted AssistantWidget: the use-claude switch gets a 5-minute timeout, shows progress with nothing to press, reads a lost answer back from /credential/agents, and after a reload is followed to done, never offered or sent again; any read-back card is shown done after a reload when it took."
+    },
+    {
+      "file": "../src/frontend/tests/unit/fleetGridFirstSeconds1419.mount.spec.js",
+      "feature": "trinity-enterprise#1419",
+      "added": "2026-11-28",
+      "categories": [
+        "unit",
+        "frontend",
+        "grid"
+      ],
+      "description": "Mounted FleetGrid on a fresh install: no department banner while only the seeded agents are there, one of the core pair is held back (with a note) until the other lands, at most 30 s and never again once the pair was seen together."
+    },
+    {
       "file": "../src/frontend/tests/unit/privateAccess1420.mount.spec.js",
       "feature": "trinity-enterprise#1420",
       "added": "2026-11-28",
