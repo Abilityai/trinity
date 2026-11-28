@@ -10,7 +10,7 @@ import logging
 import os
 import re
 import httpx
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from urllib.parse import urlparse
 from fastapi import APIRouter, Depends, HTTPException, Request
 from utils.public_url import public_base_url
@@ -49,6 +49,7 @@ from services import operator_intake_service, telemetry_sharing_service
 # Import from settings_service (these are re-exported for backward compatibility)
 from services.settings_service import (
     MCP_EXTERNAL_ACCESS_KEY,
+    MCP_EXTERNAL_ACCESS_SET_BY_KEY,
     get_mcp_external_access_env_value,
     get_anthropic_api_key,
     get_github_pat,
@@ -285,11 +286,22 @@ async def delete_mcp_url(
 # External MCP access (trinity-enterprise#1101)
 # ---------------------------------------------------------------------------
 
+def _mcp_external_access_set_by() -> Optional[str]:
+    """The feature that set the switch (ent#1421), or None: a person, or nobody."""
+    try:
+        mark = json.loads(db.get_setting_value(MCP_EXTERNAL_ACCESS_SET_BY_KEY) or "null")
+    except (TypeError, ValueError):
+        return None
+    by = mark.get("by") if isinstance(mark, dict) else None
+    return by if isinstance(by, str) and by else None
+
+
 def _mcp_external_access_state(request: Request) -> Dict[str, Any]:
     enabled, source = settings_service.is_mcp_external_access_enabled()
     return {
         "enabled": enabled,
         "source": source,
+        "set_by": _mcp_external_access_set_by(),
         "env_value": get_mcp_external_access_env_value(),
         "advertised_url": resolve_mcp_url(request),
         "raw_port_bind_address": os.getenv("MCP_BIND_ADDRESS", "").strip() or None,
@@ -341,6 +353,7 @@ async def update_mcp_external_access(
     assert_admin(current_user)
 
     db.set_setting(MCP_EXTERNAL_ACCESS_KEY, "true" if body.enabled else "false")
+    db.delete_setting(MCP_EXTERNAL_ACCESS_SET_BY_KEY)   # ent#1421: now the admin's choice
     await _audit_mcp_external_access(request, current_user, "set", body.enabled)
     return _mcp_external_access_state(request)
 
@@ -354,6 +367,7 @@ async def delete_mcp_external_access(
     (off), decides. Admin-only, audit-logged when a row was removed."""
     assert_admin(current_user)
 
+    db.delete_setting(MCP_EXTERNAL_ACCESS_SET_BY_KEY)   # ent#1421: now the admin's choice
     if db.delete_setting(MCP_EXTERNAL_ACCESS_KEY):
         await _audit_mcp_external_access(request, current_user, "clear")
     return _mcp_external_access_state(request)

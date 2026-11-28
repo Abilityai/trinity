@@ -123,6 +123,12 @@ PUBLIC_URL_REACHED_KEY = "public_url_reached_at"
 # it). Absent row → `MCP_EXTERNAL_ACCESS` env opt-in → default OFF.
 MCP_EXTERNAL_ACCESS_KEY = "mcp_external_access"
 MCP_EXTERNAL_ACCESS_ENV = "MCP_EXTERNAL_ACCESS"
+# trinity-enterprise#1421: who set the switch, when it was not a person. A JSON
+# `{"by": "<feature>"}` written next to the switch by a feature that turns it
+# on for its own reason, so that feature can undo exactly what it did and
+# nothing else. Any write through the typed route clears it: the choice is
+# then the admin's. Never written through the generic catch-all.
+MCP_EXTERNAL_ACCESS_SET_BY_KEY = "mcp_external_access_set_by"
 
 TEMPLATE_REGISTRY_URL_KEY = "template_registry_url"
 TEMPLATE_REGISTRY_ENABLED_KEY = "template_registry_enabled"
