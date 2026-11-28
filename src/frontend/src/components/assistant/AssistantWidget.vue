@@ -396,6 +396,13 @@
               <AssistantCredentialField v-else-if="c.card.action === 'credential'" :message-id="m.id" :entry="c" :route="route" />
               <!-- Agents run on the person's own machine: the steps, written by the page (ent#1353) -->
               <AssistantLocalMove v-else-if="c.card.action === 'local-move'" />
+              <!-- Make this instance private: the live steps, read from the gateway's record (ent#1420) -->
+              <PrivateAccessFlow
+                v-else-if="c.card.action === 'private-access' && c.state === 'open'"
+                declinable
+                @declined="store.declinePrivate(m.id, c.id)"
+                @asked="store.askedPrivate(route)"
+              />
               <div v-else-if="c.state === 'open' || c.state === 'running'" class="flex flex-wrap gap-2 pt-1">
                 <BaseButton
                   size="sm"
@@ -735,6 +742,7 @@ import InlineError from '../InlineError.vue'
 import ChatBubble from '../chat/ChatBubble.vue'
 import AssistantCredentialField from './AssistantCredentialField.vue'
 import AssistantLocalMove from './AssistantLocalMove.vue'
+import PrivateAccessFlow from '../privateAccess/PrivateAccessFlow.vue'
 import HelpChatWidget from '../HelpChatWidget.vue'
 import { maskAddress, useAssistantStore } from '../../stores/assistant'
 import { useOnboardingStore } from '../../stores/onboarding'
@@ -764,7 +772,7 @@ const OUTCOME = Object.freeze({
 })
 const CONFIRM = Object.freeze({ build: 'Build', upgrade: 'Continue', feedback: 'Send', 'use-claude': 'Yes, switch them', 'email-results': 'Email it to me', brain: 'Set it up' })
 const LOADING = Object.freeze({ build: 'Building…', feedback: 'Sending…', 'use-claude': 'Switching…', brain: 'Starting…' })
-const HEADING = Object.freeze({ build: 'Ready to build', tool: 'Cannot be undone', job: 'Being made', run: 'Running', feedback: 'For the Trinity team', credential: 'A credential, kept from the assistant', 'local-move': 'On your machine', brain: 'Came with this instance' })
+const HEADING = Object.freeze({ build: 'Ready to build', tool: 'Cannot be undone', job: 'Being made', run: 'Running', feedback: 'For the Trinity team', credential: 'A credential, kept from the assistant', 'local-move': 'On your machine', brain: 'Came with this instance', 'private-access': 'Recommended' })
 const SHOWN_STEPS = 4
 // ent#1390: which tool cards have their parameters open (closed by default).
 const detailsOpen = reactive({})
