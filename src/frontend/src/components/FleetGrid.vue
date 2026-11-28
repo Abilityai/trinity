@@ -480,19 +480,29 @@ const layout = computed(() => gridStore.layout)
 // stood alone on the Grid. While the board is the untouched first-load
 // arrangement of an install that has only what it came with, the one present
 // is held back (with a note) until the other lands — at most PAIR_WAIT_MS, and
-// never again in a browser that has seen the pair together (a Chief of Staff
-// deleted later must not hide the Brain). Declared before `placedAgents`, and
+// at most once per browser: seeing the pair together, or a hold that ran its
+// full PAIR_WAIT_MS, is recorded, so a Chief of Staff deleted later (or a seed
+// that never came) does not hide the Brain on every visit. Declared before `placedAgents`, and
 // reaching the stores directly, so setup's own sync never meets a binding
 // that is not initialised yet.
 const PAIR_WAIT_MS = 30000
 const PAIR_SEEN_KEY = 'trinity-grid-core-pair-seen'
 const CORE_PAIR = Object.keys(CORE_AGENT_ROLES)
 const pairWaitOver = ref(false)
-const pairTimer = setTimeout(() => { pairWaitOver.value = true }, PAIR_WAIT_MS)
-onBeforeUnmount(() => clearTimeout(pairTimer))
 const pairSeen = ref((() => {
   try { return Boolean(localStorage.getItem(PAIR_SEEN_KEY)) } catch { return true }
 })())
+function recordPairSeen() {
+  if (pairSeen.value) return
+  pairSeen.value = true
+  try { localStorage.setItem(PAIR_SEEN_KEY, '1') } catch { /* held once more at most, for PAIR_WAIT_MS */ }
+}
+const pairTimer = setTimeout(() => {
+  // A hold that ran out is the one this browser gets; a mount that held nothing keeps it.
+  if (pairHeld.value) recordPairSeen()
+  pairWaitOver.value = true
+}, PAIR_WAIT_MS)
+onBeforeUnmount(() => clearTimeout(pairTimer))
 const rosterNow = () => props.orgAgents || props.agents
 // A fresh install with nothing of the person's own yet: only the agents it came with.
 const onlyWhatCame = computed(() => {
@@ -504,9 +514,7 @@ const onlyWhatCame = computed(() => {
 watch(
   () => CORE_PAIR.every((n) => rosterNow().some((a) => a.name === n)),
   (both) => {
-    if (!both || pairSeen.value) return
-    pairSeen.value = true
-    try { localStorage.setItem(PAIR_SEEN_KEY, '1') } catch { /* held once more at most, for PAIR_WAIT_MS */ }
+    if (both) recordPairSeen()
   },
   { immediate: true }
 )

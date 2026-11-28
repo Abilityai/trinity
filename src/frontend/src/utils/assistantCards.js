@@ -466,6 +466,18 @@ export function readBackOutcome(seen, label) {
   return o.kind === 'refused' ? { ...o, kind: 'unsure', line: outcomeLine('unsure', label, o.reason) } : o
 }
 
+/**
+ * ent#1419: the read-back has stood still (nothing restarting, the same agents
+ * off it) for a while, so the switch is over. None moved onto it: the plain
+ * failure, with what the request itself said when there is one. Some did:
+ * the read-back's own partial outcome.
+ */
+export function stalledOutcome(seen, label, failed = '') {
+  if (seen.onIt.length) return readBackOutcome(seen, label)
+  const reason = `${failed ? `${failed.replace(/, so it may not have been made\.$/, '.')} ` : ''}None of them was switched.`
+  return { kind: 'refused', reason, line: outcomeLine('refused', label, reason) }
+}
+
 const TOOL_NAME = /^[a-z0-9_]{2,80}$/
 
 /**

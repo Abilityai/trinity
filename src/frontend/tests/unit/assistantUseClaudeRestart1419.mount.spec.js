@@ -26,7 +26,8 @@ const calls = []
 let turns
 let off          // the agents not on the subscription (credential._report: not_using)
 let moving       // bound, restart under way
-let useMode      // 'ok' | 'lost' | 'hang'
+let useMode      // 'ok' | 'lost' | 'hang' | 'fail' (a 500 that changed nothing)
+let stuck        // the restarts never finish
 let readsWhileMoving
 let autonomy     // what /api/agents/scout/autonomy answers
 
@@ -46,10 +47,11 @@ vi.mock('@/api', () => {
     }
     if (url === '/api/enterprise/assistant/credential/agents') {
       const answer = { kind: config?.params?.kind, not_using: off.map((name) => ({ name, model_access: false })), moving: [...moving] }
-      if (moving.length && ++readsWhileMoving >= 2) moving = []     // the restarts finish
+      if (moving.length && !stuck && ++readsWhileMoving >= 2) moving = []     // the restarts finish
       return answer
     }
     if (url === '/api/enterprise/assistant/credential/use') {
+      if (useMode === 'fail') throw { response: { status: 500, data: {} } }
       const extra = body.agents.filter((n) => !off.includes(n) && !moving.includes(n))
       if (extra.length) {
         throw { response: { status: 422, data: { detail: { code: 'not_listed', message: `Not among the agents off this Claude subscription: ${extra.join(', ')}. Nothing was changed.` } } } }
@@ -122,6 +124,7 @@ describe('switching agents onto the subscription (ent#1419)', () => {
     off = [...AGENTS]
     moving = []
     readsWhileMoving = 0
+    stuck = false
     useMode = 'ok'
     autonomy = false
     localStorage.clear()
@@ -189,6 +192,36 @@ describe('switching agents onto the subscription (ent#1419)', () => {
     await mountWidget()
     expect(button(useCard(), 'Yes, switch them')).toBeFalsy()
     expect(useCard().text()).toContain('Done.')
+  })
+
+  it('a switch that changed nothing ends early with the plain failure, not five minutes of "Switching"', async () => {
+    useMode = 'fail'
+    await offerSwitch()
+    await pressYes()
+    await vi.advanceTimersByTimeAsync(45000)
+    await flushPromises()
+    const card = useCard()
+    expect(card.text()).not.toMatch(/Switching 3 agents/)
+    expect(card.text()).not.toContain('Not sure it all worked')
+    expect(card.text()).toContain('None of them was switched.')
+    expect(posted(TURN).at(-1).body.message).toMatch(/^That didn't work: Use this subscription on these agents/)
+    expect(posted(USE)).toHaveLength(1)
+  })
+
+  it('a reload does not restart the five-minute wait', async () => {
+    useMode = 'hang'
+    stuck = true                  // the restarts never finish
+    await offerSwitch()
+    await pressYes()
+    await vi.advanceTimersByTimeAsync(240000)
+    wrapper.unmount()
+    await mountWidget()          // four minutes in
+    await vi.advanceTimersByTimeAsync(70000)
+    await flushPromises()
+    const card = useCard()
+    expect(card.text()).not.toMatch(/Switching 3 agents|Restarting/)
+    expect(card.text()).toContain('still restarting')
+    expect(posted(USE)).toHaveLength(1)
   })
 
   describe('any change the page can read back (ent#1419 item 5)', () => {

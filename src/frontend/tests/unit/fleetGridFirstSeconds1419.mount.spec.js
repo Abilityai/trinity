@@ -148,6 +148,32 @@ describe('the first seconds of a fresh Grid (ent#1419)', () => {
     expect(arrivingNote(w).exists()).toBe(false)
   })
 
+  it('the hold on a lone core agent happens at most once per browser (the 30 s running out counts)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const first = await mountGrid([SYSTEM, BARE_BRAIN], ['cornelius'])
+    expect(arrivingNote(first).exists()).toBe(true)
+    vi.advanceTimersByTime(30000)
+    await nextTick()
+    expect(tile(first, 'cornelius').exists()).toBe(true)
+    first.unmount()
+    setActivePinia(createPinia())
+    const again = await mountGrid([SYSTEM, BARE_BRAIN], ['cornelius'])
+    expect(tile(again, 'cornelius').exists()).toBe(true)
+    expect(arrivingNote(again).exists()).toBe(false)
+  })
+
+  it('a mount that never held anything does not use up the one hold', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    // Neither of the pair has landed yet when the 30 s run out: nothing was held.
+    const early = await mountGrid([SYSTEM], [])
+    vi.advanceTimersByTime(30000)
+    await nextTick()
+    early.unmount()
+    setActivePinia(createPinia())
+    const fresh = await mountGrid([SYSTEM, BARE_BRAIN], ['cornelius'])
+    expect(arrivingNote(fresh).exists()).toBe(true)
+  })
+
   it('a pair once seen together is never held back again in this browser (the Chief of Staff deleted later)', async () => {
     const first = await mountGrid([SYSTEM, BARE_BRAIN, BARE_CHIEF])
     expect(tile(first, 'corbin').exists()).toBe(true)

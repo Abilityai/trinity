@@ -21,7 +21,7 @@ import { defineStore } from 'pinia'
 import api from '../api'
 import { useOnboardingStore } from './onboarding'
 import { buildContext, buildFleet, describePage } from '../utils/assistantContext'
-import { acceptCards, buildOutcome, CARD_ACTIONS, cardButton, cardLabel, cardNote, CLAUDE_KINDS, claudeCard, claudeReadBack, claudeSwitchFor, credentialLine, outcomeLine, readBackOutcome, runCard, switchingWords, useClaude, validBuild, webLink, withBrain } from '../utils/assistantCards'
+import { acceptCards, buildOutcome, CARD_ACTIONS, cardButton, cardLabel, cardNote, CLAUDE_KINDS, claudeCard, claudeReadBack, claudeSwitchFor, credentialLine, outcomeLine, readBackOutcome, runCard, stalledOutcome, switchingWords, useClaude, validBuild, webLink, withBrain } from '../utils/assistantCards'
 import { useAgentsStore } from './agents'
 import { useAuthStore } from './auth'
 import { useFirstRunStore } from './firstRun'
@@ -55,7 +55,8 @@ const neverOpened = () => {
 }
 const JOB_POLL_LIMIT = 450 // 30 minutes
 const CLAUDE_POLL_MS = 5000      // ent#1419: a switch read back while its agents restart
-const CLAUDE_POLL_LIMIT = 60     // 5 minutes
+const CLAUDE_FOLLOW_MS = 300000  // 5 minutes from the press, across reloads (the card's `since`)
+const CLAUDE_STILL_MS = 30000    // nothing restarting and nothing moved on for this long: it is over
 // trinity-enterprise#1330: right after setup the status can be read before the
 // instance's account report has landed, and says so with `bind.state: 'pending'`.
 // It is read again after each of these waits; after the last one the panel
@@ -1014,7 +1015,7 @@ export const useAssistantStore = defineStore('assistant', {
         for (const c of m.cards || []) {
           nextId = Math.max(nextId, (parseInt(String(c.id).slice(1), 10) || 0) + 1)
           // ent#1419: a switch the reload interrupted ran on the instance: followed, never offered again.
-          if (c.state === 'running' && c.card?.action === 'use-claude') Object.assign(c, { state: 'making', since: Date.now() })
+          if (c.state === 'running' && c.card?.action === 'use-claude') Object.assign(c, { state: 'making', since: c.since || Date.now() })
           // A change the page can read back is asked about only if it did not take (recheckCard).
           else if (c.state === 'running' && !CARD_ACTIONS[c.card?.action]?.held) c.state = 'open'   // a click whose answer the reload lost: ask again
         }
@@ -1045,19 +1046,26 @@ export const useAssistantStore = defineStore('assistant', {
     async followClaude(messageId, cardId, route) {
       const find = () => this.messages.find((m) => m.id === messageId)?.cards?.find((c) => c.id === cardId)
       if (!find()?.card?.agents?.length) return
+      // The wait runs from the press, not from this page: a reload does not start it again.
+      const deadline = (find().since || Date.now()) + CLAUDE_FOLLOW_MS
       let seen = null
-      for (let i = 0; i < CLAUDE_POLL_LIMIT; i++) {
+      let still = null   // { off, at }: the set not yet on it, unchanged since `at`, with nothing restarting
+      let over = false
+      do {
         await wait(CLAUDE_POLL_MS)
         const entry = find()
         if (!entry || entry.state !== 'making') return
         seen = await claudeReadBack(api, entry.card)
         if (!seen) continue
         if (!seen.moving.length && !seen.off.length) break
+        const off = seen.off.join('\n')
+        if (seen.moving.length || still?.off !== off) still = seen.moving.length ? null : { off, at: Date.now() }
+        else if (Date.now() - still.at >= CLAUDE_STILL_MS) { over = true; break }
         entry.progress = seen.moving.length ? `Restarting ${seen.moving.join(', ')}` : switchingWords(entry.card)
-      }
+      } while (Date.now() < deadline)
       const entry = find()
       if (!entry || entry.state !== 'making') return
-      const outcome = readBackOutcome(seen, entry.label)
+      const outcome = over ? stalledOutcome(seen, entry.label, entry.failure) : readBackOutcome(seen, entry.label)
       entry.state = outcome.kind
       entry.reason = outcome.reason
       this.keep()
@@ -1180,7 +1188,11 @@ export const useAssistantStore = defineStore('assistant', {
         this.keep()
         outcome = await useClaude(api, entry.card, entry.label)
         if (entry.state !== 'making') return
-        if (outcome.lost) return this.followClaude(messageId, cardId, route)
+        if (outcome.lost) {
+          entry.failure = outcome.reason   // said plainly if the read-back shows nothing changed
+          this.keep()
+          return this.followClaude(messageId, cardId, route)
+        }
       } else {
         const result = await runCard(api, entry.card, this.fleet)
         outcome = { kind: result.kind, reason: result.reason || '', line: outcomeLine(result.kind, entry.label, result.reason) }
