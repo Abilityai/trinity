@@ -10226,6 +10226,40 @@
         "assistant"
       ],
       "description": "trinity-enterprise#1420 backend: private-access routes over the gateway's record — offered only on a self-serve instance, read live with nothing kept, refusals by name, the invitation once with no-store and never logged, the connection check through detect_tailnet_visit, the instance-admin gate on every route, the in-use counts."
+    },
+    {
+      "file": "unit/test_ent1421_external_access_mark.py",
+      "feature": "trinity-enterprise#1421",
+      "added": "2026-11-28",
+      "categories": [
+        "unit",
+        "backend",
+        "settings"
+      ],
+      "description": "trinity-enterprise#1421 OSS: External MCP access names the feature that set it (set_by); an admin's PUT or DELETE clears the mark so the choice is theirs; the generic catch-all refuses the mark key."
+    },
+    {
+      "file": "../src/frontend/tests/unit/ownAgent1421.mount.spec.js",
+      "feature": "trinity-enterprise#1421",
+      "added": "2026-11-28",
+      "categories": [
+        "unit",
+        "frontend",
+        "assistant"
+      ],
+      "description": "trinity-enterprise#1421 frontend: the local-move card unchanged off self-serve; recommends private first on a public self-serve instance; no outside-access step once closed unless an admin turned it off; the closed door offers it as Connect your own agent; reopen says agent access goes off first."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_1421_agent_access.py",
+      "feature": "trinity-enterprise#1421",
+      "added": "2026-11-28",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise",
+        "assistant"
+      ],
+      "description": "trinity-enterprise#1421 backend: External MCP access follows the private-access record — on while closed where nobody chose, an admin's setting never touched, off before the gateway is asked to reopen (order pinned), a failed turn-off stops the reopen, an unread record changes nothing."
     }
   ]
 }

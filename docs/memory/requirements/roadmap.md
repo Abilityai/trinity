@@ -89,6 +89,11 @@
 - **What**: on a self-serve instance the assistant offers, once after the first result (and always in Settings → General), to make the instance answer only over Tailscale, with a live line per step: install Tailscale, open the invitation, check my connection, close the public door. Closed: a quiet "Private: Tailscale only" mark in the nav bar and "Reopen to the internet" in Settings.
 - **Honest state**: every state shown is read live from the instance's private-access route, which keeps no copy; close stays unavailable until the connection check has passed; the invitation link is shown once and kept in page memory only.
 - **Gating**: renders only where the assistant's status says the instance is self-serve (`leads_setup`) and the route says it is available; anywhere else nothing is read and nothing new is shown.
+#### 16.5.1e Connect Your Own Agent Once Private (trinity-enterprise#1421)
+- **Status**: 🚧 In progress
+- **What**: once the instance is closed (Tailscale only), the person's own agent (Claude Code or any MCP client on a machine with Tailscale) connects with `/trinity:connect` through the existing `local-move` card, offered by the closed door as "Connect your own agent". On a public self-serve instance the same card recommends making it private first and still carries its outside-access step.
+- **The switch**: External MCP access comes on while the door is closed and goes off before a reopen; the instance only ever undoes a write it made itself (`mcp_external_access_set_by`), and any admin write to the switch makes it the admin's.
+- **Not yet**: the assistant over MCP (asking it from the person's own agent) is a later step on the same issue.
 #### 16.5.1b First-Run Overlay (trinity-enterprise#581, epic ent#54)
 - **Status**: 🚧 In progress
 - **Problem**: five first-run surfaces from five issues (hardening guide #2380, front desk ent#319, activation checklist ent#238, finish-setup card #2381/ent#437, onboarding wizard ent#52) rendered inline in the Dashboard flow. #2380 stopped them stacking, but each still reflowed the page and dismissing one revealed the next — four dismissals deep on a fresh droplet.
