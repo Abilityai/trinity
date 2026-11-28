@@ -1,0 +1,343 @@
+// @vitest-environment jsdom
+/**
+ * trinity-enterprise#1420 — the assistant offers to make a self-serve instance
+ * private, walks the person through it with a live line per step, and after
+ * closing the instance carries a quiet mark; Settings reopens it.
+ *
+ * Mounted through the real AssistantWidget, PrivateAccessFlow, PrivateAccessMark
+ * and the real stores; the instance's routes (which read the gateway's record,
+ * Abilityai/trinity-gateway#52) are faked at the api seam.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+
+const ALLOWANCE = { plan: 'free', period_hours: 24, messages_left: 20, messages_limit: 25, builds_left: 0, builds_limit: 1, reached: null, resets_at: null }
+const OWN = 'bakery-scout'
+const INVITE = 'https://login.tailscale.example/invite/ONE-TIME-SECRET'
+const BASE = '/api/enterprise/assistant/private-access'
+const calls = []
+let leads        // status.leads_setup: a self-serve instance
+let record       // what GET /private-access answers (null → 502)
+let inUse
+let refuse       // path → { status, code, message } the next POST to it is refused with
+
+const RECORD = (state, extra = {}) => ({ available: true, state, work: null, invitation: null, proof: null,
+  agent_access: state === 'closed', reason: null, updated_at: '2026-11-28T10:00:00Z', ...extra })
+
+vi.mock('@/api', () => {
+  const respond = (method, url, body) => {
+    calls.push({ method, url, body })
+    if (url === '/api/enterprise/assistant/status') {
+      return { available: true, contacted: true, reachable: true, plan: 'free', email: null, allowance: null,
+        trial_terms: { version: 't0', url: '', accepted: 't0' }, profile_known: true, ...(leads ? { leads_setup: true } : {}) }
+    }
+    if (url === BASE && method === 'get') {
+      if (record === null) throw Object.assign(new Error('down'), { response: { status: 502 } })
+      return { ...record, in_use: inUse }
+    }
+    if (url.startsWith(BASE) && method === 'post') {
+      const step = url.slice(BASE.length + 1)
+      if (refuse?.[step]) {
+        const r = refuse[step]
+        throw Object.assign(new Error('refused'), { response: { status: r.status, data: { detail: { code: r.code, message: r.message } } } })
+      }
+      if (step === 'invitation') {
+        record = { ...record, invitation: 'read' }
+        return { invitation_url: INVITE }
+      }
+      const next = { ask: 'asked', check: 'proven', close: 'closing', reopen: 'reopening' }[step]
+      record = RECORD(next, step === 'check' ? { invitation: 'read', proof: { method: 'tailnet_address', at: 't' } } : {})
+      return record
+    }
+    if (url === '/api/onboarding/first-run') return { first_run: false, seeded_agents: [], own_agent_count: 1, brain_agent: null, core_agents: [] }
+    if (url === '/api/onboarding/brain') return { agent: null, state: 'absent' }
+    if (url === '/api/enterprise/assistant/turn' || url === '/api/enterprise/assistant/turn/continue') {
+      return { status: 'final', conversation_id: 'c1', text: 'Thanks.', cards: [], allowance: ALLOWANCE }
+    }
+    if (url === `/api/enterprise/assistant/runs/${OWN}/exec-own-1`) return { status: 'success', ended: true, ok: true }
+    if (url === '/api/agents') return [{ name: 'trinity-system', status: 'running', is_system: true }, { name: OWN, status: 'running' }]
+    if (url === '/api/agents/autonomy-status') return {}
+    return {}
+  }
+  const call = (method) => vi.fn(async (url, a) => ({ status: 200, data: respond(method, url, method === 'get' ? undefined : a) }))
+  return { default: { get: call('get'), post: call('post'), put: call('put'), delete: call('delete') } }
+})
+vi.mock('vue-router', async () => {
+  const { reactive } = await import('vue')
+  const route = reactive({ path: '/', params: {}, query: {} })
+  return { useRoute: () => route, useRouter: () => ({ push: async () => {} }), __route: route }
+})
+vi.mock('@/stores/agents', () => ({ useAgentsStore: () => ({ fetchAgents: async () => {} }) }))
+
+import AssistantWidget from '@/components/assistant/AssistantWidget.vue'
+import PrivateAccessFlow from '@/components/privateAccess/PrivateAccessFlow.vue'
+import PrivateAccessMark from '@/components/privateAccess/PrivateAccessMark.vue'
+import PrivateAccessPanel from '@/components/privateAccess/PrivateAccessPanel.vue'
+import { useAssistantStore } from '@/stores/assistant'
+import { usePrivateAccessStore } from '@/stores/privateAccess'
+import { useFirstRunStore } from '@/stores/firstRun'
+import { PRIVATE_OFFER_KEY } from '@/utils/privateAccess'
+
+const RouterLink = { props: ['to'], template: '<a :href="String(to)"><slot /></a>' }
+const posted = (path) => calls.filter((c) => c.method === 'post' && c.url === `${BASE}/${path}`)
+const reads = () => calls.filter((c) => c.method === 'get' && c.url === BASE).length
+const button = (w, id) => w.find(`[data-testid="${id}"]`)
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  setActivePinia(createPinia())
+  localStorage.clear()
+  sessionStorage.clear()
+  calls.length = 0
+  leads = true
+  record = RECORD('not_asked')
+  inUse = []
+  refuse = {}
+})
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('the offer in the assistant (after the first result, once)', () => {
+  let wrapper
+  let store
+  const firstResult = async () => {
+    store.messages.push({ id: 'm-run', role: 'assistant', content: '', cards: [{
+      id: 'c-run', card: { action: 'run', agent: OWN, execution_id: 'exec-own-1', title: 'its first task' },
+      label: 'Running', note: '', state: 'making', reason: '', progress: '', picked: '', since: Date.now(), fraction: null,
+    }] })
+    const following = store.followRun('m-run', 'c-run', { path: '/' })
+    await vi.runAllTimersAsync()
+    await following
+    await flushPromises()
+  }
+  const offerCards = () => wrapper.findAll('[data-testid="assistant-card"]').filter((c) => c.text().includes('Make this instance private'))
+
+  beforeEach(async () => {
+    wrapper = mount(AssistantWidget, { attachTo: document.body, global: { stubs: { HelpChatWidget: { template: '<div />' } } } })
+    store = useAssistantStore()
+    await useFirstRunStore().fetchState(true)
+    await store.refreshFleet()
+    await wrapper.get('[data-testid="assistant-launcher"]').trigger('click')
+    await flushPromises()
+  })
+  afterEach(() => wrapper.unmount())
+
+  it('comes after the first result, never before it, with what closing stops', async () => {
+    expect(offerCards()).toHaveLength(0)
+    expect(reads()).toBe(0)
+    await firstResult()
+    expect(offerCards()).toHaveLength(1)
+    const card = offerCards()[0]
+    expect(card.findAll('[data-testid="private-access-costs"] li')).toHaveLength(3)
+    expect(card.text()).toContain('Slack, Telegram and WhatsApp')
+  })
+
+  it('warns first when a chat connection, webhook or public link is in use', async () => {
+    inUse = [{ kind: 'chat', count: 1 }, { kind: 'webhooks', count: 2 }]
+    await firstResult()
+    expect(offerCards()[0].get('[data-testid="private-access-in-use"]').text())
+      .toBe('In use here now: 1 chat connection and 2 webhooks. They stop working when the public door closes.')
+  })
+
+  it('a no is kept, changes nothing, and is not offered again', async () => {
+    await firstResult()
+    await button(offerCards()[0], 'private-access-decline').trigger('click')
+    await flushPromises()
+    expect(localStorage.getItem(PRIVATE_OFFER_KEY)).toBe('declined')
+    expect(calls.filter((c) => c.method === 'post' && c.url.startsWith(BASE))).toEqual([])
+    expect(offerCards()[0].find('[data-testid="private-access"]').exists()).toBe(false)
+    store.messages = []
+    await store.offerPrivate()
+    expect(store.messages).toHaveLength(0)
+  })
+
+  it('is not offered on an instance that is not self-serve, and nothing is asked', async () => {
+    leads = false
+    await store.loadStatus()
+    await firstResult()
+    expect(offerCards()).toHaveLength(0)
+    expect(reads()).toBe(0)
+  })
+
+  it.each([
+    ['the gateway has no private access', () => { record = { ...RECORD('not_asked'), available: false } }],
+    ['the gateway cannot be read', () => { record = null }],
+    ['it is already on its way', () => { record = RECORD('invited') }],
+  ])('is not offered when %s', async (_, setUp) => {
+    setUp()
+    await firstResult()
+    expect(offerCards()).toHaveLength(0)
+  })
+
+  it('the invitation never enters the conversation or anything kept', async () => {
+    await firstResult()
+    await button(offerCards()[0], 'private-access-ask').trigger('click')
+    await flushPromises()
+    record = RECORD('invited', { invitation: 'ready' })
+    await usePrivateAccessStore().load()
+    await flushPromises()
+    await button(wrapper, 'private-access-show-invitation').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="private-access-invitation"] a').attributes('href')).toBe(INVITE)
+    await vi.runAllTimersAsync()
+    const everything = JSON.stringify([...Object.keys(localStorage).map((k) => localStorage.getItem(k)),
+      ...Object.keys(sessionStorage).map((k) => sessionStorage.getItem(k)), store.messages,
+      calls.filter((c) => c.url.includes('/turn')).map((c) => c.body)])
+    expect(everything).not.toContain('ONE-TIME-SECRET')
+  })
+})
+
+describe('the steps, read from the record', () => {
+  const flow = async (props = {}) => {
+    const w = mount(PrivateAccessFlow, { props, attachTo: document.body })
+    await flushPromises()
+    return w
+  }
+  const status = (w, key) => w.get(`[data-testid="private-access-step-${key}"]`).attributes('data-status')
+
+  it('the close button is unavailable until the check has passed', async () => {
+    record = RECORD('invited', { invitation: 'ready' })
+    const w = await flow()
+    expect(button(w, 'private-access-close').attributes('disabled')).toBeDefined()
+    await button(w, 'private-access-close').trigger('click')
+    expect(posted('close')).toHaveLength(0)
+
+    await button(w, 'private-access-check').trigger('click')
+    await flushPromises()
+    expect(posted('check')).toHaveLength(1)
+    expect(status(w, 'check')).toBe('done')
+    expect(button(w, 'private-access-close').attributes('disabled')).toBeUndefined()
+    await button(w, 'private-access-close').trigger('click')
+    await flushPromises()
+    expect(posted('close')).toHaveLength(1)
+    expect(status(w, 'close')).toBe('waiting')
+    w.unmount()
+  })
+
+  it('a check from outside Tailscale says so by name, and closing stays unavailable', async () => {
+    record = RECORD('invited', { invitation: 'read' })
+    refuse = { check: { status: 409, code: 'not_over_tailscale', message: 'This browser did not reach the instance over Tailscale.' } }
+    const w = await flow()
+    await button(w, 'private-access-check').trigger('click')
+    await flushPromises()
+    expect(w.get('[data-testid="inline-error"]').text()).toContain('did not reach the instance over Tailscale')
+    expect(button(w, 'private-access-close').attributes('disabled')).toBeDefined()
+    w.unmount()
+  })
+
+  it('each step stands where the record says', async () => {
+    record = RECORD('asked')
+    const w = await flow()
+    expect(['install', 'invitation', 'check', 'close'].map((k) => status(w, k))).toEqual(['current', 'waiting', 'todo', 'todo'])
+    record = RECORD('proven', { invitation: 'read' })
+    await usePrivateAccessStore().load()
+    await flushPromises()
+    expect(['install', 'invitation', 'check', 'close'].map((k) => status(w, k))).toEqual(['done', 'done', 'done', 'current'])
+    w.unmount()
+  })
+
+  it('follows the pool while it works and stops when the record settles', async () => {
+    record = RECORD('proven', { invitation: 'read' })
+    const w = await flow()
+    await button(w, 'private-access-close').trigger('click')
+    await flushPromises()
+    const before = reads()
+    record = RECORD('closed')
+    await vi.advanceTimersByTimeAsync(5000)
+    await flushPromises()
+    expect(reads()).toBe(before + 1)
+    expect(w.find('[data-testid="private-access-mark"]').text()).toBe('Private: Tailscale only')
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(reads()).toBe(before + 1)
+    w.unmount()
+  })
+
+  it('a failed pool step says what did not finish, with the record back where it was', async () => {
+    record = RECORD('proven', { invitation: 'read', reason: 'firewall refused' })
+    const w = await flow()
+    expect(w.get('[data-testid="private-access-failed"]').text()).toContain('Closing the public door did not finish: firewall refused')
+    w.unmount()
+  })
+
+  it('an invitation already read and not taken can be asked for again', async () => {
+    record = RECORD('invited', { invitation: 'read' })
+    const w = await flow()
+    expect(w.find('[data-testid="private-access-show-invitation"]').exists()).toBe(false)
+    await button(w, 'private-access-ask-again').trigger('click')
+    await flushPromises()
+    expect(posted('ask')).toHaveLength(1)
+    w.unmount()
+  })
+})
+
+describe('closed: the mark and reopen in Settings', () => {
+  const opts = { attachTo: document.body, global: { stubs: { RouterLink } } }
+  const selfServe = async () => {
+    const store = useAssistantStore()
+    await store.loadStatus()
+  }
+
+  it('the mark shows only while the record says closed', async () => {
+    record = RECORD('closed')
+    await selfServe()
+    const w = mount(PrivateAccessMark, opts)
+    await flushPromises()
+    expect(w.get('[data-testid="private-access-nav-mark"]').text()).toBe('Private: Tailscale only')
+    record = RECORD('reopening')
+    await usePrivateAccessStore().load()
+    await flushPromises()
+    expect(w.find('[data-testid="private-access-nav-mark"]').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('an instance that is not self-serve shows nothing new and asks nothing', async () => {
+    leads = false
+    record = RECORD('closed')
+    await selfServe()
+    const mark = mount(PrivateAccessMark, opts)
+    const panel = mount(PrivateAccessPanel, opts)
+    await flushPromises()
+    expect(mark.html()).not.toContain('Private')
+    expect(panel.find('[data-testid="private-access-panel"]').exists()).toBe(false)
+    expect(reads()).toBe(0)
+    mark.unmount()
+    panel.unmount()
+  })
+
+  it('Settings reopens a closed instance; the assistant card does not offer it', async () => {
+    record = RECORD('closed')
+    await selfServe()
+    const panel = mount(PrivateAccessPanel, opts)
+    await flushPromises()
+    await button(panel, 'private-access-reopen').trigger('click')
+    await flushPromises()
+    expect(posted('reopen')).toHaveLength(1)
+    panel.unmount()
+    record = RECORD('closed')
+    await usePrivateAccessStore().load()
+    const card = mount(PrivateAccessFlow, { props: { declinable: true }, attachTo: document.body })
+    await flushPromises()
+    expect(card.find('[data-testid="private-access-reopen"]').exists()).toBe(false)
+    card.unmount()
+  })
+
+  it('a door closed while the switch is off can still be reopened', async () => {
+    record = { ...RECORD('closed'), available: false }
+    await selfServe()
+    const panel = mount(PrivateAccessPanel, opts)
+    await flushPromises()
+    expect(button(panel, 'private-access-reopen').exists()).toBe(true)
+    panel.unmount()
+  })
+
+  it('Settings offers it when it is available and public', async () => {
+    await selfServe()
+    const panel = mount(PrivateAccessPanel, opts)
+    await flushPromises()
+    expect(panel.get('[data-testid="private-access-panel"]').text()).toContain('Make it private')
+    expect(panel.find('[data-testid="private-access-decline"]').exists()).toBe(false)
+    panel.unmount()
+  })
+})
