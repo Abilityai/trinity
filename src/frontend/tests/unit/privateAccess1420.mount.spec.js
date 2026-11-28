@@ -23,7 +23,7 @@ let inUse
 let refuse       // path → { status, code, message } the next POST to it is refused with
 
 const RECORD = (state, extra = {}) => ({ available: true, state, work: null, invitation: null, proof: null,
-  agent_access: state === 'closed', reason: null, updated_at: '2026-11-28T10:00:00Z', ...extra })
+  agent_access: state === 'closed', reason: null, updated_at: '2026-11-28T10:00:00+00:00', ...extra })
 
 vi.mock('@/api', () => {
   const respond = (method, url, body) => {
@@ -270,6 +270,30 @@ describe('the steps, read from the record', () => {
     expect(posted('ask')).toHaveLength(1)
     w.unmount()
   })
+
+  it('asking again ends the earlier link: the person is told, and it is never shown again', async () => {
+    // Abilityai/trinity-gateway#52 (9f64ab8): asking again queues a revoke of the earlier invite.
+    record = RECORD('invited', { invitation: 'read' })
+    const w = await flow()
+    expect(w.text()).toContain('The earlier link then stops working.')
+    w.unmount()
+
+    record = RECORD('invited', { invitation: 'ready' })
+    const store = usePrivateAccessStore()
+    await store.load()
+    const v = await flow()
+    await button(v, 'private-access-show-invitation').trigger('click')
+    await flushPromises()
+    expect(v.get('[data-testid="private-access-invitation"] a').attributes('href')).toBe(INVITE)
+    await store.ask()                                        // asked again (the card and Settings share the store)
+    await flushPromises()
+    record = RECORD('invited', { invitation: 'ready' })      // the pool shared a new invite
+    await store.load()
+    await flushPromises()
+    expect(v.find('[data-testid="private-access-invitation"]').exists()).toBe(false)
+    expect(button(v, 'private-access-show-invitation').exists()).toBe(true)
+    v.unmount()
+  })
 })
 
 describe('closed: the mark and reopen in Settings', () => {
@@ -289,6 +313,35 @@ describe('closed: the mark and reopen in Settings', () => {
     await usePrivateAccessStore().load()
     await flushPromises()
     expect(w.find('[data-testid="private-access-nav-mark"]').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('the mark is quiet: the neutral badge, never the rose locked family, in the nav and in the flow', async () => {
+    record = RECORD('closed')
+    await selfServe()
+    const mark = mount(PrivateAccessMark, opts)
+    const panel = mount(PrivateAccessPanel, opts)
+    await flushPromises()
+    for (const badge of [mark.get('[data-testid="private-access-nav-mark"] span'), panel.get('[data-testid="private-access-mark"]')]) {
+      expect(badge.classes()).toContain('bg-gray-100')
+      expect(badge.classes().some((c) => c.includes('state-locked') || c.includes('rose'))).toBe(false)
+    }
+    mark.unmount()
+    panel.unmount()
+  })
+
+  it('at phone width the nav mark is the dot alone; its words stay for a screen reader and come back from sm up', async () => {
+    // Validation 5cr5xyypDQEyFdlu6-x9uA: at 390px the full label ran under the right-hand cluster.
+    record = RECORD('closed')
+    await selfServe()
+    const w = mount(PrivateAccessMark, opts)
+    await flushPromises()
+    const link = w.get('[data-testid="private-access-nav-mark"]')
+    const words = link.get('[data-testid="private-access-nav-mark-words"]')
+    expect(words.text()).toBe('Private: Tailscale only')
+    expect(words.classes()).toEqual(expect.arrayContaining(['sr-only', 'sm:not-sr-only']))
+    expect(link.attributes('aria-label')).toBe('Private: Tailscale only. Reopen it in Settings.')
+    expect(link.attributes('title')).toContain('only over Tailscale')
     w.unmount()
   })
 

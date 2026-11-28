@@ -67,6 +67,8 @@ export const usePrivateAccessStore = defineStore('privateAccess', {
 
     async ask() {
       const out = await this._move('ask', '/ask')
+      // Asking again ends the earlier link (the gateway revokes that invite): never show it again.
+      if (out) this.invitation = ''
       if (out) this.follow()
       return out
     },
