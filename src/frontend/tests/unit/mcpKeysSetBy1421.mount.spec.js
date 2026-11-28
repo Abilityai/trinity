@@ -7,7 +7,8 @@
  *    "set here", and the Clear hint says Clear keeps it off for good;
  *  - after an admin's Clear of that value: the line says private access will
  *    not turn it on again (trinity-pm ruling b), until they turn it on here;
- *  - an admin's own value reads as before.
+ *  - an admin's own value reads as before, and on a closed instance (private
+ *    access follows it) the Clear hint says access stays off.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
@@ -93,5 +94,14 @@ describe('ent#1421 who set External MCP access', () => {
   it("leaves an admin's own value reading as before", async () => {
     await render('admin', state({ set_by: null, declined_by: null }))
     expect(sourceLine()).toBe('On — set here')
+    expect(w.text()).toContain('the environment or the default then decides')
+  })
+
+  it("says Clear leaves access off when the admin's own value stands on a closed instance", async () => {
+    // trinity-pm ruling on the dev path: every Clear while closed is the admin's choice.
+    await render('admin', state({ enabled: false, set_by: null, followed_by: 'private_access', declined_by: null }))
+    expect(sourceLine()).toBe('Off — set here; agents are unaffected')
+    expect(w.text()).toContain('leaves access off; private access will not turn it on again')
+    expect(w.text()).not.toContain('the environment or the default then decides')
   })
 })

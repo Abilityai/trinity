@@ -5,8 +5,11 @@ closed and off before it reopens, and only ever undoes what it did itself. It
 marks its own write in `MCP_EXTERNAL_ACCESS_SET_BY_KEY`. These pin the OSS
 side of that contract, through the composed settings router:
 
-- an admin's own write (PUT or DELETE) makes the switch theirs: the mark goes,
-  so the feature will not change their choice later;
+- an admin's own write (PUT or DELETE) makes the switch theirs: a PUT leaves
+  the feature following it as `yielded`, a Clear turns that into a decline,
+  so the feature never changes their choice later;
+- the switch and its mark move in one serialized step, so the admin's typed
+  write waits for a feature's step in progress and decides on what it wrote;
 - the mark cannot be written through the generic settings catch-all;
 - the state says who set it, so the page can say why it is on.
 """
@@ -14,6 +17,7 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -31,14 +35,38 @@ from services.platform_audit_service import platform_audit_service  # noqa: E402
 KEY = "mcp_external_access"
 
 
+class _Rows:
+    """The two settings rows, read and written through the real database."""
+
+    def __getitem__(self, key):
+        value = db.get_setting_value(key)
+        if value is None:
+            raise KeyError(key)
+        return value
+
+    def __setitem__(self, key, value):
+        db.update_settings_together((KEY, MARK), lambda current: {key: value})
+
+    def __contains__(self, key):
+        return db.get_setting_value(key) is not None
+
+
 @pytest.fixture()
-def store(monkeypatch):
-    rows: dict = {}
-    monkeypatch.setattr(db, "get_setting_value", lambda key, default=None: rows.get(key, default))
-    monkeypatch.setattr(db, "set_setting", lambda key, value, *a, **kw: rows.__setitem__(key, value))
-    monkeypatch.setattr(db, "delete_setting", lambda key, *a, **kw: rows.pop(key, None) is not None)
+def store(tmp_path, monkeypatch):
+    """A throwaway SQLite database with the real settings table: the lock the
+    switch and its mark are written under is the real one."""
+    db_file = tmp_path / "trinity-ent1421.db"
+    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    import db.connection as conn_mod
+
+    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
+    from db.engine import get_engine
+    from db.tables import metadata, system_settings
+
+    metadata.create_all(get_engine(), tables=[system_settings])
     monkeypatch.delenv("MCP_EXTERNAL_ACCESS", raising=False)
-    return rows
+    return _Rows()
 
 
 def _user(**kw):
@@ -77,12 +105,21 @@ def test_the_mark_key_is_named_in_settings_service():
 
 @pytest.mark.parametrize("enabled", [True, False])
 def test_an_admins_put_makes_the_switch_theirs(client_as, store, enabled):
-    store[KEY], store[MARK] = "true", OURS
+    """The value is the admin's; the feature keeps following it as `yielded`,
+    so it never changes their value, and their later Clear is a decline."""
+    store[KEY], store[MARK] = "true", json.dumps({"by": "private_access", "at": 12.5})
     r = client_as(_user()).put(PATH, json={"enabled": enabled})
     assert r.status_code == 200, r.text
-    assert MARK not in store
+    assert json.loads(store[MARK]) == {"yielded": "private_access", "at": 12.5}
     assert store[KEY] == ("true" if enabled else "false")
-    assert r.json()["set_by"] is None
+    assert (r.json()["set_by"], r.json()["followed_by"]) == (None, "private_access")
+
+
+def test_a_put_with_no_feature_mark_leaves_no_mark(client_as, store):
+    r = client_as(_user()).put(PATH, json={"enabled": True})
+    assert r.status_code == 200, r.text
+    assert MARK not in store and store[KEY] == "true"
+    assert (r.json()["set_by"], r.json()["followed_by"]) == (None, None)
 
 
 def test_an_admins_clear_of_the_features_on_is_a_decline_it_must_respect(client_as, store):
@@ -112,8 +149,40 @@ def test_a_decline_survives_a_second_clear_and_ends_with_the_admins_own_put(clie
     client.delete(PATH)
     assert json.loads(store[MARK]) == {"declined": "private_access"}
     r = client.put(PATH, json={"enabled": True})
-    assert MARK not in store and store[KEY] == "true"
+    assert json.loads(store[MARK]) == {"yielded": "private_access"} and store[KEY] == "true"
     assert (r.json()["set_by"], r.json()["declined_by"]) == (None, None)
+
+
+def test_a_clear_after_the_admins_own_off_while_closed_is_a_decline(client_as, store):
+    """trinity-pm ruling on the dev path: every Clear while the door is closed
+    is the admin's choice, also after their own off. Before, the Clear left no
+    mark and the next closed read turned access on (validation QDgtLvmL8Sa777qduKPz4g)."""
+    store[KEY], store[MARK] = "true", OURS
+    client = client_as(_user())
+    client.put(PATH, json={"enabled": False})
+    r = client.delete(PATH)
+    assert r.status_code == 200, r.text
+    assert KEY not in store
+    assert json.loads(store[MARK]) == {"declined": "private_access"}
+    assert (r.json()["enabled"], r.json()["declined_by"]) == (False, "private_access")
+
+
+def test_a_clear_of_an_admins_row_the_feature_follows_is_a_decline(client_as, store):
+    # The row was the admin's before the door closed; the closed read marked it `yielded`.
+    store[KEY], store[MARK] = "false", json.dumps({"yielded": "private_access", "at": 3.0})
+    r = client_as(_user()).delete(PATH)
+    assert json.loads(store[MARK]) == {"declined": "private_access"}
+    assert KEY not in store and r.json()["followed_by"] is None
+
+
+def test_the_admins_writes_leave_a_hold_or_another_features_mark_as_it_is(client_as, store):
+    hold = json.dumps({"reopening": "private_access", "at": 9.0})
+    store[MARK] = hold
+    client = client_as(_user())
+    client.put(PATH, json={"enabled": True})
+    assert store[MARK] == hold and store[KEY] == "true"
+    client.delete(PATH)
+    assert store[MARK] == hold and KEY not in store
 
 
 def test_a_refused_write_leaves_the_mark(client_as, store):
@@ -131,7 +200,8 @@ def test_the_state_says_private_access_set_it(client_as, store):
 
 def test_no_mark_reads_as_nobody(client_as, store):
     store[MARK] = "not json"
-    assert client_as(_user()).get(PATH).json()["set_by"] is None
+    body = client_as(_user()).get(PATH).json()
+    assert (body["set_by"], body["followed_by"], body["declined_by"]) == (None, None, None)
 
 
 def test_the_generic_put_cannot_write_the_mark(client_as, store):
@@ -151,3 +221,72 @@ def test_the_generic_delete_cannot_remove_the_switch_or_the_mark(client_as, stor
     assert r.status_code == 422, r.text
     assert "/api/settings/mcp-external-access" in r.json()["detail"]
     assert (store[KEY], store[MARK]) == ("true", OURS)
+
+
+# -- validation QDgtLvmL8Sa777qduKPz4g: the switch and its mark move in ONE step --
+
+def _held(store):
+    """Hold the step's lock from another thread, as a feature's on/heal/off
+    does while it writes. Returns (release, done)."""
+    entered, release, done = threading.Event(), threading.Event(), threading.Event()
+
+    def holder():
+        def decide(current):
+            entered.set()
+            release.wait(10)
+            return {KEY: "true", MARK: OURS}
+
+        db.update_settings_together((KEY, MARK), decide)
+        done.set()
+
+    threading.Thread(target=holder, daemon=True).start()
+    assert entered.wait(10)
+    return release, done
+
+
+@pytest.mark.parametrize("verb", ["put", "delete"])
+def test_the_typed_put_and_clear_wait_for_a_step_in_progress_and_then_decide_on_what_it_wrote(client_as, store, verb):
+    """The admin's typed write cannot land between a feature's check and its
+    writes: it takes the same lock, so it runs after, on the state the feature
+    left. PUT off ends with the admin's `false`; Clear with a decline."""
+    release, done = _held(store)
+    client = client_as(_user())
+    result = {}
+    t = threading.Thread(target=lambda: result.setdefault(
+        "r", client.put(PATH, json={"enabled": False}) if verb == "put" else client.delete(PATH)))
+    t.start()
+    t.join(0.5)
+    assert t.is_alive(), "the admin's write did not wait for the step holding the lock"
+    release.set()
+    t.join(10)
+    assert done.is_set() and result["r"].status_code == 200
+    if verb == "put":
+        assert store[KEY] == "false" and json.loads(store[MARK])["yielded"] == "private_access"
+    else:
+        assert KEY not in store and json.loads(store[MARK]) == {"declined": "private_access"}
+
+
+def test_a_step_reads_and_writes_as_one_so_a_second_step_decides_on_the_first_ones_writes(store):
+    seen = []
+    release, done = _held(store)
+    t = threading.Thread(target=lambda: db.update_settings_together(
+        (MARK, KEY), lambda current: seen.append(dict(current)) or {}))
+    t.start()
+    t.join(0.5)
+    assert t.is_alive() and seen == []
+    release.set()
+    t.join(10)
+    assert seen == [{KEY: "true", MARK: OURS}]
+
+
+def test_a_step_that_fails_writes_nothing(store):
+    def decide(current):
+        raise RuntimeError("decided nothing")
+
+    store[KEY] = "false"
+    with pytest.raises(RuntimeError):
+        db.update_settings_together((KEY, MARK), decide)
+    assert store[KEY] == "false" and MARK not in store
+    with pytest.raises(ValueError):
+        db.update_settings_together((KEY, MARK), lambda current: {KEY: "true", "other_key": "x"})
+    assert store[KEY] == "false"

@@ -10,7 +10,7 @@ import logging
 import os
 import re
 import httpx
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any
 from urllib.parse import urlparse
 from fastapi import APIRouter, Depends, HTTPException, Request
 from utils.public_url import public_base_url
@@ -50,6 +50,10 @@ from services import operator_intake_service, telemetry_sharing_service
 from services.settings_service import (
     MCP_EXTERNAL_ACCESS_KEY,
     MCP_EXTERNAL_ACCESS_SET_BY_KEY,
+    admin_clear_mcp_external_access,
+    admin_set_mcp_external_access,
+    mcp_external_access_mark_feature,
+    parse_mcp_external_access_mark,
     get_mcp_external_access_env_value,
     get_anthropic_api_key,
     get_github_pat,
@@ -286,30 +290,17 @@ async def delete_mcp_url(
 # External MCP access (trinity-enterprise#1101)
 # ---------------------------------------------------------------------------
 
-def _mcp_external_access_mark(field: str) -> Optional[str]:
-    """One field of the mark (ent#1421): `by`, the feature that set the switch,
-    or `declined`, the feature an admin's Clear told not to set it again.
-    None for a person, for nobody, or for a mark that does not parse."""
-    try:
-        mark = json.loads(db.get_setting_value(MCP_EXTERNAL_ACCESS_SET_BY_KEY) or "null")
-    except (TypeError, ValueError):
-        return None
-    value = mark.get(field) if isinstance(mark, dict) else None
-    return value if isinstance(value, str) and value else None
-
-
-def _mcp_external_access_set_by() -> Optional[str]:
-    """The feature that set the switch (ent#1421), or None: a person, or nobody."""
-    return _mcp_external_access_mark("by")
-
-
 def _mcp_external_access_state(request: Request) -> Dict[str, Any]:
     enabled, source = settings_service.is_mcp_external_access_enabled()
+    # ent#1421: who set it when not a person (`set_by`), which feature follows
+    # it now so a Clear is a decline (`followed_by`), and a decline in force.
+    mark = parse_mcp_external_access_mark(db.get_setting_value(MCP_EXTERNAL_ACCESS_SET_BY_KEY))
     return {
         "enabled": enabled,
         "source": source,
-        "set_by": _mcp_external_access_set_by(),
-        "declined_by": _mcp_external_access_mark("declined"),
+        "set_by": mcp_external_access_mark_feature(mark, "by"),
+        "followed_by": mcp_external_access_mark_feature(mark, "by", "yielded"),
+        "declined_by": mcp_external_access_mark_feature(mark, "declined"),
         "env_value": get_mcp_external_access_env_value(),
         "advertised_url": resolve_mcp_url(request),
         "raw_port_bind_address": os.getenv("MCP_BIND_ADDRESS", "").strip() or None,
@@ -360,8 +351,8 @@ async def update_mcp_external_access(
     """
     assert_admin(current_user)
 
-    db.set_setting(MCP_EXTERNAL_ACCESS_KEY, "true" if body.enabled else "false")
-    db.delete_setting(MCP_EXTERNAL_ACCESS_SET_BY_KEY)   # ent#1421: now the admin's choice
+    # ent#1421: the value and the mark move in one serialized step.
+    admin_set_mcp_external_access(body.enabled)
     await _audit_mcp_external_access(request, current_user, "set", body.enabled)
     return _mcp_external_access_state(request)
 
@@ -375,13 +366,9 @@ async def delete_mcp_external_access(
     (off), decides. Admin-only, audit-logged when a row was removed."""
     assert_admin(current_user)
 
-    # ent#1421, trinity-pm ruling (b): clearing a value a feature set is the
-    # admin's choice that the feature must not make again. The mark becomes a
-    # decline the feature reads and respects; only the admin's own PUT ends it.
-    # With no feature's mark, Clear leaves no mark (a decline already there stays).
-    by = _mcp_external_access_set_by()
-    if by:
-        db.set_setting(MCP_EXTERNAL_ACCESS_SET_BY_KEY, json.dumps({"declined": by}))
-    if db.delete_setting(MCP_EXTERNAL_ACCESS_KEY):
+    # ent#1421, trinity-pm rulings: a Clear while a feature set or follows the
+    # switch is the admin's choice the feature must not undo; the mark becomes
+    # a decline, in the same serialized step as the row.
+    if admin_clear_mcp_external_access():
         await _audit_mcp_external_access(request, current_user, "clear")
     return _mcp_external_access_state(request)

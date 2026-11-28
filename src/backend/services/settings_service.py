@@ -131,6 +131,13 @@ MCP_EXTERNAL_ACCESS_ENV = "MCP_EXTERNAL_ACCESS"
 # which the feature reads as "do not turn it on again" until that PUT. Neither
 # the switch nor the mark is written or deleted through the generic catch-all.
 MCP_EXTERNAL_ACCESS_SET_BY_KEY = "mcp_external_access_set_by"
+# The mark's roles. `by`: the feature set the switch. `yielded`: the feature
+# follows the switch but the value is the admin's (their PUT, or a row they
+# had already written). `declined`: the admin cleared while the feature
+# followed it, and the feature must not turn it on again. A feature may keep
+# roles of its own beside these (a hold while it reopens, a fence time `at`);
+# the admin's writes leave those as they are.
+MCP_EXTERNAL_ACCESS_ROLES = ("by", "yielded", "declined")
 
 TEMPLATE_REGISTRY_URL_KEY = "template_registry_url"
 TEMPLATE_REGISTRY_ENABLED_KEY = "template_registry_enabled"
@@ -1453,6 +1460,76 @@ def get_mcp_external_access_env_value() -> Optional[str]:
     Settings page can say an environment value exists even where the Settings
     row overrides it."""
     return os.getenv(MCP_EXTERNAL_ACCESS_ENV)
+
+
+def parse_mcp_external_access_mark(raw: Optional[str]) -> Optional[dict]:
+    """The mark as a dict, or None: no mark, or one that does not parse (ent#1421)."""
+    try:
+        mark = json.loads(raw) if raw else None
+    except (TypeError, ValueError):
+        return None
+    return mark if isinstance(mark, dict) else None
+
+
+def mcp_external_access_mark_feature(mark: Optional[dict], *roles: str) -> Optional[str]:
+    """The feature named under the first of `roles` the mark carries, or None."""
+    for role in roles:
+        value = (mark or {}).get(role)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def update_mcp_external_access(decide):
+    """The switch and its mark, read, decided and written as ONE serialized
+    step (trinity-enterprise#1421): `decide({key: value or None})` returns the
+    writes. Every writer of either key goes through here (the typed PUT and
+    Clear below, and a feature that follows the switch), so no reader or write
+    can land between a mark and the switch it describes, in any worker."""
+    return db.update_settings_together(
+        (MCP_EXTERNAL_ACCESS_KEY, MCP_EXTERNAL_ACCESS_SET_BY_KEY), decide)
+
+
+def _mcp_external_access_mark_after(mark: Optional[dict], role: str, feature: str) -> str:
+    kept = {k: v for k, v in (mark or {}).items() if k == "at"}
+    return json.dumps({**kept, role: feature})
+
+
+def admin_set_mcp_external_access(enabled: bool) -> None:
+    """The admin's typed PUT: the value is theirs. A feature that follows the
+    switch (it set it, follows it, or was declined) keeps following it as
+    `yielded`, so the admin's later Clear is still read as their choice."""
+    def decide(current):
+        writes = {MCP_EXTERNAL_ACCESS_KEY: "true" if enabled else "false"}
+        mark = parse_mcp_external_access_mark(current[MCP_EXTERNAL_ACCESS_SET_BY_KEY])
+        feature = mcp_external_access_mark_feature(mark, *MCP_EXTERNAL_ACCESS_ROLES)
+        if feature:
+            writes[MCP_EXTERNAL_ACCESS_SET_BY_KEY] = _mcp_external_access_mark_after(mark, "yielded", feature)
+        return writes
+
+    update_mcp_external_access(decide)
+
+
+def admin_clear_mcp_external_access() -> bool:
+    """The admin's typed Clear. True when a row was removed. Where a feature
+    set or follows the switch, the Clear is the admin's choice that the
+    feature must not undo (trinity-pm rulings b and dev-path): the mark becomes
+    `declined`, which only the admin's own PUT ends."""
+    removed = []
+
+    def decide(current):
+        writes = {}
+        if current[MCP_EXTERNAL_ACCESS_KEY] is not None:
+            writes[MCP_EXTERNAL_ACCESS_KEY] = None
+            removed.append(True)
+        mark = parse_mcp_external_access_mark(current[MCP_EXTERNAL_ACCESS_SET_BY_KEY])
+        feature = mcp_external_access_mark_feature(mark, "by", "yielded")
+        if feature:
+            writes[MCP_EXTERNAL_ACCESS_SET_BY_KEY] = json.dumps({"declined": feature})
+        return writes
+
+    update_mcp_external_access(decide)
+    return bool(removed)
 
 
 def get_ops_setting(key: str, as_type: type = str):
