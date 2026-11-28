@@ -34,6 +34,19 @@ export const PATH_SCRATCH = 'Start from scratch'
 export const OPENING =
   "Hi, I'm Trinity's assistant 👋\n\nLet's get **an agent of your own** working in a few minutes. Where are you starting from?"
 
+/**
+ * trinity-enterprise#1419: the opening with one short line naming the core
+ * agents already on the Grid, before the first question (which still closes
+ * it). Names it does not know are left out; with none it is `OPENING` itself.
+ */
+export function openingWith(core = []) {
+  const roles = coreList(core).map((n) => CORE_AGENT_ROLES[n]).filter(Boolean)
+  if (!roles.length) return OPENING
+  const list = roles.length === 1 ? roles[0] : `${roles.slice(0, -1).join(', ')} and ${roles[roles.length - 1]}`
+  return OPENING.replace(' Where are you starting from?',
+    ` Your ${list} ${roles.length === 1 ? 'is' : 'are'} already on the Grid. Where are you starting from?`)
+}
+
 /** The one question, as the panel's starter group: two buttons and nothing else. */
 export const OPENING_GROUP = Object.freeze({
   heading: 'Where are you starting from?',

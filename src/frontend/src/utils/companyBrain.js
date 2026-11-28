@@ -46,9 +46,16 @@ function notesWords(n) {
  * entry: "Already on your team: Cornelius, your company brain".
  */
 export function teamLabel(members = []) {
-  const parts = (members || []).filter((m) => m?.name && m?.role).map((m) => `${m.name}, your ${m.role}`)
+  // ent#1419: since ent#1416 the screens title the pair by role, so a name that
+  // is its role is said once ("your Chief of Staff"), never "Chief of Staff,
+  // your Chief of Staff".
+  const parts = (members || []).filter((m) => m?.name && m?.role)
+    .map((m) => (m.name.trim().toLowerCase() === m.role.trim().toLowerCase() ? `your ${m.name}` : `${m.name}, your ${m.role}`))
   if (!parts.length) return ''
-  const list = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join('; ')}; and ${parts[parts.length - 1]}`
+  const sep = parts.some((p) => p.includes(',')) ? '; ' : ', '
+  const list = parts.length === 1 ? parts[0]
+    : parts.length === 2 && sep === ', ' ? `${parts[0]} and ${parts[1]}`
+      : `${parts.slice(0, -1).join(sep)}${sep}and ${parts[parts.length - 1]}`
   return `Already on your team: ${list}`
 }
 

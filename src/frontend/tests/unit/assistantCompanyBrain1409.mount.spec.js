@@ -24,6 +24,7 @@ let runStatus
 let seeded
 let brainDelay   // ms before /api/onboarding/brain answers (0: at once)
 let taskFails    // the task route refuses
+let titles       // ent#1419: the labels the screens show (null: the seeded names)
 
 vi.mock('@/api', () => {
   const respond = (method, url, body, config) => {
@@ -54,7 +55,7 @@ vi.mock('@/api', () => {
     if (url === `/api/enterprise/assistant/runs/${OWN}/exec-own-1`) return { status: 'success', ended: true, ok: true }
     if (url === '/api/agents') {
       return [{ name: 'trinity-system', status: 'running', is_system: true }, { name: OWN, status: 'running' },
-        ...seeded.map((name) => ({ name, status: 'running', ...(name === BRAIN ? { display_label: 'Cornelius' } : name === CHIEF ? { display_label: 'Corbin' } : {}) }))]
+        ...seeded.map((name) => ({ name, status: 'running', ...((titles || {})[name] ? { display_label: titles[name] } : name === BRAIN ? { display_label: 'Cornelius' } : name === CHIEF ? { display_label: 'Corbin' } : {}) }))]
     }
     if (url === '/api/agents/autonomy-status') return {}
     return {}
@@ -119,6 +120,7 @@ describe('the company brain (ent#1409)', () => {
     runStatus = 'success'
     brainDelay = 0
     taskFails = false
+    titles = null
     route.path = '/'
     wrapper = mount(AssistantWidget, { attachTo: document.body, global: { stubs: { HelpChatWidget: { template: '<div />' } } } })
     store = useAssistantStore()
@@ -155,6 +157,17 @@ describe('the company brain (ent#1409)', () => {
       expect(card.text()).toContain("you don't type anything")
       expect(card.text()).toContain('give it a meeting transcript or an email, tell it your name')
       expect(card.findAll('button').map((b) => b.text())).toEqual(['Set it up', 'Not now'])
+    })
+
+    // ent#1419: since #1416 the screens title the pair by role, and the card read
+    // "Chief of Staff, your Chief of Staff; and Company Brain, your company brain".
+    it('names each agent once when its title is its role (ent#1419)', async () => {
+      titles = { [CHIEF]: 'Chief of Staff', [BRAIN]: 'Company Brain' }
+      await store.refreshFleet()
+      await firstResult()
+      const [card] = brainCards(wrapper)
+      expect(card.text()).toContain('Already on your team: your Chief of Staff and your Company Brain')
+      expect(card.text()).not.toMatch(/Chief of Staff, your Chief of Staff|Company Brain, your company brain/i)
     })
 
     it('is not offered on a later result', async () => {
@@ -378,5 +391,11 @@ describe('the offer card names a team, not one agent (ent#1409, ent#1416)', () =
     expect(teamLabel([{ name: 'Corbin', role: 'Chief of Staff' }, { name: 'Cornelius', role: 'company brain' }]))
       .toBe('Already on your team: Corbin, your Chief of Staff; and Cornelius, your company brain')
     expect(teamLabel([])).toBe('')
+  })
+  it('a title that is the role is said once (ent#1419)', () => {
+    expect(teamLabel([{ name: 'Chief of Staff', role: 'Chief of Staff' }, { name: 'Company Brain', role: 'company brain' }]))
+      .toBe('Already on your team: your Chief of Staff and your Company Brain')
+    expect(teamLabel([{ name: 'Corbin', role: 'Chief of Staff' }, { name: 'Company Brain', role: 'company brain' }]))
+      .toBe('Already on your team: Corbin, your Chief of Staff; and your Company Brain')
   })
 })
