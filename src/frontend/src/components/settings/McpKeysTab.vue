@@ -41,7 +41,9 @@
       </p>
       <div v-if="isAdmin && externalAccess.source === 'settings'" class="flex items-center gap-3">
         <BaseButton variant="secondary" size="sm" :disabled="externalAccessBusy" @click="clearExternalAccess">Clear</BaseButton>
-        <span class="text-xs scope-hint">Removes the value saved here; the environment or the default then decides.</span>
+        <span class="text-xs scope-hint">{{ externalAccess.set_by
+          ? `Turns it off; ${externalAccessSetByLabel} will not turn it on again unless you turn it on here.`
+          : 'Removes the value saved here; the environment or the default then decides.' }}</span>
       </div>
       <p v-if="externalAccessError" class="text-sm text-status-danger-700 dark:text-status-danger-400">{{ externalAccessError }}</p>
     </div>
@@ -590,11 +592,18 @@ const externalAccessRetrying = ref(false)
 
 const mcpServerUrl = computed(() => externalAccess.value?.advertised_url || '')
 
+const FEATURE_LABELS = { private_access: 'private access' }
+const featureLabel = (name) => FEATURE_LABELS[name] || String(name || '').replace(/_/g, ' ')
+const externalAccessSetByLabel = computed(() => featureLabel(externalAccess.value?.set_by))
+
 const externalAccessSourceText = computed(() => {
   const s = externalAccess.value
   if (!s) return ''
+  // ent#1421: a feature that set the switch for its own reason says so.
+  if (s.enabled && s.set_by) return `On — turned on by ${externalAccessSetByLabel.value} while this instance is closed`
   if (s.enabled) return 'On — set here'
   if (s.source === 'settings') return 'Off — set here; agents are unaffected'
+  if (s.declined_by) return `Off — cleared here; ${featureLabel(s.declined_by)} will not turn it on again unless you turn it on here`
   return 'Off — default for a fresh install; agents are unaffected'
 })
 

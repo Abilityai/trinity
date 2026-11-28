@@ -286,14 +286,21 @@ async def delete_mcp_url(
 # External MCP access (trinity-enterprise#1101)
 # ---------------------------------------------------------------------------
 
-def _mcp_external_access_set_by() -> Optional[str]:
-    """The feature that set the switch (ent#1421), or None: a person, or nobody."""
+def _mcp_external_access_mark(field: str) -> Optional[str]:
+    """One field of the mark (ent#1421): `by`, the feature that set the switch,
+    or `declined`, the feature an admin's Clear told not to set it again.
+    None for a person, for nobody, or for a mark that does not parse."""
     try:
         mark = json.loads(db.get_setting_value(MCP_EXTERNAL_ACCESS_SET_BY_KEY) or "null")
     except (TypeError, ValueError):
         return None
-    by = mark.get("by") if isinstance(mark, dict) else None
-    return by if isinstance(by, str) and by else None
+    value = mark.get(field) if isinstance(mark, dict) else None
+    return value if isinstance(value, str) and value else None
+
+
+def _mcp_external_access_set_by() -> Optional[str]:
+    """The feature that set the switch (ent#1421), or None: a person, or nobody."""
+    return _mcp_external_access_mark("by")
 
 
 def _mcp_external_access_state(request: Request) -> Dict[str, Any]:
@@ -302,6 +309,7 @@ def _mcp_external_access_state(request: Request) -> Dict[str, Any]:
         "enabled": enabled,
         "source": source,
         "set_by": _mcp_external_access_set_by(),
+        "declined_by": _mcp_external_access_mark("declined"),
         "env_value": get_mcp_external_access_env_value(),
         "advertised_url": resolve_mcp_url(request),
         "raw_port_bind_address": os.getenv("MCP_BIND_ADDRESS", "").strip() or None,
@@ -367,7 +375,13 @@ async def delete_mcp_external_access(
     (off), decides. Admin-only, audit-logged when a row was removed."""
     assert_admin(current_user)
 
-    db.delete_setting(MCP_EXTERNAL_ACCESS_SET_BY_KEY)   # ent#1421: now the admin's choice
+    # ent#1421, trinity-pm ruling (b): clearing a value a feature set is the
+    # admin's choice that the feature must not make again. The mark becomes a
+    # decline the feature reads and respects; only the admin's own PUT ends it.
+    # With no feature's mark, Clear leaves no mark (a decline already there stays).
+    by = _mcp_external_access_set_by()
+    if by:
+        db.set_setting(MCP_EXTERNAL_ACCESS_SET_BY_KEY, json.dumps({"declined": by}))
     if db.delete_setting(MCP_EXTERNAL_ACCESS_KEY):
         await _audit_mcp_external_access(request, current_user, "clear")
     return _mcp_external_access_state(request)

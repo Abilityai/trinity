@@ -85,11 +85,35 @@ def test_an_admins_put_makes_the_switch_theirs(client_as, store, enabled):
     assert r.json()["set_by"] is None
 
 
-def test_an_admins_delete_makes_the_switch_theirs(client_as, store):
+def test_an_admins_clear_of_the_features_on_is_a_decline_it_must_respect(client_as, store):
+    """trinity-pm ruling (b): Clear while the feature's `true` stands is the
+    admin's choice. Access goes off, and the mark becomes a decline, so the
+    feature does not bring it back; only the admin turning it on by hand does."""
     store[KEY], store[MARK] = "true", OURS
     r = client_as(_user()).delete(PATH)
     assert r.status_code == 200, r.text
-    assert MARK not in store and KEY not in store
+    assert KEY not in store
+    assert json.loads(store[MARK]) == {"declined": "private_access"}
+    body = r.json()
+    assert (body["enabled"], body["set_by"], body["declined_by"]) == (False, None, "private_access")
+
+
+def test_a_clear_with_no_feature_mark_writes_no_mark(client_as, store):
+    store[KEY] = "false"
+    r = client_as(_user()).delete(PATH)
+    assert r.status_code == 200, r.text
+    assert KEY not in store and MARK not in store
+    assert r.json()["declined_by"] is None
+
+
+def test_a_decline_survives_a_second_clear_and_ends_with_the_admins_own_put(client_as, store):
+    store[MARK] = json.dumps({"declined": "private_access"})
+    client = client_as(_user())
+    client.delete(PATH)
+    assert json.loads(store[MARK]) == {"declined": "private_access"}
+    r = client.put(PATH, json={"enabled": True})
+    assert MARK not in store and store[KEY] == "true"
+    assert (r.json()["set_by"], r.json()["declined_by"]) == (None, None)
 
 
 def test_a_refused_write_leaves_the_mark(client_as, store):
@@ -114,3 +138,16 @@ def test_the_generic_put_cannot_write_the_mark(client_as, store):
     r = client_as(_user()).put(f"/api/settings/{MARK}", json={"value": OURS})
     assert r.status_code == 422
     assert MARK not in store
+
+
+@pytest.mark.parametrize("key", [KEY, MARK])
+def test_the_generic_delete_cannot_remove_the_switch_or_the_mark(client_as, store, key):
+    """Validation WnQ8teRBZzxbQK2wgTJXXQ: deleting the mark alone while the
+    feature's `true` stood made that `true` read as the admin's, so a reopen
+    turned nothing off and the door opened with access on. Deleting the switch
+    alone bypassed the typed route's audit row. Both go through the typed route."""
+    store[KEY], store[MARK] = "true", OURS
+    r = client_as(_user()).delete(f"/api/settings/{key}")
+    assert r.status_code == 422, r.text
+    assert "/api/settings/mcp-external-access" in r.json()["detail"]
+    assert (store[KEY], store[MARK]) == ("true", OURS)

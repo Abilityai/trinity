@@ -126,8 +126,10 @@ MCP_EXTERNAL_ACCESS_ENV = "MCP_EXTERNAL_ACCESS"
 # trinity-enterprise#1421: who set the switch, when it was not a person. A JSON
 # `{"by": "<feature>"}` written next to the switch by a feature that turns it
 # on for its own reason, so that feature can undo exactly what it did and
-# nothing else. Any write through the typed route clears it: the choice is
-# then the admin's. Never written through the generic catch-all.
+# nothing else. The admin's PUT clears it: the choice is then the admin's. The
+# admin's Clear of a feature's value turns it into `{"declined": "<feature>"}`,
+# which the feature reads as "do not turn it on again" until that PUT. Neither
+# the switch nor the mark is written or deleted through the generic catch-all.
 MCP_EXTERNAL_ACCESS_SET_BY_KEY = "mcp_external_access_set_by"
 
 TEMPLATE_REGISTRY_URL_KEY = "template_registry_url"
