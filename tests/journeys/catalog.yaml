@@ -455,3 +455,22 @@ journeys:
     # No catalog invariant covers "a seeded agent's readiness is read from the
     # agent, never guessed" yet — an empty list, not an invented id.
     invariants: []
+
+  - id: J26
+    # ent#1420 (plan ent#1418) — "private-access-self-serve". `built: false`:
+    # the enterprise unit tests prove the routes over a faked gateway
+    # (test_1420_private_access.py) and the mount proves the offer, the steps
+    # and the close gate (privateAccess1420.mount.spec.js); neither is a real
+    # share accepted from an outside Tailscale account and a door that then
+    # answers nothing from the internet. Needs the pool's verbs (#1418 Step 0).
+    issue: "abilityai/trinity-enterprise#1420"
+    promise: "I make my instance private in a few clicks: after I install Tailscale and accept one invitation, it answers only to my devices, and I can reopen it from Settings."
+    actor: user
+    lanes: [local]
+    tier: live-stack
+    harness: tests/journeys/test_j26_private_access_self_serve_journey.py
+    built: false
+    owner: trinity
+    # No catalog invariant covers "a state shown is read from the gateway's
+    # record, never kept" yet — an empty list, not an invented id.
+    invariants: []
