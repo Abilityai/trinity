@@ -133,11 +133,15 @@ MCP_EXTERNAL_ACCESS_ENV = "MCP_EXTERNAL_ACCESS"
 MCP_EXTERNAL_ACCESS_SET_BY_KEY = "mcp_external_access_set_by"
 # The mark's roles. `by`: the feature set the switch. `yielded`: the feature
 # follows the switch but the value is the admin's (their PUT, or a row they
-# had already written). `declined`: the admin cleared while the feature
-# followed it, and the feature must not turn it on again. A feature may keep
+# had already written). `pending`: the feature follows the switch and will
+# set it once its source settles (a close this instance started that is still
+# finishing). `declined`: the admin cleared while the feature followed it, and
+# the feature must not turn it on again. A feature may keep
 # fields of its own beside the role (a hold while it reopens, a fence time
 # `at`); the admin's PUT changes the role only and leaves those as they are.
-MCP_EXTERNAL_ACCESS_ROLES = ("by", "yielded", "declined")
+MCP_EXTERNAL_ACCESS_ROLES = ("by", "yielded", "pending", "declined")
+# The roles under which a feature follows the switch: a Clear is then a decline.
+MCP_EXTERNAL_ACCESS_FOLLOWING = ("by", "yielded", "pending")
 
 TEMPLATE_REGISTRY_URL_KEY = "template_registry_url"
 TEMPLATE_REGISTRY_ENABLED_KEY = "template_registry_enabled"
@@ -1498,27 +1502,29 @@ def _mcp_external_access_mark_after(mark: Optional[dict], role: str, feature: st
 
 # trinity-enterprise#1421: a feature that follows the switch may need to read
 # its own source first, so an admin's typed write lands on a mark that says
-# what the feature would have done (a door closed somewhere this instance has
-# not looked yet). Each reader is an async callable; it takes the same
-# serialized step as everyone else. Bounded and best-effort: a reader that
-# fails or is slow never blocks the admin's write.
-MCP_EXTERNAL_ACCESS_READ_TIMEOUT_SECONDS = 8.0
+# what the feature would have done (a close this instance started that
+# finished while nobody was looking). Each reader is an async callable taking
+# the admin whose write it runs before (the actor of any change it makes); it
+# decides itself whether to read at all, and takes the same serialized step
+# as everyone else. Bounded and best-effort: a reader that fails or is slow
+# never blocks the admin's write.
+MCP_EXTERNAL_ACCESS_READ_TIMEOUT_SECONDS = 3.0
 _mcp_external_access_readers: list = []
 
 
 def register_mcp_external_access_reader(read) -> None:
-    """Register `read()` (async) to run before the admin's typed PUT and Clear."""
+    """Register `read(actor)` (async) to run before the admin's typed PUT and Clear."""
     if read not in _mcp_external_access_readers:
         _mcp_external_access_readers.append(read)
 
 
-async def read_mcp_external_access_followers() -> None:
-    """Run every registered reader, each bounded. Never raises."""
+async def read_mcp_external_access_followers(actor=None) -> None:
+    """Run every registered reader for `actor`'s write, each bounded. Never raises."""
     import asyncio
 
     for read in list(_mcp_external_access_readers):
         try:
-            await asyncio.wait_for(read(), MCP_EXTERNAL_ACCESS_READ_TIMEOUT_SECONDS)
+            await asyncio.wait_for(read(actor), MCP_EXTERNAL_ACCESS_READ_TIMEOUT_SECONDS)
         except Exception:  # noqa: BLE001 - the admin's write goes ahead
             logger.warning("external MCP access: a follower could not read its source first", exc_info=True)
 
@@ -1551,7 +1557,7 @@ def admin_clear_mcp_external_access() -> bool:
             writes[MCP_EXTERNAL_ACCESS_KEY] = None
             removed.append(True)
         mark = parse_mcp_external_access_mark(current[MCP_EXTERNAL_ACCESS_SET_BY_KEY])
-        feature = mcp_external_access_mark_feature(mark, "by", "yielded")
+        feature = mcp_external_access_mark_feature(mark, *MCP_EXTERNAL_ACCESS_FOLLOWING)
         if feature:
             writes[MCP_EXTERNAL_ACCESS_SET_BY_KEY] = json.dumps({"declined": feature})
         return writes

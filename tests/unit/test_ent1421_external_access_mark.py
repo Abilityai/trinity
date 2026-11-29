@@ -219,7 +219,7 @@ def test_a_registered_follower_reads_before_the_admins_write_and_the_write_lands
     read writes its `on` first, so the admin's Clear (or PUT) is read as theirs."""
     seen = []
 
-    async def read():
+    async def read(actor):
         seen.append(db.get_setting_value(KEY))
         reader.update_mcp_external_access(lambda c: {KEY: "true", MARK: OURS})
 
@@ -235,7 +235,7 @@ def test_a_registered_follower_reads_before_the_admins_write_and_the_write_lands
 def test_a_refused_write_reads_nothing(client_as, store, reader):
     calls = []
 
-    async def read():
+    async def read(actor):
         calls.append(1)
 
     reader.register_mcp_external_access_reader(read)
@@ -246,10 +246,10 @@ def test_a_refused_write_reads_nothing(client_as, store, reader):
 def test_a_follower_that_fails_or_hangs_never_blocks_the_admins_write(client_as, store, reader, monkeypatch):
     import asyncio
 
-    async def boom():
+    async def boom(actor):
         raise RuntimeError("gateway down")
 
-    async def hang():
+    async def hang(actor):
         await asyncio.sleep(30)
 
     monkeypatch.setattr(reader, "MCP_EXTERNAL_ACCESS_READ_TIMEOUT_SECONDS", 0.05)
@@ -365,3 +365,51 @@ def test_a_step_that_fails_writes_nothing(store):
     with pytest.raises(ValueError):
         db.update_settings_together((KEY, MARK), lambda current: {KEY: "true", "other_key": "x"})
     assert store[KEY] == "false"
+
+
+# -- round five (k5boK1TRvK_HA6i-IlB_eA): `pending`, the actor, the bound --
+
+PENDING = json.dumps({"pending": "private_access", "at": 9.0})
+
+
+def test_a_clear_while_a_feature_is_pending_is_a_decline(client_as, store):
+    """A close this instance started is still `closing`: the feature follows
+    the switch already, so the admin's Clear is a decline it must respect."""
+    store[MARK] = PENDING
+    r = client_as(_user()).delete(PATH)
+    assert r.status_code == 200, r.text
+    assert r.json()["declined_by"] == "private_access"
+    assert json.loads(store[MARK]) == {"declined": "private_access"} and KEY not in store
+
+
+def test_a_put_while_a_feature_is_pending_makes_the_value_the_admins(client_as, store):
+    store[MARK] = PENDING
+    r = client_as(_user()).put(PATH, json={"enabled": False})
+    assert r.status_code == 200, r.text
+    assert json.loads(store[MARK]) == {"yielded": "private_access", "at": 9.0}
+    assert store[KEY] == "false"
+
+
+def test_the_state_says_a_pending_feature_follows_the_switch(client_as, store):
+    store[MARK] = PENDING
+    body = client_as(_user()).get(PATH).json()
+    assert body["followed_by"] == "private_access" and body["set_by"] is None and body["enabled"] is False
+
+
+@pytest.mark.parametrize("verb", ["put", "delete"])
+def test_a_follower_is_told_which_admin_is_writing(client_as, store, reader, verb):
+    """The audit row for a change the read causes names the admin whose write caused it."""
+    seen = []
+
+    async def read(actor):
+        seen.append(getattr(actor, "username", None))
+
+    reader.register_mcp_external_access_reader(read)
+    client = client_as(_user(username="ada"))
+    r = client.delete(PATH) if verb == "delete" else client.put(PATH, json={"enabled": True})
+    assert r.status_code == 200, r.text
+    assert seen == ["ada"]
+
+
+def test_the_read_before_the_admins_write_is_bounded_at_three_seconds(reader):
+    assert 0 < reader.MCP_EXTERNAL_ACCESS_READ_TIMEOUT_SECONDS <= 3.0
