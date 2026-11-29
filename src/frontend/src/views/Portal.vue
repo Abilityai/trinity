@@ -3303,25 +3303,23 @@ let asksTimer = null
 // Workspace pays nothing (#3058's landing cost is untouched).
 // trinity-enterprise#1226: past the fast phase, keep one quiet read a minute
 // up to `SETUP_SLOW_POLL_CEILING_MS`, so a failure filed after the fast phase
-// still turns the line to "the team has been told". The slow phase ends at once
-// when the roster says stalled or the flag clears. The two phases never run
-// together, so they share one timer.
+// still turns the line to "the team has been told". It reads nothing while the
+// roster says stalled (the answer it waits for) and ends when the flag clears
+// or the window closes. The two phases never run together, so they share one
+// timer.
 const SETUP_POLL_MS = 3000
 const setupOverdue = ref(false)
 let setupPollTimer = null
-let setupPollSlow = false
 let setupPollStartedAt = 0
 let setupRefreshing = false
 
 function stopSetupPoll() {
   clearInterval(setupPollTimer)
   setupPollTimer = null
-  setupPollSlow = false
 }
 
-function runSetupPoll(tick, everyMs, slow) {
+function runSetupPoll(tick, everyMs) {
   stopSetupPoll()
-  setupPollSlow = slow
   setupPollTimer = setInterval(tick, everyMs)
 }
 
@@ -3337,7 +3335,7 @@ function tickSetupPoll() {
   if (verdict !== 'poll') {
     stopSetupPoll()
     setupOverdue.value = verdict === 'slow' || verdict === 'overdue'
-    if (verdict === 'slow' && !store.agentSetupStalled) runSetupPoll(tickSlowSetupPoll, SETUP_SLOW_POLL_MS, true)
+    if (verdict === 'slow') runSetupPoll(tickSlowSetupPoll, SETUP_SLOW_POLL_MS)
     return
   }
   refreshSetupRoster()
@@ -3345,10 +3343,15 @@ function tickSetupPoll() {
 
 function tickSlowSetupPoll() {
   const verdict = setupPollVerdict({ pending: store.agentSetupPending, elapsedMs: Date.now() - setupPollStartedAt })
-  if (verdict !== 'slow' || store.agentSetupStalled) {
+  if (verdict !== 'slow') {
     stopSetupPoll()
     return
   }
+  // The one stalled guard: while the roster says stalled there is nothing to
+  // wait for, so nothing is read. The timer keeps its place, so a roster that
+  // turns un-stalled again (a re-acceptance, whose row belongs to the earlier
+  // one) is read again within a minute and a new failure still reaches the page.
+  if (store.agentSetupStalled) return
   refreshSetupRoster()
 }
 
@@ -3360,13 +3363,8 @@ watch(() => store.agentSetupPending, (pending) => {
   }
   if (setupPollTimer || setupOverdue.value) return
   setupPollStartedAt = Date.now()
-  runSetupPoll(tickSetupPoll, SETUP_POLL_MS, false)
+  runSetupPoll(tickSetupPoll, SETUP_POLL_MS)
 }, { immediate: true })
-// The slow phase stops the moment the roster says stalled; the fast phase
-// keeps its own timing.
-watch(() => store.agentSetupStalled, (stalled) => {
-  if (stalled && setupPollSlow) stopSetupPoll()
-})
 onBeforeUnmount(stopSetupPoll)
 
 // A member's progress card flipping its assistant_ready step (the progress WS

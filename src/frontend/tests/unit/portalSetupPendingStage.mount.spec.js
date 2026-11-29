@@ -14,7 +14,8 @@
  * roster once a minute, up to 30 minutes, so a failure filed after the fast
  * poll ended still reaches the page. When the roster says the set-up is
  * stalled (the team has been told), the line says so at once and the slow
- * poll stops; otherwise the overdue line promises nothing.
+ * poll reads nothing while that holds; otherwise the overdue line promises
+ * nothing.
  *
  * `Portal.vue` mounted for real (shallow — the harness of
  * `portalAgentLandingStage.mount.spec.js`).
@@ -214,6 +215,32 @@ describe('trinity-enterprise#1226 stalled, and the slow poll', () => {
     await vi.advanceTimersByTimeAsync(10 * MIN)
     expect(store.refreshRoster.mock.calls.length).toBe(settled)
     expect(store.fetchRoster).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads nothing while stalled, and reads again once the roster is no longer stalled', async () => {
+    // A re-acceptance: the row filed for the earlier one no longer counts, so
+    // another read (the share event, the progress watcher) turns stalled off
+    // while the member still waits. A failure filed for the new acceptance
+    // must still reach the open page.
+    const state = { stalled: true }
+    const w = await boot({ refresh: async () => { store.agentSetupStalled = state.stalled } })
+    await vi.advanceTimersByTimeAsync(3 * MIN + 1000)
+    const fast = store.refreshRoster.mock.calls.length
+    await vi.advanceTimersByTimeAsync(5 * MIN)
+    expect(store.refreshRoster.mock.calls.length).toBe(fast)
+    state.stalled = false
+    store.agentSetupStalled = false
+    await flushPromises()
+    expect(stageLine(w).text()).toBe('This is taking longer than usual.')
+    await vi.advanceTimersByTimeAsync(MIN)
+    expect(store.refreshRoster.mock.calls.length).toBe(fast + 1)
+    state.stalled = true // the new acceptance's failure is filed
+    await vi.advanceTimersByTimeAsync(MIN)
+    await flushPromises()
+    expect(stageLine(w).text()).toBe("We couldn't set up your assistant yet — the team has been told.")
+    const settled = store.refreshRoster.mock.calls.length
+    await vi.advanceTimersByTimeAsync(5 * MIN)
+    expect(store.refreshRoster.mock.calls.length).toBe(settled)
   })
 
   it('the slow poll stops at 30 minutes', async () => {
