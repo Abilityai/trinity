@@ -53,6 +53,7 @@ re-check each fact on the new version:
 * an agent's rules are OpenCode's defaults, then config ``permission``, then
   the agent's own, and the last matching rule wins; a session's stored rules
   are merged after the agent's on every tool call;
+* a command whose name contains a colon may not be the configured one;
 * a command's ``agent`` and ``model`` override ``--agent`` / ``-m``, and a
   command's ``!`…``` blocks run through a shell with no permission check,
   looked for after the arguments are put into the template;
@@ -754,6 +755,12 @@ def check_sources(
     if data_dir:
         _check_auth(data_dir)
         _check_database(data_dir, session_id)
+    if bash_denied and command_name and ":" in command_name:
+        # Trinity checks the text of a command whose name has no colon.
+        _refuse(
+            f"the command {_shown(command_name)}",
+            "has a name that contains a colon, while the shell is denied for this turn",
+        )
     if bash_denied and command_name:
         template, arguments = command_template or "", command_args or ""
         if (SHELL_BLOCK_RE.search(template) or SHELL_BLOCK_RE.search(arguments)

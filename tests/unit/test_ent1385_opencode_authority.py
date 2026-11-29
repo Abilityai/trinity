@@ -869,6 +869,22 @@ async def test_a_shell_block_made_by_the_arguments_is_refused(spawn, monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_a_colon_named_command_is_refused_while_bash_is_denied(spawn, monkeypatch):
+    """Trinity checks a command's text only when its name has no colon."""
+    runtime, s, _ = spawn
+    monkeypatch.setattr(opencode_runtime, "load_workspace_commands",
+                        lambda home=None: {"srv:x": {"template": "plain $ARGUMENTS"}})
+    monkeypatch.setattr(opencode_runtime, "_is_read_only", lambda: True)
+    with pytest.raises(HTTPException) as exc:
+        await runtime.execute_headless("/srv:x go", model=_MODEL)
+    assert exc.value.status_code == 400 and "'srv:x'" in str(exc.value.detail)
+    assert s.calls == []
+    monkeypatch.setattr(opencode_runtime, "_is_read_only", lambda: False)
+    await runtime.execute_headless("/srv:x go", model=_MODEL)
+    assert s.calls
+
+
+@pytest.mark.asyncio
 async def test_backticks_in_the_arguments_alone_still_run(spawn, monkeypatch):
     runtime, s, _ = spawn
     monkeypatch.setattr(opencode_runtime, "load_workspace_commands",
