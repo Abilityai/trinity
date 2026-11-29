@@ -46,9 +46,13 @@ grpcio==1.85.4
 passlib[bcrypt]==1.7.4
 bcrypt==4.2.1
 # 0.0.34 clears GHSA-wp53-j4wj-2cfg, GHSA-pp6c-gr5w-3c5g and
-# GHSA-5rvq-cxj2-64vf. Since 0.0.30 a raw `;` no longer separates
-# application/x-www-form-urlencoded fields (the login form included);
-# tests/unit/test_ent1124_image_pin_manifest.py pins that behaviour.
+# GHSA-5rvq-cxj2-64vf. Two behaviours changed in 0.0.30, and
+# tests/unit/test_ent1124_image_pin_manifest.py pins both: a raw `;` no longer
+# separates application/x-www-form-urlencoded fields (the login form included),
+# and a multipart part named only by an RFC 2231 `filename*=` parameter now
+# arrives as a plain form field, not a file, so an `UploadFile` endpoint answers
+# 422 for it. A part that carries `filename=` (what browsers, curl and httpx
+# send) is still a file.
 python-multipart==0.0.34
 websockets==14.1
 redis==5.2.1

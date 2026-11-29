@@ -25,7 +25,9 @@ What this file pins:
    equal in both, and equal to what runs here.
 6. Each advisory left open has its reason recorded above its pin.
 7. python-multipart >= 0.0.30 no longer splits a form field at a raw ``;``,
-   which the two login routes read through ``OAuth2PasswordRequestForm``.
+   which the two login routes read through ``OAuth2PasswordRequestForm``; and
+   it no longer reads a part named only by ``filename*=`` as a file, while a
+   ``filename=`` part is still one.
 8. Every image pin satisfies the test requirements' bounds on the same package,
    so CI never tests a version the image does not ship.
 9. The payments set stays inside payments-py's own requirements.
@@ -487,6 +489,48 @@ def test_a_raw_semicolon_does_not_split_a_login_form_field():
     )
     assert response.status_code == 200, response.text
     assert response.json() == {"username": "alice", "password": "a;b;c=d"}
+
+
+def test_only_a_filename_star_part_stops_being_a_file_upload():
+    """python-multipart 0.0.30 also stopped reading RFC 2231/5987 extended
+    parameters, so a part named only by `filename*=` is now a plain form field
+    and an `UploadFile = File(...)` endpoint answers 422 for it. A `filename=`
+    part, which browsers, curl and httpx send, is still a file, including a
+    non-ASCII name. The manifest's comment above the pin says both."""
+    pytest.importorskip("python_multipart")
+    from starlette.applications import Starlette
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+
+    # Starlette's own form parser, which FastAPI's File/Form parameters use.
+    async def upload(request):
+        part = (await request.form()).get("file")
+        return JSONResponse(
+            {"kind": type(part).__name__, "filename": getattr(part, "filename", None)}
+        )
+
+    app = Starlette(routes=[Route("/upload", upload, methods=["POST"])])
+
+    def post(disposition: bytes) -> dict:
+        body = (
+            b"--B\r\nContent-Disposition: form-data; name=\"file\"; "
+            + disposition
+            + b"\r\nContent-Type: image/png\r\n\r\nPNG\r\n--B--\r\n"
+        )
+        response = TestClient(app).post(
+            "/upload",
+            content=body,
+            headers={"content-type": "multipart/form-data; boundary=B"},
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    assert post('filename="r\xc3\xa9.png"'.encode("latin-1")) == {
+        "kind": "UploadFile",
+        "filename": "r\u00e9.png",
+    }
+    assert post(b"filename*=UTF-8''r%C3%A9.png") == {"kind": "str", "filename": None}
 
 
 # ---------------------------------------------------------------------------
