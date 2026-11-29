@@ -487,6 +487,23 @@ async def test_while_file_reads_are_denied_a_skill_that_names_a_file_is_refused(
 
 
 @pytest.mark.asyncio
+async def test_while_file_reads_are_denied_a_file_named_in_a_skills_arguments_is_refused(spawn, monkeypatch):
+    """The check reads the text OpenCode runs: the template with the arguments in it."""
+    runtime, s, _ = spawn
+    _write(s.home / "notes.md", "x")
+    monkeypatch.setattr(opencode_runtime, "load_workspace_commands",
+                        lambda home=None: {"sum": {"template": "Summarize $ARGUMENTS"}, "plain": {"template": "Go"}})
+    _denying(monkeypatch, "Read")
+    for prompt in ("/sum @~/notes.md", "/plain @notes.md"):
+        with pytest.raises(HTTPException) as exc:
+            await runtime.execute_headless(prompt, model=_MODEL)
+        assert "while reading files is denied for this turn" in str(exc.value.detail)
+    assert s.calls == []
+    await runtime.execute_headless("/sum the notes", model=_MODEL)
+    assert len(s.calls) == 1
+
+
+@pytest.mark.asyncio
 async def test_while_file_reads_are_denied_a_colon_named_skill_is_refused(spawn, monkeypatch):
     runtime, s, _ = spawn
     monkeypatch.setattr(opencode_runtime, "load_workspace_commands",

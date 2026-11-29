@@ -1006,7 +1006,7 @@ def check_sources(
             f"Run it on a turn that allows {what}, or rename the skill without a colon.",
         )
     if read_denied and command_name:
-        named = _file_named_in(command_template or "", home)
+        named = _file_named_in(expand_command_template(command_template or "", command_args or ""), home)
         if named:
             _refuse(
                 f"the command {_shown(command_name)}",
