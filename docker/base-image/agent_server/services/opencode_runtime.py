@@ -419,10 +419,13 @@ def _prepare_turn_config(
     turns_root = os.path.join(_opencode_root(), "turns")
     os.makedirs(turns_root, exist_ok=True)
     planned = os.path.join(turns_root, _safe_token(execution_id))
-    _ensure_within(turns_root, planned)
     # Created fresh on every attempt (trinity-enterprise#1385): this dir is an
-    # OpenCode config directory, so anything already in it would be loaded.
-    if os.path.islink(planned) or os.path.isfile(planned):
+    # OpenCode config directory, so anything already in it would be loaded. A
+    # link planted at this path is removed, never followed.
+    if os.path.islink(planned):
+        os.unlink(planned)
+    _ensure_within(turns_root, planned)
+    if os.path.isfile(planned):
         os.unlink(planned)
     elif os.path.isdir(planned):
         shutil.rmtree(planned)

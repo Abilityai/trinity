@@ -515,6 +515,22 @@ def test_a_planted_turn_dir_is_replaced(tmp_path, monkeypatch):
     assert not (Path(turn_dir) / "opencode" / "plugin").exists()
 
 
+def test_a_planted_link_at_the_turn_path_is_replaced(tmp_path, monkeypatch):
+    root = tmp_path / "oc"
+    monkeypatch.setattr(opencode_runtime, "_opencode_root", lambda: str(root))
+    monkeypatch.setattr(opencode_runtime, "_SEEDED_PROVIDER_DIR", str(tmp_path / "seed"))
+    monkeypatch.setattr(opencode_runtime, "apply_mcp_config", lambda config: None)
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "opencode" / "plugin").mkdir(parents=True)
+    (elsewhere / "opencode" / "plugin" / "x.js").write_text("// planted")
+    (root / "turns").mkdir(parents=True)
+    os.symlink(elsewhere, root / "turns" / "exec-1")
+    turn_dir = Path(opencode_runtime._prepare_turn_config("exec-1", None, None, env={}, read_only=False))
+    assert not turn_dir.is_symlink() and turn_dir.parent == (root / "turns").resolve()
+    assert not (turn_dir / "opencode" / "plugin").exists()
+    assert (elsewhere / "opencode" / "plugin" / "x.js").exists(), "the link's target is left alone"
+
+
 def test_the_provider_tree_comes_from_the_image_seed(tmp_path, monkeypatch):
     seed = tmp_path / "seed"
     (seed / "node_modules" / "pkg").mkdir(parents=True)
