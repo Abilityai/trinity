@@ -983,13 +983,14 @@ async def test_a_setting_outside_the_kept_set_is_refused(spawn, relative, key, b
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("text", ['{"pl\\u0075gins": ["./p.js"]}',
-                                  '{"agent": {"x": {"prompt": "p"}}, "providers": {}}'])
-async def test_a_plugins_or_providers_key_is_refused_wherever_it_is(spawn, text):
+@pytest.mark.parametrize("text,key", [('{"pl\\u0075gins": ["./p.js"]}', "plugins"),
+                                      ('{"agent": {"x": {"prompt": "p"}}, "providers": {}}', "providers"),
+                                      ('{"agent": {"x": {"options": {"provider": {}}}}}', "provider")])
+async def test_a_plugins_or_providers_key_is_refused_wherever_it_is(spawn, text, key):
     runtime, s, _ = spawn
     _write(s.home / "opencode.jsonc", text)
     detail = await _refused(runtime, s)
-    assert "'plugins'" in detail or "'providers'" in detail
+    assert repr(key) in detail
 
 
 def test_frontmatter_language_is_gray_matters():
