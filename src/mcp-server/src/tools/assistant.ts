@@ -9,8 +9,15 @@
  * module only carries the message, follows the turn while it is working, and
  * reports what came back — a refusal AS ITSELF, an absent module as absent.
  *
- * Answers and proposals only: a change the assistant proposes is kept for the
- * person, who confirms it in the panel; nothing here can confirm one.
+ * trinity-enterprise#1427: the assistant carries out what it is asked. The
+ * instance classes every change from its own map: small ones run at once; a big
+ * one (creating, deleting or building agents, starting another agent's work,
+ * sending a message, anything that cannot be undone) waits for the person's
+ * code, mailed to the instance's admin as "Approve big changes by your agent".
+ * The agent passes it in `code` (never `name`: the MCP audit row keeps a
+ * parameter of that name), with the conversation id; the right code runs the
+ * change that was held and opens 24 hours of big changes for this key. This
+ * module never echoes the code and never decides anything about it.
  *
  * Advertisement: user-scoped keys only (an allow-list, so an unknown or future
  * scope fails closed). An agent-scoped key never sees it.
@@ -35,7 +42,6 @@ type Answer = {
   status?: string;
   conversation_id?: string | null;
   text?: string;
-  proposals?: unknown[];
   allowance?: unknown;
 };
 
@@ -93,12 +99,15 @@ export function createAssistantTools(
     ask_trinity_assistant: {
       name: "ask_trinity_assistant",
       description:
-        "Ask this instance's built-in Trinity assistant something, as its owner: how to set something up, " +
-        "what is going on with the agents, or to design and propose a change. Answers and proposals only: " +
-        "a change it proposes waits in the owner's assistant panel until the owner confirms it there, and " +
-        "the reply lists each one under `proposals`. Pass `conversation_id` from the last reply with a new " +
-        "`message` to go on with the same conversation, or with no `message` to pick up a turn that was " +
-        "still working (that uses no message). Each new `message` draws on the same message allowance as " +
+        "Ask this instance's built-in Trinity assistant to explain, build or change something, as its owner. " +
+        "Small changes run at once. A big change (creating, deleting or building agents, starting another " +
+        "agent's work, sending a message, anything that cannot be undone) waits until the owner approves big " +
+        "changes for the day: the reply says a code was emailed to the instance's admin with the subject " +
+        "\"Approve big changes by your agent\". Ask the owner for that code (eight letters, like ABCD-EFGH) and " +
+        "pass it in `code` with the `conversation_id`; the waiting change then runs, and big changes by this key " +
+        "need no code for 24 hours. Never ask for or pass a six-digit sign-in code. Pass `conversation_id` " +
+        "with a new `message` to go on with the same conversation, or with no `message` to pick up a turn that " +
+        "was still working (that uses no message). Each new `message` draws on the same message allowance as " +
         "the panel. Available only to the owner's own key while the instance is private.",
       parameters: z.object({
         message: z
@@ -112,11 +121,26 @@ export function createAssistantTools(
           .max(64)
           .optional()
           .describe("The conversation_id from the assistant's last reply, to continue that conversation."),
+        code: z
+          .string()
+          .max(32)
+          .optional()
+          .describe(
+            "Only the code from the email \"Approve big changes by your agent\" (like ABCD-EFGH), with the " +
+            "conversation_id and no message. Never a six-digit sign-in code.",
+          ),
       }),
       canAccess,
-      execute: async (params: { message?: string; conversation_id?: string }, context?: Ctx) => {
+      execute: async (params: { message?: string; conversation_id?: string; code?: string }, context?: Ctx) => {
         const denied = deny(context);
         if (denied) return denied;
+        if (params.code !== undefined && (params.message || !params.conversation_id)) {
+          // Nothing is sent: a code goes alone, with the conversation it was asked in.
+          return JSON.stringify({
+            success: false,
+            error: "Pass the code with the conversation_id from the reply that asked for it, and no message.",
+          }, null, 2);
+        }
         if (!params.message && !params.conversation_id) {
           return JSON.stringify({ success: false, error: "Pass a message, or a conversation_id to resume." }, null, 2);
         }
@@ -133,8 +157,8 @@ export function createAssistantTools(
               })
             : await api.request<Answer>("POST", `${BASE}/turn/continue`, {
                 conversation_id: params.conversation_id,
+                ...(params.code !== undefined ? { code: params.code } : {}),
               });
-          const proposals: unknown[] = [...(answer.proposals ?? [])];
           const said: string[] = answer.text ? [answer.text] : [];
           let steps = 0;
           while (answer.status === "working" && answer.conversation_id && steps < MAX_STEPS) {
@@ -144,7 +168,6 @@ export function createAssistantTools(
                 status: "working",
                 conversation_id: answer.conversation_id,
                 text: said.join("\n\n"),
-                proposals,
                 note: "Still working. Call again with this conversation_id and without a message to see where it got to; that uses no message.",
               }, null, 2);
             }
@@ -152,7 +175,6 @@ export function createAssistantTools(
             answer = await api.request<Answer>("POST", `${BASE}/turn/continue`, {
               conversation_id: answer.conversation_id,
             });
-            proposals.push(...(answer.proposals ?? []));
             if (answer.text) said.push(answer.text);
           }
           return JSON.stringify({
@@ -160,7 +182,6 @@ export function createAssistantTools(
             status: answer.status ?? "final",
             conversation_id: answer.conversation_id ?? null,
             text: said.join("\n\n"),
-            proposals,
             allowance: answer.allowance ?? null,
           }, null, 2);
         } catch (e) {
