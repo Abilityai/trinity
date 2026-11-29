@@ -29,6 +29,8 @@ What this file pins:
 8. Every image pin satisfies the test requirements' bounds on the same package,
    so CI never tests a version the image does not ship.
 9. The payments set stays inside payments-py's own requirements.
+10. A change to the manifest alone still runs the required check that builds
+    and boots the image (``verify-non-root`` in container-security.yml).
 
 Static except checks 5 (installed half), 7, 8 and 9, which need packages CI
 installs from ``tests/requirements-test.txt`` and skip when they are absent.
@@ -50,6 +52,7 @@ IMAGE_MANIFEST = REPO / "src" / "backend" / "requirements.txt"
 TEST_REQUIREMENTS = REPO / "tests" / "requirements-test.txt"
 DEPENDABOT = REPO / ".github" / "dependabot.yml"
 AUTH_ROUTER = REPO / "src" / "backend" / "routers" / "auth.py"
+CONTAINER_SECURITY = REPO / ".github" / "workflows" / "container-security.yml"
 
 #: Manifest lines that are deliberately not ``name==version``, each with why.
 ALLOWED_NON_EXACT = {
@@ -552,4 +555,43 @@ def test_payments_group_stays_inside_payments_py_requirements():
     assert violations == [], (
         "payments-py could not be installed next to these pins (pip would refuse at image "
         "build): " + "; ".join(violations)
+    )
+
+
+# ---------------------------------------------------------------------------
+# 10. A manifest-only change still builds and boots the image
+# ---------------------------------------------------------------------------
+
+
+def test_a_manifest_only_change_runs_the_required_image_boot():
+    """`verify-non-root` is a required check on `dev` and the only required one
+    that builds and boots the backend image. On a PR it runs the boot only when
+    a changed path matches its filter. Every pin change used to edit the
+    Dockerfile, which the filter matched; a Dependabot bump now edits only the
+    manifest, so the manifest must match too, or the bump merges unbuilt."""
+    workflow = yaml.safe_load(CONTAINER_SECURITY.read_text(encoding="utf-8"))
+    manifest = IMAGE_MANIFEST.relative_to(REPO).as_posix()
+
+    # PyYAML reads the bare `on:` key as the boolean True.
+    triggers = workflow.get("on", workflow.get(True))
+    assert manifest in triggers["push"]["paths"], (
+        f"container-security.yml's push.paths does not list {manifest}: a pin change pushed "
+        "to dev would not rebuild the image"
+    )
+
+    steps = workflow["jobs"]["verify-non-root"]["steps"]
+    detect = next(step for step in steps if step.get("id") == "changes")
+    filters = re.findall(r"grep -qE '([^']+)'", detect["run"])
+    assert len(filters) == 1, (
+        "the change-detection step no longer has exactly one `grep -qE '<regex>'` filter; "
+        "re-check how it decides whether the image boot runs"
+    )
+    # The filter is a POSIX ERE; this one uses no syntax Python reads differently.
+    assert re.search(filters[0], manifest), (
+        f"verify-non-root's change filter does not match {manifest}, so a PR that changes only "
+        "the image's pins self-skips the required image build and boot"
+    )
+    assert not re.search(filters[0], "src/backend/main.py"), (
+        "the change filter now matches all of src/backend/: only the manifest changes the image's "
+        "installed packages"
     )
