@@ -319,6 +319,16 @@ describe('a tab that read the status before the switch was set', () => {
     expect(store.messages.some((m) => m.role === 'note')).toBe(false)
   })
 
+  it('a refusal after a step answered keeps the message: the assistant did receive it', async () => {
+    const store = useAssistantStore()
+    status = { ...OFF_STATUS }
+    turns = [{ status: 'working', conversation_id: 'c1', activity: ['Reading the fleet'] }]   // the continue step is refused
+    await say('a long question')
+    expect(store.off).toEqual({ reason: 'do_not_track', message: OFF })
+    expect(calls.filter((c) => c.url === '/api/enterprise/assistant/turn/continue')).toHaveLength(1)
+    expect(store.messages.some((m) => m.content === 'a long question')).toBe(true)
+  })
+
   it("a follower's refused poll turns the panel off the same way", async () => {
     const store = useAssistantStore()
     turns = [{ status: 'final', conversation_id: 'c1', text: 'It is being made.', cards: [{ action: 'job', job_id: JOB, title: 'Digest' }] }]
