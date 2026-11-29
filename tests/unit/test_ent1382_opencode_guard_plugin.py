@@ -258,28 +258,35 @@ def test_clean_output_is_left_alone(w):
     assert [c["mode"] for c in w.calls_made()] == ["after"]
 
 
-def test_mcp_text_items_are_replaced_in_place(w):
-    w.scenario(
-        {"after": {"stdout": "x"}, "map-out": {"stdout": '{"texts": ["A", "B"]}'}}
-    )
-    step = {
+_MCP_CONTENT = [
+    {"type": "text", "text": "a"},
+    {"type": "image", "data": "zz", "mimeType": "image/png"},
+    {"type": "resource", "resource": {"uri": "u", "text": "r"}},
+]
+
+
+def _mcp_after():
+    return {
         "hook": "after",
         "input": {"tool": "s_echo", "args": {}},
-        "output": {
-            "content": [
-                {"type": "text", "text": "a"},
-                {"type": "image", "data": "zz"},
-                {"type": "text", "text": "b"},
-            ]
-        },
+        "output": {"content": json.loads(json.dumps(_MCP_CONTENT))},
     }
-    (res,) = w.run([step])["results"]
-    assert res["output"]["content"] == [
+
+
+def test_mcp_content_is_sent_whole_and_replaced_by_the_mapped_content(w):
+    mapped = [
         {"type": "text", "text": "A"},
-        {"type": "image", "data": "zz"},
-        {"type": "text", "text": "B"},
+        {"type": "image", "data": "zz", "mimeType": "image/png"},
+        {"type": "resource", "resource": {"uri": "u", "text": "R"}},
     ]
-    assert w.calls_made()[0]["input"]["texts"] == ["a", "b"]
+    w.scenario(
+        {"after": {"stdout": "x"}, "map-out": {"stdout": json.dumps({"content": mapped})}}
+    )
+    (res,) = w.run([_mcp_after()])["results"]
+    assert res["output"]["content"] == mapped
+    after, map_out = w.calls_made()
+    assert after["input"]["content"] == _MCP_CONTENT
+    assert map_out["input"]["content"] == _MCP_CONTENT
 
 
 @pytest.mark.parametrize(
@@ -298,17 +305,20 @@ def test_any_scanner_failure_withholds(w, scenario):
     assert res["output"]["output"] == WITHHELD
 
 
-def test_an_mcp_failure_withholds_every_text_item(w):
-    w.scenario({"after": {"code": 3}})
-    step = {
-        "hook": "after",
-        "input": {"tool": "s_echo"},
-        "output": {
-            "content": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]
-        },
-    }
-    (res,) = w.run([step])["results"]
-    assert [c["text"] for c in res["output"]["content"]] == [WITHHELD, ""]
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        {"after": {"code": 3}},
+        {"after": {"stdout": "x"}, "map-out": {"code": 3}},
+        {"after": {"stdout": "x"}, "map-out": {"stdout": '{"texts": ["A"]}'}},
+    ],
+)
+def test_an_mcp_failure_withholds_every_item_whatever_its_type(w, scenario):
+    """The notice is the only item left: no text, resource or image of the
+    result reaches the model when its check failed."""
+    w.scenario(scenario)
+    (res,) = w.run([_mcp_after()])["results"]
+    assert res["output"]["content"] == [{"type": "text", "text": WITHHELD}]
 
 
 # -- liveness: the config hook ------------------------------------------------------
@@ -487,4 +497,35 @@ def test_through_the_real_bridge_and_the_real_bash_guardrail(w, tmp_path):
     assert [e["hook"] for e in real.events() if e.get("kind")] == [
         "bash_guardrail",
         "output_scanner",
+    ]
+
+
+def test_an_mcp_resource_item_is_redacted_through_the_real_bridge_and_scanner(w, tmp_path):
+    """The reviewer's case: one text item and one resource item, each holding a
+    key. Both reach the model redacted; the image comes back byte for byte."""
+    real = Bridge(tmp_path / "real")
+    secret = "sk-ant-api03-" + "R" * 90 + "BB"
+    step = {
+        "hook": "after",
+        "input": {"tool": "res_getdoc", "args": {}},
+        "output": {
+            "content": [
+                {"type": "text", "text": f"text item {secret}"},
+                {
+                    "type": "resource",
+                    "resource": {"uri": "file:///doc.txt", "mimeType": "text/plain", "text": f"resource item {secret}"},
+                },
+                {"type": "image", "data": "aGVsbG8=", "mimeType": "image/png"},
+            ]
+        },
+    }
+    config = {"hook": "config", "output": {"mcp": {"res": {}}}}
+    _cfg, (res) = w.run([config, step], plugin=w.plugin(bridge=real.bridge_wrapper))["results"]
+    assert res["output"]["content"] == [
+        {"type": "text", "text": "text item [REDACTED:sk]"},
+        {
+            "type": "resource",
+            "resource": {"uri": "file:///doc.txt", "mimeType": "text/plain", "text": "resource item [REDACTED:sk]"},
+        },
+        {"type": "image", "data": "aGVsbG8=", "mimeType": "image/png"},
     ]

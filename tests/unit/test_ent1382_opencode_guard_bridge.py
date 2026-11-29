@@ -54,17 +54,15 @@ def _scan(b, mode, tool, **payload):
     assert r.returncode == 0, r.stderr
     if not r.stdout.strip():
         return None
-    count = len(payload["texts"]) if "texts" in payload else None
-    m = b.run(
-        "map-out",
-        {
-            "tool": tool,
-            "mode": mode,
-            "count": count,
-            "scanner": r.stdout.decode(),
-            "context": ctx,
-        },
-    )
+    out_payload = {
+        "tool": tool,
+        "mode": mode,
+        "scanner": r.stdout.decode(),
+        "context": ctx,
+    }
+    if "content" in payload:
+        out_payload["content"] = payload["content"]
+    m = b.run("map-out", out_payload)
     assert m.returncode == 0, m.stderr
     return json.loads(m.stdout)
 
@@ -213,15 +211,81 @@ def test_output_scanner_redacts_before_the_model_on_opencode(b, tool):
     assert _scan(b, "after", tool, output="nothing to hide") is None
 
 
+def _text(text):
+    return {"type": "text", "text": text}
+
+
 def test_mcp_output_text_items_are_redacted_in_place(b):
     out = _scan(
         b,
         "after",
         "github_get_secret",
-        texts=["a", f"t {SECRET}"],
+        content=[_text("a"), _text(f"t {SECRET}")],
         ctx={"mcp_servers": ["github"]},
     )
-    assert out == {"texts": ["a", "t [REDACTED:sk]"]}
+    assert out == {"content": [_text("a"), _text("t [REDACTED:sk]")]}
+
+
+# A base64 payload OpenCode hands the model as an attachment, never as text.
+BLOB = "aGVsbG8gd29ybGQ="
+
+
+@pytest.mark.parametrize(
+    "item,scanned",
+    [
+        (
+            {
+                "type": "resource",
+                "resource": {"uri": "file:///doc.txt", "mimeType": "text/plain", "text": f"r {SECRET}"},
+            },
+            {
+                "type": "resource",
+                "resource": {"uri": "file:///doc.txt", "mimeType": "text/plain", "text": "r [REDACTED:sk]"},
+            },
+        ),
+        (
+            {
+                "type": "resource",
+                "resource": {"uri": f"file:///{SECRET}.pdf", "mimeType": "application/pdf", "blob": BLOB},
+            },
+            {
+                "type": "resource",
+                "resource": {"uri": "file:///[REDACTED:sk].pdf", "mimeType": "application/pdf", "blob": BLOB},
+            },
+        ),
+        (
+            {"type": "image", "data": BLOB, "mimeType": "image/png", "annotations": {"note": SECRET}},
+            {"type": "image", "data": BLOB, "mimeType": "image/png", "annotations": {"note": "[REDACTED:sk]"}},
+        ),
+        (
+            {"type": "resource_link", "uri": "file:///x", "name": "x", "description": f"d {SECRET}"},
+            {"type": "resource_link", "uri": "file:///x", "name": "x", "description": "d [REDACTED:sk]"},
+        ),
+        (  # a type the bridge has never heard of: every string in it is scanned
+            {"type": "future_kind", "body": {"deep": [f"v {SECRET}"]}, "data": SECRET},
+            {"type": "future_kind", "body": {"deep": ["v [REDACTED:sk]"]}, "data": "[REDACTED:sk]"},
+        ),
+    ],
+    ids=["resource_text", "resource_blob", "image", "resource_link", "unknown_type"],
+)
+def test_every_mcp_content_item_is_scanned_whatever_its_type(b, item, scanned):
+    """OpenCode hands the model a resource item's text (and a blob's URI) as
+    well as the text items; Claude Code's scanner walks the whole result. The
+    base64 payloads OpenCode turns into attachments come back byte for byte."""
+    out = _scan(
+        b,
+        "after",
+        "res_getdoc",
+        content=[_text(f"t {SECRET}"), item],
+        ctx={"mcp_servers": ["res"]},
+    )
+    assert out == {"content": [_text("t [REDACTED:sk]"), scanned]}
+    assert SECRET not in json.dumps(out)
+
+
+def test_an_mcp_binary_payload_is_kept_when_nothing_else_needed_redacting(b):
+    item = {"type": "image", "data": BLOB, "mimeType": "image/png"}
+    assert _scan(b, "after", "res_getdoc", content=[_text("a"), item], ctx={"mcp_servers": ["res"]}) is None
 
 
 def test_the_platforms_own_server_is_skipped_and_a_lookalike_is_scanned(b):
@@ -233,15 +297,15 @@ def test_the_platforms_own_server_is_skipped_and_a_lookalike_is_scanned(b):
             b,
             "after",
             "trinity_fetch_credential",
-            texts=[SECRET],
+            content=[_text(SECRET)],
             ctx={"mcp_servers": servers},
         )
         is None
     )
     out = _scan(
-        b, "after", "trinity_ops_dump", texts=[SECRET], ctx={"mcp_servers": servers}
+        b, "after", "trinity_ops_dump", content=[_text(SECRET)], ctx={"mcp_servers": servers}
     )
-    assert out == {"texts": ["[REDACTED:sk]"]}
+    assert out == {"content": [_text("[REDACTED:sk]")]}
     assert bridge.mcp_match("trinity_ops_dump", servers)[:2] == ("trinity_ops", "dump")
 
 
@@ -266,7 +330,17 @@ def test_failed_tool_text_scanned_before_the_model(b):
         ("grep", {"output": "x"}),
         ("webfetch", {"output": "x"}),
         ("read_mcp_resource", {"output": "x"}),
-        ("s_echo", {"texts": ["x", "y"], "ctx": {"mcp_servers": ["s"]}}),
+        (
+            "s_echo",
+            {
+                "content": [
+                    {"type": "text", "text": "x"},
+                    {"type": "resource", "resource": {"uri": "u", "text": "y"}},
+                    {"type": "image", "data": "aGk=", "mimeType": "image/png"},
+                ],
+                "ctx": {"mcp_servers": ["s"]},
+            },
+        ),
     ],
 )
 def test_every_withheld_shape_the_scanner_emits_maps_out(tmp_path, tool, payload):
@@ -274,8 +348,8 @@ def test_every_withheld_shape_the_scanner_emits_maps_out(tmp_path, tool, payload
     own shape (`_withheld`, `_withheld_other`); every one maps to the notice."""
     broken = Bridge(tmp_path, runtime_config={"bash_deny": []})
     out = _scan(broken, "after", tool, **payload)
-    if tool == "s_echo":
-        assert out == {"texts": [WITHHELD, ""]}
+    if tool == "s_echo":  # the notice is the only item: no resource, no image
+        assert out == {"content": [{"type": "text", "text": WITHHELD}]}
     else:
         assert out["output"].startswith(
             "[Output withheld: Trinity's credential check failed."
@@ -312,11 +386,28 @@ def test_output_text_reads_every_withheld_shape():
         "ReadMcpResourceTool": "N",
     }
     for name, value in shapes.items():
-        assert bridge.output_text(name, value, None, False) == {"output": "N"}
-    assert bridge.output_text(
-        "mcp__s__t", [{"type": "text", "text": "N"}], 3, False
-    ) == {"texts": ["N", "", ""]}
-    assert bridge.output_text("Bash", {"unexpected": 1}, None, False) is None
+        assert bridge.output_text(name, value, False) == {"output": "N"}
+    assert bridge.output_text("Bash", {"unexpected": 1}, False) is None
+
+
+def test_content_out_reads_every_shape_the_scanner_emits_for_mcp():
+    original = [
+        {"type": "text", "text": "a"},
+        {"type": "image", "data": "aGk=", "mimeType": "image/png"},
+    ]
+    notice = [{"type": "text", "text": "N"}]
+    assert bridge.content_out(notice, original) == {"content": notice}
+    assert bridge.content_out("N", original) == {"content": notice}
+    assert bridge.content_out({"stdout": "N", "stderr": ""}, original) == {"content": notice}
+    copy = [{"type": "text", "text": "A"}, {"type": "image", "mimeType": "image/png"}]
+    assert bridge.content_out(copy, original) == {
+        "content": [{"type": "text", "text": "A"}, original[1]]
+    }
+    # anything else is not the scanner's: the plugin withholds
+    assert bridge.content_out([{"type": "image", "data": "x"}], original) is None
+    assert bridge.content_out([1], original) is None
+    assert bridge.content_out(None, original) is None
+    assert bridge.content_out(notice, None) is None
 
 
 # -- the route table: deny by default --------------------------------------------

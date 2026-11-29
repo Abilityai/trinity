@@ -125,9 +125,11 @@ function runBridge(mode, payload) {
   });
 }
 
-// The scanner's answer turned into the text OpenCode hands the model, or null.
-async function mapOut(tool, mode, count, scanner, context) {
-  const r = await runBridge("map-out", { tool, mode, count, scanner, context });
+// The scanner's answer turned into what OpenCode hands the model, or null.
+async function mapOut(tool, mode, scanner, context, content) {
+  const payload = { tool, mode, scanner, context };
+  if (content !== undefined) payload.content = content;
+  const r = await runBridge("map-out", payload);
   if (r.code !== 0) return null;
   try {
     const parsed = JSON.parse(r.stdout);
@@ -135,12 +137,6 @@ async function mapOut(tool, mode, count, scanner, context) {
   } catch {
     return null;
   }
-}
-
-function textItems(content) {
-  return Array.isArray(content)
-    ? content.filter((c) => c && c.type === "text" && typeof c.text === "string")
-    : null;
 }
 
 export const TrinityGuard = async (input) => {
@@ -176,7 +172,7 @@ export const TrinityGuard = async (input) => {
     const r = await runBridge("failure", { tool, error, context });
     if (r.code !== 0) return WITHHELD;
     if (r.stdout.trim() === "") return error;
-    const mapped = await mapOut(tool, "failure", null, r.stdout, context);
+    const mapped = await mapOut(tool, "failure", r.stdout, context);
     return mapped && typeof mapped.output === "string" ? mapped.output : WITHHELD;
   };
 
@@ -205,21 +201,25 @@ export const TrinityGuard = async (input) => {
     "tool.execute.after": async (input, output) => {
       if (!output || typeof output !== "object") return;
       const tool = input && input.tool;
-      const items = typeof output.output === "string" ? null : textItems(output.content);
+      // An MCP result: its whole content array, every item of every type.
+      const content =
+        typeof output.output !== "string" && Array.isArray(output.content) ? output.content : null;
       const payload = { tool, args: input && input.args, context };
-      if (items) payload.texts = items.map((c) => c.text);
+      if (content) payload.content = content;
       else payload.output = typeof output.output === "string" ? output.output : null;
       const r = await runBridge("after", payload);
+      // In place: OpenCode reads the same array after this hook returns.
+      const replace = (items) => content.splice(0, content.length, ...items);
       const withhold = () => {
-        if (items) items.forEach((c, i) => (c.text = i === 0 ? WITHHELD : ""));
+        if (content) replace([{ type: "text", text: WITHHELD }]);
         else output.output = WITHHELD;
       };
       if (r.code !== 0) return withhold();
       if (r.stdout.trim() === "") return;
-      const mapped = await mapOut(tool, "after", items ? items.length : null, r.stdout, context);
-      if (items && mapped && Array.isArray(mapped.texts) && mapped.texts.length === items.length) {
-        items.forEach((c, i) => (c.text = String(mapped.texts[i])));
-      } else if (!items && mapped && typeof mapped.output === "string") {
+      const mapped = await mapOut(tool, "after", r.stdout, context, content || undefined);
+      if (content && mapped && Array.isArray(mapped.content)) {
+        replace(mapped.content);
+      } else if (!content && mapped && typeof mapped.output === "string") {
         output.output = mapped.output;
       } else {
         withhold();

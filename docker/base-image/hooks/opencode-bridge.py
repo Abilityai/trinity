@@ -20,12 +20,13 @@ Protocol (stdin one JSON object, from the plugin):
 * `before` `{tool, args, context}` → exit 0 with empty stdout allows; exit 2
   refuses with the reason on stderr (the plugin throws it, and the model reads
   it). Every other outcome refuses (fail-closed).
-* `after` `{tool, args, output | texts, context}` and `failure` `{tool, error,
-  context}` → exit 0 with empty stdout leaves the output as it is; exit 0 with
-  stdout is the scanner's answer, which the plugin hands to `map-out` once;
-  any other exit withholds the output.
-* `map-out` `{tool, mode, count, scanner, context}` → `{"output": str}` or
-  `{"texts": [str, ...]}` on stdout: the text OpenCode hands the model.
+* `after` `{tool, args, output | content, context}` and `failure` `{tool,
+  error, context}` → exit 0 with empty stdout leaves the output as it is; exit
+  0 with stdout is the scanner's answer, which the plugin hands to `map-out`
+  once; any other exit withholds the output. An MCP tool's result is its whole
+  `content` array, every item of every type.
+* `map-out` `{tool, mode, scanner, context, content?}` → `{"output": str}` or
+  `{"content": [...]}` on stdout: what OpenCode hands the model.
 
 `context` carries what the plugin read from its own process: `directory`,
 `worktree`, `config_home`, `config_dir`, `mcp_servers`, `skill_paths`,
@@ -59,7 +60,9 @@ OPENCODE_FACTS_TO_REAUDIT = (
     "a throw in tool.execute.before stops the tool, the thrown message is the tool result the model reads, "
     "and tool.execute.after does not run (also for MCP tools, a task subagent's tools and apply_patch)",
     "assigning output.output in tool.execute.after changes what the model receives; an MCP tool's after-hook "
-    "gets {content: [...]} with no output, and rewriting content[].text in place reaches the model",
+    "gets {content: [...]} with no output, and replacing that array's items in place reaches the model; "
+    "OpenCode hands the model every text item's text and a resource item's text (and a blob's uri when it "
+    "omits it), and an image's data or a resource's blob as an attachment",
     "a workspace config cannot remove the platform's plugin from a turn",
     "the hooks fire inside a task subagent's session and for MCP tools; 1.18.32 has no batch tool; code "
     "mode (execute) is behind an experimental flag",
@@ -123,6 +126,12 @@ AFTER_ROUTES = {
     "webfetch": "WebFetch",
     "read_mcp_resource": "ReadMcpResourceTool",
 }
+# The fields of an MCP content item that OpenCode hands the model as a binary
+# attachment (a `data:` URL), never as text: an image's or audio's `data` and a
+# resource's `blob`, base64 by the MCP schema. The scanner is not shown them, as
+# Claude Code's scanner skips a base64 payload, and map-out puts them back. Every
+# other field of every item, of a type named here or not, is scanned.
+MCP_BINARY_FIELDS = {"image": ("data",), "audio": ("data",), "resource": ("resource", "blob")}
 # A tool that throws skips the after-hook (M11); its error text is scanned in
 # the messages transform. Claude Code pairs `PostToolUseFailure` with Bash and
 # `^mcp__`; the other routed tools' errors can name a path or echo a value.
@@ -767,9 +776,9 @@ def _after(payload: dict, *, failure: bool) -> int:
             return 3
         response = error
     elif name.startswith("mcp__"):
-        texts = payload.get("texts")
-        if isinstance(texts, list) and all(isinstance(t, str) for t in texts):
-            response = [{"type": "text", "text": t} for t in texts]
+        content = payload.get("content")
+        if isinstance(content, list):
+            response = scannable_content(content)
         elif isinstance(payload.get("output"), str):
             response = payload["output"]
         else:
@@ -811,7 +820,11 @@ def _map_out(payload: dict) -> int:
     hook = answer.get("hookSpecificOutput") if isinstance(answer, dict) else None
     if not isinstance(hook, dict) or "updatedToolOutput" not in hook:
         return 3
-    out = output_text(name, hook["updatedToolOutput"], payload.get("count"), failure)
+    value = hook["updatedToolOutput"]
+    if name.startswith("mcp__") and not failure and "content" in payload:
+        out = content_out(value, payload.get("content"))
+    else:
+        out = output_text(name, value, failure)
     if out is None:
         return 3
     sys.stdout.write(json.dumps(out))
@@ -819,36 +832,80 @@ def _map_out(payload: dict) -> int:
     return 0
 
 
-def output_text(name: str, value, count, failure: bool):
-    """`{"output": str}` or `{"texts": [...]}` from every shape the scanner
-    returns (a redacted copy, or `_withheld` / `_withheld_other`); None for any
+def output_text(name: str, value, failure: bool):
+    """`{"output": str}` from every shape the scanner returns for a string
+    result (a redacted copy, or `_withheld` / `_withheld_other`); None for any
     other shape."""
-    if (
-        name.startswith("mcp__")
-        and not failure
-        and isinstance(count, int)
-        and count >= 0
-    ):
-        if isinstance(value, list):
-            texts = [
-                b.get("text")
-                for b in value
-                if isinstance(b, dict) and b.get("type") == "text"
-            ]
-            if not all(isinstance(t, str) for t in texts):
-                return None
-            if len(texts) == count:
-                return {"texts": texts}
-            notice = texts[0] if texts else None
-        elif isinstance(value, str):
-            notice = value
-        else:
-            return None
-        if notice is None:
-            return None
-        return {"texts": ([notice] + [""] * max(count - 1, 0)) if count else []}
     text = _text_of(name, value)
     return None if text is None else {"output": text}
+
+
+def _binary_path(item):
+    """The key path of the base64 payload in one MCP content item, or None."""
+    if not isinstance(item, dict):
+        return None
+    path = MCP_BINARY_FIELDS.get(item.get("type"))
+    parent = item
+    for key in (path or ())[:-1]:
+        parent = parent.get(key)
+        if not isinstance(parent, dict):
+            return None
+    return path if path and isinstance(parent.get(path[-1]), str) else None
+
+
+def scannable_content(content: list) -> list:
+    """An MCP result's `content` as the scanner is shown it: every item, of
+    every type, with only the base64 payloads OpenCode turns into attachments
+    left out (`MCP_BINARY_FIELDS`)."""
+    out = []
+    for item in json.loads(json.dumps(content)):
+        path = _binary_path(item)
+        if path:
+            parent = item
+            for key in path[:-1]:
+                parent = parent[key]
+            del parent[path[-1]]
+        out.append(item)
+    return out
+
+
+def content_out(value, original):
+    """`{"content": [...]}` from the scanner's answer for an MCP result: its
+    redacted copy with the base64 payloads put back, or its withhold notice as
+    the only item. None for any other shape, which the plugin withholds."""
+    if not isinstance(original, list):
+        return None
+    if isinstance(value, dict) and isinstance(value.get("stdout"), str):
+        value = value["stdout"]  # the scanner's input-unreadable withhold
+    if isinstance(value, str):
+        return {"content": [{"type": "text", "text": value}]}
+    if not isinstance(value, list) or not all(isinstance(v, dict) for v in value):
+        return None
+    copy = len(value) == len(original) and all(
+        isinstance(o, dict) and o.get("type") == v.get("type")
+        for o, v in zip(original, value)
+    )
+    if not copy:  # the notice: text items only
+        if all(
+            set(v) == {"type", "text"} and v["type"] == "text" and isinstance(v["text"], str)
+            for v in value
+        ):
+            return {"content": value}
+        return None
+    out = []
+    for o, v in zip(original, value):
+        v = json.loads(json.dumps(v))
+        path = _binary_path(o)
+        if path:
+            src, dst = o, v
+            for key in path[:-1]:
+                src = src[key]
+                if not isinstance(dst.get(key), dict):
+                    return None
+                dst = dst[key]
+            dst[path[-1]] = src[path[-1]]
+        out.append(v)
+    return {"content": out}
 
 
 def _text_of(name: str, value):
@@ -919,11 +976,14 @@ def self_test() -> int:
         "the longest server name wins",
     )
     expect(
-        output_text(
-            "Bash", {"stdout": "a", "stderr": "", "interrupted": False}, None, False
-        )
+        output_text("Bash", {"stdout": "a", "stderr": "", "interrupted": False}, False)
         == {"output": "a"},
         "a Bash answer maps out",
+    )
+    image = {"type": "image", "data": "aGk=", "mimeType": "image/png"}
+    expect(
+        content_out(scannable_content([image]), [image]) == {"content": [image]},
+        "an MCP image's payload is put back",
     )
     return 0
 
