@@ -5,7 +5,7 @@ The backend writes `/opt/trinity/read-only-config.json` as root (0444,
 trinity-enterprise#787) and a home copy at `~/.trinity/read-only-config.json`
 that the agent owns. `read-only-guard.py` and Codex read the root file while it
 exists and the home copy only while it is missing. OpenCode read the home copy
-alone, so an agent could take itself out of read-only mode by rewriting it.
+alone, so the decision rested on a file the agent owns.
 
 Both path constants are patched in every case here. The older `_read_only`
 helper in `test_lilu257_opencode_runtime.py` patches the home one only, and

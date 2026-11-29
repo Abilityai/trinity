@@ -95,7 +95,8 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
   trinity-enterprise#787) while it exists, and the agent-owned
   `~/.trinity/read-only-config.json` only while it is missing: the order
   `read-only-guard.py` and Codex use. Before, OpenCode read the home copy alone,
-  so an agent could leave read-only mode by rewriting it. No file anywhere is a
+  so the decision rested on a file the agent owns (rewriting it took another
+  route, since read-only already denies `edit`, `write` and `bash`). No file anywhere is a
   writable agent, silently; a corrupt file fails open and is logged (parity with
   the hook). The same function feeds the per-turn `permission` denies and
   `OPENCODE_PERMISSION`.
