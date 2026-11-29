@@ -243,6 +243,20 @@ describe('trinity-enterprise#1226 stalled, and the slow poll', () => {
     expect(store.refreshRoster.mock.calls.length).toBe(settled)
   })
 
+  it("the phone drawer's sidebar says the same as the stage", async () => {
+    const w = await boot({ stalled: true })
+    const sidebars = () => w.findAllComponents({ name: 'PortalSidebar' })
+    const before = sidebars().length
+    const menu = w.findAll('button').filter((b) => b.text() === 'Open menu')
+    expect(menu.length).toBe(1)
+    await menu[0].trigger('click')
+    await flushPromises()
+    expect(sidebars().length).toBe(before + 1) // the drawer's copy
+    const drawer = sidebars().at(-1)
+    expect(drawer.props('setupPending')).toBe(true)
+    expect(drawer.props('setupStalled')).toBe(true)
+  })
+
   it('the slow poll stops at 30 minutes', async () => {
     await boot()
     await vi.advanceTimersByTimeAsync(3 * MIN + 1000)
