@@ -33,11 +33,10 @@ function tools(answers: Array<unknown>, now: () => number = Date.now) {
 }
 
 describe("ent#1424 ask_trinity_assistant", () => {
-  it("posts the message and follows a working turn, gathering text and proposals", async () => {
+  it("posts the message and follows a working turn, gathering its text", async () => {
     const { t, calls } = tools([
-      { status: "working", conversation_id: "c1", text: "Looking.", proposals: [] },
-      { status: "final", conversation_id: "c1", text: "Proposed deleting scout.",
-        proposals: [{ proposal_id: "p1", kind: "tool", tool: "delete_agent" }], allowance: { messages_left: 9 } },
+      { status: "working", conversation_id: "c1", text: "Looking." },
+      { status: "final", conversation_id: "c1", text: "Proposed deleting scout.", allowance: { messages_left: 9 } },
     ]);
     const out = JSON.parse(await t.execute({ message: "remove scout", conversation_id: "c0" }, {}));
     assert.deepEqual(calls.map((c) => c.path), ["/api/enterprise/assistant/turn", "/api/enterprise/assistant/turn/continue"]);
@@ -45,7 +44,7 @@ describe("ent#1424 ask_trinity_assistant", () => {
     assert.deepEqual(calls[1].body, { conversation_id: "c1" });
     assert.equal(out.status, "final");
     assert.equal(out.text, "Looking.\n\nProposed deleting scout.");
-    assert.deepEqual(out.proposals, [{ proposal_id: "p1", kind: "tool", tool: "delete_agent" }]);
+    assert.equal("proposals" in out, false);            // ent#1427: the inbox is gone
     assert.deepEqual(out.allowance, { messages_left: 9 });
   });
 
@@ -66,7 +65,7 @@ describe("ent#1424 ask_trinity_assistant", () => {
   it("resumes a conversation with no message: /turn/continue only, so no new counted message", async () => {
     const { t, calls } = tools([
       { status: "working", conversation_id: "c1", text: "Still building." },
-      { status: "final", conversation_id: "c1", text: "Done.", proposals: [{ proposal_id: "p2" }] },
+      { status: "final", conversation_id: "c1", text: "Done." },
     ]);
     assert.equal(t.parameters.safeParse({ conversation_id: "c1" }).success, true);
     const out = JSON.parse(await t.execute({ conversation_id: "c1" }, {}));
@@ -75,7 +74,6 @@ describe("ent#1424 ask_trinity_assistant", () => {
     assert.deepEqual(calls[0].body, { conversation_id: "c1" });
     assert.equal(out.status, "final");
     assert.equal(out.text, "Still building.\n\nDone.");
-    assert.deepEqual(out.proposals, [{ proposal_id: "p2" }]);
   });
 
   it("the hand-back tells the caller to resume without a message", async () => {
@@ -122,5 +120,43 @@ describe("ent#1424 ask_trinity_assistant", () => {
     const out = await t.execute({ message: "hi" }, { session: { scope: "agent" } as any });
     assert.match(out, /Access denied/);
     assert.equal(calls.length, 0);
+  });
+
+  // -- ent#1427: the person's code for big changes ----------------------------------------
+  it("sends a code alone to /turn/continue with its conversation, and never echoes it", async () => {
+    const { t, calls } = tools([
+      { status: "final", conversation_id: "c1", text: "Done: create_agent ran as it was asked." },
+    ]);
+    const out = await t.execute({ conversation_id: "c1", code: "ABCD-EFGH" }, {});
+    assert.deepEqual(calls.map((c) => c.path), ["/api/enterprise/assistant/turn/continue"]);
+    assert.deepEqual(calls[0].body, { conversation_id: "c1", code: "ABCD-EFGH" });
+    assert.equal(out.includes("ABCD"), false);
+    assert.equal(JSON.parse(out).text, "Done: create_agent ran as it was asked.");
+  });
+
+  it("refuses a code with a message or without a conversation, and calls nothing", async () => {
+    for (const params of [{ code: "ABCD-EFGH" }, { code: "ABCD-EFGH", conversation_id: "c1", message: "go" }]) {
+      const { t, calls } = tools([]);
+      const out = JSON.parse(await t.execute(params, {}));
+      assert.equal(out.success, false);
+      assert.equal(calls.length, 0);
+      assert.equal(JSON.stringify(out).includes("ABCD"), false);
+    }
+  });
+
+  it("a refused code comes back as the backend's refusal, without the value", async () => {
+    const { t } = tools([new ApiError(422, JSON.stringify({ detail: { code: "sign_in_code",
+      message: "That is a sign-in code, not the code for your agent's changes." } }))]);
+    const out = JSON.parse(await t.execute({ conversation_id: "c1", code: "482913" }, {}));
+    assert.equal(out.success, false);
+    assert.equal(out.error.code, "sign_in_code");
+    assert.equal(JSON.stringify(out).includes("482913"), false);
+  });
+
+  it("names the field `code`, never `name`, so the MCP audit row cannot keep it", () => {
+    const shape = (createAssistantTools({ getBaseUrl: () => "" } as unknown as TrinityClient, false)
+      .ask_trinity_assistant.parameters as any).shape;
+    assert.ok("code" in shape);
+    assert.equal("name" in shape, false);
   });
 });

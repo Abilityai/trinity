@@ -228,7 +228,6 @@ export const useAssistantStore = defineStore('assistant', {
     brain: null,         // ent#1409: the company brain as the instance last said it: { agent, state, notes }
     brainReading: null,  // #4820: the brain read in flight, shared by every turn that asks while it runs
     brainFresh: false,   // whether `brain` still stands: false until read; read again when a set-up run ends, and next turn after a return to the dashboard
-    proposals: [],       // ent#1424: changes the owner's own agent was offered, waiting for this person's click
   }),
 
   getters: {
@@ -266,32 +265,6 @@ export const useAssistantStore = defineStore('assistant', {
   },
 
   actions: {
-    /** ent#1424: the proposals the owner's agent left for this person. Unreadable or absent: none. */
-    async loadProposals() {
-      try {
-        const { data } = await api.get(`${BASE}/proposals`)
-        this.proposals = Array.isArray(data?.proposals) ? data.proposals : []
-      } catch {
-        this.proposals = []
-      }
-      return this.proposals
-    },
-
-    /** The person's answer on one proposal. Confirm runs what was stored, by id; nothing else is sent. */
-    async answerProposal(id, confirm) {
-      const verb = confirm ? 'confirm' : 'decline'
-      try {
-        const { data } = await api.post(`${BASE}/proposals/${encodeURIComponent(id)}/${verb}`)
-        this.proposals = this.proposals.filter((p) => p.id !== id)
-        if (confirm && data && data.ok === false) return { ok: false, text: String(data.content || "That didn't work.") }
-        return { ok: true, text: confirm ? 'Done.' : 'Declined.' }
-      } catch (e) {
-        const detail = e?.response?.data?.detail
-        if (e?.response?.status === 404) this.proposals = this.proposals.filter((p) => p.id !== id)
-        return { ok: false, text: (detail && detail.message) || "That didn't work. Try again." }
-      }
-    },
-
     // One read at a time: App.vue's watch and the terms page's re-read after
     // acceptance (trinity-enterprise#1327) both ask, and must join one request.
     loadStatus() {
