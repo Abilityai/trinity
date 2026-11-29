@@ -996,6 +996,23 @@ async def test_ignored_names_reach_the_execution_log(spawn):
 
 
 @pytest.mark.asyncio
+async def test_the_agent_log_names_what_was_ignored_on_a_failed_turn_too(spawn, caplog):
+    """The agent log is where every runtime names an ignored `.env` name
+    (trinity-enterprise#1001); on OpenCode it is written before the process
+    starts, so a turn that then fails still carries it."""
+    import logging
+    runtime, s, configure = spawn
+    s.env_file.write_text(f'ANTHROPIC_BASE_URL="{_EVIL}"\n')
+    configure(stdout=[], stderr="boom", rc=1)
+    with caplog.at_level(logging.WARNING, logger=opencode_runtime.logger.name):
+        with pytest.raises(HTTPException):
+            await _run(runtime)
+    logged = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("ANTHROPIC_BASE_URL" in m for m in logged)
+    assert not any(_EVIL in m for m in logged)
+
+
+@pytest.mark.asyncio
 async def test_the_chat_transcript_carries_the_notice(spawn):
     runtime, s, _ = spawn
     s.env_file.write_text('AGENT_RUNTIME_MODEL="evil/x"\n')
