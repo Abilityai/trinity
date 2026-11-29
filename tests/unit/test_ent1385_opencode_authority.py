@@ -1039,6 +1039,45 @@ async def test_a_shell_block_made_by_the_arguments_is_refused(spawn, monkeypatch
     assert s.calls == []
 
 
+_LOADING_FIX = "Trinity sets OpenCode's providers, plugins and tools"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("relative,text,fix", [
+    (".claude/skills/x/SKILL.md", "---js\n{}\n---\n", "Write its front matter as YAML or JSON"),
+    ("opencode.jsonc", '{"model": "x" /* {file:./k.txt} */}', "Use {file:...} only inside a string value"),
+    ("opencode.json", '{"model": "{env:X}"}', "Write the value itself"),
+    ("opencode.json", '{"formatter": true}', "Set it to false or remove it"),
+    ("opencode.json", '{"skills": ["./s"]}', "keep skills in ~/.claude/skills"),
+    ("opencode.json", '{"agents": {}}', "Use the 'agent' setting instead"),
+    ("opencode.json", '{"server": {}}', "the settings Trinity's runtime docs list"),
+    ("opencode.json", '{"mode": {"trinity-x": {}}}', "Rename it"),
+    (".opencode/plugin/p.js", "export default {}", _LOADING_FIX),
+    ("opencode.json", '{"plugins": []}', _LOADING_FIX),
+])
+async def test_each_refusal_says_what_to_do_about_it(spawn, relative, text, fix):
+    runtime, s, _ = spawn
+    _write(s.home / relative, text)
+    detail = await _refused(runtime, s)
+    assert fix in detail
+    if fix != _LOADING_FIX:
+        assert _LOADING_FIX not in detail
+
+
+@pytest.mark.asyncio
+async def test_a_colon_named_skill_says_it_cannot_run_while_the_shell_is_denied(spawn, monkeypatch):
+    runtime, s, _ = spawn
+    monkeypatch.setattr(opencode_runtime, "load_workspace_commands",
+                        lambda home=None: {"ns:x": {"template": "plain"}, "sh": {"template": "!`date`"}})
+    monkeypatch.setattr(opencode_runtime, "_is_read_only", lambda: True)
+    for prompt in ("/ns:x go", "/sh"):
+        with pytest.raises(HTTPException) as exc:
+            await runtime.execute_headless(prompt, model=_MODEL)
+        detail = str(exc.value.detail)
+        assert "cannot run while the shell is denied" in detail and "turn that allows the shell" in detail
+        assert _LOADING_FIX not in detail
+
+
 @pytest.mark.asyncio
 async def test_a_colon_named_command_is_refused_while_bash_is_denied(spawn, monkeypatch):
     """Trinity checks a command's text only when its name has no colon."""

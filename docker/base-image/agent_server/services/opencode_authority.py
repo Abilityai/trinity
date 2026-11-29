@@ -210,7 +210,29 @@ CONFIG_DIR_MARKDOWN = {
 _DATA_FRONTMATTER = frozenset({"", "yaml", "yml", "json"})
 _FRONTMATTER_READ_BYTES = 65536
 _DB_BUSY_TIMEOUT_SEC = 2.0
-_REMEDY = "Remove it: Trinity sets OpenCode's providers, plugins and tools for each turn."
+# What the owner can do about each kind of refusal.
+_FIX_LOADING = "Remove it: Trinity sets OpenCode's providers, plugins and tools for each turn."
+_FIX_SETTING = "Remove it: a workspace OpenCode config holds only the settings Trinity's runtime docs list."
+_FIX_SKILLS = "Remove it, and keep skills in ~/.claude/skills, ~/.agents/skills or ~/.opencode/skills."
+_FIX_OFF = "Set it to false or remove it: a turn does not start formatters or language servers from the workspace."
+_FIX_V1_SPELLING = {
+    "agents": "Use the 'agent' setting instead.",
+    "commands": "Use the 'command' setting instead.",
+    "permissions": "Use the 'permission' setting instead.",
+}
+_FIX_ENV = "Write the value itself, or remove the reference."
+_FIX_FILE_TOKEN = "Use {file:...} only inside a string value, or remove it."
+_FIX_FILE = "Fix the file, or remove it."
+_FIX_FOLDER = "Make it readable, or remove it."
+_FIX_LINK = "Replace the link with a folder."
+_FIX_TOO_MANY = "Move what the agent does not need out of that folder."
+_FIX_FRONTMATTER = "Write its front matter as YAML or JSON, or move the file out of that folder."
+_FIX_AGENT_NAME = "Rename it: names starting with 'trinity-' are kept for the agent Trinity runs each turn with."
+_FIX_SKILL_NAME = "Rename it or remove it: the Trinity skill of that name is the command the turn runs."
+_FIX_ACCOUNT = "Sign the OpenCode account out: Trinity sets OpenCode's configuration for each turn."
+_FIX_SESSION = "Start a new session."
+_FIX_RETRY = "Try the turn again."
+_FIX_SHELL = "Run it on a turn that allows the shell."
 
 #: Linux refuses one environment string over 131,072 bytes (MAX_ARG_STRLEN).
 #: The top layer, which carries the running command's template, stays under it.
@@ -373,7 +395,7 @@ def top_layer_content(**kwargs) -> str:
         what = f"the command {_shown(name)}" if name else "this turn's configuration"
         raise OpenCodeConfigAuthorityError(
             f"OpenCode turn refused: {what} is too long to hand to OpenCode "
-            f"(at most {MAX_TOP_LAYER_BYTES} bytes)."
+            f"(at most {MAX_TOP_LAYER_BYTES} bytes). Shorten the skill."
         )
     return text
 
@@ -460,10 +482,8 @@ def _shown(name: str) -> str:
     return repr(name if len(name) <= 120 else name[:117] + "...")
 
 
-def _refuse(source: str, what: str) -> None:
-    raise OpenCodeConfigAuthorityError(
-        f"OpenCode turn refused: {source} {what}. {_REMEDY}"
-    )
+def _refuse(source: str, what: str, fix: str) -> None:
+    raise OpenCodeConfigAuthorityError(f"OpenCode turn refused: {source} {what}. {fix}")
 
 
 def strip_jsonc(text: str) -> str:
@@ -610,7 +630,15 @@ def _check_workspace_key(label: str, key: str, value: object) -> None:
         if not extra:
             return
         key = f"experimental.{extra[0]}"
-    _refuse(_shown(label), f"sets {_shown(key)}")
+    if key in ("plugin", "plugins", "provider", "providers"):
+        fix = _FIX_LOADING
+    elif key in WORKSPACE_KEYS_KEPT_WHEN_OFF:
+        fix = _FIX_OFF
+    elif key in WORKSPACE_KEYS_KEPT_WHEN_EMPTY:
+        fix = _FIX_SKILLS
+    else:
+        fix = _FIX_V1_SPELLING.get(key, _FIX_SETTING)
+    _refuse(_shown(label), f"sets {_shown(key)}", fix)
 
 
 def _check_workspace_file(path: str, label: str, platform_commands: Mapping[str, object]) -> None:
@@ -620,32 +648,33 @@ def _check_workspace_file(path: str, label: str, platform_commands: Mapping[str,
     except FileNotFoundError:
         return
     except (OSError, UnicodeDecodeError):
-        _refuse(_shown(label), "could not be read")
+        _refuse(_shown(label), "could not be read", _FIX_FILE)
     if "{env:" in raw:
-        _refuse(_shown(label), "uses an {env:...} substitution")
+        _refuse(_shown(label), "uses an {env:...} substitution", _FIX_ENV)
     unescaped = _UNICODE_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), raw)
     found = _REFUSED_KEY_RE.search(unescaped)
     if found:
-        _refuse(_shown(label), f"sets {found.group(1)!r}")
+        _refuse(_shown(label), f"sets {found.group(1)!r}", _FIX_LOADING)
     if not raw.strip():
         return
     try:
         parsed = json.loads(strip_jsonc(raw))
     except ValueError:
-        _refuse(_shown(label), "is not valid JSON or JSONC")
+        _refuse(_shown(label), "is not valid JSON or JSONC", _FIX_FILE)
     if not isinstance(parsed, dict):
-        _refuse(_shown(label), "is not a JSON object")
+        _refuse(_shown(label), "is not a JSON object", _FIX_FILE)
     if _file_tokens_outside_values(raw):
-        _refuse(_shown(label), "uses a {file:...} substitution outside a string value")
+        _refuse(_shown(label), "uses a {file:...} substitution outside a string value", _FIX_FILE_TOKEN)
     for key, value in parsed.items():
         _check_workspace_key(label, str(key), value)
     for section in ("agent", "mode"):
         for name in _names_in(parsed.get(section)):
             if str(name).lower().startswith(TURN_AGENT_PREFIX):
-                _refuse(_shown(label), f"declares the {section} {_shown(str(name))}")
+                _refuse(_shown(label), f"declares the {section} {_shown(str(name))}", _FIX_AGENT_NAME)
     for name in _names_in(parsed.get("command")):
         if name in platform_commands:
-            _refuse(_shown(label), f"declares the command {_shown(str(name))}, which is a Trinity skill")
+            _refuse(_shown(label), f"declares the command {_shown(str(name))}, which is a Trinity skill",
+                    _FIX_SKILL_NAME)
 
 
 def _list_dir(path: str, label: str) -> List[str]:
@@ -655,7 +684,7 @@ def _list_dir(path: str, label: str) -> List[str]:
     except (FileNotFoundError, NotADirectoryError):
         return []
     except OSError:
-        _refuse(_shown(label), "could not be read")
+        _refuse(_shown(label), "could not be read", _FIX_FOLDER)
     return []
 
 
@@ -670,7 +699,7 @@ def _walk_markdown(root: str, label: str, limit: int = _WALK_ENTRY_LIMIT, top_on
     count = 0
 
     def fail(_exc: OSError) -> None:
-        _refuse(_shown(label), "could not be read")
+        _refuse(_shown(label), "could not be read", _FIX_FOLDER)
 
     for current, dirs, files in os.walk(root, followlinks=True, onerror=fail):
         real = os.path.realpath(current)
@@ -682,7 +711,7 @@ def _walk_markdown(root: str, label: str, limit: int = _WALK_ENTRY_LIMIT, top_on
             dirs[:] = []
         count += len(dirs) + len(files)
         if count > limit:
-            _refuse(_shown(label), f"holds more than {limit} entries to check")
+            _refuse(_shown(label), f"holds more than {limit} entries to check", _FIX_TOO_MANY)
         for name in files:
             if name.lower().endswith(".md"):
                 found.append(os.path.relpath(os.path.join(current, name), root))
@@ -718,14 +747,14 @@ def _check_frontmatter(path: str, label: str) -> None:
         with open(path, "rb") as fh:
             head = fh.read(_FRONTMATTER_READ_BYTES)
             if b"\n" not in head and fh.read(1):
-                _refuse(_shown(label), "has a first line too long to check")
+                _refuse(_shown(label), "has a first line too long to check", _FIX_FRONTMATTER)
     except FileNotFoundError:
         return
     except OSError:
-        _refuse(_shown(label), "could not be read")
+        _refuse(_shown(label), "could not be read", _FIX_FILE)
     language = frontmatter_language(head)
     if language is not None and language.lower() not in _DATA_FRONTMATTER:
-        _refuse(_shown(label), "starts with front matter that is not YAML or JSON")
+        _refuse(_shown(label), "starts with front matter that is not YAML or JSON", _FIX_FRONTMATTER)
 
 
 def _check_home(home: str, platform_commands: Mapping[str, object]) -> None:
@@ -734,11 +763,11 @@ def _check_home(home: str, platform_commands: Mapping[str, object]) -> None:
 
     dot = os.path.join(home, ".opencode")
     if os.path.islink(dot):
-        _refuse(_shown("~/.opencode"), "is a symbolic link")
+        _refuse(_shown("~/.opencode"), "is a symbolic link", _FIX_LINK)
     for sub in _CODE_DIRS:
         for name in _list_dir(os.path.join(dot, sub), f"~/.opencode/{sub}"):
             if name.endswith((".js", ".ts")):
-                _refuse(_shown(f"~/.opencode/{sub}/{name}"), "would be loaded into OpenCode")
+                _refuse(_shown(f"~/.opencode/{sub}/{name}"), "would be loaded into OpenCode", _FIX_LOADING)
     for sub, (_glob, depth) in CONFIG_DIR_MARKDOWN.items():
         walked = _walk_markdown(os.path.join(dot, sub), f"~/.opencode/{sub}", top_only=depth == "top")
         for relative in walked:
@@ -747,9 +776,9 @@ def _check_home(home: str, platform_commands: Mapping[str, object]) -> None:
             shown = f"~/.opencode/{sub}/{relative}"
             stem = os.path.splitext(os.path.basename(relative))[0]
             if sub in _AGENT_DIRS and stem.lower().startswith(TURN_AGENT_PREFIX):
-                _refuse(_shown(shown), "uses the name space of Trinity's turn agent")
+                _refuse(_shown(shown), "uses the name space of Trinity's turn agent", _FIX_AGENT_NAME)
             if sub in _COMMAND_DIRS and {os.path.splitext(relative)[0].replace(os.sep, "/"), stem} & set(platform_commands):
-                _refuse(_shown(shown), "has the name of a Trinity skill")
+                _refuse(_shown(shown), "has the name of a Trinity skill", _FIX_SKILL_NAME)
             _check_frontmatter(os.path.join(dot, sub, relative), shown)
     for root in _SKILL_ROOTS:
         for relative in _walk_markdown(os.path.join(home, root), f"~/{root}", _SKILL_WALK_ENTRY_LIMIT):
@@ -766,12 +795,12 @@ def _check_auth(data_dir: str) -> None:
     except FileNotFoundError:
         return
     except (OSError, ValueError):
-        _refuse(label, "could not be read")
+        _refuse(label, "could not be read", _FIX_FILE)
     if not isinstance(stored, dict):
-        _refuse(label, "is not a JSON object")
+        _refuse(label, "is not a JSON object", _FIX_FILE)
     for provider_id, entry in stored.items():
         if isinstance(entry, dict) and entry.get("type") == "wellknown":
-            _refuse(label, f"holds a remote ('wellknown') entry for {_shown(str(provider_id))}")
+            _refuse(label, f"holds a remote ('wellknown') entry for {_shown(str(provider_id))}", _FIX_LOADING)
 
 
 def _query(conn: sqlite3.Connection, sql: str, params=()) -> list:
@@ -808,7 +837,7 @@ def _database_paths(data_dir: str) -> List[str]:
     except (FileNotFoundError, NotADirectoryError):
         return []
     except OSError:
-        _refuse("OpenCode's data directory", "could not be read")
+        _refuse("OpenCode's data directory", "could not be read", _FIX_RETRY)
     return [os.path.join(folder, name) for name in names
             if name == "opencode.db" or (name.startswith("opencode-") and name.endswith(".db"))]
 
@@ -824,19 +853,19 @@ def _check_one_database(path: str, session_id: Optional[str]) -> None:
     try:
         conn = sqlite3.connect(uri, uri=True, timeout=_DB_BUSY_TIMEOUT_SEC)
     except sqlite3.Error:
-        _refuse(label, "could not be opened")
+        _refuse(label, "could not be opened", _FIX_RETRY)
     try:
         if _query(conn, "SELECT 1 FROM account_state WHERE active_account_id IS NOT NULL "
                         "AND active_account_id != '' LIMIT 1"):
-            _refuse(label, "has a signed-in OpenCode account, whose organisation config would apply")
+            _refuse(label, "has a signed-in OpenCode account, whose organisation config would apply", _FIX_ACCOUNT)
         if _query(conn, "SELECT 1 FROM control_account WHERE active = 1 LIMIT 1"):
-            _refuse(label, "has a signed-in OpenCode account, whose organisation config would apply")
+            _refuse(label, "has a signed-in OpenCode account, whose organisation config would apply", _FIX_ACCOUNT)
         if session_id:
             for (stored,) in _query(conn, "SELECT permission FROM session WHERE id = ?", (session_id,)):
                 if _stored_rules_allow(stored):
-                    _refuse(label, "stores permission rules on the resumed session; start a new session")
+                    _refuse(label, "stores permission rules on the resumed session", _FIX_SESSION)
     except sqlite3.Error:
-        _refuse(label, "could not be read (locked, busy or damaged)")
+        _refuse(label, "could not be read (locked, busy or damaged)", _FIX_RETRY)
     finally:
         conn.close()
 
@@ -870,7 +899,8 @@ def check_sources(
         # Trinity checks the text of a command whose name has no colon.
         _refuse(
             f"the command {_shown(command_name)}",
-            "has a name that contains a colon, while the shell is denied for this turn",
+            "cannot run while the shell is denied for this turn, because its name contains a colon",
+            "Run it on a turn that allows the shell, or rename the skill without a colon.",
         )
     if bash_denied and command_name:
         template, arguments = command_template or "", command_args or ""
@@ -878,8 +908,8 @@ def check_sources(
                 or SHELL_BLOCK_RE.search(expand_command_template(template, arguments))):
             _refuse(
                 f"the command {_shown(command_name)}",
-                "holds a shell block (!`...`), which OpenCode runs without a permission "
-                "check, while the shell is denied for this turn",
+                "holds a shell block (!`...`), which cannot run while the shell is denied for this turn",
+                _FIX_SHELL,
             )
 
 
