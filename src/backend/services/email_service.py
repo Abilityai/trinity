@@ -64,7 +64,7 @@ RELAY_SUPPORTS_WITHHELD = True
 
 
 def register_relay(available: Callable[[], bool], send: Callable[[str, str, dict], Awaitable[bool]],
-                   withheld: Optional[Callable[[], Optional[str]]] = None) -> None:
+                   withheld: Callable[[], str | None] | None = None) -> None:
     """Register the relay. ``available()`` is cheap and synchronous (it is read
     on the unauthenticated auth-mode path); ``send(kind, to, fields)`` delivers
     one mail and answers whether it did. ``available`` may not raise; ``send``
@@ -142,7 +142,7 @@ class EmailService:
             logger.warning("[email] the relay could not say whether it is available", exc_info=True)
             return False
 
-    def relay_withheld(self) -> Optional[str]:
+    def relay_withheld(self) -> str | None:
         """Why the registered relay is not delivering for this install, as the
         relay words it for the admin; None when there is nothing to say.
 
@@ -156,7 +156,7 @@ class EmailService:
             return None
         try:
             reason = withheld()
-        except Exception:  # noqa: BLE001 - a relay that cannot say why says nothing
+        except Exception:  # a relay that cannot say why says nothing
             logger.warning("[email] the relay could not say why it is withheld", exc_info=True)
             return None
         return reason if isinstance(reason, str) and reason.strip() else None
