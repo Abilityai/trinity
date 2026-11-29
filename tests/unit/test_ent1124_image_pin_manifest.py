@@ -306,6 +306,12 @@ def test_every_manifest_line_is_an_exact_pin_with_no_trailing_comment():
         f"comments must sit on their own line, never after a pin: {trailing}. The other "
         "guards read every word of an uncommented line as a declaration."
     )
+    names = [_canon(m.group(1)) for line in lines if (m := _NAME_RE.match(line))]
+    duplicates = sorted({name for name in names if names.count(name) > 1})
+    assert duplicates == [], (
+        f"declared on more than one line: {duplicates}. pip refuses a conflicting pair only at "
+        "image build, and the other checks read just one of the lines"
+    )
     non_exact = []
     seen_exceptions = set()
     for line in lines:
