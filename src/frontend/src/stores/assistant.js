@@ -74,6 +74,21 @@ const newId = () => `m${nextId++}`
 let statusFlight = null
 
 const detail = (error) => error?.response?.data?.detail
+// trinity-enterprise#1320: the instance has the assistant off and its status says
+// why, in its own words. The page words nothing: an `off` without a message is
+// read as no assistant at all. While it is off nothing is sent, followed or kept.
+const offOf = (state) => {
+  const off = state.absent ? null : state.status?.off
+  return off && typeof off.message === 'string' && off.message.trim() ? off : null
+}
+const turnedOff = (error) => detail(error)?.code === 'do_not_track'
+// The client a follower reads through: a refusal saying the assistant is off is noted on `seen`.
+const noting = (seen) => ({
+  get: (...args) => api.get(...args).catch((error) => {
+    if (turnedOff(error)) seen.off = true
+    throw error
+  }),
+})
 // trinity-enterprise#1406: a turn is known to have reached the assistant only once
 // an answer to it came back. No answer at all (the network dropped before one could)
 // or a proxy that could not reach Trinity means it never arrived and may be sent
@@ -226,6 +241,8 @@ export const useAssistantStore = defineStore('assistant', {
 
   getters: {
     available: (state) => !state.absent && Boolean(state.status?.available),
+    /** ent#1320: `{ reason, message }` when the instance has the assistant off; else null. */
+    off: (state) => offOf(state),
     subscribed: (state) => state.status?.plan === 'pro',
     // False only when the account is known and the terms it accepted are not the
     // current version. No current version to compare with: let Trinity decide.
@@ -241,6 +258,7 @@ export const useAssistantStore = defineStore('assistant', {
     /** One line for the header: the plan and what is left of the allowance. */
     planLine: (state) => {
       const s = state.status
+      if (offOf(state)) return ''
       if (!s?.contacted) return 'Ask it anything about this instance'
       if (s.reachable === false) return "Can't reach Trinity right now"
       const a = s.allowance
@@ -272,6 +290,12 @@ export const useAssistantStore = defineStore('assistant', {
         this.status = data
         this.statusError = ''
         this.checkedAt = Date.now()
+        if (offOf(this)) {
+          // ent#1320: off. Nothing is said or lit, and every follower stops at its next step.
+          this.peek = false
+          this.unread = 0
+          return
+        }
         this.greet(data?.nudge)
         this.dropStale()
         if (reportPending(data) && !this.settling) this._settle()     // not awaited: the panel says it is finishing meanwhile
@@ -375,7 +399,7 @@ export const useAssistantStore = defineStore('assistant', {
      * said, with the person's reply.
      */
     welcome(text) {
-      if (this.messages.length || this.sending || !text) return
+      if (this.messages.length || this.sending || !text || offOf(this)) return
       this.messages.push({ id: newId(), role: 'assistant', content: text, opener: true, local: true })
       this.opening = text
     },
@@ -404,7 +428,7 @@ export const useAssistantStore = defineStore('assistant', {
      */
     sawOpening() {
       const key = this.openingKey
-      if (!key) return
+      if (!key || offOf(this)) return
       this.openingKey = ''
       api.post(`${BASE}/opened`, { key }).catch(() => { /* worth telling, never worth an error */ })
     },
@@ -501,7 +525,7 @@ export const useAssistantStore = defineStore('assistant', {
      */
     async send(text, route, { shown = true, counted = shown } = {}) {
       const message = String(text || '').trim()
-      if (!message || this.sending) return
+      if (!message || this.sending || offOf(this)) return
       this.sendError = ''
       this.limit = null
       // "yes, build it" said in words, with one design waiting: that is them pressing its button.
@@ -608,6 +632,12 @@ export const useAssistantStore = defineStore('assistant', {
           await this.loadStatus()
           return
         }
+        if (turnedOff(error)) {
+          // ent#1320: the assistant was turned off after this page read the status.
+          // The status says why; the panel is not hidden and no error is added to it.
+          await this.turnOff()
+          return
+        }
         if (code === 404 || code === 403) this.absent = true
         this.sendError = words(error, "Couldn't reach the assistant. Check your connection and try again.")
         if (!reached && neverArrived(error)) return 'unsent'
@@ -616,8 +646,17 @@ export const useAssistantStore = defineStore('assistant', {
         this.activity = ''
         this.steps = []
         this.saying = ''
-        if (!this.status?.contacted) this.loadStatus()
+        if (!this.status?.contacted && !offOf(this)) this.loadStatus()
       }
+    },
+
+    /**
+     * ent#1320: a route answered that the assistant is off (the switch was set
+     * after this page read the status). Read the status again, which says why.
+     * Every follower stops at its next step; nothing more is sent.
+     */
+    turnOff() {
+      return this.loadStatus()
     },
 
     /**
@@ -633,19 +672,21 @@ export const useAssistantStore = defineStore('assistant', {
       for (let i = 0; i < JOB_POLL_LIMIT; i++) {
         await wait(JOB_POLL_MS)
         const entry = find()
-        if (!entry || entry.state !== 'making') return        // the conversation was cleared
+        if (!entry || entry.state !== 'making' || offOf(this)) return        // the conversation was cleared, or the assistant is off
         try {
           seen = (await api.get(`${BASE}/jobs/${encodeURIComponent(jobId)}`)).data
-        } catch {
+        } catch (error) {
+          if (turnedOff(error)) return this.turnOff()
           continue                                            // a missed poll is not an outcome
         }
+        if (offOf(this)) return
         entry.progress = seen.status === 'queued' ? 'Waiting for a builder'
           : `${seen.doing || 'Working'} (step ${Math.min(seen.steps_done + 1, seen.steps)} of ${seen.steps})`
         entry.fraction = seen.steps ? Math.min(1, (seen.steps_done || 0) / seen.steps) : null
         if (seen.status === 'done' || seen.status === 'failed') break
       }
       const entry = find()
-      if (!entry || entry.state !== 'making') return
+      if (!entry || entry.state !== 'making' || offOf(this)) return
       const design = seen?.status === 'done' ? validBuild(seen.card) : null
       let line
       if (design) {
@@ -681,17 +722,19 @@ export const useAssistantStore = defineStore('assistant', {
       for (let i = 0; i < JOB_POLL_LIMIT; i++) {
         await wait(i < 5 ? RUN_FIRST_POLL_MS : JOB_POLL_MS)
         const entry = find()
-        if (!entry || entry.state !== 'making') return
+        if (!entry || entry.state !== 'making' || offOf(this)) return
         try {
           seen = (await api.get(`${BASE}/runs/${encodeURIComponent(agent)}/${encodeURIComponent(runId)}`)).data
-        } catch {
+        } catch (error) {
+          if (turnedOff(error)) return this.turnOff()
           continue
         }
+        if (offOf(this)) return
         entry.progress = seen.status === 'queued' ? 'Waiting its turn' : 'Running'
         if (seen.ended) break
       }
       const entry = find()
-      if (!entry || entry.state !== 'making') return
+      if (!entry || entry.state !== 'making' || offOf(this)) return
       let line
       if (seen?.ended && seen.ok) {
         entry.state = 'done'
@@ -894,18 +937,21 @@ export const useAssistantStore = defineStore('assistant', {
       for (let i = 0; i < JOB_POLL_LIMIT; i++) {
         await wait(i < 5 ? RUN_FIRST_POLL_MS : JOB_POLL_MS)
         const entry = find()
-        if (!entry || entry.state !== 'making') return
+        if (!entry || entry.state !== 'making' || offOf(this)) return
         try {
           seen = (await api.get(`/api/agents/${encodeURIComponent(agent)}/executions/${encodeURIComponent(runId)}`)).data
         } catch {
           continue
         }
+        // ent#1320: this polls the agent API, which never answers that the assistant is off: ask after every read.
+        if (offOf(this)) return
         entry.progress = ['pending', 'queued'].includes(seen?.status) ? 'Waiting its turn' : `Setting up ${name}`
         if (BRAIN_ENDED.includes(seen?.status)) break
       }
       const entry = find()
-      if (!entry || entry.state !== 'making') return
+      if (!entry || entry.state !== 'making' || offOf(this)) return
       const state = await this.readBrain()
+      if (offOf(this)) return
       let line
       if (state?.state === 'ready') {
         entry.state = 'done'
@@ -927,7 +973,9 @@ export const useAssistantStore = defineStore('assistant', {
 
     /** Something being followed ended: tell the assistant once it is free to hear it. */
     async comeBack(line, route) {
+      if (offOf(this)) return      // ent#1320: nothing is told to an assistant that is off
       for (let i = 0; this.sending && i < 300; i++) await wait(1000)   // not in the middle of a turn
+      if (offOf(this)) return
       await this.send(line, route, { shown: false })
     },
 
@@ -960,6 +1008,7 @@ export const useAssistantStore = defineStore('assistant', {
 
     /** What the person wrote before agreeing: kept, and sent the moment they agree. */
     hold(message) {
+      if (offOf(this)) return
       this.waiting = message
     },
 
@@ -1033,6 +1082,7 @@ export const useAssistantStore = defineStore('assistant', {
 
     /** Write the conversation down. Cheap, and called on every change. */
     keep() {
+      if (offOf(this)) return      // ent#1320: neither written nor removed, so it is there if the assistant comes back
       try {
         if (!this.messages.some((m) => !m.local)) return localStorage.removeItem(KEEP_KEY)   // the page's own hello is not a conversation
         localStorage.setItem(KEEP_KEY, JSON.stringify({
@@ -1047,7 +1097,7 @@ export const useAssistantStore = defineStore('assistant', {
      * stood, and every build or run that was being followed is followed again.
      */
     restore(route) {
-      if (this.messages.length) return
+      if (this.messages.length || offOf(this)) return      // ent#1320: nothing restored, nothing followed
       let kept = null
       try {
         kept = JSON.parse(localStorage.getItem(KEEP_KEY) || 'null')
@@ -1098,8 +1148,11 @@ export const useAssistantStore = defineStore('assistant', {
       do {
         await wait(CLAUDE_POLL_MS)
         const entry = find()
-        if (!entry || entry.state !== 'making') return
-        seen = await claudeReadBack(api, entry.card)
+        if (!entry || entry.state !== 'making' || offOf(this)) return
+        const refused = {}
+        seen = await claudeReadBack(noting(refused), entry.card)
+        if (refused.off) return this.turnOff()
+        if (offOf(this)) return
         if (!seen) continue
         if (!seen.moving.length && !seen.off.length) break
         const off = seen.off.join('\n')
@@ -1108,7 +1161,7 @@ export const useAssistantStore = defineStore('assistant', {
         entry.progress = seen.moving.length ? `Restarting ${seen.moving.join(', ')}` : switchingWords(entry.card)
       } while (Date.now() < deadline)
       const entry = find()
-      if (!entry || entry.state !== 'making') return
+      if (!entry || entry.state !== 'making' || offOf(this)) return
       const outcome = over ? stalledOutcome(seen, entry.label, entry.failure) : readBackOutcome(seen, entry.label)
       entry.state = outcome.kind
       entry.reason = outcome.reason
@@ -1129,7 +1182,7 @@ export const useAssistantStore = defineStore('assistant', {
       try {
         held = await spec.held(api, entry.card)
       } catch { /* unreadable: asked again, as before */ }
-      if (entry.state !== 'running') return
+      if (entry.state !== 'running' || offOf(this)) return
       entry.state = held ? 'done' : 'open'
       if (held) entry.reason = 'It was made before the page reloaded.'
       this.keep()
