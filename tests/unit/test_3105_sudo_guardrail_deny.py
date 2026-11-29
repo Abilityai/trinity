@@ -77,7 +77,8 @@ def _load_check(path: str):
     src = (_BASE / "agent_server" / "routers" / "info.py").read_text()
     fn = next(n for n in ast.parse(src).body
               if isinstance(n, ast.FunctionDef) and n.name == "_guardrails_registration")
-    ns = {"os": os, "GUARDRAIL_REGISTRATION": path}
+    # trinity-enterprise#1382: an unset runtime is Claude Code's file check.
+    ns = {"os": os, "GUARDRAIL_REGISTRATION": path, "_runtime_key": lambda: ""}
     exec(compile(ast.Module([fn], []), "info.py", "exec"), ns)
     return ns["_guardrails_registration"]
 

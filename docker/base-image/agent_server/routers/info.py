@@ -109,6 +109,22 @@ def _clone_status() -> str:
 GUARDRAIL_REGISTRATION = "/etc/claude-code/managed-settings.json"
 
 
+def _runtime_key() -> str:
+    return str(agent_state.agent_runtime or "").lower()
+
+
+def _opencode_guard_state(paths) -> str:
+    """trinity-enterprise#1382: on OpenCode the hooks run through the guard
+    bridge, so its files are what is checked, and `not_loaded` follows a turn
+    whose plugin did not load (until a later turn loads it)."""
+    from ..services import opencode_runtime
+
+    state = opencode_runtime.guard_files_state(paths)
+    if state == "ok" and opencode_runtime.guard_turn_state() == "not_loaded":
+        return "not_loaded"
+    return state
+
+
 def _guardrails_registration() -> str:
     """#3105: per-request check that the guardrail hook registration is intact.
 
@@ -117,7 +133,21 @@ def _guardrails_registration() -> str:
     then runs no hooks and logs nothing. Enum only, like `clone_status`.
     A sudo rewrite that keeps root:root 0444 still reads "ok"; the bash_deny
     sudo patterns are the other half of this control.
+
+    OpenCode reports its guard bridge (trinity-enterprise#1382); Codex and
+    Gemini run no hooks, so they read `unsupported_runtime` rather than an `ok`
+    about a file nothing there reads.
     """
+    runtime = _runtime_key()
+    if runtime == "opencode":
+        from ..services import opencode_runtime
+
+        return _opencode_guard_state(opencode_runtime.GUARD_BASE_FILES + opencode_runtime.GUARD_HOOK_FILES)
+    if runtime:   # unset is Claude Code, as everywhere else
+        from ..services.runtime_adapter import _CLAUDE_RUNTIMES
+
+        if runtime not in _CLAUDE_RUNTIMES:
+            return "unsupported_runtime"
     try:
         st = os.stat(GUARDRAIL_REGISTRATION)
     except OSError:
@@ -130,13 +160,41 @@ def _guardrails_registration() -> str:
 
 
 def _read_only_enforcement() -> dict:
-    """Abilityai/lilu#654: OpenCode enforces read-only mode through the
-    per-turn ``opencode.json`` (``permission`` denies on ``edit`` and
-    ``bash``), not through a Claude hook — so it reports ``"config"``. Other
+    """Abilityai/lilu#654: OpenCode enforces read-only mode with ``permission``
+    denies on ``edit`` and ``bash``, not through a Claude hook. They are
+    delivered in ``OPENCODE_PERMISSION``, which OpenCode applies after every
+    config file, so it reports ``"env"`` (trinity-enterprise#1382). Other
     runtimes report nothing here (their payload is unchanged)."""
-    if str(agent_state.agent_runtime or "").lower() == "opencode":
-        return {"read_only_enforcement": "config"}
+    if _runtime_key() == "opencode":
+        return {"read_only_enforcement": "env"}
     return {}
+
+
+# trinity-enterprise#1382: how each guardrail control is delivered on OpenCode.
+# `hook_overridable`: the Claude hook runs through the guard bridge, but the
+# agent's own OpenCode settings and files can still switch it off or get around
+# it (trinity-enterprise#1385 closes this; then these read `hook`). `off`: the
+# bridge's files are not intact. Mechanism only, fixed per runtime and image:
+# never this agent's policy (`/health` is unauthenticated).
+GUARDRAIL_CONTROL_STATES = ("hook", "hook_overridable", "off", "env", "config", "not_enforced")
+_BRIDGE_CONTROLS = ("bash_deny", "path_deny", "output_scanner", "skill_gate", "peer_skill_check")
+_FIXED_CONTROLS = {
+    "read_only": "env",            # OPENCODE_PERMISSION edit/bash deny
+    "disallowed_tools": "config",  # the per-turn config's `tools`
+    "allowed_tools": "not_enforced",
+    "max_turns_chat": "not_enforced",
+}
+
+
+def _guardrail_controls() -> dict:
+    if _runtime_key() != "opencode":
+        return {}
+    from ..services import opencode_runtime
+
+    carried = "hook_overridable" if opencode_runtime.guard_files_state() == "ok" else "off"
+    controls = {name: carried for name in _BRIDGE_CONTROLS}
+    controls.update(_FIXED_CONTROLS)
+    return {"guardrail_controls": controls}
 
 
 SKILL_GATE_REGISTRATION = "/etc/claude-code/managed-settings.d/50-skill-gate.json"
@@ -153,6 +211,10 @@ def _skill_gate_hook() -> str:
     """
     from ..services.runtime_adapter import _CLAUDE_RUNTIMES
 
+    if _runtime_key() == "opencode":   # trinity-enterprise#1382: the guard bridge
+        from ..services import opencode_runtime
+
+        return _opencode_guard_state(opencode_runtime.GUARD_BASE_FILES + opencode_runtime.GUARD_SKILL_FILES)
     if str(agent_state.agent_runtime or "").lower() not in _CLAUDE_RUNTIMES:   # as get_runtime()
         return "unsupported_runtime"
     paths = (SKILL_GATE_REGISTRATION, os.path.dirname(SKILL_GATE_REGISTRATION)) + tuple(SKILL_GATE_HOOK_FILES)
@@ -331,6 +393,8 @@ async def health_check():
         # Abilityai/lilu#654: how read-only mode is enforced, emitted for
         # OpenCode only so the Claude/Codex payloads stay byte-identical.
         **_read_only_enforcement(),
+        # trinity-enterprise#1382: OpenCode only, enum values only.
+        **_guardrail_controls(),
         "diagnostics": _diagnostics(),
     })
 

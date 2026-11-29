@@ -328,6 +328,7 @@ RUN set -eu; \
     cd /opt/trinity/opencode; \
     npm ci --omit=dev --no-audit --no-fund; \
     test -d node_modules/@ai-sdk/openai-compatible; \
+    test -d node_modules/@opencode-ai/plugin; \
     chmod -R a+rX /opt/trinity/opencode
 
 # trinity-enterprise#1168: `developer` has NO password (`passwd -l`, a `!`-locked
@@ -399,8 +400,15 @@ COPY ./hooks/write-routing-env.py /opt/trinity/hooks/write-routing-env.py
 # trinity-enterprise#787: build-time smoke for the GUARD-002 registration.
 COPY ./hooks/guard002-smoke.py /opt/trinity/hooks/guard002-smoke.py
 COPY ./hooks/guardrails-baseline.json /opt/trinity/guardrails-baseline.json
+# trinity-enterprise#1382: the OpenCode guard — the plugin OpenCode loads and
+# the bridge it spawns, which runs the hooks above. Root-owned and read-only,
+# inside path_deny's /opt/trinity/*.
+COPY ./hooks/opencode-bridge.py /opt/trinity/hooks/opencode-bridge.py
+COPY ./opencode-guard/index.js /opt/trinity/opencode-guard/index.js
 RUN chmod 0555 /opt/trinity/hooks/*.py && \
     chmod 0444 /opt/trinity/guardrails-baseline.json && \
+    chmod 0444 /opt/trinity/opencode-guard/index.js && \
+    chmod 0555 /opt/trinity/opencode-guard && \
     chown -R root:root /opt/trinity
 
 # ent#345 — the hook REGISTRATION goes where the agent cannot reach it.
@@ -554,6 +562,11 @@ RUN python3 /app/agent_server/services/gemini_cli_args.py --smoke
 # decides under the exact interpreter and flags it is registered with — a hook
 # that cannot run lets every gated skill through.
 RUN /usr/local/bin/python3 -I -S /opt/trinity/hooks/skill-gate.py --self-test
+# trinity-enterprise#1382: fail the build unless the OpenCode guard bridge
+# imports and decides under its registered flags, and the plugin loads as the
+# ES module with a named function export the pinned OpenCode requires.
+RUN /usr/local/bin/python3 -I -S /opt/trinity/hooks/opencode-bridge.py --self-test && \
+    node -e "import('/opt/trinity/opencode-guard/index.js').then((m) => { if (typeof m.TrinityGuard !== 'function') process.exit(1) }).catch(() => process.exit(1))"
 
 # Add /app to Python path so agent_server module can be imported
 ENV PYTHONPATH="/app:${PYTHONPATH}"

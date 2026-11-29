@@ -1,0 +1,490 @@
+"""The OpenCode guard plugin's JavaScript (trinity-enterprise#1382).
+
+Target: `docker/base-image/opencode-guard/index.js`, the root-owned plugin
+OpenCode loads. It holds no policy: it spawns the bridge, throws or replaces
+what the bridge says, lifts the turn's `"*": "deny"` only with the bridge's
+files intact, and writes the marker the agent server reads after the turn.
+
+The plugin runs here under `node` from PATH (the file imports only node
+built-ins, so Node and Bun load it the same way), as a copy whose path
+constants point at a stub bridge, so each outcome is driven exactly. One case
+runs through the REAL bridge and the REAL `bash-guardrail.py`. This proves the
+plugin's logic, not Bun's loader: that was measured on OpenCode 1.18.32 (the
+plan's §4.1) and is exercised again in the image by /verify-local.
+
+Fails, not skips, when `CI` is set and `node` is missing.
+Related flow: docs/memory/feature-flows/agent-guardrails.md
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+
+from _ent1382_bridge_harness import (  # noqa: E402
+    HOOKS,
+    PLUGIN,
+    Bridge,
+    read_only_tree,
+    write_test_plugin,
+)
+
+pytestmark = pytest.mark.unit
+
+NODE = shutil.which("node")
+if NODE is None:
+    if os.environ.get("CI"):
+        raise RuntimeError("node is required on CI for the OpenCode guard plugin tests")
+    pytest.skip("node is not installed", allow_module_level=True)
+
+SOURCE = PLUGIN.read_text()
+WITHHELD = "[Output withheld: Trinity's credential check failed. Do not try to get this output another way.]"
+
+_STUB = r"""
+import json, os, sys, time
+mode = sys.argv[1]
+data = sys.stdin.read()
+with open({calls!r}, "a") as fh:
+    fh.write(json.dumps({{"mode": mode, "input": json.loads(data) if data else None}}) + "\n")
+spec = json.load(open({scenario!r})).get(mode, {{}})
+time.sleep(spec.get("sleep", 0))
+sys.stdout.write(spec.get("stdout", ""))
+sys.stderr.write(spec.get("stderr", ""))
+sys.stdout.flush(); sys.stderr.flush()
+os._exit(spec.get("code", 0))
+"""
+
+_DRIVER = r"""
+import { readFileSync } from "fs";
+const spec = JSON.parse(readFileSync(process.argv[2], "utf8"));
+const mod = await import(spec.plugin);
+const names = Object.keys(mod);
+const hooks = await mod[names[0]]({ directory: "/home/developer", worktree: "/home/developer" });
+async function one(step) {
+  const t0 = Date.now();
+  try {
+    if (step.hook === "config") await hooks.config(step.output);
+    else if (step.hook === "transform") await hooks["experimental.chat.messages.transform"]({}, step.output);
+    else await hooks["tool.execute." + step.hook](step.input, step.output);
+    return { threw: null, output: step.output, ms: Date.now() - t0 };
+  } catch (e) {
+    return { threw: String(e && e.message), output: step.output, ms: Date.now() - t0 };
+  }
+}
+const results = [];
+for (const step of spec.steps) {
+  if (step.parallel) results.push(await Promise.all(step.parallel.map(one)));
+  else results.push(await one(step));
+}
+console.log(JSON.stringify({ names, results, nonceLeft: process.env.TRINITY_GUARD_NONCE ?? null }));
+"""
+
+
+class World:
+    def __init__(self, tmp: Path):
+        self.tmp = tmp
+        self.calls = tmp / "calls.jsonl"
+        self.scenario_path = tmp / "scenario.json"
+        self.stub = tmp / "stub_bridge.py"
+        self.stub.write_text(
+            _STUB.format(calls=str(self.calls), scenario=str(self.scenario_path))
+        )
+        self.config_home = tmp / "xdg"
+        self.config_home.mkdir()
+        self.guard_dir = tmp / "guard"
+        self.guard_files = read_only_tree(self.guard_dir)
+        self.scenario({})
+
+    def scenario(self, spec: dict) -> None:
+        self.scenario_path.write_text(json.dumps(spec))
+
+    def plugin(
+        self, *, bridge=None, env="/usr/bin/env", deadline=None, files=None
+    ) -> Path:
+        return write_test_plugin(
+            self.tmp / "plugin.mjs",
+            bridge=bridge or self.stub,
+            guard_files=files if files is not None else self.guard_files,
+            env=env,
+            deadline=deadline,
+        )
+
+    def run(self, steps, *, plugin=None, nonce="nonce-1") -> dict:
+        spec = self.tmp / "spec.json"
+        spec.write_text(
+            json.dumps({"plugin": str(plugin or self.plugin()), "steps": steps})
+        )
+        driver = self.tmp / "driver.mjs"
+        driver.write_text(_DRIVER)
+        env = {
+            "PATH": os.environ.get("PATH", ""),
+            "XDG_CONFIG_HOME": str(self.config_home),
+        }
+        if nonce is not None:
+            env["TRINITY_GUARD_NONCE"] = nonce
+        r = subprocess.run(
+            [NODE, str(driver), str(spec)],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            env=env,
+        )
+        assert r.returncode == 0, r.stderr
+        return json.loads(r.stdout.strip().splitlines()[-1])
+
+    def calls_made(self):
+        if not self.calls.exists():
+            return []
+        return [json.loads(line) for line in self.calls.read_text().splitlines()]
+
+    def marker(self):
+        path = self.config_home / "trinity-guard-loaded"
+        return json.loads(path.read_text()) if path.exists() else None
+
+    def cleanup(self):
+        self.guard_dir.chmod(0o755)
+
+
+@pytest.fixture
+def w(tmp_path):
+    world = World(tmp_path)
+    yield world
+    world.cleanup()
+
+
+def _before(tool="bash", args=None):
+    return {
+        "hook": "before",
+        "input": {"tool": tool, "sessionID": "s", "callID": "c"},
+        "output": {"args": args or {"command": "ls"}},
+    }
+
+
+def _after(tool="bash", output="out"):
+    return {
+        "hook": "after",
+        "input": {"tool": tool, "args": {}},
+        "output": {"title": "", "output": output, "metadata": {}},
+    }
+
+
+# -- before ---------------------------------------------------------------------
+
+
+def test_deny_throws_the_bridges_words(w):
+    w.scenario(
+        {"before": {"code": 2, "stderr": "Guardrail blocked: recursive deletion\n"}}
+    )
+    (res,) = w.run([_before()])["results"]
+    assert res["threw"] == "Guardrail blocked: recursive deletion"
+    call = w.calls_made()[0]
+    assert call["mode"] == "before" and call["input"]["tool"] == "bash"
+    assert (
+        call["input"]["args"] == {"command": "ls"}
+        and call["input"]["context"]["directory"] == "/home/developer"
+    )
+
+
+def test_allow_does_not_throw(w):
+    (res,) = w.run([_before()])["results"]
+    assert res["threw"] is None
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {"code": 0, "stdout": "{}"},  # a reply on stdout is not an allow
+        {"code": 1, "stderr": "Traceback"},  # a crash
+        {"code": 3},
+    ],
+)
+def test_anything_else_fails_closed(w, spec):
+    w.scenario({"before": spec})
+    (res,) = w.run([_before()])["results"]
+    assert res["threw"] == "Guardrail: internal error (fail-closed)"
+
+
+def test_its_own_deadline_fails_closed(w):
+    w.scenario({"before": {"sleep": 5}})
+    (res,) = w.run([_before()], plugin=w.plugin(deadline=300))["results"]
+    assert res["threw"] == "Guardrail: internal error (fail-closed)"
+    assert res["ms"] < 3000
+
+
+def test_a_spawn_error_fails_closed(w):
+    (res,) = w.run([_before()], plugin=w.plugin(env="/nonexistent/env"))["results"]
+    assert res["threw"] == "Guardrail: internal error (fail-closed)"
+
+
+def test_the_spawn_is_asynchronous(w):
+    """Parallel tool calls must not serialise behind one synchronous spawn."""
+    w.scenario({"before": {"sleep": 1.0}})
+    (pair,) = w.run([{"parallel": [_before(), _before()]}])["results"]
+    assert all(r["threw"] is None for r in pair)
+    assert max(r["ms"] for r in pair) < 1900
+
+
+# -- after ------------------------------------------------------------------------
+
+
+def test_after_replaces_the_output_with_the_mapped_text(w):
+    w.scenario(
+        {
+            "after": {"stdout": '{"hookSpecificOutput": {}}'},
+            "map-out": {"stdout": '{"output": "red"}'},
+        }
+    )
+    (res,) = w.run([_after(output="secret")])["results"]
+    assert res["output"]["output"] == "red"
+    modes = [c["mode"] for c in w.calls_made()]
+    assert modes == ["after", "map-out"]
+    assert w.calls_made()[1]["input"]["scanner"] == '{"hookSpecificOutput": {}}'
+
+
+def test_clean_output_is_left_alone(w):
+    (res,) = w.run([_after(output="fine")])["results"]
+    assert res["output"]["output"] == "fine"
+    assert [c["mode"] for c in w.calls_made()] == ["after"]
+
+
+def test_mcp_text_items_are_replaced_in_place(w):
+    w.scenario(
+        {"after": {"stdout": "x"}, "map-out": {"stdout": '{"texts": ["A", "B"]}'}}
+    )
+    step = {
+        "hook": "after",
+        "input": {"tool": "s_echo", "args": {}},
+        "output": {
+            "content": [
+                {"type": "text", "text": "a"},
+                {"type": "image", "data": "zz"},
+                {"type": "text", "text": "b"},
+            ]
+        },
+    }
+    (res,) = w.run([step])["results"]
+    assert res["output"]["content"] == [
+        {"type": "text", "text": "A"},
+        {"type": "image", "data": "zz"},
+        {"type": "text", "text": "B"},
+    ]
+    assert w.calls_made()[0]["input"]["texts"] == ["a", "b"]
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        {"after": {"code": 3}},
+        {"after": {"code": 1}},
+        {"after": {"sleep": 5}},
+        {"after": {"stdout": "x"}, "map-out": {"stdout": "not json"}},
+        {"after": {"stdout": "x"}, "map-out": {"code": 3}},
+    ],
+)
+def test_any_scanner_failure_withholds(w, scenario):
+    w.scenario(scenario)
+    (res,) = w.run([_after(output="secret")], plugin=w.plugin(deadline=500))["results"]
+    assert res["output"]["output"] == WITHHELD
+
+
+def test_an_mcp_failure_withholds_every_text_item(w):
+    w.scenario({"after": {"code": 3}})
+    step = {
+        "hook": "after",
+        "input": {"tool": "s_echo"},
+        "output": {
+            "content": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]
+        },
+    }
+    (res,) = w.run([step])["results"]
+    assert [c["text"] for c in res["output"]["content"]] == [WITHHELD, ""]
+
+
+# -- liveness: the config hook ------------------------------------------------------
+
+
+def test_the_config_hook_lifts_only_the_star_deny_with_the_bridge_intact(w):
+    cfg = {
+        "permission": {"*": "deny", "edit": "deny", "bash": "deny"},
+        "mcp": {"github": {}},
+        "skills": {"paths": ["~/more"], "urls": []},
+    }
+    (res,) = w.run([{"hook": "config", "output": cfg}], nonce="n-42")["results"]
+    assert res["output"]["permission"] == {"edit": "deny", "bash": "deny"}
+    assert w.marker() == {"nonce": "n-42", "state": "loaded"}
+
+
+def test_a_star_allow_is_not_touched(w):
+    (res,) = w.run([{"hook": "config", "output": {"permission": {"*": "allow"}}}])[
+        "results"
+    ]
+    assert res["output"]["permission"] == {"*": "allow"}
+
+
+@pytest.mark.parametrize("break_it", ["writable", "missing"])
+def test_a_broken_bridge_keeps_the_deny_and_says_so(w, break_it):
+    files = list(w.guard_files)
+    if break_it == "writable":
+        w.guard_dir.chmod(0o755)
+        (w.guard_dir / "lib.py").chmod(0o644)
+    else:
+        files.append(w.tmp / "absent.py")
+    (res,) = w.run(
+        [{"hook": "config", "output": {"permission": {"*": "deny"}}}],
+        plugin=w.plugin(files=files),
+    )["results"]
+    assert res["output"]["permission"] == {"*": "deny"}
+    assert w.marker()["state"] == "bridge_missing"
+
+
+def test_the_context_comes_from_the_merged_config_and_the_nonce_is_not_inherited(w):
+    out = w.run(
+        [
+            {
+                "hook": "config",
+                "output": {
+                    "mcp": {"github": {}, "trinity": {}},
+                    "skills": {"paths": ["p"], "urls": ["u"]},
+                },
+            },
+            _before(),
+        ]
+    )
+    assert out["nonceLeft"] is None
+    ctx = w.calls_made()[0]["input"]["context"]
+    assert ctx["mcp_servers"] == ["github", "trinity"]
+    assert ctx["skill_paths"] == ["p"] and ctx["skill_urls"] == ["u"]
+    assert ctx["config_home"] == str(w.config_home)
+
+
+# -- failures: the messages transform -------------------------------------------------
+
+
+def _messages(error="boom SECRET"):
+    return {
+        "messages": [
+            {
+                "info": {},
+                "parts": [
+                    {"type": "text", "text": "hi"},
+                    {
+                        "type": "tool",
+                        "tool": "s_fail",
+                        "callID": "call_1",
+                        "state": {"status": "error", "error": error},
+                    },
+                    {
+                        "type": "tool",
+                        "tool": "bash",
+                        "callID": "call_2",
+                        "state": {"status": "completed", "output": "ok"},
+                    },
+                ],
+            }
+        ]
+    }
+
+
+def test_an_errored_part_is_scanned_once_and_rewritten_in_place(w):
+    w.scenario(
+        {
+            "failure": {"stdout": "x"},
+            "map-out": {"stdout": '{"output": "boom [REDACTED:sk]"}'},
+        }
+    )
+    first, second = w.run(
+        [
+            {"hook": "transform", "output": _messages()},
+            {"hook": "transform", "output": _messages()},
+        ]
+    )["results"]
+    for res in (first, second):
+        parts = res["output"]["messages"][0]["parts"]
+        assert parts[1]["state"]["error"] == "boom [REDACTED:sk]"
+        assert parts[2]["state"] == {"status": "completed", "output": "ok"}
+    modes = [c["mode"] for c in w.calls_made()]
+    assert modes == ["failure", "map-out"]  # the second request reused the scan
+    assert w.calls_made()[0]["input"]["error"] == "boom SECRET"
+
+
+def test_a_failed_scan_withholds_the_error_text(w):
+    w.scenario({"failure": {"code": 3}})
+    (res,) = w.run([{"hook": "transform", "output": _messages()}])["results"]
+    assert res["output"]["messages"][0]["parts"][1]["state"]["error"] == WITHHELD
+
+
+# -- the file's shape -----------------------------------------------------------------
+
+
+def test_the_file_is_an_es_module_with_a_named_export_and_node_builtins_only():
+    imports = re.findall(r'^import .* from "([^"]+)";$', SOURCE, re.M)
+    assert imports and set(imports) <= {"fs", "path", "child_process"}
+    assert "require(" not in SOURCE and "module.exports" not in SOURCE
+    assert "@opencode-ai/plugin" not in SOURCE
+    assert re.search(r"^export const TrinityGuard = async \(", SOURCE, re.M)
+    assert "spawnSync" not in SOURCE and "execSync" not in SOURCE
+
+
+def test_the_constants_match_the_agent_server_and_the_scanner():
+    from agent_server.services import opencode_runtime
+
+    files = json.loads(
+        re.search(r"const GUARD_FILES = (\[[^\]]*\]);", SOURCE)
+        .group(1)
+        .replace(",\n]", "]")
+    )
+    assert tuple(files) == opencode_runtime.GUARD_FILES
+    assert (
+        re.search(r'^const MARKER_NAME = "([^"]+)";', SOURCE, re.M).group(1)
+        == opencode_runtime.GUARD_MARKER_NAME
+    )
+    assert (
+        re.search(r'^const NONCE_ENV = "([^"]+)";', SOURCE, re.M).group(1)
+        == opencode_runtime.GUARD_NONCE_ENV
+    )
+    assert (
+        re.search(r'^const BRIDGE = "([^"]+)";', SOURCE, re.M).group(1)
+        == opencode_runtime.GUARD_BRIDGE
+    )
+    scanner = (HOOKS / "output-scanner.py").read_text()
+    notice = re.search(r'^_DO_NOT_REFETCH = "([^"]+)"', scanner, re.M).group(1)
+    assert WITHHELD == "[Output withheld: Trinity's credential check failed. " + notice
+    assert f'"{WITHHELD}"' in SOURCE.replace("\n  ", "")
+
+
+# -- end to end: the real bridge and the real hook --------------------------------------
+
+
+def test_through_the_real_bridge_and_the_real_bash_guardrail(w, tmp_path):
+    real = Bridge(tmp_path / "real")
+    plugin = w.plugin(bridge=real.bridge_wrapper)
+    secret = "sk-ant-api03-" + "B" * 90 + "ZZ"
+    deny, allow, after = w.run(
+        [
+            _before(args={"command": "rm -rf /"}),
+            _before(args={"command": "ls"}),
+            _after(output=f"token {secret}"),
+        ],
+        plugin=plugin,
+    )["results"]
+    assert (
+        deny["threw"]
+        == "Guardrail blocked: recursive deletion of root or home directory"
+    )
+    assert allow["threw"] is None
+    assert after["output"]["output"] == "token [REDACTED:sk]"
+    assert [e["hook"] for e in real.events() if e.get("kind")] == [
+        "bash_guardrail",
+        "output_scanner",
+    ]

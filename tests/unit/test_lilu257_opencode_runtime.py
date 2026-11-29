@@ -49,6 +49,18 @@ from agent_server.models import ExecutionMetadata  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
+# trinity-enterprise#1382: the real check, for the real-binary turns below.
+_REAL_GUARD_MARKER_STATE = opencode_runtime.guard_marker_state
+
+
+@pytest.fixture(autouse=True)
+def _guard_bridge_intact(monkeypatch):
+    """trinity-enterprise#1382: these fakes run no guard plugin, so the bridge
+    reads intact and each attempt's marker as written (the liveness checks
+    have their own tests in test_ent1382_opencode_guard_liveness.py)."""
+    monkeypatch.setattr(opencode_runtime, "guard_files_state", lambda *a, **k: "ok")
+    monkeypatch.setattr(opencode_runtime, "guard_marker_state", lambda *a, **k: "loaded")
+
 
 def _lines(*events) -> list:
     return [json.dumps(e) for e in events]
@@ -497,7 +509,8 @@ def test_turn_config_carries_the_system_prompt_as_instructions(monkeypatch, tmp_
     assert open(prompt_file).read() == "PLATFORM PROMPT"
     assert config["share"] == "disabled"
     assert config["autoupdate"] is False
-    assert "plugin" not in config
+    # trinity-enterprise#1382: the guard is the only plugin entry.
+    assert config["plugin"] == [opencode_runtime.GUARD_PLUGIN_ENTRY]
     opencode_runtime._cleanup_turn_dir(turn_dir)
 
 
@@ -1075,7 +1088,7 @@ def test_health_reports_config_enforcement_for_opencode_only(monkeypatch):
     from agent_server.routers import info
     from agent_server.state import agent_state
     monkeypatch.setattr(agent_state, "agent_runtime", "opencode")
-    assert info._read_only_enforcement() == {"read_only_enforcement": "config"}
+    assert info._read_only_enforcement() == {"read_only_enforcement": "env"}
     for other in ("claude-code", "codex", "gemini-cli"):
         monkeypatch.setattr(agent_state, "agent_runtime", other)
         assert info._read_only_enforcement() == {}
@@ -1184,6 +1197,20 @@ def real_runtime(monkeypatch, tmp_path, fake_model):
     # The spawn env carries the container's PATH, not the test's: name the
     # binary absolutely instead.
     monkeypatch.setattr(runtime, "_build_command", lambda **k: [_OPENCODE_BIN, *build(**k)[1:]])
+    # trinity-enterprise#1382: the real guard plugin (its paths named at test
+    # files) and the real bridge, so these turns get their tools back.
+    import sys
+
+    sys.path.insert(0, os.path.dirname(__file__))
+    from _ent1382_bridge_harness import Bridge, read_only_tree, write_test_plugin
+
+    bridge = Bridge(tmp_path / "bridge", home=home)
+    plugin = write_test_plugin(
+        tmp_path / "guard-plugin.js", bridge=bridge.bridge_wrapper,
+        guard_files=read_only_tree(tmp_path / "guard-files"),
+    )
+    monkeypatch.setattr(opencode_runtime, "GUARD_PLUGIN_ENTRY", "file://" + str(plugin))
+    monkeypatch.setattr(opencode_runtime, "guard_marker_state", _REAL_GUARD_MARKER_STATE)
     return runtime, home
 
 
@@ -1501,10 +1528,11 @@ async def test_share_kill_switch_and_read_only_deny_ride_the_env(
     await runtime.execute_headless("hi", model="anthropic/claude-sonnet-5")
     env = envs[0]
     assert env["OPENCODE_DISABLE_SHARE"] == "1"
+    # trinity-enterprise#1382: every turn starts with `"*": "deny"`.
     if read_only:
-        assert json.loads(env["OPENCODE_PERMISSION"]) == {"edit": "deny", "bash": "deny"}
+        assert json.loads(env["OPENCODE_PERMISSION"]) == {"*": "deny", "edit": "deny", "bash": "deny"}
     else:
-        assert "OPENCODE_PERMISSION" not in env
+        assert json.loads(env["OPENCODE_PERMISSION"]) == {"*": "deny"}
 
 
 def test_input_tokens_is_the_last_steps_input_not_the_sum():
