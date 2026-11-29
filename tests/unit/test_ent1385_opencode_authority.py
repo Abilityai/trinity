@@ -1379,6 +1379,25 @@ async def test_fresh_install_runs_on_the_platform_default_with_no_notice(spawn):
 # The version these facts were read at
 # ---------------------------------------------------------------------------
 
+#: Every place the pinned OpenCode starts a program or loads code of its own
+#: accord, read from its source at the pin (packages/opencode/src and
+#: packages/core/src). Moving the pin means reading them again.
+_PROGRAM_STARTS_AT_THE_PIN = frozenset({
+    "snapshot/index.ts", "project/project.ts", "project/vcs.ts", "git/index.ts", "worktree/index.ts",
+    "ripgrep/binary.ts", "format/formatter.ts", "lsp/server.ts", "lsp/launch.ts", "mcp/index.ts",
+    "plugin/loader.ts", "config/plugin/external.ts", "tool/registry.ts", "config/markdown.ts",
+    "provider/provider.ts", "npm.ts", "config/config.ts", "config/managed.ts", "session/prompt.ts",
+    "tool/shell.ts", "session/instruction.ts", "skill/discovery.ts", "models-dev.ts",
+    "installation/index.ts", "plugin/azure.ts", "ide/index.ts", "pty.ts", "util/archive.ts",
+})
+
+
+def test_every_program_opencode_starts_at_the_pin_is_accounted_for():
+    assert auth.VERIFIED_OPENCODE_VERSION == "1.18.32", "re-read every place OpenCode starts a program"
+    assert set(auth.PROGRAM_STARTS) == _PROGRAM_STARTS_AT_THE_PIN
+    assert all(handling.strip() for handling in auth.PROGRAM_STARTS.values())
+
+
 def test_the_image_ships_the_ripgrep_opencode_runs():
     """OpenCode's glob and grep tools run the image's ripgrep."""
     dockerfile = (_REPO / "docker" / "base-image" / "Dockerfile").read_text()

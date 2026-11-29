@@ -102,6 +102,41 @@ logger = logging.getLogger(__name__)
 #: The OpenCode version the facts above were read at.
 VERIFIED_OPENCODE_VERSION = "1.18.32"
 
+#: Every place the pinned OpenCode starts a program or loads code of its own
+#: accord (paths under ``packages/opencode/src`` or ``packages/core/src``), and
+#: what holds it on a turn that denies a tool. Re-read each one when the pin
+#: moves; ``tests/unit/test_ent1385_opencode_authority.py`` holds the list.
+PROGRAM_STARTS: Mapping[str, str] = {
+    "snapshot/index.ts": "off: the top layer switches snapshots off",
+    "project/project.ts": "project lookups only; measured to start no other program",
+    "project/vcs.ts": "branch lookups only; status and diff are not reached by a run",
+    "git/index.ts": "the git calls of the two entries above",
+    "worktree/index.ts": "not reached by a run",
+    "ripgrep/binary.ts": "the image's own /usr/bin/rg",
+    "format/formatter.ts": "off: a workspace formatter setting is refused unless false",
+    "lsp/server.ts": "off: a workspace lsp setting is refused unless false; downloads are off",
+    "lsp/launch.ts": "off, as above",
+    "mcp/index.ts": "a workspace MCP server starts or connects, as on every runtime",
+    "plugin/loader.ts": "refused: plugins in any config",
+    "config/plugin/external.ts": "refused: plugins in any config",
+    "tool/registry.ts": "refused: custom tools in a config folder",
+    "config/markdown.ts": "refused: front matter that is not YAML or JSON",
+    "provider/provider.ts": "pinned: the built-in model catalog, Trinity's providers and seeded drivers",
+    "npm.ts": "install scripts off; a package from git does not install",
+    "config/config.ts": "the per-turn config folder Trinity writes fresh",
+    "config/managed.ts": "macOS only",
+    "session/prompt.ts": "refused: a command shell block, or a file a command names while reading files is denied",
+    "tool/shell.ts": "the bash tool, under the turn's permissions",
+    "session/instruction.ts": "refused: an instruction file or address while reading files or web fetches is denied",
+    "skill/discovery.ts": "refused: a workspace skills setting that is not empty",
+    "models-dev.ts": "off: the catalog is the built-in one and is not fetched",
+    "installation/index.ts": "off: auto-update is disabled",
+    "plugin/azure.ts": "only for the Azure provider, which Trinity does not enable",
+    "ide/index.ts": "not reached by a run",
+    "pty.ts": "not reached by a run",
+    "util/archive.ts": "only for downloads that are off",
+}
+
 #: The turn agent's namespace. A workspace agent or mode in it is refused.
 TURN_AGENT_PREFIX = "trinity-"
 
