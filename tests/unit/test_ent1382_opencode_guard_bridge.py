@@ -177,6 +177,30 @@ def test_apply_patch_ordinary_files_pass_and_an_unreadable_patch_is_refused(b):
     assert r.returncode == 2 and "could not read this patch" in r.stderr.decode()
 
 
+def test_apply_patch_targets_share_one_budget_under_the_plugins_deadline(b):
+    """Each target's hook runs in turn. Their total must end before the plugin's
+    own 30 s deadline kills the bridge (and orphans the running hook): a patch
+    whose checks would run longer is refused by the bridge itself."""
+    import time
+
+    b.write_bridge_wrapper(
+        HOOK_ARGV_PREFIX=[sys.executable, "-c", "import time; time.sleep(1.5)"],
+        RUN_EACH_BUDGET_SECONDS=2.0,
+    )
+    patch = "*** Begin Patch\n" + "".join(
+        f"*** Add File: f{i}.txt\n+x\n" for i in range(3)
+    ) + "*** End Patch"
+    t0 = time.monotonic()
+    r = _before(b, "apply_patch", {"patchText": patch})
+    assert r.returncode == 2
+    assert "Guardrail: internal error (fail-closed)" in r.stderr.decode()
+    assert time.monotonic() - t0 < 3.5
+    from _ent1382_bridge_harness import PLUGIN
+
+    deadline_ms = int(re.search(r"^const DEADLINE_MS = (\d+);", PLUGIN.read_text(), re.M).group(1))
+    assert bridge.RUN_EACH_BUDGET_SECONDS * 1000 < deadline_ms
+
+
 def test_apply_patch_added_lines_are_checked_for_the_placeholder(b):
     patch = "*** Begin Patch\n*** Update File: app.env.yaml\n@@\n-token: x\n+token: [REDACTED:sk]\n*** End Patch"
     assert _before(b, "apply_patch", {"patchText": patch}).returncode == 2

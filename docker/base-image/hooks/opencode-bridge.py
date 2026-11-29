@@ -198,6 +198,11 @@ MAX_SKILL_FILES = 20000
 MAX_WALK_DEPTH = 12
 MAX_UP_DEPTH = 8
 REASON_MAX = 4000
+# apply_patch's targets are checked one hook run each, in turn, within ONE
+# budget that ends before the plugin's own 30 s deadline (`DEADLINE_MS`), so the
+# bridge refuses a patch it could not finish checking instead of being killed
+# with a hook still running.
+RUN_EACH_BUDGET_SECONDS = 25.0
 
 UNKNOWN_TOOL = (
     "Trinity does not know the tool `{tool}` on OpenCode, so its guardrails cannot check it. "
@@ -733,17 +738,27 @@ def _exec_hook(script: str, payload: dict) -> int:
 def _run_each(script: str, payloads: list) -> int:
     """One hook run per payload (apply_patch's targets), each in its own child;
     the first refusal is the answer. The child's parent is this bridge, so its
-    log record carries no execution id."""
+    log record carries no execution id. All runs share one budget; a check that
+    would outlast it is killed and the patch refused."""
     import subprocess
+    import time
 
+    deadline = time.monotonic() + RUN_EACH_BUDGET_SECONDS
     for payload in payloads:
-        result = subprocess.run(
-            _hook_argv(script),
-            input=json.dumps(payload).encode("utf-8"),
-            capture_output=True,
-            env={"HOME": USER_HOME},
-            timeout=25,
-        )
+        remaining = deadline - time.monotonic()
+        try:
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(script, RUN_EACH_BUDGET_SECONDS)
+            result = subprocess.run(
+                _hook_argv(script),
+                input=json.dumps(payload).encode("utf-8"),
+                capture_output=True,
+                env={"HOME": USER_HOME},
+                timeout=remaining,
+            )
+        except subprocess.TimeoutExpired:
+            _say("Guardrail: internal error (fail-closed)")
+            return 2
         if result.returncode != 0:
             try:
                 sys.stderr.write(result.stderr.decode("utf-8", "replace")[:REASON_MAX])
