@@ -197,6 +197,9 @@ def test_every_reader_names_the_one_marker(path, name):
     "opencode run x", "opencode", "opencode serve", "opencode plugin x", "/usr/local/bin/opencode run",
     'sh -c "opencode run"', "env A=1 opencode", "sudo -u developer opencode serve",
     "cd x && opencode run hi", "timeout 60 opencode run hi", "echo hi | opencode run",
+    # the npm package's own executable file is `bin/opencode.exe` on every platform
+    "opencode.exe run x", "/usr/local/lib/node_modules/opencode-ai/bin/opencode.exe run x",
+    "sudo opencode.exe serve",
 ])
 def test_refused(command):
     assert _refused(command), command
@@ -231,7 +234,7 @@ def test_refused(command):
     "python3 - <<EOF\nclaude = anthropic.Anthropic()\nEOF", "python3 - <<EOF\ngemini += 1\nEOF",
     # opencode as a word, a path or a package (trinity-enterprise#1382)
     "cd /opt/trinity/opencode", "ls ~/.tmp/opencode", 'echo "opencode run x"', "which opencode",
-    "grep -r opencode docs", "cat opencode.json",
+    "grep -r opencode docs", "cat opencode.json", "cp opencode.exe.bak /tmp", "opencode.exe --version",
 ])
 def test_passes(command):
     assert not _refused(command), command
