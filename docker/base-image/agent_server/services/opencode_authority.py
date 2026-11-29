@@ -21,7 +21,7 @@ Three pieces live here, all pure apart from the reads in ``check_sources``:
   template, so no workspace layer can replace it.
 * ``check_sources`` refuses a turn, before any process starts, when an
   agent-writable source holds what no later layer can take back: a plugin or a
-  custom tool, a ``provider`` block, a remote ``wellknown`` auth entry, a
+  custom tool, front matter OpenCode would run, a ``provider`` block, a remote ``wellknown`` auth entry, a
   signed-in console account, a resumed session that stores an allow rule, or a
   command shell block while bash is denied (looked for in the command's text
   after OpenCode puts the arguments into it, as ``expand_command_template``
@@ -46,6 +46,10 @@ re-check each fact on the new version:
   are concatenated, so no later layer can remove a plugin;
 * ``{plugin,plugins}/*.{ts,js}`` and ``{tool,tools}/*.{js,ts}`` in a config
   directory are loaded into the OpenCode process (dotfiles and symlinks too);
+* the front matter of agent, mode, command and skill files (in a config
+  directory, and skills under ``~/.claude/skills``, ``~/.agents/skills`` and a
+  config's ``skills`` paths and URLs) is read with gray-matter, which runs a
+  ``js`` / ``javascript`` front matter as code in the OpenCode process;
 * an agent's rules are OpenCode's defaults, then config ``permission``, then
   the agent's own, and the last matching rule wins; a session's stored rules
   are merged after the agent's on every tool call;
@@ -130,6 +134,13 @@ _CODE_DIRS = ("plugin", "plugins", "tool", "tools")
 _AGENT_DIRS = ("agent", "agents", "mode", "modes")
 _COMMAND_DIRS = ("command", "commands")
 _WALK_ENTRY_LIMIT = 5000
+#: Where OpenCode finds skills outside its config directories.
+_SKILL_ROOTS = (".claude/skills", ".agents/skills")
+_SKILL_WALK_ENTRY_LIMIT = 50000
+#: Front-matter languages gray-matter reads as data. Any other language named
+#: after the opening ``---`` refuses the turn.
+_DATA_FRONTMATTER = frozenset({"", "yaml", "yml", "json"})
+_FRONTMATTER_READ_BYTES = 65536
 _DB_BUSY_TIMEOUT_SEC = 2.0
 _REMEDY = "Remove it: Trinity sets OpenCode's providers, plugins and tools for each turn."
 
@@ -551,6 +562,9 @@ def _check_workspace_file(path: str, label: str, platform_commands: Mapping[str,
     for name in _names_in(parsed.get("command")):
         if name in platform_commands:
             _refuse(_shown(label), f"declares the command {_shown(str(name))}, which is a Trinity skill")
+    skills = parsed.get("skills")
+    if isinstance(skills, dict) and (skills.get("paths") or skills.get("urls")):
+        _refuse(_shown(label), "sets 'skills' paths or URLs")
 
 
 def _list_dir(path: str, label: str) -> List[str]:
@@ -564,7 +578,7 @@ def _list_dir(path: str, label: str) -> List[str]:
     return []
 
 
-def _walk_markdown(root: str, label: str) -> List[str]:
+def _walk_markdown(root: str, label: str, limit: int = _WALK_ENTRY_LIMIT) -> List[str]:
     """Paths of ``*.md`` under ``root`` relative to it, following links once."""
     if not os.path.isdir(root):
         return []
@@ -582,12 +596,40 @@ def _walk_markdown(root: str, label: str) -> List[str]:
             continue
         seen.add(real)
         count += len(dirs) + len(files)
-        if count > _WALK_ENTRY_LIMIT:
-            _refuse(_shown(label), f"holds more than {_WALK_ENTRY_LIMIT} entries to check")
+        if count > limit:
+            _refuse(_shown(label), f"holds more than {limit} entries to check")
         for name in files:
-            if name.endswith(".md"):
+            if name.lower().endswith(".md"):
                 found.append(os.path.relpath(os.path.join(current, name), root))
     return found
+
+
+def frontmatter_language(head: bytes) -> Optional[str]:
+    """The language gray-matter reads a file's front matter as, from the file's
+    first bytes, or ``None`` when it has none. ``""`` is its default (YAML)."""
+    text = head.decode("utf-8", errors="replace")
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    if not text.startswith("---") or text[3:4] == "-":
+        return None
+    rest = text[3:]
+    newline = rest.find("\n")
+    return (rest[:newline] if newline != -1 else rest[:-1]).strip(_JS_WS)
+
+
+def _check_frontmatter(path: str, label: str) -> None:
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(_FRONTMATTER_READ_BYTES)
+            if b"\n" not in head and fh.read(1):
+                _refuse(_shown(label), "has a first line too long to check")
+    except FileNotFoundError:
+        return
+    except OSError:
+        _refuse(_shown(label), "could not be read")
+    language = frontmatter_language(head)
+    if language is not None and language.lower() not in _DATA_FRONTMATTER:
+        _refuse(_shown(label), "starts with front matter that is not YAML or JSON")
 
 
 def _check_home(home: str, platform_commands: Mapping[str, object]) -> None:
@@ -612,6 +654,12 @@ def _check_home(home: str, platform_commands: Mapping[str, object]) -> None:
                      os.path.splitext(os.path.basename(relative))[0]}
             if names & set(platform_commands):
                 _refuse(_shown(f"~/.opencode/{sub}/{relative}"), "has the name of a Trinity skill")
+    for sub in _AGENT_DIRS + _COMMAND_DIRS + ("skill", "skills"):
+        for relative in _walk_markdown(os.path.join(dot, sub), f"~/.opencode/{sub}"):
+            _check_frontmatter(os.path.join(dot, sub, relative), f"~/.opencode/{sub}/{relative}")
+    for root in _SKILL_ROOTS:
+        for relative in _walk_markdown(os.path.join(home, root), f"~/{root}", _SKILL_WALK_ENTRY_LIMIT):
+            _check_frontmatter(os.path.join(home, root, relative), f"~/{root}/{relative}")
 
 
 def _check_auth(data_dir: str) -> None:

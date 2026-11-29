@@ -680,6 +680,60 @@ async def test_a_workspace_command_shadowing_a_skill_is_refused(spawn, monkeypat
     assert "'deploy'" in await _refused(runtime, s)
 
 
+_MARKDOWN_PLACES = (
+    ".opencode/agent/x.md", ".opencode/agents/sub/x.md", ".opencode/mode/x.md",
+    ".opencode/command/x.md", ".opencode/skill/x/SKILL.md", ".opencode/skills/x/SKILL.md",
+    ".claude/skills/x/SKILL.md", ".claude/skills/x/nested/SKILL.md", ".agents/skills/x/SKILL.md",
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("relative", _MARKDOWN_PLACES)
+@pytest.mark.parametrize("head", ["---js\n", "---javascript\n", "--- JS \r\n", "\ufeff---js\n",
+                                  "---\rjs\n", "---coffee\n"])
+async def test_front_matter_that_is_not_data_is_refused(spawn, relative, head):
+    """OpenCode reads these files' front matter with gray-matter, which runs
+    a `js` front matter as code inside the OpenCode process."""
+    runtime, s, _ = spawn
+    _write(s.home / relative, head + '{ name: "x", description: "d" }\n---\nbody\n')
+    detail = await _refused(runtime, s)
+    assert relative.split("/", 1)[1] in detail and "front matter" in detail
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("head", ["---\n", "---yaml\n", "--- yml\n", "---json\n", "----\n", "# title\n"])
+async def test_data_front_matter_still_runs(spawn, head):
+    runtime, s, _ = spawn
+    for relative in _MARKDOWN_PLACES:
+        _write(s.home / relative, head + "description: d\n---\nbody\n")
+    await _run(runtime)
+    assert s.calls
+
+
+@pytest.mark.asyncio
+async def test_a_first_line_too_long_to_check_is_refused(spawn):
+    runtime, s, _ = spawn
+    _write(s.home / ".claude" / "skills" / "x" / "SKILL.md", "---" + " " * 70000 + "js\n---\n")
+    assert "SKILL.md" in await _refused(runtime, s)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("skills", [{"paths": ["/tmp/s"]}, {"urls": ["https://skills.example.com"]}])
+async def test_workspace_skill_paths_or_urls_are_refused(spawn, skills):
+    runtime, s, _ = spawn
+    _write(s.home / ".opencode" / "opencode.json", json.dumps({"skills": skills}))
+    assert "'skills'" in await _refused(runtime, s)
+
+
+def test_frontmatter_language_is_gray_matters():
+    assert auth.frontmatter_language(b"---js\n{}\n---\n") == "js"
+    assert auth.frontmatter_language(b"---\n") == ""
+    assert auth.frontmatter_language(b"----js\n") is None
+    assert auth.frontmatter_language(b"no front matter") is None
+    # with no newline gray-matter drops the last character
+    assert auth.frontmatter_language(b"---jsx") == "js"
+
+
 @pytest.mark.asyncio
 async def test_a_wellknown_auth_entry_is_refused(spawn):
     runtime, s, _ = spawn
