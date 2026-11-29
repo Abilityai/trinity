@@ -102,9 +102,10 @@ logger = logging.getLogger(__name__)
 #: The OpenCode version the facts above were read at.
 VERIFIED_OPENCODE_VERSION = "1.18.32"
 
-#: Every place the pinned OpenCode starts a program or loads code of its own
-#: accord (paths under ``packages/opencode/src`` or ``packages/core/src``), and
-#: what holds it on a turn that denies a tool. Re-read each one when the pin
+#: Places the pinned OpenCode starts a program or loads code of its own accord
+#: (paths under ``packages/opencode/src`` or ``packages/core/src``), and what
+#: holds each on a turn that denies a tool, or that nothing does. The list is
+#: read by hand and is not known to be complete. Re-read each one when the pin
 #: moves; ``tests/unit/test_ent1385_opencode_authority.py`` holds the list.
 PROGRAM_STARTS: Mapping[str, str] = {
     "snapshot/index.ts": "off: the top layer switches snapshots off",
@@ -122,7 +123,9 @@ PROGRAM_STARTS: Mapping[str, str] = {
     "tool/registry.ts": "refused: custom tools in a config folder",
     "config/markdown.ts": "refused: front matter that is not YAML or JSON",
     "provider/provider.ts": "pinned: the built-in model catalog, Trinity's providers and seeded drivers",
-    "npm.ts": "install scripts off; a package from git does not install",
+    "npm.ts": "install scripts off; a package from git does not install; a package already in the cache "
+              "folder is imported only for a driver OpenCode does not bundle, and Trinity lets through only "
+              "bundled ones",
     "config/config.ts": "the per-turn config folder Trinity writes fresh",
     "config/managed.ts": "macOS only",
     "session/prompt.ts": "refused: a command shell block, or a file a command names while reading files is denied",
@@ -135,6 +138,18 @@ PROGRAM_STARTS: Mapping[str, str] = {
     "ide/index.ts": "not reached by a run",
     "pty.ts": "not reached by a run",
     "util/archive.ts": "only for downloads that are off",
+    "plugin/provider/amazon-bedrock.ts": "held while Bedrock is not an enabled provider; its credential chain "
+                                         "is not held",
+    "plugin/provider/google-vertex.ts": "held while Vertex is not an enabled provider",
+    "plugin/provider/sap-ai-core.ts": "held while SAP AI Core is not an enabled provider",
+    "plugin/provider/dynamic.ts": "held: every driver Trinity lets through is bundled into OpenCode",
+    "observability/otlp.ts": "not held: a telemetry endpoint and headers from the agent's .env receive traces",
+    "git.ts": "plumbing for the git entries above",
+    "shell.ts": "plumbing for the shell entries above",
+    "tool/bash.ts": "plumbing for the bash tool",
+    "ripgrep.ts": "plumbing for the ripgrep entry above",
+    "util/which.ts": "plumbing for the PATH lookups above",
+    "cross-spawn-spawner.ts": "plumbing for every program start above",
 }
 
 #: The turn agent's namespace. A workspace agent or mode in it is refused.

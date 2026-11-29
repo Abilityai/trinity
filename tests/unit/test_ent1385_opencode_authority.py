@@ -1411,8 +1411,8 @@ async def test_fresh_install_runs_on_the_platform_default_with_no_notice(spawn):
 # The version these facts were read at
 # ---------------------------------------------------------------------------
 
-#: Every place the pinned OpenCode starts a program or loads code of its own
-#: accord, read from its source at the pin (packages/opencode/src and
+#: Places the pinned OpenCode starts a program or loads code of its own accord,
+#: read by hand from its source at the pin (packages/opencode/src and
 #: packages/core/src). Moving the pin means reading them again.
 _PROGRAM_STARTS_AT_THE_PIN = frozenset({
     "snapshot/index.ts", "project/project.ts", "project/vcs.ts", "git/index.ts", "worktree/index.ts",
@@ -1421,10 +1421,17 @@ _PROGRAM_STARTS_AT_THE_PIN = frozenset({
     "provider/provider.ts", "npm.ts", "config/config.ts", "config/managed.ts", "session/prompt.ts",
     "tool/shell.ts", "session/instruction.ts", "skill/discovery.ts", "models-dev.ts",
     "installation/index.ts", "plugin/azure.ts", "ide/index.ts", "pty.ts", "util/archive.ts",
+    "plugin/provider/amazon-bedrock.ts", "plugin/provider/google-vertex.ts", "plugin/provider/sap-ai-core.ts",
+    "plugin/provider/dynamic.ts", "observability/otlp.ts", "git.ts", "shell.ts", "tool/bash.ts",
+    "ripgrep.ts", "util/which.ts", "cross-spawn-spawner.ts",
 })
 
 
-def test_every_program_opencode_starts_at_the_pin_is_accounted_for():
+def test_the_program_start_list_is_the_one_read_at_the_pin():
+    """Compares the module's list with the list above and the pinned version.
+    It fails when the pin moves or either list changes. It does not read the
+    OpenCode source, so it does not prove either list complete: a place both
+    lists miss passes."""
     assert auth.VERIFIED_OPENCODE_VERSION == "1.18.32", "re-read every place OpenCode starts a program"
     assert set(auth.PROGRAM_STARTS) == _PROGRAM_STARTS_AT_THE_PIN
     assert all(handling.strip() for handling in auth.PROGRAM_STARTS.values())
