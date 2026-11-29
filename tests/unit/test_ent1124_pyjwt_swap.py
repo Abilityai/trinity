@@ -379,7 +379,7 @@ def test_pyjwt_is_pinned_identically_in_the_image_and_in_ci_and_is_what_runs_her
     dependency — if payments-py ever drops it, that entry goes and this one is
     what keeps the auth library from floating."""
     import importlib.metadata as md
-    image = _pinned(REPO / "docker" / "backend" / "Dockerfile", "pyjwt")
+    image = _pinned(REPO / "src" / "backend" / "requirements.txt", "pyjwt")
     ci = _pinned(REPO / "tests" / "requirements-test.txt", "pyjwt")
     assert image == ci == md.version("pyjwt"), (image, ci, md.version("pyjwt"))
 
