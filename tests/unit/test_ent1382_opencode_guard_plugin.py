@@ -358,6 +358,21 @@ def test_a_broken_bridge_keeps_the_deny_and_says_so(w, break_it):
     assert w.marker()["state"] == "bridge_missing"
 
 
+def test_a_plugin_started_without_a_nonce_leaves_the_turn_marker_alone(w):
+    """A tool that runs opencode inside a turn starts a second plugin with no
+    nonce (the outer one removed it from the env). Its marker would replace the
+    turn's own and the turn would read as a guard that did not load."""
+    w.config_home.mkdir(parents=True, exist_ok=True)
+    (w.config_home / "trinity-guard-loaded").write_text(
+        json.dumps({"nonce": "outer-turn", "state": "loaded"})
+    )
+    (res,) = w.run(
+        [{"hook": "config", "output": {"permission": {"*": "deny"}}}], nonce=None
+    )["results"]
+    assert w.marker() == {"nonce": "outer-turn", "state": "loaded"}
+    assert res["output"]["permission"] == {}
+
+
 def test_the_context_comes_from_the_merged_config_and_the_nonce_is_not_inherited(w):
     out = w.run(
         [

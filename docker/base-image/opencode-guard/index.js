@@ -158,7 +158,9 @@ export const TrinityGuard = async (input) => {
   const scannedErrors = new Map();
 
   const writeMarker = (state) => {
-    if (!context.config_home) return;
+    // No nonce: an opencode a tool started inside a turn. Its marker would
+    // replace the turn's own, and the turn would read as not loaded.
+    if (!context.config_home || !nonce) return;
     try {
       fs.writeFileSync(
         path.join(context.config_home, MARKER_NAME),

@@ -9817,7 +9817,7 @@
         "docker",
         "security"
       ],
-      "description": "The OpenCode guard plugin's JavaScript under node against a stub bridge: throws the bridge's words, fails closed on anything else, async spawn with its own deadline, output and the whole MCP content array replaced, every scanner failure withheld (only the notice left), the `config` hook lifting only `\"*\": \"deny\"` and only with the bridge intact, the marker, the messages transform once per call id, the module shape and constant parity; one case through the real bridge and `bash-guardrail.py`. Fails, not skips, on CI without node."
+      "description": "The OpenCode guard plugin's JavaScript under node against a stub bridge: throws the bridge's words, fails closed on anything else, async spawn with its own deadline, output and the whole MCP content array replaced, every scanner failure withheld (only the notice left), the `config` hook lifting only `\"*\": \"deny\"` and only with the bridge intact, the marker (left alone by a plugin started without a nonce, as an opencode a tool runs inside a turn is), the messages transform once per call id, the module shape and constant parity; one case through the real bridge and `bash-guardrail.py`. Fails, not skips, on CI without node."
     },
     {
       "file": "unit/test_ent1382_opencode_guard_liveness.py",
