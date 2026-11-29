@@ -96,11 +96,17 @@ export function createAssistantTools(
         "Ask this instance's built-in Trinity assistant something, as its owner: how to set something up, " +
         "what is going on with the agents, or to design and propose a change. Answers and proposals only: " +
         "a change it proposes waits in the owner's assistant panel until the owner confirms it there, and " +
-        "the reply lists each one under `proposals`. Pass `conversation_id` from the last reply to go on " +
-        "with the same conversation. Draws on the same message allowance as the panel. Available only to " +
-        "the owner's own key while the instance is private.",
+        "the reply lists each one under `proposals`. Pass `conversation_id` from the last reply with a new " +
+        "`message` to go on with the same conversation, or with no `message` to pick up a turn that was " +
+        "still working (that uses no message). Each new `message` draws on the same message allowance as " +
+        "the panel. Available only to the owner's own key while the instance is private.",
       parameters: z.object({
-        message: z.string().min(1).max(8000).describe("What to ask the assistant."),
+        message: z
+          .string()
+          .min(1)
+          .max(8000)
+          .optional()
+          .describe("What to ask the assistant. Leave it out, with a conversation_id, to resume a working turn."),
         conversation_id: z
           .string()
           .max(64)
@@ -108,17 +114,26 @@ export function createAssistantTools(
           .describe("The conversation_id from the assistant's last reply, to continue that conversation."),
       }),
       canAccess,
-      execute: async (params: { message: string; conversation_id?: string }, context?: Ctx) => {
+      execute: async (params: { message?: string; conversation_id?: string }, context?: Ctx) => {
         const denied = deny(context);
         if (denied) return denied;
+        if (!params.message && !params.conversation_id) {
+          return JSON.stringify({ success: false, error: "Pass a message, or a conversation_id to resume." }, null, 2);
+        }
         const api = getClient(context?.session);
         const started = now();
         let answer: Answer;
         try {
-          answer = await api.request<Answer>("POST", `${BASE}/turn`, {
-            message: params.message,
-            conversation_id: params.conversation_id ?? null,
-          });
+          // No message: resume the conversation where it is. /turn/continue
+          // carries no new message, so it is not counted against the allowance.
+          answer = params.message
+            ? await api.request<Answer>("POST", `${BASE}/turn`, {
+                message: params.message,
+                conversation_id: params.conversation_id ?? null,
+              })
+            : await api.request<Answer>("POST", `${BASE}/turn/continue`, {
+                conversation_id: params.conversation_id,
+              });
           const proposals: unknown[] = [...(answer.proposals ?? [])];
           const said: string[] = answer.text ? [answer.text] : [];
           let steps = 0;
@@ -130,7 +145,7 @@ export function createAssistantTools(
                 conversation_id: answer.conversation_id,
                 text: said.join("\n\n"),
                 proposals,
-                note: "Still working. Ask again with this conversation_id to see where it got to.",
+                note: "Still working. Call again with this conversation_id and without a message to see where it got to; that uses no message.",
               }, null, 2);
             }
             steps += 1;

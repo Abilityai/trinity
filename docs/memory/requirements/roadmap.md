@@ -98,7 +98,7 @@
 - **Status**: 🚧 In progress
 - **What**: once the instance is closed, the owner's own agent can ask the instance's assistant through one MCP tool, `ask_trinity_assistant`. It gets answers and proposals only. A change the assistant proposes waits in the owner's assistant panel under "Waiting for you", which names the agent's key and shows the full arguments. Confirm runs exactly what is shown; Decline drops it. Nothing the agent does can confirm a proposal.
 - **Who**: only the owner's own user-scoped key, and only while the instance is private. Every other key, and every key on a public or non-self-serve instance, gets the same answer as before.
-- **One allowance**: the agent's turns draw on the panel's allowance. The panel header says how many the agent used, and a spent allowance is said plainly to the agent.
+- **One allowance**: the agent's turns draw on the panel's allowance. The panel header says how many the agent used, and a spent allowance is said plainly to the agent. A turn still working when the tool hands back is resumed with the `conversation_id` and no message, which uses no message.
 - **Tests**: `src/mcp-server/src/tools/assistant.test.ts`, `src/frontend/tests/unit/assistantProposals1424.mount.spec.js`; the gate and the inbox are tested in the enterprise module.
 #### 16.5.1b First-Run Overlay (trinity-enterprise#581, epic ent#54)
 - **Status**: 🚧 In progress

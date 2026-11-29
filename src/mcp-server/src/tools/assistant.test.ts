@@ -63,6 +63,37 @@ describe("ent#1424 ask_trinity_assistant", () => {
     assert.equal(calls.length, 1);
   });
 
+  it("resumes a conversation with no message: /turn/continue only, so no new counted message", async () => {
+    const { t, calls } = tools([
+      { status: "working", conversation_id: "c1", text: "Still building." },
+      { status: "final", conversation_id: "c1", text: "Done.", proposals: [{ proposal_id: "p2" }] },
+    ]);
+    assert.equal(t.parameters.safeParse({ conversation_id: "c1" }).success, true);
+    const out = JSON.parse(await t.execute({ conversation_id: "c1" }, {}));
+    assert.deepEqual(calls.map((c) => c.path),
+      ["/api/enterprise/assistant/turn/continue", "/api/enterprise/assistant/turn/continue"]);
+    assert.deepEqual(calls[0].body, { conversation_id: "c1" });
+    assert.equal(out.status, "final");
+    assert.equal(out.text, "Still building.\n\nDone.");
+    assert.deepEqual(out.proposals, [{ proposal_id: "p2" }]);
+  });
+
+  it("the hand-back tells the caller to resume without a message", async () => {
+    let clock = 0;
+    const { t } = tools([{ status: "working", conversation_id: "c1" }], () => clock);
+    const pending = t.execute({ message: "build me a team" }, {});
+    clock = FOLLOW_MS + 1;
+    const out = JSON.parse(await pending);
+    assert.match(out.note, /without a message/);
+  });
+
+  it("asks for a message or a conversation_id, and calls nothing without one", async () => {
+    const { t, calls } = tools([{ status: "final" }]);
+    const out = JSON.parse(await t.execute({}, {}));
+    assert.equal(out.success, false);
+    assert.equal(calls.length, 0);
+  });
+
   it("reports the entitlement gate, an absent module and the gate's refusal as themselves", async () => {
     const cases: Array<[ApiError, string]> = [
       [new ApiError(403, JSON.stringify({ detail: "Feature not entitled: assistant" })), "not_entitled"],
