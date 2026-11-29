@@ -178,7 +178,7 @@ def _read_only_enforcement() -> dict:
 # trinity-enterprise#1382: how each guardrail control is delivered on OpenCode.
 # `hook_overridable`: the Claude hook runs through the guard bridge, but the
 # agent's own OpenCode settings and files can still switch it off or get around
-# it (trinity-enterprise#1385 closes this; then these read `hook`).
+# it (trinity-enterprise#1385 closes this).
 # `config`: an OpenCode config rule, which the agent's own OpenCode settings
 # can also override until then. `off`: the bridge's files are not
 # intact. Mechanism only, fixed per runtime and image: never this agent's
@@ -186,7 +186,7 @@ def _read_only_enforcement() -> dict:
 # a turn whose guard did not load these still read `hook_overridable`, and
 # `guardrails_registration` / `skill_gate_hook` are the fields that say
 # `not_loaded`.
-GUARDRAIL_CONTROL_STATES = ("hook", "hook_overridable", "off", "env", "config", "not_enforced")
+GUARDRAIL_CONTROL_STATES = ("hook_overridable", "off", "config", "not_enforced")
 _BRIDGE_CONTROLS = ("bash_deny", "path_deny", "output_scanner", "skill_gate", "peer_skill_check")
 _FIXED_CONTROLS = {
     # Both are OpenCode config rules (read-only's edit/bash deny is also sent in

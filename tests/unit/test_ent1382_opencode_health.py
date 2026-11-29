@@ -14,6 +14,8 @@ Related flow: docs/memory/feature-flows/agent-guardrails.md
 
 import asyncio
 import os
+import re
+from pathlib import Path
 
 import pytest
 
@@ -51,7 +53,7 @@ CONTROLS = {
     "allowed_tools",
     "max_turns_chat",  # C5 C6 C7 C8
 }
-STATES = {"hook", "hook_overridable", "off", "env", "config", "not_enforced"}
+STATES = {"hook_overridable", "off", "config", "not_enforced"}
 
 
 @pytest.fixture
@@ -104,6 +106,15 @@ def test_a_turn_whose_guard_did_not_load_reads_not_loaded(opencode):
     )
     opencode_runtime._guard_turn_state["last"] = "loaded"
     assert _body()["guardrails_registration"] == "ok"
+
+
+def test_the_allowed_words_are_the_ones_the_requirement_names():
+    """`guardrail_controls` may report only the words RT-OPENCODE-GUARD FR-14
+    lists, and the code allows no word that no control reports."""
+    text = (Path(__file__).resolve().parents[2] / "docs/memory/requirements/runtimes.md").read_text()
+    fr14 = text.split("**FR-14", 1)[1].split("\n\n", 1)[0]
+    listed = fr14.split("names how each control is delivered (", 1)[1].split(")", 1)[0]
+    assert set(info.GUARDRAIL_CONTROL_STATES) == set(re.findall(r"`([a-z_]+)`", listed)) == STATES
 
 
 def test_the_controls_map_names_every_control_with_enum_values_only(opencode):
