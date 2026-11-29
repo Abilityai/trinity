@@ -99,6 +99,15 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
   `output-scanner.py` (after a call, and on a failed call's error text). A tool
   id the bridge has no row for is refused by name. Flow:
   [agent-guardrails.md](agent-guardrails.md#opencode-guard-bridge-trinity-enterprise1382).
+  With any plugin configured, OpenCode installs `@opencode-ai/plugin` into the
+  config directory unless it is declared and locked there, so the image's
+  provider tree carries it at the binary's version. `startup.sh` empties the
+  default TMPDIR and re-copies that tree at every boot, so a container on this
+  image fetches nothing at turn time. A custom TMPDIR keeps a tree from an
+  older image, and an agent can delete the package from its own tree; either
+  turn fetches it from the registry (about 70 s with no registry, then the turn
+  goes on). An agent on an older image runs no bridge until it is recreated on
+  this one.
 - **No guard, no tools from Trinity's settings (liveness).** `OPENCODE_PERMISSION`
   always carries `"*": "deny"` (read-only adds `edit`/`bash`), so a turn starts
   with no tool offered by Trinity's own settings. Only the plugin's `config`

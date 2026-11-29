@@ -334,7 +334,10 @@ def _shared_config_dir() -> str:
 # (network-touching) defaults. `share: disabled` stops a turn from being
 # publishable to opencode's share service; autoupdate off keeps the pinned
 # binary pinned. The one `plugin:` entry is Trinity's guard (below), whose
-# dependency is pre-seeded, so nothing is fetched at turn time.
+# dependency the image seeds into the shared tree, which startup.sh re-copies at
+# every boot on the default TMPDIR, so such a turn fetches nothing. A tree kept
+# from an older image under a custom TMPDIR, or one the agent emptied, is
+# fetched at turn time (about 70 s with no registry, then the turn goes on).
 _BASE_CONFIG: Dict[str, object] = {
     "$schema": "https://opencode.ai/config.json",
     "share": "disabled",
