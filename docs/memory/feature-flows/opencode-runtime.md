@@ -88,6 +88,35 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
   longer makes `Popen` raise `E2BIG`. A failed handoff (`BrokenPipeError`, child
   died at startup) ends the child and unregisters it.
 
+## Read-only signal and MCP-named denies (trinity-enterprise#1382)
+
+- **Read-only is decided by the root-owned file.** `_is_read_only()` reads
+  `/opt/trinity/read-only-config.json` (root-owned, 0444, written by the backend,
+  trinity-enterprise#787) while it exists, and the agent-owned
+  `~/.trinity/read-only-config.json` only while it is missing: the order
+  `read-only-guard.py` and Codex use. Before, OpenCode read the home copy alone,
+  so an agent could leave read-only mode by rewriting it. No file anywhere is a
+  writable agent, silently; a corrupt file fails open and is logged (parity with
+  the hook). The same function feeds the per-turn `permission` denies and
+  `OPENCODE_PERMISSION`.
+- **A denied MCP tool, written the Claude way, is denied here too.**
+  `map_disallowed_to_opencode` (`_runtime_config.py`) turns `mcp__<server>__<tool>`
+  into OpenCode's `<server>_<tool>` and `mcp__<server>` or `mcp__<server>__*`
+  into `<server>_*`, each half with every character outside `[a-zA-Z0-9_-]`
+  turned into `_` (OpenCode's own rule, `packages/opencode/src/mcp/catalog.ts`
+  at v1.18.32). A name with `__` inside the server or tool name is ambiguous, so
+  every split is denied. A name with no OpenCode spelling (an empty half, a `*`
+  inside a name) stays in the logged unmapped list. Measured on 1.18.32 with a
+  stub model and two local MCP servers: the mapped id takes the tool, or every
+  tool of the server, out of the request, and a forced call to it comes back as
+  "unavailable tool". `<server>_*` also matches a server whose own name starts
+  with `<server>_`, which only ever removes more. So the Tool access profiles'
+  Trinity send tools (`trinity_send_message`, …) leave an OpenCode turn's tool
+  list, as they leave Claude's; the backend routes still refuse them on every
+  runtime. Delivery is still the per-turn config only (trinity-enterprise#1385).
+- Tests: `tests/unit/test_ent1382_opencode_read_only_signal.py` (patches both
+  path constants), `tests/unit/test_ent1382_opencode_mcp_denies.py`.
+
 ## Error → HTTP mapping
 
 | Condition | HTTP |
