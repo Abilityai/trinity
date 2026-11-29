@@ -116,7 +116,10 @@ def _runtime_key() -> str:
 def _opencode_guard_state(paths) -> str:
     """trinity-enterprise#1382: on OpenCode the hooks run through the guard
     bridge, so its files are what is checked, and `not_loaded` follows a turn
-    whose plugin did not load (until a later turn loads it)."""
+    whose plugin did not load (until a later turn loads it). `ok` says the
+    files are intact, not that the guard held: the agent's own OpenCode
+    settings and files can still get around it until trinity-enterprise#1385
+    closes this."""
     from ..services import opencode_runtime
 
     state = opencode_runtime.guard_files_state(paths)
@@ -175,9 +178,11 @@ def _read_only_enforcement() -> dict:
 # trinity-enterprise#1382: how each guardrail control is delivered on OpenCode.
 # `hook_overridable`: the Claude hook runs through the guard bridge, but the
 # agent's own OpenCode settings and files can still switch it off or get around
-# it (trinity-enterprise#1385 closes this; then these read `hook`). `off`: the
-# bridge's files are not intact. Mechanism only, fixed per runtime and image:
-# never this agent's policy (`/health` is unauthenticated).
+# it (trinity-enterprise#1385 closes this; then these read `hook`).
+# `config`: an OpenCode config rule, which the agent's own OpenCode settings
+# can also override until then. `off`: the bridge's files are not
+# intact. Mechanism only, fixed per runtime and image: never this agent's
+# policy (`/health` is unauthenticated).
 GUARDRAIL_CONTROL_STATES = ("hook", "hook_overridable", "off", "env", "config", "not_enforced")
 _BRIDGE_CONTROLS = ("bash_deny", "path_deny", "output_scanner", "skill_gate", "peer_skill_check")
 _FIXED_CONTROLS = {

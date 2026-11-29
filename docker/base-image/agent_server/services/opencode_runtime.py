@@ -1472,10 +1472,11 @@ class OpenCodeRuntime(AgentRuntime):
         # the share kill switch (no session upload, whatever any config says)
         # and, in read-only mode, the deny set as `OPENCODE_PERMISSION`.
         env["OPENCODE_DISABLE_SHARE"] = "1"
-        # trinity-enterprise#1382: every turn starts with no tools (`*` deny);
-        # only the guard plugin, finding its bridge intact, lifts that one rule.
-        # The read-only denies stay after it does. The nonce is this attempt's,
-        # set here so no `.env` value can supply it.
+        # trinity-enterprise#1382: every turn starts with a `*` deny, which
+        # the guard plugin lifts only when it finds its bridge intact; the
+        # read-only denies stay after it does; the agent's own OpenCode settings
+        # can still get around them until trinity-enterprise#1385 closes this.
+        # The nonce is this attempt's, set here so no `.env` value can supply it.
         permission = {"*": "deny"}
         if _is_read_only():
             permission.update({tool_id: "deny" for tool_id in _READ_ONLY_PERMISSION_DENIES})
@@ -1765,8 +1766,8 @@ class OpenCodeRuntime(AgentRuntime):
                 )
 
             # trinity-enterprise#1382: the plugin's marker says whether the
-            # guard ran this attempt. Without it the turn had no tools, so its
-            # answer is not the agent's.
+            # guard ran this attempt. Without it the guard did not run, so the
+            # turn's answer is not used.
             marker = guard_marker_state(turn_dir, guard_nonce)
             if marker == "loaded":
                 _guard_turn_state["last"] = "loaded"

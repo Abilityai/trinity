@@ -944,7 +944,7 @@
   - Hook scripts installed at `/opt/trinity/hooks/` in base image
   - Configurable per-agent overrides via `agent-config.yaml` (operator can relax rules for specific agents that need broader access)
   - Every guardrail decision is appended to a spool in the container, `/logs/guardrails.jsonl`, and the agent server forwards the guardrail events from it to the platform under the agent's own key (28.2.2). Vector does not read that file; it collects container stdout only
-  - **OpenCode (trinity-enterprise#1382)**: the same hooks run through the root-owned guard plugin `/opt/trinity/opencode-guard/index.js` and `/opt/trinity/hooks/opencode-bridge.py` (RT-OPENCODE-GUARD). A turn whose guard did not load has no tools and fails `guardrails_not_loaded`. The agent's own OpenCode settings and files can still switch the hooks off or get around them, so `/health` reports these controls `hook_overridable` until trinity-enterprise#1385 closes this. Codex and Gemini run no hooks
+  - **OpenCode (trinity-enterprise#1382)**: the same hooks run through the root-owned guard plugin `/opt/trinity/opencode-guard/index.js` and `/opt/trinity/hooks/opencode-bridge.py` (RT-OPENCODE-GUARD). A turn whose guard did not load is offered no tools by Trinity's own settings and fails `guardrails_not_loaded`. The agent's own OpenCode settings and files can still switch the hooks off or get around them, so `/health` reports these controls `hook_overridable` until trinity-enterprise#1385 closes this. Codex and Gemini run no hooks
 - **Architecture**:
   - Base image writes `/etc/claude-code/managed-settings.json` with default hooks during build (ent#345 — was `~/.claude/settings.json`)
   - `startup.sh` merges agent-specific hook overrides from `/config/agent-config.yaml`

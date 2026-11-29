@@ -677,8 +677,11 @@ tool is routed to a hook, passes by name because no hook applies, or is refused
 by name; an unknown tool is refused. A Claude hook registration the bridge
 neither routes nor exempts fails CI.
 
-**FR-13 — no guard, no tools.** Every turn starts with `OPENCODE_PERMISSION`
-`"*": "deny"`, which only the guard, finding its files intact, lifts. A turn
+**FR-13 — no guard, no tools from Trinity's settings.** Every turn starts with
+`OPENCODE_PERMISSION` `"*": "deny"`, which only the guard, finding its files
+intact, lifts. Until trinity-enterprise#1385 closes this, the agent's own
+OpenCode settings and files can still get around it, which FR-14's
+`hook_overridable` states. A turn
 whose bridge is broken is refused before it starts; a turn that started (or
 exited cleanly) with no guard marker for that attempt fails with
 `guardrails_not_loaded` (HTTP 500, code in `metadata`, never redelivered), one

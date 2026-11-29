@@ -109,7 +109,7 @@ This prevents runaway loops that burn through API credits.
 
 Each hook runs as a fixed command, not through a shell. It starts with an empty environment under an isolated Python interpreter that ignores user site-packages. A shell prefix or a startup file the agent sets therefore cannot run code ahead of the hook. The image build runs every registered hook exactly as it is registered, so a broken hook fails the build instead of every tool call.
 
-The hooks are Claude Code hooks. OpenCode agents run the same hooks through a Trinity plugin, so the Bash deny-list, protected files, credential hiding and skill approval apply there too. An OpenCode turn whose plugin does not load gets no tools and fails with "Trinity's guardrails did not load for this OpenCode turn, so it ran with no tools and its answer was not used." Codex enforces read-only mode through its own sandbox, and Gemini CLI turns do not pass through these hooks — see [Agent Runtimes](agent-runtimes.md).
+The hooks are Claude Code hooks. OpenCode agents run the same hooks through a Trinity plugin, so the Bash deny-list, protected files, credential hiding and skill approval apply there too, with one limit: Trinity does not yet stop an OpenCode agent from switching these checks off or getting around them by changing its own OpenCode settings and files. An OpenCode turn whose plugin does not load fails with "Trinity's guardrails did not load for this OpenCode turn, so it ran with no tools and its answer was not used." Codex enforces read-only mode through its own sandbox, and Gemini CLI turns do not pass through these hooks — see [Agent Runtimes](agent-runtimes.md).
 
 ## Tool Access
 

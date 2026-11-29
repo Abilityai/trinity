@@ -173,8 +173,9 @@ CLAUDE_HOOK_COVERAGE = {
     ("PostToolUseFailure", "^mcp__", "output-scanner.py"): "mcp (failure)",
 }
 EXEMPT_SCRIPTS = {
-    "read-only-guard.py": "read-only mode denies edit and bash whole through OPENCODE_PERMISSION, which is "
-    "stricter than the hook",
+    "read-only-guard.py": "read-only mode denies edit and bash whole through OPENCODE_PERMISSION, a wider "
+    "deny than the hook's, which the agent's own OpenCode settings can still override until "
+    "trinity-enterprise#1385 closes this",
     "turn-tier-guard.py": "a turn below owner tier is refused on OpenCode before it starts "
     "(trinity-enterprise#1384)",
 }

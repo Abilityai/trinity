@@ -99,10 +99,13 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
   `output-scanner.py` (after a call, and on a failed call's error text). A tool
   id the bridge has no row for is refused by name. Flow:
   [agent-guardrails.md](agent-guardrails.md#opencode-guard-bridge-trinity-enterprise1382).
-- **No guard, no tools (liveness).** `OPENCODE_PERMISSION` always carries
-  `"*": "deny"` (read-only adds `edit`/`bash`), so a turn starts with no tool
-  offered. Only the plugin's `config` hook, finding every bridge file root-owned
-  and unwritable, deletes that one rule; the read-only denies stay. A broken
+- **No guard, no tools from Trinity's settings (liveness).** `OPENCODE_PERMISSION`
+  always carries `"*": "deny"` (read-only adds `edit`/`bash`), so a turn starts
+  with no tool offered by Trinity's own settings. Only the plugin's `config`
+  hook, finding every bridge file root-owned and unwritable, deletes that one
+  rule; the read-only denies stay. The agent's own OpenCode settings and files
+  can still get around the deny and the check below until
+  trinity-enterprise#1385 closes this. A broken
   bridge refuses the turn before the spawn; after the child exits, a turn whose
   plugin did not write this attempt's marker
   (`$XDG_CONFIG_HOME/trinity-guard-loaded`, matched against a fresh
@@ -162,4 +165,4 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
 
 - The base image with the pinned binary is not yet built and published; agents need a base-image rebuild + recreate.
 - A UI for the OpenCode settings (they are API-only).
-- The guardrail hooks run on OpenCode (above), but the agent's own OpenCode settings and files can still switch them off or get around them; `/health` `guardrail_controls` reports those controls as `hook_overridable` until trinity-enterprise#1385 closes this. A schedule's or skill's allowed tools and the chat-path turn cap read `not_enforced`.
+- The guardrail hooks run on OpenCode (above), but the agent's own OpenCode settings and files can still switch them off or get around them, read-only and denied tools included; `/health` `guardrail_controls` reports those controls as `hook_overridable` (read-only and denied tools as `config`) until trinity-enterprise#1385 closes this. A schedule's or skill's allowed tools and the chat-path turn cap read `not_enforced`.

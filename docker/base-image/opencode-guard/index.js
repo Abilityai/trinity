@@ -13,9 +13,11 @@
 // Liveness: Trinity starts every OpenCode turn with OPENCODE_PERMISSION
 // `"*": "deny"`, so the model is offered no tool at all. The config hook below
 // lifts that one rule, and only when the bridge's files are intact. A turn whose
-// plugin did not load, failed to load or found its bridge broken keeps the deny:
-// nothing runs unguarded. The marker file it writes is how the agent server
-// tells, after the turn, whether the guard ran.
+// plugin did not load, failed to load or found its bridge broken keeps the
+// deny. That holds against Trinity's own settings only: the agent's own
+// OpenCode settings and files can still get around it until
+// trinity-enterprise#1385 closes this. The marker file it writes is how the
+// agent server tells, after the turn, whether the guard ran.
 import fs from "fs";
 import path from "path";
 import { spawn } from "child_process";
