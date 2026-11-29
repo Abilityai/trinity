@@ -365,8 +365,8 @@ GUARD_NONCE_ENV = "TRINITY_GUARD_NONCE"
 GUARD_MARKER_MAX_BYTES = 4096
 GUARDRAILS_NOT_LOADED = "guardrails_not_loaded"
 GUARDRAILS_NOT_LOADED_MESSAGE = (
-    "Trinity's guardrails did not load for this OpenCode turn, so it ran with no "
-    "tools and its answer was not used."
+    "Trinity's guardrails did not load for this OpenCode turn, so its answer "
+    "was not used."
 )
 # What the last turn showed, for `/health` (`not_loaded` until a turn loads it).
 _guard_turn_state: Dict[str, Optional[str]] = {"last": None}

@@ -440,6 +440,19 @@ def test_the_failure_is_one_no_delivery_path_redelivers():
     assert body["error_code"] == "agent_error"
 
 
+def test_the_not_loaded_message_claims_only_what_always_holds():
+    """The caller and the user guide get one sentence, and it says only what
+    is true of every such turn: the guard did not load and the answer was not
+    used. Whether any tool ran is not something it can promise."""
+    expected = (
+        "Trinity's guardrails did not load for this OpenCode turn, so its answer "
+        "was not used."
+    )
+    assert GUARDRAILS_NOT_LOADED_MESSAGE == expected
+    guide = (_HERE.parents[1] / "docs/user-docs/agents/agent-guardrails.md").read_text()
+    assert f'fails with "{expected}"' in guide
+
+
 def test_the_guard_event_ships_as_an_opencode_event(monkeypatch, tmp_path):
     """The spool record reaches the platform under its own runtime and hook:
     the forwarder used to call every OpenCode event `unknown`."""
