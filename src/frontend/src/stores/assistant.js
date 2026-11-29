@@ -254,7 +254,9 @@ export const useAssistantStore = defineStore('assistant', {
     /** Someone at this instance has agreed to the trial's terms. Nothing is sent before that. */
     agreed: (state) => Boolean(state.status?.trial_terms?.accepted),
     /** How many builds and runs are being followed right now. */
-    following: (state) => state.messages.reduce((n, m) => n + (m.cards || []).filter((c) => c.state === 'making').length, 0),
+    // ent#1320: none while the assistant is off. Its followers have stopped and left
+    // their cards as they were, so the launcher must not say it is working.
+    following: (state) => (offOf(state) ? 0 : state.messages.reduce((n, m) => n + (m.cards || []).filter((c) => c.state === 'making').length, 0)),
     /** One line for the header: the plan and what is left of the allowance. */
     planLine: (state) => {
       const s = state.status

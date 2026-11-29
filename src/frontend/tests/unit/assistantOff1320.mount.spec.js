@@ -262,6 +262,12 @@ describe('a tab that read the status before the switch was set', () => {
     expect(jobReads()).toBe(reads)                  // stopped: no poll of a refused route
     expect(calls.filter((c) => c.method === 'post' && c.url === '/api/enterprise/assistant/turn')).toHaveLength(2)
     expect(localStorage.getItem(KEEP_KEY)).toBe(keptAtOff)    // and nothing writes it while off
+
+    // The job card was left as it stood, but the collapsed launcher does not say it is working.
+    await wrapper.get('[aria-label="Close the assistant"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="assistant-launcher-busy"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="assistant-launcher"]').attributes('aria-label')).toBe('Open the Trinity assistant')
   })
 
   it("a follower's refused poll turns the panel off the same way", async () => {
