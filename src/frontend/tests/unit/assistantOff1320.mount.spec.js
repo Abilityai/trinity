@@ -40,6 +40,7 @@ let turns             // answers to POST /turn, in order; a `refuse` entry throw
 let jobPolls          // answers to the job poll, in order; a `refuse` entry throws DNT
 let checklist
 let brainGate = null  // when set, the brain run's status read answers only once this settles (a read in flight)
+let turnGate = null   // when set, the next POST /turn answers only once this settles (a turn in flight)
 let brainRun = { status: 'running' }
 
 vi.mock('@/api', () => {
@@ -74,7 +75,14 @@ vi.mock('@/api', () => {
       }
       return { data: respond('get', url) }
     }),
-    post: vi.fn(async (url) => ({ data: respond('post', url) })),
+    post: vi.fn(async (url) => {
+      if (url === '/api/enterprise/assistant/turn' && turnGate) {
+        const gate = turnGate
+        turnGate = null
+        await gate
+      }
+      return { data: respond('post', url) }
+    }),
     put: vi.fn(async (url) => ({ data: respond('put', url) })),
     delete: vi.fn(async (url) => ({ data: respond('delete', url) })),
   }
@@ -118,6 +126,7 @@ beforeEach(() => {
   turns = []
   jobPolls = []
   brainGate = null
+  turnGate = null
   brainRun = { status: 'running' }
   checklist = { completed_count: 1, total_count: 2, complete: false, dismissed: false, items: [
     { key: 'first_agent_created', title: 'Create your first agent', description: 'a', done: true },
@@ -271,6 +280,37 @@ describe('a tab that read the status before the switch was set', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="assistant-launcher-busy"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="assistant-launcher"]').attributes('aria-label')).toBe('Open the Trinity assistant')
+  })
+
+  // The job ends while a later turn is in flight; that turn is then refused as off.
+  // A build ticked "create when ready" is not sent, and nothing is told to the assistant.
+  const DESIGN = { action: 'build', design_id: JOB, design: { title: 'Digest', agents: [{ name: 'issue-digest', job: 'Digest the issues.' }] } }
+  const endsDuringARefusedTurn = async ({ auto }) => {
+    const store = useAssistantStore()
+    turns = [{ status: 'final', conversation_id: 'c1', text: 'It is being made.', cards: [{ action: 'job', job_id: JOB, title: 'Digest' }] }]
+    await say('make me a digest')
+    store.messages.find((m) => m.cards?.length).cards[0].auto = auto
+    let release
+    turnGate = new Promise((resolve) => { release = resolve })
+    turns = [{ refuse: true }]
+    await say('and another')                        // in flight
+    expect(store.sending).toBe(true)
+    jobPolls = [{ status: 'done', steps_done: 3, steps: 3, card: DESIGN }]
+    await vi.advanceTimersByTimeAsync(4100)         // the job is done; its follower waits for the turn
+    await flushPromises()
+    status = { ...OFF_STATUS }
+    release()                                       // the turn is refused: the assistant is off
+    await flushPromises()
+    expect(store.off).toEqual({ reason: 'do_not_track', message: OFF })
+    await vi.advanceTimersByTimeAsync(5000)         // the follower's wait ends
+    await flushPromises()
+    return store
+  }
+
+  it('a build set to "create when ready" is not sent once the assistant is off', async () => {
+    await endsDuringARefusedTurn({ auto: true })
+    expect(calls.filter((c) => c.url.includes('/designs/'))).toEqual([])
+    expect(calls.filter((c) => c.method === 'post' && c.url === '/api/enterprise/assistant/turn')).toHaveLength(2)
   })
 
   it("a follower's refused poll turns the panel off the same way", async () => {

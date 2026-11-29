@@ -1261,7 +1261,9 @@ export const useAssistantStore = defineStore('assistant', {
     /** The person answered a card. Confirm makes the change as them. */
     async answerCard(messageId, cardId, confirm, route) {
       const entry = this.messages.find((m) => m.id === messageId)?.cards?.find((c) => c.id === cardId)
-      if (!entry || entry.state !== 'open') return
+      // ent#1320: no card is acted on while the assistant is off, including a build
+      // ticked "create when ready" whose follower finishes during a refused turn.
+      if (!entry || entry.state !== 'open' || offOf(this)) return
       if (!confirm) {
         entry.state = 'declined'
         // ent#1409: a "Not now" to the company brain is kept, so it is not offered again.
