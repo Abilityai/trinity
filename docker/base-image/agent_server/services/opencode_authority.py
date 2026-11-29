@@ -14,7 +14,8 @@ Three pieces live here, all pure apart from the reads in ``check_sources``:
   ``OPENCODE_CONFIG_CONTENT``, the layer that merges after every config file
   OpenCode reads. It pins sharing off, the providers a turn may load, each
   provider's driver and endpoint, and the turn's own primary agent (a fresh
-  random name each attempt) with the turn's denies on it. Rules on the agent
+  random name each attempt) with the turn's denies on it, and switches
+  snapshots off on a turn that denies a tool. Rules on the agent
   that runs a turn are evaluated after every config ``permission``, so a
   workspace agent definition or ``permission`` block cannot re-open a denied
   tool. The command a turn runs is pinned there too, with the platform's own
@@ -376,6 +377,9 @@ def top_layer(
         "provider": provider_pins(providers, env),
         "agent": {turn_agent: agent},
     }
+    if denies:
+        # A turn that denies a tool takes no workspace snapshots.
+        document["snapshot"] = False
     entry = (commands or {}).get(command_name) if command_name else None
     template = entry.get("template") if isinstance(entry, Mapping) else None
     if isinstance(template, str):

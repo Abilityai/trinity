@@ -373,6 +373,28 @@ async def test_commands_are_pinned_to_the_turn_agent(spawn, monkeypatch):
     }}
 
 
+@pytest.mark.parametrize("read_only,mapped,snapshot", [
+    (True, [], False), (False, ["bash"], False), (False, ["webfetch"], False), (False, [], None),
+])
+def test_a_turn_that_denies_a_tool_takes_no_snapshots(read_only, mapped, snapshot):
+    """Whatever the workspace sets: the top layer merges after it."""
+    document = auth.top_layer(turn_agent="trinity-x", model=_MODEL, provider_config={},
+                              deny_ids=auth.turn_deny_ids(read_only, mapped), commands={}, env={})
+    assert document.get("snapshot") is snapshot
+
+
+@pytest.mark.asyncio
+async def test_a_read_only_turn_hands_opencode_snapshots_off(spawn, monkeypatch):
+    runtime, s, _ = spawn
+    _write(s.home / "opencode.json", json.dumps({"snapshot": True, "snapshots": True}))
+    monkeypatch.setattr(opencode_runtime, "_is_read_only", lambda: True)
+    await _run(runtime)
+    assert s.content()["snapshot"] is False
+    monkeypatch.setattr(opencode_runtime, "_is_read_only", lambda: False)
+    await _run(runtime)
+    assert "snapshot" not in s.content()
+
+
 @pytest.mark.asyncio
 async def test_only_the_running_command_is_pinned(spawn, monkeypatch):
     runtime, s, _ = spawn
