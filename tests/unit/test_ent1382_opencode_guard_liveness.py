@@ -1,7 +1,9 @@
-"""No guard, no tools: the OpenCode guard's liveness (trinity-enterprise#1382).
+"""No guard, no tools from Trinity's settings: the OpenCode guard's liveness
+(trinity-enterprise#1382).
 
 Target: `agent_server/services/opencode_runtime.py`. Every OpenCode turn starts
-with `OPENCODE_PERMISSION` `"*": "deny"`, so the model is offered no tool; only
+with `OPENCODE_PERMISSION` `"*": "deny"`, so Trinity's settings offer the model
+no tool; only
 the guard plugin, finding its bridge's files intact, lifts that one rule. A
 turn whose bridge is broken is refused before the spawn, and a turn whose
 plugin left no marker for THIS attempt's nonce ends with
