@@ -519,11 +519,11 @@ def test_turn_cleanup_does_not_follow_the_shared_symlink(monkeypatch, tmp_path):
     """The provider tree is SYMLINKED in, so cleanup must unlink, never
     recurse — deleting the seeded tree would make every later cold turn reach
     the npm registry."""
-    shared = tmp_path / "config" / "opencode"
+    shared = tmp_path / "seed"
     (shared / "node_modules" / "pkg").mkdir(parents=True)
     (shared / "node_modules" / "pkg" / "index.js").write_text("x")
     monkeypatch.setattr(opencode_runtime, "_opencode_root", lambda: str(tmp_path))
-    monkeypatch.setattr(opencode_runtime, "_shared_config_dir", lambda: str(shared))
+    monkeypatch.setattr(opencode_runtime, "_SEEDED_PROVIDER_DIR", str(shared))
 
     turn_dir = opencode_runtime._prepare_turn_config("exec-1", None)
     opencode_runtime._cleanup_turn_dir(turn_dir)
@@ -906,7 +906,9 @@ def test_read_only_deny_overrides_an_operator_allow(monkeypatch, tmp_path):
     (shared / "opencode.json").write_text(json.dumps({"permission": {"bash": "allow", "webfetch": "ask"}}))
     _read_only(monkeypatch, tmp_path, enabled=True)
     config = _turn_config(monkeypatch, tmp_path)
-    assert config["permission"] == {"bash": "deny", "webfetch": "ask", "edit": "deny"}
+    # trinity-enterprise#1385: the agent-writable shared file is not read at
+    # all now, so neither its allow nor its other entries reach the turn.
+    assert config["permission"] == {"edit": "deny", "bash": "deny"}
 
 
 def test_disallowed_tools_are_mapped_or_surfaced(monkeypatch, tmp_path, caplog):
@@ -1149,10 +1151,12 @@ def real_runtime(monkeypatch, tmp_path, fake_model):
     """The real `_execute_opencode` driving the real binary at the fake model."""
     shared = tmp_path / "shared"
     shared.mkdir()
-    (shared / "opencode.json").write_text(json.dumps({"provider": {"fake": {
-        "npm": "@ai-sdk/openai-compatible", "name": "Fake",
-        "options": {"baseURL": f"http://127.0.0.1:{fake_model.server_address[1]}/v1", "apiKey": "x"},
-        "models": {"m": {"name": "m", "tool_call": True}}}}}))
+    # trinity-enterprise#1385: the shared file is not read; a provider is
+    # declared through the container env, as an owner's is.
+    from agent_server.services import execution_env
+    monkeypatch.setitem(execution_env.INITIAL_ENV, "OPENCODE_PROVIDER_FAKE_BASE_URL",
+                        f"http://127.0.0.1:{fake_model.server_address[1]}/v1")
+    monkeypatch.setitem(execution_env.INITIAL_ENV, "OPENCODE_PROVIDER_FAKE_API_KEY", "x")
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setattr(opencode_runtime, "_opencode_root", lambda: str(tmp_path / "root"))
@@ -1327,10 +1331,10 @@ def test_split_slash_command(prompt, expected):
 
 def test_turn_config_carries_the_command_map(monkeypatch, tmp_path):
     monkeypatch.setattr(opencode_runtime, "_opencode_root", lambda: str(tmp_path / "oc"))
-    monkeypatch.setattr(
-        opencode_runtime, "_load_shared_config",
-        lambda: {"command": {"deploy": {"template": "operator's own"}}},
-    )
+    shared = tmp_path / "oc" / "config" / "opencode"
+    shared.mkdir(parents=True)
+    (shared / "opencode.json").write_text(json.dumps({"command": {"deploy": {"template": "operator's own"}}}))
+    monkeypatch.setattr(opencode_runtime, "_shared_config_dir", lambda: str(shared))
     monkeypatch.setattr(opencode_runtime, "apply_mcp_config", lambda config: None)
     turn_dir = opencode_runtime._prepare_turn_config(
         "e-cmd", None, None,
@@ -1339,8 +1343,9 @@ def test_turn_config_carries_the_command_map(monkeypatch, tmp_path):
     with open(f"{turn_dir}/opencode/opencode.json") as fh:
         config = json.load(fh)
     assert config["command"]["self-diagnostic"] == {"template": "x"}
-    # Additive: the operator's declared command keeps its name.
-    assert config["command"]["deploy"] == {"template": "operator's own"}
+    # trinity-enterprise#1385: the agent-writable shared file is not read, so
+    # the mirrored skill is the command.
+    assert config["command"]["deploy"] == {"template": "mirrored"}
 
 
 class _Seen(list):

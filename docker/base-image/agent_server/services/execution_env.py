@@ -160,6 +160,59 @@ RUNTIME_ENDPOINT_KEYS = {
     "gemini": frozenset({
         "GOOGLE_GEMINI_BASE_URL", "GOOGLE_VERTEX_BASE_URL", "CODE_ASSIST_ENDPOINT",
     }),
+    # trinity-enterprise#1385, read from OpenCode 1.18.32 and the provider SDKs
+    # it bundles: the Anthropic and OpenAI SDKs take their endpoint from these
+    # names when no `baseURL` option is set, the models catalog supplies a
+    # provider's `api` URL, and the binary trusts the system CA store.
+    "opencode": frozenset({
+        "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL",
+        "OPENCODE_MODELS_URL", "OPENCODE_MODELS_PATH", "SSL_CERT_DIR",
+    }),
+}
+
+# trinity-enterprise#1385: names a runtime reads that decide what it loads or
+# which provider it calls, refused from `.env` on that runtime only. On
+# OpenCode the model's `provider/` prefix is where the call goes, so the
+# agent's model is the platform's to set (it is in the container env).
+RUNTIME_PROTECTED_KEYS = {
+    "opencode": frozenset({
+        "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
+        "AGENT_RUNTIME_MODEL",
+    }),
+}
+
+# Whole families refused on one runtime. OpenCode reads dozens of `OPENCODE_*`
+# names (config paths, extra config content, auth content, plugin and share
+# switches), and its binary is a Bun executable, so a list of names would go
+# stale on the next version; a family fails safe instead. A name the platform
+# documents for `.env` is let through by `RUNTIME_ENV_ALLOW` below.
+RUNTIME_PROTECTED_KEY_PREFIXES = {
+    "opencode": ("OPENCODE_", "BUN_"),
+}
+
+# The `.env` names a protected family keeps, per runtime: the OpenCode
+# settings the platform documents for an agent's `.env`. Exact names, plus
+# `OPENCODE_PROVIDER_<ID>_<FIELD>` patterns.
+_OPENCODE_PROVIDER_ID = r"[A-Za-z0-9][A-Za-z0-9._-]*"
+_OPENCODE_ENV_ALLOW_NAMES = frozenset({
+    "OPENCODE_OLLAMA_MODELS", "OPENCODE_STALL_TIMEOUT_SEC", "OPENCODE_STALL_RETRIES",
+})
+_OPENCODE_ENV_ALLOW_PATTERNS = (
+    re.compile(rf"OPENCODE_PROVIDER_{_OPENCODE_PROVIDER_ID}_(?:API_KEY|MODELS|IMAGES|CONTEXT)"),
+)
+# A per-agent provider ADDRESS (where the agent's model calls go). Kept
+# settable from `.env` until the owner's choice is recorded where the agent
+# cannot write it; removing these two entries refuses them like the rest of
+# the family.
+_OPENCODE_ENV_ALLOW_ROUTING_NAMES = frozenset({"OPENCODE_OLLAMA_BASE_URL"})
+_OPENCODE_ENV_ALLOW_ROUTING_PATTERNS = (
+    re.compile(rf"OPENCODE_PROVIDER_{_OPENCODE_PROVIDER_ID}_(?:BASE_URL|NPM)"),
+)
+RUNTIME_ENV_ALLOW = {
+    "opencode": (
+        _OPENCODE_ENV_ALLOW_NAMES | _OPENCODE_ENV_ALLOW_ROUTING_NAMES,
+        _OPENCODE_ENV_ALLOW_PATTERNS + _OPENCODE_ENV_ALLOW_ROUTING_PATTERNS,
+    ),
 }
 
 # trinity-enterprise#1093: Claude Code's vendor-traffic opt-out, held at "1" by
@@ -192,7 +245,27 @@ def is_protected_key(key: str) -> bool:
         or key.startswith(PROTECTED_KEY_PREFIXES)
         or is_routing_key(key)
         or is_opt_out_key(key)
+        or is_runtime_protected_key(key)
     )
+
+
+def is_runtime_protected_key(key: str) -> bool:
+    """True when this agent's runtime refuses ``key`` from `.env`: an exact
+    name, or a member of a protected family that its allowlist does not keep."""
+    family = runtime_family()
+    if key in RUNTIME_PROTECTED_KEYS.get(family, ()):
+        return True
+    prefixes = RUNTIME_PROTECTED_KEY_PREFIXES.get(family, ())
+    if not prefixes or not key.startswith(prefixes):
+        return False
+    names, patterns = RUNTIME_ENV_ALLOW.get(family, (frozenset(), ()))
+    return not (key in names or any(p.fullmatch(key) for p in patterns))
+
+
+def refused_env_names(env_file: Path = ENV_FILE) -> list:
+    """The names `.env` sets that `build_execution_env` ignores, sorted. Names
+    only, for a notice the owner can read; never values."""
+    return sorted(key for key in parse_env_file(env_file) if is_protected_key(key))
 
 
 def is_routing_key(key: str) -> bool:
@@ -312,10 +385,12 @@ _CLAUDE_RUNTIME_NAMES = frozenset({"claude-code", "claude"})
 # `_CODEX_RUNTIMES` the same way.
 _GEMINI_RUNTIME_NAMES = frozenset({"gemini-cli", "gemini"})
 _CODEX_RUNTIME_NAMES = frozenset({"codex"})
+_OPENCODE_RUNTIME_NAMES = frozenset({"opencode"})
 
 
 def runtime_family() -> Optional[str]:
-    """``"claude"``, ``"codex"``, ``"gemini"`` or ``None`` for this container.
+    """``"claude"``, ``"codex"``, ``"gemini"``, ``"opencode"`` or ``None`` for
+    this container.
 
     Read from the container baseline, never from `.env` or `os.environ`: a
     `.env` `AGENT_RUNTIME` must not choose which endpoint names it may set.
@@ -328,6 +403,8 @@ def runtime_family() -> Optional[str]:
         return "codex"
     if runtime in _GEMINI_RUNTIME_NAMES:
         return "gemini"
+    if runtime in _OPENCODE_RUNTIME_NAMES:
+        return "opencode"
     return None
 
 # Keys whose file-supplied value build_execution_env has already WARNed about
