@@ -468,6 +468,14 @@ async def test_while_file_reads_are_denied_a_colon_named_skill_is_refused(spawn,
     assert "'ns:x'" in str(exc.value.detail) and s.calls == []
 
 
+def test_an_ollama_turn_with_no_base_url_names_the_env_setting_to_add(tmp_path):
+    from agent_server.services import opencode_provider
+    with pytest.raises(opencode_provider.OpenCodeProviderConfigError) as exc:
+        opencode_provider.require_ollama_base_url("ollama/m", env={}, route_path=str(tmp_path / "route"))
+    assert "Set OPENCODE_PROVIDER_OLLAMA_BASE_URL (e.g." in str(exc.value)
+    assert "opencode.json" not in str(exc.value)
+
+
 @pytest.mark.asyncio
 async def test_only_the_running_command_is_pinned(spawn, monkeypatch):
     runtime, s, _ = spawn
