@@ -698,8 +698,16 @@ async def test_a_workspace_command_shadowing_a_skill_is_refused(spawn, monkeypat
 
 _MARKDOWN_PLACES = (
     ".opencode/agent/x.md", ".opencode/agents/sub/x.md", ".opencode/mode/x.md",
-    ".opencode/command/x.md", ".opencode/skill/x/SKILL.md", ".opencode/skills/x/SKILL.md",
-    ".claude/skills/x/SKILL.md", ".claude/skills/x/nested/SKILL.md", ".agents/skills/x/SKILL.md",
+    ".opencode/modes/x.md", ".opencode/command/x.md", ".opencode/commands/a/b/x.md",
+    ".opencode/skill/x/SKILL.md", ".opencode/skills/x/SKILL.md", ".opencode/skill/x.md",
+    ".opencode/skills/top.md", ".claude/skills/x/SKILL.md", ".claude/skills/x/nested/SKILL.md",
+    ".claude/skills/x/skill.md", ".agents/skills/x/SKILL.md",
+)
+#: Markdown in the same folders that OpenCode never parses.
+_UNPARSED_MARKDOWN = (
+    ".claude/skills/pack/test/fixtures/p03.collected.md", ".claude/skills/pack/README.md",
+    ".agents/skills/pack/docs/notes.md", ".opencode/skills/pack/notes.md",
+    ".opencode/skill/pack/a/b.md", ".opencode/mode/sub/x.md",
 )
 
 
@@ -722,6 +730,39 @@ async def test_data_front_matter_still_runs(spawn, head):
     runtime, s, _ = spawn
     for relative in _MARKDOWN_PLACES:
         _write(s.home / relative, head + "description: d\n---\nbody\n")
+    await _run(runtime)
+    assert s.calls
+
+
+def test_the_config_dir_markdown_at_the_pin():
+    """Both readers' markdown globs in a config directory at 1.18.32: v1
+    ``config/agent.ts``, ``config/command.ts``, ``skill/index.ts``; v2
+    ``config/plugin/agent.ts``, ``config/plugin/command.ts``, ``skill.ts``."""
+    assert auth.VERIFIED_OPENCODE_VERSION == "1.18.32", "re-read both readers' globs at the new pin"
+    assert {sub: depth for sub, (_glob, depth) in auth.CONFIG_DIR_MARKDOWN.items()} == {
+        "agent": "tree", "agents": "tree", "mode": "top", "modes": "top",
+        "command": "tree", "commands": "tree", "skill": "tree", "skills": "tree",
+    }
+
+
+@pytest.mark.asyncio
+async def test_markdown_opencode_does_not_parse_is_not_checked(spawn):
+    """A skill pack's own fixtures and notes are not front matter OpenCode reads."""
+    runtime, s, _ = spawn
+    for relative in _UNPARSED_MARKDOWN:
+        _write(s.home / relative, "--- review/SKILL.md ---\n" if "fixtures" in relative else "---js\n{}\n---\n")
+    _write(s.home / ".claude" / "skills" / "pack" / "SKILL.md", "---\nname: pack\n---\nbody\n")
+    await _run(runtime)
+    assert s.calls
+
+
+@pytest.mark.asyncio
+async def test_a_skill_pack_with_its_own_node_modules_still_runs(spawn):
+    runtime, s, _ = spawn
+    modules = s.home / ".claude" / "skills" / "pack" / "node_modules"
+    modules.mkdir(parents=True)
+    for i in range(50001):
+        (modules / f"f{i}").touch()
     await _run(runtime)
     assert s.calls
 

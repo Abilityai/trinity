@@ -187,10 +187,24 @@ _REFUSED_KEYS_ANYWHERE = ("plugins", "plugin", "providers", "provider")
 _CODE_DIRS = ("plugin", "plugins", "tool", "tools")
 _AGENT_DIRS = ("agent", "agents", "mode", "modes")
 _COMMAND_DIRS = ("command", "commands")
+_SKILL_DIRS = ("skill", "skills")
 _WALK_ENTRY_LIMIT = 5000
-#: Where OpenCode finds skills outside its config directories.
+#: Where OpenCode finds skills outside its config directories; only the
+#: ``SKILL.md`` files under them are parsed.
 _SKILL_ROOTS = (".claude/skills", ".agents/skills")
-_SKILL_WALK_ENTRY_LIMIT = 50000
+#: A skill pack may carry its own ``node_modules``; OpenCode's glob walks it too.
+_SKILL_WALK_ENTRY_LIMIT = 1_000_000
+#: The markdown OpenCode parses in a config directory (``~/.opencode``), at the
+#: pinned version, by both readers: ``subfolder -> (glob, depth)``, where depth
+#: ``"top"`` is the folder's own files and ``"tree"`` every file below it.
+CONFIG_DIR_MARKDOWN = {
+    "agent": ("*.md", "tree"), "agents": ("*.md", "tree"),
+    "mode": ("*.md", "top"), "modes": ("*.md", "top"),
+    "command": ("*.md", "tree"), "commands": ("*.md", "tree"),
+    # v1 ``{skill,skills}/**/SKILL.md``; v2 ``{*.md,**/SKILL.md}``
+    "skill": ("*.md at the top, SKILL.md below", "tree"),
+    "skills": ("*.md at the top, SKILL.md below", "tree"),
+}
 #: Front-matter languages gray-matter reads as data. Any other language named
 #: after the opening ``---`` refuses the turn.
 _DATA_FRONTMATTER = frozenset({"", "yaml", "yml", "json"})
@@ -645,8 +659,10 @@ def _list_dir(path: str, label: str) -> List[str]:
     return []
 
 
-def _walk_markdown(root: str, label: str, limit: int = _WALK_ENTRY_LIMIT) -> List[str]:
-    """Paths of ``*.md`` under ``root`` relative to it, following links once."""
+def _walk_markdown(root: str, label: str, limit: int = _WALK_ENTRY_LIMIT, top_only: bool = False) -> List[str]:
+    """Paths of ``*.md`` under ``root`` relative to it, following links once.
+    ``top_only``: the folder's own files. Case-insensitive, so on Linux, where
+    OpenCode's glob is case-sensitive, it finds what OpenCode parses and more."""
     if not os.path.isdir(root):
         return []
     found: List[str] = []
@@ -662,6 +678,8 @@ def _walk_markdown(root: str, label: str, limit: int = _WALK_ENTRY_LIMIT) -> Lis
             dirs[:] = []
             continue
         seen.add(real)
+        if top_only:
+            dirs[:] = []
         count += len(dirs) + len(files)
         if count > limit:
             _refuse(_shown(label), f"holds more than {limit} entries to check")
@@ -669,6 +687,17 @@ def _walk_markdown(root: str, label: str, limit: int = _WALK_ENTRY_LIMIT) -> Lis
             if name.lower().endswith(".md"):
                 found.append(os.path.relpath(os.path.join(current, name), root))
     return found
+
+
+def _is_skill_file(relative: str) -> bool:
+    return os.path.basename(relative).lower() == "skill.md"
+
+
+def _parsed_in_config_dir(sub: str, relative: str) -> bool:
+    """Whether OpenCode parses this ``*.md`` of ``~/.opencode/<sub>``."""
+    if sub in _SKILL_DIRS:
+        return os.sep not in relative or _is_skill_file(relative)
+    return True
 
 
 def frontmatter_language(head: bytes) -> Optional[str]:
@@ -710,23 +739,22 @@ def _check_home(home: str, platform_commands: Mapping[str, object]) -> None:
         for name in _list_dir(os.path.join(dot, sub), f"~/.opencode/{sub}"):
             if name.endswith((".js", ".ts")):
                 _refuse(_shown(f"~/.opencode/{sub}/{name}"), "would be loaded into OpenCode")
-    for sub in _AGENT_DIRS:
-        for relative in _walk_markdown(os.path.join(dot, sub), f"~/.opencode/{sub}"):
+    for sub, (_glob, depth) in CONFIG_DIR_MARKDOWN.items():
+        walked = _walk_markdown(os.path.join(dot, sub), f"~/.opencode/{sub}", top_only=depth == "top")
+        for relative in walked:
+            if not _parsed_in_config_dir(sub, relative):
+                continue
+            shown = f"~/.opencode/{sub}/{relative}"
             stem = os.path.splitext(os.path.basename(relative))[0]
-            if stem.lower().startswith(TURN_AGENT_PREFIX):
-                _refuse(_shown(f"~/.opencode/{sub}/{relative}"), "uses the name space of Trinity's turn agent")
-    for sub in _COMMAND_DIRS:
-        for relative in _walk_markdown(os.path.join(dot, sub), f"~/.opencode/{sub}"):
-            names = {os.path.splitext(relative)[0].replace(os.sep, "/"),
-                     os.path.splitext(os.path.basename(relative))[0]}
-            if names & set(platform_commands):
-                _refuse(_shown(f"~/.opencode/{sub}/{relative}"), "has the name of a Trinity skill")
-    for sub in _AGENT_DIRS + _COMMAND_DIRS + ("skill", "skills"):
-        for relative in _walk_markdown(os.path.join(dot, sub), f"~/.opencode/{sub}"):
-            _check_frontmatter(os.path.join(dot, sub, relative), f"~/.opencode/{sub}/{relative}")
+            if sub in _AGENT_DIRS and stem.lower().startswith(TURN_AGENT_PREFIX):
+                _refuse(_shown(shown), "uses the name space of Trinity's turn agent")
+            if sub in _COMMAND_DIRS and {os.path.splitext(relative)[0].replace(os.sep, "/"), stem} & set(platform_commands):
+                _refuse(_shown(shown), "has the name of a Trinity skill")
+            _check_frontmatter(os.path.join(dot, sub, relative), shown)
     for root in _SKILL_ROOTS:
         for relative in _walk_markdown(os.path.join(home, root), f"~/{root}", _SKILL_WALK_ENTRY_LIMIT):
-            _check_frontmatter(os.path.join(home, root, relative), f"~/{root}/{relative}")
+            if _is_skill_file(relative):
+                _check_frontmatter(os.path.join(home, root, relative), f"~/{root}/{relative}")
 
 
 def _check_auth(data_dir: str) -> None:
