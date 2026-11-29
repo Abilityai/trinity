@@ -21,7 +21,8 @@ Three pieces live here, all pure apart from the reads in ``check_sources``:
   template, so no workspace layer can replace it.
 * ``check_sources`` refuses a turn, before any process starts, when an
   agent-writable source holds what no later layer can take back: a plugin or a
-  custom tool, front matter OpenCode would run, a ``provider`` block, a remote ``wellknown`` auth entry, a
+  custom tool, front matter OpenCode would run, a workspace config setting
+  outside the classified set (``WORKSPACE_KEYS_KEPT``), a remote ``wellknown`` auth entry, a
   signed-in console account, a resumed session that stores an allow rule, or a
   command shell block while bash is denied (looked for in the command's text
   after OpenCode puts the arguments into it, as ``expand_command_template``
@@ -45,6 +46,18 @@ re-check each fact on the new version:
   ``/etc/opencode`` files (writable only with sudo) and ``OPENCODE_PERMISSION``;
 * arrays are replaced on merge, except ``instructions`` and ``plugin``, which
   are concatenated, so no later layer can remove a plugin;
+* the v1 loader lowers the v2 spellings it knows (``skills`` as a list,
+  ``agents``, ``commands``, ``snapshots``, ``media``) into v1 keys before it
+  validates a file, and ignores keys it does not know;
+* a second reader, the v2 config system (``packages/core/src/config.ts``),
+  reads the same ``opencode.json[c]`` files and ``.opencode`` directories with
+  no substitution and no ``OPENCODE_CONFIG_CONTENT``, and acts on them in the
+  same process: it imports each ``plugins`` entry and
+  ``{plugin,plugins}/*.{ts,js}``, loads skills from ``skills`` and from
+  ``{skill,skills}/{*.md,**/SKILL.md}``, and parses ``{agent,agents}/**/*.md``,
+  ``{mode,modes}/*.md`` and ``{command,commands}/**/*.md``;
+* a ``formatter`` or ``lsp`` entry runs its command when a file is written or
+  read; both are off unless a config sets them;
 * ``{plugin,plugins}/*.{ts,js}`` and ``{tool,tools}/*.{js,ts}`` in a config
   directory are loaded into the OpenCode process (dotfiles and symlinks too);
 * the front matter of agent, mode, command and skill files (in a config
@@ -131,7 +144,46 @@ WORKSPACE_CONFIG_FILES = (
     "opencode.json", "opencode.jsonc",
     ".opencode/opencode.json", ".opencode/opencode.jsonc",
 )
-_REFUSED_CONFIG_KEYS = ("plugin", "provider")
+#: What a workspace config file may hold, by top-level key. Two readers act on
+#: these files at the pinned version: the v1 loader, which first lowers the v2
+#: spellings it knows into v1 ones (``config/v2-compat.ts``), and the v2 reader
+#: (``packages/core/src/config.ts``). Every key either one acts on is named in
+#: exactly one of the sets below; a key named in none is refused.
+WORKSPACE_KEYS_KEPT = frozenset({
+    "$schema", "model", "small_model", "default_agent", "username", "subagent_depth",
+    # the top layer sets sharing, updates and the providers a turn may load
+    "share", "autoshare", "autoupdate", "enabled_providers", "disabled_providers",
+    # agent and mode names in the turn agent's name space, and command names of
+    # Trinity skills, are refused below; the turn agent's rules are evaluated last
+    "agent", "mode", "command", "permission", "tools",
+    # read only by the shell tool and by command shell blocks, both held when
+    # the shell is denied
+    "shell",
+    # local servers start as their own process, as on every runtime
+    "mcp",
+    "instructions", "compaction", "tool_output", "watcher", "snapshot", "snapshots",
+    "attachment", "attachments", "media", "layout", "logLevel",
+    # dropped by the v1 loader and not read by the v2 reader
+    "theme", "keybinds", "tui",
+})
+#: Kept only as ``false``: set any other way, each starts a program when a file
+#: is read or written, whatever the turn denies.
+WORKSPACE_KEYS_KEPT_WHEN_OFF = frozenset({"formatter", "lsp"})
+#: Kept only when empty: both readers load skills from the paths and URLs it names.
+WORKSPACE_KEYS_KEPT_WHEN_EMPTY = frozenset({"skills"})
+#: ``experimental`` is kept when it holds only these.
+WORKSPACE_EXPERIMENTAL_KEPT = frozenset({
+    "disable_paste_summary", "continue_loop_on_deny", "mcp_timeout", "subagent_depth",
+})
+#: Refused by name.
+WORKSPACE_KEYS_REFUSED = frozenset({
+    "plugin", "plugins", "provider", "providers",
+    "agents", "commands", "permissions",
+    "references", "reference", "server", "enterprise", "websearch", "warming",
+})
+#: Refused wherever they appear in the text, as a key OpenCode loads code or
+#: model endpoints from.
+_REFUSED_KEYS_ANYWHERE = ("plugins", "plugin", "providers", "provider")
 _CODE_DIRS = ("plugin", "plugins", "tool", "tools")
 _AGENT_DIRS = ("agent", "agents", "mode", "modes")
 _COMMAND_DIRS = ("command", "commands")
@@ -463,7 +515,7 @@ def strip_jsonc(text: str) -> str:
 
 
 _UNICODE_ESCAPE_RE = re.compile(r"\\u([0-9a-fA-F]{4})")
-_REFUSED_KEY_RE = re.compile(r'"(%s)"\s*:' % "|".join(_REFUSED_CONFIG_KEYS))
+_REFUSED_KEY_RE = re.compile(r'"(%s)"\s*:' % "|".join(_REFUSED_KEYS_ANYWHERE))
 #: OpenCode's ``{file:…}`` token (``config/variable.ts``), matched on the raw
 #: text before parsing, as OpenCode matches it.
 _FILE_TOKEN_RE = re.compile(r"\{file:[^}]+\}")
@@ -530,6 +582,23 @@ def _names_in(value: object) -> List[str]:
     return [k for k in value] if isinstance(value, dict) else []
 
 
+def _check_workspace_key(label: str, key: str, value: object) -> None:
+    """Refuse a top-level key a workspace config may not hold (see
+    ``WORKSPACE_KEYS_KEPT``)."""
+    if key in WORKSPACE_KEYS_KEPT:
+        return
+    if key in WORKSPACE_KEYS_KEPT_WHEN_OFF and value is False:
+        return
+    if key in WORKSPACE_KEYS_KEPT_WHEN_EMPTY and (value is None or value == [] or value == {}):
+        return
+    if key == "experimental" and isinstance(value, dict):
+        extra = sorted(str(k) for k in value if k not in WORKSPACE_EXPERIMENTAL_KEPT)
+        if not extra:
+            return
+        key = f"experimental.{extra[0]}"
+    _refuse(_shown(label), f"sets {_shown(key)}")
+
+
 def _check_workspace_file(path: str, label: str, platform_commands: Mapping[str, object]) -> None:
     try:
         with open(path, "r", encoding="utf-8") as fh:
@@ -554,9 +623,8 @@ def _check_workspace_file(path: str, label: str, platform_commands: Mapping[str,
         _refuse(_shown(label), "is not a JSON object")
     if _file_tokens_outside_values(raw):
         _refuse(_shown(label), "uses a {file:...} substitution outside a string value")
-    for key in _REFUSED_CONFIG_KEYS:
-        if key in parsed:
-            _refuse(_shown(label), f"sets {key!r}")
+    for key, value in parsed.items():
+        _check_workspace_key(label, str(key), value)
     for section in ("agent", "mode"):
         for name in _names_in(parsed.get(section)):
             if str(name).lower().startswith(TURN_AGENT_PREFIX):
@@ -564,9 +632,6 @@ def _check_workspace_file(path: str, label: str, platform_commands: Mapping[str,
     for name in _names_in(parsed.get("command")):
         if name in platform_commands:
             _refuse(_shown(label), f"declares the command {_shown(str(name))}, which is a Trinity skill")
-    skills = parsed.get("skills")
-    if isinstance(skills, dict) and (skills.get("paths") or skills.get("urls")):
-        _refuse(_shown(label), "sets 'skills' paths or URLs")
 
 
 def _list_dir(path: str, label: str) -> List[str]:
@@ -762,9 +827,10 @@ def check_sources(
     """Raise :class:`OpenCodeConfigAuthorityError` when this turn must not run.
 
     ``env`` is the spawn env (its ``XDG_DATA_HOME`` is where OpenCode will
-    read its auth and database). Benign workspace content (other agents,
-    modes, commands, ``permission``, ``tools``, ``mcp``, ``instructions``,
-    ``model``) is not refused: the top layer holds against it.
+    read its auth and database). Workspace settings in ``WORKSPACE_KEYS_KEPT``
+    (other agents, modes, commands, ``permission``, ``tools``, ``mcp``,
+    ``instructions``, ``model``, ...) are not refused: the top layer holds
+    against them.
     """
     commands = platform_commands or {}
     _check_home(home, commands)

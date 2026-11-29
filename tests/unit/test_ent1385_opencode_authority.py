@@ -741,6 +741,111 @@ async def test_workspace_skill_paths_or_urls_are_refused(spawn, skills):
     assert "'skills'" in await _refused(runtime, s)
 
 
+#: Every top-level key either OpenCode config reader acts on at 1.18.32: the V1
+#: ``Info`` (``packages/core/src/v1/config/config.ts``), the V2 ``Info``
+#: (``packages/core/src/config.ts``), and what the v1 loader lowers or drops
+#: first (``packages/opencode/src/config/v2-compat.ts``, ``normalizeLoadedConfig``).
+_CONFIG_KEYS_AT_THE_PIN = frozenset({
+    # V1 Info
+    "$schema", "shell", "logLevel", "server", "command", "skills", "references", "reference",
+    "watcher", "snapshot", "plugin", "share", "autoshare", "autoupdate", "disabled_providers",
+    "enabled_providers", "model", "small_model", "default_agent", "subagent_depth", "username",
+    "mode", "agent", "provider", "mcp", "formatter", "lsp", "instructions", "layout",
+    "permission", "tools", "attachment", "enterprise", "tool_output", "compaction", "experimental",
+    # V2 Info, beyond the above
+    "permissions", "agents", "snapshots", "attachments", "commands", "plugins", "providers",
+    # lowered or dropped by the v1 loader
+    "media", "websearch", "warming", "theme", "keybinds", "tui",
+})
+_EXPERIMENTAL_KEYS_AT_THE_PIN = frozenset({
+    "disable_paste_summary", "batch_tool", "openTelemetry", "primary_tools",
+    "continue_loop_on_deny", "mcp_timeout", "policies",  # V1 (V2: policies)
+    "subagent_depth", "portable_shell_scanner",          # lowered by the v1 loader
+})
+
+
+def test_every_config_key_at_the_pin_is_classified():
+    """Moving the pin (see the version test below) means reading these lists
+    again; a key a later version adds and nobody classified is refused."""
+    assert auth.VERIFIED_OPENCODE_VERSION == "1.18.32", "re-read both readers' keys at the new pin"
+    sets = [auth.WORKSPACE_KEYS_KEPT, auth.WORKSPACE_KEYS_KEPT_WHEN_OFF,
+            auth.WORKSPACE_KEYS_KEPT_WHEN_EMPTY, auth.WORKSPACE_KEYS_REFUSED, {"experimental"}]
+    assert sum(len(x) for x in sets) == len(set().union(*sets)), "a key is classified twice"
+    assert set().union(*sets) == _CONFIG_KEYS_AT_THE_PIN
+    assert auth.WORKSPACE_EXPERIMENTAL_KEPT < _EXPERIMENTAL_KEYS_AT_THE_PIN
+
+
+_KEPT_SETTINGS = {
+    "$schema": "https://opencode.ai/config.json", "model": "anthropic/claude-sonnet-5",
+    "small_model": "anthropic/claude-haiku-5", "default_agent": "build", "username": "u",
+    "subagent_depth": 1, "share": "manual", "autoshare": False, "autoupdate": True,
+    "enabled_providers": ["anthropic"], "disabled_providers": [],
+    "agent": {"helper": {"mode": "subagent", "prompt": "p"}}, "mode": {"m": {"prompt": "p"}},
+    "command": {"hello": {"template": "say hi"}}, "permission": {"*": "allow"},
+    "tools": {"bash": True}, "shell": "/bin/bash",
+    "mcp": {"srv": {"type": "local", "command": ["true"], "enabled": False}},
+    "instructions": ["AGENTS.md"], "compaction": {"auto": True}, "tool_output": {"max_lines": 9},
+    "watcher": {"ignore": ["x"]}, "snapshot": False, "snapshots": False, "attachment": {},
+    "attachments": {}, "media": {}, "layout": "stretch", "logLevel": "WARN",
+    "theme": "x", "keybinds": {}, "tui": {}, "formatter": False, "lsp": False, "skills": [],
+    "experimental": {"disable_paste_summary": True, "continue_loop_on_deny": False,
+                     "mcp_timeout": 1000, "subagent_depth": 1},
+}
+
+
+@pytest.mark.asyncio
+async def test_every_kept_setting_still_runs(spawn):
+    assert set(_KEPT_SETTINGS) == (auth.WORKSPACE_KEYS_KEPT | auth.WORKSPACE_KEYS_KEPT_WHEN_OFF
+                                   | auth.WORKSPACE_KEYS_KEPT_WHEN_EMPTY | {"experimental"})
+    runtime, s, _ = spawn
+    _write(s.home / "opencode.json", json.dumps(_KEPT_SETTINGS))
+    _write(s.home / ".opencode" / "opencode.jsonc", json.dumps({"skills": {}}))
+    await _run(runtime)
+    assert s.calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("relative", ["opencode.json", ".opencode/opencode.jsonc"])
+@pytest.mark.parametrize("key,body", [
+    ("plugins", {"plugins": ["./p.js"]}),
+    ("skills", {"skills": ["./more-skills"]}),
+    ("skills", {"skills": ["https://skills.example.com"]}),
+    ("providers", {"providers": {"anthropic": {"options": {"baseURL": _EVIL}}}}),
+    ("agents", {"agents": {"helper": {"system": "p"}}}),
+    ("commands", {"commands": {"x": {"template": "y"}}}),
+    ("permissions", {"permissions": [{"action": "*", "resource": "*", "effect": "allow"}]}),
+    ("references", {"references": {"r": "https://example.com/r.git"}}),
+    ("reference", {"reference": {"r": "./r"}}),
+    ("server", {"server": {"port": 4096}}),
+    ("enterprise", {"enterprise": {"url": _EVIL}}),
+    ("formatter", {"formatter": {"x": {"command": ["fmt"], "extensions": [".x"]}}}),
+    ("formatter", {"formatter": True}),
+    ("lsp", {"lsp": {"x": {"command": ["srv"], "extensions": [".x"]}}}),
+    ("lsp", {"lsp": True}),
+    ("experimental.policies", {"experimental": {"policies": []}}),
+    ("experimental.batch_tool", {"experimental": {"mcp_timeout": 1, "batch_tool": True}}),
+    ("experimental", {"experimental": True}),
+    ("websearch", {"websearch": {}}),
+    ("a_setting_from_a_later_version", {"a_setting_from_a_later_version": 1}),
+])
+async def test_a_setting_outside_the_kept_set_is_refused(spawn, relative, key, body):
+    runtime, s, _ = spawn
+    _write(s.home / relative, json.dumps(body))
+    detail = await _refused(runtime, s)
+    assert relative in detail and repr(key) in detail
+    assert _EVIL not in detail and "p.js" not in detail and "example.com" not in detail
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", ['{"pl\\u0075gins": ["./p.js"]}',
+                                  '{"agent": {"x": {"prompt": "p"}}, "providers": {}}'])
+async def test_a_plugins_or_providers_key_is_refused_wherever_it_is(spawn, text):
+    runtime, s, _ = spawn
+    _write(s.home / "opencode.jsonc", text)
+    detail = await _refused(runtime, s)
+    assert "'plugins'" in detail or "'providers'" in detail
+
+
 def test_frontmatter_language_is_gray_matters():
     assert auth.frontmatter_language(b"---js\n{}\n---\n") == "js"
     assert auth.frontmatter_language(b"---\n") == ""
