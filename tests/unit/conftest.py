@@ -570,3 +570,26 @@ def pytest_configure(config):
 
 def pytest_sessionstart(session):
     _randomly_guard_2891.announce(session)
+
+
+# ---------------------------------------------------------------------------
+# #4802: unit tests must never connect to a real Docker daemon.
+# ---------------------------------------------------------------------------
+def _forbid_real_docker(*_args, **_kwargs):
+    raise RuntimeError(
+        "Unit tests must not connect to a real Docker daemon (#4802). "
+        "Stub docker or system_service.start_all_agents instead."
+    )
+
+
+@pytest.fixture(autouse=True)
+def _guard_no_real_docker(monkeypatch):
+    """Fail immediately if a unit test tries to open a real Docker client."""
+    try:
+        import docker  # type: ignore[import-untyped]
+    except ImportError:
+        return
+    if hasattr(docker, "from_env"):
+        monkeypatch.setattr(docker, "from_env", _forbid_real_docker)
+    if hasattr(docker, "DockerClient"):
+        monkeypatch.setattr(docker, "DockerClient", _forbid_real_docker)
