@@ -200,6 +200,10 @@ def test_every_reader_names_the_one_marker(path, name):
     # the npm package's own executable file is `bin/opencode.exe` on every platform
     "opencode.exe run x", "/usr/local/lib/node_modules/opencode-ai/bin/opencode.exe run x",
     "sudo opencode.exe serve",
+    # refused although they start no session: only --version, --help and mcp are
+    # exempt (as `claude -v` is refused); `-p` is opencode's --password, refused
+    # by the shared -p|--print scan. Pinned so a loosening is a decision.
+    "opencode -h", "opencode -v", "opencode models", "opencode auth list", "opencode mcp -p x",
 ])
 def test_refused(command):
     assert _refused(command), command
