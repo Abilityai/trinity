@@ -160,6 +160,9 @@
       </button>
     </header>
 
+    <!-- ent#1424: changes the person's own agent proposed, waiting for their click. -->
+    <AssistantProposals />
+
     <!--
       Getting started: the same server-derived steps the systems rail shows where
       there is no assistant (stores/onboarding.js). One quiet line that says what
@@ -742,6 +745,7 @@ import InlineError from '../InlineError.vue'
 import ChatBubble from '../chat/ChatBubble.vue'
 import AssistantCredentialField from './AssistantCredentialField.vue'
 import AssistantLocalMove from './AssistantLocalMove.vue'
+import AssistantProposals from './AssistantProposals.vue'
 import PrivateAccessFlow from '../privateAccess/PrivateAccessFlow.vue'
 import HelpChatWidget from '../HelpChatWidget.vue'
 import { maskAddress, useAssistantStore } from '../../stores/assistant'
