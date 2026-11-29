@@ -1351,6 +1351,10 @@ class OpenCodeRuntime(AgentRuntime):
             "OPENCODE_DISABLE_AUTOUPDATE": "1",
             "OPENCODE_DISABLE_LSP_DOWNLOAD": "1",
             "OPENCODE_DISABLE_DEFAULT_PLUGINS": "1",
+            # trinity-enterprise#1385: every turn takes the model catalog built
+            # into the pinned OpenCode.
+            "OPENCODE_MODELS_PATH": os.devnull,
+            "OPENCODE_DISABLE_MODELS_FETCH": "1",
         })
         # trinity-enterprise#1385: read once per attempt, so the per-turn file,
         # the env and the top layer cannot disagree if it is toggled mid-turn.

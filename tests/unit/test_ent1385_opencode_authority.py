@@ -396,6 +396,16 @@ async def test_a_read_only_turn_hands_opencode_snapshots_off(spawn, monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_every_turn_takes_the_model_catalog_built_into_opencode(spawn):
+    """The catalog says where each model's requests go."""
+    runtime, s, _ = spawn
+    _write(s.root / "cache" / "opencode" / "models.json", "{}")
+    await _run(runtime)
+    assert s.last["env"]["OPENCODE_MODELS_PATH"] == os.devnull
+    assert s.last["env"]["OPENCODE_DISABLE_MODELS_FETCH"] == "1"
+
+
+@pytest.mark.asyncio
 async def test_only_the_running_command_is_pinned(spawn, monkeypatch):
     runtime, s, _ = spawn
     monkeypatch.setattr(opencode_runtime, "load_workspace_commands", lambda home=None: {
