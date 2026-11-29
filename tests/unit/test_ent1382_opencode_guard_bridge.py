@@ -194,11 +194,40 @@ def test_apply_patch_targets_share_one_budget_under_the_plugins_deadline(b):
     r = _before(b, "apply_patch", {"patchText": patch})
     assert r.returncode == 2
     assert "Guardrail: internal error (fail-closed)" in r.stderr.decode()
-    assert time.monotonic() - t0 < 3.5
+    # One 2 s budget for all three: the second check is cut at its share, not
+    # given a whole budget of its own (that would end near 3 s).
+    assert time.monotonic() - t0 < 2.7
     from _ent1382_bridge_harness import PLUGIN
 
     deadline_ms = int(re.search(r"^const DEADLINE_MS = (\d+);", PLUGIN.read_text(), re.M).group(1))
     assert bridge.RUN_EACH_BUDGET_SECONDS * 1000 < deadline_ms
+
+
+def test_each_patch_check_gets_only_what_is_left_and_none_starts_after_it_is_spent(
+    monkeypatch,
+):
+    """In process, on a fake clock: a check runs with the budget's remainder as
+    its timeout, and once a check has used up the budget no later target's hook
+    is started; the patch is refused."""
+    import subprocess
+    import time
+
+    # The deadline is set at 0 and the first check starts at 5; that check
+    # returns at 26, past the 25 s budget.
+    readings = iter([0.0, 5.0])
+    now = [0.0]
+    monkeypatch.setattr(time, "monotonic", lambda: next(readings, now[0]))
+    runs = []
+
+    def fake_run(argv, timeout, **kwargs):
+        runs.append(timeout)
+        now[0] = 26.0
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    payloads = [{"tool_input": {"file_path": f"f{i}.txt"}} for i in range(3)]
+    assert bridge._run_each("file-guardrail.py", payloads) == 2
+    assert runs == [bridge.RUN_EACH_BUDGET_SECONDS - 5.0]
 
 
 def test_apply_patch_added_lines_are_checked_for_the_placeholder(b):
