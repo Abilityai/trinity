@@ -148,6 +148,8 @@ from .subprocess_lifecycle import (
 logger = logging.getLogger(__name__)
 
 _AGENT_HOME = "/home/developer"
+#: A root-owned program that does nothing, named where a tool must not start one.
+_NO_PROGRAM = "/bin/false"
 _READ_ONLY_CONFIG = Path(_AGENT_HOME) / ".trinity" / "read-only-config.json"
 
 # One long-lived reader-thread worker, mirroring claude_code / gemini / codex.
@@ -1396,6 +1398,12 @@ class OpenCodeRuntime(AgentRuntime):
         # trinity-enterprise#1385: refuse, before anything starts, a turn whose
         # agent-writable sources hold what no later config layer can override.
         deny_ids = turn_deny_ids(read_only, map_disallowed_to_opencode(disallowed_tools)[0])
+        if deny_ids:
+            # OpenCode installs packages into its config folders as it starts.
+            # On a turn that denies a tool, none of them comes from git.
+            for name in [key for key in env if key.lower() == "npm_config_git"]:
+                del env[name]
+            env["npm_config_git"] = _NO_PROGRAM
         check_sources(
             env,
             home=_AGENT_HOME,

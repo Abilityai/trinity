@@ -405,6 +405,20 @@ async def test_every_turn_takes_the_model_catalog_built_into_opencode(spawn):
     assert s.last["env"]["OPENCODE_DISABLE_MODELS_FETCH"] == "1"
 
 
+@pytest.mark.asyncio
+async def test_a_turn_that_denies_a_tool_installs_no_package_from_git(spawn, monkeypatch):
+    """OpenCode installs packages into its config folders on every turn."""
+    runtime, s, _ = spawn
+    s.env_file.write_text("NPM_CONFIG_GIT=/home/developer/bin/git\n")
+    monkeypatch.setattr(opencode_runtime, "_is_read_only", lambda: True)
+    await _run(runtime)
+    assert [k for k in s.last["env"] if k.lower() == "npm_config_git"] == ["npm_config_git"]
+    assert s.last["env"]["npm_config_git"] == "/bin/false"
+    monkeypatch.setattr(opencode_runtime, "_is_read_only", lambda: False)
+    await _run(runtime)
+    assert "npm_config_git" not in s.last["env"]
+
+
 def _denying(monkeypatch, *tools):
     monkeypatch.setattr(opencode_runtime, "merged_disallowed_tools", lambda guardrails: list(tools))
 
