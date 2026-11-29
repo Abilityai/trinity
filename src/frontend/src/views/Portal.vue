@@ -193,6 +193,7 @@
           :loading-roster="store.loading && !store.rosterLoaded"
           :setup-pending="store.agentSetupPending"
           :setup-overdue="setupOverdue"
+          :setup-stalled="store.agentSetupStalled"
           :settled="sidebarReady"
           :threads-failed="store.sessionsFailed"
           v-model:search="search"
@@ -249,6 +250,7 @@
             :loading-roster="store.loading && !store.rosterLoaded"
             :setup-pending="store.agentSetupPending"
             :setup-overdue="setupOverdue"
+            :setup-stalled="store.agentSetupStalled"
             :settled="sidebarReady"
             :threads-failed="store.sessionsFailed"
             v-model:search="search"
@@ -662,7 +664,7 @@
                progress card's own in-progress dot, never a spinner. -->
           <template v-else-if="store.agentSetupPending">
             <p :class="STAGE_TITLE" class="inline-flex items-center gap-2" data-testid="portal-setup-pending">
-              <span class="w-1.5 h-1.5 rounded-full bg-current motion-safe:animate-pulse" aria-hidden="true"></span>{{ setupOverdue ? SETUP_OVERDUE_LINE : SETUP_PENDING_LINE }}
+              <span class="w-1.5 h-1.5 rounded-full bg-current motion-safe:animate-pulse" aria-hidden="true"></span>{{ setupLine({ stalled: store.agentSetupStalled, overdue: setupOverdue }) }}
             </p>
           </template>
           <!-- ent#357: an empty roster needs a next step, not just a statement.
@@ -1084,7 +1086,7 @@ import {
   // #3672: the sidebar's one first-load verdict.
   sidebarSettled,
   // ent#1201: the set-up landing's bounded poll.
-  setupPollVerdict, SETUP_PENDING_LINE, SETUP_OVERDUE_LINE,
+  setupPollVerdict, setupLine, SETUP_SLOW_POLL_MS,
 } from '@/components/portal/portalUtils'
 // ent#621 — the Workspace key map. The rules are pure and live there; this view
 // owns the one listener and the dispatch table (T3).
@@ -3297,30 +3299,57 @@ let asksTimer = null
 // the first read after accepting can be empty, or hold an agent whose start is
 // still running. Re-read it quietly — no skeleton, no error over the line —
 // every 3 s while the flag holds, for at most `SETUP_POLL_CEILING_MS`; past
-// that, stop and say it is taking longer. Only while pending, so an ordinary
+// that, say it is taking longer. Only while pending, so an ordinary
 // Workspace pays nothing (#3058's landing cost is untouched).
+// trinity-enterprise#1226: past the fast phase, keep one quiet read a minute
+// up to `SETUP_SLOW_POLL_CEILING_MS`, so a failure filed after the fast phase
+// still turns the line to "the team has been told". The slow phase ends at once
+// when the roster says stalled or the flag clears. The two phases never run
+// together, so they share one timer.
 const SETUP_POLL_MS = 3000
 const setupOverdue = ref(false)
 let setupPollTimer = null
+let setupPollSlow = false
 let setupPollStartedAt = 0
 let setupRefreshing = false
 
 function stopSetupPoll() {
   clearInterval(setupPollTimer)
   setupPollTimer = null
+  setupPollSlow = false
+}
+
+function runSetupPoll(tick, everyMs, slow) {
+  stopSetupPoll()
+  setupPollSlow = slow
+  setupPollTimer = setInterval(tick, everyMs)
+}
+
+function refreshSetupRoster() {
+  // One read at a time: a slow roster must not stack a second one behind it.
+  if (setupRefreshing) return
+  setupRefreshing = true
+  Promise.resolve(store.refreshRoster()).finally(() => { setupRefreshing = false })
 }
 
 function tickSetupPoll() {
   const verdict = setupPollVerdict({ pending: store.agentSetupPending, elapsedMs: Date.now() - setupPollStartedAt })
   if (verdict !== 'poll') {
     stopSetupPoll()
-    setupOverdue.value = verdict === 'overdue'
+    setupOverdue.value = verdict === 'slow' || verdict === 'overdue'
+    if (verdict === 'slow' && !store.agentSetupStalled) runSetupPoll(tickSlowSetupPoll, SETUP_SLOW_POLL_MS, true)
     return
   }
-  // One read at a time: a slow roster must not stack a second one behind it.
-  if (setupRefreshing) return
-  setupRefreshing = true
-  Promise.resolve(store.refreshRoster()).finally(() => { setupRefreshing = false })
+  refreshSetupRoster()
+}
+
+function tickSlowSetupPoll() {
+  const verdict = setupPollVerdict({ pending: store.agentSetupPending, elapsedMs: Date.now() - setupPollStartedAt })
+  if (verdict !== 'slow' || store.agentSetupStalled) {
+    stopSetupPoll()
+    return
+  }
+  refreshSetupRoster()
 }
 
 watch(() => store.agentSetupPending, (pending) => {
@@ -3331,8 +3360,13 @@ watch(() => store.agentSetupPending, (pending) => {
   }
   if (setupPollTimer || setupOverdue.value) return
   setupPollStartedAt = Date.now()
-  setupPollTimer = setInterval(tickSetupPoll, SETUP_POLL_MS)
+  runSetupPoll(tickSetupPoll, SETUP_POLL_MS, false)
 }, { immediate: true })
+// The slow phase stops the moment the roster says stalled; the fast phase
+// keeps its own timing.
+watch(() => store.agentSetupStalled, (stalled) => {
+  if (stalled && setupPollSlow) stopSetupPoll()
+})
 onBeforeUnmount(stopSetupPoll)
 
 // A member's progress card flipping its assistant_ready step (the progress WS

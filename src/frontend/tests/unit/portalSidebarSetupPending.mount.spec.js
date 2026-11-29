@@ -57,8 +57,26 @@ describe('ent#1201 the sidebar while the assistant is being set up', () => {
   it('past the ceiling it says what the stage says', () => {
     const w = sidebar({ setupPending: true, setupOverdue: true })
     expect(w.find('[data-testid="portal-sidebar-setup-pending"]').text())
-      .toBe("This is taking longer than usual — we're looking into it.")
+      .toBe('This is taking longer than usual.')
     w.unmount()
+  })
+
+  // trinity-enterprise#1226: only once the team has been told does the line say so.
+  it('stalled says the team has been told, at once and over the overdue line', () => {
+    for (const setupOverdue of [false, true]) {
+      const w = sidebar({ setupPending: true, setupOverdue, setupStalled: true })
+      expect(w.find('[data-testid="portal-sidebar-setup-pending"]').text())
+        .toBe("We couldn't set up your assistant yet — the team has been told.")
+      w.unmount()
+    }
+  })
+
+  it('without the stalled flag it never says the team has been told', () => {
+    for (const setupOverdue of [false, true]) {
+      const w = sidebar({ setupPending: true, setupOverdue })
+      expect(w.text()).not.toContain('the team has been told')
+      w.unmount()
+    }
   })
 
   it('without the flag the empty roster is unchanged', () => {

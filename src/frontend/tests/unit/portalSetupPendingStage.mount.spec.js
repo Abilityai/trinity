@@ -10,6 +10,12 @@
  * which it says it is taking longer. A flip of a member's progress step
  * re-reads the roster once.
  *
+ * trinity-enterprise#1226: past those 3 minutes the shell keeps reading the
+ * roster once a minute, up to 30 minutes, so a failure filed after the fast
+ * poll ended still reaches the page. When the roster says the set-up is
+ * stalled (the team has been told), the line says so at once and the slow
+ * poll stops; otherwise the overdue line promises nothing.
+ *
  * `Portal.vue` mounted for real (shallow — the harness of
  * `portalAgentLandingStage.mount.spec.js`).
  */
@@ -51,16 +57,17 @@ const Blank = { template: '<div />' }
 let store
 let mounted = []
 
-function arm({ pending = true } = {}) {
+function arm({ pending = true, stalled = false, refresh = async () => {} } = {}) {
   store = useClientPortalStore()
   store.portalToken = 'tok'
   store.fetchRoster = vi.fn(async () => {
     store.agents = []
     store.agentSetupPending = pending
+    store.agentSetupStalled = stalled
     store.error = null
     store.rosterLoaded = true
   })
-  store.refreshRoster = vi.fn(async () => {})
+  store.refreshRoster = vi.fn(refresh)
   store.fetchAllSessions = vi.fn(async () => { store.sessionsFailed = false; return [] })
   store.fetchChatState = vi.fn(async (opts) => (opts ? { state: {}, previews: {} } : {}))
   store.fetchSessions = vi.fn(async () => [])
@@ -135,13 +142,13 @@ describe('ent#1201 the set-up landing', () => {
     expect(store.fetchRoster).toHaveBeenCalledTimes(1)
   })
 
-  it('stops after three minutes and says it is taking longer', async () => {
+  it('ends the fast poll after three minutes and says it is taking longer', async () => {
     const w = await boot()
     await vi.advanceTimersByTimeAsync(3 * 60 * 1000 + 3000)
     const calls = store.refreshRoster.mock.calls.length
     expect(calls).toBeGreaterThan(0)
     expect(calls).toBeLessThanOrEqual(60)
-    expect(stageLine(w).text()).toBe("This is taking longer than usual — we're looking into it.")
+    expect(stageLine(w).text()).toBe('This is taking longer than usual.')
     // The sidebar says the same thing, not "being set up" beside it.
     expect(w.findAllComponents({ name: 'PortalSidebar' })[0].props('setupOverdue')).toBe(true)
     await vi.advanceTimersByTimeAsync(30000)
@@ -157,5 +164,67 @@ describe('ent#1201 the set-up landing', () => {
     progress.byAgent['bob-assistant'] = { loaded: true, steps: [{ key: 'assistant_ready', state: 'done' }] }
     await flushPromises()
     expect(store.refreshRoster.mock.calls.length).toBe(before + 1)
+  })
+})
+
+describe('trinity-enterprise#1226 stalled, and the slow poll', () => {
+  const MIN = 60 * 1000
+  const sidebarProps = (w) => w.findAllComponents({ name: 'PortalSidebar' })[0]
+
+  it('a stalled roster says the team has been told at once, on the stage and the sidebar', async () => {
+    const w = await boot({ stalled: true })
+    expect(stageLine(w).text()).toBe("We couldn't set up your assistant yet — the team has been told.")
+    expect(sidebarProps(w).props('setupStalled')).toBe(true)
+    expect(sidebarProps(w).props('setupPending')).toBe(true)
+  })
+
+  it('pending past the ceiling without stalled shows the overdue line, never the team line', async () => {
+    const w = await boot()
+    expect(stageLine(w).text()).toBe('Your assistant is being set up')
+    expect(sidebarProps(w).props('setupStalled')).toBe(false)
+    await vi.advanceTimersByTimeAsync(3 * MIN + 3000)
+    expect(stageLine(w).text()).toBe('This is taking longer than usual.')
+    await vi.advanceTimersByTimeAsync(40 * MIN)
+    expect(stageLine(w).text()).toBe('This is taking longer than usual.')
+    expect(w.text()).not.toContain('the team has been told')
+  })
+
+  it('reads once a minute after the fast poll and picks up a failure filed at minute 6', async () => {
+    const t0 = Date.now()
+    const w = await boot({
+      refresh: async () => {
+        // The alert is filed at minute 6, long after the fast poll ended.
+        if (Date.now() - t0 >= 6 * MIN) store.agentSetupStalled = true
+      },
+    })
+    await vi.advanceTimersByTimeAsync(3 * MIN + 1000)
+    const fast = store.refreshRoster.mock.calls.length
+    expect(stageLine(w).text()).toBe('This is taking longer than usual.')
+    await vi.advanceTimersByTimeAsync(2 * MIN + 30000) // minute 5:31
+    expect(store.refreshRoster.mock.calls.length - fast).toBe(2)
+    expect(stageLine(w).text()).toBe('This is taking longer than usual.')
+    // Within one slow tick of minute 6, the line says the team has been told.
+    await vi.advanceTimersByTimeAsync(MIN)
+    await flushPromises()
+    expect(store.agentSetupStalled).toBe(true)
+    expect(stageLine(w).text()).toBe("We couldn't set up your assistant yet — the team has been told.")
+    expect(sidebarProps(w).props('setupStalled')).toBe(true)
+    // …and the poll stops.
+    const settled = store.refreshRoster.mock.calls.length
+    await vi.advanceTimersByTimeAsync(10 * MIN)
+    expect(store.refreshRoster.mock.calls.length).toBe(settled)
+    expect(store.fetchRoster).toHaveBeenCalledTimes(1)
+  })
+
+  it('the slow poll stops at 30 minutes', async () => {
+    await boot()
+    await vi.advanceTimersByTimeAsync(3 * MIN + 1000)
+    const fast = store.refreshRoster.mock.calls.length
+    await vi.advanceTimersByTimeAsync(27 * MIN + 1000)
+    const slow = store.refreshRoster.mock.calls.length - fast
+    expect(slow).toBeGreaterThanOrEqual(26)
+    expect(slow).toBeLessThanOrEqual(27)
+    await vi.advanceTimersByTimeAsync(20 * MIN)
+    expect(store.refreshRoster.mock.calls.length - fast).toBe(slow)
   })
 })

@@ -7,10 +7,18 @@
  * adapter (the `portalTermsRefusal.spec.js` harness). The quiet refresh must
  * never put the stage back into its loading phase (no skeleton flash over the
  * "being set up" line) and a failed poll must not paint an error over it.
+ *
+ * trinity-enterprise#1226 — the roster's `agent_setup_stalled` bit (the set-up
+ * failed and the team has been told), the one helper that picks the line, and
+ * the poll's verdict, which keeps a slow phase after the fast one.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
 import { portalHttp, useClientPortalStore } from '../../src/stores/clientPortal'
+import {
+  setupLine, setupPollVerdict, SETUP_PENDING_LINE, SETUP_OVERDUE_LINE, SETUP_STALLED_LINE,
+  SETUP_POLL_CEILING_MS, SETUP_SLOW_POLL_CEILING_MS,
+} from '../../src/components/portal/portalUtils'
 
 function answer(status, data) {
   return async (config) => {
@@ -69,5 +77,73 @@ describe('refreshRoster (quiet)', () => {
     expect(store.error).toBe(null)
     expect(store.rosterLoaded).toBe(true)
     expect(store.agentSetupPending).toBe(true)
+  })
+})
+
+describe('trinity-enterprise#1226 agent_setup_stalled on the roster', () => {
+  it('is raised only by a roster that says exactly true', async () => {
+    portalHttp.defaults.adapter = answer(200, { agents: [], agent_setup_pending: true, agent_setup_stalled: true })
+    await store.fetchRoster()
+    expect(store.agentSetupStalled).toBe(true)
+    portalHttp.defaults.adapter = answer(200, { agents: [], agent_setup_pending: true, agent_setup_stalled: 'true' })
+    await store.fetchRoster()
+    expect(store.agentSetupStalled).toBe(false)
+  })
+
+  it('an older roster without the field reads not stalled', async () => {
+    portalHttp.defaults.adapter = answer(200, { agents: [], agent_setup_pending: true })
+    await store.fetchRoster()
+    expect(store.agentSetupPending).toBe(true)
+    expect(store.agentSetupStalled).toBe(false)
+  })
+
+  it('a failed poll leaves the stalled bit as it was', async () => {
+    portalHttp.defaults.adapter = answer(200, { agents: [], agent_setup_pending: true, agent_setup_stalled: true })
+    await store.fetchRoster()
+    portalHttp.defaults.adapter = answer(500, { detail: 'boom' })
+    await store.refreshRoster()
+    expect(store.agentSetupStalled).toBe(true)
+  })
+})
+
+describe('trinity-enterprise#1226 the set-up line', () => {
+  it('says exactly the agreed words', () => {
+    expect(SETUP_PENDING_LINE).toBe('Your assistant is being set up')
+    expect(SETUP_OVERDUE_LINE).toBe('This is taking longer than usual.')
+    expect(SETUP_STALLED_LINE).toBe("We couldn't set up your assistant yet — the team has been told.")
+  })
+
+  it('stalled wins at once, overdue comes next, otherwise the pending line', () => {
+    expect(setupLine({ stalled: true, overdue: false })).toBe(SETUP_STALLED_LINE)
+    expect(setupLine({ stalled: true, overdue: true })).toBe(SETUP_STALLED_LINE)
+    expect(setupLine({ stalled: false, overdue: true })).toBe(SETUP_OVERDUE_LINE)
+    expect(setupLine({ stalled: false, overdue: false })).toBe(SETUP_PENDING_LINE)
+    expect(setupLine({})).toBe(SETUP_PENDING_LINE)
+  })
+
+  it('says the team has been told only when the stalled flag is true', () => {
+    for (const overdue of [false, true]) {
+      expect(setupLine({ stalled: false, overdue })).not.toContain('the team has been told')
+      expect(setupLine({ stalled: undefined, overdue })).not.toContain('the team has been told')
+      expect(setupLine({ stalled: 'true', overdue })).not.toContain('the team has been told')
+      expect(setupLine({ stalled: true, overdue })).toContain('the team has been told')
+    }
+  })
+})
+
+describe('trinity-enterprise#1226 the poll verdict, on a pinned clock', () => {
+  const MIN = 60 * 1000
+  it('polls fast for 3 minutes, slowly to 30, then is overdue; idle once pending clears', () => {
+    expect(SETUP_POLL_CEILING_MS).toBe(3 * MIN)
+    expect(SETUP_SLOW_POLL_CEILING_MS).toBe(30 * MIN)
+    expect(setupPollVerdict({ pending: true, elapsedMs: 0 })).toBe('poll')
+    expect(setupPollVerdict({ pending: true, elapsedMs: 3 * MIN - 1 })).toBe('poll')
+    expect(setupPollVerdict({ pending: true, elapsedMs: 3 * MIN })).toBe('slow')
+    expect(setupPollVerdict({ pending: true, elapsedMs: 30 * MIN - 1 })).toBe('slow')
+    expect(setupPollVerdict({ pending: true, elapsedMs: 30 * MIN })).toBe('overdue')
+    expect(setupPollVerdict({ pending: true, elapsedMs: 300 * MIN })).toBe('overdue')
+    expect(setupPollVerdict({ pending: false, elapsedMs: 0 })).toBe('idle')
+    expect(setupPollVerdict({ pending: false, elapsedMs: 10 * MIN })).toBe('idle')
+    expect(setupPollVerdict({ pending: false, elapsedMs: 60 * MIN })).toBe('idle')
   })
 })

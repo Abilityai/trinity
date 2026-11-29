@@ -435,6 +435,10 @@ export const useClientPortalStore = defineStore('clientPortal', {
     // started). Carried on the roster; only a successful roster that says
     // exactly `true` raises it, so an OSS build and an older backend read false.
     agentSetupPending: false,
+    // trinity-enterprise#1226 — the set-up failed and the team has been told.
+    // Same channel, same strictness: an OSS build and an older backend read
+    // false, so the Workspace never says the team was told when it cannot know.
+    agentSetupStalled: false,
     // ent#661 — may THIS principal use Workspace Projects? Same channel and
     // same fail-closed direction as the flag above: only a successful roster
     // that says so raises it (internal-only, so an outside client never does).
@@ -2896,6 +2900,8 @@ export const useClientPortalStore = defineStore('clientPortal', {
         this.multiAgentChatAvailable = data.multi_agent_chat_available === true
         // ent#1201: same strictness, same reason.
         this.agentSetupPending = data.agent_setup_pending === true
+        // trinity-enterprise#1226: same strictness, same reason.
+        this.agentSetupStalled = data.agent_setup_stalled === true
         // ent#661: same strictness, same reason.
         this.projectsAvailable = data.projects_available === true
         // ent#534: same strictness — an older backend without the field reads
