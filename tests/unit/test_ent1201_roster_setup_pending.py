@@ -79,7 +79,7 @@ def test_the_model_defaults_false():
 
 
 @pytest.mark.asyncio
-async def test_stalled_is_asked_only_while_pending(roster_db, entitlements, seam):
+async def test_stalled_is_asked_only_while_pending(roster_db, entitlements, seam):  # noqa: F811 — the imported fixtures, by name
     email = _seed(roster_db)
     asked = []
 
@@ -100,7 +100,7 @@ async def test_stalled_is_asked_only_while_pending(roster_db, entitlements, seam
 
 
 @pytest.mark.asyncio
-async def test_a_stalled_provider_that_raises_says_false(roster_db, entitlements, seam):
+async def test_a_stalled_provider_that_raises_says_false(roster_db, entitlements, seam):  # noqa: F811 — the imported fixtures, by name
     email = _seed(roster_db)
 
     def boom(e):
@@ -114,7 +114,7 @@ async def test_a_stalled_provider_that_raises_says_false(roster_db, entitlements
 
 
 @pytest.mark.asyncio
-async def test_an_oss_build_says_not_stalled(roster_db, entitlements, seam):
+async def test_an_oss_build_says_not_stalled(roster_db, entitlements, seam):  # noqa: F811 — the imported fixtures, by name
     # The feature off: no provider at all. Neither bit is raised, so the
     # Workspace never claims the team was told.
     email = _seed(roster_db)
@@ -125,7 +125,7 @@ async def test_an_oss_build_says_not_stalled(roster_db, entitlements, seam):
 
 
 @pytest.mark.asyncio
-async def test_pending_with_no_stalled_provider_says_not_stalled(roster_db, entitlements, seam):
+async def test_pending_with_no_stalled_provider_says_not_stalled(roster_db, entitlements, seam):  # noqa: F811 — the imported fixtures, by name
     # A module that answers "being set up" but has no stalled answer (an
     # older module, or the feature's other half not yet deployed): the viewer
     # is pending and never told the team was told.
@@ -140,7 +140,7 @@ async def test_pending_with_no_stalled_provider_says_not_stalled(roster_db, enti
 
 
 @pytest.mark.asyncio
-async def test_stalled_without_pending_is_never_raised(roster_db, entitlements, seam):
+async def test_stalled_without_pending_is_never_raised(roster_db, entitlements, seam):  # noqa: F811 — the imported fixtures, by name
     # A stalled answer alone, with nothing saying the viewer is pending, does
     # not reach the payload, and the provider is not asked.
     email = _seed(roster_db)
