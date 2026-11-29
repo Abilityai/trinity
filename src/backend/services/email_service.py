@@ -58,13 +58,24 @@ class EmailRefused(Exception):
         self.code, self.message, self.status_code = code, message, status_code
 
 
-def register_relay(available: Callable[[], bool], send: Callable[[str, str, dict], Awaitable[bool]]) -> None:
+# A module reads this before passing ``withheld`` (an older platform has no such
+# argument), so either side may be upgraded first (trinity-enterprise#1320).
+RELAY_SUPPORTS_WITHHELD = True
+
+
+def register_relay(available: Callable[[], bool], send: Callable[[str, str, dict], Awaitable[bool]],
+                   withheld: Optional[Callable[[], Optional[str]]] = None) -> None:
     """Register the relay. ``available()`` is cheap and synchronous (it is read
     on the unauthenticated auth-mode path); ``send(kind, to, fields)`` delivers
     one mail and answers whether it did. ``available`` may not raise; ``send``
-    may raise only ``EmailRefused``, for a refusal with a reason."""
+    may raise only ``EmailRefused``, for a refusal with a reason.
+
+    ``withheld()``, when given, answers why the relay is not delivering for
+    this install, as a sentence written for the admin, or None. It is cheap,
+    synchronous and may not raise; the platform shows it beside the email
+    provider setting and words nothing of its own (trinity-enterprise#1320)."""
     global _relay
-    _relay = {"available": available, "send": send}
+    _relay = {"available": available, "send": send, "withheld": withheld}
 
 
 def clear_relay() -> None:
@@ -130,6 +141,25 @@ class EmailService:
         except Exception:  # noqa: BLE001 - a relay that cannot answer is not there
             logger.warning("[email] the relay could not say whether it is available", exc_info=True)
             return False
+
+    def relay_withheld(self) -> Optional[str]:
+        """Why the registered relay is not delivering for this install, as the
+        relay words it for the admin; None when there is nothing to say.
+
+        Only when a relay is registered with a ``withheld``, it answers a
+        non-empty sentence, and no provider of this install's own can deliver
+        (a configured provider always wins, so there is nothing to tell). A
+        ``withheld`` that raises reads as None. With nothing registered (an
+        open-source build) this is always None (trinity-enterprise#1320)."""
+        withheld = (_relay or {}).get("withheld")
+        if not withheld or self._provider_can_deliver():
+            return None
+        try:
+            reason = withheld()
+        except Exception:  # noqa: BLE001 - a relay that cannot say why says nothing
+            logger.warning("[email] the relay could not say why it is withheld", exc_info=True)
+            return None
+        return reason if isinstance(reason, str) and reason.strip() else None
 
     async def _relayed(self, kind: str, to_email: str, fields: dict, *,
                        raise_refusal: bool = False) -> Optional[bool]:
