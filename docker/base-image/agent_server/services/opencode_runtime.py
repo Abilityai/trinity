@@ -780,7 +780,9 @@ def _is_read_only() -> bool:
 
     Enforcement is ``apply_tool_policy`` (Abilityai/lilu#654).
     """
-    config = _ROOT_READ_ONLY_CONFIG if _ROOT_READ_ONLY_CONFIG.exists() else _READ_ONLY_CONFIG
+    # `os.path.exists`, as the hook asks: a root path that cannot be checked
+    # reads as missing on every Python, where `Path.exists()` raises on 3.13.
+    config = _ROOT_READ_ONLY_CONFIG if os.path.exists(_ROOT_READ_ONLY_CONFIG) else _READ_ONLY_CONFIG
     try:
         raw = config.read_text()
     except FileNotFoundError:

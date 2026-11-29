@@ -113,3 +113,21 @@ def test_the_paths_are_the_ones_the_hook_and_codex_read():
     assert str(opencode_runtime._READ_ONLY_CONFIG) == guard._LEGACY_CONFIG_PATH
     assert opencode_runtime._ROOT_READ_ONLY_CONFIG == codex_runtime._READ_ONLY_CONFIG
     assert opencode_runtime._READ_ONLY_CONFIG == codex_runtime._LEGACY_READ_ONLY_CONFIG
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads through a 000 directory")
+@pytest.mark.parametrize("home, expected", [(_ENABLED, True), (_DISABLED, False)])
+def test_a_root_path_that_cannot_be_checked_falls_back_to_the_home_copy(monkeypatch, tmp_path, home, expected):
+    """`read-only-guard.py` asks `os.path.exists`, which says False when the
+    path cannot be checked, and then reads the home copy. `Path.exists()`
+    raised instead on Python 3.13 (the image's) and returned False on 3.14, so
+    the turn's outcome hung on the interpreter. Same answer as the hook now."""
+    _files(monkeypatch, tmp_path, root=None, home=home)
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    monkeypatch.setattr(opencode_runtime, "_ROOT_READ_ONLY_CONFIG", locked / "read-only-config.json")
+    locked.chmod(0o000)
+    try:
+        assert opencode_runtime._is_read_only() is expected
+    finally:
+        locked.chmod(0o755)
