@@ -23,8 +23,10 @@ Three pieces live here, all pure apart from the reads in ``check_sources``:
   agent-writable source holds what no later layer can take back: a plugin or a
   custom tool, a ``provider`` block, a remote ``wellknown`` auth entry, a
   signed-in console account, a resumed session that stores an allow rule, or a
-  command shell block while bash is denied. It reads, never writes, and fails
-  closed: a source it cannot read or parse is a refusal.
+  command shell block while bash is denied (looked for in the command's text
+  after OpenCode puts the arguments into it, as ``expand_command_template``
+  does). It reads, never writes, and fails closed: a source it cannot read or
+  parse is a refusal.
 * ``protect_substitutions`` keeps text the platform serialises from being read
   as OpenCode's ``{env:…}`` / ``{file:…}`` substitutions, which OpenCode applies
   to the raw config text before parsing it.
@@ -48,7 +50,8 @@ re-check each fact on the new version:
   the agent's own, and the last matching rule wins; a session's stored rules
   are merged after the agent's on every tool call;
 * a command's ``agent`` and ``model`` override ``--agent`` / ``-m``, and a
-  command's ``!`…``` blocks run through a shell with no permission check;
+  command's ``!`…``` blocks run through a shell with no permission check,
+  looked for after the arguments are put into the template;
 * ``--agent <name>`` that resolves to nothing, or to a subagent, prints a line
   containing ``AGENT_FALLBACK_MARKER`` and runs the default agent instead;
 * the Anthropic and OpenAI SDKs read ``ANTHROPIC_BASE_URL`` /
@@ -87,6 +90,24 @@ AGENT_FALLBACK_MARKER = "Falling back to default agent"
 
 #: OpenCode's command shell block (``SHELL_REGEX`` in ``config/markdown.ts``).
 SHELL_BLOCK_RE = re.compile(r"!`([^`]+)`")
+
+# How ``SessionPrompt.command`` (``session/prompt.ts``) puts a command's
+# arguments into its template before it looks for shell blocks. JavaScript's
+# ``\s`` is spelled out, since Python's differs from it.
+_JS_WS = (
+    "\t\n\x0b\x0c\r \u00a0\u1680"
+    + "".join(chr(c) for c in range(0x2000, 0x200B))
+    + "\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
+_JS_WS_CLASS = "[" + re.escape(_JS_WS) + "]"
+_ARGS_RE = re.compile(
+    r"(?:\[[Ii][Mm][Aa][Gg][Ee]" + _JS_WS_CLASS + r"+[0-9]+\]"
+    r'|"[^"]*"' r"|'[^']*'"
+    r"|[^" + re.escape(_JS_WS) + r"\"']+)"
+)
+_QUOTE_TRIM_RE = re.compile(r"\A[\"']|[\"']\Z")
+_PLACEHOLDER_RE = re.compile(r"\$([0-9]+)")
+_ARGUMENTS = "$ARGUMENTS"
 
 #: Endpoint pins for the two providers whose SDK reads an env base URL:
 #: ``provider -> (container env name, SDK default)``.
@@ -276,6 +297,79 @@ def top_layer_content(**kwargs) -> str:
             f"(at most {MAX_TOP_LAYER_BYTES} bytes)."
         )
     return text
+
+
+# ---------------------------------------------------------------------------
+# The text a command runs
+# ---------------------------------------------------------------------------
+
+def _js_substitution(matched: str, subject: str, position: int, replacement: str) -> str:
+    """JavaScript's replacement patterns for a string search (``$$``, ``$&``,
+    ``$```, ``$'``); anything else after ``$`` stays as written."""
+    out: List[str] = []
+    i, n = 0, len(replacement)
+    while i < n:
+        ch = replacement[i]
+        if ch == "$" and i + 1 < n:
+            nxt = replacement[i + 1]
+            if nxt == "$":
+                out.append("$")
+            elif nxt == "&":
+                out.append(matched)
+            elif nxt == "`":
+                out.append(subject[:position])
+            elif nxt == "'":
+                out.append(subject[position + len(matched):])
+            else:
+                out.append(ch)
+                i += 1
+                continue
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _js_replace_all(subject: str, search: str, replacement: str) -> str:
+    """``subject.replaceAll(search, replacement)`` with a string search."""
+    out: List[str] = []
+    end = 0
+    position = subject.find(search)
+    while position != -1:
+        out.append(subject[end:position])
+        out.append(_js_substitution(search, subject, position, replacement))
+        end = position + len(search)
+        position = subject.find(search, position + max(1, len(search)))
+    out.append(subject[end:])
+    return "".join(out)
+
+
+def expand_command_template(template: str, arguments: str) -> str:
+    """The text OpenCode looks for shell blocks in when it runs a command with
+    these arguments: ``$1``…``$n`` (the last one takes the rest), then
+    ``$ARGUMENTS``, else the arguments appended."""
+    args = [_QUOTE_TRIM_RE.sub("", arg) for arg in _ARGS_RE.findall(arguments)]
+    placeholders = _PLACEHOLDER_RE.findall(template)
+    last = 0
+    for item in placeholders:
+        last = max(last, int(item))
+
+    def fill(match: "re.Match[str]") -> str:
+        position = int(match.group(1))
+        index = position - 1
+        if index >= len(args):
+            return ""
+        if position == last:
+            return " ".join(args[index:])
+        if index < 0:
+            return "undefined"
+        return args[index]
+
+    expanded = _js_replace_all(_PLACEHOLDER_RE.sub(fill, template), _ARGUMENTS, arguments)
+    if not placeholders and _ARGUMENTS not in template and arguments.strip(_JS_WS):
+        expanded = expanded + "\n\n" + arguments
+    return expanded
 
 
 # ---------------------------------------------------------------------------
@@ -613,7 +707,9 @@ def check_sources(
         _check_auth(data_dir)
         _check_database(data_dir, session_id)
     if bash_denied and command_name:
-        if SHELL_BLOCK_RE.search(command_template or "") or SHELL_BLOCK_RE.search(command_args or ""):
+        template, arguments = command_template or "", command_args or ""
+        if (SHELL_BLOCK_RE.search(template) or SHELL_BLOCK_RE.search(arguments)
+                or SHELL_BLOCK_RE.search(expand_command_template(template, arguments))):
             _refuse(
                 f"the command {_shown(command_name)}",
                 "holds a shell block (!`...`), which OpenCode runs without a permission "

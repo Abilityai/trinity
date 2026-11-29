@@ -792,6 +792,54 @@ async def test_a_shell_block_in_the_arguments_is_refused_too(spawn, monkeypatch)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("template,args", [
+    # the arguments fill a placeholder next to the `!`
+    ("!$ARGUMENTS", "`touch /tmp/m`"),
+    # the last numbered placeholder takes the rest and closes the block
+    ("Look: !`cat $1", "/tmp/x` y"),
+    # JavaScript's `$`` pattern copies the text before `$ARGUMENTS`
+    ("`touch /tmp/m` lists the repo. $ARGUMENTS", "!$`"),
+])
+async def test_a_shell_block_made_by_the_arguments_is_refused(spawn, monkeypatch, template, args):
+    """OpenCode puts the arguments into the template before it looks for
+    shell blocks, so the block can exist only in the combined text."""
+    runtime, s, _ = spawn
+    assert not auth.SHELL_BLOCK_RE.search(template) and not auth.SHELL_BLOCK_RE.search(args)
+    monkeypatch.setattr(opencode_runtime, "load_workspace_commands",
+                        lambda home=None: {"deploy": {"template": template}})
+    monkeypatch.setattr(opencode_runtime, "_is_read_only", lambda: True)
+    with pytest.raises(HTTPException) as exc:
+        await runtime.execute_headless(f"/deploy {args}", model=_MODEL)
+    assert exc.value.status_code == 400 and "'deploy'" in str(exc.value.detail)
+    assert s.calls == []
+
+
+@pytest.mark.asyncio
+async def test_backticks_in_the_arguments_alone_still_run(spawn, monkeypatch):
+    runtime, s, _ = spawn
+    monkeypatch.setattr(opencode_runtime, "load_workspace_commands",
+                        lambda home=None: {"explain": {"template": "Explain this! $ARGUMENTS"}})
+    monkeypatch.setattr(opencode_runtime, "_is_read_only", lambda: True)
+    await runtime.execute_headless("/explain the `parse` function", model=_MODEL)
+    assert s.calls
+
+
+@pytest.mark.parametrize("template,args,expected", [
+    # vectors produced by OpenCode's own code at the pinned version
+    ("!$ARGUMENTS", "`id`", "!`id`"),
+    ("$1 and $2", 'one "two three" four', "one and two three four"),
+    ("$0 $2", "a b c", "undefined b c"),
+    ("$0", "a b c", "c"),
+    ("x $ARGUMENTS y", "$$ $& $' $1", "x $ $ARGUMENTS  y $1 y"),
+    ("plain", "  args  ", "plain\n\n  args  "),
+    ("plain", " \u00a0 ", "plain"),
+    ("$3", "a", ""),
+])
+def test_the_expansion_is_opencodes(template, args, expected):
+    assert auth.expand_command_template(template, args) == expected
+
+
+@pytest.mark.asyncio
 async def test_benign_workspace_opencode_config_runs(spawn):
     """An OpenCode-native template keeps working: the top layer holds against
     its agents, permissions, MCP servers and instructions."""
