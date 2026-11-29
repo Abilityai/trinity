@@ -179,6 +179,18 @@ EXEMPT_SCRIPTS = {
     "turn-tier-guard.py": "a turn below owner tier is refused on OpenCode before it starts "
     "(trinity-enterprise#1384)",
 }
+# The exact registrations each exemption above was reasoned about, keyed like
+# CLAUDE_HOOK_COVERAGE: a new matcher on an exempt script is not covered by it.
+EXEMPT_REGISTRATIONS = frozenset(
+    [("PreToolUse", tool, "read-only-guard.py") for tool in ("Edit", "Write", "NotebookEdit", "MultiEdit")]
+    + [
+        ("PreToolUse", tool, "turn-tier-guard.py")
+        for tool in (
+            "Bash", "Edit", "Write", "NotebookEdit", "MultiEdit", "Read", "NotebookRead", "Glob", "Grep",
+            "ListMcpResourcesTool", "ReadMcpResourceTool", "mcp__.*",
+        )
+    ]
+)
 
 # -- bounds ------------------------------------------------------------------
 STDIN_MAX_BYTES = 32 * 1024 * 1024

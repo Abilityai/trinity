@@ -670,17 +670,38 @@ def _registrations():
     return seen
 
 
+def _uncovered(regs):
+    return sorted(
+        r
+        for r in regs
+        if r not in bridge.CLAUDE_HOOK_COVERAGE and r not in bridge.EXEMPT_REGISTRATIONS
+    )
+
+
 def test_every_claude_hook_registration_is_routed_or_exempted():
     regs = _registrations()
     assert regs, "no registrations read"
-    missing = sorted(
-        r
-        for r in regs
-        if r not in bridge.CLAUDE_HOOK_COVERAGE and r[2] not in bridge.EXEMPT_SCRIPTS
-    )
+    missing = _uncovered(regs)
     assert not missing, f"OpenCode neither routes nor exempts: {missing}"
-    stale = sorted(set(bridge.CLAUDE_HOOK_COVERAGE) - regs)
+    stale = sorted((set(bridge.CLAUDE_HOOK_COVERAGE) | bridge.EXEMPT_REGISTRATIONS) - regs)
     assert not stale, f"coverage rows for registrations that no longer exist: {stale}"
+    assert {r[2] for r in bridge.EXEMPT_REGISTRATIONS} == set(bridge.EXEMPT_SCRIPTS)
+
+
+@pytest.mark.parametrize(
+    "added",
+    [
+        ("PreToolUse", "WebFetch", "read-only-guard.py"),
+        ("PostToolUse", "Glob", "read-only-guard.py"),
+        ("PreToolUse", "Skill", "turn-tier-guard.py"),
+        ("PostToolUse", "Glob", "output-scanner.py"),
+    ],
+)
+def test_a_new_matcher_on_an_exempt_script_is_not_covered_by_its_exemption(added):
+    """An exemption is for the registrations it was reasoned about, keyed like
+    every other row; a new matcher on an exempt script fails until it is."""
+    assert added not in _registrations()
+    assert _uncovered(_registrations() | {added}) == [added]
 
 
 def test_every_coverage_row_names_a_real_route():
