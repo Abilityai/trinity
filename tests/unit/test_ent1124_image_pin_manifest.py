@@ -56,10 +56,18 @@ DEPENDABOT = REPO / ".github" / "dependabot.yml"
 AUTH_ROUTER = REPO / "src" / "backend" / "routers" / "auth.py"
 CONTAINER_SECURITY = REPO / ".github" / "workflows" / "container-security.yml"
 
-#: Manifest lines that are deliberately not ``name==version``, each with why.
+#: Manifest lines that are deliberately not ``name==version``: the shape each
+#: line must keep, and why. Matched by shape, not by name alone, so a bare
+#: ``pydantic`` (any version at all) does not pass as the listed range.
 ALLOWED_NON_EXACT = {
-    "pydantic": "a range since before #1124; moving it to an exact pin is a separate change",
-    "audioop-lts": "an environment-marker line (Python >= 3.13 only), unversioned as before",
+    "pydantic": (
+        r"pydantic(\[email\])?>=\d+(\.\d+)*,<\d+",
+        "a range since before #1124; moving it to an exact pin is a separate change",
+    ),
+    "audioop-lts": (
+        r'audioop-lts; python_version >= "3\.13"',
+        "an environment-marker line (Python >= 3.13 only), unversioned as before",
+    ),
 }
 
 #: Regression floor for the bumps that cleared advisories. A pin below its floor
@@ -319,13 +327,14 @@ def test_every_manifest_line_is_an_exact_pin_with_no_trailing_comment():
             continue
         name = _NAME_RE.match(line)
         canonical = _canon(name.group(1)) if name else line
-        if canonical in {_canon(key) for key in ALLOWED_NON_EXACT}:
+        allowed = {_canon(key): shape for key, (shape, _) in ALLOWED_NON_EXACT.items()}
+        if canonical in allowed and re.fullmatch(allowed[canonical], line):
             seen_exceptions.add(canonical)
             continue
         non_exact.append(line)
     assert (
         non_exact == []
-    ), f"not exact `name==version` pins and not listed in ALLOWED_NON_EXACT: {non_exact}"
+    ), f"not exact `name==version` pins and not in ALLOWED_NON_EXACT's shape: {non_exact}"
     stale = {_canon(key) for key in ALLOWED_NON_EXACT} - seen_exceptions
     assert (
         not stale
