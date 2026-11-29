@@ -322,11 +322,14 @@ RUN set -eu; \
 # (#4435): lockfile-exact, fails on drift, so a rebuild never resolves a
 # provider package to whatever the registry published last. To move a version,
 # edit opencode-providers/package.json and regenerate the lockfile with
-# `npm install --package-lock-only` in that directory.
+# `npm install --package-lock-only` in that directory. `--ignore-scripts`:
+# this runs as root, and nothing in the tree needs a lifecycle script (the guard
+# plugin imports no package; the one script, msgpackr-extract's optional native
+# build, has a prebuilt binary and a JS fallback, trinity-enterprise#1382).
 COPY --chown=root:root ./opencode-providers/package.json ./opencode-providers/package-lock.json /opt/trinity/opencode/
 RUN set -eu; \
     cd /opt/trinity/opencode; \
-    npm ci --omit=dev --no-audit --no-fund; \
+    npm ci --omit=dev --no-audit --no-fund --ignore-scripts; \
     test -d node_modules/@ai-sdk/openai-compatible; \
     test -d node_modules/@opencode-ai/plugin; \
     chmod -R a+rX /opt/trinity/opencode

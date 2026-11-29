@@ -46,3 +46,13 @@ def test_the_image_checks_it_was_installed():
     assert (
         "test -d node_modules/@opencode-ai/plugin" in (BASE / "Dockerfile").read_text()
     )
+
+
+def test_the_tree_installs_with_no_package_scripts():
+    """The build installs this tree as root. Nothing in it needs a lifecycle
+    script: the guard imports no package, OpenCode only needs the plugin
+    package present, and the one script in the tree (`msgpackr-extract`, an
+    optional native speed-up with a prebuilt binary) is not needed to load it."""
+    dockerfile = (BASE / "Dockerfile").read_text()
+    npm_ci = dockerfile[dockerfile.index("cd /opt/trinity/opencode;") :].split("\n")[1]
+    assert "npm ci " in npm_ci and "--ignore-scripts" in npm_ci, npm_ci
