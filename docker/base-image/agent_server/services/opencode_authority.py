@@ -37,11 +37,12 @@ Facts read from the OpenCode source at the pinned version
 ``tests/unit/test_ent1385_opencode_authority.py``. Before moving that pin,
 re-check each fact on the new version:
 
-* config layers merge in this order: the global file (the per-turn
-  ``XDG_CONFIG_HOME``), ``OPENCODE_CONFIG``, project ``opencode.json[c]``,
-  every ``.opencode`` directory (``~/.opencode`` always), then
-  ``OPENCODE_CONFIG_CONTENT``; after it only a ``wellknown`` auth entry's
-  remote config and an active console account's org config;
+* config layers merge in this order: a ``wellknown`` auth entry's remote
+  config, the global file (the per-turn ``XDG_CONFIG_HOME``),
+  ``OPENCODE_CONFIG``, project ``opencode.json[c]``, every ``.opencode``
+  directory (``~/.opencode`` always), then ``OPENCODE_CONFIG_CONTENT``; after
+  it only an active console account's org config, the managed
+  ``/etc/opencode`` files (writable only with sudo) and ``OPENCODE_PERMISSION``;
 * arrays are replaced on merge, except ``instructions`` and ``plugin``, which
   are concatenated, so no later layer can remove a plugin;
 * ``{plugin,plugins}/*.{ts,js}`` and ``{tool,tools}/*.{js,ts}`` in a config
