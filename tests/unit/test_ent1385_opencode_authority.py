@@ -834,6 +834,16 @@ _KEPT_SETTINGS = {
 }
 
 
+def test_the_runtime_doc_lists_every_kept_setting():
+    """A refused setting points the owner at this list."""
+    doc = (_REPO / "docs" / "user-docs" / "agents" / "agent-runtimes.md").read_text()
+    section = doc[doc.index("**When a turn is refused.**"):]
+    section = section[:section.index("\n\n")]
+    kept = (auth.WORKSPACE_KEYS_KEPT | auth.WORKSPACE_KEYS_KEPT_WHEN_OFF
+            | auth.WORKSPACE_KEYS_KEPT_WHEN_EMPTY | auth.WORKSPACE_EXPERIMENTAL_KEPT | {"experimental"})
+    assert [key for key in sorted(kept) if f"`{key}`" not in section] == []
+
+
 @pytest.mark.asyncio
 async def test_every_kept_setting_still_runs(spawn):
     assert set(_KEPT_SETTINGS) == (auth.WORKSPACE_KEYS_KEPT | auth.WORKSPACE_KEYS_KEPT_WHEN_OFF
