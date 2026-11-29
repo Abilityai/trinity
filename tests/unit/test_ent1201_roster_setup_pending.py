@@ -125,6 +125,21 @@ async def test_an_oss_build_says_not_stalled(roster_db, entitlements, seam):
 
 
 @pytest.mark.asyncio
+async def test_pending_with_no_stalled_provider_says_not_stalled(roster_db, entitlements, seam):
+    # A module that answers "being set up" but has no stalled answer (an
+    # older module, or the feature's other half not yet deployed): the viewer
+    # is pending and never told the team was told.
+    email = _seed(roster_db)
+    seam.register_provider(CAPABILITY, lambda e: e == email)
+    from client_portal import service
+    for include_owned in (True, False):
+        roster = await service.get_roster(email, include_owned=include_owned)
+        assert roster.agent_setup_pending is True
+        assert roster.agent_setup_stalled is False
+        assert roster.model_dump()["agent_setup_stalled"] is False
+
+
+@pytest.mark.asyncio
 async def test_stalled_without_pending_is_never_raised(roster_db, entitlements, seam):
     # A stalled answer alone, with nothing saying the viewer is pending, does
     # not reach the payload, and the provider is not asked.
