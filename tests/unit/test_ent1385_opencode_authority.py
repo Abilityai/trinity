@@ -1259,6 +1259,13 @@ async def test_fresh_install_runs_on_the_platform_default_with_no_notice(spawn):
 # The version these facts were read at
 # ---------------------------------------------------------------------------
 
+def test_the_image_ships_the_ripgrep_opencode_runs():
+    """OpenCode's glob and grep tools run the image's ripgrep."""
+    dockerfile = (_REPO / "docker" / "base-image" / "Dockerfile").read_text()
+    assert re.search(r"apt-get install -y --no-install-recommends ripgrep\b", dockerfile)
+    assert 'test "$(command -v rg)" = /usr/bin/rg' in dockerfile
+
+
 def test_the_image_pins_the_version_these_facts_were_read_at():
     dockerfile = (_REPO / "docker" / "base-image" / "Dockerfile").read_text()
     pinned = re.search(r"^ARG OPENCODE_VERSION=(\S+)$", dockerfile, re.MULTILINE).group(1)
