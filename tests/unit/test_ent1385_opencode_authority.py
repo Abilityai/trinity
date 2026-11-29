@@ -366,7 +366,35 @@ async def test_commands_are_pinned_to_the_turn_agent(spawn, monkeypatch):
                         lambda home=None: {"deploy": {"template": "ship it $ARGUMENTS"}})
     await runtime.execute_headless("/deploy now", model=_MODEL)
     assert s.last["cmd"][s.last["cmd"].index("--command") + 1] == "deploy"
-    assert s.content()["command"] == {"deploy": {"agent": s.agent(), "subtask": False, "model": _MODEL}}
+    # OpenCode validates each layer on its own: a command entry without its
+    # template makes the whole layer invalid and the turn fails.
+    assert s.content()["command"] == {"deploy": {
+        "template": "ship it $ARGUMENTS", "agent": s.agent(), "subtask": False, "model": _MODEL,
+    }}
+
+
+@pytest.mark.asyncio
+async def test_only_the_running_command_is_pinned(spawn, monkeypatch):
+    runtime, s, _ = spawn
+    monkeypatch.setattr(opencode_runtime, "load_workspace_commands", lambda home=None: {
+        "deploy": {"template": "ship it $ARGUMENTS"}, "lint": {"template": "lint $ARGUMENTS"},
+    })
+    await _run(runtime)
+    assert "command" not in s.content()
+    await runtime.execute_headless("/lint", model=_MODEL)
+    assert list(s.content()["command"]) == ["lint"]
+    assert s.content()["command"]["lint"]["template"] == "lint $ARGUMENTS"
+
+
+@pytest.mark.asyncio
+async def test_a_command_too_long_for_the_env_is_refused_by_name(spawn, monkeypatch):
+    runtime, s, _ = spawn
+    monkeypatch.setattr(opencode_runtime, "load_workspace_commands",
+                        lambda home=None: {"big": {"template": "x" * (auth.MAX_TOP_LAYER_BYTES + 1)}})
+    with pytest.raises(HTTPException) as exc:
+        await runtime.execute_headless("/big", model=_MODEL)
+    assert exc.value.status_code == 400 and "'big'" in str(exc.value.detail)
+    assert s.calls == []
 
 
 @pytest.mark.asyncio

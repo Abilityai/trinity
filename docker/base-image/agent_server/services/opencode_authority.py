@@ -17,7 +17,8 @@ Three pieces live here, all pure apart from the reads in ``check_sources``:
   random name each attempt) with the turn's denies on it. Rules on the agent
   that runs a turn are evaluated after every config ``permission``, so a
   workspace agent definition or ``permission`` block cannot re-open a denied
-  tool. Commands are pinned to that agent.
+  tool. The command a turn runs is pinned there too, with the platform's own
+  template, so no workspace layer can replace it.
 * ``check_sources`` refuses a turn, before any process starts, when an
   agent-writable source holds what no later layer can take back: a plugin or a
   custom tool, a ``provider`` block, a remote ``wellknown`` auth entry, a
@@ -110,6 +111,10 @@ _COMMAND_DIRS = ("command", "commands")
 _WALK_ENTRY_LIMIT = 5000
 _DB_BUSY_TIMEOUT_SEC = 2.0
 _REMEDY = "Remove it: Trinity sets OpenCode's providers, plugins and tools for each turn."
+
+#: Linux refuses one environment string over 131,072 bytes (MAX_ARG_STRLEN).
+#: The top layer, which carries the running command's template, stays under it.
+MAX_TOP_LAYER_BYTES = 120_000
 
 
 class OpenCodeConfigAuthorityError(OpenCodeProviderConfigError):
@@ -227,8 +232,13 @@ def top_layer(
     deny_ids: Iterable[str],
     commands: Optional[Mapping[str, object]],
     env: Mapping[str, str],
+    command_name: Optional[str] = None,
 ) -> Dict[str, object]:
-    """The ``OPENCODE_CONFIG_CONTENT`` document for one attempt."""
+    """The ``OPENCODE_CONFIG_CONTENT`` document for one attempt.
+
+    OpenCode validates each config layer on its own, so a command entry here
+    carries its template; only the command this turn runs is pinned.
+    """
     providers = provider_config if isinstance(provider_config, Mapping) else {}
     agent: Dict[str, object] = {"mode": "primary"}
     if model:
@@ -244,17 +254,28 @@ def top_layer(
         "provider": provider_pins(providers, env),
         "agent": {turn_agent: agent},
     }
-    if commands:
-        pinned = {"agent": turn_agent, "subtask": False}
+    entry = (commands or {}).get(command_name) if command_name else None
+    template = entry.get("template") if isinstance(entry, Mapping) else None
+    if isinstance(template, str):
+        pinned: Dict[str, object] = {"template": template, "agent": turn_agent, "subtask": False}
         if model:
             pinned["model"] = model
-        document["command"] = {name: dict(pinned) for name in sorted(commands)}
+        document["command"] = {command_name: pinned}
     return document
 
 
 def top_layer_content(**kwargs) -> str:
-    """:func:`top_layer`, serialised for the env."""
-    return dumps(top_layer(**kwargs), separators=(",", ":"))
+    """:func:`top_layer`, serialised for the env. Refused, naming the command,
+    when it would not fit in one environment string."""
+    text = dumps(top_layer(**kwargs), separators=(",", ":"))
+    if len(text.encode("utf-8")) > MAX_TOP_LAYER_BYTES:
+        name = kwargs.get("command_name")
+        what = f"the command {_shown(name)}" if name else "this turn's configuration"
+        raise OpenCodeConfigAuthorityError(
+            f"OpenCode turn refused: {what} is too long to hand to OpenCode "
+            f"(at most {MAX_TOP_LAYER_BYTES} bytes)."
+        )
+    return text
 
 
 # ---------------------------------------------------------------------------

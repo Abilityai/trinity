@@ -1436,6 +1436,7 @@ class OpenCodeRuntime(AgentRuntime):
             provider_config=(turn_config or {}).get("provider"),
             deny_ids=deny_ids,
             commands=commands,
+            command_name=command_name,
             env=env,
         )
         # Abilityai/lilu#660: an image the provider cannot receive is NOT
