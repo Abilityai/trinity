@@ -108,7 +108,7 @@ VERIFIED_OPENCODE_VERSION = "1.18.32"
 #: moves; ``tests/unit/test_ent1385_opencode_authority.py`` holds the list.
 PROGRAM_STARTS: Mapping[str, str] = {
     "snapshot/index.ts": "off: the top layer switches snapshots off",
-    "project/project.ts": "project lookups only; measured to start no other program",
+    "project/project.ts": "project lookups; while the shell is denied, git is given no transport",
     "project/vcs.ts": "branch lookups only; status and diff are not reached by a run",
     "git/index.ts": "the git calls of the two entries above",
     "worktree/index.ts": "not reached by a run",

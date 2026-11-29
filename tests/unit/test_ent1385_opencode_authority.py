@@ -419,6 +419,21 @@ async def test_a_turn_that_denies_a_tool_installs_no_package_from_git(spawn, mon
     assert "npm_config_git" not in s.last["env"]
 
 
+@pytest.mark.asyncio
+async def test_a_turn_that_denies_the_shell_gives_git_no_transport(spawn, monkeypatch):
+    """No git call OpenCode makes on that turn reaches a remote, whatever the
+    agent's git config or .env says."""
+    runtime, s, _ = spawn
+    s.env_file.write_text("GIT_ALLOW_PROTOCOL=ext:ssh\nGIT_NO_LAZY_FETCH=0\n")
+    monkeypatch.setattr(opencode_runtime, "_is_read_only", lambda: True)
+    await _run(runtime)
+    assert s.last["env"]["GIT_ALLOW_PROTOCOL"] == "none"
+    assert s.last["env"]["GIT_NO_LAZY_FETCH"] == "1"
+    monkeypatch.setattr(opencode_runtime, "_is_read_only", lambda: False)
+    await _run(runtime)
+    assert s.last["env"].get("GIT_ALLOW_PROTOCOL") != "none"
+
+
 def _denying(monkeypatch, *tools):
     monkeypatch.setattr(opencode_runtime, "merged_disallowed_tools", lambda guardrails: list(tools))
 

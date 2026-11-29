@@ -1404,6 +1404,11 @@ class OpenCodeRuntime(AgentRuntime):
             for name in [key for key in env if key.lower() == "npm_config_git"]:
                 del env[name]
             env["npm_config_git"] = _NO_PROGRAM
+        if "bash" in deny_ids:
+            # While the shell is denied, no git call OpenCode makes reaches a
+            # remote: these override every git config scope.
+            env["GIT_ALLOW_PROTOCOL"] = "none"
+            env["GIT_NO_LAZY_FETCH"] = "1"
         check_sources(
             env,
             home=_AGENT_HOME,
