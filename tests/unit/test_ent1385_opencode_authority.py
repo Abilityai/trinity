@@ -1433,7 +1433,7 @@ def test_every_program_opencode_starts_at_the_pin_is_accounted_for():
 def test_the_image_ships_the_ripgrep_opencode_runs():
     """OpenCode's glob and grep tools run the image's ripgrep."""
     dockerfile = (_REPO / "docker" / "base-image" / "Dockerfile").read_text()
-    assert re.search(r"apt-get install -y --no-install-recommends ripgrep\b", dockerfile)
+    assert re.search(r"apt-get install -y --no-install-recommends ripgrep(\s|\\|$)", dockerfile, re.MULTILINE)
     assert 'test "$(command -v rg)" = /usr/bin/rg' in dockerfile
 
 
