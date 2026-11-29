@@ -313,6 +313,12 @@ describe('a tab that read the status before the switch was set', () => {
     expect(calls.filter((c) => c.method === 'post' && c.url === '/api/enterprise/assistant/turn')).toHaveLength(2)
   })
 
+  it("a follower's outcome is not told to the assistant once it is off", async () => {
+    const store = await endsDuringARefusedTurn({ auto: false })
+    expect(calls.filter((c) => c.method === 'post' && c.url === '/api/enterprise/assistant/turn')).toHaveLength(2)
+    expect(store.messages.some((m) => m.role === 'note')).toBe(false)
+  })
+
   it("a follower's refused poll turns the panel off the same way", async () => {
     const store = useAssistantStore()
     turns = [{ status: 'final', conversation_id: 'c1', text: 'It is being made.', cards: [{ action: 'job', job_id: JOB, title: 'Digest' }] }]
