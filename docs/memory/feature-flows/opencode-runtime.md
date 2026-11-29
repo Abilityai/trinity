@@ -82,6 +82,10 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
   also delivered through env, which OpenCode applies after every file:
   `OPENCODE_DISABLE_SHARE=1` on every spawn, and in read-only mode
   `OPENCODE_PERMISSION={"edit":"deny","bash":"deny"}` (popped otherwise).
+  OpenCode merges `OPENCODE_PERMISSION` in as config, and the agent's own
+  OpenCode settings can still override it, so read-only is no stronger than the
+  per-turn config: `/health` reports it `config` until trinity-enterprise#1385
+  closes this.
   Guardrail `disallowed_tools` are still delivered only in the per-turn config.
 - **The guardrail hooks run through the guard bridge (trinity-enterprise#1382).**
   The per-turn config's only `plugin:` entry is the root-owned

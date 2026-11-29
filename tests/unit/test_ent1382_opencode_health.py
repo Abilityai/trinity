@@ -120,11 +120,13 @@ def test_the_controls_map_names_every_control_with_enum_values_only(opencode):
         "peer_skill_check",
     ):
         assert controls[name] == "hook_overridable"
-    assert controls["read_only"] == "env"
-    assert controls["disallowed_tools"] == "config"
+    # Read-only's denies are permission rules OpenCode merges in as config, which
+    # the agent's own OpenCode settings can override: no stronger than the
+    # per-turn config's tools.
+    assert controls["read_only"] == controls["disallowed_tools"] == "config"
     assert controls["allowed_tools"] == controls["max_turns_chat"] == "not_enforced"
     assert set(_body()) == DEV_KEYS | {"read_only_enforcement", "guardrail_controls"}
-    assert _body()["read_only_enforcement"] == "env"
+    assert _body()["read_only_enforcement"] == "config"
 
 
 def test_a_broken_bridge_turns_the_carried_controls_off(opencode):
@@ -140,7 +142,7 @@ def test_a_broken_bridge_turns_the_carried_controls_off(opencode):
             "peer_skill_check",
         )
     } == {"off"}
-    assert controls["read_only"] == "env"
+    assert controls["read_only"] == "config"
 
 
 def test_the_fields_read_the_real_files_list():

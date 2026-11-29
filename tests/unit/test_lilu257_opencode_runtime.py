@@ -1088,7 +1088,7 @@ def test_health_reports_config_enforcement_for_opencode_only(monkeypatch):
     from agent_server.routers import info
     from agent_server.state import agent_state
     monkeypatch.setattr(agent_state, "agent_runtime", "opencode")
-    assert info._read_only_enforcement() == {"read_only_enforcement": "env"}
+    assert info._read_only_enforcement() == {"read_only_enforcement": "config"}
     for other in ("claude-code", "codex", "gemini-cli"):
         monkeypatch.setattr(agent_state, "agent_runtime", other)
         assert info._read_only_enforcement() == {}

@@ -688,7 +688,7 @@ not load.
 
 **FR-14 — honest status.** On OpenCode `/health` reports the bridge in
 `guardrails_registration` and `skill_gate_hook`, and `guardrail_controls`
-names how each control is delivered (`hook_overridable`, `off`, `env`,
+names how each control is delivered (`hook_overridable`, `off`,
 `config`, `not_enforced`), the same for every agent on the image. Codex and
 Gemini report `unsupported_runtime`. The platform prompt and the guardrail-event
 coverage count OpenCode as hooked.

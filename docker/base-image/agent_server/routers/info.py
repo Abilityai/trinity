@@ -161,12 +161,14 @@ def _guardrails_registration() -> str:
 
 def _read_only_enforcement() -> dict:
     """Abilityai/lilu#654: OpenCode enforces read-only mode with ``permission``
-    denies on ``edit`` and ``bash``, not through a Claude hook. They are
-    delivered in ``OPENCODE_PERMISSION``, which OpenCode applies after every
-    config file, so it reports ``"env"`` (trinity-enterprise#1382). Other
-    runtimes report nothing here (their payload is unchanged)."""
+    denies on ``edit`` and ``bash``, not through a Claude hook, so it reports
+    ``"config"``. The denies ride in the per-turn ``opencode.json`` and in
+    ``OPENCODE_PERMISSION``, which OpenCode merges in as config; the agent's
+    own OpenCode settings can still override them until
+    trinity-enterprise#1385 closes this.
+    Other runtimes report nothing here (their payload is unchanged)."""
     if _runtime_key() == "opencode":
-        return {"read_only_enforcement": "env"}
+        return {"read_only_enforcement": "config"}
     return {}
 
 
@@ -179,7 +181,11 @@ def _read_only_enforcement() -> dict:
 GUARDRAIL_CONTROL_STATES = ("hook", "hook_overridable", "off", "env", "config", "not_enforced")
 _BRIDGE_CONTROLS = ("bash_deny", "path_deny", "output_scanner", "skill_gate", "peer_skill_check")
 _FIXED_CONTROLS = {
-    "read_only": "env",            # OPENCODE_PERMISSION edit/bash deny
+    # Both are OpenCode config rules (read-only's edit/bash deny is also sent in
+    # OPENCODE_PERMISSION, which OpenCode merges in as config), and the agent's
+    # own OpenCode settings can override either until trinity-enterprise#1385
+    # closes this.
+    "read_only": "config",
     "disallowed_tools": "config",  # the per-turn config's `tools`
     "allowed_tools": "not_enforced",
     "max_turns_chat": "not_enforced",
