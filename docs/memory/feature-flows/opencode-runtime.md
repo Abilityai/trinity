@@ -126,7 +126,9 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
   with its stderr in the detail and the log (a broken config file is one),
   and `/health` keeps what the last turn showed. A 500 is redelivered
   by no push, callback or pull path; the code rides in `metadata` because the
-  pull boundary rejects an `error_code` outside its taxonomy.
+  pull boundary rejects an `error_code` outside its taxonomy. A started turn
+  that the timeout or the turn limit ends keeps its 504 or 422, and a missing
+  marker is still recorded: the same event and `/health` `not_loaded`.
 - **B2 — the prompt never travels in argv.** The message is written to stdin and
   stdin closed (the #3838 class on dev); `--` is kept, so a >128 KiB message no
   longer makes `Popen` raise `E2BIG`. A failed handoff (`BrokenPipeError`, child

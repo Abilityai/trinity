@@ -687,7 +687,8 @@ exited cleanly) with no guard marker for that attempt fails with
 `guardrails_not_loaded` (HTTP 500, code in `metadata`, never redelivered), one
 `opencode_guard` event and `/health` `not_loaded`. An OpenCode failure before
 the first step is reported as OpenCode's own error, never as a guard that did
-not load.
+not load. A started turn that the timeout or the turn limit ends keeps its 504
+or 422, and a missing marker is still recorded with the same event and status.
 
 **FR-14 — honest status.** On OpenCode `/health` reports the bridge in
 `guardrails_registration` and `skill_gate_hook`, and `guardrail_controls`

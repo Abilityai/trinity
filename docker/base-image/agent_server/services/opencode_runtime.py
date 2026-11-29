@@ -418,15 +418,35 @@ def guard_turn_state() -> Optional[str]:
     return _guard_turn_state["last"]
 
 
+def _record_guard_not_loaded(execution_id: str, why: str) -> None:
+    """The status, the log line and the one event of a turn whose guard did
+    not load."""
+    _guard_turn_state["last"] = "not_loaded"
+    logger.error("[OpenCode] guardrails did not load (%s); turn failed (execution_id=%s)", why, execution_id)
+    _spool_guard_event(execution_id, why)
+
+
+def _record_ended_turn_guard(execution_id: str, turn_dir: str, nonce: str, started: bool) -> None:
+    """A turn the timeout or the turn limit ended keeps the 504 or 422 its
+    caller gets, but its guard is still recorded: a started turn without this
+    attempt's marker is a guard that did not load. Before the first step no
+    model request was made, so nothing is recorded."""
+    if not started:
+        return
+    marker = guard_marker_state(turn_dir, nonce)
+    if marker == "loaded":
+        _guard_turn_state["last"] = "loaded"
+    else:
+        _record_guard_not_loaded(execution_id, marker)
+
+
 def _guard_not_loaded(execution_id: str, why: str) -> HTTPException:
     """Record a turn whose guard did not load, and the failure it ends with.
 
     500 with the code in `metadata`: no push, callback or pull path redelivers
     a 500, and the pull boundary rejects an `error_code` outside its taxonomy
     (a rejected result would expire its lease and be delivered again)."""
-    _guard_turn_state["last"] = "not_loaded"
-    logger.error("[OpenCode] guardrails did not load (%s); turn failed (execution_id=%s)", why, execution_id)
-    _spool_guard_event(execution_id, why)
+    _record_guard_not_loaded(execution_id, why)
     return HTTPException(status_code=500, detail={
         "message": GUARDRAILS_NOT_LOADED_MESSAGE,
         "metadata": {"error_code": GUARDRAILS_NOT_LOADED, "error_type": GUARDRAILS_NOT_LOADED},
@@ -1741,11 +1761,13 @@ class OpenCodeRuntime(AgentRuntime):
                     ),
                 )
                 await loop.run_in_executor(None, _safe_close_pipes, process)
+                _record_ended_turn_guard(execution_id, turn_dir, guard_nonce, step_seen.is_set())
                 raise HTTPException(
                     status_code=504,
                     detail=f"OpenCode execution timed out after {timeout_seconds} seconds",
                 )
             except OpenCodeTurnLimitError:
+                _record_ended_turn_guard(execution_id, turn_dir, guard_nonce, step_seen.is_set())
                 metadata.error_type = "max_turns"
                 metadata.num_turns = state.step_count
                 raise HTTPException(
@@ -1763,6 +1785,7 @@ class OpenCodeRuntime(AgentRuntime):
                 # session, and a 504 raised at this depth would skip that.
                 raise
             except subprocess.TimeoutExpired:
+                _record_ended_turn_guard(execution_id, turn_dir, guard_nonce, step_seen.is_set())
                 raise HTTPException(
                     status_code=504,
                     detail=f"OpenCode execution timed out after {timeout_seconds} seconds",

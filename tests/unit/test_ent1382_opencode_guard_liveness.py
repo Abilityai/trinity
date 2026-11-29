@@ -24,8 +24,10 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -74,6 +76,8 @@ class _Spawns:
         self.argv, self.envs, self.marker = [], [], "loaded"
         # What each fake child prints and how it exits.
         self.stdout_lines, self.stderr, self.returncode = _step(), "", 0
+        # A child that never exits on its own (a slow tool, a long turn).
+        self.hang = False
 
 
 @pytest.fixture
@@ -116,6 +120,9 @@ def turn(monkeypatch, tmp_path):
                 )
 
         def wait(self, timeout=None):
+            if spawns.hang:
+                time.sleep(0.01)
+                raise subprocess.TimeoutExpired("opencode", timeout)
             return self.returncode
 
         def poll(self):
@@ -383,6 +390,38 @@ async def test_a_clean_exit_with_no_step_and_no_marker_is_not_loaded(monkeypatch
         await runtime.execute_headless("hi", model="anthropic/claude-sonnet-5")
     assert exc.value.detail["metadata"]["error_code"] == GUARDRAILS_NOT_LOADED
     assert _health(monkeypatch) == ("not_loaded", "not_loaded")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ending, kwargs, status",
+    [
+        ("timeout", {"timeout_seconds": 1}, 504),
+        ("turn_limit", {"max_turns": 1}, 422),
+    ],
+)
+@pytest.mark.parametrize("marker", ["none", "loaded"])
+async def test_a_started_turn_ended_by_timeout_or_turn_limit_still_records_its_guard(
+    monkeypatch, turn, ending, kwargs, status, marker
+):
+    """The caller keeps the 504 or 422 it gets today; a started turn without
+    this attempt's marker is still recorded as a guard that did not load."""
+    runtime, spawns = turn
+    spawns.marker, spawns.hang = marker, True
+    spawns.stdout_lines = _step() + _step()
+    with pytest.raises(HTTPException) as exc:
+        await runtime.execute_headless(
+            "hi", model="anthropic/claude-sonnet-5", execution_id="exec-7", **kwargs
+        )
+    assert exc.value.status_code == status
+    if marker == "none":
+        assert [(e["reason"], e["execution_id"]) for e in _events(spawns.spool)] == [
+            ("missing", "exec-7")
+        ]
+        assert _health(monkeypatch) == ("not_loaded", "not_loaded")
+    else:
+        assert _events(spawns.spool) == []
+        assert _health(monkeypatch) == ("ok", "ok")
 
 
 @pytest.mark.asyncio
