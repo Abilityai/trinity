@@ -10259,6 +10259,51 @@
         "assistant"
       ],
       "description": "trinity-enterprise#1420 backend: private-access routes over the gateway's record — offered only on a self-serve instance, read live with nothing kept, refusals by name, the invitation once with no-store and never logged, the connection check through detect_tailnet_visit, the instance-admin gate on every route, the in-use counts."
+    },
+    {
+      "file": "unit/test_ent1421_external_access_mark.py",
+      "feature": "trinity-enterprise#1421",
+      "added": "2026-11-28",
+      "categories": [
+        "unit",
+        "backend",
+        "settings"
+      ],
+      "description": "trinity-enterprise#1421 OSS: External MCP access names the feature that set it (set_by) and the one an admin's Clear declined (declined_by); an admin's PUT clears the mark, their Clear of a feature's value leaves a decline; the generic catch-all refuses the switch and the mark on PUT and DELETE."
+    },
+    {
+      "file": "../src/frontend/tests/unit/ownAgent1421.mount.spec.js",
+      "feature": "trinity-enterprise#1421",
+      "added": "2026-11-28",
+      "categories": [
+        "unit",
+        "frontend",
+        "assistant"
+      ],
+      "description": "trinity-enterprise#1421 frontend: the local-move card unchanged off self-serve; recommends private first on a public self-serve instance; no outside-access step once closed unless an admin turned it off; the closed door offers it as Connect your own agent; reopen says agent access goes off first."
+    },
+    {
+      "file": "../src/frontend/tests/unit/mcpKeysSetBy1421.mount.spec.js",
+      "feature": "trinity-enterprise#1421",
+      "added": "2026-11-28",
+      "categories": [
+        "unit",
+        "frontend",
+        "settings"
+      ],
+      "description": "trinity-enterprise#1421 frontend: Settings → MCP Keys names private access when it turned External MCP access on, and after an admin's Clear says it will not turn it on again; an admin's own value reads as before."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_1421_agent_access.py",
+      "feature": "trinity-enterprise#1421",
+      "added": "2026-11-28",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise",
+        "assistant"
+      ],
+      "description": "trinity-enterprise#1421 backend: External MCP access follows the private-access record — on while closed where nobody chose (no row, no MCP_EXTERNAL_ACCESS value, no decline), an admin's setting never touched, a half-finished write healed on the next read, off before the gateway is asked to reopen, a background check (leased, ~1/min) turns it off after a console reopen, the feature's own writes audited, and no three-step sequence leaves the door open with access on because of this feature."
     }
   ]
 }

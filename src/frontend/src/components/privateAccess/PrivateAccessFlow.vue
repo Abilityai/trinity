@@ -118,9 +118,17 @@
         </li>
       </ol>
       <p v-if="failed" class="text-gray-600 dark:text-gray-300" data-testid="private-access-failed">{{ failed }}</p>
+      <p v-if="store.agentAccessOff && !isClosed(record)" class="text-gray-600 dark:text-gray-300" data-testid="private-access-agent-off">Agent access over MCP is off. Your own agent connects again once the instance is private.</p>
+
+      <!-- trinity-enterprise#1421: the #1353 connect card, the one way to connect, offered by the closed door. -->
+      <section v-if="isClosed(record)" class="space-y-1.5" data-testid="private-access-own-agent">
+        <h3 class="font-semibold text-gray-900 dark:text-gray-100">{{ OWN_AGENT_TITLE }}</h3>
+        <p class="text-gray-600 dark:text-gray-300">{{ OWN_AGENT_NOTE }}</p>
+        <AssistantLocalMove connect-only />
+      </section>
 
       <div v-if="isClosed(record) && reopenable" class="space-y-1">
-        <p class="text-gray-600 dark:text-gray-300">Reopening lets anything on the internet reach this address again: chat connections, webhooks and public links start working. You can close it again later without a new invitation.</p>
+        <p class="text-gray-600 dark:text-gray-300">Reopening lets anything on the internet reach this address again: chat connections, webhooks and public links start working. You can close it again later without a new invitation. Agent access over MCP turns off first.</p>
         <BaseButton size="sm" variant="secondary" :loading="store.busy === 'reopen'" loading-label="Reopening…" data-testid="private-access-reopen" @click="store.reopen()">
           Reopen to the internet
         </BaseButton>
@@ -136,6 +144,8 @@ import { computed, onMounted } from 'vue'
 import BaseBadge from '../base/BaseBadge.vue'
 import BaseButton from '../base/BaseButton.vue'
 import InlineError from '../InlineError.vue'
+import AssistantLocalMove from '../assistant/AssistantLocalMove.vue'
+import { OWN_AGENT_NOTE, OWN_AGENT_TITLE } from '../../utils/localMove'
 import { usePrivateAccessStore } from '../../stores/privateAccess'
 import { COSTS, MARK, TAILSCALE_DOWNLOAD, WORKING, canClose, failedWords, inUseWarning, isClosed, offerable, shown, steps } from '../../utils/privateAccess'
 

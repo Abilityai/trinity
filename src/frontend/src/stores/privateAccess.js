@@ -33,6 +33,7 @@ export const usePrivateAccessStore = defineStore('privateAccess', {
     error: null,         // { code, message } of the last refused move, until the next one
     invitation: '',      // the link, after its one read; memory only
     following: false,
+    agentAccessOff: false, // the last reopen turned agent access over MCP off first (ent#1421)
   }),
 
   actions: {
@@ -94,6 +95,7 @@ export const usePrivateAccessStore = defineStore('privateAccess', {
 
     async reopen() {
       const out = await this._move('reopen', '/reopen')
+      this.agentAccessOff = out?.agent_access_turned_off === true
       if (out) this.follow()
       return out
     },
