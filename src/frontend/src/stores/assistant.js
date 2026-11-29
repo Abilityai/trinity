@@ -540,7 +540,8 @@ export const useAssistantStore = defineStore('assistant', {
       const clicked = shown ? this.messages.flatMap((m) => (m.cards || [])
         .filter((c) => c.card.action === 'choice' && c.state === 'picked').map((c) => `${c.card.question} ${c.picked}`)) : []
       if (shown) this.closeChoices()
-      this.messages.push({ id: newId(), role: shown ? 'user' : 'note', content: message })
+      const sentId = newId()
+      this.messages.push({ id: sentId, role: shown ? 'user' : 'note', content: message })
       const said = this.opening
       this.opening = ''
       this.sending = true
@@ -637,6 +638,13 @@ export const useAssistantStore = defineStore('assistant', {
         if (turnedOff(error)) {
           // ent#1320: the assistant was turned off after this page read the status.
           // The status says why; the panel is not hidden and no error is added to it.
+          // A message refused before any step answered never reached the assistant:
+          // it is taken out and the kept copy written once more, while that is still
+          // allowed, so it does not come back unanswered if the switch is unset.
+          if (!reached) {
+            this.messages = this.messages.filter((m) => m.id !== sentId)
+            this.keep()
+          }
           await this.turnOff()
           return
         }

@@ -255,6 +255,9 @@ describe('a tab that read the status before the switch was set', () => {
     expect(wrapper.find('textarea').exists()).toBe(false)
     const keptAtOff = localStorage.getItem(KEEP_KEY)
     expect(keptAtOff).toContain('make me a digest')   // the conversation is still kept
+    // The refused message never reached the assistant: neither shown nor kept to come back unanswered.
+    expect(store.messages.some((m) => m.content === 'and another')).toBe(false)
+    expect(keptAtOff).not.toContain('and another')
 
     const reads = jobReads()
     await vi.advanceTimersByTimeAsync(60000)
