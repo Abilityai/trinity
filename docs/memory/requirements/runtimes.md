@@ -667,6 +667,30 @@ the Codex bare spelling (`list_agents`) are unknown tools to it, so
 prefix to `trinity_` for `opencode` — a strip would be as wrong as leaving it —
 and prepends an OpenCode-specific orientation note.
 
+### RT-OPENCODE-GUARD — the guardrail hooks run on OpenCode (trinity-enterprise#1382)
+
+**FR-12 — one set of hooks, on every hooked runtime.** An OpenCode turn runs the
+same root-owned GUARD-002 hooks Claude Code runs (Bash deny-list, credential-file
+protection, output scanner, skill gate and peer check), through the root-owned
+guard plugin and `hooks/opencode-bridge.py`; no rule is copied. Each OpenCode
+tool is routed to a hook, passes by name because no hook applies, or is refused
+by name; an unknown tool is refused. A Claude hook registration the bridge
+neither routes nor exempts fails CI.
+
+**FR-13 — no guard, no tools.** Every turn starts with `OPENCODE_PERMISSION`
+`"*": "deny"`, which only the guard, finding its files intact, lifts. A turn
+whose bridge is broken is refused before it starts; a turn whose guard left no
+marker for that attempt fails with `guardrails_not_loaded` (HTTP 500, code in
+`metadata`, never redelivered), one `opencode_guard` event and `/health`
+`not_loaded`.
+
+**FR-14 — honest status.** On OpenCode `/health` reports the bridge in
+`guardrails_registration` and `skill_gate_hook`, and `guardrail_controls`
+names how each control is delivered (`hook_overridable`, `off`, `env`,
+`config`, `not_enforced`), the same for every agent on the image. Codex and
+Gemini report `unsupported_runtime`. The platform prompt and the guardrail-event
+coverage count OpenCode as hooked.
+
 ### RT-SEAM — runtime seam hygiene (step 0)
 
 Two defects Codex already carried, fixed before adding a fourth runtime rather

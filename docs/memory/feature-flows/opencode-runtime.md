@@ -83,6 +83,30 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
   `OPENCODE_DISABLE_SHARE=1` on every spawn, and in read-only mode
   `OPENCODE_PERMISSION={"edit":"deny","bash":"deny"}` (popped otherwise).
   Guardrail `disallowed_tools` are still delivered only in the per-turn config.
+- **The guardrail hooks run through the guard bridge (trinity-enterprise#1382).**
+  The per-turn config's only `plugin:` entry is the root-owned
+  `/opt/trinity/opencode-guard/index.js` (a `plugin:` in the shared
+  `opencode.json` does not reach the turn). Its `tool.execute.before`/`after`
+  hooks and its messages transform pipe each call to
+  `/opt/trinity/hooks/opencode-bridge.py`, which maps OpenCode's tool ids and
+  argument names onto the Claude hook input and `exec`s the same root-owned
+  hook Claude Code runs: `bash-guardrail.py`, `file-guardrail.py` (`edit`,
+  `write`, every `apply_patch` target), `skill-gate.py` (`skill`) and
+  `output-scanner.py` (after a call, and on a failed call's error text). A tool
+  id the bridge has no row for is refused by name. Flow:
+  [agent-guardrails.md](agent-guardrails.md#opencode-guard-bridge-trinity-enterprise1382).
+- **No guard, no tools (liveness).** `OPENCODE_PERMISSION` always carries
+  `"*": "deny"` (read-only adds `edit`/`bash`), so a turn starts with no tool
+  offered. Only the plugin's `config` hook, finding every bridge file root-owned
+  and unwritable, deletes that one rule; the read-only denies stay. A broken
+  bridge refuses the turn before the spawn; after the child exits, a turn whose
+  plugin did not write this attempt's marker
+  (`$XDG_CONFIG_HOME/trinity-guard-loaded`, matched against a fresh
+  `TRINITY_GUARD_NONCE` set after `.env` is read) ends with a 500 whose
+  `metadata.error_code` is `guardrails_not_loaded`, one `opencode_guard` event
+  and `/health` `not_loaded`. A 500 is redelivered by no push, callback or pull
+  path; the code rides in `metadata` because the pull boundary rejects an
+  `error_code` outside its taxonomy.
 - **B2 — the prompt never travels in argv.** The message is written to stdin and
   stdin closed (the #3838 class on dev); `--` is kept, so a >128 KiB message no
   longer makes `Popen` raise `E2BIG`. A failed handoff (`BrokenPipeError`, child
@@ -130,4 +154,4 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
 
 - The base image with the pinned binary is not yet built and published; agents need a base-image rebuild + recreate.
 - A UI for the OpenCode settings (they are API-only).
-- Output and logs pass the in-container credential sanitizer, but Claude Code's guardrail hooks (Bash deny-list, credential-file protection) do not run on OpenCode.
+- The guardrail hooks run on OpenCode (above), but the agent's own OpenCode settings and files can still switch them off or get around them; `/health` `guardrail_controls` reports those controls as `hook_overridable` until trinity-enterprise#1385 closes this. A schedule's or skill's allowed tools and the chat-path turn cap read `not_enforced`.
