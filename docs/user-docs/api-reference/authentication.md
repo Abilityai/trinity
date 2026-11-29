@@ -194,7 +194,7 @@ Any other agent is refused with the same answer as an agent the key may not acce
 
 ### An admin's key acting for an agent
 
-Some MCP tools act as the calling agent itself: raising and withdrawing asks (`ask_operator`, `get_my_ask`, `withdraw_ask`), `report`, `record_metrics`, `get_objectives`, `refresh_metric_definitions`, the canvas tools and the project tools. An agent's own key always acts as its own agent. An **admin's** `user` key can act for any agent by passing `agent_name` to the tool: the MCP server sends the request with an `X-Trinity-Act-As-Agent` header, and the request is held to that agent as if the agent had made it. This lets a hub running on your own key raise an ask, file a report or write a canvas for an agent.
+Some MCP tools act as the calling agent itself: raising and withdrawing asks (`ask_operator`, `get_my_ask`, `withdraw_ask`), `report`, `record_metrics`, `get_objectives`, `refresh_metric_definitions` and the canvas tools. The Workspace project tools are not among them: a request that passes `agent_name` to a project tool from an admin's key is refused. An agent's own key always acts as its own agent. An **admin's** `user` key can act for any agent by passing `agent_name` to the tool: the MCP server sends the request with an `X-Trinity-Act-As-Agent` header, and the request is held to that agent as if the agent had made it. This lets a hub running on your own key raise an ask, file a report or write a canvas for an agent.
 
 - Only a `user`-scoped key whose owner is an admin may act for an agent. Every other caller that sends the header (an agent or system key, any other scope, a non-admin's key, a browser session) gets `403 act_as_not_permitted`; a blank or over-long name is `400 act_as_invalid`.
 - A `user` key that leaves `agent_name` out is refused, naming the parameter. Nothing picks a default agent.
@@ -220,7 +220,7 @@ Two real-time endpoints, two credentials:
 | `/api/auth/email/request` | POST | None | Request email verification code |
 | `/api/auth/email/verify` | POST | None | Verify email code, returns token |
 | `/api/auth/email/handoff` | POST | None | Finish a sign-in the Workspace code page started — body `{email, handoff}`. Redeems the one-time token the Workspace returns after a correct code for a platform account, in place of a second emailed code; otherwise the same checks, rate limits and 2FA step as `/api/auth/email/verify` |
-| `/api/auth/mode` | GET | None | Get auth mode configuration — `email_auth_enabled`, `email_code_login_enabled`, `email_delivery_available` (`false` when no email provider can send; the login page then says the code is in the backend log), `setup_completed` |
+| `/api/auth/mode` | GET | None | Get auth mode configuration — `email_auth_enabled`, `email_code_login_enabled`, `email_delivery_available` (`false` when no email provider can send; the login page then says no email was sent), `email_code_in_log` (`true` only on a development install that prints codes to the backend log), `setup_completed` |
 | `/api/auth/logout` | POST | JWT | Revoke the current token immediately (idempotent; no-op for MCP keys) |
 | `/api/auth/validate` | GET | JWT | Validate current token (rejects revoked tokens) |
 | `/api/users/me` | GET | JWT | Get current user info, including `has_password` |

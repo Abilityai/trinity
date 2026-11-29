@@ -6,6 +6,7 @@
     :style="canvasStyle"
     @pointerdown="onCanvasPointerDown"
     @pointermove="onCanvasPointerMove"
+    @dragstart="onCanvasDragStart"
     @pointerup="endPan"
     @pointercancel="endPan"
   >
@@ -48,17 +49,28 @@
         :viewBox="`0 0 ${wireLayer.w} ${wireLayer.h}`"
       >
         <g :transform="`translate(${-wireLayer.x},${-wireLayer.y})`">
-          <g v-for="e in wireLayer.edges" :key="e.id" class="gv-wire" :class="edgeClass(e)">
-            <path
-              class="gv-wire-hit"
-              :d="e.d"
-              @click.stop="removeEdge(e)"
-              @pointerenter="onEdgeEnter(e)"
-              @pointerleave="onEdgeLeave(e)"
-            ></path>
-            <path class="gv-wire-line" :d="e.d"></path>
-            <path class="gv-wire-ah" :d="e.ah"></path>
+          <!-- One translucent group per tier (dim → base → hot): a trunk or bus
+               shared by several lines keeps one tone, and a highlighted line
+               paints over its siblings (#2066). -->
+          <g v-for="t in wireTiers" :key="t.cls" class="gv-wire-tier" :class="t.cls">
+            <g v-for="e in t.edges" :key="e.id" class="gv-wire" :data-edge="e.id">
+              <path class="gv-wire-line" :d="e.d"></path>
+              <path class="gv-wire-ah" :d="e.ah"></path>
+            </g>
           </g>
+          <!-- Hit targets cover only the part of a line no sibling shares
+               (`computeEdges` → `hit`), so a click on a shared trunk or bus
+               can never remove an arbitrary sibling. -->
+          <path
+            v-for="e in wireLayer.edges"
+            :key="'hit:' + e.id"
+            class="gv-wire-hit"
+            :data-edge="e.id"
+            :d="e.hit"
+            @click.stop="removeEdge(e)"
+            @pointerenter="onEdgeEnter(e)"
+            @pointerleave="onEdgeLeave(e)"
+          ></path>
           <template v-if="connectDraft">
             <path class="gv-wire-line adding" :d="connectDraft.d"></path>
             <path class="gv-wire-ah adding" :d="connectDraft.ah"></path>
@@ -115,6 +127,14 @@
           :style="{ width: CELL_W + 'px', height: CELL_H + 'px', transform: `translate(${s.x}px,${s.y}px)` }"
         ></div>
 
+        <!-- Where a new agent is about to land (the drop socket, dashed) -->
+        <div
+          v-for="a in landingSockets"
+          :key="'as' + a.name"
+          class="gv-socket gv-arrive-socket"
+          :style="{ width: CELL_W + 'px', height: CELL_H + 'px', transform: `translate(${a.x}px,${a.y}px)`, '--arrive-d': a.delay + 'ms' }"
+        ></div>
+
         <!-- Tiles -->
         <div
           v-for="agent in placedAgents"
@@ -127,8 +147,10 @@
             locked: lockedName === agent.name,
             linktarget: connectTarget === agent.name,
             blockdrag: zoneDrag && zoneDrag.memberSet.has(agent.name),
+            arriving: arriving[agent.name]?.phase === 'landing',
           }"
           :style="tileStyle(agent.name)"
+          :data-arrival="arriving[agent.name]?.phase"
           :data-agent="agent.name"
           role="listitem"
           tabindex="0"
@@ -146,6 +168,12 @@
             :dept="deptByAgent[agent.name] || null"
           />
           <div v-else class="gv-tile-far">{{ agent.name }}</div>
+          <!-- A new agent: an accent edge and a tag that stay a few seconds
+               after it lands, so the eye can find what was just made. -->
+          <span v-if="arriving[agent.name]" class="gv-arrive-fx" aria-hidden="true">
+            <i class="gv-arrive-sheen"></i>
+            <b class="gv-arrive-tag" :style="{ transform: `scale(${tagScale})` }">New</b>
+          </span>
           <!-- PROTOTYPE org overlay: bottom connector — drag DOWN onto
                another agent to make it report to this one (org-chart
                direction: manager above, report below) -->
@@ -287,8 +315,14 @@
       <button type="button" @click="endAssignMode">Done</button>
     </div>
 
-    <!-- Empty state: zones on, none derivable -->
-    <div v-if="showZones && zones.length === 0 && placedAgents.length && !assignMode" class="gv-emptyzones">
+    <!-- The core pair landing on a fresh install (ent#1419): said, not shown half -->
+    <div v-if="pairHeld" class="gv-emptyzones" role="status" data-testid="grid-pair-arriving">
+      <span>Your Chief of Staff and Company Brain are arriving…</span>
+    </div>
+
+    <!-- Empty state: zones on, none derivable. Not on a fresh install that has
+         only what it came with (ent#1419): nothing there carries a department yet. -->
+    <div v-else-if="showZones && zones.length === 0 && placedAgents.length && !assignMode && !onlyWhatCame" class="gv-emptyzones">
       <b>No departments yet.</b>
       <span>Zones appear when agents carry a department.</span>
       <button type="button" @click="openNewDept">New department</button>
@@ -347,7 +381,9 @@ import {
   widgetById,
   widgetIdFromKey,
 } from '@/utils/gridWidgets'
-import { zoneAt } from '@/utils/gridOrg'
+import { zoneAt, firstLoadLayout, firstLoadFit, firstLoadBoard, firstViewObstacles, orgMeta } from '@/utils/gridOrg'
+import { useFirstRunStore } from '@/stores/firstRun'
+import { CORE_AGENT_ROLES, coreAgentOrder } from '@/utils/firstSession'
 import { useOrgOverlay } from '@/composables/useOrgOverlay'
 
 /**
@@ -359,6 +395,9 @@ import { useOrgOverlay } from '@/composables/useOrgOverlay'
  */
 const props = defineProps({
   agents: { type: Array, required: true },
+  // Names that joined the fleet just now (networkStore.arrivals). Each lands
+  // on the grid once: see "arrivals" below.
+  arrivals: { type: Array, default: () => [] },
   // ent#261 × ent#305: `agents` is the visibleAgents seam (type-to-filter
   // narrows it live), but the org overlay derives its WORLD from its roster —
   // filtering out the only dept-* agent would flip the fleet into bootstrap
@@ -394,7 +433,12 @@ const canvasStyle = computed(() => ({
   backgroundPosition: `${vtx.value}px ${vty.value}px`,
 }))
 
+// trinity-enterprise#1416: the person moved the view themselves (zoom or pan);
+// the automatic board then stops re-fitting under them.
+let viewTouched = false
+
 function zoomAt(px, py, nz) {
+  viewTouched = true
   nz = Math.max(Z_MIN, Math.min(Z_MAX, nz))
   const wx = (px - vtx.value) / vz.value
   const wy = (py - vty.value) / vz.value
@@ -431,8 +475,57 @@ function fitView() {
 // --- layout ---
 const layout = computed(() => gridStore.layout)
 
+// trinity-enterprise#1419: the first seconds of a fresh install. The seed pass
+// creates the core pair one after the other, so for a few seconds one of them
+// stood alone on the Grid. While the board is the untouched first-load
+// arrangement of an install that has only what it came with, the one present
+// is held back (with a note) until the other lands — at most PAIR_WAIT_MS, and
+// at most once per browser: seeing the pair together, or a hold that ran its
+// full PAIR_WAIT_MS, is recorded, so a Chief of Staff deleted later (or a seed
+// that never came) does not hide the Brain on every visit. Declared before `placedAgents`, and
+// reaching the stores directly, so setup's own sync never meets a binding
+// that is not initialised yet.
+const PAIR_WAIT_MS = 30000
+const PAIR_SEEN_KEY = 'trinity-grid-core-pair-seen'
+const CORE_PAIR = Object.keys(CORE_AGENT_ROLES)
+const pairWaitOver = ref(false)
+const pairSeen = ref((() => {
+  try { return Boolean(localStorage.getItem(PAIR_SEEN_KEY)) } catch { return true }
+})())
+function recordPairSeen() {
+  if (pairSeen.value) return
+  pairSeen.value = true
+  try { localStorage.setItem(PAIR_SEEN_KEY, '1') } catch { /* held once more at most, for PAIR_WAIT_MS */ }
+}
+const pairTimer = setTimeout(() => {
+  // A hold that ran out is the one this browser gets; a mount that held nothing keeps it.
+  if (pairHeld.value) recordPairSeen()
+  pairWaitOver.value = true
+}, PAIR_WAIT_MS)
+onBeforeUnmount(() => clearTimeout(pairTimer))
+const rosterNow = () => props.orgAgents || props.agents
+// A fresh install with nothing of the person's own yet: only the agents it came with.
+const onlyWhatCame = computed(() => {
+  const fr = useFirstRunStore()
+  if (!fr.loaded || fr.freshInstall !== true) return false
+  const came = new Set([...(fr.seededAgents || []), ...coreAgentOrder(fr.coreAgents)])
+  return rosterNow().every((a) => a.is_system || came.has(a.name))
+})
+watch(
+  () => CORE_PAIR.every((n) => rosterNow().some((a) => a.name === n)),
+  (both) => {
+    if (both) recordPairSeen()
+  },
+  { immediate: true }
+)
+const pairHeld = computed(() => {
+  if (pairSeen.value || pairWaitOver.value || !onlyWhatCame.value || !useFleetGridStore().layoutIsAuto) return null
+  const here = CORE_PAIR.filter((n) => rosterNow().some((a) => a.name === n))
+  return here.length === 1 ? here[0] : null
+})
+
 const placedAgents = computed(() =>
-  props.agents.filter((a) => layout.value[a.name])
+  props.agents.filter((a) => layout.value[a.name] && a.name !== pairHeld.value)
 )
 
 /**
@@ -476,11 +569,86 @@ function isCellBlocked(c, r) {
   return !!zoneAt(zones.value, x + CELL_W / 2, y + CELL_H / 2)
 }
 
+// trinity-enterprise#1416: the board nobody has arranged yet. Arranged from the
+// roster WITHOUT the type-to-filter (typing must not reshuffle it); the core
+// agents (the Chief of Staff, then the Company Brain below it) lead; their
+// order is `coreAgentOrder`, never only the core agents present at the read.
+// Only an install whose first seed ran under ent#1416 opens on it
+// (`fresh_install` on the first-run read); an existing install with nothing
+// saved (a new teammate, a new browser) keeps the old default placement. Until
+// that read lands nothing is placed or saved, so the old default is never
+// written over a fresh install that has not been told apart yet. When the read
+// fails or answers "not known" (`freshInstall === null`), the old placement is
+// SHOWN but kept automatic — not saved — while the store asks again; it is
+// saved only once the answer is known or the person moves a tile.
+const firstRunStore = useFirstRunStore()
+// The canvas the first-load board is shaped for: the info tiles go two to a
+// row when one row cannot be read on it (the assistant open beside it). Kept
+// from the moment the person moves the view, so their board never reshapes.
+const boardCanvas = { w: 0, h: 0 }
+// Declared here, before anything that reaches it: setup's own sync arranges the
+// first-load board synchronously when the first-run read is already in (a
+// remount after a mode switch), and a `const` further down is not yet
+// initialised then — the ReferenceError aborted setup and the Grid never drew.
+const OVERLAY_SELECTORS = ['.gv-orgctl', '.gv-tilesctl', '.gv-zoomctl', '.gv-zoomlvl', '.gv-legend']
+function arrangeFirstLoad(widgetKeys) {
+  const roster = unfilteredAgents.value
+  const meta = orgMeta(roster)
+  const core = coreAgentOrder(firstRunStore.coreAgents)
+  const build = (tileCols) => firstLoadLayout(roster, widgetKeys, meta, core, { tileCols })
+  return firstLoadBoard(build, boardCanvas.w, boardCanvas.h, { obstacles: overlayObstacles(boardCanvas.w, boardCanvas.h) })
+}
+const waitForInstallKind = () => null
+let heldForInstallKind = false
+
 function syncLayoutFromAgents() {
   const names = props.agents.map((a) => a.name)
   const systemNames = new Set(props.agents.filter((a) => a.is_system).map((a) => a.name))
-  gridStore.syncLayout(names, systemNames, newcomerOriginFor, isCellBlocked)
+  let arrange = null
+  if (!firstRunStore.loaded) arrange = waitForInstallKind
+  else if (firstRunStore.freshInstall === true) arrange = arrangeFirstLoad
+  else if (firstRunStore.freshInstall !== false) {
+    arrange = () => gridStore.defaultArrangement(names, systemNames, newcomerOriginFor, isCellBlocked)
+    firstRunStore.ensureInstallKind()   // not known: shown unsaved, and asked again
+  }
+  gridStore.syncLayout(names, systemNames, newcomerOriginFor, isCellBlocked, arrange)
+  if (arrange === waitForInstallKind && !Object.keys(gridStore.layout).length) heldForInstallKind = true
 }
+
+// The first-run read decides which board an unsaved layout gets; once it
+// lands, place the board and frame it (the mount-time fit saw an empty board).
+watch(
+  () => firstRunStore.loaded,
+  (loaded) => {
+    if (!loaded || !heldForInstallKind) return
+    heldForInstallKind = false
+    syncLayoutFromAgents()
+    nextTick(fitBoard)
+  }
+)
+
+// A retried read that settles the install kind re-arranges a board nobody has
+// arranged yet: fresh → the first-load arrangement; existing → the old
+// placement, now saved.
+watch(
+  () => firstRunStore.freshInstall,
+  () => {
+    if (!gridStore.layoutIsAuto) return
+    syncLayoutFromAgents()
+    nextTick(fitBoard)
+  }
+)
+
+// While the board is automatic, its shape also follows the org tags (a
+// department or line that lands a poll after the agent) and the core-agent
+// list (read after first paint).
+watch(
+  () => gridStore.layoutIsAuto && [
+    unfilteredAgents.value.map((a) => `${a.name}:${(a.tags || []).join(',')}`).join('|'),
+    (firstRunStore.coreAgents || []).join(','),
+  ].join('#'),
+  (key) => { if (key) syncLayoutFromAgents() }
+)
 
 // Toggling a tile on/off re-runs the reconcile so it is seeded (or dropped)
 // immediately rather than on the next roster change.
@@ -569,6 +737,7 @@ const {
   deptByAgent,
   zones,
   wireLayer,
+  wireTiers,
   connectDraft,
   zoneSockets,
   hoverAgent,
@@ -581,7 +750,6 @@ const {
   onTileLeave,
   onEdgeEnter,
   onEdgeLeave,
-  edgeClass,
   startConnect,
   removeEdge,
   trackDropZone,
@@ -665,8 +833,77 @@ function tileStyle(name) {
   const p = layout.value[name]
   const [x, y] = cellXY(p.c, p.r)
   style.transform = `translate(${x}px,${y}px)`
+  const landing = arriving.value[name]
+  if (landing) {
+    style['--arrive-d'] = landing.delay + 'ms'
+    // The landing is animated through two registered properties INSIDE the
+    // transform: the standalone `scale` property would also scale the tile's
+    // own translate, and it would fly in from the wrong place.
+    if (landing.phase === 'landing' && !reducedMotion) {
+      style.transform += ' translateY(var(--arrive-y)) scale(var(--arrive-s))'
+    }
+  }
   return style
 }
+
+// --- arrivals: a new agent lands on the grid ---
+// One at a time, a beat apart, so a team is dealt onto the grid rather than
+// popping in at once: a dashed socket marks the cell, the tile drops into it
+// with the grid's own snap spring, a ring and a sheen mark the landing, and an
+// accent edge with a "New" tag stays a few seconds. Reduced motion: the tile
+// is simply there, with the edge and the tag.
+const ARRIVE_STAGGER_MS = 150
+const ARRIVE_LANDING_MS = 1500
+const ARRIVE_FRESH_MS = 6500
+const arriving = ref({})            // name -> { phase: 'landing' | 'fresh', delay }
+const arriveTimers = new Set()
+function later(fn, ms) {
+  const t = setTimeout(() => {
+    arriveTimers.delete(t)
+    fn()
+  }, ms)
+  arriveTimers.add(t)
+}
+// The tag is read from across the room: it keeps its size when the grid is
+// zoomed out to fit a large fleet.
+const tagScale = computed(() => Math.min(2.4, Math.max(1, 0.9 / vz.value)).toFixed(2))
+const landingSockets = computed(() =>
+  reducedMotion ? [] : Object.entries(arriving.value)
+    .filter(([name, a]) => a.phase === 'landing' && layout.value[name])
+    .map(([name, a]) => {
+      const [x, y] = cellXY(layout.value[name].c, layout.value[name].r)
+      return { name, x, y, delay: a.delay }
+    })
+)
+function inView(name) {
+  const p = layout.value[name]
+  const [x, y] = cellXY(p.c, p.r)
+  const x0 = -vtx.value / vz.value
+  const y0 = -vty.value / vz.value
+  return x >= x0 && y >= y0 && x + CELL_W <= x0 + canvasW.value / vz.value && y + CELL_H <= y0 + canvasH.value / vz.value
+}
+function land(names) {
+  const fresh = names.filter((n) => !arriving.value[n] && layout.value[n])
+  if (!fresh.length) return
+  // A landing nobody can see is no landing: bring the whole fleet into view.
+  if (fresh.some((n) => !inView(n))) fitBoard()
+  const next = { ...arriving.value }
+  fresh.forEach((name, i) => {
+    const delay = reducedMotion ? 0 : i * ARRIVE_STAGGER_MS
+    next[name] = { phase: 'landing', delay }
+    later(() => {
+      if (arriving.value[name]) arriving.value = { ...arriving.value, [name]: { phase: 'fresh', delay } }
+    }, delay + ARRIVE_LANDING_MS)
+    later(() => {
+      const { [name]: _gone, ...rest } = arriving.value
+      arriving.value = rest
+    }, delay + ARRIVE_LANDING_MS + ARRIVE_FRESH_MS)
+  })
+  arriving.value = next
+}
+// After the layout has a cell for them (the roster watch above runs first,
+// and a mount with news already waiting needs the canvas measured).
+watch(() => props.arrivals.join('\n'), () => nextTick(() => land(props.arrivals)))
 
 function frame() {
   rafId = 0
@@ -872,6 +1109,13 @@ function onCanvasPointerDown(e) {
   if (e.button > 0) return
   // A second touch during a tile drag must not start a pan (multi-touch).
   if (isPanning.value || draggingName.value) return
+  // A press on the canvas is a pan, never the start of a browser drag. If any
+  // canvas text is selected (a zone stat, the legend, a label after a
+  // double-click) the browser would otherwise start a native drag of that
+  // selection on the next press-and-move: a no-drop cursor, a pointercancel,
+  // and the pan dies. Drop the selection first, and refuse native drags below.
+  const sel = window.getSelection?.()
+  if (sel && !sel.isCollapsed) sel.removeAllRanges()
   isPanning.value = true
   panPointerId = e.pointerId
   canvasEl.value.setPointerCapture(e.pointerId)
@@ -881,8 +1125,19 @@ function onCanvasPointerDown(e) {
   panTY = vty.value
 }
 
+// Nothing on the canvas is meant to be dragged by the browser: tiles and
+// zones move through their own pointer handlers. Images and links inside a
+// tile, and selected text, would otherwise start a native drag. Text inside a
+// field (rename input) keeps its own drag.
+function onCanvasDragStart(e) {
+  const el = e.target?.nodeType === 1 ? e.target : e.target?.parentElement
+  if (el?.closest('input, textarea, [contenteditable="true"]')) return
+  e.preventDefault()
+}
+
 function onCanvasPointerMove(e) {
   if (!isPanning.value || e.pointerId !== panPointerId) return
+  viewTouched = true
   vtx.value = panTX + (e.clientX - panSX)
   vty.value = panTY + (e.clientY - panSY)
 }
@@ -938,10 +1193,54 @@ function measureCanvas() {
   if (!canvasEl.value) return
   canvasW.value = canvasEl.value.clientWidth
   canvasH.value = canvasEl.value.clientHeight
+  // ent#1416: an automatic fresh-install board is reshaped for the new canvas
+  // (one row of info tiles, or two to a row) until the person moves the view.
+  const reshape = gridStore.layoutIsAuto && !viewTouched && firstRunStore.freshInstall === true &&
+    (boardCanvas.w !== canvasW.value || boardCanvas.h !== canvasH.value)
+  if (!viewTouched) {
+    boardCanvas.w = canvasW.value
+    boardCanvas.h = canvasH.value
+  }
+  if (reshape) syncLayoutFromAgents()
+  fitIfAutomatic()
+}
+
+// ent#1416: the canvas overlays the first view keeps clear of, measured where
+// they are drawn; their CSS positions where nothing can be measured yet.
+// (`OVERLAY_SELECTORS` is declared above `arrangeFirstLoad`: setup's own sync
+// reaches this on a remount.)
+function overlayObstacles(vw, vh) {
+  const el = canvasEl.value
+  const box = el?.getBoundingClientRect?.()
+  const measured = []
+  for (const q of OVERLAY_SELECTORS) {
+    const r = el?.querySelector(q)?.getBoundingClientRect?.()
+    if (box && r && r.width > 0 && r.height > 0) measured.push({ x: r.left - box.left, y: r.top - box.top, w: r.width, h: r.height })
+  }
+  return measured.length === OVERLAY_SELECTORS.length ? measured : firstViewObstacles(vw, vh)
+}
+
+// trinity-enterprise#1416: an automatic board stays fitted to the window — as
+// agents arrive, and when the assistant panel opens or closes — until the
+// person pans or zooms. A saved layout is never re-fitted here.
+function fitIfAutomatic() {
+  if (!gridStore.layoutIsAuto || viewTouched || !canvasW.value || !canvasH.value) return
+  // The whole board, placed from the top-left, clear of the canvas controls.
+  const f = firstLoadFit(layout.value, canvasW.value, canvasH.value, { obstacles: overlayObstacles(canvasW.value, canvasH.value) })
+  vz.value = f.z
+  vtx.value = f.tx
+  vty.value = f.ty
+}
+watch(() => gridStore.layout, () => nextTick(fitIfAutomatic))
+// The automatic board's own fit while it applies, otherwise the whole board.
+function fitBoard() {
+  if (gridStore.layoutIsAuto && !viewTouched) fitIfAutomatic()
+  else fitView()
 }
 
 onMounted(() => {
   gridStore.startPolling()
+  firstRunStore.fetchState()   // ent#1416: fresh install or not (no-op once read)
   measureCanvas()
   resizeObserver = new ResizeObserver(() => measureCanvas())
   resizeObserver.observe(canvasEl.value)
@@ -955,7 +1254,10 @@ onMounted(() => {
   tickTimer = setInterval(() => {
     if (!document.hidden) now.value = Date.now()
   }, 1000)
-  nextTick(fitView)
+  nextTick(() => {
+    fitBoard()
+    land(props.arrivals)
+  })
 })
 
 function onPageHide() {
@@ -963,6 +1265,7 @@ function onPageHide() {
 }
 
 onBeforeUnmount(() => {
+  arriveTimers.forEach(clearTimeout)
   gridStore.stopPolling()
   window.removeEventListener('pagehide', onPageHide)
   gridStore.flushPending({ keepalive: false }) // mode switch: the page stays
@@ -1156,6 +1459,9 @@ onBeforeUnmount(() => {
 
 .fleet-canvas.panning {
   cursor: grabbing;
+  /* A pan that sweeps across zone headers and tiles must not select text. */
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .gv-world {
@@ -1465,14 +1771,26 @@ onBeforeUnmount(() => {
   fill: none;
   stroke: var(--gv-wire);
   stroke-width: 1.5;
-  opacity: 0.55;
-  transition: opacity 0.15s ease;
+  stroke-linejoin: round;
+  stroke-linecap: round;
 }
 .gv-wire-ah {
   fill: var(--gv-wire);
   stroke: none;
+}
+/* Opacity lives on the tier group, not on each path, so overlapping segments
+   of one tier composite once (gridOrg.paintTiers). */
+.gv-wire-tier {
   opacity: 0.55;
-  transition: opacity 0.15s ease;
+}
+.gv-wire-tier.hot {
+  opacity: 0.95;
+}
+.gv-wire-tier.hot .gv-wire-line {
+  stroke-width: 2;
+}
+.gv-wire-tier.dim {
+  opacity: 0.12;
 }
 .gv-wire-hit {
   fill: none;
@@ -1480,17 +1798,6 @@ onBeforeUnmount(() => {
   stroke-width: 14;
   pointer-events: stroke;
   cursor: pointer;
-}
-.gv-wire.hot .gv-wire-line,
-.gv-wire.hot .gv-wire-ah {
-  opacity: 0.95;
-}
-.gv-wire.hot .gv-wire-line {
-  stroke-width: 2;
-}
-.gv-wire.dim .gv-wire-line,
-.gv-wire.dim .gv-wire-ah {
-  opacity: 0.12;
 }
 .gv-wire-line.adding {
   stroke: var(--gv-blue);
@@ -1855,12 +2162,112 @@ onBeforeUnmount(() => {
   display: block;
 }
 
+/* --- a new agent lands --- */
+@property --arrive-s {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 1;
+}
+@property --arrive-y {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+.gv-arrive-socket {
+  border-style: dashed;
+  animation: gv-arrive-socket 720ms ease-out var(--arrive-d, 0ms) both;
+}
+@keyframes gv-arrive-socket {
+  0% { opacity: 0; }
+  22% { opacity: 1; }
+  62% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.gv-tile.arriving {
+  transition: none;
+  z-index: 12;
+  animation:
+    gv-arrive-land 620ms cubic-bezier(0.22, 1.35, 0.32, 1) calc(var(--arrive-d, 0ms) + 180ms) both,
+    gv-arrive-ring 950ms ease-out calc(var(--arrive-d, 0ms) + 520ms) both;
+}
+@keyframes gv-arrive-land {
+  0% { opacity: 0; --arrive-s: 0.6; --arrive-y: -26px; filter: blur(8px); }
+  40% { opacity: 1; filter: blur(0); }
+  100% { opacity: 1; --arrive-s: 1; --arrive-y: 0px; filter: blur(0); }
+}
+@keyframes gv-arrive-ring {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--gv-blue) 55%, transparent), var(--gv-tile-shadow); }
+  100% { box-shadow: 0 0 0 26px transparent, var(--gv-tile-shadow); }
+}
+.gv-arrive-fx {
+  position: absolute;
+  inset: -1px;
+  border-radius: 12px;
+  border: 1.5px solid color-mix(in srgb, var(--gv-blue) 75%, transparent);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--gv-blue) 14%, transparent),
+    0 0 30px -4px color-mix(in srgb, var(--gv-blue) 50%, transparent);
+  pointer-events: none;
+  z-index: 3;
+  animation: gv-arrive-glow 7.4s ease-out calc(var(--arrive-d, 0ms) + 480ms) both;
+}
+@keyframes gv-arrive-glow {
+  0% { opacity: 0; }
+  5% { opacity: 1; }
+  78% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.gv-arrive-sheen {
+  position: absolute;
+  inset: 0;
+  border-radius: 11px;
+  overflow: hidden;
+}
+.gv-arrive-sheen::before {
+  content: '';
+  position: absolute;
+  top: -50%;
+  left: 0;
+  width: 55%;
+  height: 200%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--gv-blue) 26%, transparent) 50%,
+    transparent
+  );
+  transform: translateX(-140%) rotate(18deg);
+  animation: gv-arrive-sheen 900ms cubic-bezier(0.4, 0, 0.2, 1) calc(var(--arrive-d, 0ms) + 620ms) both;
+}
+@keyframes gv-arrive-sheen {
+  to { transform: translateX(260%) rotate(18deg); }
+}
+.gv-arrive-tag {
+  position: absolute;
+  top: -10px;
+  right: 12px;
+  padding: 1.5px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--gv-btn-border);
+  /* the button tint is translucent in dark: back it, or the tile edge shows through */
+  background: linear-gradient(var(--gv-btn-bg), var(--gv-btn-bg)), var(--gv-panel);
+  color: var(--gv-btn-text);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  letter-spacing: 0.02em;
+  transform-origin: 100% 100%;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .gv-tile,
   .gv-tile.snapping {
     transition: box-shadow 0.2s ease, border-color 0.2s ease;
   }
-  .gv-tile.locked {
+  .gv-tile.locked,
+  .gv-tile.arriving,
+  .gv-arrive-fx,
+  .gv-arrive-sheen::before {
     animation: none;
   }
 }

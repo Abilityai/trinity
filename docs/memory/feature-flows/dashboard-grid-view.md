@@ -18,10 +18,11 @@ included) the operator arranges freely — islands, gaps, parked loners — with
 iPhone-style drag and live snap preview, on a pan/zoom dotted-canvas.
 
 - Mode toggle: `Timeline / Grid / List` in the Dashboard header; selection
-  persists to `localStorage['trinity-dashboard-view']`. **Timeline stays the
-  default** for users with no saved preference (and a stale mode — `'graph'`,
-  or `'list'` on an older bundle — degrades to it via the
-  `VIEW_MODES.includes()` guard). Since #2536 the toggle is the LAST header
+  persists to `localStorage['trinity-dashboard-view']`. **Grid is the first
+  view** for a person with no saved preference (trinity-enterprise#1357 —
+  `viewModes.js::initialViewMode`, nothing written on open); a saved mode always
+  wins, and a stale one — `'graph'`, or `'list'` on an older bundle — still
+  degrades to Timeline. Since #2536 the toggle is the LAST header
   control (position pinned across modes and the history spinner — in a
   right-anchored flex row a child's x depends only on the siblings to its
   right, so with none it cannot move; Tidy up / Reset sit immediately to its
@@ -107,6 +108,52 @@ explains the colors once — never repeated per tile.
 
 ## Layout model
 
+- **The automatic board (trinity-enterprise#1416)**: on a **fresh install**
+  (first-run state `fresh_install`, the persisted `chief_of_staff_fresh`
+  verdict) with nothing saved for the user (no server record, no per-user
+  cache), `fleetGrid.syncLayout(…, arrange)` shows `utils/gridOrg.js::firstLoadLayout` — info tiles in one row
+  directly above the agents (row −1), the core agents' department block first
+  (the Chief of Staff with the Company Brain directly below, under
+  `dept-headquarters`, so the `reports-to-corbin` line is one short straight
+  arrow down the gap — side by side, #2066 routing drew a loop), other
+  departments, then agents in no department (a newly built agent lands beside
+  the pair), one empty column, then the system agent. It is recomputed on every
+  reconcile and **persists nothing** (`layoutIsAuto`), so a reconcile never
+  passes for a person's layout; FleetGrid keeps it fitted to the canvas (agent
+  arrivals, assistant panel open/close) until the person pans or zooms, with
+  `firstLoadFit`: the WHOLE board (every tile, the core group, other agents, the
+  system agent) framed inside the canvas at the largest zoom at which no card
+  sits under a canvas overlay — corners, not bands: org toolbar + Tiles button
+  top-right, zoom controls + readout bottom-left, legend bottom-right; FleetGrid
+  measures them, `firstViewObstacles` gives their CSS positions where nothing can
+  be measured — placed as near the top-left as that allows. `firstLoadBoard`
+  picks the tile shape per canvas: one row while it frames at
+  `FIRST_VIEW_MIN_ZOOM` (70%) or more, else two to a row (`tileCols: 2`) when
+  that frames larger; the shape follows canvas resizes (assistant open/close)
+  until the person pans or zooms. Measured on a real run: 1440x900 78% one row /
+  74% two rows of two, 1280x800 68% one row / 62% two rows of two (assistant
+  closed / open). The core order is `utils/firstSession.js::coreAgentOrder`
+  (the known seeded names, Chief of Staff first, then any the server adds),
+  never only the core agents the first-run read saw: that read can land while
+  the seed pass is still creating them. The
+  first gesture (`_persist()`: drag, tidy, group, block move) saves the board,
+  and from then on the saved layout wins and newcomers are placed by
+  `normalizeLayout` as before. A record already on the server or in the
+  per-user cache is never re-arranged. An **existing** install with nothing
+  saved (a new teammate, a new browser) keeps the old `defaultLayout`
+  placement. FleetGrid reads the first-run state itself on mount; until it
+  lands an unsaved board is held (`arrange` returns `null`: nothing placed,
+  nothing saved), so the old default is never written over a fresh install
+  before it can be told apart. **Not known is never "existing"**: when the
+  read fails, errors or times out, or answers `fresh_install: null` (the
+  backend has not recorded the verdict yet, or cannot read it; its error
+  fallback answers `null` too), the board shows the old placement through
+  `fleetGrid.defaultArrangement` but stays automatic — nothing saved — and
+  `firstRun.ensureInstallKind()` asks again on a backing-off schedule
+  (`INSTALL_KIND_RETRY_MS`, 2 s / 6 s / 18 s; the retry writes only
+  `freshInstall` + `coreAgents`). A known answer re-arranges an untouched
+  board: fresh → the first-load arrangement; existing → the old placement,
+  saved then. A person's move saves at any point.
 - Layout = per-user map `agent|widget:* → {c, r}`. **Since trinity-enterprise#413
   the record of truth is the SERVER** — `user_ui_preferences` key `grid_layout`
   (the Tiles ▾ override map is `grid_widgets`, the org Zones/Lines toggles

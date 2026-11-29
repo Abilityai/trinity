@@ -136,7 +136,13 @@ flight it reads the newest rows (`unread + 8`, capped at the server's 50), adopt
 id onto its own id-less local question (or that question renders twice), appends the unseen
 ids through `historyRow` as an arrival (#2624), and emits `thread-caught-up` — a distinct
 event, because `sessions-changed` also drives the #2579 title-settle cycle — which the shell
-answers with mark-read only if the thread is the one on screen. The ent#747 ask-result poll
+answers with mark-read only if the thread is the one on screen. **One move is not read
+(#4671): the person's own turn.** Its reply poll already returned the thread's newest rows,
+so `settleOwnTail` folds them in the way `reconcileTail` would and marks the thread settled;
+while that mark stands and the row's newest instant is one the transcript already holds
+(`portalThreadTail.tailHeld`) the watcher skips the read, and it reads again the moment the
+row is ahead. Missing rows, a thread switch mid-turn or a gap deeper than the poll's window
+settle nothing, and the watcher fetches as before. The ent#747 ask-result poll
 rides the same `reconcileTail`. `startAsksPoll` also runs the tick body on
 `visibilitychange` → visible. See
 [workspace-open-thread-catch-up.md](../feature-flows/workspace-open-thread-catch-up.md).
@@ -181,8 +187,9 @@ resolves to its owner carrying the owner's role — can no longer traverse the W
 as `is_platform=True` (it could previously read the owner's threads with agents the
 calling agent holds no `agent_permissions` edge to, and this route would have made that
 one call). User-scoped keys, `scope='system'` and portal session tokens are unaffected;
-there is no legitimate agent caller of this surface (no MCP tool targets it, no agent
-image calls it). Since trinity-enterprise#611 `scope='system'` keeps that read breadth but is
+there is no legitimate agent caller of this surface. No agent image calls it, and its
+one MCP caller, the project tools (`tools/projects.ts`), reaches it only with a person's
+own user-scoped key, which resolves here to that person. An agent key is refused. Since trinity-enterprise#611 `scope='system'` keeps that read breadth but is
 not a person: `PortalPrincipal.is_person` is False and the ask answer refuses it (403
 `person_required`), as the operator respond route does.
 
@@ -419,7 +426,10 @@ since trinity#2694 the history window is counted in **typed turns** (the newest 
 spoken rows of the calls among them riding along, under a row ceiling that reports
 `truncated`), so a call can no longer push the typed turns before it off the screen; the
 reply poll reads `?limit=N` (row semantics) and finds the reply by identity, never by
-count. The agent's next typed turn is told what was said: a resumed turn is prefixed with
+count. Since trinity-enterprise#594 the window pages: `?before=<created_at>|<id>` (a read's
+`next_before`) returns the next OLDER window, compared as stored strings against the read's own
+ORDER BY, and `has_earlier` (a probe below the oldest row, not the ceiling flag) drives "Show
+earlier", prepended under `useStickToBottom.holdPosition`; `before` never combines with `limit`. The agent's next typed turn is told what was said: a resumed turn is prefixed with
 the platform-written rows since its last typed reply (`get_platform_rows_since_last_reply`
 → `_format_voice_delta`), the cold replay carries the same rows in the same form under one
 24k spoken-char budget, and the two are mutually exclusive — a call is refused (409) while a
@@ -1032,6 +1042,17 @@ Requirement §5.39 of `core-agent.md`; flow in `workspace-suggestions.md`.
 ask table (Action), the portal messages and addressed deliverables (Unread, All),
 and the #557 read cursor. It adds **no table, no store and no router**. Requirement
 §5.40 of `core-agent.md`; flow in `feature-flows/workspace-inbox.md`.
+
+**One seam from the ask card back to the Inbox: `notifyAnswered`.** A row leaves a tab
+visit only as a ghost (principle 5), with one exception: the reader's own confirmed answer
+crosses its row off Action and opens the next ask. The card tells the Inbox through a
+**function prop** handed down the pane (`PortalInbox.onAnswered` → `PortalInboxPane` →
+`PortalAsks` → `PortalCredentialField`), called on the answer's success path only. It is not
+an emit, because the pane is keyed by the item and an emit from a card unmounted
+mid-request is dropped; and it is not read off the data, because an ask a poll brings back
+ended must keep its ghost. The timing and the selection live in the container, the rules
+(`nextPendingAsk`, `dropFromVisit`, `answeredAnnouncement`) in `portalInbox.js`; still no
+store. A surface that passes the prop also takes over the "Sent" confirmation.
 
 **Unread is the #557 cursor, generalised to deliverables.** `client_portal/db.py`
 holds ONE fragment, `_UNREAD_ARRIVALS`, a `UNION ALL` of two arms that share the

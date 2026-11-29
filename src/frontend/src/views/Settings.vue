@@ -209,6 +209,10 @@
                The panel fetches the gated enterprise endpoint itself. -->
           <ActivationFunnelPanel v-if="activeTab === 'activation'" />
 
+          <!-- ent#1420 — Private access: make a self-serve instance private, or reopen it.
+               Renders nothing on any other instance. -->
+          <PrivateAccessPanel v-if="activeTab === 'general'" />
+
           <!-- ent#581 — Re-run setup: reopens the first-run overlay the same
                way `?onboarding=1` does, so a skipped step is recoverable. -->
           <div v-if="activeTab === 'general'" class="mb-6">
@@ -2373,6 +2377,7 @@ import McpKeysTab from '../components/settings/McpKeysTab.vue'
 import SubscriptionsPanel from '../components/settings/SubscriptionsPanel.vue'
 import UserGitHubPatPanel from '../components/settings/UserGitHubPatPanel.vue'
 import ChangePasswordPanel from '../components/settings/ChangePasswordPanel.vue'
+import PrivateAccessPanel from '../components/privateAccess/PrivateAccessPanel.vue'
 import AgentPermissionsMatrix from '../components/AgentPermissionsMatrix.vue'
 import SkillSourcesPanel from '../components/SkillSourcesPanel.vue'
 import SkillManagersPanel from '../components/SkillManagersPanel.vue'
@@ -2420,6 +2425,7 @@ import DirectVoiceSettings from '../components/settings/DirectVoiceSettings.vue'
 import { WORKSPACE_ONLY_ROLE_LABEL, existingAccountNotice } from '../utils/workspaceOnly'
 import { HELP_CLASS } from '../components/base/fieldClasses'
 import InlineError from '../components/InlineError.vue'
+import { unitsAgo } from '../utils/timestamps'
 
 const router = useRouter()
 const route = useRoute()
@@ -2768,7 +2774,9 @@ const adminEmailCurrent = computed(() => {
 })
 
 // Platform default model (#831)
-const platformDefaultModelValue = ref('claude-sonnet-4-6')
+// Until the saved value loads, the catalog's recommended entry — the backend's
+// code default (#4757), so the two cannot drift.
+const platformDefaultModelValue = ref(MODEL_CATALOG.find((m) => m.recommended)?.id || '')
 // Admin fleet-default dropdown options — the catalog filtered to models an admin
 // may set as the platform default. Haiku is deliberately excluded (#1080). Order
 // follows the catalog; "(recommended)" rides the `recommended` flag in the template.
@@ -3684,7 +3692,7 @@ function formatDate(dateString) {
   if (diffInDays === 0) return 'Today'
   if (diffInDays === 1) return 'Yesterday'
   if (diffInDays < 7) return `${diffInDays} days ago`
-  if (diffInDays < 30) return `${Math.floor(diffInDays / 7)} weeks ago`
+  if (diffInDays < 30) return unitsAgo(Math.floor(diffInDays / 7), 'week')
 
   return date.toLocaleDateString()
 }
