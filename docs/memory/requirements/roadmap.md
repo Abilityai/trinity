@@ -105,14 +105,14 @@
   - **big** runs only within a day the person opened with a code;
   - **person-only** never runs: terms, account, subscription and payment, the door, and every secret value.
 
-  Big changes are creating, deleting or building agents, starting another agent's work on free text, sending a message, anything that leaves the instance or widens who can reach in, pulling code into agents, overwriting a workspace, and every change that cannot be undone.
+  Big changes are creating, deleting or building agents, starting another agent's work on free text (creating or changing a schedule included), sending a message, anything that leaves the instance or widens who can reach in, pulling code into agents, overwriting a workspace, and every change that cannot be undone.
 
   **The code**: with no day open, a big change changes nothing. The instance holds it exactly as asked and mails one code through Trinity's relay only. The mail goes to the address the instance was claimed with, with the subject "Approve big changes by your agent". The code:
   - is eight letters, written ABCD-EFGH;
   - works once, for 15 minutes, with 5 tries;
   - is refused unchecked when it has six digits.
 
-  The agent passes the code in the `code` field. The held change then runs, and big changes by that key need no code for 24 hours. The day ends at a reopen, even if the door is closed again, and when External MCP access is seen off. Code mails are capped at 3 a day and are never counted against sign-in mail.
+  The agent passes the code in the `code` field. The held change then runs, and big changes by that key need no code for 24 hours. The day ends at a reopen, even if the door is closed again, when the key is revoked, and at any write of External MCP access in Settings (on, off or Clear), for every key. A write made while Redis cannot be reached still ends every day. Each ending, and a day that runs out its 24 hours, has an audit row. Code mails are capped at 3 a day and are never counted against sign-in mail.
 
   **Where the code never appears**: no reply, log, audit row or gateway conversation. Every change carried out has an audit row naming the key, the conversation and whether a day was open. An agent that can read the admin's mailbox makes the code prove nothing.
 - **Tests**: `src/mcp-server/src/tools/assistant.test.ts`. The gate, the class map, the code and the day are tested in the enterprise module (`test_1427_agent_carries_out.py`). The code mail and its cap are tested in the gateway.

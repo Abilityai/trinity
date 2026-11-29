@@ -211,17 +211,17 @@ When the caller is an agent serving a Slack, Telegram or Workspace conversation,
 
 On a private self-serve instance, your own agent can ask the instance's assistant to build and change things with `ask_trinity_assistant`, using your own key.
 
-- **Small changes run at once.** Examples: tags, the canvas, project notes, starting or stopping an agent, and a new schedule (it is created switched off).
+- **Small changes run at once.** Examples: tags, the canvas, project notes, and starting or stopping an agent.
 - **Big changes wait for your code.** Big changes are:
   - creating, deleting or building agents;
-  - starting another agent's work;
+  - starting another agent's work, including creating or changing a schedule;
   - sending a message, or anything else that leaves the instance;
   - changing who can reach your agents;
   - pulling new code into agents, or overwriting a workspace;
   - anything that cannot be undone.
 
   The first big change of the day changes nothing. Trinity emails a code to your instance's admin address, with the subject **"Approve big changes by your agent"**. The code is eight letters, like `ABCD-EFGH`, and works once, for 15 minutes. Give it to your agent: it passes the code in the `code` field, and the change it asked for runs exactly as asked. After that, big changes by that key need no code for 24 hours.
-- **The day ends early** if you reopen the instance to the internet, if you turn External MCP access off, or if you revoke the key.
+- **The day ends early** if you reopen the instance to the internet or revoke the key. **Any change to External MCP access in Settings ends the day for every key**: turning it on, turning it off, or Clear. The next big change after that sends a new code email. Each day that ends, and each day that runs out its 24 hours, is recorded in the audit log.
 - **At most three code emails a day**, and they never use up your sign-in emails.
 - **Still yours alone, in the browser:** the terms, your account, the subscription and payment, and opening or closing the instance. Your agent can cause a credential to be asked for, but you type the value into the masked field yourself.
 
