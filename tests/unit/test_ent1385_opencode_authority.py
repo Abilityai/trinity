@@ -468,6 +468,21 @@ async def test_while_file_reads_are_denied_a_colon_named_skill_is_refused(spawn,
     assert "'ns:x'" in str(exc.value.detail) and s.calls == []
 
 
+@pytest.mark.asyncio
+async def test_a_skill_folder_the_agent_cannot_list_does_not_refuse_the_turn(spawn):
+    """OpenCode runs as the same user, so it cannot list that folder either."""
+    runtime, s, _ = spawn
+    _write(s.home / ".claude" / "skills" / "ok" / "SKILL.md", "---\nname: ok\n---\nbody")
+    locked = s.home / ".claude" / "skills" / "locked"
+    locked.mkdir()
+    locked.chmod(0)
+    try:
+        await _run(runtime)
+    finally:
+        locked.chmod(0o700)
+    assert len(s.calls) == 1
+
+
 def test_an_ollama_turn_with_no_base_url_names_the_env_setting_to_add(tmp_path):
     from agent_server.services import opencode_provider
     with pytest.raises(opencode_provider.OpenCodeProviderConfigError) as exc:

@@ -28,7 +28,8 @@ Three pieces live here, all pure apart from the reads in ``check_sources``:
   command shell block while bash is denied (looked for in the command's text
   after OpenCode puts the arguments into it, as ``expand_command_template``
   does). It reads, never writes, and fails closed: a source it cannot read or
-  parse is a refusal.
+  parse is a refusal, except a folder this user may not list, which OpenCode,
+  running as the same user, cannot list either.
 * ``protect_substitutions`` keeps text the platform serialises from being read
   as OpenCode's ``{env:…}`` / ``{file:…}`` substitutions, which OpenCode applies
   to the raw config text before parsing it.
@@ -731,8 +732,12 @@ def _walk_markdown(root: str, label: str, limit: int = _WALK_ENTRY_LIMIT, top_on
     seen = set()
     count = 0
 
-    def fail(_exc: OSError) -> None:
-        _refuse(_shown(label), "could not be read", _FIX_FOLDER)
+    def fail(exc: OSError) -> None:
+        if isinstance(exc, PermissionError):
+            return  # OpenCode runs as this same user, so it cannot list it either.
+        relative = os.path.relpath(exc.filename, root) if exc.filename else os.curdir
+        _refuse(_shown(label if relative == os.curdir else f"{label}/{relative}"), "could not be read",
+                _FIX_FOLDER)
 
     for current, dirs, files in os.walk(root, followlinks=True, onerror=fail):
         real = os.path.realpath(current)
