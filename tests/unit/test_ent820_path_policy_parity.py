@@ -76,8 +76,8 @@ _HOOK_ONLY = {
 @pytest.mark.parametrize("entry", _hook_deny())
 def test_every_hook_entry_is_write_denied_by_the_policy(entry):
     """hook -> policy: the routes never write what the agent may not write."""
-    if entry in _HOOK_ONLY:
-        return
+    if entry in _HOOK_ONLY and not _HOOK_ONLY[entry].startswith("covered by"):
+        return  # writable through the routes on purpose
     example = entry.replace("*", "x")
     assert policy.write_denied(example), f"{entry} is denied to the agent but writable via the routes"
 
