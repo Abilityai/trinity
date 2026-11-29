@@ -272,7 +272,7 @@ def test_the_dockerfile_installs_only_the_manifest():
         (index, instr)
         for index, instr in enumerate(instructions)
         if instr.split()[0].upper() == "RUN"
-        and re.search(r"\b(pip3?|uv)\b.*\binstall\b", instr)
+        and re.search(r"\b(pip3?|pipx|uv)\b.*\binstall\b", instr)
     ]
     assert len(installs) == 1, (
         f"docker/backend/Dockerfile must have exactly one pip install, found {len(installs)}: "
