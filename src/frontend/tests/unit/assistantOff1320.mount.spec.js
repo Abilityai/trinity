@@ -329,6 +329,36 @@ it('stale tab: a brain follower stops after its in-flight agent read and tells t
   expect(store.messages.find((m) => m.id === 'm2').cards[0].state).toBe('making')
 })
 
+describe("stale tab: a run or a credential switch whose poll is refused stops polling", () => {
+  // A kept card the page follows again on load; the switch is set after this page read the status,
+  // so the follower's first poll is refused with do_not_track (every assistant route but status is).
+  it.each([
+    ['run', { action: 'run', agent: 'issue-digest', execution_id: 'exec-12345', title: 'Digest' }, '/api/enterprise/assistant/runs/'],
+    ['use-claude', { action: 'use-claude', kind: 'api_key', agents: ['issue-digest'] }, '/api/enterprise/assistant/credential/agents'],
+  ])('%s', async (_, card, polled) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    localStorage.setItem(KEEP_KEY, JSON.stringify({ at: Date.now(), conversationId: 'c1', since: null, messages: [
+      { id: 'm1', role: 'user', content: 'go' },
+      { id: 'm2', role: 'assistant', content: '', cards: [{ id: 'm3', card, state: 'making', progress: '', since: Date.now() }] },
+    ] }))
+    status = { ...ON_STATUS }
+    const store = useAssistantStore()
+    await store.loadStatus()
+    status = { ...OFF_STATUS }
+    await mountWidget()                             // restore() follows the kept card
+    const reads = () => calls.filter((c) => c.url.startsWith(polled)).length
+    await vi.advanceTimersByTimeAsync(5100)
+    await flushPromises()
+    expect(reads()).toBe(1)                         // one poll, refused
+    expect(store.off).toEqual({ reason: 'do_not_track', message: OFF })
+    expect(store.absent).toBe(false)
+    await vi.advanceTimersByTimeAsync(60000)
+    await flushPromises()
+    expect(reads()).toBe(1)                         // and no more
+    expect(posts()).toEqual([])
+  })
+})
+
 it('feature off (an open-source build): the status answers 404 and the assistant is absent, as before', async () => {
   status = { missing: 404 }
   const store = useAssistantStore()
