@@ -705,11 +705,27 @@ def _stored_rules_allow(raw: object) -> bool:
     return any(not isinstance(rule, dict) or rule.get("action") != "deny" for rule in rules)
 
 
+def _database_paths(data_dir: str) -> List[str]:
+    """OpenCode's database and any per-channel one (``opencode-<channel>.db``,
+    the name a build outside the release channels uses)."""
+    folder = os.path.join(data_dir, "opencode")
+    try:
+        names = sorted(os.listdir(folder))
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    except OSError:
+        _refuse("OpenCode's data directory", "could not be read")
+    return [os.path.join(folder, name) for name in names
+            if name == "opencode.db" or (name.startswith("opencode-") and name.endswith(".db"))]
+
+
 def _check_database(data_dir: str, session_id: Optional[str]) -> None:
-    path = os.path.join(data_dir, "opencode", "opencode.db")
-    label = "OpenCode's opencode.db"
-    if not os.path.exists(path):
-        return
+    for path in _database_paths(data_dir):
+        _check_one_database(path, session_id)
+
+
+def _check_one_database(path: str, session_id: Optional[str]) -> None:
+    label = f"OpenCode's {os.path.basename(path)}"
     uri = "file:" + urllib.parse.quote(path) + "?mode=ro"
     try:
         conn = sqlite3.connect(uri, uri=True, timeout=_DB_BUSY_TIMEOUT_SEC)

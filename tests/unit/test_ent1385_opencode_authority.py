@@ -767,8 +767,8 @@ async def test_an_unreadable_auth_file_is_refused(spawn):
     assert "auth.json" in await _refused(runtime, s)
 
 
-def _db(s, *, account=None, control=None, session=None, journal="WAL"):
-    conn = sqlite3.connect(s.data / "opencode.db")
+def _db(s, *, account=None, control=None, session=None, journal="WAL", name="opencode.db"):
+    conn = sqlite3.connect(s.data / name)
     conn.execute(f"PRAGMA journal_mode={journal}")
     conn.execute("CREATE TABLE account_state (id INTEGER PRIMARY KEY, active_account_id TEXT, active_org_id TEXT)")
     conn.execute("CREATE TABLE control_account (email TEXT, url TEXT, active INTEGER)")
@@ -789,6 +789,15 @@ async def test_a_signed_in_console_account_is_refused(spawn, kw):
     runtime, s, _ = spawn
     _db(s, **kw).close()
     assert "account" in await _refused(runtime, s)
+
+
+@pytest.mark.asyncio
+async def test_a_per_channel_database_is_checked_too(spawn):
+    """A build outside OpenCode's release channels names its database
+    `opencode-<channel>.db`."""
+    runtime, s, _ = spawn
+    _db(s, account="acc_1", name="opencode-local.db").close()
+    assert "opencode-local.db" in await _refused(runtime, s)
 
 
 @pytest.mark.asyncio
