@@ -336,6 +336,66 @@ def strip_jsonc(text: str) -> str:
 
 _UNICODE_ESCAPE_RE = re.compile(r"\\u([0-9a-fA-F]{4})")
 _REFUSED_KEY_RE = re.compile(r'"(%s)"\s*:' % "|".join(_REFUSED_CONFIG_KEYS))
+#: OpenCode's ``{file:…}`` token (``config/variable.ts``), matched on the raw
+#: text before parsing, as OpenCode matches it.
+_FILE_TOKEN_RE = re.compile(r"\{file:[^}]+\}")
+
+
+def _string_spans(text: str) -> List[tuple]:
+    """``(start, end, is_key)`` for every string of a JSONC text: ``start`` at
+    the opening quote, ``end`` after the closing one. ``is_key`` when the next
+    token after it, past whitespace and comments, is ``:``. Assumes text that
+    :func:`strip_jsonc` and ``json.loads`` already accepted."""
+    spans: List[tuple] = []
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == '"':
+            start = i
+            i += 1
+            while i < n and text[i] != '"':
+                i += 2 if text[i] == "\\" else 1
+            i += 1
+            j = i
+            while j < n:
+                if text[j] in " \t\r\n":
+                    j += 1
+                elif text.startswith("//", j):
+                    end = text.find("\n", j)
+                    j = n if end == -1 else end
+                elif text.startswith("/*", j):
+                    end = text.find("*/", j + 2)
+                    j = n if end == -1 else end + 2
+                else:
+                    break
+            spans.append((start, i, j < n and text[j] == ":"))
+        elif text.startswith("//", i):
+            end = text.find("\n", i)
+            i = n if end == -1 else end
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            i = n if end == -1 else end + 2
+        else:
+            i += 1
+    return spans
+
+
+def _file_tokens_outside_values(raw: str) -> bool:
+    """True when a ``{file:…}`` token OpenCode would replace is not wholly
+    inside one string value. Inside a value, the replaced text is JSON-escaped
+    and stays inside that string, so the keys and structure this check reads
+    are the ones OpenCode reads; anywhere else it is not."""
+    tokens = list(_FILE_TOKEN_RE.finditer(raw))
+    if not tokens:
+        return False
+    spans = _string_spans(raw)
+    for token in tokens:
+        if not any(
+            start < token.start() and token.end() < end and not is_key
+            for start, end, is_key in spans
+        ):
+            return True
+    return False
 
 
 def _names_in(value: object) -> List[str]:
@@ -364,6 +424,8 @@ def _check_workspace_file(path: str, label: str, platform_commands: Mapping[str,
         _refuse(_shown(label), "is not valid JSON or JSONC")
     if not isinstance(parsed, dict):
         _refuse(_shown(label), "is not a JSON object")
+    if _file_tokens_outside_values(raw):
+        _refuse(_shown(label), "uses a {file:...} substitution outside a string value")
     for key in _REFUSED_CONFIG_KEYS:
         if key in parsed:
             _refuse(_shown(label), f"sets {key!r}")
