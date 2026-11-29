@@ -461,8 +461,10 @@ def test_open_advisory_has_its_reason_recorded_above_the_pin(package):
 def test_a_raw_semicolon_does_not_split_a_login_form_field():
     """python-multipart 0.0.30 stopped treating `;` as a field separator in
     urlencoded bodies. The body is posted raw (`content=`): `data=` would
-    percent-encode the `;` and pass on the old parser too."""
-    pytest.importorskip("multipart")
+    percent-encode the `;` and pass on the old parser too. The import is the
+    package's own name: `multipart` is a legacy shim, and a release that drops
+    it would turn this test into a silent skip."""
+    pytest.importorskip("python_multipart")
     from fastapi import Depends, FastAPI
     from fastapi.security import OAuth2PasswordRequestForm
     from fastapi.testclient import TestClient
