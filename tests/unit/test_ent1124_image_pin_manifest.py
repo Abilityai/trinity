@@ -363,6 +363,22 @@ def test_dependabot_reads_the_manifest_and_groups_the_coupled_sets():
         "be bumped in the general group, and one red bump would hold every other bump"
     )
 
+    # A package pinned exactly in tests/requirements-test.txt too can only be
+    # bumped with a hand edit there, so its bump PR is red until then. Tied to
+    # the files themselves, not to the group list above: dropping a group and
+    # its exclusions together must not pass.
+    excluded_canon = {_canon(name) for name in excluded}
+    exact_in_ci = sorted(
+        name
+        for name in _manifest_pins()
+        if _requirements_pin(name) is not None and name not in excluded_canon
+    )
+    assert not exact_in_ci, (
+        f"patch-and-minor does not exclude {exact_in_ci}, which tests/requirements-test.txt "
+        "pins exactly: their bump is red until the test file is edited by hand, and in the "
+        "general group it would hold every other bump"
+    )
+
     outside = sorted(
         rule["dependency-name"]
         for rule in entry.get("ignore") or []
