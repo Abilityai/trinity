@@ -411,6 +411,8 @@ async def test_a_started_turn_ended_by_timeout_or_turn_limit_still_records_its_g
     runtime, spawns = turn
     spawns.marker, spawns.hang = marker, True
     spawns.stdout_lines = _step() + _step()
+    # Start from a status the outcome must change either way.
+    opencode_runtime._guard_turn_state["last"] = "loaded" if marker == "none" else "not_loaded"
     with pytest.raises(HTTPException) as exc:
         await runtime.execute_headless(
             "hi", model="anthropic/claude-sonnet-5", execution_id="exec-7", **kwargs
@@ -424,6 +426,48 @@ async def test_a_started_turn_ended_by_timeout_or_turn_limit_still_records_its_g
     else:
         assert _events(spawns.spool) == []
         assert _health(monkeypatch) == ("ok", "ok")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("started", [True, False])
+async def test_the_outer_timeout_records_a_started_turn_and_nothing_before_it(
+    monkeypatch, turn, started
+):
+    """The last-resort timeout around the reader ends the turn with the same
+    504. A started turn without the marker is recorded there too; before the
+    first step there was no model request, so nothing is recorded."""
+    import asyncio
+
+    runtime, spawns = turn
+    spawns.marker, spawns.hang = "none", True
+    spawns.stdout_lines = _step() + _step() if started else []
+    real_wait_for = asyncio.wait_for
+
+    def short_outer(aw, timeout):  # the outer wait is the turn timeout + 60 s
+        return real_wait_for(aw, timeout=0.3 if timeout and timeout >= 60 else timeout)
+
+    monkeypatch.setattr(opencode_runtime.asyncio, "wait_for", short_outer)
+    started_at = time.monotonic()
+    try:
+        with pytest.raises(HTTPException) as exc:
+            await runtime.execute_headless(
+                "hi", model="anthropic/claude-sonnet-5", execution_id="exec-8",
+                timeout_seconds=30,
+            )
+    finally:
+        spawns.hang = False  # let the reader thread finish
+    # The outer wait ended it, long before the turn's own timeout would have.
+    assert time.monotonic() - started_at < 10
+    assert exc.value.status_code == 504
+    assert exc.value.detail.startswith("OpenCode execution timed out after ")
+    if started:
+        assert [(e["reason"], e["execution_id"]) for e in _events(spawns.spool)] == [
+            ("missing", "exec-8")
+        ]
+        assert _health(monkeypatch) == ("not_loaded", "not_loaded")
+    else:
+        assert _events(spawns.spool) == []
+        assert opencode_runtime.guard_turn_state() is None
 
 
 @pytest.mark.asyncio
