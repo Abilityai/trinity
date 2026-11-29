@@ -9806,7 +9806,7 @@
         "docker",
         "security"
       ],
-      "description": "The OpenCode guard bridge (`hooks/opencode-bridge.py`) run through the REAL Claude hooks with OpenCode's own tool ids and argument names: bash deny with `workdir` folded in, protected paths on `edit`/`write`/every `apply_patch` header kind, output and failed-call scans (MCP text items in place, `trinity` skipped, `trinity_ops` scanned), the skill gate and the peer check against a stub platform, a gated skill found outside `.claude/skills` refused, unknown and named-refused tools refused, fail-closed input, the (event, matcher, script) registry over every managed-settings file, the OpenCode version pin, and the fresh-install agent."
+      "description": "The OpenCode guard bridge (`hooks/opencode-bridge.py`) run through the REAL Claude hooks with OpenCode's own tool ids and argument names: bash deny with `workdir` folded in, protected paths on `edit`/`write`/every `apply_patch` header kind, output and failed-call scans (every MCP content item, its base64 payloads put back unchanged; `trinity` skipped, `trinity_ops` scanned), the skill gate and the peer check against a stub platform, a gated skill found outside `.claude/skills` refused, unknown and named-refused tools refused, fail-closed input, one shared budget for an `apply_patch`'s checks (real timing and a fake clock), the (event, matcher, script) registry over every managed-settings file with exemptions keyed the same way, the OpenCode version pin, and the fresh-install agent."
     },
     {
       "file": "unit/test_ent1382_opencode_guard_plugin.py",
@@ -9817,7 +9817,7 @@
         "docker",
         "security"
       ],
-      "description": "The OpenCode guard plugin's JavaScript under node against a stub bridge: throws the bridge's words, fails closed on anything else, async spawn with its own deadline, output and MCP text replaced, every scanner failure withheld, the `config` hook lifting only `\"*\": \"deny\"` and only with the bridge intact, the marker, the messages transform once per call id, the module shape and constant parity; one case through the real bridge and `bash-guardrail.py`. Fails, not skips, on CI without node."
+      "description": "The OpenCode guard plugin's JavaScript under node against a stub bridge: throws the bridge's words, fails closed on anything else, async spawn with its own deadline, output and the whole MCP content array replaced, every scanner failure withheld (only the notice left), the `config` hook lifting only `\"*\": \"deny\"` and only with the bridge intact, the marker, the messages transform once per call id, the module shape and constant parity; one case through the real bridge and `bash-guardrail.py`. Fails, not skips, on CI without node."
     },
     {
       "file": "unit/test_ent1382_opencode_guard_liveness.py",
@@ -9828,7 +9828,7 @@
         "docker",
         "security"
       ],
-      "description": "No guard, no tools on OpenCode: `OPENCODE_PERMISSION` carries `\"*\": \"deny\"` on every turn, the guard is the turn's only plugin, a fresh nonce per attempt beats `.env`, a broken bridge is refused before the spawn, a missing/wrong-nonce/bridge_missing marker ends the turn with `guardrails_not_loaded` plus one `opencode_guard` event and `/health` `not_loaded`, a stall retry's old marker does not count, the failure is one no delivery path redelivers, and the event ships as `opencode`. Real-binary cases run when OPENCODE_BIN is set."
+      "description": "No guard, no tools from Trinity's settings on OpenCode: `OPENCODE_PERMISSION` carries `\"*\": \"deny\"` on every turn, the guard is the turn's only plugin, a fresh nonce per attempt beats `.env`, a broken bridge is refused before the spawn, a missing/wrong-nonce/bridge_missing marker ends the turn with `guardrails_not_loaded` plus one `opencode_guard` event and `/health` `not_loaded`, an OpenCode exit before its first step is reported as its own error, a started turn ended by the timeout or the turn limit keeps its 504 or 422 and still records a missing marker, a stall retry's old marker does not count, the failure is one no delivery path redelivers, its message is the one the user guide quotes, and the event ships as `opencode`. Real-binary cases run when OPENCODE_BIN is set."
     },
     {
       "file": "unit/test_ent1382_opencode_health.py",
@@ -9839,7 +9839,7 @@
         "docker",
         "security"
       ],
-      "description": "`/health` on OpenCode: `guardrails_registration` and `skill_gate_hook` check the guard bridge's files per state and read `not_loaded` after a turn whose guard did not load; `guardrail_controls` names every control with enum values only (bridge-carried ones `hook_overridable`, `off` when the bridge is broken); Codex and Gemini read `unsupported_runtime` with every other key as on dev; Claude Code unchanged."
+      "description": "`/health` on OpenCode: `guardrails_registration` and `skill_gate_hook` check the guard bridge's files per state and read `not_loaded` after a turn whose guard did not load; `guardrail_controls` names every control with enum values only (bridge-carried ones `hook_overridable`, `off` when the bridge is broken; read-only and denied tools `config`), and the allowed words are the requirement's; Codex and Gemini read `unsupported_runtime` with every other key as on dev; Claude Code unchanged."
     },
     {
       "file": "unit/test_ent1382_opencode_seeded_plugin_dep.py",
@@ -9850,7 +9850,7 @@
         "docker",
         "security"
       ],
-      "description": "The seeded OpenCode provider tree declares `@opencode-ai/plugin` at exactly the Dockerfile's OPENCODE_VERSION in package.json and the lockfile, and the image checks it was installed; without it every turn that declares the guard plugin fetches it from npm."
+      "description": "The seeded OpenCode provider tree declares `@opencode-ai/plugin` at exactly the Dockerfile's OPENCODE_VERSION in package.json and the lockfile, the image installs the tree with no package scripts and checks it was installed; without it every turn that declares the guard plugin fetches it from npm."
     },
     {
       "file": "unit/test_lilu257_runtime_seam_hygiene.py",
