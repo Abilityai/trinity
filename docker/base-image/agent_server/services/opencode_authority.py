@@ -213,6 +213,8 @@ _FRONTMATTER_READ_BYTES = 65536
 _DB_BUSY_TIMEOUT_SEC = 2.0
 # What the owner can do about each kind of refusal.
 _FIX_LOADING = "Remove it: Trinity sets OpenCode's providers, plugins and tools for each turn."
+_FIX_PROVIDER = ("Remove it, and declare a provider with OPENCODE_PROVIDER_<ID>_* in the agent's .env: "
+                 "Trinity sets OpenCode's providers for each turn.")
 _FIX_SETTING = "Remove it: a workspace OpenCode config holds only the settings Trinity's runtime docs list."
 _FIX_SKILLS = "Remove it, and keep skills in ~/.claude/skills, ~/.agents/skills or ~/.opencode/skills."
 _FIX_OFF = "Set it to false or remove it: a turn does not start formatters or language servers from the workspace."
@@ -638,7 +640,9 @@ def _check_workspace_key(label: str, key: str, value: object) -> None:
         if not extra:
             return
         key = f"experimental.{extra[0]}"
-    if key in ("plugin", "plugins", "provider", "providers"):
+    if key in ("provider", "providers"):
+        fix = _FIX_PROVIDER
+    elif key in ("plugin", "plugins"):
         fix = _FIX_LOADING
     elif key in WORKSPACE_KEYS_KEPT_WHEN_OFF:
         fix = _FIX_OFF
@@ -668,7 +672,8 @@ def _check_workspace_file(
     unescaped = _UNICODE_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), raw)
     found = _REFUSED_KEY_RE.search(unescaped)
     if found:
-        _refuse(_shown(label), f"sets {found.group(1)!r}", _FIX_LOADING)
+        _refuse(_shown(label), f"sets {found.group(1)!r}",
+                _FIX_PROVIDER if found.group(1).startswith("provider") else _FIX_LOADING)
     if not raw.strip():
         return
     try:

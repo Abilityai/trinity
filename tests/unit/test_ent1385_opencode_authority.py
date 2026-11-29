@@ -1001,6 +1001,15 @@ async def test_a_plugins_or_providers_key_is_refused_wherever_it_is(spawn, text,
     assert repr(key) in detail
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", ['{"provider": {"x": {}}}', '{"providers": {}}',
+                                  '{"agent": {"x": {"options": {"provider": {}}}}}'])
+async def test_a_provider_block_refusal_points_at_the_env_provider_settings(spawn, text):
+    runtime, s, _ = spawn
+    _write(s.home / "opencode.json", text)
+    assert "OPENCODE_PROVIDER_<ID>_* in the agent's .env" in await _refused(runtime, s)
+
+
 def test_frontmatter_language_is_gray_matters():
     assert auth.frontmatter_language(b"---js\n{}\n---\n") == "js"
     assert auth.frontmatter_language(b"---\n") == ""
