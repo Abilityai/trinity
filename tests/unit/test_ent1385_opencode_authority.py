@@ -405,6 +405,69 @@ async def test_every_turn_takes_the_model_catalog_built_into_opencode(spawn):
     assert s.last["env"]["OPENCODE_DISABLE_MODELS_FETCH"] == "1"
 
 
+def _denying(monkeypatch, *tools):
+    monkeypatch.setattr(opencode_runtime, "merged_disallowed_tools", lambda guardrails: list(tools))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", [
+    '{"instructions": ["notes.md"]}',
+    '{"instructions": ["/srv/docs/*.md"]}',
+    '{"mcp": {"r": {"type": "remote", "url": "https://mcp.example.com", "headers": {"X": "{file:./notes.md}"}}}}',
+])
+async def test_while_file_reads_are_denied_no_workspace_setting_reads_a_file(spawn, monkeypatch, text):
+    runtime, s, _ = spawn
+    _write(s.home / "opencode.json", text)
+    await _run(runtime)
+    assert len(s.calls) == 1
+    s.calls.clear()
+    _denying(monkeypatch, "Read")
+    assert "while reading files is denied for this turn" in await _refused(runtime, s)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("denied,refused", [(("WebFetch",), True), (("Read",), False), ((), False)])
+async def test_while_web_fetches_are_denied_no_workspace_instruction_is_fetched(spawn, monkeypatch, denied, refused):
+    runtime, s, _ = spawn
+    _write(s.home / "opencode.json", '{"instructions": ["https://docs.example.com/rules.md"]}')
+    _denying(monkeypatch, *denied)
+    if refused:
+        assert "while fetching from the web is denied for this turn" in await _refused(runtime, s)
+    else:
+        await _run(runtime)
+        assert len(s.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_while_file_reads_are_denied_a_skill_that_names_a_file_is_refused(spawn, monkeypatch):
+    runtime, s, _ = spawn
+    _write(s.home / "notes.md", "x")
+    monkeypatch.setattr(opencode_runtime, "load_workspace_commands", lambda home=None: {
+        "names-a-file": {"template": "Summarise @~/notes.md"},
+        "names-nothing": {"template": "Ask @someone about it"},
+    })
+    _denying(monkeypatch, "Read")
+    with pytest.raises(HTTPException) as exc:
+        await runtime.execute_headless("/names-a-file", model=_MODEL)
+    assert "while reading files is denied for this turn" in str(exc.value.detail)
+    assert s.calls == []
+    await runtime.execute_headless("/names-nothing", model=_MODEL)
+    _denying(monkeypatch)
+    await runtime.execute_headless("/names-a-file", model=_MODEL)
+    assert len(s.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_while_file_reads_are_denied_a_colon_named_skill_is_refused(spawn, monkeypatch):
+    runtime, s, _ = spawn
+    monkeypatch.setattr(opencode_runtime, "load_workspace_commands",
+                        lambda home=None: {"ns:x": {"template": "plain"}})
+    _denying(monkeypatch, "Read")
+    with pytest.raises(HTTPException) as exc:
+        await runtime.execute_headless("/ns:x go", model=_MODEL)
+    assert "'ns:x'" in str(exc.value.detail) and s.calls == []
+
+
 @pytest.mark.asyncio
 async def test_only_the_running_command_is_pinned(spawn, monkeypatch):
     runtime, s, _ = spawn

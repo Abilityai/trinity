@@ -1404,6 +1404,8 @@ class OpenCodeRuntime(AgentRuntime):
             command_template=(commands.get(command_name) or {}).get("template") if command_name else None,
             command_args=prompt if command_name else None,
             bash_denied="bash" in deny_ids,
+            read_denied="read" in deny_ids,
+            webfetch_denied="webfetch" in deny_ids,
             platform_commands=commands,
         )
 

@@ -234,6 +234,8 @@ _FIX_ACCOUNT = "Sign the OpenCode account out: Trinity sets OpenCode's configura
 _FIX_SESSION = "Start a new session."
 _FIX_RETRY = "Try the turn again."
 _FIX_SHELL = "Run it on a turn that allows the shell."
+_FIX_READS = "Run it on a turn that allows reading files, or remove it."
+_FIX_FETCHES = "Run it on a turn that allows fetching from the web, or remove it."
 
 #: Linux refuses one environment string over 131,072 bytes (MAX_ARG_STRLEN).
 #: The top layer, which carries the running command's template, stays under it.
@@ -557,6 +559,8 @@ _REFUSED_KEY_RE = re.compile(r'"(%s)"\s*:' % "|".join(_REFUSED_KEYS_ANYWHERE))
 #: OpenCode's ``{file:…}`` token (``config/variable.ts``), matched on the raw
 #: text before parsing, as OpenCode matches it.
 _FILE_TOKEN_RE = re.compile(r"\{file:[^}]+\}")
+#: A file reference in a command's text (``config/markdown.ts`` FILE_REGEX).
+_TEMPLATE_FILE_RE = re.compile(r"(?<![\w`])@(\.?[^\s`,.]*(?:\.[^\s`,.]+)*)")
 
 
 def _string_spans(text: str) -> List[tuple]:
@@ -645,7 +649,13 @@ def _check_workspace_key(label: str, key: str, value: object) -> None:
     _refuse(_shown(label), f"sets {_shown(key)}", fix)
 
 
-def _check_workspace_file(path: str, label: str, platform_commands: Mapping[str, object]) -> None:
+def _check_workspace_file(
+    path: str,
+    label: str,
+    platform_commands: Mapping[str, object],
+    read_denied: bool = False,
+    webfetch_denied: bool = False,
+) -> None:
     try:
         with open(path, "r", encoding="utf-8") as fh:
             raw = fh.read()
@@ -669,6 +679,20 @@ def _check_workspace_file(path: str, label: str, platform_commands: Mapping[str,
         _refuse(_shown(label), "is not a JSON object", _FIX_FILE)
     if _file_tokens_outside_values(raw):
         _refuse(_shown(label), "uses a {file:...} substitution outside a string value", _FIX_FILE_TOKEN)
+    if read_denied and _FILE_TOKEN_RE.search(raw):
+        _refuse(_shown(label), "uses a {file:...} substitution while reading files is denied for this turn",
+                _FIX_READS)
+    instructions = parsed.get("instructions")
+    for entry in instructions if isinstance(instructions, list) else ():
+        if not isinstance(entry, str):
+            continue
+        if entry.startswith(("https://", "http://")):
+            if webfetch_denied:
+                _refuse(_shown(label), f"lists the instruction {_shown(entry)} while fetching from the web "
+                        "is denied for this turn", _FIX_FETCHES)
+        elif read_denied:
+            _refuse(_shown(label), f"lists the instruction file {_shown(entry)} while reading files is denied "
+                    "for this turn", _FIX_READS)
     for key, value in parsed.items():
         _check_workspace_key(label, str(key), value)
     for section in ("agent", "mode"):
@@ -761,9 +785,15 @@ def _check_frontmatter(path: str, label: str) -> None:
         _refuse(_shown(label), "starts with front matter that is not YAML or JSON", _FIX_FRONTMATTER)
 
 
-def _check_home(home: str, platform_commands: Mapping[str, object]) -> None:
+def _check_home(
+    home: str,
+    platform_commands: Mapping[str, object],
+    read_denied: bool = False,
+    webfetch_denied: bool = False,
+) -> None:
     for relative in WORKSPACE_CONFIG_FILES:
-        _check_workspace_file(os.path.join(home, relative), f"~/{relative}", platform_commands)
+        _check_workspace_file(os.path.join(home, relative), f"~/{relative}", platform_commands,
+                              read_denied, webfetch_denied)
 
     dot = os.path.join(home, ".opencode")
     if os.path.islink(dot):
@@ -874,6 +904,26 @@ def _check_one_database(path: str, session_id: Optional[str]) -> None:
         conn.close()
 
 
+def _file_named_in(template: str, home: str) -> Optional[str]:
+    """The first ``@`` reference in a command's text that names an existing
+    path, resolved as OpenCode does: ``~/`` from the home folder, anything else
+    from the project root, which is the home folder or one of its parents."""
+    bases = [home]
+    while os.path.dirname(bases[-1]) not in bases:
+        bases.append(os.path.dirname(bases[-1]))
+    for match in _TEMPLATE_FILE_RE.finditer(template):
+        name = match.group(1)
+        if not name:
+            continue
+        if name.startswith("~/"):
+            candidates = [os.path.join(home, name[2:])]
+        else:
+            candidates = [os.path.join(base, name) for base in bases]
+        if any(os.path.lexists(candidate) for candidate in candidates):
+            return name
+    return None
+
+
 def check_sources(
     env: Mapping[str, str],
     *,
@@ -883,6 +933,8 @@ def check_sources(
     command_template: Optional[str] = None,
     command_args: Optional[str] = None,
     bash_denied: bool = False,
+    read_denied: bool = False,
+    webfetch_denied: bool = False,
     platform_commands: Optional[Mapping[str, object]] = None,
 ) -> None:
     """Raise :class:`OpenCodeConfigAuthorityError` when this turn must not run.
@@ -891,21 +943,31 @@ def check_sources(
     read its auth and database). Workspace settings in ``WORKSPACE_KEYS_KEPT``
     (other agents, modes, commands, ``permission``, ``tools``, ``mcp``,
     ``instructions``, ``model``, ...) are not refused: the top layer holds
-    against them.
+    against them, except that a turn denying ``read`` or ``webfetch`` refuses a
+    workspace setting that would read a file or fetch a page for it.
     """
     commands = platform_commands or {}
-    _check_home(home, commands)
+    _check_home(home, commands, read_denied, webfetch_denied)
     data_dir = env.get("XDG_DATA_HOME")
     if data_dir:
         _check_auth(data_dir)
         _check_database(data_dir, session_id)
-    if bash_denied and command_name and ":" in command_name:
+    if (bash_denied or read_denied) and command_name and ":" in command_name:
         # Trinity checks the text of a command whose name has no colon.
+        what = "the shell" if bash_denied else "reading files"
         _refuse(
             f"the command {_shown(command_name)}",
-            "cannot run while the shell is denied for this turn, because its name contains a colon",
-            "Run it on a turn that allows the shell, or rename the skill without a colon.",
+            f"cannot run while {what} is denied for this turn, because its name contains a colon",
+            f"Run it on a turn that allows {what}, or rename the skill without a colon.",
         )
+    if read_denied and command_name:
+        named = _file_named_in(command_template or "", home)
+        if named:
+            _refuse(
+                f"the command {_shown(command_name)}",
+                f"names the file {_shown('@' + named)} while reading files is denied for this turn",
+                _FIX_READS,
+            )
     if bash_denied and command_name:
         template, arguments = command_template or "", command_args or ""
         if (SHELL_BLOCK_RE.search(template) or SHELL_BLOCK_RE.search(arguments)
