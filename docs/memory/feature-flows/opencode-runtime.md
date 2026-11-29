@@ -104,9 +104,13 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
   (`$XDG_CONFIG_HOME/trinity-guard-loaded`, matched against a fresh
   `TRINITY_GUARD_NONCE` set after `.env` is read) ends with a 500 whose
   `metadata.error_code` is `guardrails_not_loaded`, one `opencode_guard` event
-  and `/health` `not_loaded`. A 500 is redelivered by no push, callback or pull
-  path; the code rides in `metadata` because the pull boundary rejects an
-  `error_code` outside its taxonomy.
+  and `/health` `not_loaded`, once the turn started (a `step_start`) or
+  OpenCode exited 0. A non-zero exit before the first step made no model
+  request, so no tool was offered: it is classified as OpenCode's own failure,
+  with its stderr in the detail and the log (a broken config file is one),
+  and `/health` keeps what the last turn showed. A 500 is redelivered
+  by no push, callback or pull path; the code rides in `metadata` because the
+  pull boundary rejects an `error_code` outside its taxonomy.
 - **B2 — the prompt never travels in argv.** The message is written to stdin and
   stdin closed (the #3838 class on dev); `--` is kept, so a >128 KiB message no
   longer makes `Popen` raise `E2BIG`. A failed handoff (`BrokenPipeError`, child

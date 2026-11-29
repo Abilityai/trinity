@@ -679,10 +679,12 @@ neither routes nor exempts fails CI.
 
 **FR-13 — no guard, no tools.** Every turn starts with `OPENCODE_PERMISSION`
 `"*": "deny"`, which only the guard, finding its files intact, lifts. A turn
-whose bridge is broken is refused before it starts; a turn whose guard left no
-marker for that attempt fails with `guardrails_not_loaded` (HTTP 500, code in
-`metadata`, never redelivered), one `opencode_guard` event and `/health`
-`not_loaded`.
+whose bridge is broken is refused before it starts; a turn that started (or
+exited cleanly) with no guard marker for that attempt fails with
+`guardrails_not_loaded` (HTTP 500, code in `metadata`, never redelivered), one
+`opencode_guard` event and `/health` `not_loaded`. An OpenCode failure before
+the first step is reported as OpenCode's own error, never as a guard that did
+not load.
 
 **FR-14 — honest status.** On OpenCode `/health` reports the bridge in
 `guardrails_registration` and `skill_gate_hook`, and `guardrail_controls`

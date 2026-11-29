@@ -1768,9 +1768,25 @@ class OpenCodeRuntime(AgentRuntime):
             # guard ran this attempt. Without it the turn had no tools, so its
             # answer is not the agent's.
             marker = guard_marker_state(turn_dir, guard_nonce)
-            if marker != "loaded":
+            if marker == "loaded":
+                _guard_turn_state["last"] = "loaded"
+            elif return_code != 0 and not step_seen.is_set():
+                # OpenCode stopped before its first step, so before any model
+                # request and any tool. That is OpenCode's own failure (a
+                # broken config file is one), not a guard that did
+                # not load: it is classified below with OpenCode's own words,
+                # and the guard's status is left as the last turn showed it.
+                logger.warning(
+                    "[OpenCode] exited %s before its first step; guard marker %s "
+                    "(execution_id=%s)", return_code, marker, execution_id,
+                )
+            else:
+                if return_code != 0:
+                    logger.error(
+                        "[OpenCode] exit code %s: %s", return_code,
+                        (stderr_output or "").strip()[:2000] or "(no stderr)",
+                    )
                 raise _guard_not_loaded(execution_id, marker)
-            _guard_turn_state["last"] = "loaded"
 
             if return_code != 0:
                 status_code, detail = classify_opencode_failure(

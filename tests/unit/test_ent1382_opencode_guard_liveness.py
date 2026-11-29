@@ -72,6 +72,8 @@ class _Spawns:
 
     def __init__(self):
         self.argv, self.envs, self.marker = [], [], "loaded"
+        # What each fake child prints and how it exits.
+        self.stdout_lines, self.stderr, self.returncode = _step(), "", 0
 
 
 @pytest.fixture
@@ -99,9 +101,9 @@ def turn(monkeypatch, tmp_path):
             spawns.argv.append(list(cmd))
             spawns.envs.append(dict(env))
             self.stdin = io.StringIO()
-            self.stdout = io.StringIO("".join(line + "\n" for line in _step()))
-            self.stderr = io.StringIO("")
-            self.pid, self.returncode = 4242, 0
+            self.stdout = io.StringIO("".join(line + "\n" for line in spawns.stdout_lines))
+            self.stderr = io.StringIO(spawns.stderr)
+            self.pid, self.returncode = 4242, spawns.returncode
             nonce = env.get(GUARD_NONCE_ENV)
             if spawns.marker == "replay":
                 nonce = spawns.envs[0].get(GUARD_NONCE_ENV)
@@ -114,10 +116,10 @@ def turn(monkeypatch, tmp_path):
                 )
 
         def wait(self, timeout=None):
-            return 0
+            return self.returncode
 
         def poll(self):
-            return 0
+            return self.returncode
 
         def kill(self):
             pass
@@ -141,7 +143,11 @@ def turn(monkeypatch, tmp_path):
 
     monkeypatch.setattr(opencode_runtime, "get_process_registry", lambda: _Registry())
     monkeypatch.setattr(opencode_runtime, "_capture_pgid", lambda p: 4242)
-    monkeypatch.setattr(opencode_runtime, "_drain_bounded", lambda *a, **k: None)
+    monkeypatch.setattr(
+        opencode_runtime,
+        "_drain_bounded",
+        lambda process, out_t, err_t, grace=3, **k: (out_t.join(grace), err_t.join(grace)),
+    )
     monkeypatch.setattr(
         opencode_runtime, "_terminate_process_group", lambda *a, **k: None
     )
@@ -324,6 +330,59 @@ async def test_a_turn_without_this_attempts_marker_fails_typed(
     assert response == "done"
     assert _health(monkeypatch) == ("ok", "ok")
     assert len(_events(spawns.spool)) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_opencode_failure_before_the_turn_starts_is_reported_as_itself(
+    monkeypatch, turn, caplog
+):
+    """OpenCode stopped before its first step (a broken config
+    file is one way): no model request was made, so no tool was
+    offered or run. The caller and the log get OpenCode's own error; it is
+    not a guard that did not load, so no guard event and no `not_loaded`."""
+    runtime, spawns = turn
+    spawns.marker, spawns.stdout_lines, spawns.returncode = "none", [], 1
+    spawns.stderr = "Error: Unexpected token in /home/developer/opencode.json\n"
+    with pytest.raises(HTTPException) as exc:
+        await runtime.execute_headless(
+            "hi", model="anthropic/claude-sonnet-5", execution_id="exec-4"
+        )
+    assert exc.value.status_code == 500
+    assert exc.value.detail.startswith(
+        "OpenCode execution failed (exit code 1): Error: Unexpected token in"
+    )
+    assert "Unexpected token" in caplog.text
+    assert _events(spawns.spool) == []
+    assert opencode_runtime.guard_turn_state() is None
+    assert _health(monkeypatch) == ("ok", "ok")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("returncode", [0, 1])
+async def test_a_started_turn_without_the_marker_is_not_loaded_whatever_its_exit(
+    monkeypatch, turn, caplog, returncode
+):
+    """A step ran (the model was asked, with no tools): that turn's guard did
+    not load, whatever OpenCode did next. OpenCode's own error goes to the log."""
+    runtime, spawns = turn
+    spawns.marker, spawns.returncode = "none", returncode
+    spawns.stderr = "Error: provider hung up\n" if returncode else ""
+    with pytest.raises(HTTPException) as exc:
+        await runtime.execute_headless("hi", model="anthropic/claude-sonnet-5")
+    assert exc.value.detail["metadata"]["error_code"] == GUARDRAILS_NOT_LOADED
+    assert [e["reason"] for e in _events(spawns.spool)] == ["missing"]
+    assert _health(monkeypatch) == ("not_loaded", "not_loaded")
+    assert ("provider hung up" in caplog.text) == bool(returncode)
+
+
+@pytest.mark.asyncio
+async def test_a_clean_exit_with_no_step_and_no_marker_is_not_loaded(monkeypatch, turn):
+    runtime, spawns = turn
+    spawns.marker, spawns.stdout_lines = "none", []
+    with pytest.raises(HTTPException) as exc:
+        await runtime.execute_headless("hi", model="anthropic/claude-sonnet-5")
+    assert exc.value.detail["metadata"]["error_code"] == GUARDRAILS_NOT_LOADED
+    assert _health(monkeypatch) == ("not_loaded", "not_loaded")
 
 
 @pytest.mark.asyncio
