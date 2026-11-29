@@ -79,3 +79,18 @@ def test_feature_off_no_relay_registered_is_none(world):
     block = _resend(cr)
     assert "relay_withheld" in block and block["relay_withheld"] is None
     assert block["provider"] == "console"      # the rest of the block is as before
+
+
+def test_a_non_admin_is_refused_before_the_relay_is_asked(world, monkeypatch):
+    """The field rides on an admin-only route: the real gate refuses a non-admin
+    with 403, and the relay's reason is never read for them."""
+    from fastapi import HTTPException
+    cr, es, _ = world
+    monkeypatch.setattr(cr, "assert_admin", _live("dependencies").assert_admin)
+    asked = []
+    monkeypatch.setattr(es.email_service, "relay_withheld", lambda: asked.append(1) or REASON)
+    user = MagicMock(username="ada", role="user", agent_name=None, connector_agent=None, mcp_scope=None)
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(cr.get_api_keys_status(request=MagicMock(), current_user=user))
+    assert refused.value.status_code == 403
+    assert asked == []
