@@ -590,7 +590,8 @@ describe("trinity-enterprise#1367 a re-raised alert's history", () => {
     }
     // The agent learns it from its receipt; the tool description stays at its cap.
     const requestId = (tools.askOperator.parameters as any).shape.request_id.description as string;
-    for (const word of ["approval_run", "approver", "limited", "approval_run_reason", "FIRST option"]) {
+    for (const word of ["approval_run", "approver", "limited", "approval_run_reason", "FIRST option",
+      "Workspace chat or the web Chat tab"]) {
       assert.ok(requestId.includes(word), word);
     }
     assert.ok(tools.askOperator.description.length <= 1800);

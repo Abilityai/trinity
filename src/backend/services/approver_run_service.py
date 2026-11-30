@@ -40,8 +40,8 @@ refuses a second run of one approval across workers, restarts and the expiry of
 the idempotency claim. It is never retried.
 
 Its reply is posted afterwards, as text (`report_on_terminal`, from the terminal
-fan-out): to the requester's own Workspace thread, and to the approver's
-discussion chat when they answered there. The run itself carries no channel
+fan-out): to the requester's own Workspace thread or web Chat tab thread, and
+to the approver's discussion chat when they answered there. The run itself carries no channel
 stamp, which would rate it as a shared person, and no requester email.
 """
 from __future__ import annotations
@@ -273,11 +273,28 @@ def _portal_turn(origin) -> bool:
             and not getattr(origin, "source_agent_name", None))
 
 
+# `/chat`, and `/task` from the web Chat tab (`save_to_session`); a person's
+# `/task` through a key is `mcp` and has no thread.
+_CHAT_TAB_TRIGGERS = frozenset({"chat", "manual"})
+
+
+def _chat_turn(origin) -> bool:
+    """A person's own web Chat tab turn, by its kind: no agent, channel or
+    schedule started it. `/task` links its thread only when the turn ends
+    (on SUCCESS), so this — never the link — says the reply is theirs."""
+    schedule_id = getattr(origin, "schedule_id", None)
+    return (getattr(origin, "source_user_id", None) is not None
+            and not getattr(origin, "source_agent_name", None)
+            and not getattr(origin, "source_channel", None)
+            and str(getattr(origin, "triggered_by", "") or "").lower() in _CHAT_TAB_TRIGGERS
+            and (not isinstance(schedule_id, str) or schedule_id in ("", "__manual__")))
+
+
 def requester_facing(origin) -> bool:
     """Whether the run's reply is for the person who asked, decided from the
     asking turn's own kind: what the card says and what the run is told, and
     the only reply targets the terminal report may post to."""
-    return origin is not None and _portal_turn(origin)
+    return origin is not None and (_portal_turn(origin) or _chat_turn(origin))
 
 
 def _fresh(row: Mapping[str, Any], now: datetime) -> Optional[bool]:
@@ -364,19 +381,46 @@ def _decide(db, row, *, response, responded_by_email, now) -> Decision:
 class Target:
     key: str
     chat_id: str
-    email: str
+    email: Optional[str]
     requester: bool
+    kind: str = "workspace"        # workspace | chat (the web Chat tab)
+    session: Any = None            # the Chat tab thread, for `chat`
+    person_id: Optional[int] = None
+
+
+def _chat_thread(db, origin):
+    """The web Chat tab thread a person's own turn belongs to, or None: the row
+    names the thread (`chat_session_id`, linked when the turn was saved), no
+    agent and no channel started the turn, and the thread is that person's on
+    this agent (the `caller_wake_service._reply_thread` rule)."""
+    if not _chat_turn(origin):
+        return None
+    person = origin.source_user_id
+    session_id = db.get_execution_chat_session_id(origin.id)
+    if not session_id:
+        return None
+    session = db.get_chat_session(session_id)
+    if (session is None or getattr(session, "agent_name", None) != getattr(origin, "agent_name", None)
+            or str(getattr(session, "user_id", "")) != str(person)):
+        return None
+    return session
 
 
 def _targets(row: Mapping[str, Any], origin) -> List[Target]:
-    """Where the run's reply is posted: the requester's own Workspace thread, and
-    the approver's discussion chat when they answered there."""
+    """Where the run's reply is posted: the requester's own Workspace thread or
+    web Chat tab thread, and the approver's discussion chat when they answered
+    there."""
+    from database import db
     from services.operator_resume_service import _workspace_destination
 
     out: List[Target] = []
     if origin is not None and _portal_turn(origin):
         chat = origin.source_channel_chat_id
         out.append(Target(f"ws:{chat}", chat, origin.source_channel_client, True))
+    session = _chat_thread(db, origin) if origin is not None else None
+    if session is not None:
+        out.append(Target(f"chat:{session.id}", session.id, None, True, kind="chat",
+                          session=session, person_id=int(origin.source_user_id)))
     destination = _workspace_destination(dict(row), row.get("responded_by_email"))
     chat = destination.get("source_channel_chat_id") if destination else None
     if chat and all(t.chat_id != chat for t in out):
@@ -577,6 +621,9 @@ async def _post(agent: str, target: Target, *, status: str, text: Optional[str],
     from services.schedule_workspace_delivery import (
         WorkspaceDeliveryRefused, check_workspace_reachable)
 
+    if target.kind == "chat":
+        return await _post_to_chat(agent, target, status=status, text=text,
+                                   execution_id=execution_id, body=body)
     try:
         # Checked now, not when the ask was raised: blocked, or no longer able
         # to open the agent, and nothing is written.
@@ -587,6 +634,32 @@ async def _post(agent: str, target: Target, *, status: str, text: Optional[str],
     return await channel_completion_report.deliver_to_workspace_chat(
         agent_name=agent, chat_id=target.chat_id, client_email=target.email, status=status,
         summary_or_error=text, execution_id=execution_id or "", body=body)
+
+
+async def _post_to_chat(agent: str, target: Target, *, status: str, text: Optional[str],
+                        execution_id: Optional[str], body: Optional[str]) -> bool:
+    """The reply as the agent's next message in the requester's web Chat tab
+    thread, with its `chat_response_ready` trigger. The same words the Workspace
+    gets (sanitised, cut, a failure as the person-safe sentence), and no cost or
+    context figures: the run is the approver's, not this thread's."""
+    from database import db
+    from services import channel_completion_report, chat_persistence_service
+
+    def _still_theirs() -> bool:
+        # Checked now: a person who can no longer open the agent is not written to.
+        user = db.get_user_by_id(target.person_id)
+        return bool(user and user.get("username")
+                    and db.can_user_access_agent(user["username"], agent))
+
+    if not await asyncio.to_thread(_still_theirs):
+        logger.info("[ent#1437] no post to %s: the requester can no longer open %s", target.key, agent)
+        return False
+    content = body or channel_completion_report._portal_body(
+        executing_agent=agent, session_agent=agent, status=status, summary_or_error=text,
+        triggered_by=TRIGGER)
+    return await chat_persistence_service.post_platform_turn_reply(
+        agent_name=agent, session=target.session,
+        row=SimpleNamespace(id=execution_id, response=content))
 
 
 # --- the card and the receipt --------------------------------------------------
@@ -633,7 +706,8 @@ def source_label(db, origin) -> str:
         who = _person_label(db, email=origin.source_channel_client) or "a Workspace client"
         return f"{who} (Workspace chat)"
     if person:
-        return person
+        # The surface the reply is posted to, named as the Workspace one is.
+        return f"{person} (web Chat tab)" if _chat_turn(origin) else person
     schedule_id = getattr(origin, "schedule_id", None)
     if isinstance(schedule_id, str) and schedule_id not in ("", "__manual__"):
         schedule = db.get_schedule(schedule_id)
@@ -682,7 +756,7 @@ def _card_notice(db, row, *, viewer_id, viewer_email) -> Optional[Dict[str, Any]
     if reason is not None:
         return {"code": LIMITED, "reason": reason}
     return {"code": APPROVER, "option": lifting_option(row), "source": source_label(db, origin),
-            "reply": _portal_turn(origin)}
+            "reply": requester_facing(origin)}
 
 
 def receipt_fields(row: Mapping[str, Any]) -> Dict[str, Optional[str]]:

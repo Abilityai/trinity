@@ -742,6 +742,105 @@ def test_a_dispatch_that_raised_ends_the_run_and_tells_the_requester(world, wire
 
 
 # ---------------------------------------------------------------------------
+# the reply in the requester's web Chat tab thread
+# ---------------------------------------------------------------------------
+
+
+def _chat_turn(world, person=MATE, thread_of=None, linked=True):
+    """A turn from a person's Chat tab (`/task`, `save_to_session`), and its thread.
+    `/task` names the thread on the row (`schedule_executions.chat_session_id`)
+    only once the turn ended successfully: `linked=False` is that turn while it
+    still runs."""
+    owner = thread_of or person
+    session = db.get_or_create_chat_session(world.agent, world.ids[owner], EMAIL[owner])
+    turn = db.create_task_execution(agent_name=world.agent, message="m", triggered_by="manual",
+                                    fields=TaskExecutionFields(source_user_id=world.ids[person])).id
+    if linked:
+        db.set_execution_chat_session(turn, session.id)
+    return turn, session
+
+
+def _chat(session):
+    return db.get_chat_messages(session.id)
+
+
+def test_the_reply_reaches_the_requesters_chat_tab_thread(world, wired):
+    turn, session = _chat_turn(world)
+    _, item = _raise(wired, world, turn)
+    woken = _answer(wired, item, _person(world, OWNER))
+    assert _lifted(world, item, woken)
+    _finish(woken)
+    (posted,) = [m for m in _chat(session) if REPLY in (m.content or "")]
+    assert posted.role == "assistant"
+    assert posted.cost is None      # the run's cost is the approver's, not this thread's
+
+
+def test_a_failed_run_tells_the_chat_tab_requester_without_the_error(world, wired):
+    turn, session = _chat_turn(world)
+    _, item = _raise(wired, world, turn)
+    _finish(_answer(wired, item, _person(world, OWNER)), ok=False)
+    texts = [m.content or "" for m in _chat(session)]
+    assert any("Didn't finish" in t for t in texts)
+    assert not any("Traceback" in t for t in texts)
+
+
+def test_a_chat_thread_that_is_not_the_requesters_is_never_written_to(world, wired):
+    turn, session = _chat_turn(world, thread_of=OTHER)
+    _, item = _raise(wired, world, turn)
+    _finish(_answer(wired, item, _person(world, OWNER)))
+    assert not any(REPLY in (m.content or "") for m in _chat(session))
+
+
+def test_a_chat_tab_requester_who_lost_the_agent_is_not_written_to(world, wired):
+    turn, session = _chat_turn(world)
+    _, item = _raise(wired, world, turn)
+    woken = _answer(wired, item, _person(world, OWNER))
+    db.unshare_agent(world.agent, OWNER, EMAIL[MATE])
+    _finish(woken)
+    assert not any(REPLY in (m.content or "") for m in _chat(session))
+
+
+def test_an_approval_given_while_the_chat_tab_turn_still_runs_reaches_its_thread(world, wired):
+    """The thread is linked only when the asking turn ends, so the card and the
+    run read whose reply it is from the turn's kind; the reply lands in the
+    thread the turn was then saved to."""
+    turn, session = _chat_turn(world, linked=False)
+    _, item = _raise(wired, world, turn)
+    assert _operations_card(item, _person(world, OWNER))["approval_run"]["reply"] is True
+    woken = _answer(wired, item, _person(world, OWNER))
+    assert "include only what they may see" in wired.sent[-1]["message"]
+    db.set_execution_chat_session(turn, session.id)        # the asking turn ends and is saved
+    _finish(woken)
+    assert any(REPLY in (m.content or "") for m in _chat(session))
+
+
+def test_a_persons_own_turn_through_a_key_has_no_thread_to_post_to(world, wired):
+    """Said as it is: the card promises no reply, the run is told so, and nothing
+    is posted — even to a thread a key's `/task` was saved to."""
+    turn = db.create_task_execution(agent_name=world.agent, message="m", triggered_by="mcp",
+                                    fields=TaskExecutionFields(source_user_id=world.ids[MATE])).id
+    session = db.get_or_create_chat_session(world.agent, world.ids[MATE], EMAIL[MATE])
+    db.set_execution_chat_session(turn, session.id)
+    _, item = _raise(wired, world, turn)
+    notice = _operations_card(item, _person(world, OWNER))["approval_run"]
+    assert notice["reply"] is False
+    assert "(web Chat tab)" not in notice["source"]
+    woken = _answer(wired, item, _person(world, OWNER))
+    assert "not posted to anyone" in wired.sent[-1]["message"]
+    _finish(woken)
+    assert not any(REPLY in (m.content or "") for m in _chat(session))
+
+
+def test_the_card_says_the_reply_reaches_a_chat_tab_requester(world, wired):
+    """And names the surface, as it names the Workspace chat."""
+    turn, _ = _chat_turn(world)
+    _, item = _raise(wired, world, turn)
+    notice = _operations_card(item, _person(world, OWNER))["approval_run"]
+    assert notice["reply"] is True
+    assert notice["source"].endswith("(web Chat tab)")
+
+
+# ---------------------------------------------------------------------------
 # what the agent is told when it raises the ask (acceptance criterion 4)
 # ---------------------------------------------------------------------------
 

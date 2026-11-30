@@ -390,6 +390,10 @@ def test_dispatch_routes_resolve_the_target_through_the_access_gate(module, rout
 #: the reason its principal is never an agent key, or its reach is decided
 #: otherwise.
 _EXEMPT = {
+    ("services/approver_run_service.py", "_still_theirs"):
+        "trinity-enterprise#1437: re-checks that the PERSON who asked (the owner of "
+        "the web Chat tab thread, read from that thread) can still open the agent "
+        "before the platform posts its run's reply there; no requesting principal",
     ("services/turn_tier_service.py", "_user_tier"):
         "ent#926: rates the PERSON who started a turn (from the execution row), "
         "never the requesting principal, so no agent-key reach is involved",
