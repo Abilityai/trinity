@@ -1,6 +1,17 @@
 {
   "test_files": [
     {
+      "file": "unit/test_4671_template_reads_off_the_loop.py",
+      "feature": "#4671",
+      "added": "2026-11-30",
+      "categories": [
+        "backend",
+        "reliability",
+        "unit"
+      ],
+      "description": "#4671: the template reads that reach the network run off the event loop. Through the real templates router and the real crud._resolve_template: the catalog read, one GitHub template, one local template, the agent-create GitHub resolve and the copy-intent catalog read each run on a thread that is not the loop's, while a 5 ms ticker keeps running; the catalog answer is still sorted and an unknown template is still 404."
+    },
+    {
       "file": "unit/test_ent978_narrowed_read_marker.py",
       "feature": "trinity-enterprise#978",
       "added": "2026-11-24",
