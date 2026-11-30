@@ -2931,6 +2931,10 @@ class DatabaseManager:
     def delete_setting(self, key: str):
         return self._settings_ops.delete_setting(key)
 
+    def update_settings_together(self, keys, decide):
+        """Read, decide and write a set of settings as one serialized step (ent#1421)."""
+        return self._settings_ops.update_settings_together(keys, decide)
+
     def get_all_settings(self):
         return self._settings_ops.get_all_settings()
 
@@ -4290,7 +4294,8 @@ class DatabaseManager:
     def create_native_operator_queue_item(self, agent_name, item, *, max_pending, channel,
                                           raised_by, to_role, resolved_to, proposal,
                                           supersedes_expired, exclude_request_id_prefixes=None,
-                                          replaces=None, guard_pending_proposal=False):
+                                          replaces=None, guard_pending_proposal=False,
+                                          carry_raise_history=False):
         # trinity-enterprise#611: an agent-raised ask — replay, depth cap and insert
         # in one per-agent serialized step. #3130: the prefixes leave platform
         # rows out of the depth cap. #3247: `replaces` ends one of the agent's
@@ -4302,6 +4307,9 @@ class DatabaseManager:
             exclude_request_id_prefixes=exclude_request_id_prefixes,
             replaces=replaces,
             guard_pending_proposal=guard_pending_proposal,
+            # abilityai/trinity-enterprise#1367: an alert replacing the agent's
+            # own pending alert carries the first raise's date and a count.
+            carry_raise_history=carry_raise_history,
         )
 
     def prune_operator_queue_terminal_items(self, retention_days, responded_retention_days, limit=5000):

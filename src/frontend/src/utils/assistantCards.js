@@ -335,6 +335,17 @@ export function savedReportText({ connected, notUsing, moving } = {}, fallback) 
 export const CLAUDE_KINDS = Object.freeze({ subscription: 'this subscription', api_key: 'this API key' })
 export const USE_CLAUDE_MAX_AGENTS = 20
 
+/**
+ * trinity-enterprise#1408: a switch in the first session carries the company
+ * brain (`brain`, or null) along with the agents the assistant named, once.
+ * trinity-enterprise#1416: `brain` may be a list — the core agents the install
+ * came with (the Chief of Staff and the Company Brain) — each added once.
+ */
+export function withBrain(agents, brain) {
+  const add = (Array.isArray(brain) ? brain : [brain]).filter((n) => n && !agents.includes(n))
+  return add.length ? [...agents, ...add] : agents
+}
+
 /** One `use-claude` proposal: a kind and the agents, each one the page itself read. */
 export function validUseClaude(raw, fleet) {
   if (!raw || raw.action !== 'use-claude' || !Object.hasOwn(CLAUDE_KINDS, raw.kind)) return null
@@ -392,19 +403,79 @@ export function notUsingWords(rows) {
  * agents, as the person, and answers which now use it. The line the assistant
  * is told names them.
  */
+// ent#1419: the switch restarts each agent in turn (about a minute each), so
+// its answer is waited for this long, not the client's 30-second default.
+export const USE_CLAUDE_TIMEOUT_MS = 300000
+
+/** ent#1419: what the card says while the agents move onto the credential. */
+export function switchingWords(card) {
+  const n = card.agents.length
+  const what = card.kind === 'api_key' ? 'API key' : 'subscription'
+  return `Switching ${n === 1 ? card.agents[0] : `${n} agents`} onto your ${what}. A running one restarts`
+}
+
+/** What the switch's answer says, as the card's outcome. */
+function switched(now, missed, label) {
+  const onIt = now.length ? `Now on it: ${now.join(', ')}.` : 'None of them is on it yet.'
+  if (!missed.length) return { kind: 'done', reason: onIt, line: `${outcomeLine('done', label)} ${onIt}` }
+  const reason = `${onIt} Not switched: ${missed.map((m) => `${m.name} (${m.reason})`).join('; ')}`
+  return { kind: now.length ? 'unsure' : 'refused', reason, line: outcomeLine(now.length ? 'unsure' : 'refused', label, reason) }
+}
+
 export async function useClaude(http, card, label) {
   try {
-    const { data } = await http.post('/api/enterprise/assistant/credential/use', { kind: card.kind, agents: card.agents })
+    const { data } = await http.post('/api/enterprise/assistant/credential/use', { kind: card.kind, agents: card.agents },
+      { timeout: USE_CLAUDE_TIMEOUT_MS })
     const now = Array.isArray(data?.now_using) ? data.now_using : []
     const missed = Array.isArray(data?.not_switched) ? data.not_switched : []
-    const onIt = now.length ? `Now on it: ${now.join(', ')}.` : 'None of them is on it yet.'
-    if (!missed.length) return { kind: 'done', reason: '', line: `${outcomeLine('done', label)} ${onIt}` }
-    const reason = `${onIt} Not switched: ${missed.map((m) => `${m.name} (${m.reason})`).join('; ')}`
-    return { kind: now.length ? 'unsure' : 'refused', reason, line: outcomeLine(now.length ? 'unsure' : 'refused', label, reason) }
+    return switched(now, missed, label)
   } catch (error) {
     const f = failure(error)
-    return { kind: f.refused ? 'refused' : 'unsure', reason: f.reason, line: outcomeLine(f.refused ? 'refused' : 'unsure', label, f.reason) }
+    // ent#1419: no answer, or a 5xx, says nothing about what was made. The
+    // caller reads it back from the instance before saying anything.
+    return { kind: f.refused ? 'refused' : 'unsure', reason: f.reason, line: outcomeLine(f.refused ? 'refused' : 'unsure', label, f.reason), lost: !f.refused }
   }
+}
+
+/**
+ * ent#1419: where the card's agents stand on its credential, read from the
+ * instance (the check the card was offered from): `{ onIt, moving, off }` by
+ * name, or null when it cannot be read.
+ */
+export async function claudeReadBack(http, card) {
+  try {
+    const { data } = await http.get('/api/enterprise/assistant/credential/agents', { params: { kind: card.kind } })
+    if (!Array.isArray(data?.not_using) || !Array.isArray(data?.moving)) return null
+    const off = data.not_using.map((r) => r?.name)
+    return {
+      onIt: card.agents.filter((n) => !off.includes(n) && !data.moving.includes(n)),
+      moving: card.agents.filter((n) => data.moving.includes(n)),
+      off: card.agents.filter((n) => off.includes(n)),
+    }
+  } catch {
+    return null
+  }
+}
+
+/** ent#1419: the outcome a read-back settles on, in the switch's own words. */
+export function readBackOutcome(seen, label) {
+  if (!seen) return { kind: 'unsure', reason: "I couldn't read where they stand. Ask me to check them.", line: outcomeLine('unsure', label, 'The instance could not be read back after the switch.') }
+  const missed = [...seen.moving, ...seen.off].map((name) => ({ name, reason: seen.moving.includes(name) ? 'still restarting' : 'not on it yet' }))
+  const o = switched(seen.onIt, missed, label)
+  // Read back, nothing on it yet is not a refusal: the switch may still be going.
+  return o.kind === 'refused' ? { ...o, kind: 'unsure', line: outcomeLine('unsure', label, o.reason) } : o
+}
+
+/**
+ * ent#1419: the read-back has stood still (nothing restarting, the same agents
+ * off it) for a while, so the switch is over. None moved onto it: the plain
+ * failure, with what the request itself said when there is one. Some did:
+ * the read-back's own partial outcome.
+ */
+export function stalledOutcome(seen, label, failed = '') {
+  if (seen.onIt.length) return readBackOutcome(seen, label)
+  const reason = `${failed ? `${failed.replace(/, so it may not have been made\.$/, '.')} ` : ''}None of them was switched.`
+  return { kind: 'refused', reason, line: outcomeLine('refused', label, reason) }
 }
 
 const TOOL_NAME = /^[a-z0-9_]{2,80}$/
@@ -641,7 +712,7 @@ export function cardLabel(card, fleet, { firstSession = false } = {}) {
 }
 
 /** The line under a card's title. Every change to an agent runs as the person. */
-export function cardNote(card, { firstSession = false, fleet = [] } = {}) {
+export function cardNote(card, { firstSession = false, fleet = [], brain = null, chief = null } = {}) {
   if (card.action === 'job') return "Each agent is made with the standard tools and checked. This takes a few minutes. Keep talking or close this panel: I'll come back when they're ready."
   if (card.action === 'run') return "Running on the agent. Keep talking or close this panel: I'll come back with the result."
   if (card.action === 'choice') return ''
@@ -656,7 +727,18 @@ export function cardNote(card, { firstSession = false, fleet = [] } = {}) {
     return `The assistant cannot see what you type. It is stored on ${credentialWhere(card)} as ${card.name}, and the assistant is only told whether it was provided.`
   }
   if (card.action === 'use-claude') {
-    return 'Switches only these agents, as you. A running one restarts, which takes about a minute. Nothing else changes.'
+    // ent#1408: the company brain on the card is said for what it is.
+    // ent#1416: so is the Chief of Staff, when it is on the card too.
+    const hasBrain = Boolean(brain && card.agents.includes(brain))
+    const hasChief = Boolean(chief && card.agents.includes(chief))
+    const why = hasBrain && hasChief
+      ? ` ${chief} and ${brain} are the chief of staff and the company brain this instance came with, so they run on the same Claude.`
+      : hasBrain
+        ? ` ${brain} is the company brain this instance came with, so it runs on the same Claude.`
+        : hasChief
+          ? ` ${chief} is the chief of staff this instance came with, so it runs on the same Claude.`
+          : ''
+    return `Switches only these agents, as you.${why} A running one restarts, which takes about a minute. Nothing else changes.`
   }
   if (card.action === 'upgrade') return "A larger allowance and bigger teams. We email a code to this instance's registered address to confirm."
   return CARD_ACTIONS[card.action]?.note || 'Runs as you, not as the assistant.'

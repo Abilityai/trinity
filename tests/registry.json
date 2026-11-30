@@ -12,6 +12,17 @@
       "description": "#4173: through the real schedules, chat and fan-out routers, the real get_current_user, a real agent key and real execution rows on SQLite: an agent key acting in a running turn for a visitor, a shared person, a Workspace or a room participant reads by id that turn's own row and the runs it started (detail, log, the stream fence, the fan-out batch), also on an agent the person cannot open, and a wake reads the runs of the turn it continues; an owner turn's id, a finished, foreign or missing id, the link without the source agent, another running share turn's runs, a continuation with NO_SINGLE_ORIGIN or an unfollowable root, and a wake of the owner's turn that rates share only by failing closed, open nothing; lists and terminate keep their rule; a granted read keeps the narrowed-read marker and is logged; a hidden row, a near-miss and a missing id answer the same status, body, headers and query count; the fan-out SQL arm needs a scope and a link, through the database facade; an AST guard holds the callers to the four by-id readers."
     },
     {
+      "file": "unit/test_4410_scheduler_restart_follows_inflight.py",
+      "feature": "#4410",
+      "added": "2026-11-27",
+      "categories": [
+        "scheduler",
+        "reliability",
+        "unit"
+      ],
+      "description": "#4410: two SchedulerService objects over one SQLite database and one Redis hash stand for a restart. A run that fails, succeeds or is still going while the scheduler is down gets its retry or validation from the real poll loop after boot; the poll budget and agent survive; initialize() runs the recovery and a failing recovery does not stop boot; a poll that ends forgets the run and a cancelled one keeps it; a Redis fault does not stop a run being followed; pending_retry rows, missing rows and unreadable records are handled; the database fallback takes only running or queued rows a cron fire or a retry created."
+    },
+    {
       "file": "unit/test_ent978_narrowed_read_marker.py",
       "feature": "trinity-enterprise#978",
       "added": "2026-11-24",
@@ -10062,6 +10073,293 @@
         "security"
       ],
       "description": "trinity-enterprise#978 items 2-5. (2) Gemini CLI, Codex and Claude Code answer a turn check that could not ask the platform with a 502 typed turn_check_unavailable, never a 503; the async record names it (its own terminal_reason, not empty_result; trinity#4778) and the pull record carries it; the code is in the execution vocabulary and the pull taxonomy; no subscription walk reads it, on the sync push, /chat (answered 502) or the pull sink, and an older image's 503 with the agent's sentence is recognised (anchored marker, pinned against the producer, mirrored in the scheduler classifier); the Workspace says send it again (agent_unavailable, retryable, fixed words). (3) TURN_REFUSED only from a typed turn_refused body on both paths; a bare 403 is not one. (4) visitor_shell is off and logged when the setting cannot be read (read error, broken JSON through get_guardrails_config(strict=True), a non-object, a non-boolean), through the real database facade; a missing setting keeps the default. (5) CLAUDE.md, CLAUDE.local.md, AGENTS.md and GEMINI.md at any depth are instructions: owner tier to write or delete, flagged for the share tier, instructions.manage for an agent key; template.yaml and lookalikes stay ordinary."
+    },
+    {
+      "file": "unit/test_ent1403_sharing_on_at_registration.py",
+      "feature": "trinity-enterprise#1403",
+      "added": "2026-11-27",
+      "categories": [
+        "backend",
+        "unit"
+      ],
+      "description": "POST /api/setup/admin-password with registration terms that carry usage_sharing_on_accept: true switches usage sharing on through set_consent (Settings reads it on, the first-run step's flag is on, a backfill share is scheduled, one telemetry_sharing_consent audit line naming via=registration_terms); never after a refusal on record (switched off, on-then-off, Don't ask again) or under the kill switch; an install already sharing is left alone; terms without the flag (or a non-True value), no provider and the instance-ID form are unchanged; a failing switch or audit never fails setup."
+    },
+    {
+      "file": "unit/test_ent1408_brain_on_claude.py",
+      "feature": "trinity-enterprise#1408",
+      "added": "2026-11-27",
+      "categories": [
+        "unit",
+        "backend",
+        "onboarding",
+        "subscriptions"
+      ],
+      "description": "trinity-enterprise#1408 backend: GET /api/onboarding/first-run names the seeded company brain (brain_agent: Cornelius when the caller sees it, never an example) and FirstRunState keeps it; a run that fails auth on an agent with no Claude credential (no subscription, the platform key in use, none held) carries one next-step sentence after the agent's own error, within the first 300 characters, driven through execute_task's real failure path; an agent on a subscription, the instance key or its own key gets none."
+    },
+    {
+      "file": "../src/frontend/tests/unit/assistantBrainOnClaude1408.mount.spec.js",
+      "feature": "trinity-enterprise#1408",
+      "added": "2026-11-27",
+      "categories": [
+        "unit",
+        "frontend",
+        "assistant"
+      ],
+      "description": "trinity-enterprise#1408, mounted: when the person connects Claude in the first session the line told to the assistant names the seeded Cornelius with their own agent and never the other examples; the switch card names Cornelius with their own agent and says it is the company brain, adding it when the assistant named only theirs and dropping an example it named; the confirm switches both. Cornelius already on it, an instance naming no brain, or a later session: the card is the assistant's, as before."
+    },
+    {
+      "file": "unit/test_ent1416_core_agents_seed.py",
+      "feature": "trinity-enterprise#1416",
+      "added": "2026-11-27",
+      "categories": [
+        "backend",
+        "unit"
+      ],
+      "description": "A fresh install seeds the Company Brain (cornelius) and the Chief of Staff (corbin, github:Abilityai/corbin, pull-only, 2g ceiling) through the real seeders and first-run orchestrator, groups them (dept-headquarters, reports-to-corbin) and grants corbin -> cornelius on the creating pass only; no Acme fleet unless TRINITY_DEFAULT_SYSTEM_MANIFEST names one; a Chief of Staff miss leaves the Brain, alerts, and retries once without duplicating; an install seeded under an earlier version gets no new agent; the create path caps memory before staging; first-run state names core_agents. An install seeded with the Acme fleet before the change keeps those agents as examples (names derived from the bundled manifest; the stored record holds a count); first-run state carries fresh_install from the persisted verdict; routers/agents.py declares its # mcp: surface."
+    },
+    {
+      "file": "../src/frontend/tests/unit/gridFirstLoad1416.spec.js",
+      "feature": "trinity-enterprise#1416",
+      "added": "2026-11-27",
+      "categories": [
+        "unit",
+        "frontend",
+        "grid"
+      ],
+      "description": "firstLoadLayout: core pair stacked (Chief of Staff above the Brain) under one zone with the reports-to line, system agent one column apart, info tiles in one row directly above, a built agent next to the pair, core group first even beside a larger department."
+    },
+    {
+      "file": "../src/frontend/tests/unit/fleetGridFirstLoad1416.spec.js",
+      "feature": "trinity-enterprise#1416",
+      "added": "2026-11-27",
+      "categories": [
+        "unit",
+        "frontend",
+        "grid"
+      ],
+      "description": "fleetGrid store: with nothing saved the board is automatic and writes nothing; the first gesture saves it and the saved layout then wins; a server or per-user record is never re-arranged."
+    },
+    {
+      "file": "../src/frontend/tests/unit/fleetGridFirstLoad1416.mount.spec.js",
+      "feature": "trinity-enterprise#1416",
+      "added": "2026-11-27",
+      "categories": [
+        "unit",
+        "frontend",
+        "grid"
+      ],
+      "description": "Mounted FleetGrid: hands the store its first-load arrangement in the first-run store's core order, writes no layout, places a built agent next to the pair, re-fits on canvas resize until the person zooms. Only a fresh install (first-run fresh_install) gets it: an existing install with nothing saved keeps the old default placement, and nothing is placed or saved until the first-run read lands."
+    },
+    {
+      "file": "../src/frontend/tests/unit/dashboardCoreAgents1416.mount.spec.js",
+      "feature": "trinity-enterprise#1416",
+      "added": "2026-11-27",
+      "categories": [
+        "unit",
+        "frontend",
+        "assistant"
+      ],
+      "description": "Mounted Dashboard: core_agents from the first-run read are never hidden as examples, still count as seeded, and the assistant is told about them; examplesToHide/examplesOutOfSight/coreTeamSentence rules."
+    },
+    {
+      "file": "../src/frontend/tests/unit/assistantChiefOnClaude1416.mount.spec.js",
+      "feature": "trinity-enterprise#1416",
+      "added": "2026-11-27",
+      "categories": [
+        "unit",
+        "frontend",
+        "assistant"
+      ],
+      "description": "Mounted AssistantWidget: after Connect Claude in the first session the Chief of Staff joins the brain on the same use-claude card, with the note; already on it or absent, it is not added."
+    },
+    {
+      "file": "unit/test_ent1414_pull_keeps_notes.py",
+      "feature": "trinity-enterprise#1414",
+      "added": "2026-11-27",
+      "categories": [
+        "agent-server",
+        "git",
+        "unit"
+      ],
+      "description": "trinity-enterprise#1414: on real repos through the real pull route, a clean Pull on a workspace with uncommitted edits and untracked notes takes the template update and keeps every edit (merged on other lines; the person's whole file kept and named when both changed the same lines, including a file the update deleted); an update that would overwrite a person's file is refused naming it with nothing changed; git status reports incoming_files and incoming_overlap."
+    },
+    {
+      "file": "../src/frontend/tests/unit/networkSocketOpenResync1416.spec.js",
+      "feature": "trinity-enterprise#1416",
+      "added": "2026-11-27",
+      "categories": [
+        "unit",
+        "frontend",
+        "websocket"
+      ],
+      "description": "Network store: a socket opened with no replay cursor re-reads the agent list once, so a tag edited between the mount read and the socket opening is not lost; a reconnect carrying last-event-id does not re-read."
+    },
+    {
+      "file": "../src/frontend/tests/unit/firstRunInstallKind1416.spec.js",
+      "feature": "trinity-enterprise#1416",
+      "added": "2026-11-27",
+      "categories": [
+        "unit",
+        "frontend"
+      ],
+      "description": "First-run store: a forced re-read answering fresh_install null keeps a known install kind; a re-read that knows it still updates it."
+    },
+    {
+      "file": "unit/test_ent1409_brain_state.py",
+      "feature": "trinity-enterprise#1409",
+      "added": "2026-11-27",
+      "categories": [
+        "unit",
+        "backend",
+        "onboarding"
+      ],
+      "description": "trinity-enterprise#1409 backend: GET /api/onboarding/brain says where the company brain stands — absent (no Cornelius the caller can see), not_set_up (no ~/.trinity-bootstrap.done), ready with the person's notes counted (template scaffold excluded), or unknown when the agent cannot be read (never not_set_up). Driven through the shipped agent-server files router over the template's real Brain/ layout (no error logged on the agent); the route is person-only (an agent key gets 403)."
+    },
+    {
+      "file": "../src/frontend/tests/unit/assistantCompanyBrain1409.mount.spec.js",
+      "feature": "trinity-enterprise#1409",
+      "added": "2026-11-27",
+      "categories": [
+        "unit",
+        "frontend",
+        "assistant"
+      ],
+      "description": "trinity-enterprise#1409, mounted: after the first result only, one card introduces the team the instance came with ('Already on your team: Corbin, your Chief of Staff; and Cornelius, your company brain'); a 'Not now' never comes back; a deleted brain leaves only the Chief of Staff, neither offers nothing, no Chief of Staff offers the brain alone; an unreadable brain says so; accepting runs /first-run --empty with no command typed, follows the run and ends with the note count, where documents go and how to start the Chief of Staff (name, then a transcript or an email); the turn context carries the brain's state."
+    },
+    {
+      "file": "../src/frontend/tests/unit/assistantOpeningCore1419.mount.spec.js",
+      "feature": "trinity-enterprise#1419",
+      "added": "2026-11-28",
+      "categories": [
+        "unit",
+        "frontend",
+        "assistant"
+      ],
+      "description": "Mounted AssistantWidget, assistant-led first session: the opening names the Chief of Staff and Company Brain already on the Grid in one line before its question, and is rewritten when a core agent arrives after it."
+    },
+    {
+      "file": "../src/frontend/tests/unit/assistantUseClaudeRestart1419.mount.spec.js",
+      "feature": "trinity-enterprise#1419",
+      "added": "2026-11-28",
+      "categories": [
+        "unit",
+        "frontend",
+        "assistant"
+      ],
+      "description": "Mounted AssistantWidget: the use-claude switch gets a 5-minute timeout, shows progress with nothing to press, reads a lost answer back from /credential/agents, and after a reload is followed to done, never offered or sent again; any read-back card is shown done after a reload when it took."
+    },
+    {
+      "file": "../src/frontend/tests/unit/fleetGridFirstSeconds1419.mount.spec.js",
+      "feature": "trinity-enterprise#1419",
+      "added": "2026-11-28",
+      "categories": [
+        "unit",
+        "frontend",
+        "grid"
+      ],
+      "description": "Mounted FleetGrid on a fresh install: no department banner while only the seeded agents are there, one of the core pair is held back (with a note) until the other lands, at most 30 s and never again once the pair was seen together."
+    },
+    {
+      "file": "../src/frontend/tests/unit/privateAccess1420.mount.spec.js",
+      "feature": "trinity-enterprise#1420",
+      "added": "2026-11-28",
+      "categories": [
+        "unit",
+        "frontend",
+        "assistant"
+      ],
+      "description": "trinity-enterprise#1420 frontend: the make-private offer after the first result (once; a no kept; not on a non-self-serve instance or when the gateway has no private access), the in-use warning, the steps read from the record, close unavailable until the check passed, the invitation never kept or sent to the assistant, the nav mark while closed, reopen in Settings."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_1420_private_access.py",
+      "feature": "trinity-enterprise#1420",
+      "added": "2026-11-28",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise",
+        "assistant"
+      ],
+      "description": "trinity-enterprise#1420 backend: private-access routes over the gateway's record — offered only on a self-serve instance, read live with nothing kept, refusals by name, the invitation once with no-store and never logged, the connection check through detect_tailnet_visit, the instance-admin gate on every route, the in-use counts."
+    },
+    {
+      "file": "unit/test_ent1421_external_access_mark.py",
+      "feature": "trinity-enterprise#1421",
+      "added": "2026-11-28",
+      "categories": [
+        "unit",
+        "backend",
+        "settings"
+      ],
+      "description": "trinity-enterprise#1421 OSS: External MCP access names the feature that set it (set_by) and the one an admin's Clear declined (declined_by); an admin's PUT clears the mark, their Clear of a feature's value leaves a decline; the generic catch-all refuses the switch and the mark on PUT and DELETE."
+    },
+    {
+      "file": "../src/frontend/tests/unit/ownAgent1421.mount.spec.js",
+      "feature": "trinity-enterprise#1421",
+      "added": "2026-11-28",
+      "categories": [
+        "unit",
+        "frontend",
+        "assistant"
+      ],
+      "description": "trinity-enterprise#1421 frontend: the local-move card unchanged off self-serve; recommends private first on a public self-serve instance; no outside-access step once closed unless an admin turned it off; the closed door offers it as Connect your own agent; reopen says agent access goes off first."
+    },
+    {
+      "file": "../src/frontend/tests/unit/mcpKeysSetBy1421.mount.spec.js",
+      "feature": "trinity-enterprise#1421",
+      "added": "2026-11-28",
+      "categories": [
+        "unit",
+        "frontend",
+        "settings"
+      ],
+      "description": "trinity-enterprise#1421 frontend: Settings → MCP Keys names private access when it turned External MCP access on, and after an admin's Clear says it will not turn it on again; an admin's own value reads as before."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_1421_agent_access.py",
+      "feature": "trinity-enterprise#1421",
+      "added": "2026-11-28",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise",
+        "assistant"
+      ],
+      "description": "trinity-enterprise#1421 backend: External MCP access follows the private-access record — on while closed where nobody chose (no row, no MCP_EXTERNAL_ACCESS value, no decline), an admin's setting never touched, a half-finished write healed on the next read, off before the gateway is asked to reopen, a background check (leased, ~1/min) turns it off after a console reopen, the feature's own writes audited, and no three-step sequence leaves the door open with access on because of this feature."
+    },
+    {
+      "file": "unit/test_4412_agent_server_is_container_lifetime.py",
+      "feature": "#4412",
+      "added": "2026-11-27",
+      "categories": [
+        "agent-runtime",
+        "reliability",
+        "unit"
+      ],
+      "description": "#4412: the block of startup.sh that starts the agent server and the block that ends the script are run under bash with a stand-in server: a server that dies, exits cleanly, never starts or is killed ends the script non-zero with its code; the script stays up while the server runs; steps after the start still run; without the server the container is kept alive and no server is started. The Dockerfile's single HEALTHCHECK command is run under sh with a stand-in curl: healthy when the server answers, unhealthy when it does not, follows AGENT_SERVER_PORT, healthy without probing when no server is started, fails on HTTP errors, and its time limit sits inside Docker's."
+    },
+    {
+      "file": "unit/test_ent1367_reraised_alert.py",
+      "feature": "trinity-enterprise#1367",
+      "added": "2026-11-26",
+      "categories": [
+        "backend",
+        "operator-queue",
+        "database",
+        "unit"
+      ],
+      "description": "A re-raised alert keeps its age and its history: an agent's alert replacing its own pending alert carries first_raised_at and raise_count in the replace's transaction (both schema tracks; nothing on a rollback, a replay, a question or an approval); a chain raised before the columns is counted by a bounded walk of the replaces links that stops at another agent's row, a non-alert, a broken back-link, a deleted row and a loop; the queue list, the aging bound and the agent's pending line read the first raise while the cursor walk stays newest first on the latest; a repeat to the same people in the same room at no higher priority sends no new-ask trigger and posts no room line, and a higher priority, another person, another room or a changed title in a room announces as ever; machine keys and the Workspace projection carry both fields and the replaced ask stays unnamed to a viewer who could not see it. Real per-process SQLite, the real sink and the room's real ending observer. No Docker, no network."
+    },
+    {
+      "file": "../src/frontend/tests/unit/reraisedAlert.mount.spec.js",
+      "feature": "trinity-enterprise#1367",
+      "added": "2026-11-26",
+      "categories": [
+        "frontend",
+        "unit",
+        "operator-queue"
+      ],
+      "description": "The raised line, mounted: 'raised N times · first raised 3d ago' on the Operating Room card for a pending alert raised more than once (a platform alert keeps its seen line), the Workspace Inbox row's own line under the badge row (never inside it, whatever badges the row carries, in the place of 'Replaces' and with no visible link; a row with no raise has no extra line), and the ask card's line beside 'Replaces'; the Operating Room order and the Inbox urgency order read the first raise, the Inbox newest-first order keeps the latest."
     }
   ]
 }
