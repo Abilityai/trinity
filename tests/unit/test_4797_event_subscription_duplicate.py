@@ -53,6 +53,7 @@ def _create_through_route(ops):
         )
 
 
+@pytest.mark.requires_postgres
 def test_4797_duplicate_is_409_on_a_real_database(db_backend):  # noqa: F811
     from fastapi import HTTPException
 
