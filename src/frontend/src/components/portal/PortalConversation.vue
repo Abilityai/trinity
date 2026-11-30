@@ -1081,7 +1081,7 @@ import { directEscapeAction, shouldCancelOnEscape, shouldEndCallOnEscape, restor
 // component is the dispatcher over them and the composable.
 import DirectCallStage from './DirectCallStage.vue'
 import { useDirectVoiceSession } from '../../composables/useDirectVoiceSession'
-import { callButtons, cardOutcome, optionForAnswer } from './portalDirectCall'
+import { callButtons, cardOutcome, optionForAnswer, voiceMayAnswer } from './portalDirectCall'
 import VoiceOverlay from '../chat/VoiceOverlay.vue'
 import { useVoiceSession } from '../../composables/useVoiceSession'
 import {
@@ -3587,7 +3587,9 @@ watch(
       if (outcome) direct.askAnswered(waiting.id, outcome)
       return
     }
-    const next = chatTurnAskList.value.find((a) => a.status === 'pending' && !pendingAsksPrompted.has(a.id))
+    // trinity-enterprise#1437: an ask whose answer runs with owner-level access stays on its card.
+    const next = chatTurnAskList.value.find((a) => a.status === 'pending' && !pendingAsksPrompted.has(a.id)
+      && voiceMayAnswer(a))
     if (next) { pendingAsksPrompted.add(next.id); direct.promptAsk(next) }
   },
 )

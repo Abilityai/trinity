@@ -672,6 +672,14 @@ async def _terminal_side_effects(execution_id: Optional[str]) -> None:
         await maybe_wake_caller(execution_id)
     except Exception as e:  # noqa: BLE001
         logger.warning("[ent#1102] caller wake failed for %s: %s", execution_id, e)
+    try:
+        # trinity-enterprise#1437: an approval's run posts its reply to the
+        # person who asked. An id test for every other execution, no read.
+        from services.approver_run_service import report_on_terminal as report_approved_run
+
+        await report_approved_run(execution_id)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[ent#1437] approved-run report failed for %s: %s", execution_id, e)
 
 
 def _spawn_named(tag: str, coro: "Any") -> None:

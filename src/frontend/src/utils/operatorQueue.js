@@ -753,6 +753,44 @@ export function proposalRows(proposal) {
   }))
 }
 
+/**
+ * trinity-enterprise#1437 — what an owner's or admin's answer to a pending ask
+ * will do, said on the card BEFORE they answer. The platform computes it per
+ * viewer (`approval_run`, person rows only): `approver` — choosing the named
+ * option runs the proposed action once, in a new turn with owner-level access;
+ * `limited` — no answer runs it with that access; `no_wake` — the agent is not
+ * woken by answers at all. One rule for Operations, `/m` and the Workspace
+ * Inbox; null when there is nothing to say. Every value interpolates as text.
+ */
+export function approvalRunNotice(item) {
+  const run = item?.approval_run
+  if (!run || typeof run !== 'object' || item.status !== 'pending') return null
+  if (run.code === 'approver' && typeof run.option === 'string' && run.option) {
+    const source = typeof run.source === 'string' && run.source ? run.source : 'the person who asked'
+    const reply = run.reply
+      ? `The agent's reply is posted to ${source}.`
+      : `It came from ${source}; nothing is posted back there.`
+    return `Choosing “${run.option}” runs the proposed action once, in a new turn with owner-level ` +
+      `access; a note you add goes with it. ${reply} Any other answer, or an instruction typed ` +
+      'instead of choosing, does not run it with that access.'
+  }
+  if (run.code === 'limited') {
+    return 'Your answer goes back to the agent without owner-level access: it cannot run shell ' +
+      'commands for this. To have it done with that access, message the agent yourself.'
+  }
+  if (run.code === 'no_wake') {
+    return 'This agent is not woken by answers, so approving will not run the proposed action now. ' +
+      'The agent reads your answer on its next run.'
+  }
+  return null
+}
+
+/** Whether choosing `option` runs the proposed action with owner-level access (#1437). */
+export function approvalRunLifts(item, option) {
+  const run = item?.approval_run
+  return !!run && run.code === 'approver' && typeof option === 'string' && option === run.option
+}
+
 /** `POST /api/operator-queue/bulk-cancel` takes at most this many ids (`models.BulkCancelRequest`). */
 export const BULK_CANCEL_MAX_IDS = 500
 

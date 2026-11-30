@@ -73,6 +73,11 @@ browser send() ─▶ POST …/chat/stream {voice_call_id: vd_…} ◀──┘ 
    the prompt's playback ended is posted by the browser via `store.answerAsk` — the person's
    route — then `ask_followup`. Anything longer is the next turn and the ask stays open. A card
    click gets the same follow-up. The approved run is spoken only if it is the caller's own.
+   An approval whose yes would run its proposed action with owner-level access
+   (`approval_run.code === 'approver'`, trinity-enterprise#1437) is never read aloud or
+   answered by voice (`portalDirectCall.voiceMayAnswer`, read by the prompt filter and by
+   `optionForAnswer`): the spoken prompt carries only the title, so that decision is made on
+   the card, where the action is shown.
 8. **End.** `persist_direct_call_end` writes one `Direct call · N min` label row (none for a
    call with no turns); `saved` tells the browser to reload once any running turn has landed.
    The thread folds the call's rows into one block (`groupVoiceBlocks`, `liveCallId` keeps them

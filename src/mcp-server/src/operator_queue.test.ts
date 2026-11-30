@@ -581,6 +581,21 @@ describe("trinity-enterprise#1367 a re-raised alert's history", () => {
     }
   });
 
+  it("names approval_run where a key reads or answers an ask, and where an agent raises one (trinity-enterprise#1437)", () => {
+    // A person's key answers with no card: the tool text IS the card there.
+    for (const t of [tools.listOperatorQueue, tools.getOperatorQueueItem, tools.respondToOperatorQueue]) {
+      assert.ok(t.description.includes("approval_run"), t.name);
+      assert.ok(t.description.includes("owner-level access"), t.name);
+      assert.ok(t.description.length <= 2048, `${t.name} description is ${t.description.length} characters`);
+    }
+    // The agent learns it from its receipt; the tool description stays at its cap.
+    const requestId = (tools.askOperator.parameters as any).shape.request_id.description as string;
+    for (const word of ["approval_run", "approver", "limited", "approval_run_reason", "FIRST option"]) {
+      assert.ok(requestId.includes(word), word);
+    }
+    assert.ok(tools.askOperator.description.length <= 1800);
+  });
+
   it("the replaces parameter says a repeated alert keeps its age and stays quiet", () => {
     const param = (tools.askOperator.parameters as any).shape.replaces.description as string;
     assert.ok(param.includes("first raised"));
