@@ -67,7 +67,8 @@ from .fork_to_own import (
     saved_token_needs_a_session,
 )
 from . import snapshot_import
-from .helpers import validate_base_image, is_claude_runtime, template_runtime, validate_runtime, validate_runtime_model
+from .helpers import validate_base_image, is_claude_runtime, validate_runtime, validate_runtime_model
+from utils.template_runtime import template_runtime
 from .lifecycle import RESTRICTED_CAPABILITIES, FULL_CAPABILITIES
 from .capabilities import (
     AGENT_TMPFS_MOUNT,

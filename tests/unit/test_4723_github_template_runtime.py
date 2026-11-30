@@ -8,7 +8,7 @@ on the CLI default while its backend turns ran on the declared model, and
 container recovery (which did read the block) could bring the same agent back on
 a different runtime.
 
-One reader, `helpers.template_runtime`, now serves the `local:` create, the
+One reader, `utils/template_runtime.py::template_runtime`, now serves the `local:` create, the
 `github:` create (its copy variant too) and recovery. The create tests below run
 the real `_resolve_template` and read the result off the container environment
 `_build_base_env` produces.
@@ -132,7 +132,7 @@ def _validated(crud, config):
     ([], (None, None)),
 ])
 def test_what_a_template_declares(template, expected):
-    from services.agent_service.helpers import template_runtime
+    from utils.template_runtime import template_runtime
 
     assert template_runtime(template) == expected
 
