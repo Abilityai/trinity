@@ -2,8 +2,15 @@
   <!-- Health reports to your assistant (trinity-enterprise#1428): shown only when the instance offers them -->
   <div v-if="watch.report" class="space-y-2" data-testid="watch-report-line">
     <p class="text-xs text-gray-500 dark:text-gray-400">
-      Health reports to your assistant continue when usage sharing is off. They hold
-      states and counts only: no conversation text, file content or secret values.
+      <template v-if="watch.report.sending">
+        Health reports to your assistant are sent to {{ receiver }} and continue when usage sharing is off.
+      </template>
+      <template v-else>
+        Health reports to your assistant are not being sent now. If your assistant turns them on, they
+        go to {{ receiver }}, whether usage sharing is on or off.
+      </template>
+      They hold states, counts, and the names of your agents and schedules: no conversation text,
+      file content or secret values.
       Setting <code class="text-xs">DO_NOT_TRACK</code> on this instance stops them.
     </p>
     <details class="rounded-md border border-gray-200 dark:border-gray-750" data-testid="watch-report-contents">
@@ -20,10 +27,16 @@
 <script setup>
 import { computed, onMounted } from 'vue'
 import { useAssistantWatchStore } from '../../stores/assistantWatch'
+import { receiverLabel } from '../onboarding/telemetryConsent'
 
 const watch = useAssistantWatchStore()
+// Named as the usage-sharing line names its receiver: the origin, or "an unknown receiver".
+const receiver = computed(() => receiverLabel(watch.report?.receiver))
 // Built by the instance, not sent: exactly what a report would hold now.
-const reportText = computed(() => JSON.stringify(watch.report?.report ?? null, null, 2))
+const reportText = computed(() => {
+  const report = watch.report?.report
+  return report ? JSON.stringify(report, null, 2) : 'The report could not be built just now.'
+})
 
 onMounted(() => { watch.loadReport() })
 </script>

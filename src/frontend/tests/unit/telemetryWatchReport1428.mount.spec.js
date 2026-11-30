@@ -31,14 +31,17 @@ async function render(report) {
 beforeEach(() => { setActivePinia(createPinia()); vi.clearAllMocks() })
 afterEach(() => { w?.unmount(); w = null; document.body.innerHTML = '' })
 
+const lineText = () => w.find('[data-testid="watch-report-line"]').text().replace(/\s+/g, ' ')
+const panelText = () => w.text().replace(/\s+/g, ' ')
+
 describe('health report line next to usage sharing', () => {
-  it('says plainly what continues, what it holds and how to stop it, and shows the report', async () => {
-    await render({ offered: true, sending: true, report: { v: 1, agents: [{ name: 'issue-digest', state: 'running' }] } })
-    const line = w.find('[data-testid="watch-report-line"]')
-    expect(line.exists()).toBe(true)
-    const text = line.text().replace(/\s+/g, ' ')
+  it('while sending: says reports continue, names the receiver, what they hold and how to stop them', async () => {
+    await render({ offered: true, sending: true, receiver: 'https://gateway.example',
+      report: { v: 1, agents: [{ name: 'issue-digest', state: 'running' }] } })
+    const text = lineText()
+    expect(text).toMatch(/sent to https:\/\/gateway\.example/)
     expect(text).toMatch(/continue when usage sharing is off/i)
-    expect(text).toMatch(/states and counts only/i)
+    expect(text).toMatch(/states, counts, and the names of your agents and schedules/i)
     expect(text).toMatch(/no conversation text, file content or secret values/i)
     expect(text).toMatch(/DO_NOT_TRACK/)
     const details = w.find('[data-testid="watch-report-contents"]')
@@ -46,8 +49,44 @@ describe('health report line next to usage sharing', () => {
     expect(details.find('pre').text()).toContain('"issue-digest"')
   })
 
+  it('while not sending: never says reports continue, and still names where they would go', async () => {
+    await render({ offered: true, sending: false, receiver: 'https://gateway.example', report: { v: 1, agents: [] } })
+    const text = lineText()
+    expect(text).not.toMatch(/continue/i)
+    expect(text).toMatch(/not being sent/i)
+    expect(text).toMatch(/https:\/\/gateway\.example/)
+  })
+
+  it('an unrecorded receiver is named as the panel names one, never "null"', async () => {
+    await render({ offered: true, sending: true, receiver: null, report: null })
+    expect(lineText()).toMatch(/sent to an unknown receiver/)
+    const shown = w.find('[data-testid="watch-report-contents"] pre').text()
+    expect(shown).not.toMatch(/null|undefined/)
+    expect(shown).toMatch(/could not be built/i)
+    expect(panelText()).not.toMatch(/\bnull\b|undefined/)
+  })
+
+  it('with usage sharing off, the panel never says nothing leaves the box or that there is no egress', async () => {
+    await render({ offered: true, sending: true, receiver: 'https://gateway.example', report: { v: 1, agents: [] } })
+    const text = panelText()
+    expect(text).toMatch(/Currently off/)
+    expect(text).not.toMatch(/no egress|nothing leaves the box|egress stops/i)
+  })
+
+  it('the disabled-by-configuration banner does not claim nothing leaves the box', async () => {
+    api.get.mockImplementation(async (url) => (url === REPORT
+      ? { data: { offered: true, sending: true, receiver: 'https://gateway.example', report: { v: 1, agents: [] } } }
+      : { data: { enabled: false, hard_disabled: true, recent_sends: [] } }))
+    w = mount(TelemetrySharingPanel, { attachTo: document.body })
+    await flushPromises()
+    const text = panelText()
+    expect(text).toMatch(/Sharing is disabled by configuration/)
+    expect(text).not.toMatch(/nothing leaves the box|no egress/i)
+    expect(text).toMatch(/no usage data is sent/i)
+  })
+
   it.each([
-    ['not offered', { offered: false, sending: false, report: null }],
+    ['not offered', { offered: false, sending: false, report: null, receiver: null }],
     ['a failed read', Object.assign(new Error('x'), { response: { status: 404 } })],
   ])('shows nothing new for %s', async (_label, report) => {
     await render(report)
