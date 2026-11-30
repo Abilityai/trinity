@@ -695,6 +695,26 @@ def test_a_planted_link_at_the_turn_path_is_replaced(tmp_path, monkeypatch):
     assert (elsewhere / "opencode" / "plugin" / "x.js").exists(), "the link's target is left alone"
 
 
+@pytest.mark.parametrize("execution_id", ["..", "."])
+def test_an_id_that_names_the_turns_root_or_above_is_refused_and_removes_nothing(
+    tmp_path, monkeypatch, execution_id
+):
+    """The containment check runs before anything at the turn path is removed,
+    so an id that reduces to the turns root itself, or its parent, is refused
+    with the OpenCode root and everything in it left in place."""
+    root = tmp_path / "oc"
+    monkeypatch.setattr(opencode_runtime, "_opencode_root", lambda: str(root))
+    monkeypatch.setattr(opencode_runtime, "_SEEDED_PROVIDER_DIR", str(tmp_path / "seed"))
+    monkeypatch.setattr(opencode_runtime, "apply_mcp_config", lambda config: None)
+    (root / "turns" / "exec-other").mkdir(parents=True)
+    (root / "SENTINEL").write_text("kept")
+    (root / "turns" / "exec-other" / "SENTINEL").write_text("kept")
+    with pytest.raises(ValueError, match="escapes the OpenCode turns root"):
+        opencode_runtime._prepare_turn_config(execution_id, None, None, env={}, read_only=False)
+    assert (root / "SENTINEL").read_text() == "kept"
+    assert (root / "turns" / "exec-other" / "SENTINEL").read_text() == "kept"
+
+
 def test_the_provider_tree_comes_from_the_image_seed(tmp_path, monkeypatch):
     seed = tmp_path / "seed"
     (seed / "node_modules" / "pkg").mkdir(parents=True)

@@ -706,8 +706,10 @@ def images_deliverable(
 def _safe_token(execution_id: str) -> str:
     """Filesystem-safe token. ``execution_id`` is system-generated today, but a
     path is never built from it unguarded (the Codex ``_safe_result_token``
-    precedent): reduce to a basename and a conservative charset so a '/' or
-    '..' cannot escape the turn root."""
+    precedent): reduce to a basename and a conservative charset so a '/'
+    cannot reach past one path segment. The token can still be ``.`` or
+    ``..``, which name the turns root or its parent; the containment check in
+    ``_prepare_turn_config`` refuses those before anything is removed."""
     token = re.sub(r"[^A-Za-z0-9_.-]", "_", os.path.basename(execution_id or ""))
     return token or "opencode"
 
@@ -715,8 +717,9 @@ def _safe_token(execution_id: str) -> str:
 def _ensure_within(base: str, path: str) -> str:
     """Resolve ``path`` and confirm it stays strictly inside ``base``; raise
     otherwise. Defense-in-depth at the turn root, the Codex ``_ensure_within``
-    precedent (CSO #1187 finding 2): ``_safe_token`` already leaves nothing
-    that can traverse, so this never trips in practice, but anchoring a
+    precedent (CSO #1187 finding 2): ``_safe_token`` leaves only ``.`` and
+    ``..`` able to step out of one segment, and the check before any removal
+    refuses those, so this never trips in practice, but anchoring a
     realpath containment check where the per-turn tree is rooted keeps the
     property local to the code that derives a path from ``execution_id`` —
     and is the normalise-then-``startswith`` shape static analysis recognises."""
