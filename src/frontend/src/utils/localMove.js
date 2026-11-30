@@ -14,8 +14,28 @@
  * `access` is what GET /api/settings/mcp-external-access answered: `true`
  * (on), `false` (off: an outside client is refused until an admin turns it on)
  * or `null` (could not be read: the step stays, worded as a check).
+ *
+ * `door` is where private access stands on a self-serve instance
+ * (trinity-enterprise#1421), from `localMoveDoor`: `'closed'` (Tailscale only:
+ * outside access came on with the door, so its step goes, unless an admin
+ * turned it off by hand), `'offer'` (public, private access on offer: making it
+ * private is recommended first, and the old way still follows) or null.
+ * `connectOnly` keeps the steps that connect and drops bringing agents in: the
+ * same card, offered by the closed door as "Connect your own agent".
  */
 export const MCP_KEYS_PATH = '/settings?tab=mcp-keys'
+export const PRIVATE_ACCESS_PATH = '/settings?tab=general#private-access'
+export const OWN_AGENT_TITLE = 'Connect your own agent'
+export const OWN_AGENT_NOTE = 'Claude Code, or any agent that speaks MCP, on a machine with Tailscale on. It signs in as you and can do what you can do here; keys, credentials and sharing stay in this browser.'
+
+const BEFORE_CLOSED = ['not_asked', 'asked', 'invited', 'accepted', 'proven']
+
+/** The door as the card reads it, from the private-access record, or null. */
+export function localMoveDoor(record) {
+  if (record?.state === 'closed') return 'closed'
+  if (record?.available === true && BEFORE_CLOSED.includes(record.state)) return 'offer'
+  return null
+}
 
 export const PLUGIN_COMMANDS = Object.freeze([
   '/plugin marketplace add abilityai/abilities',
@@ -24,9 +44,18 @@ export const PLUGIN_COMMANDS = Object.freeze([
   '/plugin install trinity@abilityai',
 ])
 
-export function localMoveSteps(address, access) {
+export function localMoveSteps(address, access, { door = null, connectOnly = false } = {}) {
   const steps = []
-  if (access !== true) {
+  if (door === 'offer') {
+    steps.push({
+      key: 'private',
+      title: 'Recommended: make this instance private first',
+      text: 'Then only your devices with Tailscale on reach it, and your Claude Code connects over Tailscale with no outside access to turn on. You can also carry on below without it.',
+      link: { label: 'Make it private', href: PRIVATE_ACCESS_PATH },
+    })
+  }
+  // Closed: outside access came on with the door, so an unread switch is taken as on.
+  if (access !== true && !(door === 'closed' && access !== false)) {
     steps.push({
       key: 'access',
       title: 'Let your Claude Code reach this instance',
@@ -48,6 +77,9 @@ export function localMoveSteps(address, access) {
       commands: ['/trinity:connect'],
       text: `When it asks for the address, give it ${address}. It emails a code to the address you sign in with here.`,
     },
+  )
+  if (connectOnly) return steps
+  steps.push(
     {
       key: 'analyse',
       title: 'Look at your agents',
