@@ -97,8 +97,12 @@
         </table>
       </div>
     </ChannelConfigDialog>
+    <!-- Mounted only while it asks. Both dialogs teleport to <body> at the same
+         z-index, so the one mounted later is on top; a confirm that is always
+         mounted sits UNDER the roster it was opened from and cannot be clicked. -->
     <ConfirmDialog
-      :visible="!!confirm"
+      v-if="confirm"
+      :visible="true"
       :title="confirm?.title"
       :message="confirm?.message || ''"
       :confirm-text="confirm?.confirmText"

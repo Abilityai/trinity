@@ -101,6 +101,23 @@ describe('client roster access controls (ent#21)', () => {
     w.unmount()
   })
 
+  it('the confirmation is on top of the roster it was opened from', async () => {
+    // Both are teleported to <body> at the same z-index, so document order is
+    // the stacking order. In a browser a confirm that came BEFORE the roster
+    // was covered by it: Cancel and Block could not be clicked.
+    const w = await render()
+    expect(dialog()).toBeNull()
+    await rowOf(w, '1004').findAll('button').find((b) => b.text() === 'Block').trigger('click')
+    await flushPromises()
+    const rosterOverlay = document.body.querySelector('[role="dialog"][aria-label="Client roster"]')
+    const confirmOverlay = dialog().closest('[role="dialog"]')
+    expect(rosterOverlay).not.toBeNull()
+    expect(confirmOverlay).not.toBe(rosterOverlay)
+    expect(
+      rosterOverlay.compareDocumentPosition(confirmOverlay) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+  })
+
   it('a cancelled Revoke sends nothing; a confirmed one posts revoke', async () => {
     const w = await render()
     const revoke = () => rowOf(w, 'alice').findAll('button').find((b) => b.text() === 'Revoke')
