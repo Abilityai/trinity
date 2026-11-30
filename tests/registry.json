@@ -21,6 +21,17 @@
       "description": "#4813: the fleet Executions list refreshes on a run's activity. The real store, fed the events the backend sends: a run's chat_start refreshes the open list at its start and at each end state; an agent_collaboration or schedule_end activity, another event type and a closed panel read nothing; socket refreshes are paced (a burst refreshes at once and once more when the 2 s window ends, the next event after a quiet window refreshes at once, a refresh still owed when the panel closes is dropped)."
     },
     {
+      "file": "unit/test_4671_template_reads_off_the_loop.py",
+      "feature": "#4671",
+      "added": "2026-11-30",
+      "categories": [
+        "backend",
+        "reliability",
+        "unit"
+      ],
+      "description": "#4671: the template reads that reach the network run off the event loop. Through the real templates router and the real crud._resolve_template: the catalog read, one GitHub template, one local template, the agent-create GitHub resolve and the copy-intent catalog read each run on a thread that is not the loop's, while a 5 ms ticker keeps running; the catalog answer is still sorted and an unknown template is still 404."
+    },
+    {
       "file": "unit/test_4410_scheduler_restart_follows_inflight.py",
       "feature": "#4410",
       "added": "2026-11-27",
