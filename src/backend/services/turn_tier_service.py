@@ -943,6 +943,23 @@ def _is_the_owners_own(acting: Tuple[str, Optional[str], Optional[int]]) -> bool
     return tier == OWNER and not (kind in (MEMBER, DELEGATED) and person)
 
 
+def turn_origin_is_unnamed_person(db, principal) -> bool:
+    """Whether this caller acts in a turn for a person who has no account
+    (trinity-enterprise#1392).
+
+    `turn_origin_user_id` answers None for such a turn, as it does for a
+    visitor's. A producer whose row carries nothing but that id would then be
+    rated a visitor, which `visitor_shell` may give the shell, where the turn
+    that dispatched it has none. Such a producer asks this first and refuses."""
+    acting = acting_turn(db, principal)
+    return (
+        acting is not None
+        and not _is_the_owners_own(acting)
+        and acting[1] == PERSON
+        and not acting[2]
+    )
+
+
 def turn_origin_execution_id(db, principal) -> Optional[str]:
     """The `continues_execution_id` a turn this caller dispatches records: the
     AGENT key's acting turn (`X-Trinity-Execution-Id`) when it is running on the

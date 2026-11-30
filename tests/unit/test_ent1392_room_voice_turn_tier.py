@@ -21,6 +21,7 @@ Suites:
   3. the wake: the row a room turn creates is rated as the poster
   4. the voice tool turn runs under a row that names the caller
   5. no backend code sends an agent a task without an execution id
+  6. a phone call carries the person of the turn that placed it
 """
 from __future__ import annotations
 
@@ -366,3 +367,265 @@ def test_the_id_less_scan_sees_a_call_it_should_flag(tmp_path, monkeypatch):
     monkeypatch.setitem(globals(), "_BACKEND", tmp_path)
     found, seen = _id_less_task_calls()
     assert seen == 2 and found == ["svc.py:2"]
+
+
+def _raw_task_posts():
+    """Every raw HTTP POST to an agent's `/api/task` in the backend, as
+    `{file::function: the keys of its JSON body, or None when the body is not a
+    literal}`. The `.task(...)` scan above cannot see these."""
+    found = {}
+    for path in sorted(_BACKEND.rglob("*.py")):
+        if "tests" in path.parts or "migrations" in path.parts or "enterprise" in path.parts:
+            continue
+        source = path.read_text(encoding="utf-8")
+        if "/api/task" not in source:
+            continue
+        for fn in ast.walk(ast.parse(source)):
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for node in ast.walk(fn):
+                if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "post" and node.args):
+                    continue
+                url = ast.unparse(node.args[0])
+                if not url.rstrip("'\"").endswith("/api/task"):
+                    continue
+                body = next((k.value for k in node.keywords if k.arg == "json"), None)
+                keys = None
+                if isinstance(body, ast.Dict):
+                    keys = sorted(k.value for k in body.keys if isinstance(k, ast.Constant))
+                found[f"{path.relative_to(_BACKEND)}::{fn.name}"] = (keys, body)
+    return found
+
+
+# The raw posts that exist, each with why it is allowed. A new one fails the
+# test below until it sends an execution id or is reviewed and named here.
+_RAW_TASK_POSTS = {
+    "services/agent_client/client.py::task":
+        "the client method itself; its callers are held by the `.task(...)` scan above",
+    "routers/public.py::get_agent_intro":
+        "the public link's introduction: a fixed platform prompt, no person's text",
+}
+
+
+def test_every_raw_task_post_is_a_reviewed_one():
+    posts = _raw_task_posts()
+    assert set(posts) == set(_RAW_TASK_POSTS), (
+        f"raw POSTs to an agent's /api/task changed: {sorted(set(posts) ^ set(_RAW_TASK_POSTS))}. "
+        "Dispatch through `execute_task`, or review the new one and name it here.")
+
+
+def test_the_one_id_less_task_sends_only_the_platforms_fixed_prompt():
+    """The introduction has no row and no id. That is tolerable only while no
+    person's words can reach it, so the message must stay the module constant."""
+    keys, body = _raw_task_posts()["routers/public.py::get_agent_intro"]
+    assert "execution_id" not in keys
+    message = dict(zip((k.value for k in body.keys), body.values))["message"]
+    assert isinstance(message, ast.Name) and message.id == "INTRO_PROMPT"
+
+
+# ---------------------------------------------------------------------------
+# 6. A phone call carries the person of the turn that placed it
+# ---------------------------------------------------------------------------
+
+def _turn_row(*, user_id=None, email=None, trigger="session", channel=None):
+    return {"id": "run-1", "agent_name": AGENT, "source_user_id": user_id, "schedule_id": None,
+            "triggered_by": trigger, "source_channel": channel, "source_user_email": email,
+            "source_agent_name": None, "continues_execution_id": None, "status": "running"}
+
+
+def _agent_key():
+    """The agent's own key: it resolves to the agent's OWNER, and names the
+    turn it is acting in (`X-Trinity-Execution-Id`)."""
+    username, role, _name, email = USERS[OWNER_ID]
+    return SimpleNamespace(id=OWNER_ID, username=username, role=role, email=email,
+                           agent_name=AGENT, mcp_scope="agent", _acting_execution_id="run-1")
+
+
+def _place_call(monkeypatch, principal, world):
+    """Run the real call route and return what it hands the call service."""
+    from models import VoipCallRequest
+    from routers import voip
+
+    captured = {}
+
+    async def _place(**kw):
+        captured.update(kw)
+        return {"call_id": "voip_x", "status": "ringing", "to_number": kw["to_number"]}
+
+    monkeypatch.setattr(voip, "db", world)
+    monkeypatch.setattr(voip, "_require_enabled", lambda: None)
+    monkeypatch.setattr(voip, "assert_tool_allowed", lambda *a, **k: None)
+    monkeypatch.setattr(voip.voip_service, "place_outbound_call", _place)
+    monkeypatch.setattr(voip.platform_audit_service, "log", AsyncMock())
+    asyncio.run(voip.place_voip_call(VoipCallRequest(to_number="+14155550100"), AGENT,
+                                     current_user=principal, idempotency_key=None))
+    return captured
+
+
+def _call_tool_row(monkeypatch, captured, trigger="voice"):
+    """The row a call's turn is dispatched under, for a call whose session
+    carries what the route handed over."""
+    if trigger == "voip":
+        return _turn_row(user_id=captured["turn_user_id"], email=captured["turn_user_email"],
+                         trigger="voip")
+    kw = _voice_tool(monkeypatch, user_id=captured["turn_user_id"],
+                     email=captured["turn_user_email"])[1].await_args.kwargs
+    return _turn_row(user_id=kw["source_user_id"], email=kw["source_user_email"],
+                     trigger=kw["triggered_by"], channel=kw.get("source_channel"))
+
+
+class TestACallCarriesThePersonOfTheTurnThatPlacedIt:
+    def test_an_agent_key_in_a_shared_persons_turn_places_the_call_for_that_person(self, monkeypatch):
+        world = World(executions={"run-1": _turn_row(user_id=MATE_ID, email=MATE_EMAIL)})
+
+        captured = _place_call(monkeypatch, _agent_key(), world)
+
+        assert (captured["turn_user_id"], captured["turn_user_email"]) == (MATE_ID, MATE_EMAIL)
+        # The key's owner is still the accountable caller (rate limit, call log).
+        assert (captured["initiator_user_id"], captured["initiator_email"]) == (OWNER_ID, OWNER_EMAIL)
+
+    @pytest.mark.parametrize("trigger", ["voice", "voip"])
+    def test_that_calls_turns_are_rated_as_the_person_with_no_shell(self, monkeypatch, trigger):
+        """The door: the tool turn on the call, and the transcript's follow-up,
+        were stamped with the key owner's id and rated `owner`."""
+        world = World(executions={"run-1": _turn_row(user_id=MATE_ID, email=MATE_EMAIL)},
+                      visitor_shell=True)
+        captured = _place_call(monkeypatch, _agent_key(), world)
+
+        tier, kind, person = tts.turn_actor(
+            world, AGENT, execution=_call_tool_row(monkeypatch, captured, trigger))
+
+        assert (tier, kind, person) == ("share", "person", MATE_ID)
+        assert tts.shell_allowed(world, AGENT, tier, kind) is False
+
+    def test_an_agent_key_in_the_owners_own_turn_places_the_call_for_the_owner(self, monkeypatch):
+        world = World(executions={"run-1": _turn_row(user_id=OWNER_ID, email=OWNER_EMAIL)})
+
+        captured = _place_call(monkeypatch, _agent_key(), world)
+
+        assert (captured["turn_user_id"], captured["turn_user_email"]) == (OWNER_ID, OWNER_EMAIL)
+
+    def test_an_agent_key_in_a_visitors_turn_places_the_call_for_nobody(self, monkeypatch):
+        """No higher than the turn that placed it: a visitor's turn is a visitor's call."""
+        visitor = _turn_row(email="typed@example.com", trigger="public")
+        world = World(executions={"run-1": visitor})
+        assert tts.acting_turn(world, _agent_key())[:2] == ("share", "visitor")
+
+        captured = _place_call(monkeypatch, _agent_key(), world)
+
+        assert (captured["turn_user_id"], captured["turn_user_email"]) == (None, None)
+        row = _call_tool_row(monkeypatch, captured)
+        assert tts.turn_actor(world, AGENT, execution=row)[:2] == ("share", "visitor")
+
+    def test_a_turn_for_a_person_with_no_account_cannot_place_a_call(self, monkeypatch):
+        """Such a turn has no shell, and nothing a call's row can carry says
+        "a person with no account": with no user id it would read as a visitor,
+        whom `visitor_shell` gives the shell. So the call is refused."""
+        from fastapi import HTTPException
+
+        nameless = _turn_row(email="nobody@example.com", trigger="room", channel="room")
+        world = World(executions={"run-1": nameless}, visitor_shell=True)
+        acting = tts.acting_turn(world, _agent_key())
+        assert acting == ("share", "person", None)
+        assert tts.shell_allowed(world, AGENT, acting[0], acting[1]) is False
+
+        with pytest.raises(HTTPException) as refused:
+            _place_call(monkeypatch, _agent_key(), world)
+
+        assert refused.value.status_code == 403
+        assert refused.value.detail["reason"] == "call_not_available_in_this_turn"
+
+    def test_the_refusal_dials_nothing(self, monkeypatch):
+        from fastapi import HTTPException
+        from routers import voip
+
+        placed = AsyncMock()
+        nameless = _turn_row(email="nobody@example.com", trigger="room", channel="room")
+        world = World(executions={"run-1": nameless})
+        monkeypatch.setattr(voip, "db", world)
+        monkeypatch.setattr(voip, "_require_enabled", lambda: None)
+        monkeypatch.setattr(voip, "assert_tool_allowed", lambda *a, **k: None)
+        monkeypatch.setattr(voip.voip_service, "place_outbound_call", placed)
+        from models import VoipCallRequest
+        with pytest.raises(HTTPException):
+            asyncio.run(voip.place_voip_call(VoipCallRequest(to_number="+14155550100"), AGENT,
+                                             current_user=_agent_key(), idempotency_key=None))
+        placed.assert_not_awaited()
+
+    def test_a_signed_in_person_places_the_call_for_themselves(self, monkeypatch):
+        """Not an agent's key: no acting turn, so the caller is the person."""
+        person = SimpleNamespace(id=MATE_ID, username=MATE_EMAIL, role="operator",
+                                 email=MATE_EMAIL, agent_name=None, mcp_scope=None)
+
+        captured = _place_call(monkeypatch, person, World())
+
+        assert (captured["turn_user_id"], captured["turn_user_email"]) == (MATE_ID, MATE_EMAIL)
+        assert captured["initiator_user_id"] == MATE_ID
+
+
+def _staged_call(monkeypatch, **call_kwargs):
+    """Stage a call through the real `VoipService` and return every place the
+    two parties are written."""
+    import json as _json
+
+    import test_voip_service as tvs
+
+    vs, svc, fake_redis = tvs._mk_service(monkeypatch, binding=tvs._BINDING, call_count=0)
+    seen = {}
+    monkeypatch.setattr(vs.rate_limiter, "enforce", lambda **kw: seen.setdefault("rate_key", kw["key"]))
+    monkeypatch.setattr(vs.db, "create_voip_call_log", lambda **kw: seen.setdefault("call_log", kw))
+    monkeypatch.setattr(
+        vs.db, "get_or_create_chat_session",
+        lambda agent_name, user_id, user_email: (
+            seen.setdefault("chat_session", (user_id, user_email)),
+            types.SimpleNamespace(id="cs_test"))[1])
+    monkeypatch.setattr(vs, "mint_ticket",
+                        lambda **kw: (seen.setdefault("ticket_subject", kw["subject"]), "tkt")[1])
+
+    async def _dial(client, to_number, from_number, twiml):
+        return types.SimpleNamespace(sid="CA_fake")
+    monkeypatch.setattr(svc, "_dial", _dial)
+    tw_rest = types.ModuleType("twilio.rest")
+    tw_rest.Client = lambda sid, token: object()
+    tw_exc = types.ModuleType("twilio.base.exceptions")
+    tw_exc.TwilioRestException = Exception
+    for name, module in {"twilio": types.ModuleType("twilio"), "twilio.rest": tw_rest,
+                         "twilio.base": types.ModuleType("twilio.base"),
+                         "twilio.base.exceptions": tw_exc}.items():
+        monkeypatch.setitem(sys.modules, name, module)
+
+    result = asyncio.run(svc.place_outbound_call(
+        "a", "+14155551234", OWNER_ID, OWNER_EMAIL, "https://h.example.com", **call_kwargs))
+    seen["intent"] = _json.loads(fake_redis.staged[f"voip_intent:{result['call_id']}"])
+    return seen
+
+
+class TestWhereTheCallWritesEachParty:
+    def test_the_session_carries_the_turns_person_and_the_dial_stays_the_callers(self, monkeypatch):
+        seen = _staged_call(monkeypatch, turn_user_id=MATE_ID, turn_user_email=MATE_EMAIL)
+
+        # What the tool turns and the transcript follow-up are rated by.
+        assert (seen["intent"]["user_id"], seen["intent"]["user_email"]) == (MATE_ID, MATE_EMAIL)
+        # The transcript goes to that person's chat with the agent.
+        assert seen["chat_session"] == (MATE_ID, MATE_EMAIL)
+        # Accountability for the dial is the caller's.
+        assert seen["rate_key"].startswith(f"voip:call:{OWNER_ID}:")
+        assert seen["ticket_subject"] == str(OWNER_ID)
+        assert seen["call_log"]["initiated_by_user_id"] == OWNER_ID
+        assert seen["call_log"]["initiated_by_email"] == OWNER_EMAIL
+
+    def test_a_call_for_nobody_carries_no_user_and_is_filed_under_the_caller(self, monkeypatch):
+        seen = _staged_call(monkeypatch, turn_user_id=None, turn_user_email=None)
+
+        assert (seen["intent"]["user_id"], seen["intent"]["user_email"]) == (None, None)
+        assert seen["chat_session"] == (OWNER_ID, OWNER_EMAIL)
+        assert seen["call_log"]["initiated_by_user_id"] == OWNER_ID
+
+    def test_a_caller_that_names_no_turn_person_is_its_own(self, monkeypatch):
+        """The service's other callers are unchanged."""
+        seen = _staged_call(monkeypatch)
+
+        assert (seen["intent"]["user_id"], seen["intent"]["user_email"]) == (OWNER_ID, OWNER_EMAIL)
+        assert seen["chat_session"] == (OWNER_ID, OWNER_EMAIL)
+
