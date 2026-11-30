@@ -92,19 +92,20 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
   platform template, and a fresh `trinity-<random>` primary agent that carries
   the turn's denies (guardrail `disallowed_tools` and read-only), so a workspace
   agent or `permission` block cannot re-open a denied tool. `--agent` names that
-  agent; if OpenCode falls back to another agent, the turn is stopped before any
-  tool runs. Before the spawn, `check_sources` refuses the turn, naming the file
-  and the fix, when an agent-writable source holds what no later layer can take
-  back (a workspace setting outside the kept set, a plugin or custom tool, front
-  matter that is not YAML or JSON, a signed-in account, a resumed session that
-  stores allow rules, a command shell block while the shell is denied, a file or
-  web address read for the turn while reads or fetches are denied). On a turn
-  that denies a tool, OpenCode takes no snapshots and installs no package from
-  git, and while the shell is denied its git calls get no transport; its file
-  search runs the image's `/usr/bin/rg`. The programs OpenCode starts on its own
-  are held only as far as they were checked (`PROGRAM_STARTS`, read by hand from
-  the pinned source and not known to be complete). Refusals and kept settings
-  are listed in `docs/user-docs/agents/agent-runtimes.md`.
+  agent; if OpenCode falls back to another agent, the turn is stopped as soon as
+  OpenCode reports the fallback. Before the spawn, `check_sources` refuses the
+  turn, naming the file and the fix, when an agent-writable source holds what no
+  later layer can take back (a workspace setting outside the kept set, a plugin
+  or custom tool, front matter that is not YAML or JSON, a signed-in account, a
+  resumed session that stores allow rules, a command shell block while the shell
+  is denied, a file or web address read for the turn while reads or fetches are
+  denied). On a turn that denies a tool, OpenCode takes no snapshots and
+  installs no package from git, and while the shell is denied its git calls get
+  no transport; its file search runs the image's `/usr/bin/rg`. The programs
+  OpenCode starts on its own are held only as far as they were checked
+  (`PROGRAM_STARTS`, read by hand from the pinned source and not known to be
+  complete). Refusals and kept settings are listed in
+  `docs/user-docs/agents/agent-runtimes.md`.
 - **B2 — the prompt never travels in argv.** The message is written to stdin and
   stdin closed (the #3838 class on dev); `--` is kept, so a >128 KiB message no
   longer makes `Popen` raise `E2BIG`. A failed handoff (`BrokenPipeError`, child
