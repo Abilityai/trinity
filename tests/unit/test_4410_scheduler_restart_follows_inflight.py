@@ -1,8 +1,8 @@
 """A scheduler restart keeps following the runs that were in flight (#4410).
 
 The scheduler follows each run it starts with an in-process poll task. That
-task is what publishes the run's completion and applies retry (RETRY-001) and
-validation (VALIDATE-001). Shutdown cancels the task and boot used to recover
+task is what applies retry (RETRY-001) and validation (VALIDATE-001) when the
+run ends. Shutdown cancels the task and boot used to recover
 pending retries and reminders only, so a run in flight across a restart never
 got either.
 
