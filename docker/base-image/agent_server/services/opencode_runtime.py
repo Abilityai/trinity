@@ -1680,7 +1680,8 @@ class OpenCodeRuntime(AgentRuntime):
             metadata.status = "success"
             logger.info(
                 "[OpenCode] done execution_id=%s outcome=%s cost=$%s tokens=%s/%s "
-                "(input summed over steps=%s, reasoning=%s ⊂ output, cache r/w=%s/%s) tools=%s",
+                "(input summed over steps=%s, reasoning=%s added to output, "
+                "cache r/w=%s/%s) tools=%s",
                 execution_id, outcome, metadata.cost_usd, metadata.input_tokens,
                 metadata.output_tokens, state.input_tokens_total, state.reasoning_tokens,
                 metadata.cache_read_tokens, state.cache_write_tokens,
