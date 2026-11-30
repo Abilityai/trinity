@@ -390,6 +390,10 @@ def test_dispatch_routes_resolve_the_target_through_the_access_gate(module, rout
 #: the reason its principal is never an agent key, or its reach is decided
 #: otherwise.
 _EXEMPT = {
+    ("services/approver_run_service.py", "owner_tier_viewer"):
+        "trinity-enterprise#1437: rates the PERSON viewing a queue card (a person "
+        "row, never a machine principal's) as the agent's owner or an admin; it "
+        "grants nothing and no agent-key reach is involved",
     ("services/approver_run_service.py", "_still_theirs"):
         "trinity-enterprise#1437: re-checks that the PERSON who asked (the owner of "
         "the web Chat tab thread, read from that thread) can still open the agent "

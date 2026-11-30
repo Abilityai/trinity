@@ -143,6 +143,12 @@ def _ignorable(ch: str) -> bool:
     return any(low <= code <= high for low, high in _IGNORABLE)
 
 
+def printable(text: str) -> bool:
+    """No invisible or control character but newlines and tabs: what the card
+    shows is all of what the run is sent."""
+    return _printable(text, lines=True)
+
+
 def plain_proposal(proposal: Any) -> bool:
     """A Proposed action the card shows exactly as the run receives it: an
     object whose every value is text, with no invisible characters, no run of
@@ -670,6 +676,55 @@ def _owner_tier_viewer(agent: str, viewer_id: Any) -> Optional[int]:
     from database import db
 
     return T.owner_tier_person(db, agent, viewer_id)
+
+
+def owner_tier_viewer(agent: str, username: Optional[str]) -> Optional[int]:
+    """`turn_tier_service.owner_tier_person` for a card's viewer named by
+    username, over the request memo: the database's rule (an admin, or the
+    username the agent's owner record names: `RunTierLookups.
+    can_user_share_agent`) read through `get_user_by_username` and
+    `get_agent_owner`, both memoised and primed for a page of gate cards
+    (`skill_gate_service.prefetch_cards`), so a list costs no read per card."""
+    from database import db
+
+    if not username:
+        return None
+    user = db.get_user_by_username(username)
+    if not user or user.get("suspended_at"):
+        return None
+    if not T.RunTierLookups(db).can_user_share_agent(username, agent):
+        return None
+    return user.get("id")
+
+
+# A lifted gated run (skill gate) is told who reads its reply, beside the
+# request it replays, which stays exactly as the card showed it (ruling 3).
+GATE_REPLY_LINE = (
+    "This run carries out a request that the agent's owner or an admin approved, and it "
+    "runs with their owner-level access, which the one who made the request does not have. "
+    "Your final reply, or an excerpt of it, goes back to whoever made the request. Write it "
+    "for them, keep it short, and include only what they may see.")
+
+
+async def report_gate_run(record: Mapping[str, Any], execution) -> int:
+    """A held request run as its approver's own turn (skill gate) posts its
+    reply to the Workspace chat the request came from, once: the replay carries
+    no channel stamp, so the completion report does not. Never raises."""
+    try:
+        frozen = record.get("dispatch") or {}
+        chat = frozen.get("source_channel_chat_id")
+        client = frozen.get("source_channel_client")
+        if frozen.get("source_channel") != PORTAL_SOURCE_CHANNEL or not chat or not client:
+            return 0
+        status = _status(execution.status)
+        target = Target(f"ws:{chat}", chat, client, True)
+        return await _post_once(record["agent_name"], f"approver_run_reply:{record['request_id']}:{target.key}",
+                                target, status=status,
+                                text=(execution.response if status == "success" else execution.error),
+                                execution_id=execution.id)
+    except Exception:  # noqa: BLE001
+        logger.warning("[ent#1437] gated run reply of %s failed", record.get("request_id"), exc_info=True)
+        return 0
 
 
 @request_memo.memoized
