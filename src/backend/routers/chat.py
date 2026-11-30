@@ -1345,7 +1345,7 @@ async def stream_execution_log(
             not _row
             or getattr(_row, "agent_name", None) != name
             or not (row_is_viewers(scope, getattr(_row, "source_user_id", None))
-                    or row_is_acting_turns(reach, _row))
+                    or row_is_acting_turns(reach, _row, live=True))
         ):
             raise HTTPException(status_code=404, detail="Execution not found")
 

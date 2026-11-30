@@ -3729,7 +3729,9 @@ def acting_turn_reach(
     return agent, run, link
 
 
-def row_is_acting_turns(reach: Optional[Tuple[str, str, str]], row) -> bool:
+def row_is_acting_turns(
+    reach: Optional[Tuple[str, str, str]], row, *, live: bool = False
+) -> bool:
     """Whether `row` is the acting turn's own row, or a run the key's agent
     dispatched from it, by `acting_turn_reach`'s answer (#4173). No lookup: the
     reach was decided before the row was read. Both halves of the second rule
@@ -3737,8 +3739,13 @@ def row_is_acting_turns(reach: Optional[Tuple[str, str, str]], row) -> bool:
     link that is not a non-empty string matches nothing, so a row with no link
     is never "started by" a turn with none.
 
-    A read this grants is logged: it may be the transcript of a run on an
-    agent the turn's person cannot open."""
+    A read this grants is logged. One whose answer carries the run's
+    transcript is recorded at INFO, one record each, since it may be the
+    transcript of a run on an agent the turn's person cannot open: the row
+    holds its log (the detail and log reads both answer with it), or the
+    reader carries the log as it is written (`live`, the stream). A read of a
+    row with no log yet is written at DEBUG: a caller that waits on a run
+    repeats it for minutes."""
     if reach is None or row is None:
         return False
     agent, turn, link = reach
@@ -3751,7 +3758,9 @@ def row_is_acting_turns(reach: Optional[Tuple[str, str, str]], row) -> bool:
     )
     if not (own or started):
         return False
-    logger.info(
+    transcript = live or bool(getattr(row, "execution_log", None))
+    logger.log(
+        logging.INFO if transcript else logging.DEBUG,
         "[#4173] by-id read for the acting turn: agent=%s turn=%s row=%s on=%s (%s)",
         agent, turn, row_id, getattr(row, "agent_name", None),
         "its own row" if own else "a run it started",

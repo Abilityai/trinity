@@ -33,7 +33,7 @@ Fix for 1: a continuation opens something only when the turn it names is read an
 - **Readers that must not change:** the lists, the running list, capacity, queue status and `terminate` are not in the diff, and a test scan fails any caller of the two functions beyond the four readers (`dependencies.py` included).
 - **Failure direction:** stated in the helper. Any lookup error returns no reach; the helper returns before any lookup for the full view and for a principal that is not an agent key, so it adds no 500 path.
 - **Injection:** the fan-out arm is bound parameters; it is applied only to an already narrowed read and only with a non-empty caller and link.
-- **Logging:** one info line per granted read (agent, turn id, row id, row's agent). No credential, no message text.
+- **Logging:** one info line per granted read that returns a transcript (`/stream`, and the detail and `/log` reads once the row holds its log); a granted read of a row with no log yet writes the same line at debug (changed in review: a waiting caller repeats that read for minutes). The line holds agent, turn id, row id, row's agent. No credential, no message text.
 - **Secrets, hidden characters, enterprise-docs guard:** no hit in added lines or changed files.
 - **Mutation proof:** 23 single-line breaks, each at a line the diff adds, each turned a named test red; files restored from copies.
 

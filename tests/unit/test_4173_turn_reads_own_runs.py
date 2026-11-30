@@ -237,6 +237,18 @@ def test_a_fan_out_read_shows_only_the_legs_the_turn_started(client, world):
     assert [leg["task_id"] for leg in resp.json()["results"]] == ["t0"]
 
 
+def test_a_fan_out_read_leaves_out_a_leg_another_agent_dispatched(client, world):
+    """The link alone is not enough for a leg either: one that carries this
+    turn's link and names another agent as its dispatcher stays out of the
+    answer the turn's own legs get."""
+    turn = _row(world.a)
+    fan_out_id = _batch(world, turn, n=1)
+    _started(world, turn, agent=world.a, source=world.b, fan_out_id=fan_out_id, fan_out_task_id="theirs")
+    resp = get(client, world, f"/api/agents/{world.a}/fan-out/{fan_out_id}", turn=turn)
+    assert (resp.status_code, resp.json()["total"]) == (200, 1)
+    assert [leg["task_id"] for leg in resp.json()["results"]] == ["t0"]
+
+
 # ---- the marker does not move (ent#978) --------------------------------------------------
 
 @BY_ID
@@ -459,13 +471,58 @@ def test_a_reach_with_no_link_never_matches_a_row_with_no_link(world, link):
     assert dep.row_is_acting_turns((world.a, "some-turn", link), unlinked) is False
 
 
-def test_a_granted_read_is_logged(client, world, caplog):
+def _grant_records(caplog):
+    return [r for r in caplog.records if "#4173" in r.getMessage()]
+
+
+def _running_child(w, turn):
+    """A run on B that `turn` started through A's key and that has not ended:
+    the row holds no transcript yet."""
+    return _row(w.b, "agent", source_agent_name=w.a, continues_execution_id=turn)
+
+
+@pytest.mark.parametrize("read", ["/log", "/stream", "the detail read, with the log"])
+def test_a_granted_read_that_returns_a_transcript_is_recorded_at_info(client, world, caplog, monkeypatch, read):
+    """One record per transcript read: it may be the transcript of a run on an
+    agent the turn's person cannot open. The detail and log reads are one once
+    the row holds its log; the stream is one whatever the row holds, since it
+    carries the run's log as it is written."""
+    monkeypatch.setattr(chat_router, "get_agent_container", lambda name: None)
     turn = _row(world.a)
-    child = _started(world, turn)
-    with caplog.at_level(logging.INFO, logger=dep.logger.name):
-        assert get(client, world, run_path(world.b, child, "/log"), turn=turn).status_code == 200
-    lines = [r.getMessage() for r in caplog.records if "#4173" in r.getMessage()]
-    assert len(lines) == 1 and all(part in lines[0] for part in (world.a, world.b, turn, child))
+    child = _running_child(world, turn) if read == "/stream" else _started(world, turn)
+    suffix = read if read.startswith("/") else ""
+    with caplog.at_level(logging.DEBUG, logger=dep.logger.name):
+        resp = get(client, world, run_path(world.b, child, suffix), turn=turn)
+    if read == "/stream":
+        assert (resp.status_code, resp.json()) == (404, {"detail": "Agent not found"})    # past the fence
+    else:
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["log" if suffix else "execution_log"]                         # the premise
+    records = _grant_records(caplog)
+    assert [r.levelno for r in records] == [logging.INFO]
+    assert all(part in records[0].getMessage() for part in (world.a, world.b, turn, child))
+
+
+@BY_ID
+@pytest.mark.parametrize("row", ["a run it started", "its own row"])
+def test_a_read_that_returns_no_transcript_is_recorded_at_debug(client, world, caplog, suffix, row):
+    """A caller that waits on a run reads its row again and again for minutes,
+    through the detail route or the log route. Until the run ends that answer
+    holds no transcript, so it is not a record at INFO. The read that returns
+    the finished run's transcript is, once."""
+    turn = _row(world.a)
+    agent, run = (world.b, _running_child(world, turn)) if row == "a run it started" else (world.a, turn)
+    field = "log" if suffix else "execution_log"
+    with caplog.at_level(logging.DEBUG, logger=dep.logger.name):
+        for _ in range(3):
+            resp = get(client, world, run_path(agent, run, suffix), turn=turn)
+            assert (resp.status_code, resp.json()[field]) == (200, None)
+        assert [r.levelno for r in _grant_records(caplog)] == [logging.DEBUG] * 3
+        if row == "a run it started":
+            assert db.update_execution_status(
+                run, "success", ExecutionResult(response="the answer", execution_log='[{"type": "result"}]'))
+            assert get(client, world, run_path(agent, run, suffix), turn=turn).json()[field]
+            assert [r.levelno for r in _grant_records(caplog)] == [logging.DEBUG] * 3 + [logging.INFO]
 
 
 # ---- the database arm, through the facade callers use -----------------------------------

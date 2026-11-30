@@ -1,4 +1,4 @@
-# mcp: schedules.ts (schedule CRUD, toggle, trigger, executions); none for take-over — a human-only grant, refused to agent keys (#4281), or for email-me — a person-only grant that mails as the platform (ent#1391)
+# mcp: schedules.ts (schedule CRUD, toggle, trigger, executions) + executions.ts (list_recent_executions → GET /{name}/executions; get_execution_result → GET /{name}/executions/{id}, /log); none for take-over — a human-only grant, refused to agent keys (#4281), or for email-me — a person-only grant that mails as the platform (ent#1391)
 """
 Schedule management routes for the Trinity backend.
 

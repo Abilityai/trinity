@@ -128,7 +128,7 @@
     "hidden_characters": "None in any changed file.",
     "guards": "324 guard files and the neighbouring suites at the final code: the only red ids are in 12 files that import the assembled app or need packages missing on the audit host, with the same counts as on the merge-base.",
     "failure_direction": "Stated in the helper: any lookup error returns no reach; nothing is looked up for the full view or for a principal that is not an agent key.",
-    "logging": "One info line per granted read: agent, turn id, row id, the row's agent. No credential, no message text.",
+    "logging": "One info line per granted read that returns a transcript (/stream, and the detail and /log reads once the row holds its log); a granted read of a row with no log yet writes the same line at debug (changed in review: a waiting caller repeats that read for minutes). The line holds agent, turn id, row id, the row's agent. No credential, no message text.",
     "mutation_proof": "23 single-line breaks each turned a named test red; files restored from copies."
   },
   "filter_stats": {
