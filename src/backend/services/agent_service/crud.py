@@ -67,7 +67,7 @@ from .fork_to_own import (
     saved_token_needs_a_session,
 )
 from . import snapshot_import
-from .helpers import validate_base_image, is_claude_runtime, validate_runtime, validate_runtime_model
+from .helpers import validate_base_image, is_claude_runtime, template_runtime, validate_runtime, validate_runtime_model
 from .lifecycle import RESTRICTED_CAPABILITIES, FULL_CAPABILITIES
 from .capabilities import (
     AGENT_TMPFS_MOUNT,
@@ -890,6 +890,25 @@ def _declared_plugins_for_snapshot(snapshot) -> dict:
         return {}
 
 
+def _template_for_snapshot(snapshot) -> dict:
+    """The staged tree's parsed `template.yaml` for a copy-intent agent, or `{}`
+    when it is absent or unreadable (#4723). Read for the runtime and the
+    declared model, which this branch used to leave at the defaults. Non-fatal,
+    like its siblings: `{}` declares nothing, so both stay as they were."""
+    template_yaml = Path(snapshot.staging_dir) / "template.yaml"
+    if not template_yaml.is_file():
+        return {}
+    try:
+        metadata = load_template_yaml(template_yaml.read_text(encoding="utf-8"))
+    except Exception as e:  # noqa: BLE001 — advisory, never fatal
+        logger.warning(
+            "snapshot-import: could not read template.yaml runtime for %s: %s",
+            snapshot.source_repo, e,
+        )
+        return {}
+    return metadata if isinstance(metadata, dict) else {}
+
+
 def _declared_library_skills_for_snapshot(snapshot) -> list:
     """Normalized `library_skills:` for a copy-intent agent, read from the
     STAGED tree (§21.3.4) — twin of `_declared_plugins_for_snapshot`. Non-fatal:
@@ -1659,6 +1678,21 @@ async def _reserve_git_instance(
     return git_instance_id, git_working_branch
 
 
+def _apply_template_runtime(config: AgentConfig, template_data) -> None:
+    """Take the container's runtime and model from the template (#4723).
+
+    Shared by the `local:` and the `github:` create paths. What the template
+    declares wins over the request; what it does not declare leaves the
+    request's value (or the default) in place. `create_agent_internal` runs
+    `validate_runtime` and `validate_runtime_model` on the result for both.
+    """
+    declared_type, declared_model = template_runtime(template_data)
+    if declared_type is not None:
+        config.runtime = declared_type
+    if declared_model is not None:
+        config.runtime_model = declared_model
+
+
 def _resolve_local_template_dir(raw_name: str) -> Path:
     """Curated root first, then the deploy-local store (#950) — the single
     definition of "where does `local:<raw_name>` live".
@@ -1776,12 +1810,7 @@ def _resolve_local_template(config: AgentConfig) -> tuple[dict, Optional[dict]]:
             if mcp_servers:
                 config.mcp_servers = mcp_servers
             # Multi-runtime support - extract runtime config from template
-            runtime_config = template_data.get("runtime", {})
-            if isinstance(runtime_config, dict):
-                config.runtime = runtime_config.get("type", config.runtime)
-                config.runtime_model = runtime_config.get("model", config.runtime_model)
-            elif isinstance(runtime_config, str):
-                config.runtime = runtime_config
+            _apply_template_runtime(config, template_data)
             # Phase 9.11: Extract shared folder config from template
             shared_folders_config = template_data.get("shared_folders", {})
             if shared_folders_config:
@@ -1999,6 +2028,10 @@ async def _resolve_template(
                 tr.declared_library_skills = _declared_library_skills_for_snapshot(
                     tr.copy_snapshot
                 )
+                # #4723: a copy of a `github:` source is a `github:` create too.
+                _snapshot_template = _template_for_snapshot(tr.copy_snapshot)
+                tr.declared_model = agent_model_seed.declared_model(_snapshot_template)
+                _apply_template_runtime(config, _snapshot_template)
                 return tr
 
             (
@@ -2071,6 +2104,13 @@ async def _resolve_template(
                 source_metadata.get("library_skills")
             )
             tr.declared_model = agent_model_seed.declared_model(source_metadata)
+            # #4723: the container's runtime and model, from the same read. A
+            # `github:` create used to set neither, so a Gemini, Codex or
+            # OpenCode template got a Claude Code container, and a Claude one
+            # chatted on the CLI default while its backend turns ran on the
+            # declared model. An unreadable template is `{}` here and declares
+            # nothing, so both stay as they were.
+            _apply_template_runtime(config, source_metadata)
             (
                 tr.github_repo_for_agent,
                 tr.github_pat_for_agent,

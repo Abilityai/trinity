@@ -715,6 +715,9 @@ credentials:
     - BLOTATO_API_KEY
 ```
 
+**Who reads `runtime:` (#4723).** One function, `services/agent_service/helpers.py::template_runtime`, returns the declared `(type, model)`. Three places decide a container's `AGENT_RUNTIME` / `AGENT_RUNTIME_MODEL` from it: the `local:` create and the `github:` create (both through `crud._apply_template_runtime`, the copy-intent variant of a `github:` source included, which reads the staged tree) and container recovery (`lifecycle.recovered_runtime`, from the template on the volume). What the template declares wins over the request; what it does not declare leaves the request's value or the default. An unreadable template declares neither, so a model is never set without its runtime. `create_agent_internal` then runs `validate_runtime` and `validate_runtime_model` whichever path it came by. Before #4723 the `github:` create read neither field, and its agents started as Claude Code with no model whatever the template declared.
+
+
 ### .mcp.json.template
 ```json
 {
