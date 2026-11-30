@@ -12,7 +12,6 @@
       "description": "#4671: the template reads that reach the network run off the event loop. Through the real templates router and the real crud._resolve_template: the catalog read, one GitHub template, one local template, the agent-create GitHub resolve and the copy-intent catalog read each run on a thread that is not the loop's, while a 5 ms ticker keeps running; the catalog answer is still sorted and an unknown template is still 404."
     },
     {
-||||||| 49734451b
       "file": "unit/test_4410_scheduler_restart_follows_inflight.py",
       "feature": "#4410",
       "added": "2026-11-27",
