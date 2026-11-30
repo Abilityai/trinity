@@ -1593,6 +1593,11 @@ def _requester_continues(requester) -> Dict[str, str]:
 # recorded as that explicit claim rather than as an inherited one.
 FROZEN_PROJECT = "project_id"
 FROZEN_PROJECT_REQUESTED = "project_requested"
+# trinity-enterprise#1437: the schedule a held request is a run of, kept beside
+# the frozen fields like the project. The replay is created with it, so it is
+# rated by the schedule's creator, as the run it replays would have been — never
+# as a personless owner-configured `schedule` turn.
+FROZEN_SCHEDULE = "schedule_id"
 
 
 def frozen_project(project_id: Optional[str] = None, *, agent_name: Optional[str] = None,
@@ -1869,7 +1874,7 @@ def _replay_actor(record: Mapping[str, Any], frozen: Mapping[str, Any]):
 
     return SimpleNamespace(
         id=f"replay:{record.get('request_id')}", agent_name=record.get("agent_name"),
-        source_user_id=frozen.get("source_user_id"), schedule_id=None,
+        source_user_id=frozen.get("source_user_id"), schedule_id=frozen.get(FROZEN_SCHEDULE),
         triggered_by=frozen.get("triggered_by") or record.get("triggered_by") or "manual",
         source_channel=frozen.get("source_channel"),
         source_user_email=frozen.get("source_user_email"),
@@ -2021,6 +2026,7 @@ async def _dispatch_approved(record: Dict[str, Any], execution_id: str) -> str:
             continues_execution_id=frozen.get("continues_execution_id"),
         ),
         execution_id=execution_id,
+        schedule_id=frozen.get(FROZEN_SCHEDULE),
     )
     # ent#1105: an edition may attribute the replayed run. The project frozen at
     # hold time (`frozen_project`) is carried — as the request's own explicit

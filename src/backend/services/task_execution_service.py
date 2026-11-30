@@ -2263,6 +2263,7 @@ class TaskExecutionService:
                         and approved.get("state") in APPROVED_RUN_STATES):
                     return
             fields = _with_row_attribution(fields, execution_id)
+            schedule_id = (schedule_context or {}).get("schedule_id") or fields.get("schedule_id")
             requester = gate_requester or skill_gate_service.requester_for_dispatch(
                 triggered_by=triggered_by,
                 source_user_email=fields["source_user_email"],
@@ -2270,7 +2271,7 @@ class TaskExecutionService:
                 source_mcp_key_id=fields["source_mcp_key_id"],
                 source_channel=fields["source_channel"],
                 source_channel_chat_id=fields["source_channel_chat_id"],
-                schedule_id=(schedule_context or {}).get("schedule_id") or fields.get("schedule_id"),
+                schedule_id=schedule_id,
                 schedule_name=(schedule_context or {}).get("name"),
                 loop_id=loop_id,
             )
@@ -2292,7 +2293,11 @@ class TaskExecutionService:
                 triggered_by=triggered_by,
                 occurrence_key=execution_id,
                 origin_execution_id=execution_id,
-                dispatch={**frozen, **replay},
+                # trinity-enterprise#1437: and the schedule the request is a run
+                # of, so its replay is rated by the schedule's creator.
+                dispatch={**frozen, **replay,
+                          **({skill_gate_service.FROZEN_SCHEDULE: schedule_id}
+                             if schedule_id and schedule_id != "__manual__" else {})},
                 gates=gates,
                 request_parts=request_parts,
             )

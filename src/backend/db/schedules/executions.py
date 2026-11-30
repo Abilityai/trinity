@@ -126,8 +126,13 @@ class ScheduleExecutionsMixin:
         fields: Optional[TaskExecutionFields] = None,
         *,
         execution_id: Optional[str] = None,
+        schedule_id: Optional[str] = None,
     ) -> Optional[ScheduleExecution]:
         """Create a new execution record for a manual/API-triggered task (no schedule).
+
+        `schedule_id` (trinity-enterprise#1437): the one exception — the replay
+        of a schedule's run that a skill gate held, so it is rated by the
+        schedule's creator as its run would have been. None is `__manual__`.
 
         Args:
             agent_name: Target agent name
@@ -168,7 +173,9 @@ class ScheduleExecutionsMixin:
             conn.execute(
                 insert(schedule_executions).values(
                     id=execution_id,
-                    schedule_id="__manual__",  # Special marker for manual/API-triggered tasks
+                    # Special marker for manual/API-triggered tasks; a gated
+                    # schedule replay keeps its schedule (trinity-enterprise#1437).
+                    schedule_id=schedule_id or "__manual__",
                     agent_name=agent_name,
                     status=TaskExecutionStatus.RUNNING,
                     started_at=now,
@@ -183,7 +190,7 @@ class ScheduleExecutionsMixin:
         f.pop("fan_out_task_id")
         return ScheduleExecution(
                 id=execution_id,
-                schedule_id="__manual__",
+                schedule_id=schedule_id or "__manual__",
                 agent_name=agent_name,
                 status=TaskExecutionStatus.RUNNING,
                 started_at=datetime.fromisoformat(now),

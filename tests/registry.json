@@ -9686,6 +9686,17 @@
       "description": "ent#1437 G1: the owner's or an admin's APPROVE (recorded by account) of a gated request that, replayed as frozen, would run without the shell runs it as approved_action with source_user_id = the approver, keeping only the request text (no model, tools, timeout, turn cap, subscription, requester email or stamp) and the owner's public-channel prompt; its reply reaches the requester's Workspace chat; the outcome audit carries run_as/approved_by; the approver's card shows the whole input. No lift for an answer with no account, a requester-written system prompt, invisible text, the owner's own request, or a seated approver who is not owner or admin. Real enforce, ask sink, resolve, _approve and _dispatch_approved on a real DB."
     },
     {
+      "file": "unit/test_ent1437_gate_schedule_replay.py",
+      "feature": "trinity-enterprise#1437",
+      "added": "2026-11-30",
+      "categories": [
+        "unit",
+        "backend",
+        "security"
+      ],
+      "description": "ent#1437: a shared person's schedule held by a skill gate (the real execute_task backstop over the scheduler's own row) and approved by a seated approver who is not the owner (its creator) replays with the schedule (schedule_id) and is rated by its creator, share/person with no shell, never an owner-configured turn; the owner's approval of it still runs as the owner's own turn because the lift reads the same schedule."
+    },
+    {
       "file": "unit/test_4579_credential_primary_reach.py",
       "feature": "#4579",
       "added": "2026-11-14",
