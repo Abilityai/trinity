@@ -1435,9 +1435,9 @@ class SchedulerService:
         """Follow again the runs that were in flight when the scheduler last
         stopped (#4410).
 
-        The poll task is what publishes a run's completion and applies retry
-        (RETRY-001) and validation (VALIDATE-001). It lives in this process, so
-        a restart during a run used to skip all three for that run.
+        The poll task is what applies retry (RETRY-001) and validation
+        (VALIDATE-001) when a run ends. It lives in this process, so a restart
+        during a run used to skip both for that run.
 
         Two sources, merged by execution id:
 

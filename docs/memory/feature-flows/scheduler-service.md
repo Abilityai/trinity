@@ -628,7 +628,7 @@ On startup, `_recover_pending_retries()` queries executions with `status='pendin
 
 ### In-flight runs across a restart (#4410)
 
-The poll task that follows a run lives in the scheduler process, and it is what publishes the completion event and applies retry and validation. `_spawn_poll` therefore records each run it follows in the Redis hash `scheduler:followed_executions` (execution id → agent name and poll budget). A poll that ends on its own removes its entry; a poll cancelled by shutdown, or lost to a kill, leaves it.
+The poll task that follows a run lives in the scheduler process, and it is what applies retry and validation when the run ends. `_spawn_poll` therefore records each run it follows in the Redis hash `scheduler:followed_executions` (execution id → agent name and poll budget). A poll that ends on its own removes its entry; a poll cancelled by shutdown, or lost to a kill, leaves it.
 
 On startup, `_recover_followed_executions()` starts a poll again for every recorded run, including one that reached its terminal while the scheduler was down. It also reads `running` / `queued` rows created by a cron fire or a retry (`get_inflight_scheduled_executions()`), which covers a lost record and the first boot after the change. Rows already `pending_retry` are left to `_recover_pending_retries()`. Runs started by other triggers are not picked up from the database.
 
