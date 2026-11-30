@@ -238,13 +238,25 @@ def _envelope_from_http_exception(exc: HTTPException) -> Dict:
     else:
         error_msg = str(detail)[:500]
 
-    return {
+    envelope = {
         "status": "failed",
         "error": error_msg,
         "error_code": error_code,
         "terminal_reason": terminal_reason,
         "metadata": metadata,
     }
+    # #2887: a structured failure body carries the turn's transcript and its
+    # session id (``headless_executor._failure_detail``). Keep both on the
+    # envelope, so a failure delivered by the callback, or retained for the
+    # backend to read later (#2944), is as readable as one answered inline.
+    # Absent keys stay absent: a body without them is the envelope it always was.
+    if isinstance(detail, dict):
+        if isinstance(detail.get("execution_log"), list):
+            envelope["execution_log"] = detail["execution_log"]
+        session_id = metadata.get("session_id")
+        if isinstance(session_id, str) and session_id:
+            envelope["session_id"] = session_id
+    return envelope
 
 
 # ---------------------------------------------------------------------------

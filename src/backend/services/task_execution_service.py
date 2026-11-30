@@ -291,6 +291,10 @@ _AUTO_RETRY_MAX_TIMEOUT_S = 300.0
 # retries used to collapse the two onto the same instant.
 _AGENT_HTTP_SLACK_S = 10.0
 
+# #2887: appended to the error of a timeout the BACKEND declared (its HTTP read
+# gave up), so the row can be told from one the agent declared with its own 504.
+BACKEND_TIMEOUT_NOTE = " (the agent had not answered; ended by the platform)"
+
 
 
 
@@ -3200,15 +3204,33 @@ class TaskExecutionService:
         # Claude processes from accumulating. Best-effort — watchdog is safety net.
         await terminate_execution_on_agent(agent_name, execution_id)
 
+        # #2887: this terminal is the BACKEND's — its HTTP read gave up before
+        # the agent answered. Say so on the row: the agent's own 504 carries
+        # the same first sentence, and without the note the two cannot be told
+        # apart afterwards. Appended, so every reader keyed on the sentence
+        # ("Task execution timed out after N seconds") still matches.
+        # `is`, not `==`: two members of this enum compare equal to each other.
+        if error_code is TaskExecutionErrorCode.TIMEOUT:
+            error_msg = f"{error_msg}{BACKEND_TIMEOUT_NOTE}"
+
         # #671/H4: CAS-gate the terminal write (replaces the CANCELLED-only
         # check-then-act guard); complete the activity only if we won.
-        await _write_terminal_and_gate(
+        won = await _write_terminal_and_gate(
             execution_id,
             activity_id,
             status=TaskExecutionStatus.FAILED,
             error=error_msg,
             agent_name=agent_name,  # #1578: emit agent.task.failed on won
         )
+        # #2887: the agent is still tearing the turn down and will retain its
+        # terminal, transcript included (#2944). Read it back in the background
+        # and fill this row's empty columns. Only when this write is the row's
+        # terminal; never on the turn's clock.
+        # `is True`: a stand-in that is merely truthy must not start a read
+        # against an agent.
+        if won is True:
+            from services import timeout_salvage
+            timeout_salvage.schedule(agent_name, execution_id)
         return TaskExecutionResult(
             execution_id=execution_id or "",
             status=TaskExecutionStatus.FAILED,

@@ -254,11 +254,18 @@ def _failed_result_body_from_http(claim_token: Optional[str], exc: HTTPException
     other paths carry a string detail."""
     detail = exc.detail
     metadata: Dict[str, Any] = {}
+    # #2887: the transcript and session id a structured failure body carries.
+    execution_log = None
+    session_id = None
     error_code = _PULL_STATUS_MAP.get(exc.status_code, "agent_error")
     if isinstance(detail, dict):
         error_msg = detail.get("message") or str(detail)[:500]
         if isinstance(detail.get("metadata"), dict):
             metadata = detail["metadata"]
+        if isinstance(detail.get("execution_log"), list):
+            execution_log = detail["execution_log"]
+        if isinstance(metadata.get("session_id"), str) and metadata["session_id"]:
+            session_id = metadata["session_id"]
         # #3012: a body that names its own class (the model-rejection 400) wins
         # over the status-code guess.
         if isinstance(detail.get("error_code"), str):
@@ -272,8 +279,8 @@ def _failed_result_body_from_http(claim_token: Optional[str], exc: HTTPException
         "error_code": error_code,
         "cost": None,
         "tokens": None,
-        "session_id": None,
-        "execution_log": None,
+        "session_id": session_id,
+        "execution_log": execution_log,
         "metadata": metadata,
     }
 
