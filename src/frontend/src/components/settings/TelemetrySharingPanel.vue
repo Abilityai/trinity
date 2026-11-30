@@ -57,6 +57,9 @@
         </button>
       </div>
 
+      <!-- What the health report to your assistant holds (trinity-enterprise#1428) -->
+      <WatchReportNote />
+
       <!-- Backfill selection (only meaningful when turning on) -->
       <div v-if="!store.status.enabled && !store.status.hard_disabled" class="flex items-center gap-2 text-sm">
         <label class="text-gray-600 dark:text-gray-300">On consent, also share the last</label>
@@ -140,6 +143,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { useTelemetrySharingStore } from '../../stores/telemetrySharing'
 import BaseBadge from '../base/BaseBadge.vue'
+import WatchReportNote from './WatchReportNote.vue'
 import { receiverCopy, receiverLabel } from '../onboarding/telemetryConsent'
 
 const RECENT_LIMIT = 5
