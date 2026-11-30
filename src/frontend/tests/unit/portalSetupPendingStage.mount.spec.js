@@ -257,6 +257,37 @@ describe('trinity-enterprise#1226 stalled, and the slow poll', () => {
     expect(drawer.props('setupStalled')).toBe(true)
   })
 
+  // The dot beside the stage line. jsdom lays nothing out, so these pin the
+  // classes that decide its box; the rendered size and place are measured in
+  // a browser.
+  const stageDot = (w) => stageLine(w).find('span')
+
+  it('the stage dot cannot be squeezed: it is an inline box in the text, not a flex item', async () => {
+    for (const stalled of [false, true]) {
+      const w = await boot({ stalled })
+      const line = stageLine(w)
+      expect(line.classes()).not.toContain('inline-flex')
+      expect(line.classes()).not.toContain('flex')
+      expect(stageDot(w).classes()).toEqual(expect.arrayContaining(['inline-block', 'w-1.5', 'h-1.5', 'rounded-full']))
+    }
+  })
+
+  it('the stage dot pulses while the set-up is still going, and not once the team has been told', async () => {
+    let w = await boot()
+    expect(stageDot(w).classes()).toContain('motion-safe:animate-pulse')
+    await vi.advanceTimersByTimeAsync(3 * MIN + 3000)
+    expect(stageLine(w).text()).toBe('This is taking longer than usual.')
+    expect(stageDot(w).classes()).toContain('motion-safe:animate-pulse')
+    w = await boot({ stalled: true })
+    expect(stageDot(w).classes().join(' ')).not.toMatch(/animate-pulse/)
+  })
+
+  it('on a wrapped stage line the dot flows with the first line of the centred text', async () => {
+    const w = await boot({ stalled: true })
+    expect(stageLine(w).element.firstElementChild).toBe(stageDot(w).element)
+    expect(stageDot(w).classes()).toEqual(expect.arrayContaining(['inline-block', 'align-middle', 'mr-2']))
+  })
+
   it('the slow poll stops at 30 minutes', async () => {
     await boot()
     await vi.advanceTimersByTimeAsync(3 * MIN + 1000)

@@ -79,6 +79,37 @@ describe('ent#1201 the sidebar while the assistant is being set up', () => {
     }
   })
 
+  // trinity-enterprise#1226: the dot beside the line. jsdom lays nothing out,
+  // so these pin the classes that decide its box; the rendered size and
+  // place are measured in a browser.
+  const dot = (w) => w.find('[data-testid="portal-sidebar-setup-pending"] > span')
+
+  it('the dot keeps its full size when the line wraps: it is a flex item that never shrinks', () => {
+    for (const setupStalled of [false, true]) {
+      const d = dot(sidebar({ setupPending: true, setupStalled }))
+      expect(d.classes()).toEqual(expect.arrayContaining(['w-1.5', 'h-1.5', 'rounded-full', 'shrink-0']))
+    }
+  })
+
+  it('the dot pulses while the set-up is still going, and not once the team has been told', () => {
+    for (const setupOverdue of [false, true]) {
+      expect(dot(sidebar({ setupPending: true, setupOverdue })).classes())
+        .toContain('motion-safe:animate-pulse')
+      expect(dot(sidebar({ setupPending: true, setupOverdue, setupStalled: true })).classes().join(' '))
+        .not.toMatch(/animate-pulse/)
+    }
+  })
+
+  it('on a wrapped line the dot sits on the first line, beside the text', () => {
+    const w = sidebar({ setupPending: true, setupStalled: true })
+    const line = w.find('[data-testid="portal-sidebar-setup-pending"]')
+    expect(line.classes()).toContain('items-start')
+    expect(line.classes()).not.toContain('items-center')
+    expect(line.element.firstElementChild).toBe(dot(w).element)
+    // Centred on the first line box, whatever the line height.
+    expect(dot(w).classes()).toContain('mt-[calc((1lh-0.375rem)/2)]')
+  })
+
   it('without the flag the empty roster is unchanged', () => {
     const w = sidebar({})
     expect(w.text()).toContain('No agents shared with you yet')

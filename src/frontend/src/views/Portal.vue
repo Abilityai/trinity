@@ -663,8 +663,11 @@
                agent name, in the place the conversation will mount — the
                progress card's own in-progress dot, never a spinner. -->
           <template v-else-if="store.agentSetupPending">
-            <p :class="STAGE_TITLE" class="inline-flex items-center gap-2" data-testid="portal-setup-pending">
-              <span class="w-1.5 h-1.5 rounded-full bg-current motion-safe:animate-pulse" aria-hidden="true"></span>{{ setupLine({ stalled: store.agentSetupStalled, overdue: setupOverdue }) }}
+            <!-- trinity-enterprise#1226: the dot is an inline box in the
+                 centred text, so a wrapped line keeps it round and beside the
+                 first line; it stops pulsing once the team has been told. -->
+            <p :class="STAGE_TITLE" data-testid="portal-setup-pending">
+              <span class="inline-block align-middle mr-2 w-1.5 h-1.5 rounded-full bg-current" :class="{ 'motion-safe:animate-pulse': !store.agentSetupStalled }" aria-hidden="true"></span>{{ setupLine({ stalled: store.agentSetupStalled, overdue: setupOverdue }) }}
             </p>
           </template>
           <!-- ent#357: an empty roster needs a next step, not just a statement.

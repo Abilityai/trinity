@@ -273,8 +273,11 @@
           <!-- ent#1201: the person accepted and their agent is being prepared.
                One line, no agent name; the dot is the progress card's own
                in-progress mark, so the two read as one state. -->
-          <span v-if="setupPending" class="inline-flex items-center gap-2" data-testid="portal-sidebar-setup-pending">
-            <span class="w-1.5 h-1.5 rounded-full bg-current motion-safe:animate-pulse" aria-hidden="true"></span>{{ setupLine({ stalled: setupStalled, overdue: setupOverdue }) }}
+          <!-- trinity-enterprise#1226: the dot never shrinks and sits on the
+               first line when the line wraps; it stops pulsing once the team
+               has been told, because nothing is still going on. -->
+          <span v-if="setupPending" class="inline-flex items-start gap-2" data-testid="portal-sidebar-setup-pending">
+            <span class="shrink-0 mt-[calc((1lh-0.375rem)/2)] w-1.5 h-1.5 rounded-full bg-current" :class="{ 'motion-safe:animate-pulse': !setupStalled }" aria-hidden="true"></span>{{ setupLine({ stalled: setupStalled, overdue: setupOverdue }) }}
           </span>
           <template v-else-if="isPlatformSession && !workspaceOnly">
             No agents yet.
