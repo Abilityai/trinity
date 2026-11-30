@@ -6058,9 +6058,38 @@ class FirstRunState(BaseModel):
     seeded_agents: List[str] = []
     own_agent_count: int = 0
     demo_agent: Optional[str] = None
+    # trinity-enterprise#1408: the seeded company brain (Cornelius) when the
+    # caller can see it, else None. The assistant puts it on the Claude
+    # credential connected in the first session; the examples stay as they are.
+    brain_agent: Optional[str] = None
+    # trinity-enterprise#1416: the seeded agents that are the person's team from
+    # the start (the Company Brain and the Chief of Staff) — still "seeded" for
+    # `first_run`, but never an example to hide. Present and visible ones only.
+    core_agents: List[str] = []
+    # trinity-enterprise#1416: this install's first seed ran under the version
+    # that seeds the core pair (the persisted Chief of Staff verdict). Only then
+    # does the Grid open on the new first-load arrangement; an existing install
+    # with nothing saved keeps the old default placement. None = not known yet
+    # (the verdict is not recorded, or unreadable): the browser then shows the
+    # old placement WITHOUT saving it and asks again.
+    fresh_install: Optional[bool] = None
     # A short opaque mark of this install: the browser remembers "setup closed"
     # against it, so a fresh install at the same address offers setup again.
     install: Optional[str] = None
+
+
+class BrainState(BaseModel):
+    """The company brain's state, for the assistant (trinity-enterprise#1409).
+
+    `agent` is the seeded Cornelius when the caller can see it, else None and
+    `state` is `absent`. Otherwise `state` is `not_set_up` (no setup marker),
+    `ready` (the template's setup finished) or `unknown` (the agent could not be
+    read: stopped, or unreachable). `notes` counts the person's notes in the
+    vault, scaffold excluded; None when it could not be counted.
+    """
+    agent: Optional[str] = None
+    state: str
+    notes: Optional[int] = None
 
 
 # =============================================================================

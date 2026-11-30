@@ -209,6 +209,10 @@
                The panel fetches the gated enterprise endpoint itself. -->
           <ActivationFunnelPanel v-if="activeTab === 'activation'" />
 
+          <!-- ent#1420 — Private access: make a self-serve instance private, or reopen it.
+               Renders nothing on any other instance. -->
+          <PrivateAccessPanel v-if="activeTab === 'general'" />
+
           <!-- ent#581 — Re-run setup: reopens the first-run overlay the same
                way `?onboarding=1` does, so a skipped step is recoverable. -->
           <div v-if="activeTab === 'general'" class="mb-6">
@@ -2373,6 +2377,7 @@ import McpKeysTab from '../components/settings/McpKeysTab.vue'
 import SubscriptionsPanel from '../components/settings/SubscriptionsPanel.vue'
 import UserGitHubPatPanel from '../components/settings/UserGitHubPatPanel.vue'
 import ChangePasswordPanel from '../components/settings/ChangePasswordPanel.vue'
+import PrivateAccessPanel from '../components/privateAccess/PrivateAccessPanel.vue'
 import AgentPermissionsMatrix from '../components/AgentPermissionsMatrix.vue'
 import SkillSourcesPanel from '../components/SkillSourcesPanel.vue'
 import SkillManagersPanel from '../components/SkillManagersPanel.vue'
