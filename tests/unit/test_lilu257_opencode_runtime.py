@@ -261,6 +261,7 @@ async def test_empty_turn_raises_500_even_on_exit_zero(monkeypatch, tmp_path):
     """The end-to-end half: the runtime must refuse to report the reasoning-only
     turn as a success, even though the process exited 0."""
     runtime = OpenCodeRuntime()
+    _an_ollama_endpoint(monkeypatch)
     monkeypatch.setattr(runtime, "is_available", lambda: True)
     monkeypatch.setattr(opencode_runtime, "_opencode_root", lambda: str(tmp_path))
 
@@ -568,6 +569,19 @@ class _FakeStdin:
 
     def close(self):
         self.closed = True
+
+
+def _an_ollama_endpoint(monkeypatch):
+    """A turn on an `ollama/...` model is refused before it spawns unless the
+    provider has a base URL, and the runtime reads that from the environment
+    captured when `execution_env` was first imported. A test that runs such a
+    turn sets it there itself: these used to pass only when the variable
+    happened to be in the process environment at that first import, and failed
+    alone or in a different order."""
+    monkeypatch.setitem(
+        opencode_runtime.build_execution_env.__globals__["INITIAL_ENV"],
+        "OPENCODE_PROVIDER_OLLAMA_BASE_URL", "http://127.0.0.1:11434",
+    )
 
 
 def _install_fake_subprocess(monkeypatch, *, stdout_lines, return_code=0, stderr=""):
@@ -963,6 +977,7 @@ class _SlowProcess:
 @pytest.mark.asyncio
 async def test_max_turns_kills_and_returns_422_with_turn_limit_prefix(monkeypatch, tmp_path):
     runtime = OpenCodeRuntime()
+    _an_ollama_endpoint(monkeypatch)
     monkeypatch.setattr(runtime, "is_available", lambda: True)
     monkeypatch.setattr(opencode_runtime, "_opencode_root", lambda: str(tmp_path))
     _install_fake_subprocess(monkeypatch, stdout_lines=[])
@@ -1024,6 +1039,7 @@ async def test_unknown_model_error_is_a_400_model_unsupported(monkeypatch, tmp_p
     """The event is the one the pinned CLI emitted for an OpenAI-compatible
     endpoint answering like Ollama does for an unpulled model."""
     runtime = OpenCodeRuntime()
+    _an_ollama_endpoint(monkeypatch)
     monkeypatch.setattr(runtime, "is_available", lambda: True)
     monkeypatch.setattr(opencode_runtime, "_opencode_root", lambda: str(tmp_path))
     _install_fake_subprocess(monkeypatch, stdout_lines=_lines(_OLLAMA_404), return_code=1)
