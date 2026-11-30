@@ -43,11 +43,16 @@ def _data():
 
 
 def _create_through_route(ops):
+    from db.event_subscriptions import DuplicateEventSubscription
     from routers.event_subscriptions import create_event_subscription
 
     mock_db = MagicMock()
     mock_db.create_event_subscription.side_effect = ops.create_subscription
-    with patch("routers.event_subscriptions.db", mock_db):
+    # Other tests can reload db modules while the router keeps its original imports.
+    with (
+        patch("routers.event_subscriptions.db", mock_db),
+        patch("routers.event_subscriptions.DuplicateEventSubscription", DuplicateEventSubscription),
+    ):
         return asyncio.run(
             create_event_subscription("agent-a", _data(), SimpleNamespace(username="owner"))
         )
