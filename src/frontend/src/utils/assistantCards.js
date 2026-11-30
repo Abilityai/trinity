@@ -335,6 +335,17 @@ export function savedReportText({ connected, notUsing, moving } = {}, fallback) 
 export const CLAUDE_KINDS = Object.freeze({ subscription: 'this subscription', api_key: 'this API key' })
 export const USE_CLAUDE_MAX_AGENTS = 20
 
+/**
+ * trinity-enterprise#1408: a switch in the first session carries the company
+ * brain (`brain`, or null) along with the agents the assistant named, once.
+ * trinity-enterprise#1416: `brain` may be a list — the core agents the install
+ * came with (the Chief of Staff and the Company Brain) — each added once.
+ */
+export function withBrain(agents, brain) {
+  const add = (Array.isArray(brain) ? brain : [brain]).filter((n) => n && !agents.includes(n))
+  return add.length ? [...agents, ...add] : agents
+}
+
 /** One `use-claude` proposal: a kind and the agents, each one the page itself read. */
 export function validUseClaude(raw, fleet) {
   if (!raw || raw.action !== 'use-claude' || !Object.hasOwn(CLAUDE_KINDS, raw.kind)) return null
@@ -343,6 +354,40 @@ export function validUseClaude(raw, fleet) {
   const names = new Set((fleet || []).map((a) => a.name))
   if (!raw.agents.every((a) => typeof a === 'string' && names.has(a))) return null
   return { action: 'use-claude', kind: raw.kind, agents: [...new Set(raw.agents)] }
+}
+
+/**
+ * trinity-enterprise#1399: the kind a `use-claude` card switches agents onto is
+ * the instance's, never the assistant's guess. The assistant reads the name the
+ * card was asked under (ANTHROPIC_API_KEY), and on the walk of 2026-11-25 it
+ * offered "this API key" after a subscription was saved; the confirm was refused.
+ * `saved`: the kind this conversation's Claude card saved last; it decides the
+ * kind only. `held`: what the instance holds now ("subscription", "api_key",
+ * "subscription_and_api_key", null), or undefined when it could not be read.
+ * `off`: per kind, the agents not on it (`not_using` ∪ `moving`, which is what
+ * the switch accepts), read from the instance when the card is built — the
+ * save's own lists only when that read failed — or undefined when no list could
+ * be read. Answers the card with the kind and only the agents its confirm would
+ * be accepted for, or null when none is left: the instance holds no kind (or no
+ * longer holds the saved one), or every agent on the card is already on it.
+ */
+export function claudeSwitchFor(card, { saved, held, off } = {}) {
+  const listed = (kind) => (off && Array.isArray(off[kind]) ? card.agents.filter((n) => off[kind].includes(n)) : card.agents)
+  let kind
+  if (Object.hasOwn(CLAUDE_KINDS, saved || '')) {
+    // A saved kind the instance no longer holds: its confirm could only be refused.
+    if (held !== undefined && held !== saved && held !== 'subscription_and_api_key') return null
+    kind = saved
+  } else if (held === null) return null
+  else if (Object.hasOwn(CLAUDE_KINDS, held || '')) kind = held
+  else if (!off) kind = card.kind      // unreadable: the instance could not say
+  else {
+    // Holding both: the kind most of the card's agents are off, the one named on a tie.
+    const other = card.kind === 'subscription' ? 'api_key' : 'subscription'
+    kind = listed(other).length > listed(card.kind).length ? other : card.kind
+  }
+  const agents = listed(kind)
+  return agents.length ? { ...card, kind, agents } : null
 }
 
 /** What the instance said about its existing agents, in the words the assistant is given: names, never a value. */
@@ -358,19 +403,79 @@ export function notUsingWords(rows) {
  * agents, as the person, and answers which now use it. The line the assistant
  * is told names them.
  */
+// ent#1419: the switch restarts each agent in turn (about a minute each), so
+// its answer is waited for this long, not the client's 30-second default.
+export const USE_CLAUDE_TIMEOUT_MS = 300000
+
+/** ent#1419: what the card says while the agents move onto the credential. */
+export function switchingWords(card) {
+  const n = card.agents.length
+  const what = card.kind === 'api_key' ? 'API key' : 'subscription'
+  return `Switching ${n === 1 ? card.agents[0] : `${n} agents`} onto your ${what}. A running one restarts`
+}
+
+/** What the switch's answer says, as the card's outcome. */
+function switched(now, missed, label) {
+  const onIt = now.length ? `Now on it: ${now.join(', ')}.` : 'None of them is on it yet.'
+  if (!missed.length) return { kind: 'done', reason: onIt, line: `${outcomeLine('done', label)} ${onIt}` }
+  const reason = `${onIt} Not switched: ${missed.map((m) => `${m.name} (${m.reason})`).join('; ')}`
+  return { kind: now.length ? 'unsure' : 'refused', reason, line: outcomeLine(now.length ? 'unsure' : 'refused', label, reason) }
+}
+
 export async function useClaude(http, card, label) {
   try {
-    const { data } = await http.post('/api/enterprise/assistant/credential/use', { kind: card.kind, agents: card.agents })
+    const { data } = await http.post('/api/enterprise/assistant/credential/use', { kind: card.kind, agents: card.agents },
+      { timeout: USE_CLAUDE_TIMEOUT_MS })
     const now = Array.isArray(data?.now_using) ? data.now_using : []
     const missed = Array.isArray(data?.not_switched) ? data.not_switched : []
-    const onIt = now.length ? `Now on it: ${now.join(', ')}.` : 'None of them is on it yet.'
-    if (!missed.length) return { kind: 'done', reason: '', line: `${outcomeLine('done', label)} ${onIt}` }
-    const reason = `${onIt} Not switched: ${missed.map((m) => `${m.name} (${m.reason})`).join('; ')}`
-    return { kind: now.length ? 'unsure' : 'refused', reason, line: outcomeLine(now.length ? 'unsure' : 'refused', label, reason) }
+    return switched(now, missed, label)
   } catch (error) {
     const f = failure(error)
-    return { kind: f.refused ? 'refused' : 'unsure', reason: f.reason, line: outcomeLine(f.refused ? 'refused' : 'unsure', label, f.reason) }
+    // ent#1419: no answer, or a 5xx, says nothing about what was made. The
+    // caller reads it back from the instance before saying anything.
+    return { kind: f.refused ? 'refused' : 'unsure', reason: f.reason, line: outcomeLine(f.refused ? 'refused' : 'unsure', label, f.reason), lost: !f.refused }
   }
+}
+
+/**
+ * ent#1419: where the card's agents stand on its credential, read from the
+ * instance (the check the card was offered from): `{ onIt, moving, off }` by
+ * name, or null when it cannot be read.
+ */
+export async function claudeReadBack(http, card) {
+  try {
+    const { data } = await http.get('/api/enterprise/assistant/credential/agents', { params: { kind: card.kind } })
+    if (!Array.isArray(data?.not_using) || !Array.isArray(data?.moving)) return null
+    const off = data.not_using.map((r) => r?.name)
+    return {
+      onIt: card.agents.filter((n) => !off.includes(n) && !data.moving.includes(n)),
+      moving: card.agents.filter((n) => data.moving.includes(n)),
+      off: card.agents.filter((n) => off.includes(n)),
+    }
+  } catch {
+    return null
+  }
+}
+
+/** ent#1419: the outcome a read-back settles on, in the switch's own words. */
+export function readBackOutcome(seen, label) {
+  if (!seen) return { kind: 'unsure', reason: "I couldn't read where they stand. Ask me to check them.", line: outcomeLine('unsure', label, 'The instance could not be read back after the switch.') }
+  const missed = [...seen.moving, ...seen.off].map((name) => ({ name, reason: seen.moving.includes(name) ? 'still restarting' : 'not on it yet' }))
+  const o = switched(seen.onIt, missed, label)
+  // Read back, nothing on it yet is not a refusal: the switch may still be going.
+  return o.kind === 'refused' ? { ...o, kind: 'unsure', line: outcomeLine('unsure', label, o.reason) } : o
+}
+
+/**
+ * ent#1419: the read-back has stood still (nothing restarting, the same agents
+ * off it) for a while, so the switch is over. None moved onto it: the plain
+ * failure, with what the request itself said when there is one. Some did:
+ * the read-back's own partial outcome.
+ */
+export function stalledOutcome(seen, label, failed = '') {
+  if (seen.onIt.length) return readBackOutcome(seen, label)
+  const reason = `${failed ? `${failed.replace(/, so it may not have been made\.$/, '.')} ` : ''}None of them was switched.`
+  return { kind: 'refused', reason, line: outcomeLine('refused', label, reason) }
 }
 
 const TOOL_NAME = /^[a-z0-9_]{2,80}$/
@@ -546,9 +651,10 @@ const TOOL_COPY = Object.freeze({
   toggle_agent_schedule: (a, { fleet }) => {
     const which = scheduleTitle(a, fleet)
     const its = `${str(a.agent_name)}'s schedule${which ? ` ${which}` : ''}`
+    // ent#1399: the title in plain words too, not the tool's name.
     return a.enabled === false
-      ? { sentence: `Switches off ${its}: it does not run until it is switched on again.`, button: 'Switch it off' }
-      : { sentence: `Switches on ${its}: it runs at its times from now on.`, button: 'Switch it on' }
+      ? { title: `Switch off ${its}`, sentence: `Switches off ${its}: it does not run until it is switched on again.`, button: 'Switch it off' }
+      : { title: `Switch on ${its}`, sentence: `Switches on ${its}: it runs at its times from now on.`, button: 'Switch it on' }
   },
   update_agent_schedule: (a, { fleet }) => {
     const which = scheduleTitle(a, fleet)
@@ -596,6 +702,8 @@ export function cardLabel(card, fleet, { firstSession = false } = {}) {
   if (card.action === 'credential') return `${card.name} for ${card.agent || 'this instance'}`
   if (card.action === 'use-claude') return `Use ${CLAUDE_KINDS[card.kind]} on these agents: ${card.agents.join(', ')}`
   if (card.action === 'tool') {
+    const own = toolCopy(card, { fleet }).title
+    if (own) return own
     const { title, details } = toolWords(card)
     const first = details.find((d) => ['name', 'agent name', 'agent'].includes(d.key)) || details[0]
     return first ? `${title}: ${first.value.slice(0, 80)}` : title
@@ -604,7 +712,7 @@ export function cardLabel(card, fleet, { firstSession = false } = {}) {
 }
 
 /** The line under a card's title. Every change to an agent runs as the person. */
-export function cardNote(card, { firstSession = false, fleet = [] } = {}) {
+export function cardNote(card, { firstSession = false, fleet = [], brain = null, chief = null } = {}) {
   if (card.action === 'job') return "Each agent is made with the standard tools and checked. This takes a few minutes. Keep talking or close this panel: I'll come back when they're ready."
   if (card.action === 'run') return "Running on the agent. Keep talking or close this panel: I'll come back with the result."
   if (card.action === 'choice') return ''
@@ -619,7 +727,18 @@ export function cardNote(card, { firstSession = false, fleet = [] } = {}) {
     return `The assistant cannot see what you type. It is stored on ${credentialWhere(card)} as ${card.name}, and the assistant is only told whether it was provided.`
   }
   if (card.action === 'use-claude') {
-    return 'Switches only these agents, as you. A running one restarts, which takes about a minute. Nothing else changes.'
+    // ent#1408: the company brain on the card is said for what it is.
+    // ent#1416: so is the Chief of Staff, when it is on the card too.
+    const hasBrain = Boolean(brain && card.agents.includes(brain))
+    const hasChief = Boolean(chief && card.agents.includes(chief))
+    const why = hasBrain && hasChief
+      ? ` ${chief} and ${brain} are the chief of staff and the company brain this instance came with, so they run on the same Claude.`
+      : hasBrain
+        ? ` ${brain} is the company brain this instance came with, so it runs on the same Claude.`
+        : hasChief
+          ? ` ${chief} is the chief of staff this instance came with, so it runs on the same Claude.`
+          : ''
+    return `Switches only these agents, as you.${why} A running one restarts, which takes about a minute. Nothing else changes.`
   }
   if (card.action === 'upgrade') return "A larger allowance and bigger teams. We email a code to this instance's registered address to confirm."
   return CARD_ACTIONS[card.action]?.note || 'Runs as you, not as the assistant.'
