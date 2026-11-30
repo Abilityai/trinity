@@ -1510,8 +1510,8 @@ class DatabaseManager:
     # Agent Guardrails (GUARD-001)
     # =========================================================================
 
-    def get_guardrails_config(self, agent_name: str) -> dict:
-        return self._agent_ops.get_guardrails_config(agent_name)
+    def get_guardrails_config(self, agent_name: str, strict: bool = False) -> dict:
+        return self._agent_ops.get_guardrails_config(agent_name, strict=strict)
 
     def set_guardrails_config(self, agent_name: str, config: dict = None) -> bool:
         return self._agent_ops.set_guardrails_config(agent_name, config)
@@ -2929,6 +2929,10 @@ class DatabaseManager:
 
     def delete_setting(self, key: str):
         return self._settings_ops.delete_setting(key)
+
+    def update_settings_together(self, keys, decide):
+        """Read, decide and write a set of settings as one serialized step (ent#1421)."""
+        return self._settings_ops.update_settings_together(keys, decide)
 
     def get_all_settings(self):
         return self._settings_ops.get_all_settings()

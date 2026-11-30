@@ -22,6 +22,8 @@
             <img src="../assets/trinity-logo-white.svg" alt="Trinity Logo" class="h-8 w-8 mr-2 hidden dark:block" />
             <h1 class="text-xl font-bold text-gray-900 dark:text-white">Trinity</h1>
           </router-link>
+          <!-- ent#1420 — the quiet mark of a closed public door; nothing on any other instance. -->
+          <PrivateAccessMark class="flex-shrink-0 self-center ml-3" />
           <!-- #1925 — priority+ nav, replacing the #1789 hidden-scrollbar
                scroller. That row kept every link *reachable* but gave no signal
                that more navigation existed: the scrollbar was suppressed inside
@@ -430,6 +432,7 @@ import { useBuildInfo } from '../composables/useBuildInfo'
 import { buildNavLinks, moreLabel } from '../utils/navLinks'
 import { isWorkspaceOnlyRole } from '../utils/workspaceOnly'
 import { computeInlineCount } from '../utils/overflowFit'
+import PrivateAccessMark from './privateAccess/PrivateAccessMark.vue'
 
 const router = useRouter()
 const authStore = useAuthStore()
