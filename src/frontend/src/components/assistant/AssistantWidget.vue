@@ -396,6 +396,13 @@
               <AssistantCredentialField v-else-if="c.card.action === 'credential'" :message-id="m.id" :entry="c" :route="route" />
               <!-- Agents run on the person's own machine: the steps, written by the page (ent#1353) -->
               <AssistantLocalMove v-else-if="c.card.action === 'local-move'" />
+              <!-- Make this instance private: the live steps, read from the gateway's record (ent#1420) -->
+              <PrivateAccessFlow
+                v-else-if="c.card.action === 'private-access' && c.state === 'open'"
+                declinable
+                @declined="store.declinePrivate(m.id, c.id)"
+                @asked="store.askedPrivate(route)"
+              />
               <div v-else-if="c.state === 'open' || c.state === 'running'" class="flex flex-wrap gap-2 pt-1">
                 <BaseButton
                   size="sm"
@@ -735,14 +742,16 @@ import InlineError from '../InlineError.vue'
 import ChatBubble from '../chat/ChatBubble.vue'
 import AssistantCredentialField from './AssistantCredentialField.vue'
 import AssistantLocalMove from './AssistantLocalMove.vue'
+import PrivateAccessFlow from '../privateAccess/PrivateAccessFlow.vue'
 import HelpChatWidget from '../HelpChatWidget.vue'
 import { maskAddress, useAssistantStore } from '../../stores/assistant'
 import { useOnboardingStore } from '../../stores/onboarding'
 import { useFirstRunStore } from '../../stores/firstRun'
+import { useNetworkStore } from '../../stores/network'
 import { irreversibleTool, toolWords, webLink } from '../../utils/assistantCards'
 import { describePage } from '../../utils/assistantContext'
 import { starterGroups } from '../../utils/assistantStarters'
-import { OPENING, inFirstSession, isFirstSession, openingGroup } from '../../utils/firstSession'
+import { CORE_AGENT_ROLES, coreTeamSentence, inFirstSession, isFirstSession, openingGroup, openingWith } from '../../utils/firstSession'
 import { renderMarkdown } from '../../utils/markdown'
 
 defineProps({
@@ -761,9 +770,9 @@ const OUTCOME = Object.freeze({
   refused: { words: "That didn't work.", tone: 'text-status-danger-700 dark:text-status-danger-400', icon: 'M6 18L18 6M6 6l12 12' },
   unsure: { words: 'Not sure it all worked.', tone: 'text-status-warning-700 dark:text-status-warning-400', icon: 'M12 8v5M12 16.5h.01' },
 })
-const CONFIRM = Object.freeze({ build: 'Build', upgrade: 'Continue', feedback: 'Send', 'use-claude': 'Yes, switch them', 'email-results': 'Email it to me' })
-const LOADING = Object.freeze({ build: 'Building…', feedback: 'Sending…', 'use-claude': 'Switching…' })
-const HEADING = Object.freeze({ build: 'Ready to build', tool: 'Cannot be undone', job: 'Being made', run: 'Running', feedback: 'For the Trinity team', credential: 'A credential, kept from the assistant', 'local-move': 'On your machine' })
+const CONFIRM = Object.freeze({ build: 'Build', upgrade: 'Continue', feedback: 'Send', 'use-claude': 'Yes, switch them', 'email-results': 'Email it to me', brain: 'Set it up' })
+const LOADING = Object.freeze({ build: 'Building…', feedback: 'Sending…', 'use-claude': 'Switching…', brain: 'Starting…' })
+const HEADING = Object.freeze({ build: 'Ready to build', tool: 'Cannot be undone', job: 'Being made', run: 'Running', feedback: 'For the Trinity team', credential: 'A credential, kept from the assistant', 'local-move': 'On your machine', brain: 'Came with this instance', 'private-access': 'Recommended' })
 const SHOWN_STEPS = 4
 // ent#1390: which tool cards have their parameters open (closed by default).
 const detailsOpen = reactive({})
@@ -773,6 +782,7 @@ const ENDED = Object.freeze({ done: 'Finished', refused: "Didn't finish", unsure
 const BUILT = Object.freeze({ running: 'Creating', done: 'Created', refused: "Couldn't create", unsure: 'Partly created' })
 const heading = (c) => (FOLLOWED.includes(c.card.action) && c.state !== 'making' && ENDED[c.state])
   || (c.card.action === 'build' && BUILT[c.state])
+  || (c.card.action === 'use-claude' && c.state === 'making' && 'Switching')
   || (c.card.action === 'tool' && !irreversibleTool(c.card) && 'Needs your OK')
   || HEADING[c.card.action] || 'Needs your OK'
 
@@ -809,16 +819,48 @@ const fresh = computed(() => store.messages.every((m) => m.opener))
 // The agents a new install comes with are examples, not theirs: a new person
 // is taken to an agent of their own.
 function hello() {
-  const examples = firstRun.seededAgents || []
-  const own = store.fleet.filter((a) => !examples.includes(a.name)).length
+  const seeded = firstRun.seededAgents || []
+  // ent#1416: the Company Brain and the Chief of Staff came with the install
+  // but are the person's team, never "examples".
+  const core = firstRun.coreAgents || []
+  const examples = seeded.filter((n) => !core.includes(n))
+  const own = store.fleet.filter((a) => !seeded.includes(a.name)).length
   if (own) {
     return `Hi, I'm Trinity's assistant 👋\n\nYou have ${own} ${own === 1 ? 'agent' : 'agents'} here. I can check how they're doing, fix what's failing, set them to run by themselves, or build the next one with you.\n\nTell me one thing about you first, so what I suggest fits your work.`
   }
-  const shown = examples.length
-    ? `\n\nThe ${examples.length === 1 ? 'agent' : 'agents'} on the dashboard came with Trinity as ${examples.length === 1 ? 'an example' : 'examples'}.`
-    : ''
+  const team = coreTeamSentence(helloTeam())
+  const shown = (team ? `\n\n${team}` : '') + (examples.length
+    ? `\n\nThe ${team ? 'other ' : ''}${examples.length === 1 ? 'agent' : 'agents'} on the dashboard came with Trinity as ${examples.length === 1 ? 'an example' : 'examples'}.`
+    : '')
   return `Hi, I'm Trinity's assistant 👋\n\nLet's get you **an agent of your own** working in a few minutes: tell me a little about your work, I'll suggest one, build it and run it once so you see what it produces.${shown}`
 }
+// ent#1416: the core agents the hello names: the ones the first-run read lists that are in the fleet.
+function helloTeam() {
+  const core = firstRun.coreAgents || []
+  return core.filter((n) => store.fleet.some((a) => a.name === n))
+}
+let helloNamed = null   // the team the hello was written with; null = no hello of ours on screen
+// trinity-enterprise#1416: the core agents arrive while the seed pass runs, and
+// the first-run read lists only those present when it was asked. A core agent
+// the page sees (the fleet it read, or the roster the socket keeps current)
+// that the read did not list means the read is stale: read it again, then
+// write the hello again so it names every core agent the instance came with.
+const network = useNetworkStore()
+const coreSeen = computed(() => Object.keys(CORE_AGENT_ROLES).filter((n) =>
+  (network.agents || []).some((a) => a?.name === n) || store.fleet.some((a) => a.name === n)).join(','))
+const coreUnlisted = () => coreSeen.value.split(',').filter(Boolean).some((n) => !(firstRun.coreAgents || []).includes(n))
+watch(coreSeen, async (now) => {
+  if (!now || helloNamed === null) return
+  const seen = now.split(',')
+  if (seen.every((n) => helloNamed.includes(n))) return
+  await Promise.all([
+    coreUnlisted() ? firstRun.fetchState(true) : null,
+    seen.some((n) => !store.fleet.some((a) => a.name === n)) ? store.refreshFleet().catch(() => {}) : null,
+  ])
+  if (helloNamed === null || helloTeam().length <= helloNamed.length) return
+  helloNamed = helloTeam()
+  store.rewelcome(opening())
+})
 // trinity-enterprise#1355: while the first session runs, no settings steps are raised (checkpoint 4).
 const firstSessionOn = computed(() => inFirstSession(store.status, store.fleet, firstRun.seededAgents || []))
 // trinity-enterprise#1355: the instance says the assistant leads, and the person has no agent of their own yet.
@@ -835,9 +877,14 @@ const prepared = ref(false)      // open() has read the fleet and which agents a
 const openingDecided = computed(() => prepared.value && Boolean(store.status) && !store.settling)
 function startTalking() {
   if (!isOpen.value || !openingDecided.value || store.messages.length) return
-  if (firstSession.value) return store.welcome(OPENING)
-  if (store.status.profile_known) return
-  store.welcome(hello())
+  if (!firstSession.value && store.status.profile_known) return
+  store.welcome(opening())
+  if (store.messages.length === 1 && store.messages[0].local) helloNamed = helloTeam()
+}
+// ent#1419: the self-serve first session opens with its one question, and one
+// line naming the core agents already on the Grid; anyone else gets the hello.
+function opening() {
+  return firstSession.value ? openingWith(helloTeam()) : hello()
 }
 watch(openingDecided, (now) => { if (now) startTalking() })
 
@@ -976,6 +1023,9 @@ async function open({ quiet = false } = {}) {
   const fleet = store.messages.length ? null : store.refreshFleet().catch(() => {})
   if (!store.status) await store.loadStatus()
   await Promise.all([fleet, firstRun.fetchState()])     // which agents are the install's examples: read once, kept
+  // ent#1416: read again when the fleet already holds a core agent that read
+  // did not list (it was asked while the seed pass was still creating them).
+  if (coreUnlisted()) await firstRun.fetchState(true)
   prepared.value = true
   startTalking()
   if (!quiet) focusInput()
@@ -1130,6 +1180,8 @@ watch(() => store.messages.length, (n) => { if (!n) startTalking() })
 
 // Moving about the app is a chance to hear of a next step, at most every ten minutes.
 watch(() => route.path, () => store.recheck())
+// #4820: back on the dashboard, the company brain may have changed (set up elsewhere): read it again next turn.
+watch(() => route.path, (path, was) => { if (path === '/' && was !== '/') store.forgetBrain() })
 
 watch(() => store.account.step, (step) => {
   code.value = ''

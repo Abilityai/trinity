@@ -10063,6 +10063,249 @@
       "description": "POST /api/setup/admin-password with registration terms that carry usage_sharing_on_accept: true switches usage sharing on through set_consent (Settings reads it on, the first-run step's flag is on, a backfill share is scheduled, one telemetry_sharing_consent audit line naming via=registration_terms); never after a refusal on record (switched off, on-then-off, Don't ask again) or under the kill switch; an install already sharing is left alone; terms without the flag (or a non-True value), no provider and the instance-ID form are unchanged; a failing switch or audit never fails setup."
     },
     {
+      "file": "unit/test_ent1408_brain_on_claude.py",
+      "feature": "trinity-enterprise#1408",
+      "added": "2026-11-27",
+      "categories": [
+        "unit",
+        "backend",
+        "onboarding",
+        "subscriptions"
+      ],
+      "description": "trinity-enterprise#1408 backend: GET /api/onboarding/first-run names the seeded company brain (brain_agent: Cornelius when the caller sees it, never an example) and FirstRunState keeps it; a run that fails auth on an agent with no Claude credential (no subscription, the platform key in use, none held) carries one next-step sentence after the agent's own error, within the first 300 characters, driven through execute_task's real failure path; an agent on a subscription, the instance key or its own key gets none."
+    },
+    {
+      "file": "../src/frontend/tests/unit/assistantBrainOnClaude1408.mount.spec.js",
+      "feature": "trinity-enterprise#1408",
+      "added": "2026-11-27",
+      "categories": [
+        "unit",
+        "frontend",
+        "assistant"
+      ],
+      "description": "trinity-enterprise#1408, mounted: when the person connects Claude in the first session the line told to the assistant names the seeded Cornelius with their own agent and never the other examples; the switch card names Cornelius with their own agent and says it is the company brain, adding it when the assistant named only theirs and dropping an example it named; the confirm switches both. Cornelius already on it, an instance naming no brain, or a later session: the card is the assistant's, as before."
+    },
+    {
+      "file": "unit/test_ent1416_core_agents_seed.py",
+      "feature": "trinity-enterprise#1416",
+      "added": "2026-11-27",
+      "categories": [
+        "backend",
+        "unit"
+      ],
+      "description": "A fresh install seeds the Company Brain (cornelius) and the Chief of Staff (corbin, github:Abilityai/corbin, pull-only, 2g ceiling) through the real seeders and first-run orchestrator, groups them (dept-headquarters, reports-to-corbin) and grants corbin -> cornelius on the creating pass only; no Acme fleet unless TRINITY_DEFAULT_SYSTEM_MANIFEST names one; a Chief of Staff miss leaves the Brain, alerts, and retries once without duplicating; an install seeded under an earlier version gets no new agent; the create path caps memory before staging; first-run state names core_agents. An install seeded with the Acme fleet before the change keeps those agents as examples (names derived from the bundled manifest; the stored record holds a count); first-run state carries fresh_install from the persisted verdict; routers/agents.py declares its # mcp: surface."
+    },
+    {
+      "file": "../src/frontend/tests/unit/gridFirstLoad1416.spec.js",
+      "feature": "trinity-enterprise#1416",
+      "added": "2026-11-27",
+      "categories": [
+        "unit",
+        "frontend",
+        "grid"
+      ],
+      "description": "firstLoadLayout: core pair stacked (Chief of Staff above the Brain) under one zone with the reports-to line, system agent one column apart, info tiles in one row directly above, a built agent next to the pair, core group first even beside a larger department."
+    },
+    {
+      "file": "../src/frontend/tests/unit/fleetGridFirstLoad1416.spec.js",
+      "feature": "trinity-enterprise#1416",
+      "added": "2026-11-27",
+      "categories": [
+        "unit",
+        "frontend",
+        "grid"
+      ],
+      "description": "fleetGrid store: with nothing saved the board is automatic and writes nothing; the first gesture saves it and the saved layout then wins; a server or per-user record is never re-arranged."
+    },
+    {
+      "file": "../src/frontend/tests/unit/fleetGridFirstLoad1416.mount.spec.js",
+      "feature": "trinity-enterprise#1416",
+      "added": "2026-11-27",
+      "categories": [
+        "unit",
+        "frontend",
+        "grid"
+      ],
+      "description": "Mounted FleetGrid: hands the store its first-load arrangement in the first-run store's core order, writes no layout, places a built agent next to the pair, re-fits on canvas resize until the person zooms. Only a fresh install (first-run fresh_install) gets it: an existing install with nothing saved keeps the old default placement, and nothing is placed or saved until the first-run read lands."
+    },
+    {
+      "file": "../src/frontend/tests/unit/dashboardCoreAgents1416.mount.spec.js",
+      "feature": "trinity-enterprise#1416",
+      "added": "2026-11-27",
+      "categories": [
+        "unit",
+        "frontend",
+        "assistant"
+      ],
+      "description": "Mounted Dashboard: core_agents from the first-run read are never hidden as examples, still count as seeded, and the assistant is told about them; examplesToHide/examplesOutOfSight/coreTeamSentence rules."
+    },
+    {
+      "file": "../src/frontend/tests/unit/assistantChiefOnClaude1416.mount.spec.js",
+      "feature": "trinity-enterprise#1416",
+      "added": "2026-11-27",
+      "categories": [
+        "unit",
+        "frontend",
+        "assistant"
+      ],
+      "description": "Mounted AssistantWidget: after Connect Claude in the first session the Chief of Staff joins the brain on the same use-claude card, with the note; already on it or absent, it is not added."
+    },
+    {
+      "file": "unit/test_ent1414_pull_keeps_notes.py",
+      "feature": "trinity-enterprise#1414",
+      "added": "2026-11-27",
+      "categories": [
+        "agent-server",
+        "git",
+        "unit"
+      ],
+      "description": "trinity-enterprise#1414: on real repos through the real pull route, a clean Pull on a workspace with uncommitted edits and untracked notes takes the template update and keeps every edit (merged on other lines; the person's whole file kept and named when both changed the same lines, including a file the update deleted); an update that would overwrite a person's file is refused naming it with nothing changed; git status reports incoming_files and incoming_overlap."
+    },
+    {
+      "file": "../src/frontend/tests/unit/networkSocketOpenResync1416.spec.js",
+      "feature": "trinity-enterprise#1416",
+      "added": "2026-11-27",
+      "categories": [
+        "unit",
+        "frontend",
+        "websocket"
+      ],
+      "description": "Network store: a socket opened with no replay cursor re-reads the agent list once, so a tag edited between the mount read and the socket opening is not lost; a reconnect carrying last-event-id does not re-read."
+    },
+    {
+      "file": "../src/frontend/tests/unit/firstRunInstallKind1416.spec.js",
+      "feature": "trinity-enterprise#1416",
+      "added": "2026-11-27",
+      "categories": [
+        "unit",
+        "frontend"
+      ],
+      "description": "First-run store: a forced re-read answering fresh_install null keeps a known install kind; a re-read that knows it still updates it."
+    },
+    {
+      "file": "unit/test_ent1409_brain_state.py",
+      "feature": "trinity-enterprise#1409",
+      "added": "2026-11-27",
+      "categories": [
+        "unit",
+        "backend",
+        "onboarding"
+      ],
+      "description": "trinity-enterprise#1409 backend: GET /api/onboarding/brain says where the company brain stands — absent (no Cornelius the caller can see), not_set_up (no ~/.trinity-bootstrap.done), ready with the person's notes counted (template scaffold excluded), or unknown when the agent cannot be read (never not_set_up). Driven through the shipped agent-server files router over the template's real Brain/ layout (no error logged on the agent); the route is person-only (an agent key gets 403)."
+    },
+    {
+      "file": "../src/frontend/tests/unit/assistantCompanyBrain1409.mount.spec.js",
+      "feature": "trinity-enterprise#1409",
+      "added": "2026-11-27",
+      "categories": [
+        "unit",
+        "frontend",
+        "assistant"
+      ],
+      "description": "trinity-enterprise#1409, mounted: after the first result only, one card introduces the team the instance came with ('Already on your team: Corbin, your Chief of Staff; and Cornelius, your company brain'); a 'Not now' never comes back; a deleted brain leaves only the Chief of Staff, neither offers nothing, no Chief of Staff offers the brain alone; an unreadable brain says so; accepting runs /first-run --empty with no command typed, follows the run and ends with the note count, where documents go and how to start the Chief of Staff (name, then a transcript or an email); the turn context carries the brain's state."
+    },
+    {
+      "file": "../src/frontend/tests/unit/assistantOpeningCore1419.mount.spec.js",
+      "feature": "trinity-enterprise#1419",
+      "added": "2026-11-28",
+      "categories": [
+        "unit",
+        "frontend",
+        "assistant"
+      ],
+      "description": "Mounted AssistantWidget, assistant-led first session: the opening names the Chief of Staff and Company Brain already on the Grid in one line before its question, and is rewritten when a core agent arrives after it."
+    },
+    {
+      "file": "../src/frontend/tests/unit/assistantUseClaudeRestart1419.mount.spec.js",
+      "feature": "trinity-enterprise#1419",
+      "added": "2026-11-28",
+      "categories": [
+        "unit",
+        "frontend",
+        "assistant"
+      ],
+      "description": "Mounted AssistantWidget: the use-claude switch gets a 5-minute timeout, shows progress with nothing to press, reads a lost answer back from /credential/agents, and after a reload is followed to done, never offered or sent again; any read-back card is shown done after a reload when it took."
+    },
+    {
+      "file": "../src/frontend/tests/unit/fleetGridFirstSeconds1419.mount.spec.js",
+      "feature": "trinity-enterprise#1419",
+      "added": "2026-11-28",
+      "categories": [
+        "unit",
+        "frontend",
+        "grid"
+      ],
+      "description": "Mounted FleetGrid on a fresh install: no department banner while only the seeded agents are there, one of the core pair is held back (with a note) until the other lands, at most 30 s and never again once the pair was seen together."
+    },
+    {
+      "file": "../src/frontend/tests/unit/privateAccess1420.mount.spec.js",
+      "feature": "trinity-enterprise#1420",
+      "added": "2026-11-28",
+      "categories": [
+        "unit",
+        "frontend",
+        "assistant"
+      ],
+      "description": "trinity-enterprise#1420 frontend: the make-private offer after the first result (once; a no kept; not on a non-self-serve instance or when the gateway has no private access), the in-use warning, the steps read from the record, close unavailable until the check passed, the invitation never kept or sent to the assistant, the nav mark while closed, reopen in Settings."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_1420_private_access.py",
+      "feature": "trinity-enterprise#1420",
+      "added": "2026-11-28",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise",
+        "assistant"
+      ],
+      "description": "trinity-enterprise#1420 backend: private-access routes over the gateway's record — offered only on a self-serve instance, read live with nothing kept, refusals by name, the invitation once with no-store and never logged, the connection check through detect_tailnet_visit, the instance-admin gate on every route, the in-use counts."
+    },
+    {
+      "file": "unit/test_ent1421_external_access_mark.py",
+      "feature": "trinity-enterprise#1421",
+      "added": "2026-11-28",
+      "categories": [
+        "unit",
+        "backend",
+        "settings"
+      ],
+      "description": "trinity-enterprise#1421 OSS: External MCP access names the feature that set it (set_by) and the one an admin's Clear declined (declined_by); an admin's PUT clears the mark, their Clear of a feature's value leaves a decline; the generic catch-all refuses the switch and the mark on PUT and DELETE."
+    },
+    {
+      "file": "../src/frontend/tests/unit/ownAgent1421.mount.spec.js",
+      "feature": "trinity-enterprise#1421",
+      "added": "2026-11-28",
+      "categories": [
+        "unit",
+        "frontend",
+        "assistant"
+      ],
+      "description": "trinity-enterprise#1421 frontend: the local-move card unchanged off self-serve; recommends private first on a public self-serve instance; no outside-access step once closed unless an admin turned it off; the closed door offers it as Connect your own agent; reopen says agent access goes off first."
+    },
+    {
+      "file": "../src/frontend/tests/unit/mcpKeysSetBy1421.mount.spec.js",
+      "feature": "trinity-enterprise#1421",
+      "added": "2026-11-28",
+      "categories": [
+        "unit",
+        "frontend",
+        "settings"
+      ],
+      "description": "trinity-enterprise#1421 frontend: Settings → MCP Keys names private access when it turned External MCP access on, and after an admin's Clear says it will not turn it on again; an admin's own value reads as before."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_1421_agent_access.py",
+      "feature": "trinity-enterprise#1421",
+      "added": "2026-11-28",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise",
+        "assistant"
+      ],
+      "description": "trinity-enterprise#1421 backend: External MCP access follows the private-access record — on while closed where nobody chose (no row, no MCP_EXTERNAL_ACCESS value, no decline), an admin's setting never touched, a half-finished write healed on the next read, off before the gateway is asked to reopen, a background check (leased, ~1/min) turns it off after a console reopen, the feature's own writes audited, and no three-step sequence leaves the door open with access on because of this feature."
+    },
+    {
       "file": "unit/test_ent1367_reraised_alert.py",
       "feature": "trinity-enterprise#1367",
       "added": "2026-11-26",

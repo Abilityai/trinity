@@ -2930,6 +2930,10 @@ class DatabaseManager:
     def delete_setting(self, key: str):
         return self._settings_ops.delete_setting(key)
 
+    def update_settings_together(self, keys, decide):
+        """Read, decide and write a set of settings as one serialized step (ent#1421)."""
+        return self._settings_ops.update_settings_together(keys, decide)
+
     def get_all_settings(self):
         return self._settings_ops.get_all_settings()
 
