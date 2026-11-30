@@ -41,7 +41,8 @@ describe('health report line next to usage sharing', () => {
     const text = lineText()
     expect(text).toMatch(/sent to https:\/\/gateway\.example/)
     expect(text).toMatch(/continue when usage sharing is off/i)
-    expect(text).toMatch(/states, counts, and the names of your agents and schedules/i)
+    expect(text).toMatch(/states, counts, the names of your agents and the IDs of their schedules/i)
+    expect(text).not.toMatch(/names of your agents and schedules/i)
     expect(text).toMatch(/no conversation text, file content or secret values/i)
     expect(text).toMatch(/DO_NOT_TRACK/)
     const details = w.find('[data-testid="watch-report-contents"]')
@@ -56,6 +57,16 @@ describe('health report line next to usage sharing', () => {
     expect(text).toMatch(/not being sent/i)
     expect(text).toMatch(/https:\/\/gateway\.example/)
   })
+
+  it.each([['"unknown"', 'unknown'], ['a missing value', undefined]])(
+    'when sending cannot be known (%s): says so, claims neither sending nor not sending', async (_l, sending) => {
+      await render({ offered: true, sending, receiver: 'https://gateway.example', report: { v: 1, agents: [] } })
+      const text = lineText()
+      expect(text).toMatch(/can't tell right now whether health reports to your assistant are being sent/i)
+      expect(text).not.toMatch(/are sent to|not being sent/i)
+      expect(text).toMatch(/If they are, they go to https:\/\/gateway\.example/)
+      expect(text).toMatch(/the IDs of their schedules/)
+    })
 
   it('an unrecorded receiver is named as the panel names one, never "null"', async () => {
     await render({ offered: true, sending: true, receiver: null, report: null })

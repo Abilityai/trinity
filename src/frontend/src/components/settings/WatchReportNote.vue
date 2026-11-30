@@ -2,15 +2,20 @@
   <!-- Health reports to your assistant (trinity-enterprise#1428): shown only when the instance offers them -->
   <div v-if="watch.report" class="space-y-2" data-testid="watch-report-line">
     <p class="text-xs text-gray-500 dark:text-gray-400">
-      <template v-if="watch.report.sending">
+      <template v-if="watch.report.sending === true">
         Health reports to your assistant are sent to {{ receiver }} and continue when usage sharing is off.
       </template>
-      <template v-else>
+      <template v-else-if="watch.report.sending === false">
         Health reports to your assistant are not being sent now. If your assistant turns them on, they
         go to {{ receiver }}, whether usage sharing is on or off.
       </template>
-      They hold states, counts, and the names of your agents and schedules: no conversation text,
-      file content or secret values.
+      <!-- "unknown" (or no answer): the instance has not heard from the gateway, so claim neither -->
+      <template v-else>
+        Trinity can't tell right now whether health reports to your assistant are being sent. If they are,
+        they go to {{ receiver }}, whether usage sharing is on or off.
+      </template>
+      They hold states, counts, the names of your agents and the IDs of their schedules: no conversation
+      text, file content or secret values.
       Setting <code class="text-xs">DO_NOT_TRACK</code> on this instance stops them.
     </p>
     <details class="rounded-md border border-gray-200 dark:border-gray-750" data-testid="watch-report-contents">

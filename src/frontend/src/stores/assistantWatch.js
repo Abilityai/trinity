@@ -34,7 +34,7 @@ export const useAssistantWatchStore = defineStore('assistantWatch', {
     busy: '',           // the finding id a move is in flight for
     results: {},        // finding id → 'done' | 'refused' | 'unsure', after a confirm
     error: '',          // the last refused move, in plain words
-    report: null,       // { offered: true, sending, report } when the instance offers the report; else null
+    report: null,       // { offered: true, sending: true|false|'unknown', report, receiver } when offered; else null
   }),
 
   actions: {
