@@ -12,6 +12,18 @@
       "description": "#4671: the template reads that reach the network run off the event loop. Through the real templates router and the real crud._resolve_template: the catalog read, one GitHub template, one local template, the agent-create GitHub resolve and the copy-intent catalog read each run on a thread that is not the loop's, while a 5 ms ticker keeps running; the catalog answer is still sorted and an unknown template is still 404."
     },
     {
+||||||| 49734451b
+      "file": "unit/test_4410_scheduler_restart_follows_inflight.py",
+      "feature": "#4410",
+      "added": "2026-11-27",
+      "categories": [
+        "scheduler",
+        "reliability",
+        "unit"
+      ],
+      "description": "#4410: two SchedulerService objects over one SQLite database and one Redis hash stand for a restart. A run that fails, succeeds or is still going while the scheduler is down gets its retry or validation from the real poll loop after boot; the poll budget and agent survive; initialize() runs the recovery and a failing recovery does not stop boot; a poll that ends forgets the run and a cancelled one keeps it; a Redis fault does not stop a run being followed; pending_retry rows, missing rows and unreadable records are handled; the database fallback takes only running or queued rows a cron fire or a retry created."
+    },
+    {
       "file": "unit/test_ent978_narrowed_read_marker.py",
       "feature": "trinity-enterprise#978",
       "added": "2026-11-24",
@@ -10315,6 +10327,40 @@
         "assistant"
       ],
       "description": "trinity-enterprise#1421 backend: External MCP access follows the private-access record — on while closed where nobody chose (no row, no MCP_EXTERNAL_ACCESS value, no decline), an admin's setting never touched, a half-finished write healed on the next read, off before the gateway is asked to reopen, a background check (leased, ~1/min) turns it off after a console reopen, the feature's own writes audited, and no three-step sequence leaves the door open with access on because of this feature."
+    },
+    {
+      "file": "unit/test_4412_agent_server_is_container_lifetime.py",
+      "feature": "#4412",
+      "added": "2026-11-27",
+      "categories": [
+        "agent-runtime",
+        "reliability",
+        "unit"
+      ],
+      "description": "#4412: the block of startup.sh that starts the agent server and the block that ends the script are run under bash with a stand-in server: a server that dies, exits cleanly, never starts or is killed ends the script non-zero with its code; the script stays up while the server runs; steps after the start still run; without the server the container is kept alive and no server is started. The Dockerfile's single HEALTHCHECK command is run under sh with a stand-in curl: healthy when the server answers, unhealthy when it does not, follows AGENT_SERVER_PORT, healthy without probing when no server is started, fails on HTTP errors, and its time limit sits inside Docker's."
+    },
+    {
+      "file": "unit/test_ent1367_reraised_alert.py",
+      "feature": "trinity-enterprise#1367",
+      "added": "2026-11-26",
+      "categories": [
+        "backend",
+        "operator-queue",
+        "database",
+        "unit"
+      ],
+      "description": "A re-raised alert keeps its age and its history: an agent's alert replacing its own pending alert carries first_raised_at and raise_count in the replace's transaction (both schema tracks; nothing on a rollback, a replay, a question or an approval); a chain raised before the columns is counted by a bounded walk of the replaces links that stops at another agent's row, a non-alert, a broken back-link, a deleted row and a loop; the queue list, the aging bound and the agent's pending line read the first raise while the cursor walk stays newest first on the latest; a repeat to the same people in the same room at no higher priority sends no new-ask trigger and posts no room line, and a higher priority, another person, another room or a changed title in a room announces as ever; machine keys and the Workspace projection carry both fields and the replaced ask stays unnamed to a viewer who could not see it. Real per-process SQLite, the real sink and the room's real ending observer. No Docker, no network."
+    },
+    {
+      "file": "../src/frontend/tests/unit/reraisedAlert.mount.spec.js",
+      "feature": "trinity-enterprise#1367",
+      "added": "2026-11-26",
+      "categories": [
+        "frontend",
+        "unit",
+        "operator-queue"
+      ],
+      "description": "The raised line, mounted: 'raised N times · first raised 3d ago' on the Operating Room card for a pending alert raised more than once (a platform alert keeps its seen line), the Workspace Inbox row's own line under the badge row (never inside it, whatever badges the row carries, in the place of 'Replaces' and with no visible link; a row with no raise has no extra line), and the ask card's line beside 'Replaces'; the Operating Room order and the Inbox urgency order read the first raise, the Inbox newest-first order keeps the latest."
     }
   ]
 }
