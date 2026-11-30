@@ -531,9 +531,9 @@ async def update_setting(
     # trinity-enterprise#1101: the external-MCP-access switch moves the
     # instance's perimeter, so it has one write path — the typed, audited
     # route — and the catch-all cannot store a value it would not validate.
-    from services.settings_service import MCP_EXTERNAL_ACCESS_KEY
+    from services.settings_service import MCP_EXTERNAL_ACCESS_KEY, MCP_EXTERNAL_ACCESS_SET_BY_KEY
 
-    if key == MCP_EXTERNAL_ACCESS_KEY:
+    if key in (MCP_EXTERNAL_ACCESS_KEY, MCP_EXTERNAL_ACCESS_SET_BY_KEY):
         raise HTTPException(
             status_code=422,
             detail=(
@@ -829,6 +829,21 @@ async def delete_setting(
                 "(admin + human-only, audit-logged)"
             ),
         )
+    # trinity-enterprise#1101/#1421, as on PUT: the switch and the mark of who
+    # set it change only together, through the typed route. Deleting the mark
+    # alone made a feature's `true` read as the admin's, so the feature's undo
+    # (a reopen) turned nothing off; deleting the switch alone skipped its audit row.
+    from services.settings_service import MCP_EXTERNAL_ACCESS_KEY, MCP_EXTERNAL_ACCESS_SET_BY_KEY
+
+    if key in (MCP_EXTERNAL_ACCESS_KEY, MCP_EXTERNAL_ACCESS_SET_BY_KEY):
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"{key} must be cleared via DELETE /api/settings/mcp-external-access "
+                "(admin, audit-logged)"
+            ),
+        )
+
     from services.template_source_policy import SETTING_KEY as ALLOWLIST_KEY
 
     if key == ALLOWLIST_KEY:  # trinity-enterprise#591, as on PUT
