@@ -23,17 +23,6 @@
       "description": "#4408: with the scheduler's real retry decision and poll loop over SQLite, a run failed with the backend-shutdown error is retried (the suspected interaction, confirmed), and a run left running is not retried and is followed to its real terminal."
     },
     {
-      "file": "test_cb_probe_execution_close.py",
-      "feature": "#767",
-      "added": "2026-05-11",
-      "categories": [
-        "unit",
-        "backend",
-        "executions",
-        "circuit-breaker"
-      ]
-    },
-    {
       "file": "unit/test_4671_template_reads_off_the_loop.py",
       "feature": "#4671",
       "added": "2026-11-30",
