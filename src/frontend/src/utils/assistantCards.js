@@ -414,6 +414,17 @@ export function switchingWords(card) {
   return `Switching ${n === 1 ? card.agents[0] : `${n} agents`} onto your ${what}. A running one restarts`
 }
 
+/**
+ * trinity-enterprise#1449: where a switch of many agents stands while it runs,
+ * read back from the instance. Each agent restarts in turn, so nine take
+ * minutes; the card counts them as they land instead of waiting for the end.
+ */
+export function switchProgress(card, seen) {
+  const what = card.kind === 'api_key' ? 'API key' : 'subscription'
+  const restarting = seen.moving.length ? `. Restarting ${seen.moving.join(', ')}` : ''
+  return `${seen.onIt.length} of ${card.agents.length} on your ${what}${restarting}`
+}
+
 /** What the switch's answer says, as the card's outcome. */
 function switched(now, missed, label) {
   const onIt = now.length ? `Now on it: ${now.join(', ')}.` : 'None of them is on it yet.'
@@ -785,6 +796,21 @@ export function outcomeLine(kind, label, reason) {
   return `Not sure it worked: ${label}. ${reason || ''}`.trim()
 }
 
+/**
+ * trinity-enterprise#1449: a build whose answer the page lost (it reloaded
+ * while the agents were being made), read back from the agents this instance
+ * has now. Some or all of the design's agents are there: it was built, and
+ * the card says which are and which are not. Never a second Build.
+ */
+export function builtBeforeReload(card, made) {
+  const label = cardLabel(card)
+  const missing = card.design.agents.map((a) => a.name).filter((n) => !made.includes(n))
+  const on = `It was built before the page reloaded. On this instance: ${made.join(', ')}.`
+  if (!missing.length) return { kind: 'done', reason: on, line: `${outcomeLine('done', label)} ${on}` }
+  const reason = `${on} Not on this instance: ${missing.join(', ')}.`
+  return { kind: 'unsure', reason, line: outcomeLine('unsure', label, reason) }
+}
+
 /** What a finished build is told to the assistant as: what exists now, and what does not. */
 export function buildOutcome(card, report) {
   const label = cardLabel(card)
@@ -794,8 +820,11 @@ export function buildOutcome(card, report) {
   if (!rows.length) return { kind: 'unsure', line: outcomeLine('unsure', label, 'The instance reported nothing.'), reason: 'The instance reported nothing.' }
   const parts = made.map((r) => `${r.name} (${r.files} files${r.schedule ? `, schedule "${r.schedule.name}" added switched off, id ${r.schedule.id}` : ''})`)
   const problems = troubled.map((r) => `${r.name}: ${r.problem}`).join('; ')
-  if (!troubled.length) return { kind: 'done', line: `${outcomeLine('done', label)} Built ${parts.join(', ')}.`, reason: '' }
+  // trinity-enterprise#1446: how a built system shows on the Grid (titles, avatars,
+  // department, lines) and what could not be set, with why. Never a problem of the build.
+  const team = made.length && typeof report?.team?.line === 'string' ? ` ${report.team.line.slice(0, 900)}` : ''
+  if (!troubled.length) return { kind: 'done', line: `${outcomeLine('done', label)} Built ${parts.join(', ')}.${team}`, reason: '' }
   const kind = made.length ? 'unsure' : 'refused'
-  const reason = made.length ? `Built ${parts.join(', ')}. Not finished: ${problems}.` : problems
+  const reason = made.length ? `Built ${parts.join(', ')}. Not finished: ${problems}.${team}` : problems
   return { kind, line: outcomeLine(kind, label, reason), reason }
 }

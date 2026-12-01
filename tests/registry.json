@@ -12,6 +12,17 @@
       "description": "#4723: through the real _resolve_template and _build_base_env, a github: template's runtime block decides the container (gemini-cli, codex, opencode, and a Claude model), a missing block or an unreadable template leaves the defaults, the template wins over the request and undeclared fields keep the request's value; an invalid runtime or OpenCode model from github: is refused with the same 400 detail as from local:; create (github: and local:) and recovery give the same environment for eight templates; the copy-intent variant reads the staged tree for runtime and declared model; the boot model fill and the create seed write only into a blank column when the container carries a model."
     },
     {
+      "file": "unit/test_ent1392_room_voice_turn_tier.py",
+      "feature": "trinity-enterprise#1392",
+      "added": "2026-11-26",
+      "categories": [
+        "backend",
+        "auth",
+        "unit"
+      ],
+      "description": "A room turn and a voice tool turn are rated by the person they are for. The rule: a room row (source_channel=room) is rated by its source_user_id, else by the account of its email, else as a shared person with no account, never a visitor; a shared person gets no shell with visitor_shell on and the owner keeps it with visitor_shell off; a channel row is still a visitor. The stamp: a signed-in person is named by user id (also with no email), a Workspace participant and the engine's waker by verified email only, an agent's own key by the person of the turn it is acting in and never its owner, a failed lookup names nobody. The wake: the row _wake_agent dispatches is rated share/person for a shared person and owner for the owner and an admin. The voice tool: _execute_tool dispatches through dispatch_and_await_terminal stamped with the caller, the row is rated as the caller, keeps shared auto-memory off, a failed turn is voiced as an error, a blank prompt dispatches nothing. An AST scan finds no backend client.task call without an execution id, with a self-test on a synthetic file. With the fix reverted 22 of 30 turn red."
+    },
+    {
       "file": "unit/test_4671_template_reads_off_the_loop.py",
       "feature": "#4671",
       "added": "2026-11-30",

@@ -38,6 +38,7 @@ from dependencies import (
 from services.tool_access_guard import assert_tool_allowed
 from models import User, VoipBindingResponse, VoipCallRequest, VoipConfigureRequest, VoipEnabledRequest
 from services import idempotency_service
+from services import turn_tier_service
 from services.settings_service import settings_service
 from services.voip_service import voip_service, normalize_e164
 from services.platform_audit_service import platform_audit_service, AuditEventType
@@ -209,12 +210,29 @@ async def place_voip_call(
                                 detail="A duplicate call request is still being processed.")
         return idem.snapshot or {"status": "ringing"}
 
+    # trinity-enterprise#1392: who the call is FOR. An agent's own key resolves
+    # to the agent's owner whichever turn it is acting in, so the call carries
+    # the person of that turn, as every other route an agent's key dispatches
+    # through does. The caller itself stays the accountable party below.
+    if turn_tier_service.turn_origin_is_unnamed_person(db, current_user):
+        idempotency_service.fail(idem)  # nothing dialed
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "reason": "call_not_available_in_this_turn",
+                "message": "A phone call cannot be placed from this turn.",
+            },
+        )
+    caller_email = current_user.email or current_user.username
+
     try:
         result = await voip_service.place_outbound_call(
             agent_name=agent_name,
             to_number=request.to_number,
             initiator_user_id=current_user.id,
-            initiator_email=current_user.email or current_user.username,
+            initiator_email=caller_email,
+            turn_user_id=turn_tier_service.turn_origin_user_id(db, current_user),
+            turn_user_email=turn_tier_service.turn_origin_email(db, current_user, caller_email),
             public_url=public_url,
             context=request.context,
             process_transcript=request.process_transcript,
