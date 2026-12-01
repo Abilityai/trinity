@@ -115,8 +115,11 @@ def test_no_answer_refuses_rather_than_running(runtime, monkeypatch, entry):
     _platform_says(monkeypatch, "unreachable", False)
     with pytest.raises(HTTPException) as exc:
         _run(runtime, entry, execution_id="exec-1")
-    assert exc.value.status_code == 503
-    assert "OpenCode" in exc.value.detail
+    # #4782: no answer is a 502 typed `turn_check_unavailable` (a 503 read as
+    # an auth failure on every caller), and its body is a dict.
+    assert exc.value.status_code == 502
+    assert exc.value.detail["error_code"] == turn_scope.UNAVAILABLE_ERROR_CODE
+    assert "OpenCode" in exc.value.detail["message"]
     assert runtime.started == []
 
 
@@ -174,16 +177,40 @@ def _trees():
 
 
 def _runtime_calls(tree):
-    """Calls of `<something>.execute(...)` / `.execute_headless(...)` on a name
-    bound from `get_runtime()` in the same module."""
-    bound = {t.id for node in ast.walk(tree) if isinstance(node, ast.Assign)
-             and isinstance(node.value, ast.Call) and getattr(node.value.func, "id", None) == "get_runtime"
-             for t in node.targets if isinstance(t, ast.Name)}
+    """Calls of `.execute(...)` / `.execute_headless(...)` on a runtime from
+    `get_runtime()` in the same module: on a name bound from it (a plain, an
+    annotated or a walrus assignment) or on the call itself
+    (`get_runtime().execute(...)`)."""
+    def from_factory(value) -> bool:
+        return isinstance(value, ast.Call) and getattr(value.func, "id", None) == "get_runtime"
+
+    bound = set()
     for node in ast.walk(tree):
-        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                and node.func.attr in ENTRY_POINTS and isinstance(node.func.value, ast.Name)
-                and node.func.value.id in bound):
+        if isinstance(node, ast.Assign) and from_factory(node.value):
+            bound.update(t.id for t in node.targets if isinstance(t, ast.Name))
+        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and from_factory(node.value):
+            if isinstance(node.target, ast.Name):
+                bound.add(node.target.id)
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr in ENTRY_POINTS):
+            continue
+        receiver = node.func.value
+        if (isinstance(receiver, ast.Name) and receiver.id in bound) or from_factory(receiver):
             yield node
+
+
+@pytest.mark.parametrize("source", [
+    "runtime = get_runtime()\nruntime.execute(prompt)",
+    "runtime: Runtime = get_runtime()\nruntime.execute_headless(prompt)",
+    "get_runtime().execute_headless(prompt)",
+    "if (runtime := get_runtime()):\n    runtime.execute(prompt)",
+])
+def test_the_scan_sees_each_way_a_route_can_start_a_runtime(source):
+    """The scan is the guard, so each spelling it must catch is fed to it."""
+    calls = list(_runtime_calls(ast.parse(source)))
+    assert len(calls) == 1
+    assert "execution_id" not in {kw.arg for kw in calls[0].keywords}
 
 
 def test_every_route_into_a_runtime_passes_the_turns_execution_id():

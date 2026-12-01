@@ -9,9 +9,9 @@ grant (see `codex_runtime._resolve_sandbox_mode`). OpenCode runs no Claude Code
 hooks either, and its per-turn tool policy is the agent's read-only mode and
 guardrails, not a fence for one person (trinity-enterprise#1384). So on those
 runtimes such a turn is refused before the CLI starts, with a reason that names
-what to do. A
-channel or public-link visitor's turn runs while the owner leaves the
-`visitor_shell` guardrail on (the default); the platform's `shell` answer says.
+what to do. A channel or public-link visitor's turn runs while the owner leaves
+the `visitor_shell` guardrail on (the default); the platform's `shell` answer
+says.
 
 This is the one place every turn passes on its way to a non-Claude runtime: the
 backend's push to /api/task, the sync /api/chat, and a turn the pull worker
