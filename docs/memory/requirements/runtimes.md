@@ -438,9 +438,9 @@ container is created with `AGENT_RUNTIME=opencode` and
   line, so capture does not depend on one event type arriving.
 - **FR-2 — Cost is native.** `step_finish` carries a real `cost`, so
   `cost_reporting="native"` and there is deliberately **no pricing table**
-  (#2207: a hand-maintained rate card silently goes stale). Two subset traps
-  are handled explicitly — `tokens.reasoning` ⊂ `tokens.output` and
-  `tokens.cache.read` ⊂ `tokens.input` — and neither is added to any total.
+  (#2207: a hand-maintained rate card silently goes stale). OpenCode reports
+  disjoint token buckets. A step’s output is `tokens.output` plus `tokens.reasoning`
+  and its input context size is `tokens.input` plus `tokens.cache.read` and `tokens.cache.write`.
 - **FR-3 — An empty final text is a FAILED turn (#520).** There is no separate
   result line; the response is the LAST step's concatenated `text` parts. Empty
   text with non-empty `reasoning` fails as `reasoning_only` (500); empty with
