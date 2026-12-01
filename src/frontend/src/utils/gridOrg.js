@@ -583,7 +583,32 @@ export { GAP_X, GAP_Y }
  * first block, so the pair does not jump when the tags land a poll later.
  * Blocks wrap onto a new band past MAX_COLS like `arrangeByDept`.
  */
-export function firstLoadLayout(agents, widgetKeys = [], meta = null, core = [], { tileCols = null } = {}) {
+/**
+ * The lead of a department on first load (trinity-enterprise#1446): the one
+ * member that other members report to and that reports to no member itself.
+ * None when no member, or more than one, is that.
+ */
+function groupLead(names, agents) {
+  if (names.length < 2) return null
+  const inGroup = new Set(names)
+  const byName = new Map(agents.map((a) => [a.name, a]))
+  const reports = new Map()
+  const managed = new Set()
+  for (const n of names) {
+    for (const m of managersOf(byName.get(n) || {})) {
+      if (!inGroup.has(m) || m === n) continue
+      reports.set(m, (reports.get(m) || 0) + 1)
+      managed.add(n)
+    }
+  }
+  const tops = [...reports.keys()].filter((m) => !managed.has(m))
+  return tops.length === 1 ? tops[0] : null
+}
+
+/** The rows a department column holds on the column board (trinity-enterprise#1446). */
+export const COLUMN_ROWS = 4
+
+export function firstLoadLayout(agents, widgetKeys = [], meta = null, core = [], { tileCols = null, columns = false } = {}) {
   const m = meta || orgMeta(agents)
   const coreNames = (core || []).filter((n) => agents.some((a) => a.name === n && !a.is_system))
   const CORE_GROUP = '\u0000core'
@@ -625,23 +650,64 @@ export function firstLoadLayout(agents, widgetKeys = [], meta = null, core = [],
     // (#2066 lines leave a bottom and enter a top; side by side drew a loop).
     // Others in the core department fill further columns of the same height.
     const coreRows = g === CORE_GROUP ? Math.max(1, coreNames.length) : 0
-    const cols = coreRows ? Math.ceil(names.length / coreRows) : blockCols(names.length)
-    const rows = coreRows ? Math.min(coreRows, names.length) : Math.ceil(names.length / cols)
+    // trinity-enterprise#1446: a department with a lead (a built system
+    // template: everyone else reports to it) puts the lead alone on the top
+    // row and its reports below, so every line runs down, as on an org chart.
+    // Its reports go three to a row from five up, so the block is wide rather
+    // than tall and the board still reads with the assistant open. A lead that
+    // reports to the Chief of Staff starts one row down, level with the Brain,
+    // so that line runs down too.
+    const lead = coreRows ? null : groupLead(names, agents)
+    const rest = lead ? names.filter((n) => n !== lead) : names
+    // The column board (#1446, `columns`): every other department stands in
+    // columns of up to COLUMN_ROWS, its lead on top, so the board is as
+    // narrow as it can be and every line inside a department runs down.
+    const drop = lead && coreNames.length && managersOf(agents.find((a) => a.name === lead) || {})
+      .some((m) => coreNames.includes(m)) ? 1 : 0
+    if (columns && !coreRows) {
+      const colNames = lead ? [lead, ...rest] : names
+      // A lead that reports to the Chief of Staff starts one row down here
+      // too, when the column still fits in COLUMN_ROWS: its line runs down,
+      // and its department's header sits clear of the canvas's top-right
+      // controls, so the first view can frame every header at the bar.
+      const down = drop && colNames.length < COLUMN_ROWS ? 1 : 0
+      const cols = Math.ceil(colNames.length / COLUMN_ROWS)
+      colNames.forEach((n, i) => { out[n] = { c: blockC + Math.floor(i / COLUMN_ROWS), r: blockR + down + (i % COLUMN_ROWS) } })
+      blockC += cols
+      bandRows = Math.max(bandRows, down + Math.min(COLUMN_ROWS, colNames.length))
+      continue
+    }
+    const cols = coreRows ? Math.ceil(names.length / coreRows)
+      : lead && rest.length >= 5 ? 3 : Math.max(1, blockCols(rest.length))
+    const rows = coreRows
+      ? Math.min(coreRows, names.length)
+      : (lead ? 1 + drop : 0) + Math.ceil(rest.length / cols)
     if (blockC > 0 && blockC + cols > MAX_COLS) {
       blockC = 0
       blockR += bandRows
       bandRows = 0
     }
-    names.forEach((n, i) => {
+    if (lead) out[lead] = { c: blockC, r: blockR + drop }
+    const top = blockR + (lead ? 1 + drop : 0)
+    ;(coreRows ? names : rest).forEach((n, i) => {
       out[n] = coreRows
         ? { c: blockC + Math.floor(i / coreRows), r: blockR + (i % coreRows) }
-        : { c: blockC + (i % cols), r: blockR + Math.floor(i / cols) }
+        : { c: blockC + (i % cols), r: top + Math.floor(i / cols) }
     })
     blockC += cols
     bandRows = Math.max(bandRows, rows)
   }
 
   const system = agents.filter((a) => a.is_system).map((a) => a.name).sort()
+  // The column board puts the info tiles and the system agent in one row
+  // below the person's agents, out of the first view (`firstLoadView`).
+  if (columns) {
+    const below = blockR + Math.max(bandRows, 1)
+    const keys = widgetKeys || []
+    keys.forEach((k, i) => { out[k] = { c: i, r: below } })
+    system.forEach((n, i) => { out[n] = { c: (keys.length ? keys.length + 1 : 0) + i, r: below } })
+    return out
+  }
   if (system.length) {
     let c = blockC > 0 ? blockC + 1 : 0
     let r = blockR
@@ -697,7 +763,7 @@ export const FIRST_VIEW_MIN_ZOOM = 0.7
  */
 export function firstLoadFit(layout, vw, vh, {
   obstacles = firstViewObstacles(vw, vh), margin = 14, clearance = 6,
-  overhang = 28, zMax = 1.1, zMin = 0.15, step = 0.005,
+  overhang = 28, zMax = 1.1, zMin = 0.15, step = 0.005, zones = [],
 } = {}) {
   const cells = Object.values(layout || {})
   if (!cells.length) cells.push({ c: 0, r: 0 })
@@ -705,6 +771,10 @@ export function firstLoadFit(layout, vw, vh, {
     const [x, y] = cellXY(p.c, p.r)
     return { x0: x - overhang, y0: y, x1: x + CELL_W + ZONE_CHROME.right, y1: y + CELL_H + ZONE_CHROME.bottom }
   })
+  // trinity-enterprise#1446: a department's frame, its header band above the
+  // top row of cards included, is framed with the cards, so the header is
+  // never left above the canvas, under the toolbar.
+  for (const z of zones || []) boxes.push({ x0: z.x, y0: z.y, x1: z.x + z.w, y1: z.y + z.h })
   const bx = Math.min(...boxes.map((b) => b.x0))
   const by = Math.min(...boxes.map((b) => b.y0))
   const keepOut = (obstacles || []).filter((o) => o && o.w > 0 && o.h > 0)
@@ -734,11 +804,50 @@ export function firstLoadFit(layout, vw, vh, {
  * narrow for that (the assistant open beside it) the tiles go two to a row,
  * when that frames the board larger.
  */
-export function firstLoadBoard(build, vw, vh, fitOptions = {}) {
+export function firstLoadBoard(build, vw, vh, fitOptions = {}, agents = null) {
   const one = build(null)
   if (!vw || !vh) return one
-  const z1 = firstLoadFit(one, vw, vh, fitOptions).z
+  const z1 = firstLoadView(one, agents, vw, vh, fitOptions).z
   if (z1 >= FIRST_VIEW_MIN_ZOOM) return one
   const two = build(2)
-  return firstLoadFit(two, vw, vh, fitOptions).z > z1 ? two : one
+  const z2 = firstLoadView(two, agents, vw, vh, fitOptions).z
+  const best = z2 > z1 ? two : one
+  // trinity-enterprise#1446: a roster with a department of its own beside
+  // headquarters (a built system) that neither board can show readably gets
+  // the column board, when that frames the person's agents larger.
+  if (!agents || !hasOwnDepartment(agents)) return best
+  const columns = build(null, { columns: true })
+  return firstLoadView(columns, agents, vw, vh, fitOptions).z > Math.max(z1, z2) ? columns : best
+}
+
+/** Whether some agent sits in a department that is not the core agents' own. */
+function hasOwnDepartment(agents) {
+  const m = orgMeta(agents)
+  const depts = new Set(agents.filter((a) => !a.is_system).map((a) => deptOf(a, m)).filter(Boolean))
+  return depts.size > 1
+}
+
+/**
+ * The view of a first-load board (trinity-enterprise#1446): the whole board
+ * (`firstLoadFit`), except on the column board, where the info tiles and the
+ * system agent sit in a row below every one of the person's agents: there,
+ * when the whole board cannot be read, the person's agents are framed and
+ * the row below is one scroll away. `agents` names who is a person's agent;
+ * without it the whole board is framed, as before.
+ */
+export function firstLoadView(layout, agents, vw, vh, fitOptions = {}) {
+  if (agents && !fitOptions.zones) fitOptions = { ...fitOptions, zones: computeZones(layout || {}, agents) }
+  const whole = firstLoadFit(layout, vw, vh, fitOptions)
+  if (!agents || whole.z >= FIRST_VIEW_MIN_ZOOM) return whole
+  const people = new Set(agents.filter((a) => !a.is_system).map((a) => a.name))
+  const mine = {}
+  const others = []
+  for (const [k, p] of Object.entries(layout || {})) {
+    if (people.has(k)) mine[k] = p
+    else others.push(p)
+  }
+  const rows = Object.values(mine).map((p) => p.r)
+  if (!rows.length || !others.length || !others.every((p) => p.r > Math.max(...rows))) return whole
+  const framed = firstLoadFit(mine, vw, vh, fitOptions)
+  return framed.z > whole.z ? framed : whole
 }
