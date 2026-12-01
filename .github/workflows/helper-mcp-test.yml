@@ -4,11 +4,15 @@ on:
   pull_request:
     paths:
       - 'src/helper-mcp/**'
+      # Wraps `npm test` below (the zero-test floor).
+      - 'scripts/ci/node_test_floor.py'
       - '.github/workflows/helper-mcp-test.yml'
   push:
     branches: [dev, main]
     paths:
       - 'src/helper-mcp/**'
+      # Wraps `npm test` below (the zero-test floor).
+      - 'scripts/ci/node_test_floor.py'
       - '.github/workflows/helper-mcp-test.yml'
 
 permissions:
@@ -26,6 +30,9 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
+          # No image of its own (published to npm): held to the MCP server
+          # image's major (src/mcp-server/Dockerfile) by
+          # tests/unit/test_2363_node_version_parity.py.
           node-version: '22'
           cache: npm
           cache-dependency-path: src/helper-mcp/package-lock.json
@@ -36,8 +43,10 @@ jobs:
       - name: Build
         run: npm run build
 
+      # #2363: `node --test` exits 0 when its globs match nothing; the wrapper
+      # fails a run that reports zero tests.
       - name: Unit tests
-        run: npm test
+        run: python3 "$GITHUB_WORKSPACE/scripts/ci/node_test_floor.py" npm test
 
       - name: Pack-and-run stdio smoke test
         run: node scripts/smoke.mjs
