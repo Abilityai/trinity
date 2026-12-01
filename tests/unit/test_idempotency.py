@@ -936,7 +936,8 @@ class TestVoipCallGuard:
         svc = mod.VoipService()
 
         async def fake_inner(agent_name, dest, binding, initiator_user_id,
-                             initiator_email, public_url, context, process_transcript):
+                             initiator_email, public_url, context, process_transcript,
+                             turn_user_id=None, turn_user_email=None):
             dials.append(dest)
             return {
                 "call_id": f"voip_{len(dials)}",
