@@ -414,6 +414,17 @@ export function switchingWords(card) {
   return `Switching ${n === 1 ? card.agents[0] : `${n} agents`} onto your ${what}. A running one restarts`
 }
 
+/**
+ * trinity-enterprise#1449: where a switch of many agents stands while it runs,
+ * read back from the instance. Each agent restarts in turn, so nine take
+ * minutes; the card counts them as they land instead of waiting for the end.
+ */
+export function switchProgress(card, seen) {
+  const what = card.kind === 'api_key' ? 'API key' : 'subscription'
+  const restarting = seen.moving.length ? `. Restarting ${seen.moving.join(', ')}` : ''
+  return `${seen.onIt.length} of ${card.agents.length} on your ${what}${restarting}`
+}
+
 /** What the switch's answer says, as the card's outcome. */
 function switched(now, missed, label) {
   const onIt = now.length ? `Now on it: ${now.join(', ')}.` : 'None of them is on it yet.'
@@ -783,6 +794,21 @@ export function outcomeLine(kind, label, reason) {
   if (kind === 'declined') return `Not now: ${label}.`
   if (kind === 'refused') return `That didn't work: ${label}. ${reason || ''}`.trim()
   return `Not sure it worked: ${label}. ${reason || ''}`.trim()
+}
+
+/**
+ * trinity-enterprise#1449: a build whose answer the page lost (it reloaded
+ * while the agents were being made), read back from the agents this instance
+ * has now. Some or all of the design's agents are there: it was built, and
+ * the card says which are and which are not. Never a second Build.
+ */
+export function builtBeforeReload(card, made) {
+  const label = cardLabel(card)
+  const missing = card.design.agents.map((a) => a.name).filter((n) => !made.includes(n))
+  const on = `It was built before the page reloaded. On this instance: ${made.join(', ')}.`
+  if (!missing.length) return { kind: 'done', reason: on, line: `${outcomeLine('done', label)} ${on}` }
+  const reason = `${on} Not on this instance: ${missing.join(', ')}.`
+  return { kind: 'unsure', reason, line: outcomeLine('unsure', label, reason) }
 }
 
 /** What a finished build is told to the assistant as: what exists now, and what does not. */
