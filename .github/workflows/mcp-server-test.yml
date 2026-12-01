@@ -36,6 +36,9 @@ jobs:
   test:
     name: Build (typecheck) + unit
     runs-on: ubuntu-latest
+    # The suite takes about a minute. The test step reads its output to
+    # end-of-file, so a leaked child process must not be able to hold the job.
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: src/mcp-server

@@ -36,9 +36,15 @@ YAML parser. The live consumer of the workflow text this file reads is CI
 itself, which is why a text assertion is the right tool for rules 1-4 and for
 the wiring half of rule 6; the floor's behaviour is proven by running it.
 
-Known limits: rule 3 reads workflow text, so it cannot see Node reached through
-``actions/github-script`` or through a pytest that shells out to ``node``; and a
-publish that runs the suite through ``prepublishOnly`` is not floored.
+Known limits. Rule 3 reads workflow text per FILE: it cannot see Node reached
+through ``actions/github-script``, through a script the workflow calls, or
+through a pytest that shells out to ``node``, and it cannot tell a pinned job
+from an unpinned one in the same workflow; prose that names a command (a
+comment body, an echo) reads as a command, which fails loudly and is what
+``_UNPINNED_OK`` is for. Rule 6 proves the wrapped step exists, is not
+conditional and is the only start it recognises — not that the workflow's
+triggers still fire. A publish that runs the suite through ``prepublishOnly``
+is not floored.
 """
 from __future__ import annotations
 
@@ -93,16 +99,33 @@ _NODE_TEST_PACKAGES = {
 # A YAML comment starts at the line start or after whitespace — so the `#` in
 # `${GITHUB_REF_NAME#helper-mcp-v}` is not one.
 _COMMENT_RE = re.compile(r"(?:^|\s)#.*$")
-# `node-version: '22'`, `with: { node-version: 22 }`, `node-version-file: .nvmrc`.
-_PIN_RE = re.compile(r"\bnode-version(-file)?\s*:\s*(.*)$")
+# `node-version: '22'`, `"node-version": 22`, `with: { node-version: 22 }`,
+# `node-version-file: .nvmrc`.
+_PIN_RE = re.compile(r"""\bnode-version(-file)?["']?\s*:\s*(.*)$""")
+# A Node container image named in a workflow — `container: node:22`,
+# `image: docker.io/library/node:22-alpine`, `docker run node:22 …`. Not the
+# `node:test` module specifier: the tag must start with a digit.
+_NODE_IMAGE_RE = re.compile(r"""(?:^|[\s"'=/])node:(\d+)[\w.-]*""")
 # The only values that name one major: `22`, `22.x`, `v22.11.0`.
 _LITERAL_MAJOR_RE = re.compile(r"^v?(\d+)(?:\.[\dx*]+)*$")
 # A command position: line start, or after whitespace / a shell separator / a quote.
 _NODE_TOOL_RE = re.compile(r"""(?:^|[\s;&|(`'"])(?:npm|npx|node|pnpm|yarn|corepack)\s""")
-# Any way of starting the suite that is not the wrapped line.
-_TEST_INVOCATION_RE = re.compile(r"\bnpm\s+(?:run\s+)?(?:test|t)(?![\w:-])|\bnode\b.*\s--test\b")
+# The ways of starting the suite this guard recognises: `npm test`, `npm t`,
+# `npm tst`, `npm run test`, `npm run-script test`, `npm --prefix . test`, the
+# same through pnpm/yarn, and anything passing `--test` to node or tsx.
+_TEST_INVOCATION_RE = re.compile(
+    r"\b(?:npm|pnpm|yarn)\s+(?:-\S+\s+(?:\.\S*\s+)?)*(?:run(?:-script)?\s+)?(?:test|tst|t)(?![\w:-])"
+    r"|\b(?:node|tsx)\b.*\s--test\b"
+)
 _WRAPPED_RE = re.compile(
-    r"""^\s*run:\s*python3\s+"\$GITHUB_WORKSPACE/scripts/ci/node_test_floor\.py"\s+npm\s+test\s*$"""
+    r"""^\s*(?:-\s*)?run:\s*python3\s+"\$GITHUB_WORKSPACE/scripts/ci/node_test_floor\.py"\s+npm\s+test\s*$"""
+)
+# Flags that take the place of a file pattern or tune the run WITHOUT choosing
+# which tests execute. Any other `--test-*` flag (`--test-only`,
+# `--test-shard`, `--test-name-pattern`, `--test-skip-pattern`, …) can leave
+# every file "matched" while a fraction of the suite runs.
+_NON_SELECTING_TEST_FLAGS = frozenset(
+    {"--test-reporter", "--test-reporter-destination", "--test-concurrency", "--test-timeout", "--test-force-exit"}
 )
 _STEP_NAME_RE = re.compile(r"^\s*(?:-\s*)?name:")
 _TEST_FILE_RE = re.compile(r"\.(?:test|spec)\.[cm]?[jt]sx?$")
@@ -122,6 +145,8 @@ def _pins(text: str) -> list[tuple[int, str, int | None]]:
     """[(line, declared value, major or None)] — None when no single literal major."""
     found: list[tuple[int, str, int | None]] = []
     for lineno, line in _code_lines(text):
+        for image_major in _NODE_IMAGE_RE.findall(line):
+            found.append((lineno, f"node:{image_major} image", int(image_major)))
         match = _PIN_RE.search(line)
         if not match:
             continue
@@ -281,6 +306,20 @@ def _script_globs(script: str) -> list[str]:
         f"the test script is no longer `node … --test <globs>`: {script!r} — "
         "repoint this guard at whatever now selects the test files"
     )
+    # `… || true`, `… ; exit 0`, `… | tee log` all replace the suite's exit
+    # code; `&&` and redirects make the token list below something else.
+    assert not re.search(r"[;&|<>]", script), (
+        f"the test script chains, pipes or redirects: {script!r} — a failing "
+        "suite could exit 0. Keep it one plain `node --test` command."
+    )
+    narrowing = sorted(
+        {tok.split("=")[0] for tok in tokens if tok.startswith("--test-")} - _NON_SELECTING_TEST_FLAGS
+    )
+    assert not narrowing, (
+        f"the test script passes {narrowing}, which can select a subset of the "
+        "suite while every file still matches a glob. Remove it, or add it to "
+        "_NON_SELECTING_TEST_FLAGS if it provably selects nothing."
+    )
     globs: list[str] = []
     for token in tokens[tokens.index("--test") + 1 :]:
         if token.startswith("-"):
@@ -353,35 +392,132 @@ def test_every_test_file_is_matched_by_the_test_script(package: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("workflow", sorted(_NODE_TEST_PACKAGES.values()))
-def test_workflow_runs_the_suite_through_the_floor(workflow: str) -> None:
-    """The only way the suite starts in CI is the wrapped line."""
-    assert (_ROOT / _FLOOR).is_file(), f"{_FLOOR} is missing"
-    lines = _code_lines((_WORKFLOWS / workflow).read_text(encoding="utf-8"))
+def _wiring_problems(text: str) -> list[str]:
+    """What stops a workflow's suite from being held by the floor.
 
-    wrapped = [n for n, line in lines if _WRAPPED_RE.match(line)]
-    assert len(wrapped) == 1, (
-        f"{workflow}: expected exactly one step running "
-        f'`python3 "$GITHUB_WORKSPACE/{_FLOOR}" npm test`, found {len(wrapped)}'
-    )
-    bare = [
-        f"{workflow}:{n}: {line.strip()}"
+    Checks the text for: exactly one step whose `run:` is the wrapped line; no
+    other recognised way of starting the suite; nothing that lets that step be
+    skipped or ignored (`if:` on the step or on a job, `continue-on-error`); a
+    job timeout (the wrapper reads the suite's output to end-of-file, so a
+    leaked grandchild holding the pipe would otherwise run to the 6-hour
+    default); and the floor script named in every `paths:` filter, when the
+    workflow has any.
+    """
+    lines = _code_lines(text)
+    problems: list[str] = []
+
+    wrapped = [i for i, (_, line) in enumerate(lines) if _WRAPPED_RE.match(line)]
+    if len(wrapped) != 1:
+        problems.append(
+            f'expected exactly one step running `python3 "$GITHUB_WORKSPACE/{_FLOOR}" npm test`, '
+            f"found {len(wrapped)}"
+        )
+    problems.extend(
+        f"line {n}: the suite is also started without the floor: {line.strip()}"
         for n, line in lines
         if _TEST_INVOCATION_RE.search(line) and "node_test_floor.py" not in line
-    ]
-    assert not bare, (
-        "the suite is also started without the zero-test floor:\n  " + "\n  ".join(bare)
     )
-    assert not any("continue-on-error" in line for _, line in lines), (
-        f"{workflow}: `continue-on-error` would let a red suite report green"
-    )
+    if any("continue-on-error" in line for _, line in lines):
+        problems.append("`continue-on-error` would let a red suite report green")
+    if not any(re.match(r"^\s*timeout-minutes:\s*\d+\s*$", line) for _, line in lines):
+        problems.append("no `timeout-minutes:` — a hung suite would hold the job for hours")
+
+    if len(wrapped) == 1:
+        def indent(s: str) -> int:
+            return len(s) - len(s.lstrip())
+
+        def is_item(s: str) -> bool:
+            return s.lstrip().startswith("- ")
+
+        at = wrapped[0]
+        first = at
+        while not is_item(lines[first][1]) and first > 0:
+            first -= 1
+        step_indent = indent(lines[first][1])
+        last = at + 1
+        while last < len(lines) and not (
+            lines[last][1].strip() and indent(lines[last][1]) <= step_indent
+        ):
+            last += 1
+        if_re = re.compile(r"^\s*(?:-\s*)?if:")
+        for n, line in lines[first:last]:
+            if if_re.match(line):
+                problems.append(f"line {n}: the test step is conditional ({line.strip()})")
+        for n, line in lines:
+            if if_re.match(line) and indent(line) < step_indent:
+                problems.append(f"line {n}: the test job is conditional ({line.strip()})")
 
     filters = sum(1 for _, line in lines if re.match(r"^\s*paths:\s*$", line))
-    named = sum(1 for _, line in lines if re.match(rf"^\s*-\s*'{re.escape(_FLOOR)}'\s*$", line))
-    assert filters and named == filters, (
-        f"{workflow}: every `paths:` filter must name '{_FLOOR}' so a change to the "
-        f"floor runs the job it guards ({named} of {filters} do)"
+    named = sum(
+        1 for _, line in lines if re.match(rf"""^\s*-\s*["']{re.escape(_FLOOR)}["']\s*$""", line)
     )
+    if named != filters:
+        problems.append(
+            f"every `paths:` filter must name '{_FLOOR}' so a change to the floor runs "
+            f"the job it guards ({named} of {filters} do)"
+        )
+    return problems
+
+
+@pytest.mark.parametrize("workflow", sorted(_NODE_TEST_PACKAGES.values()))
+def test_workflow_runs_the_suite_through_the_floor(workflow: str) -> None:
+    """The suite starts through the wrapped step, and that step cannot be skipped."""
+    assert (_ROOT / _FLOOR).is_file(), f"{_FLOOR} is missing"
+    problems = _wiring_problems((_WORKFLOWS / workflow).read_text(encoding="utf-8"))
+    assert not problems, f"{workflow}:\n  " + "\n  ".join(problems)
+
+
+_WIRED = """\
+on:
+  pull_request:
+    paths:
+      - 'src/pkg/**'
+      - 'scripts/ci/node_test_floor.py'
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Unit tests
+        run: python3 "$GITHUB_WORKSPACE/scripts/ci/node_test_floor.py" npm test
+      - name: After
+        if: always()
+        run: echo done
+"""
+
+
+def test_wiring_accepts_equivalent_spellings() -> None:
+    """Shapes that hold the suite just as well must not fail the guard."""
+    assert _wiring_problems(_WIRED) == []
+    # Double-quoted path item.
+    assert _wiring_problems(_WIRED.replace("'scripts/ci/node_test_floor.py'", '"scripts/ci/node_test_floor.py"')) == []
+    # No path filter at all: the workflow runs on every PR, nothing to name.
+    always = _WIRED.replace("    paths:\n      - 'src/pkg/**'\n      - 'scripts/ci/node_test_floor.py'\n", "")
+    assert _wiring_problems(always) == []
+    # The step written as a bare `- run:` item.
+    bare_item = _WIRED.replace("      - name: Unit tests\n        run: python3", "      - run: python3")
+    assert _wiring_problems(bare_item) == []
+
+
+@pytest.mark.parametrize(
+    "old, new, expected",
+    [
+        pytest.param('python3 "$GITHUB_WORKSPACE/scripts/ci/node_test_floor.py" npm test', "npm test", "found 0", id="bare-npm-test"),
+        pytest.param("npm test\n", "npm test || true\n", "found 0", id="or-true"),
+        pytest.param("      - name: After", "      - run: npm --prefix . test\n      - name: After", "without the floor", id="second-unwrapped-start"),
+        pytest.param("      - name: After", "      - run: npx tsx --test src/a.test.ts\n      - name: After", "without the floor", id="tsx-start"),
+        pytest.param("      - name: Unit tests\n", "      - name: Unit tests\n        if: false\n", "test step is conditional", id="step-if"),
+        pytest.param("    runs-on: ubuntu-latest\n", "    if: false\n    runs-on: ubuntu-latest\n", "test job is conditional", id="job-if"),
+        pytest.param("      - name: Unit tests\n", "      - name: Unit tests\n        continue-on-error: true\n", "continue-on-error", id="continue-on-error"),
+        pytest.param("    timeout-minutes: 15\n", "", "timeout-minutes", id="no-timeout"),
+        pytest.param("      - 'scripts/ci/node_test_floor.py'\n", "", "paths:", id="filter-drops-the-floor"),
+    ],
+)
+def test_wiring_rejects_each_way_out(old: str, new: str, expected: str) -> None:
+    assert _WIRED.count(old) == 1
+    problems = _wiring_problems(_WIRED.replace(old, new))
+    assert any(expected in p for p in problems), problems
 
 
 def _run_floor(payload: bytes, exit_code: int = 0) -> subprocess.CompletedProcess[bytes]:
@@ -418,6 +554,12 @@ _SPEC = "ℹ tests {n}\nℹ suites 0\nℹ pass {n}\nℹ fail 0\n"
         pytest.param("# tests 0\n" + _TAP.format(n=5), 0, id="decoy-zero-before-real"),
         pytest.param("    # tests 0\n" + _TAP.format(n=3), 0, id="indented-is-not-the-summary"),
         pytest.param("# tests 12 passed\n", 1, id="lookalike-is-not-the-summary"),
+        # Exit 0 with failures in the summary: something discarded the exit code.
+        pytest.param("# tests 9\n# pass 6\n# fail 3\n", 1, id="tap-failed-but-exit-0"),
+        pytest.param("\u2139 tests 9\n\u2139 pass 6\n\u2139 fail 3\n", 1, id="spec-failed-but-exit-0"),
+        pytest.param("# tests 9\n# pass 8\n# fail 0\n# cancelled 1\n", 1, id="cancelled-but-exit-0"),
+        pytest.param("# tests 4\n# pass 0\n# fail 0\n# skipped 4\n", 1, id="ran-but-passed-nothing"),
+        pytest.param("# fail 3\n" + _TAP.format(n=5), 0, id="decoy-fail-before-real"),
     ],
 )
 def test_floor_reads_the_test_count(output: str, expected: int) -> None:
@@ -466,6 +608,12 @@ def test_pin_spellings_are_recognised() -> None:
     assert majors("          node-version: 22  # the image's major") == [22]
     assert majors("        with: { node-version: 22 }") == [22]
     assert majors("        with: { node-version: '22', cache: npm }") == [22]
+    assert majors("""          "node-version": '22'""") == [22]
+    assert majors("          'node-version': 22") == [22]
+    # A Node container image is a declaration too.
+    assert majors("    container: node:22") == [22]
+    assert majors("      image: docker.io/library/node:22-alpine") == [22]
+    assert majors("        run: docker run --rm node:22 node -v") == [22]
     # No single literal major: each must surface as a pin that cannot be matched.
     assert majors("          node-version: lts/*") == [None]
     assert majors("          node-version: '>=22'") == [None]
@@ -475,6 +623,7 @@ def test_pin_spellings_are_recognised() -> None:
     # Not declarations.
     assert majors("      # node-version: '20' was the old pin") == []
     assert majors("          node: ${{ matrix.node-version }}") == []
+    assert majors("        run: node --input-type=module -e \"import('node:test')\"") == []
 
 
 def test_node_tooling_spellings_are_recognised() -> None:
@@ -509,12 +658,26 @@ def test_test_invocation_spellings_are_recognised() -> None:
     for line in (
         "run: npm test",
         "run: npm t",
+        "run: npm tst",
         "run: npm run test",
+        "run: npm run-script test",
+        "run: npm --prefix . test",
+        "run: npm --silent test",
+        "run: pnpm test",
+        "run: yarn test",
         "run: npm test || true",
         "run: node --import tsx --test src/*.test.ts",
+        "run: npx tsx --test src/a.test.ts",
     ):
         assert _TEST_INVOCATION_RE.search(line), line
-    for line in ("run: npm run test:unit", "run: npm run test:e2e:smoke", "run: npm run build", "run: node scripts/smoke.mjs"):
+    for line in (
+        "run: npm run test:unit",
+        "run: npm run test:e2e:smoke",
+        "run: npm run build",
+        "run: npm ci",
+        "run: npm install -g tsx",
+        "run: node scripts/smoke.mjs",
+    ):
         assert not _TEST_INVOCATION_RE.search(line), line
     assert _WRAPPED_RE.match('        run: python3 "$GITHUB_WORKSPACE/scripts/ci/node_test_floor.py" npm test')
     assert not _WRAPPED_RE.match(
@@ -538,6 +701,26 @@ def test_glob_model_follows_sh() -> None:
     assert _script_globs("node --test 'src/**/*.test.ts' --test-reporter=tap") == ["src/**/*.test.ts"]
     with pytest.raises(AssertionError):
         _script_globs("vitest run")
+    # A chained or piped script can discard the suite's exit code.
+    for script in (
+        "node --test src/*.test.ts || true",
+        "node --test src/*.test.ts; exit 0",
+        "node --test src/*.test.ts | tee log",
+        "node --test src/*.test.ts > log 2>&1",
+        "npm run build && node --test src/*.test.ts",
+    ):
+        with pytest.raises(AssertionError):
+            _script_globs(script)
+    # A flag that selects tests leaves the globs "covering" files that do not run.
+    for script in (
+        "node --test --test-only src/*.test.ts",
+        "node --test-shard=1/9 --test src/*.test.ts",
+        "node --test --test-name-pattern=foo src/*.test.ts",
+        "node --test --test-skip-pattern=. src/*.test.ts",
+    ):
+        with pytest.raises(AssertionError):
+            _script_globs(script)
+    assert _script_globs("node --test --test-concurrency=4 --test-timeout=60000 src/*.test.ts") == ["src/*.test.ts"]
 
     flat = _glob_regex("src/*.test.ts")
     assert flat.match("src/a.test.ts")
