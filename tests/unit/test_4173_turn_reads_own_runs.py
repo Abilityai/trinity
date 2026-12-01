@@ -329,6 +329,93 @@ def test_a_turn_does_not_read_another_running_share_turns_runs(client, world, su
     assert get(client, world, run_path(world.b, child, suffix), turn=theirs).status_code == 200   # control
 
 
+# ---- the person must match (merge-train Gate 1 ruling, 2026-11-30) ------------------------
+# The id opens a row only when its turn's person is the one the ledger narrows the key to:
+# every running share turn on the agent is that person's. Turns with no person (a visitor's,
+# a room's) count as one group. The known cost: the 404 comes back while two people's turns
+# overlap on the agent.
+
+def _second_mate(w):
+    other = _person("operator")
+    db.share_agent(w.a, w.owner.username, other.username)
+    return other
+
+
+def _persons_turn(w, person, **fields):
+    return _row(w.a, "chat", source_user_id=person.id, **fields)
+
+
+@BY_ID
+def test_a_turn_does_not_read_another_persons_turn_or_its_runs_by_naming_it(client, world, suffix):
+    """Two people's turns overlap on A. P1's turn sends P2's turn id: P2's row and
+    the run P2's turn started on B stay hidden (before the ruling both answered 200)."""
+    other = _second_mate(world)
+    _persons_turn(world, world.mate)                                   # P1's turn, running
+    theirs = _persons_turn(world, other)                               # P2's turn, running
+    child = _started(world, theirs, person=other.id)
+    assert get(client, world, run_path(world.a, theirs, suffix), turn=theirs).status_code == 404
+    assert get(client, world, run_path(world.b, child, suffix), turn=theirs).status_code == 404
+
+
+@BY_ID
+def test_while_another_persons_turn_overlaps_a_turn_reads_nothing_by_id(client, world, suffix):
+    """The known cost of the ruling: P1's own row and own run answer 404 while P2's
+    turn runs, and 200 again once it has ended."""
+    other = _second_mate(world)
+    mine = _persons_turn(world, world.mate)
+    child = _started(world, mine, person=world.mate.id)
+    theirs = _persons_turn(world, other)
+    assert get(client, world, run_path(world.a, mine, suffix), turn=mine).status_code == 404
+    assert get(client, world, run_path(world.b, child, suffix), turn=mine).status_code == 404
+    assert db.update_execution_status(theirs, "success", ExecutionResult(response="done"))
+    assert get(client, world, run_path(world.a, mine, suffix), turn=mine).status_code == 200
+    assert get(client, world, run_path(world.b, child, suffix), turn=mine).status_code == 200
+
+
+@BY_ID
+def test_a_visitors_turn_reads_nothing_by_id_while_a_persons_turn_overlaps(client, world, suffix):
+    """A turn with no person is not the person the ledger narrows to while a
+    shared person's turn runs on the agent."""
+    visitor = _row(world.a)
+    child = _started(world, visitor)
+    _persons_turn(world, world.mate)
+    assert get(client, world, run_path(world.a, visitor, suffix), turn=visitor).status_code == 404
+    assert get(client, world, run_path(world.b, child, suffix), turn=visitor).status_code == 404
+
+
+@BY_ID
+def test_a_persons_turn_reads_nothing_by_id_while_a_visitors_turn_overlaps(client, world, suffix):
+    """The other way round: a visitor's running turn is not the person's, so
+    the ledger narrows the key to no one and the person's id opens nothing."""
+    mine = _persons_turn(world, world.mate)
+    child = _started(world, mine, person=world.mate.id, agent=world.b)
+    _row(world.a)                                                      # a visitor's turn, running
+    assert get(client, world, run_path(world.b, child, suffix), turn=mine).status_code == 404
+
+
+@BY_ID
+def test_one_persons_two_turns_still_read_by_id(client, world, suffix):
+    """The same person's two turns at once: the ledger narrows to that person,
+    so the id is the bound between them, as it was."""
+    first, second = _persons_turn(world, world.mate), _persons_turn(world, world.mate)
+    child = _started(world, second, person=world.mate.id)
+    assert get(client, world, run_path(world.a, first, suffix), turn=first).status_code == 200
+    assert get(client, world, run_path(world.b, child, suffix), turn=second).status_code == 200
+
+
+@BY_ID
+def test_a_wake_does_not_read_the_row_of_the_turn_it_continues(client, world, suffix):
+    """`own` is the acting turn's id, never its link: a wake reads the runs of the
+    turn it stands as, not that turn's own row (matching the link as well left
+    every other test green). A visitor's turn, because a person's wake reads
+    that row anyway: it is the person's own, in the person's view."""
+    turn = _row(world.a, "public", done=True)
+    child = _started(world, turn)
+    wake = _row(world.a, "caller_wake", continues_execution_id=turn)
+    assert get(client, world, run_path(world.b, child, suffix), turn=wake).status_code == 200    # control
+    assert get(client, world, run_path(world.a, turn, suffix), turn=wake).status_code == 404
+
+
 @BY_ID
 def test_a_continuation_with_no_single_origin_opens_nothing(client, world, suffix):
     """`NO_SINGLE_ORIGIN` is one string shared by unrelated endings: matching

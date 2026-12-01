@@ -3689,10 +3689,16 @@ def acting_turn_reach(
         `NO_SINGLE_ORIGIN`, one string shared by unrelated turns) opens
         nothing: the platform rates it `share` as its fail-closed answer,
         which says nothing about whose work it continues;
-      * between two share-tier turns running at once the bound is the id
-        itself. A turn's MCP calls carry its own id; naming another turn takes
-        a raw request with the agent's key, which is what the shell gives, and
-        the shell already reaches everything the agent can (security.md §5g).
+      * the turn's person must be the one the ledger narrows the key to
+        (merge-train Gate 1 ruling, 2026-11-30): every share-tier turn
+        RUNNING on the agent is that person's (`running_share_people`, read
+        from the ledger, never from the request). Turns with no person (a
+        visitor's, a room's) count as one group. So while two people's turns
+        overlap, neither id opens anything, its own row included: the 404
+        comes back, which is the known cost. Between turns of one person, or
+        between turns with no person, the bound is the id itself: a turn's
+        MCP calls carry its own id, and naming another turn takes a raw
+        request with the agent's key, which is what the shell gives.
 
     Decided BEFORE the row is read, like the scope (trinity-enterprise#978):
     every lookup here keys on the header, so a row that exists and one that
@@ -3723,6 +3729,12 @@ def acting_turn_reach(
             root = db.get_turn_attribution(link)
             if turn_tier_service.turn_tier(db, agent, execution=root) != turn_tier_service.SHARE:
                 return None
+        # Gate 1 ruling: the person must match. `running_share_people` holds
+        # this turn's own person too (it is running), so the difference is
+        # empty only when no other person's share turn runs on the agent.
+        person = turn_tier_service.turn_person(db, agent, db.get_turn_attribution(run))
+        if turn_tier_service.running_share_people(db, agent) - {person}:
+            return None
     except Exception:  # noqa: BLE001 — fail closed: an unreadable answer opens nothing
         logger.warning("[#4173] acting-turn reach lookup failed", exc_info=True)
         return None
