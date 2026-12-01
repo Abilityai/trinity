@@ -381,6 +381,50 @@ def test_an_answer_outside_the_rule_wakes_as_before(world, wired, case):
     assert T.turn_actor(db, world.agent, woken) == expected
 
 
+def test_an_ask_raised_in_a_room_never_lifts(world, wired):
+    """A room keeps its own path: the owner's first-option answer to a room ask
+    with a plain proposal creates no approver's run, and the card says why."""
+    from services.operator_queue_service import _WORKSPACE_ROOM_KEY
+
+    _, item = _raise(wired, world, _turn(world))
+    db.set_operator_queue_discussion_link(item["id"], _WORKSPACE_ROOM_KEY, "room-zq1437")
+    item = db.get_operator_queue_item(item["id"])
+    assert item["context"][_WORKSPACE_ROOM_KEY] == "room-zq1437"
+    notice = _operations_card(item, _person(world, OWNER))["approval_run"]
+    assert (notice["code"], notice["reason"]) == ("limited", "room")
+    woken = _answer(wired, item, _person(world, OWNER))
+    assert db.get_execution(f"ar-{item['id']}") is None
+    assert not woken.startswith("ar-")
+    assert db.get_execution(woken).triggered_by == "operator_response"
+
+
+def test_the_decision_itself_refuses_an_answer_that_is_not_the_first_option(world, wired):
+    """`may_lift` screens it first on the live path; `decide` holds on its own."""
+    from services import approver_run_service as ars
+
+    item = _answer_while_stopped(wired, world, _person(world, OWNER))
+    row = db.get_operator_queue_item(item["id"])
+    assert ars.decide(row, response=FIRST, responded_by_email=EMAIL[OWNER]).lift is True
+    refused = ars.decide(row, response=SECOND, responded_by_email=EMAIL[OWNER])
+    assert (refused.lift, refused.reason) == (False, "not_the_lifting_option")
+
+
+def test_the_workspace_answer_records_no_account_for_a_portal_token(world, wired, monkeypatch):
+    """The router passes none for a token; the service refuses one on its own,
+    so a token session can never record the id that lifts. (Whose ask it is
+    is not this test's subject: the ownership read is stubbed.)"""
+    from client_portal.asks import service as asks
+
+    monkeypatch.setattr(asks, "_owned_ask",
+                        lambda item_id, email, is_platform, **kw: db.get_operator_queue_item(item_id))
+    _, item = _raise(wired, world, _turn(world))
+    asks.answer_ask(item["id"], EMAIL[OWNER], False, FIRST, None,
+                    responded_by_id=world.ids[OWNER], via="portal_session:delegate")
+    wired.drain()
+    assert db.get_operator_queue_item(item["id"])["responded_by_id"] is None
+    assert not wired.rows[-1].startswith("ar-")
+
+
 def test_an_answer_recorded_without_an_account_does_not_lift(world, wired):
     """R3: an email that matches the owner is not proof (a delegate-minted
     Workspace session carries any shared address)."""

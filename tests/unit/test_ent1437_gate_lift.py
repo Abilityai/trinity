@@ -298,3 +298,16 @@ def test_a_lifted_run_on_a_pull_pilot_at_capacity_is_not_run(world, monkeypatch)
     assert asyncio.run(_GATE.resolve(rid)) == "not_run"
     assert world.admissions[-1]["overflow_policy"] == "reject"
     assert not world.spawned
+
+
+
+def test_the_lift_reads_the_answer_itself_not_only_who_gave_it(world):
+    """`resolve` reaches the dispatch only after an approval; `approver_lift`
+    holds on its own: the owner's answer that is not APPROVE lifts nothing."""
+    rid = _workspace_request(world)
+    record = db.get_gate_request(rid)
+    row = dict(db.get_operator_queue_item_for_agent_by_request_id(world.agent, rid))
+    row["responded_by_id"] = str(world.ids[OWNER])
+    assert _GATE.approver_lift(record, {**row, "response": _GATE.APPROVE}) == world.ids[OWNER]
+    assert _GATE.approver_lift(record, {**row, "response": "Reject"}) is None
+    assert _GATE.approver_lift(record, {**row, "response": None}) is None
