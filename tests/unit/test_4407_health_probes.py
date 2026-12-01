@@ -347,6 +347,72 @@ def test_readiness_is_answered_from_a_short_cache(monkeypatch):
     assert probe.call_count == 2
 
 
+def test_callers_who_arrive_together_share_one_probe_set(monkeypatch):
+    """A request that arrives while a probe set runs waits for it and takes its
+    answer. Each caller starting its own would put one more thread on a hung
+    dependency per request, from the pool the rest of the backend uses."""
+    import threading
+    import time as _time
+
+    _probes(monkeypatch)
+    started = []
+    lock = threading.Lock()
+
+    def slow_docker():
+        with lock:
+            started.append(_time.monotonic())
+        _time.sleep(0.2)
+        return hs.OK
+
+    monkeypatch.setattr(hs, "check_docker", slow_docker)
+
+    async def _ten():
+        return await asyncio.gather(*(hs.readiness() for _ in range(10)))
+    answers = _await(_ten())
+
+    assert len(started) == 1
+    assert all(a == answers[0] for a in answers)
+    assert answers[0]["ready"] is True
+
+
+def test_a_caller_who_gives_up_does_not_end_the_probe_for_the_others(monkeypatch):
+    import time as _time
+
+    _probes(monkeypatch)
+    probe = MagicMock(side_effect=lambda: _time.sleep(0.2) or hs.OK)
+    monkeypatch.setattr(hs, "check_docker", probe)
+
+    async def _one_leaves():
+        first = asyncio.ensure_future(hs.readiness())
+        second = asyncio.ensure_future(hs.readiness())
+        await asyncio.sleep(0.05)
+        first.cancel()
+        return await second
+    result = _await(_one_leaves())
+
+    assert result["checks"]["docker"] == hs.OK
+    assert probe.call_count == 1
+
+
+def test_a_probe_set_left_by_another_loop_is_not_waited_on(monkeypatch):
+    """A task that belongs to another event loop cannot be awaited from this
+    one: the caller starts its own probe set."""
+    _probes(monkeypatch)
+    other = asyncio.new_event_loop()
+    try:
+        async def _never():
+            await asyncio.Event().wait()
+        stale = other.create_task(_never())
+        monkeypatch.setattr(hs, "_readiness_inflight", stale)
+
+        assert _await(hs.readiness())["ready"] is True
+        assert hs._readiness_inflight is not stale
+    finally:
+        stale.cancel()
+        other.run_until_complete(asyncio.gather(stale, return_exceptions=True))
+        other.close()
+
+
 def test_no_dependency_error_text_reaches_the_answer(monkeypatch):
     """The endpoint is unauthenticated: a probe answers with a fixed word."""
     import db.engine as db_engine

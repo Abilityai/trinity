@@ -51,15 +51,22 @@ _schema_confirmed = False
 _script_heads: Optional[List[str]] = None
 _redis_client = None
 _readiness_cache: Optional[tuple] = None  # (monotonic, payload)
+# The probe set that is running now. A caller that finds one waits for it
+# instead of starting another: a timed-out probe's thread lives until the
+# dependency's own timeout, and those threads come from the default executor
+# the rest of the backend uses.
+_readiness_inflight: Optional["asyncio.Task"] = None
 
 
 def reset_for_tests() -> None:
     global _schema_confirmed, _script_heads, _redis_client, _readiness_cache
+    global _readiness_inflight
     with _lock:
         _schema_confirmed = False
         _script_heads = None
         _redis_client = None
         _readiness_cache = None
+        _readiness_inflight = None
 
 
 # ---------------------------------------------------------------------------
@@ -255,11 +262,25 @@ async def readiness() -> Dict[str, Any]:
     loops run on different cadences and some only on the worker that holds a
     lease, so "old" has no single meaning here.
     """
-    global _readiness_cache
+    global _readiness_inflight
     cached = _readiness_cache
     if cached and (time.monotonic() - cached[0]) < READINESS_CACHE_SECONDS:
         return cached[1]
 
+    loop = asyncio.get_running_loop()
+    running = _readiness_inflight
+    # A task from another event loop (a closed one) cannot be awaited here.
+    if running is None or running.done() or running.get_loop() is not loop:
+        running = loop.create_task(_probe_all(), name="health-readiness")
+        _readiness_inflight = running
+    # Shielded: a caller that goes away must not end the probe set the others
+    # are waiting on.
+    return await asyncio.shield(running)
+
+
+async def _probe_all() -> Dict[str, Any]:
+    """One probe set. Its answer is cached for the callers that come next."""
+    global _readiness_cache
     database, redis_state, docker_state, schema = await asyncio.gather(
         _probe(check_database, TIMEOUT),
         _probe(check_redis, TIMEOUT),
