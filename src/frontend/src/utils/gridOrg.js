@@ -662,16 +662,21 @@ export function firstLoadLayout(agents, widgetKeys = [], meta = null, core = [],
     // The column board (#1446, `columns`): every other department stands in
     // columns of up to COLUMN_ROWS, its lead on top, so the board is as
     // narrow as it can be and every line inside a department runs down.
-    if (columns && !coreRows) {
-      const colNames = lead ? [lead, ...rest] : names
-      const cols = Math.ceil(colNames.length / COLUMN_ROWS)
-      colNames.forEach((n, i) => { out[n] = { c: blockC + Math.floor(i / COLUMN_ROWS), r: blockR + (i % COLUMN_ROWS) } })
-      blockC += cols
-      bandRows = Math.max(bandRows, Math.min(COLUMN_ROWS, colNames.length))
-      continue
-    }
     const drop = lead && coreNames.length && managersOf(agents.find((a) => a.name === lead) || {})
       .some((m) => coreNames.includes(m)) ? 1 : 0
+    if (columns && !coreRows) {
+      const colNames = lead ? [lead, ...rest] : names
+      // A lead that reports to the Chief of Staff starts one row down here
+      // too, when the column still fits in COLUMN_ROWS: its line runs down,
+      // and its department's header sits clear of the canvas's top-right
+      // controls, so the first view can frame every header at the bar.
+      const down = drop && colNames.length < COLUMN_ROWS ? 1 : 0
+      const cols = Math.ceil(colNames.length / COLUMN_ROWS)
+      colNames.forEach((n, i) => { out[n] = { c: blockC + Math.floor(i / COLUMN_ROWS), r: blockR + down + (i % COLUMN_ROWS) } })
+      blockC += cols
+      bandRows = Math.max(bandRows, down + Math.min(COLUMN_ROWS, colNames.length))
+      continue
+    }
     const cols = coreRows ? Math.ceil(names.length / coreRows)
       : lead && rest.length >= 5 ? 3 : Math.max(1, blockCols(rest.length))
     const rows = coreRows
@@ -758,7 +763,7 @@ export const FIRST_VIEW_MIN_ZOOM = 0.7
  */
 export function firstLoadFit(layout, vw, vh, {
   obstacles = firstViewObstacles(vw, vh), margin = 14, clearance = 6,
-  overhang = 28, zMax = 1.1, zMin = 0.15, step = 0.005,
+  overhang = 28, zMax = 1.1, zMin = 0.15, step = 0.005, zones = [],
 } = {}) {
   const cells = Object.values(layout || {})
   if (!cells.length) cells.push({ c: 0, r: 0 })
@@ -766,6 +771,10 @@ export function firstLoadFit(layout, vw, vh, {
     const [x, y] = cellXY(p.c, p.r)
     return { x0: x - overhang, y0: y, x1: x + CELL_W + ZONE_CHROME.right, y1: y + CELL_H + ZONE_CHROME.bottom }
   })
+  // trinity-enterprise#1446: a department's frame, its header band above the
+  // top row of cards included, is framed with the cards, so the header is
+  // never left above the canvas, under the toolbar.
+  for (const z of zones || []) boxes.push({ x0: z.x, y0: z.y, x1: z.x + z.w, y1: z.y + z.h })
   const bx = Math.min(...boxes.map((b) => b.x0))
   const by = Math.min(...boxes.map((b) => b.y0))
   const keepOut = (obstacles || []).filter((o) => o && o.w > 0 && o.h > 0)
@@ -827,6 +836,7 @@ function hasOwnDepartment(agents) {
  * without it the whole board is framed, as before.
  */
 export function firstLoadView(layout, agents, vw, vh, fitOptions = {}) {
+  if (agents && !fitOptions.zones) fitOptions = { ...fitOptions, zones: computeZones(layout || {}, agents) }
   const whole = firstLoadFit(layout, vw, vh, fitOptions)
   if (!agents || whole.z >= FIRST_VIEW_MIN_ZOOM) return whole
   const people = new Set(agents.filter((a) => !a.is_system).map((a) => a.name))

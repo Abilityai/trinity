@@ -20,6 +20,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   firstLoadLayout, firstLoadView, firstLoadBoard, firstLoadFit, FIRST_VIEW_MIN_ZOOM, computeZones, computeEdges, orgMeta,
+  firstViewObstacles,
 } from '@/utils/gridOrg'
 
 const SYSTEM = { name: 'trinity-system', is_system: true, tags: [] }
@@ -107,5 +108,28 @@ describe('the first-load board after a built system (ent#1446)', () => {
     const l = firstLoadBoard(builder(ROSTER, []), ...OPEN, {}, ROSTER)
     expect(l['trinity-system']).toEqual({ c: 0, r: 4 })
     expect(firstLoadView(l, ROSTER, ...OPEN).z).toBeGreaterThanOrEqual(FIRST_VIEW_MIN_ZOOM)
+  })
+
+  it('frames the departments with their headers: no header above the canvas or under a control, open and closed', () => {
+    // The validation of PR #4857 (assistant closed): HEADQUARTERS, DESKS and
+    // REQUESTS were clipped under the toolbar, the view framed on the cards alone.
+    for (const [w, h] of [OPEN, CLOSED]) {
+      const board = firstLoadBoard(builder(), w, h, {}, ROSTER)
+      const { z, tx, ty } = firstLoadView(board, ROSTER, w, h)
+      expect(z, `${w}x${h}`).toBeGreaterThanOrEqual(FIRST_VIEW_MIN_ZOOM)
+      const zones = computeZones(board, ROSTER, orgMeta(ROSTER))
+      expect(zones.map((zn) => zn.dept).sort()).toEqual(['desks', 'headquarters', 'requests'])
+      for (const zn of zones) {
+        // The header band: the zone's top ZONE_CHROME.top (34px) across its width.
+        const head = { x0: zn.x * z + tx, y0: zn.y * z + ty, x1: (zn.x + zn.w) * z + tx, y1: (zn.y + 34) * z + ty }
+        expect(head.y0, `${zn.dept} header top at ${w}x${h}`).toBeGreaterThanOrEqual(0)
+        expect(head.x0, `${zn.dept} header left at ${w}x${h}`).toBeGreaterThanOrEqual(0)
+        expect(head.x1, `${zn.dept} header right at ${w}x${h}`).toBeLessThanOrEqual(w)
+        for (const o of firstViewObstacles(w, h)) {
+          const clear = head.x1 <= o.x || head.x0 >= o.x + o.w || head.y1 <= o.y || head.y0 >= o.y + o.h
+          expect(clear, `${zn.dept} header under a control at ${w}x${h}`).toBe(true)
+        }
+      }
+    }
   })
 })
