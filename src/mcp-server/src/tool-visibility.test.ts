@@ -147,7 +147,7 @@ describe("#848 operator tool-visibility gate", () => {
   it("pins the operator scope set — widening it must be deliberate", () => {
     // Reads the REAL set imported from server.ts, so adding a scope there fails
     // here until someone updates this line on purpose.
-    assert.deepEqual([...OPERATOR_SCOPES].sort(), ["agent", "system", "user"]);
+    assert.deepEqual([...OPERATOR_SCOPES].sort(), ["agent", "system"]);
   });
 
   it("the anonymous and connector-or-anonymous gates behave as registered", () => {

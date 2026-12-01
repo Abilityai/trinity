@@ -73,3 +73,9 @@ jobs:
       # has no summary it can read).
       - name: Unit tests
         run: python3 "$GITHUB_WORKSPACE/scripts/ci/node_test_floor.py" npm test
+
+      # TEMPORARY - proof for #2363, reverted by the next commit: the zero-test
+      # floor around a glob that matches nothing must fail this step.
+      - name: PROOF zero-test floor (temporary)
+        if: always()
+        run: python3 "$GITHUB_WORKSPACE/scripts/ci/node_test_floor.py" node --test 'nomatch/*.test.ts'
