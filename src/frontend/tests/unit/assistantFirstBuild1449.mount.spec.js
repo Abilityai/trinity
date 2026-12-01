@@ -176,13 +176,45 @@ describe('first system build (ent#1449)', () => {
       expect(card.text()).toMatch(/Not on this instance: agency-research, agency-writer/)
     })
 
-    it('nothing built before the reload: offered again, as before', async () => {
+    it('nothing there yet after a reload: still "Building…" past 60 s, Build offered again only at 10 minutes from the press', async () => {
+      // Validation sJ7o4hx-4pdJkz1q9hKD3Q: a system build takes minutes before its first agent exists.
+      // Read as "the press never reached the instance" after 60 s, a live Build came back mid-build.
       buildMode = 'hang'
       await offerAndPress()
-      present = []                  // the press never reached the instance
+      present = []                  // the build is still running: no agent made yet
       wrapper.unmount()
       await mountWidget()
       await vi.advanceTimersByTimeAsync(120000)
+      await flushPromises()
+      let card = findCard('Build "Agency"')
+      expect(button(card, 'Build')).toBeFalsy()
+      expect(button(card, 'Not now')).toBeFalsy()
+      expect(card.text()).toContain('Building…')
+      await vi.advanceTimersByTimeAsync(9 * 60000)   // 11 minutes from the press: the build cannot still be running
+      await flushPromises()
+      card = findCard('Build "Agency"')
+      expect(button(card, 'Build')).toBeTruthy()
+      expect(card.text()).not.toContain('Building…')
+      expect(posted(BUILD)).toHaveLength(1)
+    })
+
+    it('the 10 minutes run from the press, not from the offer or the reload: the press time (`since`) is recorded', async () => {
+      // The card carries a `since` from when it was offered; the press must replace it, and a reload must keep it.
+      buildMode = 'hang'
+      turns = [final('Here is the design.', [designCard])]
+      await say('build me the agency team')
+      await vi.advanceTimersByTimeAsync(5 * 60000)   // they read the design for 5 minutes, then press
+      await button(findCard('Build "Agency"'), 'Build').trigger('click')
+      await flushPromises()
+      present = []                                   // the build is still running: no agent made yet
+      await vi.advanceTimersByTimeAsync(3 * 60000)   // the page stays open 3 minutes, then reloads
+      wrapper.unmount()
+      await mountWidget()
+      await vi.advanceTimersByTimeAsync(6 * 60000)   // 9 minutes from the press: it may still be building
+      await flushPromises()
+      expect(button(findCard('Build "Agency"'), 'Build')).toBeFalsy()
+      expect(findCard('Build "Agency"').text()).toContain('Building…')
+      await vi.advanceTimersByTimeAsync(2 * 60000)   // 11 minutes from the press, 8 from the reload
       await flushPromises()
       expect(button(findCard('Build "Agency"'), 'Build')).toBeTruthy()
     })

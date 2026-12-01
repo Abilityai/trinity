@@ -36,7 +36,7 @@ const BASE = '/api/enterprise/assistant'
 const STEP_TIMEOUT_MS = 260000
 const BUILD_TIMEOUT_MS = 600000
 const BUILD_POLL_MS = 5000       // ent#1449: a build the reload caught, read back from the instance's agents
-const BUILD_STILL_MS = 60000     // none, or the same few, of its agents there for this long: the build is over
+const BUILD_STILL_MS = 60000     // the same few of its agents there for this long: the build is over (none there waits for BUILD_TIMEOUT_MS)
 const MAX_STEPS = 40
 const JOB_POLL_MS = 4000
 const RUN_FIRST_POLL_MS = 1500   // a short run is over before the first slow poll
@@ -1069,7 +1069,7 @@ export const useAssistantStore = defineStore('assistant', {
           // ent#1419: a switch the reload interrupted ran on the instance: followed, never offered again.
           if (c.state === 'running' && c.card?.action === 'use-claude') Object.assign(c, { state: 'making', since: c.since || Date.now() })
           // ent#1449: a build the reload interrupted carries on on the instance: read back, never offered again while it may be made.
-          else if (c.state === 'running' && c.card?.action === 'build') Object.assign(c, { state: 'making', since: c.since || Date.now(), progress: 'Checking what was created', fraction: null })
+          else if (c.state === 'running' && c.card?.action === 'build') Object.assign(c, { state: 'making', since: c.since || Date.now(), progress: 'Building', fraction: null })
           // A change the page can read back is asked about only if it did not take (recheckCard).
           else if (c.state === 'running' && !CARD_ACTIONS[c.card?.action]?.held) c.state = 'open'   // a click whose answer the reload lost: ask again
         }
@@ -1132,8 +1132,9 @@ export const useAssistantStore = defineStore('assistant', {
      * ent#1449: a build whose answer the reload lost. The instance goes on
      * making the agents, so read which of the design's agents it has until all
      * are there or the set stands still, then say what was created and what
-     * was not, and tell the assistant. None there: the press never reached
-     * the instance, and Build is offered again, as before.
+     * was not, and tell the assistant. None there yet: "Building" for as long
+     * as the build can run (BUILD_TIMEOUT_MS from the press, `since`), and only
+     * then is Build offered again.
      */
     async followBuild(messageId, cardId, route) {
       const find = () => this.messages.find((m) => m.id === messageId)?.cards?.find((c) => c.id === cardId)
@@ -1154,10 +1155,13 @@ export const useAssistantStore = defineStore('assistant', {
         if (have) {
           made = names.filter((n) => have.has(n))
           if (made.length === names.length) break
+          // None there yet is not an outcome: a system build runs minutes before its first agent exists, so
+          // it is "Building" until the build's own timeout from the press. Only a set that stopped growing ends early.
           const key = made.join('\n')
-          if (still?.key !== key) still = { key, at: Date.now() }
+          if (!made.length) still = null
+          else if (still?.key !== key) still = { key, at: Date.now() }
           else if (Date.now() - still.at >= BUILD_STILL_MS) break
-          entry.progress = made.length ? `${made.length} of ${names.length} created` : 'Checking what was created'
+          entry.progress = made.length ? `${made.length} of ${names.length} created` : 'Building'
           entry.fraction = made.length / names.length
         }
         await wait(BUILD_POLL_MS)
