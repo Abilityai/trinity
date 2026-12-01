@@ -162,6 +162,60 @@ describe('the org chart of a built system (ent#1453)', () => {
     expect(l['widget:fleet-summary'].r).toBe(l.amy.r + 1)
   })
 
+  describe('in the row of agents with no line, a department frame covers only its own agents', () => {
+    /** Every agent framed by a department it is not in (none counts as not in). */
+    const strays = (l, r) => {
+      const meta = orgMeta(r)
+      const out = []
+      for (const z of computeZones(l, r, meta)) {
+        for (const a of r.filter((x) => !x.is_system && deptOf(x, meta) !== z.dept)) {
+          const [x, y] = cellXY(l[a.name].c, l[a.name].r)
+          if (x + CELL_W > z.x && x < z.x + z.w && y + CELL_H > z.y && y < z.y + z.h) out.push(`${a.name} in ${z.dept}`)
+        }
+      }
+      return out
+    }
+    /** Two agents of different groups (a department, or none) side by side in the no-line row. */
+    const touching = (l, r, names) => {
+      const meta = orgMeta(r)
+      const out = []
+      for (const a of names) {
+        for (const b of names) {
+          if (a < b && l[a].r === l[b].r && Math.abs(l[a].c - l[b].c) === 1 &&
+            (deptOf(r.find((x) => x.name === a), meta) || '') !== (deptOf(r.find((x) => x.name === b), meta) || '')) out.push(`${a}|${b}`)
+        }
+      }
+      return out
+    }
+    const CASES = {
+      // The validation's repro: a desk with no line beside an untagged agent.
+      'a desk beside an untagged agent': [{ name: 'zed', tags: [] }, { name: 'amy', tags: ['dept-desks'] }],
+      'two departments and none': [
+        { name: 'amy', tags: ['dept-desks'] }, { name: 'bo', tags: ['dept-desks'] },
+        { name: 'cy', tags: ['dept-requests'] }, { name: 'dee', tags: ['dept-ops'] },
+        { name: 'eve', tags: ['dept-ops'] }, { name: 'zed', tags: [] }, { name: 'zoe', tags: [] },
+      ],
+      'more desks than the tree is wide': Array.from({ length: 7 }, (_, i) => ({ name: `d${i}`, tags: ['dept-desks'] }))
+        .concat([{ name: 'zed', tags: [] }]),
+    }
+    for (const [label, lone] of Object.entries(CASES)) {
+      for (const [w, size] of [['closed', CLOSED], ['open', OPEN], ['no canvas', [0, 0]]]) {
+        it(`${label}, ${w}`, () => {
+          const r = [...roster(TEMPLATES.agency), ...lone]
+          const l = board(r, size)
+          expect(strays(l, r)).toEqual([])
+          expect(touching(l, r, lone.map((a) => a.name))).toEqual([])
+          // Still under the tree, and the tiles still under everyone.
+          const tree = Math.max(...roster(TEMPLATES.agency).filter((a) => !a.is_system).map((a) => l[a.name].r))
+          for (const a of lone) expect(l[a.name].r, a.name).toBeGreaterThan(tree)
+          const lowest = Math.max(...r.filter((a) => !a.is_system).map((a) => l[a.name].r))
+          expect(l['widget:fleet-summary'].r).toBe(lowest + 1)
+          expect(new Set(Object.values(l).map((p) => `${p.c},${p.r}`)).size).toBe(Object.keys(l).length)
+        })
+      }
+    }
+  })
+
   it('a loop in the reporting lines is cut, never followed', () => {
     const r = [{ name: 'a', tags: ['dept-x', 'reports-to-b'] }, { name: 'b', tags: ['dept-y', 'reports-to-a'] }]
     const l = orgChartLayout(r, [], orgMeta(r), [])

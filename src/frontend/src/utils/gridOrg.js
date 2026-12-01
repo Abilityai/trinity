@@ -837,7 +837,8 @@ export function firstLoadView(layout, agents, vw, vh, fitOptions = {}) {
  *   - With no Chief, the agents that report to nobody here (or to an agent
  *     that is not here) form the top row.
  *   - Agents with no line (no `reports-to-*` tag and nobody reporting to them)
- *     stand in a row of their own under the tree.
+ *     stand in a row of their own under the tree, each department clear of
+ *     the others and under its own frame (`placeLoners`).
  *   - The info tiles and the system agent stand in a row below everything,
  *     like the column board of #1446, so `firstLoadView` frames the people.
  *
@@ -969,19 +970,87 @@ export function orgChartLayout(agents, widgetKeys = [], meta = null, core = [], 
   const tree = side(deptGroups(t.roots, t, flip).flatMap(([, list]) => list.map(block)))
   const out = {}
   for (const [n, c, r] of tree.cells) out[n] = { c, r }
-  // No line: a row of their own under the tree, by department, as wide as the tree (four at least).
+  // No line: rows of their own under the tree, one clear block per department (placeLoners).
   let below = tree.h
-  if (t.loners.length) {
-    const per = Math.max(tree.w, 4)
-    const list = deptGroups(t.loners, t, false).flatMap(([, l]) => l.sort())
-    list.forEach((n, i) => { out[n] = { c: i % per, r: below + Math.floor(i / per) } })
-    below += Math.ceil(list.length / per)
-  }
+  if (t.loners.length) below = placeLoners(out, t, tree.h, Math.max(tree.w, 4))
   const keys = widgetKeys || []
   keys.forEach((k, i) => { out[k] = { c: i, r: below } })
   const system = agents.filter((a) => a.is_system).map((a) => a.name).sort()
   system.forEach((n, i) => { out[n] = { c: (keys.length ? keys.length + 1 : 0) + i, r: below } })
   return out
+}
+
+/**
+ * The agents with no line, placed into `out` from row `top` (trinity-enterprise#1453).
+ * A department's frame is the hull of ALL its agents, the tree's included, so
+ * a no-line agent placed blindly stretches its department's frame over
+ * whatever stands between. Each group (a department, or none) is one block:
+ *   - never beside another group's agent (a free column between them);
+ *   - never inside another department's frame;
+ *   - never stretching its own frame over an agent of another department or none.
+ * Departments that already have a frame in the tree go first (they have the
+ * fewest places to stand: under their frame), the rest fill around them.
+ * Where no place keeps a frame clean (the tree itself interleaves that
+ * department with another), the group still stands clear of its neighbours.
+ * Returns the first row under the no-line agents.
+ */
+function placeLoners(out, t, top, per) {
+  const groups = deptGroups(t.loners, t, false).map(([d, l]) => [d, [...l].sort()])
+  const framed = (d) => d && Object.keys(out).some((n) => t.dept(n) === d)
+  groups.sort((x, y) => (framed(y[0]) ? 1 : 0) - (framed(x[0]) ? 1 : 0))
+  const taken = new Map()
+  for (const [n, p] of Object.entries(out)) taken.set(`${p.c},${p.r}`, n)
+  const hull = (d, extra = []) => {
+    const cells = Object.keys(out).filter((n) => t.dept(n) === d).map((n) => out[n]).concat(extra)
+    if (!cells.length) return null
+    return {
+      c0: Math.min(...cells.map((p) => p.c)), c1: Math.max(...cells.map((p) => p.c)),
+      r0: Math.min(...cells.map((p) => p.r)), r1: Math.max(...cells.map((p) => p.r)),
+    }
+  }
+  const inside = (h, p) => h && p.c >= h.c0 && p.c <= h.c1 && p.r >= h.r0 && p.r <= h.r1
+  const depts = () => new Set(Object.keys(out).map((n) => t.dept(n)).filter(Boolean))
+  const span = t.loners.length * 2 + per
+  for (const [d, list] of groups) {
+    const cellsAt = (c, r, cols) => list.map((_, i) => ({ c: c + (i % cols), r: r + Math.floor(i / cols) }))
+    const clear = (cells) => cells.every((p) => !taken.has(`${p.c},${p.r}`) &&
+      [-1, 1].every((dx) => {
+        const n = taken.get(`${p.c + dx},${p.r}`)
+        return !n || (t.dept(n) || '') === d
+      }))
+    const clean = (cells) => {
+      for (const e of depts()) {
+        if (e !== d && cells.some((p) => inside(hull(e), p))) return false
+      }
+      if (!d) return true
+      const h = hull(d, cells)
+      return Object.keys(out).every((n) => t.dept(n) === d || !inside(h, out[n]))
+    }
+    let at = null
+    let fallback = null
+    // One row as wide as it needs (up to the tree's width), then narrower and
+    // taller (a frame in the tree may be narrower than the group); within the
+    // tree's width first, then past it; row by row from the top.
+    for (let cols = Math.min(list.length, per); cols >= 1 && !at; cols--) {
+      for (const [lo, hi] of [[0, per - cols], [per - cols + 1, span]]) {
+        for (let r = top; r <= top + t.loners.length && !at; r++) {
+          for (let c = lo; c <= hi && !at; c++) {
+            const cells = cellsAt(c, r, cols)
+            if (!clear(cells)) continue
+            if (!fallback) fallback = cells
+            if (clean(cells)) at = cells
+          }
+        }
+        if (at) break
+      }
+    }
+    list.forEach((n, i) => {
+      const p = (at || fallback)[i]
+      out[n] = { c: p.c, r: p.r }
+      taken.set(`${p.c},${p.r}`, n)
+    })
+  }
+  return Math.max(...t.loners.map((n) => out[n].r)) + 1
 }
 
 /** How many lines a choice bends (a leaf past the first row of its wrapped group). */

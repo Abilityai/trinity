@@ -177,8 +177,11 @@ explains the colors once — never repeated per tile.
   #2066); each parent over the middle of its children (the left of the middle
   two); siblings in department groups (larger first), so a department is never
   split; with no Chief, the agents that report to nobody present form the top
-  row. Agents with no line at all stand in a row under the tree (as wide as the
-  tree, four at least); the info tiles and the system agent one row below
+  row. Agents with no line at all stand in rows under the tree (as wide as the
+  tree, four at least), one block per department (`placeLoners`): a free column
+  between groups, a department that already has a frame in the tree under that
+  frame, and no frame stretched over an agent of another department or of none
+  (a zone is the hull of all its members, tree included); the info tiles and the system agent one row below
   everything, so `firstLoadView` frames the people. A department whose reports
   are all leaves may wrap (`wraps[<parent>|<dept>]` columns); `orgChartBoard`
   tries every wrap and the mirrored department order, and keeps the one that
