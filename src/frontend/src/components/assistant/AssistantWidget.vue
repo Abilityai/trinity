@@ -783,7 +783,7 @@ const detailsOpen = reactive({})
 const FOLLOWED = ['job', 'run']
 // A followed card's heading follows what happened to it.
 const ENDED = Object.freeze({ done: 'Finished', refused: "Didn't finish", unsure: 'Still going' })
-const BUILT = Object.freeze({ running: 'Creating', done: 'Created', refused: "Couldn't create", unsure: 'Partly created' })
+const BUILT = Object.freeze({ running: 'Creating', making: 'Creating', done: 'Created', refused: "Couldn't create", unsure: 'Partly created' })
 const heading = (c) => (FOLLOWED.includes(c.card.action) && c.state !== 'making' && ENDED[c.state])
   || (c.card.action === 'build' && BUILT[c.state])
   || (c.card.action === 'use-claude' && c.state === 'making' && 'Switching')

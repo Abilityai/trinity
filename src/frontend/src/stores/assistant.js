@@ -21,8 +21,9 @@ import { defineStore } from 'pinia'
 import api from '../api'
 import { useOnboardingStore } from './onboarding'
 import { buildContext, buildFleet, describePage } from '../utils/assistantContext'
-import { acceptCards, buildOutcome, CARD_ACTIONS, cardButton, cardLabel, cardNote, CLAUDE_KINDS, claudeCard, claudeReadBack, claudeSwitchFor, credentialLine, outcomeLine, readBackOutcome, runCard, stalledOutcome, switchingWords, useClaude, validBuild, webLink, withBrain } from '../utils/assistantCards'
+import { acceptCards, buildOutcome, CARD_ACTIONS, cardButton, cardLabel, cardNote, CLAUDE_KINDS, claudeCard, claudeReadBack, claudeSwitchFor, credentialLine, outcomeLine, readBackOutcome, runCard, stalledOutcome, switchingWords, switchProgress, builtBeforeReload, USE_CLAUDE_TIMEOUT_MS, useClaude, validBuild, webLink, withBrain } from '../utils/assistantCards'
 import { useAgentsStore } from './agents'
+import { useNetworkStore } from './network'
 import { useAuthStore } from './auth'
 import { useFirstRunStore } from './firstRun'
 import { examplesOutOfSight, examplesShownOnRequest, examplesToHide, firstResultSeen, inFirstSession, markFirstResultSeen, resultPath } from '../utils/firstSession'
@@ -35,6 +36,8 @@ export const FEATURE_ID = 'assistant'
 const BASE = '/api/enterprise/assistant'
 const STEP_TIMEOUT_MS = 260000
 const BUILD_TIMEOUT_MS = 600000
+const BUILD_POLL_MS = 5000       // ent#1449: a build the reload caught, read back from the instance's agents
+const BUILD_STILL_MS = 60000     // the same few of its agents there for this long: the build is over (none there waits for BUILD_TIMEOUT_MS)
 const MAX_STEPS = 40
 const JOB_POLL_MS = 4000
 const RUN_FIRST_POLL_MS = 1500   // a short run is over before the first slow poll
@@ -681,7 +684,7 @@ export const useAssistantStore = defineStore('assistant', {
      */
     async followRun(messageId, cardId, route) {
       const find = () => this.messages.find((m) => m.id === messageId)?.cards?.find((c) => c.id === cardId)
-      const { agent, execution_id: runId, title } = find()?.card || {}
+      const { agent, execution_id: runId, title, fills } = find()?.card || {}
       let seen = null
       let firstResult = false
       for (let i = 0; i < JOB_POLL_LIMIT; i++) {
@@ -703,7 +706,8 @@ export const useAssistantStore = defineStore('assistant', {
         entry.state = 'done'
         entry.result = resultPath(agent, runId)
         // ent#1355: where the assistant leads, the first result opens in front of the person, once.
-        if (this.status?.leads_setup && !firstResultSeen()) {
+        // ent#1448: a knowledge file's write is not that result: the first task is still to come.
+        if (this.status?.leads_setup && !fills && !firstResultSeen()) {
           markFirstResultSeen()
           this.openResult = entry.result
           firstResult = true
@@ -1066,6 +1070,8 @@ export const useAssistantStore = defineStore('assistant', {
           nextId = Math.max(nextId, (parseInt(String(c.id).slice(1), 10) || 0) + 1)
           // ent#1419: a switch the reload interrupted ran on the instance: followed, never offered again.
           if (c.state === 'running' && c.card?.action === 'use-claude') Object.assign(c, { state: 'making', since: c.since || Date.now() })
+          // ent#1449: a build the reload interrupted carries on on the instance: read back, never offered again while it may be made.
+          else if (c.state === 'running' && c.card?.action === 'build') Object.assign(c, { state: 'making', since: c.since || Date.now(), progress: 'Building', fraction: null })
           // A change the page can read back is asked about only if it did not take (recheckCard).
           else if (c.state === 'running' && !CARD_ACTIONS[c.card?.action]?.held) c.state = 'open'   // a click whose answer the reload lost: ask again
         }
@@ -1081,6 +1087,7 @@ export const useAssistantStore = defineStore('assistant', {
           if (c.card.action === 'run') this.followRun(m.id, c.id, route)
           if (c.card.action === 'brain') this.followBrain(m.id, c.id, route)
           if (c.card.action === 'use-claude') this.followClaude(m.id, c.id, route)
+          if (c.card.action === 'build') this.followBuild(m.id, c.id, route)
         }
       }
       for (const m of this.messages) {
@@ -1124,6 +1131,61 @@ export const useAssistantStore = defineStore('assistant', {
     },
 
     /**
+     * ent#1449: a build whose answer the reload lost. The instance goes on
+     * making the agents, so read which of the design's agents it has until all
+     * are there or the set stands still, then say what was created and what
+     * was not, and tell the assistant. None there yet: "Building" for as long
+     * as the build can run (BUILD_TIMEOUT_MS from the press, `since`), and only
+     * then is Build offered again.
+     */
+    async followBuild(messageId, cardId, route) {
+      const find = () => this.messages.find((m) => m.id === messageId)?.cards?.find((c) => c.id === cardId)
+      const names = (find()?.card?.design?.agents || []).map((a) => a.name)
+      if (!names.length) return
+      // The wait runs from the press, not from this page: a reload does not start it again.
+      const deadline = (find().since || Date.now()) + BUILD_TIMEOUT_MS
+      let made = null
+      let still = null   // { key, at }: the same agents there since `at`
+      do {
+        const entry = find()
+        if (!entry || entry.state !== 'making') return
+        let have = null
+        try {
+          const { data } = await api.get('/api/agents')
+          if (Array.isArray(data)) have = new Set(data.map((a) => a?.name))
+        } catch { /* a missed read is not an outcome */ }
+        if (have) {
+          made = names.filter((n) => have.has(n))
+          if (made.length === names.length) break
+          // None there yet is not an outcome: a system build runs minutes before its first agent exists, so
+          // it is "Building" until the build's own timeout from the press. Only a set that stopped growing ends early.
+          const key = made.join('\n')
+          if (!made.length) still = null
+          else if (still?.key !== key) still = { key, at: Date.now() }
+          else if (Date.now() - still.at >= BUILD_STILL_MS) break
+          entry.progress = made.length ? `${made.length} of ${names.length} created` : 'Building'
+          entry.fraction = made.length / names.length
+        }
+        await wait(BUILD_POLL_MS)
+      } while (Date.now() < deadline)
+      const entry = find()
+      if (!entry || entry.state !== 'making') return
+      entry.progress = ''
+      entry.fraction = null
+      if (!made?.length) {
+        entry.state = 'open'     // nothing of it here, or unreadable: asked again, as before
+        this.keep()
+        return
+      }
+      const outcome = builtBeforeReload(entry.card, made)
+      entry.state = outcome.kind
+      entry.reason = outcome.reason
+      this.keep()
+      useAgentsStore().fetchAgents().catch(() => {})
+      await this.comeBack(outcome.line, route)
+    },
+
+    /**
      * ent#1419: a change the reload caught mid-way that the page can read
      * back: done when it took, asked again only when it did not.
      */
@@ -1139,6 +1201,24 @@ export const useAssistantStore = defineStore('assistant', {
       entry.state = held ? 'done' : 'open'
       if (held) entry.reason = 'It was made before the page reloaded.'
       this.keep()
+    },
+
+    /**
+     * ent#1449: while the switch request runs, read where its agents stand
+     * and show the count on the card. Only the progress line: the outcome is
+     * still the switch's own answer (or its read-back when that is lost).
+     */
+    async countSwitch(entry, live) {
+      // Never longer than the switch request itself may take.
+      const until = (entry.since || Date.now()) + USE_CLAUDE_TIMEOUT_MS
+      while (live.on && entry.state === 'making' && Date.now() < until) {
+        await wait(CLAUDE_POLL_MS)
+        if (!live.on || entry.state !== 'making') return
+        const seen = await claudeReadBack(api, entry.card)
+        if (!seen || !live.on || entry.state !== 'making') continue
+        entry.progress = switchProgress(entry.card, seen)
+        entry.fraction = entry.card.agents.length ? seen.onIt.length / entry.card.agents.length : null
+      }
     },
 
     /** The panel was opened or closed. Opening it is reading it. */
@@ -1225,7 +1305,13 @@ export const useAssistantStore = defineStore('assistant', {
       entry.state = 'running'
       let outcome
       if (entry.card.action === 'build') {
+        entry.since = Date.now()   // ent#1449: a reload reads it back for as long as the build may run
+        this.keep()
         outcome = await this.build(entry.card)
+        // ent#1450: a build installs its agents' avatars after it creates them, and
+        // nothing broadcasts an avatar, so the board read on `agent_created` has no
+        // faces. Its answer is the moment they are in: the board reads its list again.
+        useNetworkStore().fetchAgents().catch(() => {})
       } else if (entry.card.action === 'tool') {
         outcome = await this.confirmTool(entry.card, entry.label)
       } else if (entry.card.action === 'feedback') {
@@ -1236,7 +1322,10 @@ export const useAssistantStore = defineStore('assistant', {
         entry.progress = switchingWords(entry.card)
         entry.since = Date.now()
         this.keep()
+        const live = { on: true }
+        this.countSwitch(entry, live)   // ent#1449: how many are on it, as it goes
         outcome = await useClaude(api, entry.card, entry.label)
+        live.on = false
         if (entry.state !== 'making') return
         if (outcome.lost) {
           entry.failure = outcome.reason   // said plainly if the read-back shows nothing changed
