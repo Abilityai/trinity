@@ -50,6 +50,7 @@ import { createPlatformFileTools } from "./tools/platform_files.js";
 import { createAssignmentTools } from "./tools/assignments.js";
 import { createPermissionTools } from "./tools/permissions.js";
 import { createMemberProgressTools } from "./tools/member_progress.js"; // ent#1175
+import { createAssistantTools } from "./tools/assistant.js"; // ent#1424
 import { configureAudit, logSessionRevival, withAudit } from "./audit.js";
 import { revivalRequests } from "./session-front.js";
 import { installLogRedaction } from "./log-redaction.js";
@@ -698,6 +699,7 @@ export async function createServer(config: ServerConfig = {}) {
     createAssignmentTools(client, requireApiKey),     // Role assignments — read who an agent serves (license-blind proxy, ent#500)
     createPermissionTools(client, requireApiKey),     // Permission edges + self-change grants, read-only (ent#991)
     createMemberProgressTools(client, requireApiKey), // Member onboarding progress card — the member's assistant agent self-reports (ent#1175)
+    createAssistantTools(client, requireApiKey),      // The built-in assistant, asked by the owner's own key (license-blind proxy, user scope only, ent#1424)
   ];
   // Operator tools: visible ONLY to fully-credentialed operator scopes.
   for (const group of toolGroups) {

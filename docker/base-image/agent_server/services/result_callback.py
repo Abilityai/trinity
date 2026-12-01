@@ -230,6 +230,11 @@ def _envelope_from_http_exception(exc: HTTPException) -> Dict:
         # over the status-code guess.
         if isinstance(detail.get("error_code"), str):
             error_code = detail["error_code"]
+            # trinity-enterprise#978 / trinity#4778: a 502 that names its own
+            # class (the turn check that could not ask the platform) is not the
+            # #678 empty result the status alone guesses; that body names none.
+            if terminal_reason == "empty_result":
+                terminal_reason = error_code
     else:
         error_msg = str(detail)[:500]
 
@@ -508,7 +513,17 @@ def schedule_pending_result_resend(app) -> None:
 
     @app.on_event("startup")
     async def _resend_on_startup() -> None:
-        try:
-            await resend_pending_results()
-        except Exception:  # noqa: BLE001 — never block startup
-            logger.debug("[#1083] startup pending-result resend failed", exc_info=True)
+        # #4643: a background task, not an await — the sweep sleeps a 0-60 s
+        # jitter first, and uvicorn serves nothing (`/health` included) until
+        # every startup handler has returned.
+        async def _sweep() -> None:
+            try:
+                await resend_pending_results()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 — never break the agent server
+                logger.debug("[#1083] startup pending-result resend failed", exc_info=True)
+
+        task = asyncio.create_task(_sweep())
+        _inflight.add(task)
+        task.add_done_callback(_inflight.discard)
