@@ -794,8 +794,11 @@ export function buildOutcome(card, report) {
   if (!rows.length) return { kind: 'unsure', line: outcomeLine('unsure', label, 'The instance reported nothing.'), reason: 'The instance reported nothing.' }
   const parts = made.map((r) => `${r.name} (${r.files} files${r.schedule ? `, schedule "${r.schedule.name}" added switched off, id ${r.schedule.id}` : ''})`)
   const problems = troubled.map((r) => `${r.name}: ${r.problem}`).join('; ')
-  if (!troubled.length) return { kind: 'done', line: `${outcomeLine('done', label)} Built ${parts.join(', ')}.`, reason: '' }
+  // trinity-enterprise#1446: how a built system shows on the Grid (titles, avatars,
+  // department, lines) and what could not be set, with why. Never a problem of the build.
+  const team = made.length && typeof report?.team?.line === 'string' ? ` ${report.team.line.slice(0, 900)}` : ''
+  if (!troubled.length) return { kind: 'done', line: `${outcomeLine('done', label)} Built ${parts.join(', ')}.${team}`, reason: '' }
   const kind = made.length ? 'unsure' : 'refused'
-  const reason = made.length ? `Built ${parts.join(', ')}. Not finished: ${problems}.` : problems
+  const reason = made.length ? `Built ${parts.join(', ')}. Not finished: ${problems}.${team}` : problems
   return { kind, line: outcomeLine(kind, label, reason), reason }
 }
