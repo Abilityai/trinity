@@ -682,7 +682,7 @@ export const useAssistantStore = defineStore('assistant', {
      */
     async followRun(messageId, cardId, route) {
       const find = () => this.messages.find((m) => m.id === messageId)?.cards?.find((c) => c.id === cardId)
-      const { agent, execution_id: runId, title } = find()?.card || {}
+      const { agent, execution_id: runId, title, fills } = find()?.card || {}
       let seen = null
       let firstResult = false
       for (let i = 0; i < JOB_POLL_LIMIT; i++) {
@@ -704,7 +704,8 @@ export const useAssistantStore = defineStore('assistant', {
         entry.state = 'done'
         entry.result = resultPath(agent, runId)
         // ent#1355: where the assistant leads, the first result opens in front of the person, once.
-        if (this.status?.leads_setup && !firstResultSeen()) {
+        // ent#1448: a knowledge file's write is not that result: the first task is still to come.
+        if (this.status?.leads_setup && !fills && !firstResultSeen()) {
           markFirstResultSeen()
           this.openResult = entry.result
           firstResult = true
