@@ -163,15 +163,24 @@ explains the colors once — never repeated per tile.
   on one browser never see each other's. OSS-core by explicit decision.
 - **A department with a lead (trinity-enterprise#1446)**: in `firstLoadLayout`, a
   non-core department with one member the others report to (`groupLead`: reported
-  to by a member, reporting to none) puts that lead alone on the block's top row
-  and the rest below it, three to a row from five up; a lead that reports to a
-  core agent starts one row down, level with the Brain, so every line runs down.
-  This is the shape a built system template takes (the instance's builder tags
-  `dept-<department>` on each agent, `reports-to-<Chief of Staff>` on the lead,
-  `reports-to-<lead>` on the rest). Measured in the unit spec: with seven such
-  agents beside the pair the board frames at 53% (1377x789) / 39.5% (1041x789),
-  under `FIRST_VIEW_MIN_ZOOM` — the same zoom the same seven get with no lead,
-  since the board is width-bound. A department with no lead is placed as before.
+  to by a member, reporting to none) puts that lead first: alone on the block's
+  top row in the regular board, at the top of its column on the column board.
+- **The column board (trinity-enterprise#1446)**: for a Grid nobody arranged whose
+  roster has a department beside the core one (a built system template: the
+  instance's builder tags `dept-<design department>` on each agent and
+  `reports-to-<agent that hands it work>`, else `reports-to-<Chief of Staff>`),
+  `firstLoadBoard(build, w, h, fit, roster)` tries `build(null, { columns: true })`
+  when neither the one-row nor the two-row board reaches `FIRST_VIEW_MIN_ZOOM`.
+  Each department stands in columns of up to `COLUMN_ROWS` (4), and the info tiles
+  and the system agent go in one row below the agents. `firstLoadView` (used by
+  `firstLoadBoard` and by FleetGrid's `fitIfAutomatic`) then frames the person's
+  agents only, so the tiles are one scroll away. The whole board stays framed
+  whenever it reads, and a roster with no department of its own keeps the #1416
+  boards unchanged. Measured with the `agency` template's tags (headquarters plus
+  `requests` and `desks`, nine cards): 74% at 1377x789 and 70% at 1041x789 (it was
+  45% and 34% before); 1280x800 gives 64.5% / 56.5%. Two lines from the Chief of
+  Staff (to the first card of each department column, on its row) take the routed
+  same-row shape; every line inside a department runs down.
 - **Persistence layering** (`stores/userPreferences.js` is the sync engine —
   one home for "this UI state belongs to the user, not the browser"; the grid
   store is its first consumer and every other per-user localStorage key

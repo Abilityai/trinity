@@ -1,81 +1,111 @@
 /**
- * The Grid on first load after a system template is built (trinity-enterprise#1446):
- * the template's department sits beside the headquarters pair, its lead alone
- * on the block's top row and the rest below, so every reporting line runs down
- * (the lead to the Chief of Staff, each other agent to the lead), and the board
- * stays readable with the assistant open and closed.
+ * The Grid on first load after a system template is built (trinity-enterprise#1446).
  *
- * Driven with the tags the instance's builder writes (`dept-<department>` on
- * every agent of the system, `reports-to-corbin` on the lead and
- * `reports-to-<lead>` on the rest), read back through the overlay's own
- * `computeZones` / `computeEdges`.
+ * Driven with the tags the instance's builder writes for the `agency` template
+ * of tandem-standard (a68524a), read back from a real build: `dept-requests`
+ * (front-door, research, data-sourcing) and `dept-desks` (sales, delivery,
+ * content, finance); research and data-sourcing report to the front door,
+ * which hands them work; every agent nobody hands to reports to the Chief of
+ * Staff. The bar (trinity-pm, on the dev path): headquarters plus the two
+ * departments, nine cards, readable at FIRST_VIEW_MIN_ZOOM with the assistant
+ * open on a 1440x900 screen, for a Grid nobody arranged.
+ *
+ * Measured: the boards of #1416 frame these nine at 45% (assistant closed) and
+ * 34% (open). Nine cards, three info tiles and the system agent cannot all be
+ * read at 70% on 1041x789 (three columns by four rows, less the corners under
+ * the canvas controls), so the column board stands each department in one
+ * column, its lead on top, puts the tiles and the system agent in a row below,
+ * and frames the person's agents: 74% closed, 70% open.
  */
 import { describe, it, expect } from 'vitest'
-import { firstLoadLayout, firstLoadFit, firstLoadBoard, FIRST_VIEW_MIN_ZOOM, computeZones, computeEdges, orgMeta } from '@/utils/gridOrg'
+import {
+  firstLoadLayout, firstLoadView, firstLoadBoard, firstLoadFit, FIRST_VIEW_MIN_ZOOM, computeZones, computeEdges, orgMeta,
+} from '@/utils/gridOrg'
 
 const SYSTEM = { name: 'trinity-system', is_system: true, tags: [] }
 const CHIEF = { name: 'corbin', tags: ['dept-headquarters'] }
 const BRAIN = { name: 'cornelius', tags: ['dept-headquarters', 'reports-to-corbin'] }
 const CORE = ['corbin', 'cornelius']
 const TILES = ['widget:fleet-summary', 'widget:capacity', 'widget:subscriptions']
-const KEYS = ['content', 'data-sourcing', 'delivery', 'finance', 'front-door', 'research', 'sales']
-const AGENCY = KEYS.map((k) => ({
-  name: `agency-${k}`,
-  tags: ['dept-agency', k === 'front-door' ? 'reports-to-corbin' : 'reports-to-agency-front-door'],
-}))
+const REQUESTS = ['front-door', 'research', 'data-sourcing']
+const DESKS = ['sales', 'delivery', 'content', 'finance']
+const AGENCY = [
+  ...REQUESTS.map((k) => ({ name: `agency-${k}`, tags: ['dept-requests', k === 'front-door' ? 'reports-to-corbin' : 'reports-to-agency-front-door'] })),
+  ...DESKS.map((k) => ({ name: `agency-${k}`, tags: ['dept-desks', 'reports-to-corbin'] })),
+]
 const ROSTER = [SYSTEM, BRAIN, CHIEF, ...AGENCY]
-const build = (agents = ROSTER) => (tileCols) => firstLoadLayout(agents, TILES, orgMeta(agents), CORE, { tileCols })
+const PEOPLE = ROSTER.filter((a) => !a.is_system).map((a) => a.name)
+const builder = (agents = ROSTER, tiles = TILES) =>
+  (tileCols, shape = {}) => firstLoadLayout(agents, tiles, orgMeta(agents), CORE, { tileCols, ...shape })
+const OPEN = [1041, 789]
+const CLOSED = [1377, 789]
 
-describe('firstLoadLayout with a built system template (ent#1446)', () => {
-  it('puts the lead alone on the top row of its department, the rest below it', () => {
-    const l = build()(null)
-    const lead = l['agency-front-door']
-    expect(lead.r).toBe(1)                                                 // level with the Brain, below the Chief of Staff
-    expect(lead.c).toBeGreaterThan(Math.max(l.corbin.c, l.cornelius.c))   // beside the pair, never on it
-    for (const a of AGENCY) {
-      if (a.name === 'agency-front-door') continue
-      expect(l[a.name].r).toBeGreaterThan(lead.r)
-      expect(l[a.name].c).toBeGreaterThanOrEqual(lead.c)
-    }
-    expect(l.corbin).toEqual({ c: 0, r: 0 })
-    expect(l.cornelius).toEqual({ c: 0, r: 1 })
-  })
-
-  it('draws every line downward, manager above report', () => {
-    const l = build()(null)
-    const edges = computeEdges(l, ROSTER)
-    expect(edges.length).toBe(1 + AGENCY.length)    // the Brain's line, the lead's and six to the lead
-    for (const a of ROSTER) {
-      for (const t of a.tags) {
-        if (!t.startsWith('reports-to-')) continue
-        expect(l[t.slice('reports-to-'.length)].r).toBeLessThan(l[a.name].r)
-      }
-    }
-  })
-
-  it('frames the department as one zone holding all seven, apart from headquarters', () => {
-    const zones = computeZones(build()(null), ROSTER, orgMeta(ROSTER))
-    expect(zones.map((z) => [z.dept, z.count])).toEqual([['agency', 7], ['headquarters', 2]])
-  })
-
-  // Measured, not assumed: ten agents, the info tiles and the system agent
-  // frame at 0.53 (assistant closed, 1377x789) and 0.395 (open, 1041x789),
-  // under FIRST_VIEW_MIN_ZOOM; the board is as wide as the same seven agents
-  // get today with no lead, so the org-chart shape costs no zoom.
-  it('frames as large as the same department without a lead, open and closed', () => {
-    const flat = [SYSTEM, BRAIN, CHIEF, ...KEYS.map((k) => ({ name: `agency-${k}`, tags: ['dept-agency'] }))]
-    for (const [w, h] of [[1377, 789], [1041, 789], [1217, 689], [881, 689]]) {
-      const z = firstLoadFit(firstLoadBoard(build(), w, h), w, h).z
-      expect(z).toBeGreaterThanOrEqual(firstLoadFit(firstLoadBoard(build(flat), w, h), w, h).z)
+describe('the first-load board after a built system (ent#1446)', () => {
+  it('reads at 70% or more with the assistant open and closed on a 1440x900 screen', () => {
+    for (const [w, h] of [OPEN, CLOSED]) {
+      const board = firstLoadBoard(builder(), w, h, {}, ROSTER)
+      expect(firstLoadView(board, ROSTER, w, h).z, `${w}x${h}`).toBeGreaterThanOrEqual(FIRST_VIEW_MIN_ZOOM)
     }
     expect(FIRST_VIEW_MIN_ZOOM).toBe(0.7)
   })
 
-  it('leaves a department with no lead as it was: a plain block in name order', () => {
-    const flat = KEYS.map((k) => ({ name: `agency-${k}`, tags: ['dept-agency'] }))
-    const l = build([SYSTEM, BRAIN, CHIEF, ...flat])(null)
-    expect(l['agency-content']).toEqual({ c: 1, r: 0 })
-    expect(l['agency-data-sourcing']).toEqual({ c: 2, r: 0 })
-    expect(l['agency-front-door']).toEqual({ c: 2, r: 1 })
+  it('is the column board: headquarters, then each department in one column, its lead on top', () => {
+    const l = firstLoadBoard(builder(), ...OPEN, {}, ROSTER)
+    expect(l.corbin).toEqual({ c: 0, r: 0 })
+    expect(l.cornelius).toEqual({ c: 0, r: 1 })
+    expect(DESKS.map((k) => l[`agency-${k}`].c)).toEqual([1, 1, 1, 1])                     // the larger department first
+    expect(['content', 'delivery', 'finance', 'sales'].map((k) => l[`agency-${k}`].r)).toEqual([0, 1, 2, 3])
+    expect(l['agency-front-door']).toEqual({ c: 2, r: 0 })                                // the lead on top
+    expect([l['agency-data-sourcing'], l['agency-research']]).toEqual([{ c: 2, r: 1 }, { c: 2, r: 2 }])
+  })
+
+  it('puts the info tiles and the system agent in a row below, out of the first view', () => {
+    const l = firstLoadBoard(builder(), ...OPEN, {}, ROSTER)
+    const lowest = Math.max(...PEOPLE.map((n) => l[n].r))
+    for (const k of [...TILES, 'trinity-system']) expect(l[k].r, k).toBe(lowest + 1)
+    const { z, ty } = firstLoadView(l, ROSTER, ...OPEN)
+    const [, y] = [0, (lowest + 1) * (216 + 50)]
+    expect(y * z + ty).toBeGreaterThan(OPEN[1])                                           // a scroll away, not a sliver
+    // The whole board, tiles and all, could only be framed far under the bar.
+    expect(firstLoadFit(l, ...OPEN).z).toBeLessThan(FIRST_VIEW_MIN_ZOOM)
+  })
+
+  it('frames three zones apart, one per department, and every line inside a department runs down', () => {
+    const l = firstLoadBoard(builder(), ...OPEN, {}, ROSTER)
+    const zones = computeZones(l, ROSTER, orgMeta(ROSTER))
+    expect(zones.map((z) => [z.dept, z.count]).sort()).toEqual([['desks', 4], ['headquarters', 2], ['requests', 3]])
+    const edges = computeEdges(l, ROSTER)
+    expect(edges.length).toBe(1 + AGENCY.length)          // the Brain's line, and one per agent of the system
+    for (const k of ['research', 'data-sourcing']) expect(l[`agency-${k}`].r).toBeGreaterThan(l['agency-front-door'].r)
+  })
+
+  it('keeps the boards of #1416 for a roster with no department of its own', () => {
+    const plain = [SYSTEM, BRAIN, CHIEF, { name: 'helper', tags: [] }]
+    for (const [w, h] of [OPEN, CLOSED, [881, 689]]) {
+      const got = firstLoadBoard(builder(plain), w, h, {}, plain)
+      const before = firstLoadBoard((c) => firstLoadLayout(plain, TILES, orgMeta(plain), CORE, { tileCols: c }), w, h)
+      expect(got).toEqual(before)
+      expect(Object.entries(got).filter(([k]) => k.startsWith('widget:')).every(([, p]) => p.r < 0)).toBe(true)
+    }
+  })
+
+  it('keeps a board that already reads: the column board is only for one that does not', () => {
+    const small = [SYSTEM, BRAIN, CHIEF, { name: 'agency-front-door', tags: ['dept-requests', 'reports-to-corbin'] }]
+    const l = firstLoadBoard(builder(small), ...CLOSED, {}, small)
+    expect(l['widget:fleet-summary'].r).toBe(-1)
+    expect(firstLoadView(l, small, ...CLOSED)).toEqual(firstLoadFit(l, ...CLOSED))
+  })
+
+  it('frames the whole board unless every tile and the system agent sit below the agents', () => {
+    const regular = builder()(null)
+    expect(firstLoadView(regular, ROSTER, ...OPEN)).toEqual(firstLoadFit(regular, ...OPEN))
+    const columns = builder()(null, { columns: true })
+    expect(firstLoadView(columns, null, ...OPEN)).toEqual(firstLoadFit(columns, ...OPEN))   // no roster: the whole board
+  })
+
+  it('with no info tiles, the system agent alone sits below', () => {
+    const l = firstLoadBoard(builder(ROSTER, []), ...OPEN, {}, ROSTER)
+    expect(l['trinity-system']).toEqual({ c: 0, r: 4 })
+    expect(firstLoadView(l, ROSTER, ...OPEN).z).toBeGreaterThanOrEqual(FIRST_VIEW_MIN_ZOOM)
   })
 })

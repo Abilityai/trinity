@@ -74,7 +74,7 @@ describe('assistant cards: a design to build', () => {
   })
 
   it('says how a built system shows on the Grid and what was not set, without failing the build (ent#1446)', () => {
-    const team = { line: 'On the Grid: titles on 2 of 2, department Agency on 2. Not set: agency-research: no avatar (its template ships no avatar).' }
+    const team = { line: 'On the Grid: titles on 2 of 2, avatars on 1, department requests (2), 1 reporting line. Not set: agency-research: no avatar (the standard has no avatar for the research template).' }
     const out = buildOutcome(validBuild(build()), { agents: [{ name: 'agency-front-door', created: true, files: 9, problem: '' },
       { name: 'agency-research', created: true, files: 7, problem: '' }], team })
     expect(out.kind).toBe('done')
