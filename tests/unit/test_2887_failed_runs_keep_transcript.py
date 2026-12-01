@@ -342,7 +342,7 @@ def _retained(status: str = "cancelled") -> dict:
     }
 
 
-def _run_salvage(monkeypatch, answers, *, window: float = 150.0):
+def _run_salvage(monkeypatch, answers, *, window: float = 150.0, attempt_started_at=None):
     """Run the real salvage against a real row, with the agent's answers to
     `GET /api/executions/{id}/result` given in order. Returns (outcome, asked)."""
     from services import cleanup_service, timeout_salvage
@@ -365,7 +365,8 @@ def _run_salvage(monkeypatch, answers, *, window: float = 150.0):
         patch("services.agent_client.get_agent_client", return_value=MagicMock()),
         patch("database.db", real_db),
     ):
-        outcome = asyncio.run(timeout_salvage.salvage("a", "e-late"))
+        outcome = asyncio.run(timeout_salvage.salvage(
+            "a", "e-late", attempt_started_at=attempt_started_at))
     return outcome, asked
 
 
@@ -430,6 +431,68 @@ class TestSalvageAfterBackendTimeout:
         assert outcome == "nothing"
         assert _col("e-late", "execution_log") == "[0]"
 
+    # A retry reuses the execution id, and the agent still holds the record of
+    # the attempt before it (the #678 reader-race retry, a SUB-003 switch).
+    _RETRY_STARTED = datetime(2026, 11, 30, 11, 5, 0)          # naive UTC, as the state's is
+    _OTHER_SESSION = "44444444-4444-4444-4444-444444444444"
+
+    def _first_attempts_record(self) -> dict:
+        """Attempt 1's failure, retained before the retry started: no
+        transcript, its own session id and cost."""
+        return {
+            "status": "failed", "error": "Execution error: empty result",
+            "session_id": self._OTHER_SESSION,
+            "metadata": {"cost_usd": 9.99, "session_id": self._OTHER_SESSION},
+            "retained_at": "2026-11-30T11:04:00+00:00",
+        }
+
+    def test_an_earlier_attempts_record_is_not_used(self, tmp_db, monkeypatch):
+        _seed("e-late", status="failed")
+
+        outcome, asked = _run_salvage(
+            monkeypatch,
+            [("found", self._first_attempts_record()),
+             ("found", self._first_attempts_record()),
+             ("found", _retained())],                 # retained 11:10, after the retry started
+            attempt_started_at=self._RETRY_STARTED)
+
+        assert outcome == "filled"
+        assert len(asked) == 3, "the poll stopped at the earlier attempt's record"
+        assert _col("e-late", "claude_session_id") == _UUID
+        assert _col("e-late", "cost") == pytest.approx(0.42)
+        assert "make build" in _col("e-late", "execution_log")
+
+    def test_only_an_earlier_attempts_record_leaves_the_row_bare(self, tmp_db, monkeypatch):
+        _seed("e-late", status="failed")
+
+        outcome, _ = _run_salvage(
+            monkeypatch, [("found", self._first_attempts_record())], window=0.0,
+            attempt_started_at=self._RETRY_STARTED)
+
+        assert outcome == "gave_up"
+        assert _col("e-late", "claude_session_id") is None
+        assert _col("e-late", "cost") is None
+
+    def test_a_record_with_no_time_is_not_shown_to_be_this_attempts(self, tmp_db, monkeypatch):
+        _seed("e-late", status="failed")
+        undated = dict(_retained())
+        undated.pop("retained_at")
+
+        outcome, _ = _run_salvage(monkeypatch, [("found", undated)], window=0.0,
+                                  attempt_started_at=self._RETRY_STARTED)
+
+        assert outcome == "gave_up"
+        assert _col("e-late", "execution_log") is None
+
+    def test_a_record_retained_at_the_attempts_start_is_this_attempts(self, tmp_db, monkeypatch):
+        _seed("e-late", status="failed")
+        at_start = dict(_retained(), retained_at="2026-11-30T11:05:00+00:00")
+
+        outcome, _ = _run_salvage(monkeypatch, [("found", at_start)],
+                                  attempt_started_at=self._RETRY_STARTED)
+
+        assert outcome == "filled"
+
     def test_a_failing_read_never_raises(self, tmp_db, monkeypatch):
         from services import cleanup_service, timeout_salvage
 
@@ -462,13 +525,14 @@ def _handle_timeout(*, timeout_seconds: int, elapsed_s: int, won):
         start_time=datetime.utcnow() - timedelta(seconds=elapsed_s),
         applied_timeout_seconds=None,
     )
+    _handle_timeout.attempt_started_at = state.start_time
     write = AsyncMock(return_value=won)
     scheduled = []
     with (
         patch("services.task_execution_service.terminate_execution_on_agent", new=AsyncMock()),
         patch("services.task_execution_service._write_terminal_and_gate", new=write),
         patch.object(timeout_salvage, "schedule",
-                     side_effect=lambda agent, eid: scheduled.append((agent, eid))),
+                     side_effect=lambda agent, eid, **kw: scheduled.append((agent, eid, kw))),
     ):
         result = asyncio.run(TaskExecutionService()._handle_timeout(
             agent_name="a", execution_id="e-t", activity_id="act",
@@ -509,7 +573,9 @@ class TestBackendTimeoutTerminal:
     def test_the_terminal_that_stands_starts_the_read(self):
         _, _, scheduled = _handle_timeout(timeout_seconds=600, elapsed_s=610, won=True)
 
-        assert scheduled == [("a", "e-t")]
+        # With the start of the attempt that timed out, so an earlier
+        # attempt's record under the same id is not taken for this one's.
+        assert scheduled == [("a", "e-t", {"attempt_started_at": _handle_timeout.attempt_started_at})]
 
     @pytest.mark.parametrize("won", [False, MagicMock()])
     def test_a_terminal_that_lost_the_row_starts_nothing(self, won):

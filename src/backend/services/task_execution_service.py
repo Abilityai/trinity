@@ -3209,7 +3209,9 @@ class TaskExecutionService:
         # the same first sentence, and without the note the two cannot be told
         # apart afterwards. Appended, so every reader keyed on the sentence
         # ("Task execution timed out after N seconds") still matches.
-        # `is`, not `==`: two members of this enum compare equal to each other.
+        # `is`, not `==`: the `@dataclass` on this fieldless str-Enum gives every
+        # member an `__eq__` that is True for any two members (`NETWORK ==
+        # TIMEOUT` is True; see the #1085 note in `apply_result`).
         if error_code is TaskExecutionErrorCode.TIMEOUT:
             error_msg = f"{error_msg}{BACKEND_TIMEOUT_NOTE}"
 
@@ -3230,7 +3232,12 @@ class TaskExecutionService:
         # against an agent.
         if won is True:
             from services import timeout_salvage
-            timeout_salvage.schedule(agent_name, execution_id)
+            # `state.start_time` is this ATTEMPT's start (reset before a retry):
+            # a record the agent retained before it is an earlier attempt's.
+            timeout_salvage.schedule(
+                agent_name, execution_id,
+                attempt_started_at=getattr(state, "start_time", None),
+            )
         return TaskExecutionResult(
             execution_id=execution_id or "",
             status=TaskExecutionStatus.FAILED,

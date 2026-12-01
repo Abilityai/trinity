@@ -21,12 +21,18 @@ What this is not:
   caller has its answer, so no timeout, slot or wait budget moves.
 * **Not guaranteed.** An agent image without the route, an agent that cannot be
   reached, or a backend restart inside the window leaves the row as it was.
+* **Not an earlier attempt's record.** A retry (the #678 reader-race retry, a
+  SUB-003 switch) reuses the execution id, and the agent still holds the record
+  of the attempt before it. A record retained before the timed-out attempt
+  started is that older attempt's: it is read as "not yet", and the poll goes on
+  until the timed-out attempt's own record replaces it.
 """
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
+from datetime import datetime, timezone
 from typing import Optional, Set
 
 logger = logging.getLogger(__name__)
@@ -41,14 +47,20 @@ SALVAGE_POLL_S = 5.0
 _PENDING: Set[asyncio.Task] = set()
 
 
-def schedule(agent_name: str, execution_id: Optional[str]) -> Optional[asyncio.Task]:
+def schedule(agent_name: str, execution_id: Optional[str], *,
+             attempt_started_at: Optional[datetime] = None) -> Optional[asyncio.Task]:
     """Start a salvage for ``execution_id`` in the background. Never raises;
-    returns the task, or None when there is nothing to do or no running loop."""
+    returns the task, or None when there is nothing to do or no running loop.
+
+    ``attempt_started_at`` is when the attempt that timed out was dispatched
+    (naive values are UTC, as ``_AttemptState.start_time`` is). A record the
+    agent retained before it belongs to an earlier attempt and is not used."""
     if not agent_name or not execution_id:
         return None
     try:
         task = asyncio.get_running_loop().create_task(
-            salvage(agent_name, execution_id), name=f"timeout-salvage-{execution_id}"
+            salvage(agent_name, execution_id, attempt_started_at=attempt_started_at),
+            name=f"timeout-salvage-{execution_id}",
         )
     except Exception:  # noqa: BLE001 — a salvage never fails a terminal
         logger.debug("[#2887] could not schedule a salvage for %s", execution_id, exc_info=True)
@@ -58,12 +70,13 @@ def schedule(agent_name: str, execution_id: Optional[str]) -> Optional[asyncio.T
     return task
 
 
-async def salvage(agent_name: str, execution_id: str) -> str:
+async def salvage(agent_name: str, execution_id: str, *,
+                  attempt_started_at: Optional[datetime] = None) -> str:
     """Poll the agent for the retained terminal of ``execution_id`` and fill the
     FAILED row from it. Returns ``"filled" | "nothing" | "old_image" |
     "gave_up" | "error"``. Never raises."""
     try:
-        return await _salvage(agent_name, execution_id)
+        return await _salvage(agent_name, execution_id, attempt_started_at)
     except asyncio.CancelledError:
         raise
     except Exception:  # noqa: BLE001 — best-effort by contract
@@ -72,7 +85,27 @@ async def salvage(agent_name: str, execution_id: str) -> str:
         return "error"
 
 
-async def _salvage(agent_name: str, execution_id: str) -> str:
+def _is_an_earlier_attempts(record: dict, attempt_started_at: Optional[datetime]) -> bool:
+    """Whether the agent retained ``record`` before the timed-out attempt was
+    dispatched. A record with no readable time cannot be shown to be this
+    attempt's, so it counts as earlier: a bare row is better than a wrong one."""
+    if attempt_started_at is None:
+        return False
+    from services import cleanup_service
+
+    retained_at = cleanup_service._retained_at(record)
+    if retained_at is None:
+        return True
+    if retained_at.tzinfo is None:
+        retained_at = retained_at.replace(tzinfo=timezone.utc)
+    started = attempt_started_at
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=timezone.utc)
+    return retained_at < started
+
+
+async def _salvage(agent_name: str, execution_id: str,
+                   attempt_started_at: Optional[datetime] = None) -> str:
     from services import cleanup_service
     from services.agent_client import get_agent_client
 
@@ -86,20 +119,24 @@ async def _salvage(agent_name: str, execution_id: str) -> str:
     while True:
         kind, record = await cleanup_service._fetch_retained_result(
             _get, agent_name, execution_id)
+        if kind == "found" and _is_an_earlier_attempts(record, attempt_started_at):
+            # The attempt before this one, still held under the same id.
+            kind = "none"
         if kind == "found":
             filled = await asyncio.to_thread(_fill_row, execution_id, record)
             logger.info(
                 "[#2887] timed-out execution %s on %s: %s",
                 execution_id, agent_name,
-                "transcript recovered from the agent" if filled
+                "evidence recovered from the agent's record" if filled
                 else "the agent's record added nothing to the row",
             )
             return "filled" if filled else "nothing"
         if kind == "old_image":
             # No such route on this agent's image: asking again cannot help.
             return "old_image"
-        # "none" (not retained yet) or "error" (could not be asked): the agent
-        # may still be tearing the turn down.
+        # "none" (not retained yet, or only an earlier attempt's record) or
+        # "error" (could not be asked): the agent may still be tearing the turn
+        # down.
         if loop.time() + SALVAGE_POLL_S > deadline:
             return "gave_up"
         await asyncio.sleep(SALVAGE_POLL_S)
