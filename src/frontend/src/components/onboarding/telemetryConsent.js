@@ -107,7 +107,7 @@ export function receiverCopy(hint, { host = null, configuredHost = null, mismatc
   if (mismatch && named) {
     const now = typeof configuredHost === 'string' && configuredHost.trim() ? configuredHost.trim() : 'a different address'
     line += ` That send went to ${named}; sharing is now configured for ${now}, which has not seen it.`
-    line += enabled ? ' The next scheduled send goes there.' : ' Sharing is off, so nothing further leaves the box.'
+    line += enabled ? ' The next scheduled send goes there.' : ' Sharing is off, so no further usage data is sent.'
   }
   return line
 }

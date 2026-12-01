@@ -1975,7 +1975,8 @@ async def _resolve_template(
                 # copy never pushes. `github_repo_for_agent` stays None so the
                 # container gets no GitHub env, no git-config row is reserved,
                 # and the PAT-persist site below never fires.
-                gh_template = get_github_template(template_lookup)
+                # #4671: a network read on a cache miss, so off the event loop.
+                gh_template = await asyncio.to_thread(get_github_template, template_lookup)
                 if (gh_template or {}).get("fork_to_own") == "required":
                     raise HTTPException(
                         status_code=400,
@@ -2040,8 +2041,11 @@ async def _resolve_template(
                 tr.github_repo_for_agent,
                 tr.github_pat_for_agent,
                 tr.github_pat_tier,
-            ) = _resolve_github_repo_and_pat(
-                config, current_user, template_lookup, repo_path
+            ) = await asyncio.to_thread(
+                # #4671: reads the template from GitHub on a cache miss (227 ms
+                # measured on the event loop), so it runs in a thread.
+                _resolve_github_repo_and_pat,
+                config, current_user, template_lookup, repo_path,
             )
             # Read the SOURCE template's declarations here, before
             # `_apply_fork_to_own` swaps in the user's fork + PAT: this pairing
