@@ -9,6 +9,11 @@
  * `/tools/confirm`, and tells the assistant "Done: Run its first task: <agent>."
  * with what the instance answered (the run's execution id), so it can follow
  * the run. Outside the first session the same card keeps its plain title.
+ *
+ * ent#1448: a card the gateway marks `fills` writes one of a built system's
+ * knowledge files before its first task. It is a file write, never worded as
+ * the first task, and the run followed after it is never the person's first
+ * result (which would end the first session and open the write in front of them).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
@@ -32,6 +37,7 @@ vi.mock('@/api', () => {
     if (url === '/api/enterprise/assistant/tools/confirm') return { ok: true, content: RECEIPT }
     if (url === '/api/agents') return [{ name: 'scout', status: 'running' }]
     if (url === '/api/agents/autonomy-status') return {}
+    if (url.startsWith('/api/enterprise/assistant/runs/')) return { status: 'success', ended: true, ok: true }
     if (url === '/api/ops/schedules') return { schedules: [] }
     return {}
   }
@@ -47,7 +53,8 @@ vi.mock('vue-router', () => ({ useRoute: () => ({ path: '/', params: {}, query: 
 vi.mock('@/stores/agents', () => ({ useAgentsStore: () => ({ fetchAgents: async () => {} }) }))
 
 import AssistantWidget from '@/components/assistant/AssistantWidget.vue'
-import { FIRST_RESULT_KEY } from '@/utils/firstSession'
+import { useAssistantStore } from '@/stores/assistant'
+import { FIRST_RESULT_KEY, firstResultSeen } from '@/utils/firstSession'
 
 const TURN = '/api/enterprise/assistant/turn'
 const CONFIRM = '/api/enterprise/assistant/tools/confirm'
@@ -102,4 +109,60 @@ describe('the first run, from the assistant panel', () => {
     expect(card.text()).toContain('Chat with agent: scout')
     expect(card.text()).not.toContain('Run its first task')
   })
+
+  describe('a file write before the first task (ent#1448)', () => {
+    const WRITE = { action: 'tool', tool: 'chat_with_agent', args: ARGS, fills: 'knowledge/rules.md' }
+
+    const offeredWrite = async () => {
+      turns = [{ status: 'final', conversation_id: 'c1', text: 'Press the button below to have it written.', cards: [WRITE], allowance: ALLOWANCE }]
+      await wrapper.get('[data-testid="assistant-launcher"]').trigger('click')
+      await flushPromises()
+      await wrapper.get('[data-testid="assistant-input"]').setValue('we research suppliers')
+      await wrapper.get('[data-testid="assistant-input"]').trigger('keydown', { key: 'Enter' })
+      await flushPromises()
+      return wrapper.get('[data-testid="assistant-card"]')
+    }
+
+    it('is worded as the file write, not the first task, and tells the assistant so', async () => {
+      const card = await offeredWrite()
+      expect(card.text()).toContain('Write knowledge/rules.md on scout')
+      expect(card.text()).not.toContain('Run its first task')
+      expect(card.text()).not.toContain('first task')
+      await card.findAll('button').find((b) => b.text() === 'Write the file').trigger('click')
+      await flushPromises()
+      expect(posted(CONFIRM).map((c) => c.body)).toEqual([{ tool: 'chat_with_agent', args: ARGS }])   // the mark stays on the page
+      expect(posted(TURN).at(-1).body.message.startsWith('Done: Write knowledge/rules.md on scout.')).toBe(true)
+    })
+
+    const follow = async (card) => {
+      vi.useFakeTimers()
+      try {
+        const store = useAssistantStore()
+        store.status = { ...(store.status || {}), leads_setup: true }
+        store.messages.push({ id: 'm-run', role: 'assistant', content: '', cards: [{
+          id: 'c-run', card, label: 'Running', note: '', state: 'making', reason: '', progress: '', picked: '', since: Date.now(), fraction: null,
+        }] })
+        const following = store.followRun('m-run', 'c-run', { path: '/' })
+        await vi.runAllTimersAsync()
+        await following
+        await flushPromises()
+        return store
+      } finally {
+        vi.useRealTimers()
+      }
+    }
+
+    it('its run is not the first result: nothing opens and the first session goes on', async () => {
+      const store = await follow({ action: 'run', agent: 'scout', execution_id: 'exec-fill-1', title: 'Writing', fills: 'knowledge/rules.md' })
+      expect(store.openResult).toBeFalsy()
+      expect(firstResultSeen()).toBe(false)
+      expect(posted(TURN).at(-1).body.message).toContain('finished (execution exec-fill-1)')
+    })
+
+    it('the first task\'s own run still is', async () => {
+      await follow({ action: 'run', agent: 'scout', execution_id: 'exec-real-2', title: 'its first task' })
+      expect(firstResultSeen()).toBe(true)
+    })
+  })
 })
+

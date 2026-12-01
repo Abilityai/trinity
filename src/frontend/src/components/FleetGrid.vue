@@ -381,7 +381,7 @@ import {
   widgetById,
   widgetIdFromKey,
 } from '@/utils/gridWidgets'
-import { zoneAt, firstLoadLayout, firstLoadFit, firstLoadBoard, firstViewObstacles, orgMeta } from '@/utils/gridOrg'
+import { zoneAt, firstLoadLayout, firstLoadView, firstLoadBoard, firstViewObstacles, orgMeta } from '@/utils/gridOrg'
 import { useFirstRunStore } from '@/stores/firstRun'
 import { CORE_AGENT_ROLES, coreAgentOrder } from '@/utils/firstSession'
 import { useOrgOverlay } from '@/composables/useOrgOverlay'
@@ -595,8 +595,8 @@ function arrangeFirstLoad(widgetKeys) {
   const roster = unfilteredAgents.value
   const meta = orgMeta(roster)
   const core = coreAgentOrder(firstRunStore.coreAgents)
-  const build = (tileCols) => firstLoadLayout(roster, widgetKeys, meta, core, { tileCols })
-  return firstLoadBoard(build, boardCanvas.w, boardCanvas.h, { obstacles: overlayObstacles(boardCanvas.w, boardCanvas.h) })
+  const build = (tileCols, shape = {}) => firstLoadLayout(roster, widgetKeys, meta, core, { tileCols, ...shape })
+  return firstLoadBoard(build, boardCanvas.w, boardCanvas.h, { obstacles: overlayObstacles(boardCanvas.w, boardCanvas.h) }, roster)
 }
 const waitForInstallKind = () => null
 let heldForInstallKind = false
@@ -1225,8 +1225,9 @@ function overlayObstacles(vw, vh) {
 // person pans or zooms. A saved layout is never re-fitted here.
 function fitIfAutomatic() {
   if (!gridStore.layoutIsAuto || viewTouched || !canvasW.value || !canvasH.value) return
-  // The whole board, placed from the top-left, clear of the canvas controls.
-  const f = firstLoadFit(layout.value, canvasW.value, canvasH.value, { obstacles: overlayObstacles(canvasW.value, canvasH.value) })
+  // The whole board, placed from the top-left, clear of the canvas controls;
+  // on the column board (#1446) the person's agents, the info tiles a scroll below.
+  const f = firstLoadView(layout.value, unfilteredAgents.value, canvasW.value, canvasH.value, { obstacles: overlayObstacles(canvasW.value, canvasH.value) })
   vz.value = f.z
   vtx.value = f.tx
   vty.value = f.ty
