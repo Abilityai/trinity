@@ -10414,6 +10414,28 @@
         "operator-queue"
       ],
       "description": "The raised line, mounted: 'raised N times · first raised 3d ago' on the Operating Room card for a pending alert raised more than once (a platform alert keeps its seen line), the Workspace Inbox row's own line under the badge row (never inside it, whatever badges the row carries, in the place of 'Replaces' and with no visible link; a row with no raise has no extra line), and the ask card's line beside 'Replaces'; the Operating Room order and the Inbox urgency order read the first raise, the Inbox newest-first order keeps the latest."
+    },
+    {
+      "file": "../src/frontend/tests/unit/gridOrgChart1453.spec.js",
+      "feature": "trinity-enterprise#1453",
+      "added": "2026-12-01",
+      "categories": [
+        "unit",
+        "frontend",
+        "grid"
+      ],
+      "description": "The org chart of a built system: the agency, recruitment and professional-services tags arranged as a top-down tree (Chief on top, Brain straight under it, each report under its manager, parents over their children), every line running down and crossing no tile, one zone per department never split by another's tiles, headers framed clear of the canvas controls; 70% with the assistant closed at 1440x900 (agency open measured at 59.5%); no Chief → the leads form the top row; agents with no line in a row of their own; tiles and the system agent below; a reporting loop is cut."
+    },
+    {
+      "file": "../src/frontend/tests/unit/dashboardArrangeOrgChart1453.mount.spec.js",
+      "feature": "trinity-enterprise#1453",
+      "added": "2026-12-01",
+      "categories": [
+        "unit",
+        "frontend",
+        "grid"
+      ],
+      "description": "Dashboard mounted: \"Arrange as org chart\" sits right after Tidy up on the Grid only, and a click asks the Grid to arrange itself as the org chart (the FleetGrid's exposed arrangeOrgChart), nothing else."
     }
   ]
 }
