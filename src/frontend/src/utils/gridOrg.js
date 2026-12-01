@@ -583,6 +583,28 @@ export { GAP_X, GAP_Y }
  * first block, so the pair does not jump when the tags land a poll later.
  * Blocks wrap onto a new band past MAX_COLS like `arrangeByDept`.
  */
+/**
+ * The lead of a department on first load (trinity-enterprise#1446): the one
+ * member that other members report to and that reports to no member itself.
+ * None when no member, or more than one, is that.
+ */
+function groupLead(names, agents) {
+  if (names.length < 2) return null
+  const inGroup = new Set(names)
+  const byName = new Map(agents.map((a) => [a.name, a]))
+  const reports = new Map()
+  const managed = new Set()
+  for (const n of names) {
+    for (const m of managersOf(byName.get(n) || {})) {
+      if (!inGroup.has(m) || m === n) continue
+      reports.set(m, (reports.get(m) || 0) + 1)
+      managed.add(n)
+    }
+  }
+  const tops = [...reports.keys()].filter((m) => !managed.has(m))
+  return tops.length === 1 ? tops[0] : null
+}
+
 export function firstLoadLayout(agents, widgetKeys = [], meta = null, core = [], { tileCols = null } = {}) {
   const m = meta || orgMeta(agents)
   const coreNames = (core || []).filter((n) => agents.some((a) => a.name === n && !a.is_system))
@@ -625,17 +647,33 @@ export function firstLoadLayout(agents, widgetKeys = [], meta = null, core = [],
     // (#2066 lines leave a bottom and enter a top; side by side drew a loop).
     // Others in the core department fill further columns of the same height.
     const coreRows = g === CORE_GROUP ? Math.max(1, coreNames.length) : 0
-    const cols = coreRows ? Math.ceil(names.length / coreRows) : blockCols(names.length)
-    const rows = coreRows ? Math.min(coreRows, names.length) : Math.ceil(names.length / cols)
+    // trinity-enterprise#1446: a department with a lead (a built system
+    // template: everyone else reports to it) puts the lead alone on the top
+    // row and its reports below, so every line runs down, as on an org chart.
+    // Its reports go three to a row from five up, so the block is wide rather
+    // than tall and the board still reads with the assistant open. A lead that
+    // reports to the Chief of Staff starts one row down, level with the Brain,
+    // so that line runs down too.
+    const lead = coreRows ? null : groupLead(names, agents)
+    const rest = lead ? names.filter((n) => n !== lead) : names
+    const drop = lead && coreNames.length && managersOf(agents.find((a) => a.name === lead) || {})
+      .some((m) => coreNames.includes(m)) ? 1 : 0
+    const cols = coreRows ? Math.ceil(names.length / coreRows)
+      : lead && rest.length >= 5 ? 3 : Math.max(1, blockCols(rest.length))
+    const rows = coreRows
+      ? Math.min(coreRows, names.length)
+      : (lead ? 1 + drop : 0) + Math.ceil(rest.length / cols)
     if (blockC > 0 && blockC + cols > MAX_COLS) {
       blockC = 0
       blockR += bandRows
       bandRows = 0
     }
-    names.forEach((n, i) => {
+    if (lead) out[lead] = { c: blockC, r: blockR + drop }
+    const top = blockR + (lead ? 1 + drop : 0)
+    ;(coreRows ? names : rest).forEach((n, i) => {
       out[n] = coreRows
         ? { c: blockC + Math.floor(i / coreRows), r: blockR + (i % coreRows) }
-        : { c: blockC + (i % cols), r: blockR + Math.floor(i / cols) }
+        : { c: blockC + (i % cols), r: top + Math.floor(i / cols) }
     })
     blockC += cols
     bandRows = Math.max(bandRows, rows)

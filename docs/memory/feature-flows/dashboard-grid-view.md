@@ -161,6 +161,17 @@ explains the colors once — never repeated per tile.
   trailing-debounced (800 ms) conditional `PUT /api/users/me/preferences/{key}`,
   cleared by `DELETE`. The same user gets their board on any browser; two users
   on one browser never see each other's. OSS-core by explicit decision.
+- **A department with a lead (trinity-enterprise#1446)**: in `firstLoadLayout`, a
+  non-core department with one member the others report to (`groupLead`: reported
+  to by a member, reporting to none) puts that lead alone on the block's top row
+  and the rest below it, three to a row from five up; a lead that reports to a
+  core agent starts one row down, level with the Brain, so every line runs down.
+  This is the shape a built system template takes (the instance's builder tags
+  `dept-<department>` on each agent, `reports-to-<Chief of Staff>` on the lead,
+  `reports-to-<lead>` on the rest). Measured in the unit spec: with seven such
+  agents beside the pair the board frames at 53% (1377x789) / 39.5% (1041x789),
+  under `FIRST_VIEW_MIN_ZOOM` — the same zoom the same seven get with no lead,
+  since the board is width-bound. A department with no lead is placed as before.
 - **Persistence layering** (`stores/userPreferences.js` is the sync engine —
   one home for "this UI state belongs to the user, not the browser"; the grid
   store is its first consumer and every other per-user localStorage key

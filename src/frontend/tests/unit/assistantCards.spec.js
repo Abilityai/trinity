@@ -73,6 +73,15 @@ describe('assistant cards: a design to build', () => {
     expect(out.line).toContain('two: the agent could not be created: name taken')
   })
 
+  it('says how a built system shows on the Grid and what was not set, without failing the build (ent#1446)', () => {
+    const team = { line: 'On the Grid: titles on 2 of 2, department Agency on 2. Not set: agency-research: no avatar (its template ships no avatar).' }
+    const out = buildOutcome(validBuild(build()), { agents: [{ name: 'agency-front-door', created: true, files: 9, problem: '' },
+      { name: 'agency-research', created: true, files: 7, problem: '' }], team })
+    expect(out.kind).toBe('done')
+    expect(out.line).toBe(`Done: Build "Front desk". Built agency-front-door (9 files), agency-research (7 files). ${team.line}`)
+    expect(buildOutcome(validBuild(build()), { agents: [{ name: 'one', created: false, problem: 'no' }], team }).line).not.toContain('On the Grid')
+  })
+
   it('is refused when nothing was built, and unsure when nothing was reported', () => {
     expect(buildOutcome(validBuild(build()), { agents: [{ name: 'one', created: false, problem: 'no' }] }).kind).toBe('refused')
     expect(buildOutcome(validBuild(build()), {}).kind).toBe('unsure')
