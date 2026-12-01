@@ -1,6 +1,6 @@
 # MCP Server
 
-Trinity's MCP server exposes 191 tools across 41 modules for agent orchestration via the Model Context Protocol, enabling programmatic control from Claude Code, other MCP clients, or agent-to-agent communication. 186 of them are the operator tool set; three consumption-only tools are visible only to connector keys, and two sign-in tools are registered only when inline email auth is enabled. A few operator tools are enterprise-gated and return `"disabled"` (or a `not available` result) where not entitled.
+Trinity's MCP server exposes 192 tools across 42 modules for agent orchestration via the Model Context Protocol, enabling programmatic control from Claude Code, other MCP clients, or agent-to-agent communication. 187 of them are the operator tool set; three consumption-only tools are visible only to connector keys, and two sign-in tools are registered only when inline email auth is enabled. A few operator tools are enterprise-gated and return `"disabled"` (or a `not available` result) where not entitled.
 
 > 📺 **Watch:** [From Zero to Deployed AI Agent — MCP setup](https://youtu.be/-TSZyekDS6o) *(Apr 2026)* · [all videos](../videos.md)
 
@@ -127,6 +127,7 @@ The JSON-RPC error code is `-32003` for both. Only `GET` or `HEAD /health` (the 
 | `assignments.ts` | 1 | `get_agent_assignments` — read who an agent works for (read-only; degrades to a not-available result where unsupported) |
 | `permissions.ts` | 2 | `get_agent_permissions`, `get_agent_capability_grants` — read an agent's permission edges (the agents it may call) and its self-change permissions; read-only, granting stays in the UI. An agent key reads edges for itself, an agent it has an edge to, or one it spawned, and grants only for itself or an agent it spawned |
 | `member_progress.ts` | 1 | `set_member_progress` — the member's assistant agent reports a step of the member's setup progress card; agent-scoped key, for itself only |
+| `assistant.ts` | 1 | `ask_trinity_assistant` — ask the instance's built-in assistant, as its owner, to explain, build or change something; small changes run at once, big ones need the owner's daily code (see [Your agent and the assistant](#your-agent-and-the-assistant)). Advertised to user-scoped keys only, and answered only for the owner's own key while the instance is private |
 | `connector.ts` | 3 | `list_playbooks`, `run_playbook`, `ask` — the consumption-only set a **connector key** sees; operator tools stay hidden from connector keys |
 | `auth.ts` | 2 | `request_login`, `verify_login` — registered only when inline email auth is on, advertised only to keyless sessions |
 
@@ -205,6 +206,32 @@ When the caller is an agent serving a Slack, Telegram or Workspace conversation,
 - Pass `execution_id="manual"` to turn report-back off for one call; `MCP_REPORT_BACK_ENABLED=false` on the MCP server turns it off everywhere.
 
 `requested` means a report was attached, not a guarantee that a note lands — a conversation can refuse such notes. See [Agent Network](../collaboration/agent-network.md) for the delegation pattern.
+
+### Your agent and the assistant
+
+On a private self-serve instance, your own agent can ask the instance's assistant to build and change things with `ask_trinity_assistant`, using your own key.
+
+- **Small changes run at once.** Examples: tags, the canvas, project notes, and starting or stopping an agent.
+- **Big changes wait for your code.** Big changes are:
+  - creating, deleting or building agents;
+  - starting another agent's work, including creating or changing a schedule and waking a project's steward;
+  - sending a message, or anything else that leaves the instance;
+  - changing who can reach your agents;
+  - pulling new code into agents, or overwriting a workspace;
+  - anything that cannot be undone.
+
+  The first big change of the day changes nothing. Trinity emails a code to your instance's admin address, with the subject **"Approve big changes by your agent"**. The code is eight letters, like `ABCD-EFGH`, and works once, for 15 minutes. Give it to your agent: it passes the code in the `code` field, and the change it asked for runs exactly as asked. After that, big changes by that key need no code for 24 hours.
+
+  The email names the agent a change is about, when there is one. It never names a design, and it never carries six or more digits in a row.
+
+  Once the change has run on the code, that conversation runs nothing more. To ask for anything else, your agent sends a new message.
+- **The day ends early** if you reopen the instance to the internet or revoke the key. **Any change to External MCP access in Settings ends the day for every key**: turning it on, turning it off, or Clear. The next big change after that sends a new code email. Each day that ends, and each day that runs out its 24 hours, is recorded in the audit log.
+- **At most three code emails a day**, and they never use up your sign-in emails.
+- **Still yours alone, in the browser:** the terms, your account, the subscription and payment, and opening or closing the instance. Your agent can cause a credential to be asked for, but you type the value into the masked field yourself.
+
+**Never give your agent a sign-in code.** Sign-in codes are six digits and come in a different email. A six-digit value passed as `code` is refused without being checked.
+
+**If your agent can read your mailbox** (for example, through a mail MCP server), the code proves nothing: whoever steers your agent can read the code too. Remove the agent's access to that mailbox, or revoke its key in Settings.
 
 ### Key Tools Worth Knowing
 

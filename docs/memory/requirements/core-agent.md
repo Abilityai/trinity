@@ -2553,6 +2553,60 @@ issue if it's ever wanted. Also deferred: `data.json` caching/streaming.
   already fully OSS (flag-gated, not entitlement-gated), so no de-gating was needed.
 - **Flow**: `docs/memory/feature-flows/cornelius-default-agent.md`
 
+## Core Agents on a Fresh Install — the Company Brain and a Chief of Staff (trinity-enterprise#1416)
+
+- **Status**: ✅ Implemented (2026-11-27)
+- **Description**: A fresh install seeds two agents of the person's own — the Company Brain (`cornelius`,
+  above) and a Chief of Staff (`corbin`, from the public template `github:Abilityai/corbin`) — and opens
+  on a Grid that shows them together. The three starter-fleet example agents are no longer deployed
+  unless `TRINITY_DEFAULT_SYSTEM_MANIFEST` names a manifest (`bundled`, or a path); their templates
+  stay in the Library.
+- **Key Features**:
+  - **Same seeder, second instance**: `cornelius_agent_service` is parametrised; `corbin` seeds under its
+    own flag and lock with the same tokenless, pull-only rules.
+  - **Fresh installs only**: the Chief of Staff verdict (`chief_of_staff_fresh`) is decided once, before
+    Cornelius runs, and is false on any install whose first seed finished under an earlier version — an
+    upgrade is never given a new agent. Persisting the verdict lets a failed fetch retry on a later boot
+    without the (by then seeded) Brain reading the install as established.
+  - **A miss never costs the Brain**: a failed create raises `system_seed:chief-of-staff-failed` (the
+    Cornelius-failure shape); the fixed name plus the create path's 409 keep the retry from duplicating.
+  - **Organized on creation only**: on a pass that created either agent, both get `dept-headquarters`,
+    Cornelius gets `reports-to-corbin`, and `corbin → cornelius` is permitted. A later boot never
+    re-applies these, so a person's own changes stand.
+  - **Memory caps**: the Brain keeps its template's 4g (one PDF intake over the seed library peaked at
+    3.19 GB on a dev instance, so 2g would kill it); the Chief of Staff is capped at 2g (~230 MB in use).
+    Passed to the create path; `crud._apply_memory_ceiling` caps a template's declaration and never raises
+    it. These are Docker `mem_limit` caps, not reservations.
+  - **Never examples**: first-run state carries `core_agents`; the frontend keeps them on the Grid and in
+    what the assistant is told, and the ent#1408 Connect-Claude card offers both.
+  - **Grid first load**: with nothing saved the layout is automatic and persists nothing — fleet tiles in
+    one row above the agents, the Chief of Staff with the Brain directly below in their group (one short
+    arrow between them), other agents next to them, the system agent one column apart — and it is placed
+    from the top-left with the whole board (every tile included) inside the canvas, clear of the canvas
+    controls, with the assistant open or closed, until the first pan/zoom, which saves
+    the board. Where one row of tiles cannot be framed at 70% or more (the assistant open beside the
+    Grid), the tiles go in two rows of two so the cards stay readable: 74% at 1440x900, 62% at 1280x800
+    (the most that size allows); with the assistant closed they stay in one row. A saved layout always wins. This arrangement is for **fresh installs only** (first-run
+    state `fresh_install`, read from the persisted verdict); a person with no saved layout on an existing
+    install keeps the old default placement. When the answer is not known (the read failed, or the
+    verdict is not recorded yet — the backend answers `null`, never `false`), the old placement is shown
+    without being saved and the read is retried; a layout is saved only once the answer is known or the
+    person moves a tile.
+  - **The pair stacks whenever it arrives**: the Grid's core order is the known seeded names (Chief of
+    Staff first), not only the core agents present when the first-run state was read — that read can
+    land while the seed pass is still creating them (live walk on 14bf38d).
+  - **The assistant's hello names both, whenever they arrive**: written from the same first-run read, it
+    is read again when the page sees a core agent that read did not list, and the hello is written
+    again (only while nobody has said anything yet), so it names the Chief of Staff and the Company
+    Brain and never counts a late core agent as the person's own.
+  - **Named by role**: each is created with its role as its display label — "Chief of Staff" and
+    "Company Brain" — so the Grid card reads the role with the slug under it. The label comes from the
+    seeder, not `template.yaml` (cornelius's template names itself "Cornelius"); the person can rename it.
+  - **Upgrades keep their examples**: an install seeded with the starter fleet before this change keeps
+    those agents as examples. The stored seed record holds the system name and a count, so the names are
+    derived from the bundled manifest when the recorded system is its system.
+- **Flow**: `docs/memory/feature-flows/cornelius-default-agent.md` → Chief of Staff
+
 ### 5.23 Workspace — agents at the centre: the pinned Main chat, Reset, and files onto the conversation (trinity-enterprise#523, trinity-enterprise#524)
 
 - **Status**: ✅ Implemented · **ID**: `WORKSPACE_AGENTS_AT_CENTRE`
@@ -3719,8 +3773,9 @@ to localStorage in the clear.
   not deliver to a seat are untouched. The gate sits in the scheduler just ahead of the
   #454 pre-check skip gate (so a held brief never runs the agent's hook) and asks the backend (`GET /api/internal/agents/{name}/brief-readiness`)
   for the verdict: a held brief is a `skipped` execution whose reason names the fix
-  ("Held: … runs once its owner marks it ready"), a `schedule_execution_skipped` event, and
-  advanced run times — never a failure, a retry or an alert. **Every ambiguity fails open
+  ("Held: … runs once its owner marks it ready") and advanced run times — never a failure,
+  a retry or an alert. A held brief has no live event; it is read from the schedule's
+  executions (#4813). **Every ambiguity fails open
   and is logged** (verdict call failed, stamp unreadable). `x-role.status` is
   agent-writable and is never trusted (#663). **Who is a companion (trinity-enterprise#813,
   ruling 2026-10-06):** asked only for an unstamped agent, and answered by the seat on

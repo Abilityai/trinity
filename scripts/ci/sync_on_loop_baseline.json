@@ -71,7 +71,7 @@
     "src/backend/routers/settings/flags.py": 2,
     "src/backend/routers/settings/generic.py": 5,
     "src/backend/routers/settings/integrations.py": 15,
-    "src/backend/routers/settings/mcp_url.py": 9,
+    "src/backend/routers/settings/mcp_url.py": 7,
     "src/backend/routers/settings/ops.py": 3,
     "src/backend/routers/settings/provider_keys.py": 2,
     "src/backend/routers/settings/retention.py": 1,
