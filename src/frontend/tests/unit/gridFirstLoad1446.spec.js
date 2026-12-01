@@ -40,12 +40,17 @@ const builder = (agents = ROSTER, tiles = TILES) =>
   (tileCols, shape = {}) => firstLoadLayout(agents, tiles, orgMeta(agents), CORE, { tileCols, ...shape })
 const OPEN = [1041, 789]
 const CLOSED = [1377, 789]
+// The bar with the assistant open is what the board with its department
+// headers framed measures at 1440x900: 68.5%, set on the PR (trinity#4857).
+// Closed stays at FIRST_VIEW_MIN_ZOOM (70%).
+const OPEN_BAR = 0.685
+const bar = (w) => (w === OPEN[0] ? OPEN_BAR : FIRST_VIEW_MIN_ZOOM)
 
 describe('the first-load board after a built system (ent#1446)', () => {
-  it('reads at 70% or more with the assistant open and closed on a 1440x900 screen', () => {
+  it('reads at 70% or more closed and 68.5% or more open on a 1440x900 screen', () => {
     for (const [w, h] of [OPEN, CLOSED]) {
       const board = firstLoadBoard(builder(), w, h, {}, ROSTER)
-      expect(firstLoadView(board, ROSTER, w, h).z, `${w}x${h}`).toBeGreaterThanOrEqual(FIRST_VIEW_MIN_ZOOM)
+      expect(firstLoadView(board, ROSTER, w, h).z, `${w}x${h}`).toBeGreaterThanOrEqual(bar(w))
     }
     expect(FIRST_VIEW_MIN_ZOOM).toBe(0.7)
   })
@@ -56,17 +61,24 @@ describe('the first-load board after a built system (ent#1446)', () => {
     expect(l.cornelius).toEqual({ c: 0, r: 1 })
     expect(DESKS.map((k) => l[`agency-${k}`].c)).toEqual([1, 1, 1, 1])                     // the larger department first
     expect(['content', 'delivery', 'finance', 'sales'].map((k) => l[`agency-${k}`].r)).toEqual([0, 1, 2, 3])
-    expect(l['agency-front-door']).toEqual({ c: 2, r: 0 })                                // the lead on top
-    expect([l['agency-data-sourcing'], l['agency-research']]).toEqual([{ c: 2, r: 1 }, { c: 2, r: 2 }])
+    // The lead on top, one row down: it reports to the Chief of Staff, so it
+    // sits level with the Brain and its line runs down (28682ded7).
+    expect(l['agency-front-door']).toEqual({ c: 2, r: 1 })
+    expect([l['agency-data-sourcing'], l['agency-research']]).toEqual([{ c: 2, r: 2 }, { c: 2, r: 3 }])
   })
 
   it('puts the info tiles and the system agent in a row below, out of the first view', () => {
     const l = firstLoadBoard(builder(), ...OPEN, {}, ROSTER)
     const lowest = Math.max(...PEOPLE.map((n) => l[n].r))
     for (const k of [...TILES, 'trinity-system']) expect(l[k].r, k).toBe(lowest + 1)
+    const y = (lowest + 1) * (216 + 50)
+    const closed = firstLoadView(firstLoadBoard(builder(), ...CLOSED, {}, ROSTER), ROSTER, ...CLOSED)
+    expect(y * closed.z + closed.ty).toBeGreaterThan(CLOSED[1])                           // closed: a scroll away
+    // Open, at the 68.5% bar the tile row's top edge shows: 23px of 789 (the
+    // cost of framing the department headers, named on trinity#4857). Pinned
+    // so a wider peek fails.
     const { z, ty } = firstLoadView(l, ROSTER, ...OPEN)
-    const [, y] = [0, (lowest + 1) * (216 + 50)]
-    expect(y * z + ty).toBeGreaterThan(OPEN[1])                                           // a scroll away, not a sliver
+    expect(OPEN[1] - (y * z + ty)).toBeLessThanOrEqual(23)
     // The whole board, tiles and all, could only be framed far under the bar.
     expect(firstLoadFit(l, ...OPEN).z).toBeLessThan(FIRST_VIEW_MIN_ZOOM)
   })
@@ -107,7 +119,7 @@ describe('the first-load board after a built system (ent#1446)', () => {
   it('with no info tiles, the system agent alone sits below', () => {
     const l = firstLoadBoard(builder(ROSTER, []), ...OPEN, {}, ROSTER)
     expect(l['trinity-system']).toEqual({ c: 0, r: 4 })
-    expect(firstLoadView(l, ROSTER, ...OPEN).z).toBeGreaterThanOrEqual(FIRST_VIEW_MIN_ZOOM)
+    expect(firstLoadView(l, ROSTER, ...OPEN).z).toBeGreaterThanOrEqual(OPEN_BAR)
   })
 
   it('frames the departments with their headers: no header above the canvas or under a control, open and closed', () => {
@@ -116,7 +128,7 @@ describe('the first-load board after a built system (ent#1446)', () => {
     for (const [w, h] of [OPEN, CLOSED]) {
       const board = firstLoadBoard(builder(), w, h, {}, ROSTER)
       const { z, tx, ty } = firstLoadView(board, ROSTER, w, h)
-      expect(z, `${w}x${h}`).toBeGreaterThanOrEqual(FIRST_VIEW_MIN_ZOOM)
+      expect(z, `${w}x${h}`).toBeGreaterThanOrEqual(bar(w))
       const zones = computeZones(board, ROSTER, orgMeta(ROSTER))
       expect(zones.map((zn) => zn.dept).sort()).toEqual(['desks', 'headquarters', 'requests'])
       for (const zn of zones) {

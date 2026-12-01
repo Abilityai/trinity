@@ -2,7 +2,8 @@
 /**
  * The real FleetGrid on a fresh install after a system template is built
  * (trinity-enterprise#1446): the column board, framed on the person's agents,
- * readable at 70% with the assistant open and closed on a 1440x900 screen;
+ * readable at 70% with the assistant closed and 68.5% with it open on a
+ * 1440x900 screen (the open bar set on trinity#4857, department headers framed);
  * the info tiles and the system agent a scroll below. Mounted (#2918) with the
  * real stores and the 1416 harness; the fit is read from the world transform.
  */
@@ -122,14 +123,14 @@ const readView = (wrapper) => {
 }
 
 describe('FleetGrid first load after a built system (ent#1446)', () => {
-  for (const [label, size] of Object.entries({ 'assistant closed': { w: 1377, h: 789 }, 'assistant open': { w: 1041, h: 789 } })) {
-    it(`1440x900 ${label}: the nine cards read at 70% or more, inside the canvas, none under a control`, async () => {
+  for (const [label, size, bar] of [['assistant closed', { w: 1377, h: 789 }, 0.7], ['assistant open', { w: 1041, h: 789 }, 0.685]]) {
+    it(`1440x900 ${label}: the nine cards read at ${bar * 100}% or more, inside the canvas, none under a control`, async () => {
       canvas = size
       const wrapper = await mountGrid(ROSTER)
       const store = useFleetGridStore()
       const { tx, ty, z } = readView(wrapper)
       expect(store.layoutIsAuto).toBe(true)
-      expect(z).toBeGreaterThanOrEqual(0.7)
+      expect(z).toBeGreaterThanOrEqual(bar)
       const people = ROSTER.filter((a) => !a.is_system).map((a) => a.name)
       expect(people.length).toBe(9)
       for (const k of people) {
@@ -149,7 +150,9 @@ describe('FleetGrid first load after a built system (ent#1446)', () => {
       expect(below.length).toBeGreaterThan(1)
       for (const [k, p] of below) {
         expect(p.r, k).toBe(lowest + 1)
-        expect(cellXY(p.c, p.r)[1] * z + ty, k).toBeGreaterThanOrEqual(size.h)
+        // Closed: a scroll away. Open at the 68.5% bar their top edge shows,
+        // 23px of 789 (named on trinity#4857); pinned so a wider peek fails.
+        expect(cellXY(p.c, p.r)[1] * z + ty, k).toBeGreaterThanOrEqual(size.h - (bar < 0.7 ? 23 : 0))
       }
     })
   }
