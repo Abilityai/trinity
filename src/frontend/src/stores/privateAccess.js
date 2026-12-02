@@ -9,7 +9,7 @@
  */
 import { defineStore } from 'pinia'
 import api from '../api'
-import { WORKING } from '../utils/privateAccess'
+import { stillMoving } from '../utils/privateAccess'
 
 const BASE = '/api/enterprise/assistant/private-access'
 export const FOLLOW_MS = 5000
@@ -100,12 +100,13 @@ export const usePrivateAccessStore = defineStore('privateAccess', {
       return out
     },
 
-    /** Read the record again while the pool works on it, then stop. */
+    /** Read the record again while the pool works on it, or a sign-in link waits to be used
+     *  (trinity-enterprise#1456), then stop. */
     async follow() {
       if (this.following) return
       this.following = true
       try {
-        for (let i = 0; i < FOLLOW_LIMIT && WORKING.includes(this.record?.state); i++) {
+        for (let i = 0; i < FOLLOW_LIMIT && stillMoving(this.record); i++) {
           await wait(FOLLOW_MS)
           await this.load()
         }
