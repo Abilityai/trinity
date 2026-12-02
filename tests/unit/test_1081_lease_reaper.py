@@ -437,6 +437,36 @@ class TestLateResultAfterReapWins:
         assert _row(eid)["status"] == "success"
         assert db.get_execution(eid).response == "done"
 
+    def test_a_failed_pull_result_keeps_its_transcript_and_session(self, seed_agent, leased):
+        """#2887: the worker now sends the transcript and session id of a
+        structured failure (a turn limit, a timeout); the sink used to drop
+        both on every non-success terminal."""
+        import json as _json
+
+        seed_agent("alpha")
+        eid = leased("alpha", redelivery_count=0, lease_age_seconds=1)
+        from services import pull_coordination_service as pcs
+
+        session = "33333333-3333-3333-3333-333333333333"
+        transcript = [{"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "tu-1", "name": "Bash", "input": {"command": "make build"}},
+        ]}}]
+        outcome = pcs.apply_task_result(
+            eid, f"token-{eid}", status="failed", error_code="max_turns",
+            content="Task exceeded turn limit: Reached maximum number of turns (3).",
+            session_id=session, execution_log=transcript,
+        )
+
+        assert outcome.kind == "applied"
+        def col(name):
+            return _scalar(f"SELECT {name} FROM schedule_executions WHERE id=:i", i=eid)
+
+        assert col("status") == "failed"
+        assert col("error").startswith("[max_turns] Task exceeded turn limit:")
+        assert "make build" in col("execution_log")
+        assert _json.loads(col("tool_calls"))[0]["tool"] == "Bash"
+        assert col("claude_session_id") == session
+
     def test_late_success_after_requeue_wins(self, seed_agent, leased):
         """B5 lost-result: requeue moves the SAME row to queued but keeps its
         token; the original worker's late SUCCESS finalizes that queued row in
