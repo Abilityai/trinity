@@ -1,7 +1,7 @@
 # CSO Diff Audit — 2026-11-17 — platform JWTs signed and verified with PyJWT instead of python-jose (abilityai/trinity-enterprise#1124)
 
 **Mode**: `--diff` (branch `feature/ent1124-pyjwt` vs merge-base `73d75e881` on `dev`), daily gate (8/10), cso v1.2.3
-**Scope**: 46 files — `dependencies.py`, `routers/auth.py`, `routers/users.py`, `services/event_dispatch_service.py`, `services/password_service.py`, 35 unit-test files, one new unit test file, `docker/backend/Dockerfile` and `tests/requirements-test.txt` (pin relocation + comments, no version change), two docs, one learnings fragment, this report
+**Scope**: 46 files — `dependencies.py`, `routers/auth.py`, `routers/users.py`, `services/event_dispatch_service.py`, `services/password_service.py`, 35 unit-test files, one new unit test file, `docker/backend/Dockerfile` and `tests/requirements-test.txt` (pin relocation + comments; `pyjwt` 2.14.0 → 2.15.1, see P3), two docs, one learnings fragment, this report
 **Docker**: available; no image was built in this run, so the image-internal checks (`.pth` census, installed-tree OSV) are coverage gaps below
 
 ## Phase 0 — what this change is
