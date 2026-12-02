@@ -49,6 +49,13 @@ from services import operator_intake_service, telemetry_sharing_service
 # Import from settings_service (these are re-exported for backward compatibility)
 from services.settings_service import (
     MCP_EXTERNAL_ACCESS_KEY,
+    MCP_EXTERNAL_ACCESS_FOLLOWING,
+    MCP_EXTERNAL_ACCESS_SET_BY_KEY,
+    admin_clear_mcp_external_access,
+    admin_set_mcp_external_access,
+    mcp_external_access_mark_feature,
+    read_mcp_external_access_followers,
+    parse_mcp_external_access_mark,
     get_mcp_external_access_env_value,
     get_anthropic_api_key,
     get_github_pat,
@@ -146,10 +153,11 @@ def _get_default_mcp_url(request: Request) -> str:
     if bind and bind not in ("0.0.0.0", "::"):
         return f"http://[{bind}]:8080/mcp" if ":" in bind else f"http://{bind}:8080/mcp"
     host = request.headers.get("host", "localhost:8080")
-    hostname = host.split(":")[0]
-    if hostname in ("localhost", "127.0.0.1"):
+    # An IPv6 literal keeps its colons inside brackets: `[::1]:80` (#4476).
+    hostname = host[1:].split("]", 1)[0] if host.startswith("[") else host.split(":")[0]
+    if hostname in ("localhost", "127.0.0.1", "::1"):
         return "http://localhost:8080/mcp"
-    return f"http://{hostname}:8080/mcp"
+    return f"http://[{hostname}]:8080/mcp" if ":" in hostname else f"http://{hostname}:8080/mcp"
 
 
 def resolve_mcp_url(request: Request) -> str:
@@ -286,9 +294,15 @@ async def delete_mcp_url(
 
 def _mcp_external_access_state(request: Request) -> Dict[str, Any]:
     enabled, source = settings_service.is_mcp_external_access_enabled()
+    # ent#1421: who set it when not a person (`set_by`), which feature follows
+    # it now so a Clear is a decline (`followed_by`), and a decline in force.
+    mark = parse_mcp_external_access_mark(db.get_setting_value(MCP_EXTERNAL_ACCESS_SET_BY_KEY))
     return {
         "enabled": enabled,
         "source": source,
+        "set_by": mcp_external_access_mark_feature(mark, "by"),
+        "followed_by": mcp_external_access_mark_feature(mark, *MCP_EXTERNAL_ACCESS_FOLLOWING),
+        "declined_by": mcp_external_access_mark_feature(mark, "declined"),
         "env_value": get_mcp_external_access_env_value(),
         "advertised_url": resolve_mcp_url(request),
         "raw_port_bind_address": os.getenv("MCP_BIND_ADDRESS", "").strip() or None,
@@ -339,7 +353,11 @@ async def update_mcp_external_access(
     """
     assert_admin(current_user)
 
-    db.set_setting(MCP_EXTERNAL_ACCESS_KEY, "true" if body.enabled else "false")
+    # ent#1421: a feature that follows the switch reads its source first, so
+    # the admin's write lands on a mark that knows what it would have done;
+    # then the value and the mark move in one serialized step.
+    await read_mcp_external_access_followers(current_user)
+    admin_set_mcp_external_access(body.enabled)
     await _audit_mcp_external_access(request, current_user, "set", body.enabled)
     return _mcp_external_access_state(request)
 
@@ -353,6 +371,12 @@ async def delete_mcp_external_access(
     (off), decides. Admin-only, audit-logged when a row was removed."""
     assert_admin(current_user)
 
-    if db.delete_setting(MCP_EXTERNAL_ACCESS_KEY):
+    # ent#1421, trinity-pm rulings: a Clear while a feature set or follows the
+    # switch is the admin's choice the feature must not undo; the mark becomes
+    # a decline, in the same serialized step as the row. The feature reads
+    # its source first, as on PUT, so a close it started that finished while
+    # nobody was looking is known.
+    await read_mcp_external_access_followers(current_user)
+    if admin_clear_mcp_external_access():
         await _audit_mcp_external_access(request, current_user, "clear")
     return _mcp_external_access_state(request)

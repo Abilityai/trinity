@@ -30,7 +30,7 @@ from dependencies import (
     viewer_row_scope,
 )
 from services.agent_auth import agent_httpx_client
-from services.docker_service import get_agent_container
+from services.docker_service import get_agent_container, get_agent_runtime
 from services.agent_model_service import resolve_default_model
 from services import sync_waiter
 from services.pull_pilot import is_pull_pilot_agent, pull_queue_allowance
@@ -237,8 +237,11 @@ async def chat_with_agent(
     # after that point would burn the key (the RD11 upload-path quirk this
     # deliberately does not repeat). Normalised in place so the execution row
     # and the dispatch payload cannot disagree about the value.
+    # Abilityai/lilu#652: runtime-aware — an OpenCode agent takes `provider/model`.
     try:
-        request.model = validate_dispatch_model(request.model)
+        request.model = validate_dispatch_model(
+            request.model, runtime=get_agent_runtime(name)
+        )
     except InvalidModelError as e:
         raise HTTPException(status_code=422, detail=str(e))
 
@@ -477,8 +480,11 @@ async def execute_parallel_task(
     # the Chat tab actually posts to, and its `model` reaches the runtime as a
     # `--model` argv element by the same path. Normalised in place, exactly like
     # the timeout below.
+    # Abilityai/lilu#652: runtime-aware — an OpenCode agent takes `provider/model`.
     try:
-        request.model = validate_dispatch_model(request.model)
+        request.model = validate_dispatch_model(
+            request.model, runtime=get_agent_runtime(name)
+        )
     except InvalidModelError as e:
         raise HTTPException(status_code=422, detail=str(e))
 
@@ -1266,6 +1272,10 @@ async def get_agent_running_executions(
 
     Returns execution IDs, start times, and metadata for running processes.
     """
+    # trinity-enterprise#978: the view is decided before the container is looked
+    # at, so an answer that never reaches the agent (no container, stopped,
+    # unreachable) carries the narrowed-read marker like any other.
+    scope = viewer_row_scope(current_user, name)
     container = get_agent_container(name)
     if not container:
         raise HTTPException(status_code=404, detail="Agent not found")
@@ -1285,7 +1295,6 @@ async def get_agent_running_executions(
 
     # ent#875: a share holder sees only the turns they started. An entry with no
     # row of this agent's (or no id) is dropped, never passed through.
-    scope = viewer_row_scope(current_user, name)
     if scope is not None and isinstance(data, dict):
         kept = []
         for entry in data.get("executions") or []:

@@ -115,6 +115,12 @@
 - **Description**: Real-time container metrics on the agent's Overview tab (moved from the header by trinity-enterprise#887)
 - **Key Features**: CPU/memory usage, network I/O, uptime display, auto-refresh every 10 seconds
 
+### 1.6a Agent Overview tab (#1107; rebuilt trinity-enterprise#1317)
+- **Status**: 🚧 In Dev
+- **Description**: The default tab on the agent page is a page about the agent, top to bottom: **Now** (state, next scheduled run, items needing attention, New task), **Activity** (runs per day with failures on the same scale, and what started the window's runs as one split bar, 7d/14d/30d) beside **Recent work**, three measures over the same window (**Finished** with its denominator, **Time per run**, **Context used** as a share of the window), **Reported by this agent** (declared metrics), **Schedules** and **Health**.
+- **Rules**: every section keeps one footprint across loading, empty, failed and ready; an agent with no runs, schedules, metrics or health checks still gets the whole page (ghost charts, `—` for anything never measured, an empty state naming what will appear and one next action); a failed read is a failed section and never another agent's figures; no cost tile (the header owns cost); the compatibility report is not on this tab (Settings › General).
+- **Flow**: `feature-flows/agent-overview-dashboard.md`
+
 ### 1.7 Agent Settings home (trinity#966; trinity-enterprise#887, #888, #890, #891, #353, #951)
 - **Status**: 🚧 In Dev — General, Credentials, Guardrails, People, Storage panes built; Channels and Integrations hold only the cards the old flat Settings list carried, and point at the Sharing / Permissions / A2A / Payments tabs until their steps land
 - **Description**: The agent page splits into a working strip and ONE Settings home: Settings is the last tab, pinned outside the overflow menu, with a left rail of panes, each answering one question. The header keeps identity (avatar, name, id, description), running state, the autonomy chip, the Brain door and Start/Stop; trinity-enterprise#950 amended it to also show the bound GitHub repository (linked, with branch and changed / ahead / behind counts, from the live git status — nothing when no repo is bound or the agent is stopped), the tags (two chips and a counted "+N"; owners add and remove them in a dialog that reuses the Settings › General tag editor) and a small context-window chart for a running agent ("—" until there is a reading, never a 0% ring), and to drop the Workspace and Talk doors (the Workspace is in the nav; the voice call lives in its composer). trinity-enterprise#955 (operator, 2026-10-19) brought two in-place edits back to the header for owners: a pencil beside the name that edits the **display label** inline (pre-filled with the label, never the slug; Enter/blur save, Esc cancels, empty clears), and the hover overlay on the avatar (camera when there is none; change-prompt + next-emotion when one exists with an identity prompt) — the same `set-label` / `open-avatar-modal` / `cycle-emotion` events Settings › General's Identity rows emit, so the page keeps one handler per verb. The id rename stays in Settings only. The same ruling restored the pre-#3798 rows: the funding badge doubling as the subscription switcher (row 1), the autonomy and read-only toggles with the tags and the live CPU / MEM sparklines (row 2), the 7-day spend row (row 3), and the GitHub line — repo, branch, commit, changed / ahead / behind — only when a repository is connected and **without** Pull / Push / Refresh (row 4; the Git tab keeps the verbs). `AgentLiveStrip` is deleted and Overview no longer shows a strip. Nothing else.
@@ -2203,8 +2209,17 @@ bounding the table. OSS-core (Workspace rule above). Flow:
   | `agent.task.*` event dispatch | the finished row's depth + 1 | unchanged; still a hop |
 
   Before #4357 a wake was stamped one hop deeper than the run that ended, and its next delegation counted that wake row, so every delegate→wake round added two and an orchestrator working through wakes was refused after about four rounds. A chain of hops from turns that are still running grows by one per hop and is refused at `max + 1` exactly as before.
-- **Wake budget (#4357)**: depth no longer bounds how many wakes follow one another, so a per-pair hourly budget does. Ops setting `caller_wake_max_per_hour` (**default 120**, validated 0–10000, `0` or less = unlimited; resolved `system_settings` row → env `CALLER_WAKE_MAX_PER_HOUR` → default) caps the wakes one callee's ended runs may send one delegator per one-hour window (Redis `INCR` + `EXPIRE NX`, key `trinity:wake_fires:{callee}:{caller}`, the event-budget shape below). Only a wake about to be dispatched spends a unit; a wake collapsed into the 15-second per-caller window spends nothing. A wake past the budget is skipped and audited `skipped_budget`, the delegator gets one notification per window, and the ending stays readable through `get_execution_result`. Fails open when Redis is unavailable. The budget is per pair, so it does not bound a chain spread across many callees; the window below bounds a sweep.
-- **Window collisions are parked, never dropped (#4536)**: the 15-second per-caller window (`caller_wake:{caller}:{bucket}`) is held while its wake runs and **released when the wake ends**, so an ending after a finished wake wakes at once. An ending that ended at or before the claim of the wake still running collapses into it (that wake's `list_recent_executions` shows it), so a cleanup sweep inside one window is one wake. An ending after the claim that lands while the wake still runs is parked in Redis (`trinity:wake_missed:{caller}`, latest wins, 24 h TTL, audited `parked` once per ending) and delivered once when that wake ends, on the follow-on key `caller_wake:{caller}:after:{wake_id}`, which is released when the follow-on ends. Two drains claim that key: the wake row's own terminal (reached by every terminal writer, so a restart mid-turn still drains) and the holder after it returns or raises. A holder cancelled by a backend stop, or closed with its loop, leaves the marker for the wake row's terminal. Bound: one running wake plus one pending per caller. Redis trouble on the park does not raise and is audited `skipped_window`. Residual: a backend restart mid-wake plus an ending parked in the seconds after that wake's terminal drained is delivered by the caller's next wake end, or not at all if none comes within 24 h.
+- **Wake budget (#4357)**: depth no longer bounds how many wakes follow one another, so a per-pair hourly budget does. Ops setting `caller_wake_max_per_hour` (**default 120**, validated 0–10000, `0` or less = unlimited; resolved `system_settings` row → env `CALLER_WAKE_MAX_PER_HOUR` → default) caps the wakes one callee's ended runs may send one delegator per one-hour window (Redis `INCR` + `EXPIRE NX`, key `trinity:wake_fires:{callee}:{caller}`, the event-budget shape below). Only a wake about to be dispatched spends a unit; an ending folded into or parked behind a running wake spends nothing. A wake past the budget is skipped and audited `skipped_budget`, the delegator gets one notification per window, and the ending stays readable through `get_execution_result`. Fails open when Redis is unavailable. The budget is per pair, so it does not bound a chain spread across many callees; the caller's hold below bounds a sweep.
+- **One wake per caller at a time; collisions are parked, never dropped (#4536, #4733)**: every wake, a first ending's and a parked one's, claims the caller's one hold (`caller_wake:{caller}:running`, an idempotency claim). It replaced the 15-second window key (`caller_wake:{caller}:{bucket}`), which a wake outlived: an ending in a later window started a second wake beside the running one (#4733). The caller is held while a `caller_wake` row of it is `queued`, `running` or `pending_retry`, or while a claim is younger than 120 s (the gap before that row exists). An older claim with no live row is reclaimed by its owner token, so a clean backend stop, which cancels the holder and writes the wake row FAILED with no terminal fan-out, does not hold the caller. The holder releases the hold when its dispatch returns; the wake row's own terminal releases it too, but only a claim taken at or before that row's admission (`queued_at`, else `started_at`), never a later wake's. An ending that ended at or before the running wake's claim, and reached the hook within 15 s of ending, folds into that wake (its `list_recent_executions` shows it), so a cleanup sweep is one wake; a late write back-dated before the claim does not fold. Any other ending while the caller is held is parked in Redis (`trinity:wake_missed:{caller}`, latest wins, 24 h TTL, audited `parked` once per ending) and delivered once when that wake ends, from the wake row's own terminal and from the holder after it returns or raises. A finished wake holds nothing, so the next ending wakes at once. A holder cancelled by a backend stop, or closed with its loop, leaves the marker. Bound: one running wake plus one pending per caller. Redis trouble on the park does not raise and is audited `skipped_window`.
+- **At capacity the wake is parked, not a failed row (#4733)**: before the wake row exists the caller's slot meter is read. Full, with one of the caller's runs `running`, means admission would refuse, so the ending is parked (`parked`, `reason: "at_capacity"`) and delivered when any run of the caller ends: every terminal fan-out reaches the hook (a person's run and a platform turn included) and drains the marker while no wake of the caller is live, and a push `/chat`, which writes its terminal without the fan-out, drains it where its slot is released. A full meter with no running run is a slot no run holds (expired, or leaked until it is reclaimed), so it dispatches and admission decides; a pull pilot queues its wake and is not checked; an unreadable meter dispatches. A refusal that races the check leaves one FAILED `caller_wake` row, and its ending is parked too, except on a pilot, where a refusal is a full backlog that would repeat.
+- **Every slot release delivers a parked wake (#4538)**: the terminal fan-out is not every release. A terminate (of a running turn, and of a turn parked in the backend's agent-call queue) writes CANCELLED without it, a cleanup release has none, and a run's own terminal reaches the hook **before** its `finally` releases the slot. So the slot-release callback `CapacityManager` registers on `SlotService` (fired only when a slot was really removed) drains the caller's parked wake after the backlog drain, each with its own guard: a wake drain that raises costs neither the release nor the backlog drain. The two removals that fire no callback drain it too: the cleanup sweep's stale-slot reclaim (`reclaim_stale`) and `force_release`. The marker is taken only when the meter shows a free slot, because the callback also fires for a release that frees nothing net (the backlog's sentinel swap). A slot that only expires, with no reclaim, drains nothing: that ending waits for the caller's next run end or slot release, or 24 h. A wake refused with no run of the caller left running (the terminal-before-release window) is parked again instead of ending as a FAILED row, and its slot release delivers it. After any capacity park the ending is dispatched again only when the meter was read and shows a free slot (`_slot_freed`); the first dispatch still fails open on an unreadable meter, but re-dispatching on one looped refused wakes until the hourly budget ran out. A delivery (the task the drain spawns) cancelled before it holds the caller puts its marker back with `SET NX`, so a newer parked ending wins; one dropped with its loop without being cancelled is lost and stays in `list_recent_executions`.
+- **Residuals (#4733)**: an ending parked when no wake or run of the caller is left to end (a backend stop inside the 120 s grace, then nothing) is delivered by the caller's next run end or next ending, or not at all if none comes within 24 h. The marker keeps only the latest ending; the others are in `list_recent_executions`, which is narrowed while a shared person's or a visitor's turn runs (#4173). A wake can still run beside the turn that delegated it, and an answer wake (`operator_response`) beside a caller wake. A claim that fails on a DB error, or a stale hold that cannot be reclaimed, dispatches without the hold (fail-open; parking there would loop, since the next read calls the caller free); an unreadable wake-row read holds the caller instead, and the ending waits. While the caller is at capacity every ending is parked and audited on its own (one `parked` row each, as behind a running wake), so a sweep then writes one audit row per ending. An ending folded into a claim that then dispatches nothing (a budget cap, a dispatch error) is not woken.
+- **A caller that waits is not woken (#4538)**: the wake exists for a caller that got a receipt. Two facts about one call stand it down, both recorded when the callee row is created and read at its terminal ("call terms": an `idempotency_keys` row, scope `agent:{callee}`, key `caller_wake:terms:{execution_id}`, snapshot `{declined, wait_until}`; no column, no migration).
+  - **Declined per call.** `wake: false` on `POST /api/agents/{name}/task` and `/chat` (MCP: the `wake` parameter of `chat_with_agent` and of every `chat_with_<slug>` tool) starts no caller wake when that run ends, sync or async. Only `false` acts: `true` or absent keep the default, so a call can never force a wake the owner switched off. The dispatch receipt answers `wake_on_ending: {"effective": false, "source": "call"}`, which the MCP server prints as `wake: "none"`, `wake_reason: "caller_declined"`. The caller reads the result itself with `get_execution_result`.
+  - **Answered inline.** A sync caller declares how long it waits (`caller_wait_ms`, 1–86,400,000; the MCP server sends its own ceiling, `MCP_CHAT_TIMEOUT_MS`, on every sync `/task` and `/chat` call). The deadline is stamped when the dispatch enters the service. A run that ends at least 10 s before it (`INLINE_MARGIN_SECONDS`) was answered inline and wakes nobody; one that ends later did not reach the caller, and its wake stands. The margin has to cover the sync waiter's 5 s database poll (how a waiting handler learns of a terminal written by another worker), the handler's work after the terminal and the way back; a test pins it at the poll plus 5 s or more. When the backend itself stops waiting first (the sync long-poll's and the pulled `/chat`'s `queued_timeout` receipt) it moves the deadline to that instant before it re-reads the row, so a terminal in between is at worst a wake beside an inline answer, never a lost wake.
+  - **Only positive evidence stands a wake down.** A call that declares neither field wakes as before, so a plain REST sync caller keeps its wake until it sends `wake: false` or `caller_wait_ms`. Terms that are missing, unreadable, half-written or carry a deadline that does not parse also wake.
+  - **Where it sits.** After the policy read and before the caller's hold, the park and the slot check: a declined ending is never parked and delivered later, and it still drains a wake parked for a free slot of the callee. Audited as `caller_wake_dispatch` with `status: "skipped_declined"` and `reason: "caller_declined" | "answered_inline"` (plus `wait_until` and the instant it was read), one row in place of the wake's own; a declined dispatch also carries `wake: "declined"` in its collaboration activity. `wake` is not part of the MCP idempotency key (a delivery option, the #3296 rule), so a re-send that only changes it replays the first call and its receipt.
+  - **Limits.** A run that ends inside the 10 s margin can produce both the inline answer and a wake. "Answered inline" is read from timing, not from delivery: when the caller's turn is terminated, or the MCP server or the backend restarts, while a sync call is held open and the run ends inside the wait, there is no reply and no wake (the result stays readable with `get_execution_result`). A caller subscribed to the callee's `agent.task.*` events still gets that turn. The answer wake (`operator_response`) is untouched. Loop iterations, `trigger_agent_schedule` and the approved run of a gated request take no opt-out and wake as before. The terms live 24 h, so a declined run that waits longer in a queue wakes. A terms write that fails wakes (fail-open). The MCP server's own `queued_timeout` receipt carries no wake field. `MCP_CHAT_TIMEOUT_MS` raised above the calling client's own gateway timeout makes "answered inline" false for a run ending in the gap.
 - **Named residuals** (the guarantee holds for a call made with an agent-scoped credential while the calling agent has a running execution): **(a)** a non-agent credential held by an agent (a hand-pasted user-scoped key, detected by #1854) resolves to the human owner and counts as a root; **(b)** agent-key calls with no running row (a web-terminal session, a spawned background process, an orphan after its row went terminal) count as depth 1, or max+1 over any other running rows. An exact parent link needs a platform-injected execution id (#2392).
 - **New roots closed (#2973)**: four agent-initiated paths inherit the caller's depth instead of starting at 0, each refused at the max with the same 403 contract (mapped by an app-level exception handler, `error_handlers.inter_agent_depth_exceeded`):
   - **Loops** — `POST /api/agents/{name}/loops` computes the depth at start and persists it on `agent_loops.chain_depth`; every iteration row carries it, because later iterations run after the starter's turn has ended.
@@ -2293,6 +2308,7 @@ bounding the table. OSS-core (Workspace rule above). Flow:
 - **Key Features**: zones with live rollups (count/running, viewer-scoped) + per-tile dept ribbons (stable hash → 8 themed palette slots); bottom connect port (drag from manager onto report; live "X will report to Y" pill; undo toast); click-line removal with undo; hover chain/line highlighting; drop-into-zone reassigns dept (re-validated at drop, undo toast); zone-header block move with per-tile target sockets and invalid-spring-back; "Group by dept" dense arrange + zone-aware Tidy (`tidyByDept`); zone-aware newcomer placement; "New department" affordance (named validation + click-to-assign mode); Zones/Lines toggles persisted per user (server-side via `user_ui_preferences` key `grid_org` since trinity-enterprise#413 — §9.8 Persistence).
 - **Bootstrap fallback**: while NO agent carries a `dept-*` tag, an agent's first plain tag counts as its department (day-one zones on tag-organized fleets) — those zones are READ-ONLY (never drop-assigned) and the fallback switches off fleet-wide at the first explicit `dept-*`.
 - **Guardrails / integrity**: org namespaces are **human-only at both writers** — the tags router rejects agent-principal writes to `dept-*`/`reports-to-*` (mirrors the #1578 reserved event namespace) and the system-manifest validator rejects org-prefixed manifest tags; tag edits broadcast a **thin** `agent_tags_changed` trigger (`{type, agent_name}` only — `/ws` is SCOPE_ALL/unfiltered, so tag values on the wire would leak the org chart cross-tenant; listeners refetch per-agent) so all browsers converge; `GET /api/tags` hides org prefixes from non-admins; dept assignment is an atomic set-list PUT; agent **rename** rewrites `reports-to-<old>` values fleet-wide inside the rename transaction (PK-collision-safe); hard **purge** deletes dangling `reports-to-<name>` values (soft-delete keeps them; render skips missing agents). Generic tag surfaces (Dashboard quick-tags, List-view chips (`AgentListPanel`), SystemViewEditor, network-store grouping) hide org namespaces via `isOrgTag`; the AgentDetail tag editor shows all.
+- **Org chart arrangement (trinity-enterprise#1453)**: a Grid nobody arranged whose roster has a department beside headquarters (a built system template) opens as a top-down tree read from `reports-to-*`: the Chief of Staff on top, the Company Brain straight under it, each report under its manager, siblings grouped by department so no department is split. Agents with no line stand in a row of their own under the tree, each department's apart from the others (a free column between) and under its own frame, so no department's frame reaches over an agent of another department or of none; the info tiles and the system agent a row below that. With no Chief of Staff, the agents that report to nobody present form the top row. A department of leaf reports may wrap into rows (its second-row lines run down the gap beside the column, never across a tile) when that is what reaches the 70% first-view bar; the fewest such bends win. **"Arrange as org chart"** (Grid header, beside Tidy up) applies the same chart to the current agents and saves it as the person's layout; it is never applied by itself over a saved layout. Measured with the `agency` template at 1440x900: 71.5% with the assistant closed, 59.5% open (nine cards cannot read at 70% open as a tree on the 384px lattice). OSS-core: a Grid feature, nothing gateway-specific.
 - **Spacing contract**: lattice gaps (GAP_X 40 / GAP_Y 50) absorb the zone frame chrome (22/10/34/10), so adjacent-row/column departments never collide and the arrange needs no spacer cells — pinned by a unit test.
 - **Out of scope (follow-ups)**: line routing around tiles; live re-anchor mid-drag; drag-out-of-zone to clear dept; touch port affordance; suggestions from `agent_permissions`/spawn provenance; behavioral consumers of reporting lines (escalation routing).
 - **Flow**: `docs/memory/feature-flows/dashboard-grid-view.md` (§ Org overlay)
@@ -2326,6 +2342,7 @@ bounding the table. OSS-core (Workspace rule above). Flow:
 - **Description**: The Timeline / Grid / List switcher renders at a mode- and fetch-independent position — it is the LAST child of the right-anchored header controls cluster, and nothing conditional may be appended after it — and `v` cycles the modes in the switcher's visual order (Timeline → Grid → List → Timeline). Frontend only; **zero backend changes**.
 - **Activation**: `v` on the same Dashboard-scoped document keydown listener as `/` (`V` without Shift — i.e. Caps Lock — also fires; `Shift+V` is inert by design, reserved). Guards shared, in order: `defaultPrevented`/`repeat` → non-hotkey key (layout-produced via `e.key`; `shiftKey` NOT excluded for `/`, excluded for `v`) → Ctrl/Meta/Alt chords → IME composition → editable targets (INPUT / TEXTAREA / SELECT / `isContentEditable`) → open modals (first-run overlay, System View editor, Create Agent modal). One document listener for both keys; armed at mount above every `await` (design-system principle 23, `mountListenerOrdering.spec.js`).
 - **Cycle order = visual order = default**: one exported constant `VIEW_MODES = ['timeline','grid','list']` in `utils/viewModes.js` (a zero-import leaf, the #2199 `gridStorageKeys` shape) feeds the store whitelist, the switcher `v-for`, `nextViewMode()`, and the e2e specs; index 0 is the degrade default. An unknown mode wraps to `timeline`.
+- **First view (trinity-enterprise#1357)**: a person with no stored choice opens in Grid (`FIRST_VIEW_MODE`, applied by `initialViewMode()` in the store); a stored known mode always wins; a stored unknown mode still degrades to `timeline`. Opening writes nothing — only `setViewMode` records a choice — so the first view can change later without overriding anyone. A first agent built while the Grid is open arrives through the existing `agent_created` refetch (#3109) with no reload. Pinned by `tests/unit/dashboardFirstView.mount.spec.js`.
 - **Persistence**: the hotkey calls `setViewMode(mode)` (default `persist: true`), so `localStorage['trinity-dashboard-view']` and the active button stay in sync; the `?view=` deep-link path (`persist: false`, §9.9) is untouched.
 - **Discoverability**: the switcher wrapper carries `title="Switch view (press v to cycle)"` — the same pattern as the filter button's `title="Filter agents (press /)"`. No `aria-label` on the mode buttons (their accessible names `timeline` / `grid` / `list` are contract for five e2e specs).
 - **Layout invariant**: the switcher's bounding box is identical in all three modes, with and without the history spinner (pinned by `tests/unit/viewModeStructure.spec.js` — last element child, the required CI gate — and `e2e/dashboard-mode-switcher.spec.js`). Tidy up / Reset sit immediately to the switcher's left (the grid tools stay beside the Grid button); the spinner stays a `v-if` (its replacement is #1921's remit).
@@ -2470,6 +2487,22 @@ with a `template.yaml` allow-list ceiling + #1083 detached-execution integration
 issue if it's ever wanted. Also deferred: `data.json` caching/streaming.
 
 ---
+- **FR-12 — Ambient (watch-only) mode (trinity-enterprise#1302)**: one control and one key (`M`) switch
+  the orb into a hands-off view for a wall screen; any deliberate key, click or scroll returns to the
+  interactive orb with selection, scope and camera as they were (a moving pointer does nothing). With no
+  input it shows: a plain-language line for the current run's step, the notes used in the current or most
+  recent run (lit on the graph, listed by title, the camera glides to them), live stats (status, running /
+  last run, next scheduled, queued, context, 24h runs / failures / cost, note and link counts), and a
+  **mood** — one word from a fixed first-match ladder (unknown · asleep · struggling · strained · working ·
+  backed up · digesting · neglected · resting) with the deciding signal shown beside it. **Frontend-only
+  and read-only**: it composes existing viewer-scoped `GET` routes (agent, executions list / stream / log,
+  queue, schedules, brain-orb data) and issues nothing else — no new endpoint, no write, no run, no voice
+  session. **Withheld by construction**: prompt text, reply text, reasoning, raw commands, search queries,
+  web addresses and the names of files that are not notes; a run is named only when it is a playbook
+  (`/name`) or a named schedule. **Honest status**: a stopped agent, a lost feed and an expired sign-in are
+  each stated in words and the visuals drop to rest; the idle replay of the last run is labelled "not live";
+  a viewer who cannot read the agent's runs sees graph + status and is told what is hidden. Buffers are
+  capped and every scene object it creates is disposed, so it can run for hours.
 
 ## Default Cornelius Agent — Auto-Seed on Fresh Install (trinity-enterprise#107)
 
@@ -2520,6 +2553,60 @@ issue if it's ever wanted. Also deferred: `data.json` caching/streaming.
   fork-to-own (trinity-enterprise#109). No DB migration (`system_settings` is free-form KV). The Brain Orb was
   already fully OSS (flag-gated, not entitlement-gated), so no de-gating was needed.
 - **Flow**: `docs/memory/feature-flows/cornelius-default-agent.md`
+
+## Core Agents on a Fresh Install — the Company Brain and a Chief of Staff (trinity-enterprise#1416)
+
+- **Status**: ✅ Implemented (2026-11-27)
+- **Description**: A fresh install seeds two agents of the person's own — the Company Brain (`cornelius`,
+  above) and a Chief of Staff (`corbin`, from the public template `github:Abilityai/corbin`) — and opens
+  on a Grid that shows them together. The three starter-fleet example agents are no longer deployed
+  unless `TRINITY_DEFAULT_SYSTEM_MANIFEST` names a manifest (`bundled`, or a path); their templates
+  stay in the Library.
+- **Key Features**:
+  - **Same seeder, second instance**: `cornelius_agent_service` is parametrised; `corbin` seeds under its
+    own flag and lock with the same tokenless, pull-only rules.
+  - **Fresh installs only**: the Chief of Staff verdict (`chief_of_staff_fresh`) is decided once, before
+    Cornelius runs, and is false on any install whose first seed finished under an earlier version — an
+    upgrade is never given a new agent. Persisting the verdict lets a failed fetch retry on a later boot
+    without the (by then seeded) Brain reading the install as established.
+  - **A miss never costs the Brain**: a failed create raises `system_seed:chief-of-staff-failed` (the
+    Cornelius-failure shape); the fixed name plus the create path's 409 keep the retry from duplicating.
+  - **Organized on creation only**: on a pass that created either agent, both get `dept-headquarters`,
+    Cornelius gets `reports-to-corbin`, and `corbin → cornelius` is permitted. A later boot never
+    re-applies these, so a person's own changes stand.
+  - **Memory caps**: the Brain keeps its template's 4g (one PDF intake over the seed library peaked at
+    3.19 GB on a dev instance, so 2g would kill it); the Chief of Staff is capped at 2g (~230 MB in use).
+    Passed to the create path; `crud._apply_memory_ceiling` caps a template's declaration and never raises
+    it. These are Docker `mem_limit` caps, not reservations.
+  - **Never examples**: first-run state carries `core_agents`; the frontend keeps them on the Grid and in
+    what the assistant is told, and the ent#1408 Connect-Claude card offers both.
+  - **Grid first load**: with nothing saved the layout is automatic and persists nothing — fleet tiles in
+    one row above the agents, the Chief of Staff with the Brain directly below in their group (one short
+    arrow between them), other agents next to them, the system agent one column apart — and it is placed
+    from the top-left with the whole board (every tile included) inside the canvas, clear of the canvas
+    controls, with the assistant open or closed, until the first pan/zoom, which saves
+    the board. Where one row of tiles cannot be framed at 70% or more (the assistant open beside the
+    Grid), the tiles go in two rows of two so the cards stay readable: 74% at 1440x900, 62% at 1280x800
+    (the most that size allows); with the assistant closed they stay in one row. A saved layout always wins. This arrangement is for **fresh installs only** (first-run
+    state `fresh_install`, read from the persisted verdict); a person with no saved layout on an existing
+    install keeps the old default placement. When the answer is not known (the read failed, or the
+    verdict is not recorded yet — the backend answers `null`, never `false`), the old placement is shown
+    without being saved and the read is retried; a layout is saved only once the answer is known or the
+    person moves a tile.
+  - **The pair stacks whenever it arrives**: the Grid's core order is the known seeded names (Chief of
+    Staff first), not only the core agents present when the first-run state was read — that read can
+    land while the seed pass is still creating them (live walk on 14bf38d).
+  - **The assistant's hello names both, whenever they arrive**: written from the same first-run read, it
+    is read again when the page sees a core agent that read did not list, and the hello is written
+    again (only while nobody has said anything yet), so it names the Chief of Staff and the Company
+    Brain and never counts a late core agent as the person's own.
+  - **Named by role**: each is created with its role as its display label — "Chief of Staff" and
+    "Company Brain" — so the Grid card reads the role with the slug under it. The label comes from the
+    seeder, not `template.yaml` (cornelius's template names itself "Cornelius"); the person can rename it.
+  - **Upgrades keep their examples**: an install seeded with the starter fleet before this change keeps
+    those agents as examples. The stored seed record holds the system name and a count, so the names are
+    derived from the bundled manifest when the recorded system is its system.
+- **Flow**: `docs/memory/feature-flows/cornelius-default-agent.md` → Chief of Staff
 
 ### 5.23 Workspace — agents at the centre: the pinned Main chat, Reset, and files onto the conversation (trinity-enterprise#523, trinity-enterprise#524)
 
@@ -2657,6 +2744,20 @@ issue if it's ever wanted. Also deferred: `data.json` caching/streaming.
   an `operator_resume_dispatch` audit entry (ent#329). An absent or false
   `resume_requested` says only "Sent." — reading `null` as "started" would be
   the over-claim ent#430 spent a blocker removing.
+  **An agent that is not running also gets only "Sent."** (#4502):
+  `resume_requested` says a wake was
+  requested, not that it could be delivered, and the response is projected
+  before the dispatch learns the agent is stopped. So the card re-reads the
+  roster after such an answer and keeps "is picking this up" only when the
+  agent's `availability` is not `stopped` / `unavailable` (and the row does not
+  already say `wake_state: pending`); `unknown` — Docker could not be asked —
+  keeps it, as the dispatch itself still tries. Nothing is said while the read
+  is out, and a read that fails or takes longer than 1.5 s says only "Sent.":
+  the roster in hand is from page load, so it is not evidence the agent still
+  runs. The line is drawn only where the card outlives the answer — a project's
+  "Needs you" card. The Inbox pane shows none (it opens the next ask, §5.40),
+  and the tile in a chat never did: it becomes its history row, which is the
+  confirmation there.
 - The confirmation cannot live on the ask row, because answering removes it.
   `PortalAsks.visible` therefore also stays true while a confirmation is up —
   gating on `items.length` alone unmounted the surface at the same instant the
@@ -3241,9 +3342,10 @@ to localStorage in the clear.
 - **AC-1 — curation is a policy dimension on the ONE catalog**: `workspace` +
   `workspace_tier` are appended to `ModelEntry` (`services/model_catalog.py`,
   §47.2 in `public-access.md`), never a second hand-typed list — the drift the
-  #2086 registry exists to prevent. Three entries carry it: `claude-opus-5`
-  ("Most capable"), `claude-sonnet-5` ("Balanced — fast and smart"),
-  `claude-haiku-4-5-20251001` ("Fastest"). Fable 5 is out (its `note` also reads
+  #2086 registry exists to prevent. Three entries carry it, one per tier, and
+  the id behind a tier moves with the lineup: today `claude-opus-5-5`
+  ("Most capable"), `claude-sonnet-5-5` ("Balanced — fast and smart"),
+  `claude-haiku-5-5` ("Fastest"). Fable 5 is out (its `note` also reads
   "Most capable"; Opus-vs-Fable is an operator distinction), and every "Legacy"
   entry is out — a client-facing surface offering "Claude Opus 4.6 — Legacy" *is*
   the combobox this reacts against. Two import-time assertions make the
@@ -3672,8 +3774,9 @@ to localStorage in the clear.
   not deliver to a seat are untouched. The gate sits in the scheduler just ahead of the
   #454 pre-check skip gate (so a held brief never runs the agent's hook) and asks the backend (`GET /api/internal/agents/{name}/brief-readiness`)
   for the verdict: a held brief is a `skipped` execution whose reason names the fix
-  ("Held: … runs once its owner marks it ready"), a `schedule_execution_skipped` event, and
-  advanced run times — never a failure, a retry or an alert. **Every ambiguity fails open
+  ("Held: … runs once its owner marks it ready") and advanced run times — never a failure,
+  a retry or an alert. A held brief has no live event; it is read from the schedule's
+  executions (#4813). **Every ambiguity fails open
   and is logged** (verdict call failed, stamp unreadable). `x-role.status` is
   agent-writable and is never trusted (#663). **Who is a companion (trinity-enterprise#813,
   ruling 2026-10-06):** asked only for an unstamped agent, and answered by the seat on
@@ -3977,15 +4080,27 @@ to localStorage in the clear.
   read from that, never parsed out of the body (an agent reply that begins "**Finished**" is
   not a run outcome).
 - **The pane (AC 3)**: an ask renders the existing ask card for that one ask (select-option,
-  note, Send — never a one-tap Approve) and stays selected after an answer, shown ended in
-  place. A chat renders its newest arrivals (from the first unread message) and its
+  note, Send — never a one-tap Approve). **Answer, then next**: once the server confirms the
+  reader's OWN answer given in the pane (a typed answer, an approval, a one-click gate
+  Approve / Reject, "Got it", a credential), the row holds its ended badge for a short beat,
+  the next pending ask in the visible order opens (the one below, else the one above; ended
+  rows are skipped; `?item=` is replaced, never pushed) and the row collapses out of the list
+  — about 350 ms in all, at once under `prefers-reduced-motion`. After the last one the pane
+  says "All caught up" with a next action; a `?from=` filter the reader's own answers emptied
+  is kept, with "Show all agents". On All the row stays (it is a member for 7 days) and only
+  the selection moves on. An ask that ends any other way — another person's answer, an
+  expiry, a withdrawal, the reader's own answer from another tab, a Dismiss (which keeps its
+  Undo), a failed answer — stays selected, shown ended in place. For 300 ms after the next
+  ask opens this way its answer controls ignore input, so a late second click cannot answer
+  an ask the reader has not seen. A chat renders its newest arrivals (from the first unread message) and its
   deliverables through `ReportRenderer` with the summary fallback. Opening a chat row (or
   arriving on its `?item=` deep link) marks it read only AFTER the pane has rendered it —
   history, deliverables and every deliverable payload on screen (§3g S5, D-3); a failed load
   leaves it unread, a failed write says so in the pane, and the pane's **Mark read** (shown
   while the chat has new messages) reads it on demand. The row keeps its place, drawn read, for the rest of the tab visit (§3g S1: a row that
   leaves any tab stays as a ghost — a chat drawn read, an ask drawn ended — and a poll never
-  re-sorts; leaving the tab, clicking it again or a completed Mark all read starts a new visit). **Open
+  re-sorts; leaving the tab, clicking it again or a completed Mark all read starts a new visit; the
+  one exception is the reader's own answer in Action, above, which removes its row). **Open
   in chat** / **Reply in chat** open the chat at the first arrival (`?anchor=`), with the
   composer focused for Reply (A2 — no composer in the pane). **Reply to one message** works
   through both doors (ent#738): each agent message in the pane, and each persisted agent

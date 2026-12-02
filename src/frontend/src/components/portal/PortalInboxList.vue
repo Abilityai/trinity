@@ -11,6 +11,13 @@
   D8/D11): a chat that was just READ keeps its place with no count, and an ask
   that ENDED while selected keeps its place drawn ended — both until the
   selection moves on.
+
+  The one row that does leave: an ask the reader just answered themselves
+  ("answer, then next", `crossing`). It holds its ended badge for a beat
+  (`done`), then its height collapses (`leaving`) and the rows below follow it
+  up. The container owns the timing and drops the row when the collapse is over;
+  here it is two class arms on that one row, so nothing else in the list moves
+  (principle 29: a height transition, not a snap; no motion when reduced).
 -->
 <template>
   <div class="flex flex-col min-h-0 h-full">
@@ -29,8 +36,29 @@
     <!-- `relative`: each ask row's spoken kind is `sr-only` (absolute). With no
          positioned ancestor it escaped this scroll box and stretched the PAGE
          to the list's full height, so the whole shell scrolled away (sign-off). -->
-    <ul class="relative flex-1 min-h-0 overflow-y-auto px-2 pb-2 space-y-1" :aria-label="label" data-testid="inbox-list">
-      <li v-for="it in items" :key="it.key">
+    <!-- The 4px between rows is each row's own `pb-1`, INSIDE the collapsing
+         track, so it goes with the row; a sibling margin (`space-y`) would stay
+         behind and jump when the row is removed. The list's bottom pad is `pb-1`
+         for the same total. -->
+    <ul class="relative flex-1 min-h-0 overflow-y-auto px-2 pb-1" :aria-label="label" data-testid="inbox-list">
+      <!-- One track, 1fr → 0fr: the height an `auto` row cannot animate. The
+           wrapper is the grid item (min-h-0, so the track can reach zero) and
+           clips ONLY while leaving — clipped all the time it would cut the
+           focus ring. `duration-200` is the container's ANSWER_COLLAPSE_MS
+           (it drops the row when that has passed). Both motion-reduce classes:
+           `transition-none` alone leaves the duration set. A leaving row is
+           inert: it is on its way out, not a target. -->
+      <li
+        v-for="it in items"
+        :key="it.key"
+        class="grid transition-[grid-template-rows,opacity] duration-200 ease-out motion-reduce:transition-none motion-reduce:duration-0"
+        :class="leaving(it) ? 'grid-rows-[0fr] opacity-0' : 'grid-rows-[1fr]'"
+        :inert="leaving(it) ? '' : undefined"
+        :aria-hidden="leaving(it) ? 'true' : undefined"
+        :data-crossing="crossing[it.key] || undefined"
+      >
+        <div class="min-h-0 min-w-0" :class="leaving(it) ? 'overflow-hidden' : ''">
+        <div class="pb-1">
         <button
           type="button"
           class="w-full text-left rounded-lg px-3 py-2.5 flex items-start gap-3 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-action-primary-500/40 dark:focus-visible:ring-action-primary-400/40"
@@ -151,12 +179,14 @@
                   :title="absolute(it.ask.expires_at)"
                   data-testid="inbox-row-badge-expiry"
                 >{{ expiry(it).label }}</BaseBadge>
-                <!-- #3247: the replacement names the ask it replaced. -->
+                <!-- #3247: the replacement names the ask it replaced — unless
+                     it is an alert raised again, whose own line below says
+                     what differs about it (trinity-enterprise#1367). -->
                 <BaseBadge
-                  v-if="workspaceReplacesText(it.ask)"
+                  v-if="replacesBadge(it)"
                   variant="neutral"
                   :data-testid="`inbox-row-replaces-${it.key}`"
-                >{{ workspaceReplacesText(it.ask) }}</BaseBadge>
+                >{{ replacesBadge(it) }}</BaseBadge>
                 <BaseBadge
                   v-if="pendingSaysNothing(it)"
                   variant="neutral"
@@ -170,8 +200,23 @@
                 :data-testid="`inbox-row-ended-${it.key}`"
               >{{ askStatusLabel(it) }}</BaseBadge>
             </span>
+            <!-- trinity-enterprise#1367: an alert raised again says how often
+                 and since when on its OWN line — never a badge in the wrapping
+                 row above, where a priority and an expiry badge beside it
+                 pushed it to a second line and the row grew. A re-raised row
+                 is one height whatever badges it carries; a row with no raise
+                 has no such line. -->
+            <span
+              v-if="raised(it)"
+              class="mt-1 block text-[12.5px] truncate tabular-nums"
+              :class="meta(it)"
+              :title="`First raised ${absolute(it.ask.first_raised_at)}`"
+              :data-testid="`inbox-row-raised-${it.key}`"
+            >{{ raised(it) }}</span>
           </span>
         </button>
+        </div>
+        </div>
       </li>
     </ul>
     <div
@@ -196,7 +241,7 @@ import { relativeTime } from './portalUtils'
 import { newLabel, isChatItem, roomAgentsLabel } from './portalInbox'
 import { mentionWhere } from './portalMentions'
 import { priorityBadge, expiresSoonLabel, needsExpiryTick, nextExpiryEntry, askKindIcon } from './portalAskUrgency'
-import { queueEnding, queueTypeLabel, workspaceEndingText, workspaceReplacesText } from '@/utils/operatorQueue'
+import { queueEnding, queueTypeLabel, workspaceEndingText, workspaceRaisedText, workspaceReplacesText } from '@/utils/operatorQueue'
 // trinity#3524: an answered approval's verdict on its row.
 import { workspaceOwnAnswer } from '@/utils/operatorQueue'
 import { formatLocalDateTime } from '@/utils/timestamps'
@@ -218,10 +263,14 @@ const props = defineProps({
   // agent name → the human-facing label (the roster's display_label).
   labels: { type: Object, default: () => ({}) },
   label: { type: String, default: 'Inbox items' },
+  // Answer, then next: the rows the reader's own answer is crossing off —
+  // key → 'done' (the beat: drawn ended, still in place) | 'leaving' (collapsing).
+  crossing: { type: Object, default: () => ({}) },
 })
 defineEmits(['open', 'show-more'])
 
 const labelFor = (name) => props.labels[name] || name || ''
+const leaving = (it) => props.crossing[it.key] === 'leaving'
 const relative = (iso) => relativeTime(iso)
 
 // Principle 22: relative for recency, absolute + timezone on hover.
@@ -268,8 +317,11 @@ const expiry = (it) => expiresSoonLabel(it.ask && it.ask.expires_at, now.value)
 // #4229: a pending ask with no priority / expiry / replaces badge would leave
 // the badge line empty, and the ended badge then grows the row on answer. Such
 // a row carries Unanswered instead — one badge in every state.
+const raised = (it) => (it.type === 'ask' ? workspaceRaisedText(it.ask, now.value) : '')
+// The "Replaces …" badge; an alert raised again carries its raised line instead.
+const replacesBadge = (it) => (raised(it) ? '' : workspaceReplacesText(it.ask))
 const pendingSaysNothing = (it) => it.type === 'ask' && it.status === 'pending'
-  && !priorityBadge(it.ask && it.ask.priority) && !expiry(it) && !workspaceReplacesText(it.ask)
+  && !priorityBadge(it.ask && it.ask.priority) && !expiry(it) && !replacesBadge(it)
 const kindLabel = (it) => queueTypeLabel(it.ask && it.ask.kind) || 'Ask'
 
 // trinity-enterprise#901: an ended ask the agent withdrew, and why.

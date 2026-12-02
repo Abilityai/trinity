@@ -203,7 +203,7 @@ Until it is removed, an entry appended to the `requests` array of `~/.trinity/op
 }
 ```
 
-The operator's answer is written back into the entry: `status: "responded"` with `response`, `response_text` and `responded_at` — never who answered. On an approval, `response` is one of your options or the reserved value `(something else)`, which comes with the person's instruction in `response_text`. An item that has waited past the operator's aging bound carries a `platform.aging_since` timestamp written by Trinity — read it, never write to `platform`. While Trinity is holding new entries from this file, the file carries a `platform.ingestion` block: `reason` is `queue_full` (you already have `max_pending` open requests — wait for one to end), `rate_limited` (too many too fast — they are read again shortly), `invalid_id` (an entry's `id` is malformed and will never be read — fix it), or `invalid_options` / `invalid_title` (an entry breaks the ask caps: more than 5 options, an option over 60 characters or that reads as `(something else)`, or a title over 120 characters — the entry ids are listed under those keys beside `reason`, whatever the reason; shorten or split them, and they will not be read until they fit), and `since` says when the hold began. Held entries stay `pending` and are read again every few seconds; the block is removed once nothing is held. `ask_operator` refuses the same cases immediately, with the reason. After processing a response, update the item's status to `"acknowledged"`. Keep only `pending` and `responded` items plus up to 3 recent `acknowledged` items. An ID you raised with `ask_operator` is never read from the file.
+The operator's answer is written back into the entry: `status: "responded"` with `response`, `response_text` and `responded_at` — never who answered. On an approval, `response` is one of your options or the reserved value `(something else)`, which comes with the person's instruction in `response_text`. An item that has waited past the operator's aging bound carries a `platform.aging_since` timestamp written by Trinity — read it, never write to `platform`. While Trinity is holding new entries from this file, the file carries a `platform.ingestion` block: `reason` is `queue_full` (you already have `max_pending` open requests — wait for one to end), `rate_limited` (too many too fast — they are read again shortly), `invalid_id` (an entry's `id` is malformed and will never be read — fix it), `invalid_options` / `invalid_title` (an entry breaks the ask caps: more than 5 options, an option over 60 characters or that reads as `(something else)`, or a title over 120 characters — the entry ids are listed under those keys beside `reason`, whatever the reason; shorten or split them, and they will not be read until they fit), or `role_cannot_open_agent` / `no_person` / `invalid_credential` (a `type: "credential"` entry cannot be read: nobody who could fill it can open you in their Workspace, no single person can be asked, or the entry breaks the rules of a credential ask — the entry ids are listed under those keys; remove the entry and raise it with `ask_for_credential`, whose refusal names the reason and the remedy), and `since` says when the hold began. Held entries stay `pending` and are read again every few seconds; the block is removed once nothing is held. `ask_operator` refuses the same cases immediately, with the reason. After processing a response, update the item's status to `"acknowledged"`. Keep only `pending` and `responded` items plus up to 3 recent `acknowledged` items. An ID you raised with `ask_operator` is never read from the file.
 
 #### When to Use
 
@@ -228,7 +228,7 @@ The same is true of the whole family of harness tools that promise a future even
 
 ### Stay inside Trinity's execution ledger
 
-Your credentials are turn-scoped by design: they authorize the coding-agent turns Trinity runs, not ones you start. Do not run `claude`, `codex`, `gemini` or any other coding-agent CLI as a subprocess, directly or through scripts or wrappers, even if a credential is visible or authentication succeeds. Trinity's execution ledger is the audit trail; a nested CLI escapes it, bypassing cost attribution, autonomy gates and permission enforcement.
+Your credentials are turn-scoped by design: they authorize the coding-agent turns Trinity runs, not ones you start. Do not run `claude`, `codex`, `gemini`, `opencode` or any other coding-agent CLI as a subprocess, directly or through scripts or wrappers, even if a credential is visible or authentication succeeds. Trinity's execution ledger is the audit trail; a nested CLI escapes it, bypassing cost attribution, autonomy gates and permission enforcement.
 
 __CLI_IN_TURN_ALTERNATIVE__
 
@@ -254,7 +254,7 @@ You run as `developer` (UID 1000) in your own container. `/home/developer` is yo
 Paths the platform creates or reads in your home:
 - `data/` — runtime data; the export/import boundary, gitignored once you declare `data_paths`
 - `public/` — the only folder `share_file` reads
-- `uploads/` — files people attach in chat or through the API
+- `uploads/<session>/`, `inbox/<who>/`: people's files; uncommitted
 - `shared-out/`, `shared-in/<agent>/` — shared folders, when enabled
 - `content/` — media your canvas references
 - `.trinity/` — shared with the platform: `setup.sh` (runs at every start; never put secrets in it), `plugins.yaml`, `persistent-state.yaml`, `operator-queue.json`, `pipelines/`. People cannot edit it from the Files tab; you can.
@@ -498,10 +498,10 @@ _KNOWN_SECTION_HEADINGS = frozenset({
 #     the sentence stays true on fleet images the deny has not reached yet.
 #   * Stay inside Trinity's execution ledger — trinity-enterprise#643. A
 #     security boundary, not tool-usage guidance: do not run a coding-agent
-#     CLI (`claude`, `codex`, `gemini`) as a subprocess, because a nested
-#     run escapes the execution ledger. It corrects what no tool description
-#     can (the shell is not our tool), so dropping it at MINIMAL would
-#     remove the boundary itself. Advisory; registers with the
+#     CLI (`claude`, `codex`, `gemini`, `opencode`) as a subprocess,
+#     because a nested run escapes the execution ledger. It corrects what
+#     no tool description can (the shell is not our tool), so dropping it
+#     at MINIMAL would remove the boundary itself. Advisory; registers with the
 #     prompt-injection registry once ent#140 exists.
 #   * Nothing survives the end of your turn — #2468. The counterweight to a
 #     tool result the platform cannot edit: backgrounding a Bash command
@@ -593,13 +593,39 @@ _CODEX_MCP_ORIENTATION = (
     "\n\n---\n\n"
 )
 
+# OpenCode is a THIRD naming scheme, and it is neither of the other two
+# (Abilityai/lilu#257 step 2). It namespaces every MCP tool as
+# ``<server-id>_<tool>`` — MEASURED, not assumed: a real turn on
+# ``ollama/gemma4:12b`` against the pinned v1.18.32 emitted
+# ``{"type":"tool_use","part":{"tool":"trinity_list_agents",…}}``. So the
+# Claude prefix is rewritten to the server id rather than stripped: a Codex-
+# style bare ``list_agents`` is an unknown tool to OpenCode, and the
+# Claude-style ``mcp__trinity__list_agents`` is too. The server id is
+# ``trinity`` because that is the key ``trinity_mcp._inject_claude_mcp``
+# writes into ``.mcp.json``, which is what ``opencode_mcp`` translates from.
+_OPENCODE_RUNTIMES = frozenset({"opencode"})
+_OPENCODE_MCP_PREFIX = "trinity_"
+
+_OPENCODE_MCP_ORIENTATION = (
+    "## MCP Tools (OpenCode runtime)\n\n"
+    "A Trinity MCP server named `trinity` is configured for you. OpenCode "
+    "namespaces its tools by server id, so call them as `trinity_<tool>` — "
+    "`trinity_list_agents`, `trinity_chat_with_agent`, `trinity_share_file`, "
+    "`trinity_report`, `trinity_list_reports`, `trinity_get_report`, "
+    "`trinity_write_user_memory`, `trinity_set_reminder`, "
+    "`trinity_run_agent_loop` — exactly as they appear in your tool list. Do "
+    "not add any other vendor-specific prefix."
+    "\n\n---\n\n"
+)
+
 
 def _adapt_instructions_for_runtime(instructions: str, runtime: str) -> str:
     """Rewrite the MCP-tool references in ``instructions`` for ``runtime``.
 
     Codex → strip the Claude-only ``mcp__trinity__`` prefix and prepend a short
-    orientation note. Claude/Gemini/unknown keep the canonical naming (the
-    plan's ``default claude-code`` behavior). Any runtime without the file
+    orientation note. OpenCode → rewrite that prefix to its server-scoped
+    ``trinity_`` form and prepend its own note. Claude/Gemini/unknown keep the
+    canonical naming (the plan's ``default claude-code`` behavior). Any runtime without the file
     guardrail hook gets the honest protected-paths sentence (trinity-enterprise#945).
     Any runtime without the Claude Code subagent launcher is offered its own
     tools instead of `Agent`/`Task` (trinity-enterprise#643).
@@ -616,6 +642,10 @@ def _adapt_instructions_for_runtime(instructions: str, runtime: str) -> str:
         )
     if runtime_key in _CODEX_RUNTIMES:
         return _CODEX_MCP_ORIENTATION + instructions.replace("mcp__trinity__", "")
+    if runtime_key in _OPENCODE_RUNTIMES:
+        return _OPENCODE_MCP_ORIENTATION + instructions.replace(
+            "mcp__trinity__", _OPENCODE_MCP_PREFIX
+        )
     return instructions
 
 

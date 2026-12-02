@@ -584,6 +584,15 @@ persisted: a `docker restart` reverts to the DB baseline by construction.
   origin>)`: the first worker wins, the second reads `False` and skips its
   hot-reload and notification. `apply_rung_legacy` keeps the plain write (it
   runs before any re-issue, under the lock, as #792 did).
+- **A turn the agent refused never walks (trinity-enterprise#1176).** `classify_switch_failure`
+  reads any 403 as `auth`, but a 403 whose body is typed `error_code: "turn_refused"` is the agent
+  refusing the turn for who it is for (a runtime that cannot scope it, or a Claude agent whose guardrails
+  are not running): no credential changes that, so it returns `None` before the status rule. The
+  agent's "could not ask the platform" answer is a 502, never a 503, for the same reason, typed
+  `turn_check_unavailable` on every runtime (trinity-enterprise#978); an older image's 503 with the
+  same sentence does not walk either (`is_turn_check_unavailable_response`). Pinned on both push
+  paths with a subscription in the pool (`test_3470_subscription_walk.py`,
+  `test_ent978_typed_refusals_and_owner_names.py`).
 - **A container-fault 503 never walks.** `classify_switch_failure` reads a bare
   503 as `auth` (#285); the agent also answers 503 for *"Claude Code is not
   available in this container"* / *"Permission bypass failed"*. Looping a
@@ -669,7 +678,11 @@ new claim starts its own walk. Between attempts the worker holds the turn as
 pending in its process registry, so a terminate that lands while a refusal is
 being reported skips the next attempt and reports `cancelled`. A worker
 that cannot follow (older image, non-Claude runtime, a restarted worker
-resending from disk) keeps the pre-#3487 path. The #1085 governor is not
+resending from disk) keeps the pre-#3487 path. The periodic resend tick
+never sends a result the worker is still delivering itself (#4635): it
+resends as a worker that cannot follow a retry, and the sink would answer
+that with a terminal FAILED, so a refused credential lost its walk
+whenever the tick landed inside the 90 s in-loop window. The #1085 governor is not
 consulted — push has no such gate, and its pause is armed by several agents
 failing on shared credentials, the case the walk is for.
 

@@ -24,7 +24,7 @@ from collections.abc import Coroutine
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
-from typing import Any, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 from types import SimpleNamespace
 
 import httpx
@@ -49,7 +49,8 @@ from services.capacity_manager import (
     get_capacity_manager,
 )
 from services.dispatch_breaker import DispatchBreaker
-from services.execution_integrity import derive_turn_integrity
+from services.execution_integrity import derive_turn_integrity, with_restricted_turn
+from services import schedule_tier_alerts
 from services import event_dispatch_service
 from services import execution_attribution  # ent#1105
 from services import channel_completion_report
@@ -197,6 +198,11 @@ def _default_model_for(agent_name: str) -> Optional[str]:
 
     ent#1202: a Claude Code agent's own ``default_model`` comes first when this
     instance can run it — one resolver, ``agent_model_service``, for every rung.
+
+    OpenCode (#2981) has its OWN platform default
+    (``platform_default_model_opencode``, a ``provider/model`` id) because the
+    fleet default is a bare Claude id it refuses with "missing a provider
+    prefix"; that rung lives in the same resolver.
     """
     from services.agent_model_service import resolve_default_model
 
@@ -238,6 +244,8 @@ from .execution_classification import (  # noqa: F401
     _salvage_attempt_cost,
     classify_switch_failure,
     detect_unresolved_slash_command,
+    is_turn_check_unavailable_response,
+    is_turn_refusal,
 )
 
 
@@ -352,6 +360,16 @@ _AUTONOMOUS_TRIGGERS = frozenset(
 _COMMAND_DISPLAY_MAX = 200
 
 
+
+
+def _restricted_turn_json(eid: Optional[str], record: Optional[Dict[str, Any]]) -> Optional[str]:
+    """The `turn_integrity` value of a write that carries only the #4281
+    restriction record (a non-success terminal). None keeps the column."""
+    try:
+        return with_restricted_turn(None, record)
+    except Exception as e:  # noqa: BLE001 - a record must never fail the terminal write
+        logger.error(f"[TaskExecService] restricted-turn record dropped for {eid}: {e}")
+        return None
 
 
 async def _alert_skill_not_found(
@@ -3312,10 +3330,20 @@ class TaskExecutionService:
         # rejection answers 503 (zero tokens), so the status test below would
         # otherwise switch on it and code it AUTH for the dispatch breaker.
         credential_independent = is_turn_limit(error_msg) or is_prompt_too_long(error_msg)
+        # trinity-enterprise#1176: a typed turn refusal carries free text (a
+        # schedule's name, a creator's label) that `is_auth_failure` below
+        # would read as an auth word. No credential changes a refusal.
+        turn_refused = is_turn_refusal(getattr(e, "response", None))
+        # trinity-enterprise#978: the agent could not ask the platform whose
+        # turn it is (typed 502, or an older image's 503 that would read as
+        # auth below). No credential changes that either.
+        turn_unchecked = is_turn_check_unavailable_response(getattr(e, "response", None))
         if (
             not state.subscription_switch_attempted
             and not model_rejected
             and not credential_independent
+            and not turn_refused
+            and not turn_unchecked
         ):
             try:
                 from services.subscription_auto_switch import (
@@ -3343,10 +3371,16 @@ class TaskExecutionService:
         if model_rejected:
             logger.warning(f"[TaskExecService] Model rejected on {agent_name}: {error_msg[:200]}")
             error_code = TaskExecutionErrorCode.MODEL_UNSUPPORTED
-        elif agent_status_code == 403:
+        elif turn_refused:
             # ent#926: the agent refused the turn for who it is for (a runtime
             # that cannot scope it). A refusal, not an outage or an auth fault.
+            # Read from the typed body (ent#978 item 3): a bare 403 is not one.
             error_code = TaskExecutionErrorCode.TURN_REFUSED
+        elif turn_unchecked:
+            # ent#978: before the 503 → AUTH branch, which an older image's
+            # answer would otherwise take (and the AUTH breaker count).
+            logger.warning(f"[TaskExecService] Turn check unavailable on {agent_name}: {error_msg[:200]}")
+            error_code = TaskExecutionErrorCode.TURN_CHECK_UNAVAILABLE
         elif agent_status_code == 422 and is_turn_limit(error_msg):
             # #3988: the turn stopped at its cap. Coded so the caller is told to
             # raise the cap or split the task, not that the agent is down. The
@@ -3359,6 +3393,13 @@ class TaskExecutionService:
         elif agent_status_code == 503:
             logger.warning(f"[TaskExecService] Auth failure detected on {agent_name}: {error_msg[:200]}")
             error_code = TaskExecutionErrorCode.AUTH
+            # trinity-enterprise#1408: an agent on no Claude credential at all
+            # is told what to do next, not only "Not logged in". Appended, so
+            # every reader keyed on the agent's own prefix still matches.
+            from services.subscription_service import no_credential_next_step
+            next_step = await asyncio.to_thread(no_credential_next_step, agent_name)
+            if next_step:
+                error_msg = f"{error_msg} {next_step}"
         elif agent_status_code == 429:
             # #2638: a Claude subscription usage limit surfaces from the agent
             # as 429, not 503 — and this branch classified only 503, so the code
@@ -3393,7 +3434,7 @@ class TaskExecutionService:
             execution_id=execution_id,
             status=TaskExecutionStatus.FAILED,
             error=f"{error_msg}{walk_trail}",
-            error_code=error_code,  # MODEL_UNSUPPORTED (#3012) / AUTH (503) / BILLING (429, #2638) / MAX_TURNS (422, #3988) / None
+            error_code=error_code,  # MODEL_UNSUPPORTED (#3012) / TURN_REFUSED / TURN_CHECK_UNAVAILABLE (ent#978) / AUTH (503) / BILLING (429, #2638) / MAX_TURNS (422, #3988) / None
             metadata=partial_metadata,
             # #1853: thread the agent's salvaged transcript + session id onto
             # the FAILED envelope so apply_result persists them (mirrors
@@ -3459,6 +3500,14 @@ class TaskExecutionService:
         # branches reuse it -- apply_result runs exactly one of them.
         _staged = get_staged_values()
 
+        # #4281: a schedule-backed run whose tier is not owner ran without the
+        # shell. Rated once, before either branch: the record rides this
+        # terminal write's `turn_integrity`, and the rating decides the
+        # operator's alert once the write wins. Total: a rating that cannot be
+        # computed gives no record and never changes the outcome.
+        restricted_rating, restricted_turn = schedule_tier_alerts.run_restriction_by_id(
+            db, agent_name, eid)
+
         if envelope.status == TaskExecutionStatus.SUCCESS:
             # ---- Success-style derivation (moved from execute_task step 5/6) ----
             # ent#279: identity-scrub the RAW agent fields BEFORE the sanitize/
@@ -3513,6 +3562,15 @@ class TaskExecutionService:
                 turn_integrity_json, killed_notice = derive_turn_integrity(
                     exec_log, metadata
                 )
+            except Exception as e:  # noqa: BLE001
+                logger.error(
+                    f"[TaskExecService] turn-integrity derivation failed for {eid}: {e}"
+                )
+                turn_integrity_json, killed_notice = None, None
+            try:
+                # #4281: the restriction record sits beside the #2467 keys in
+                # one object, and survives a #2467 derivation that failed.
+                turn_integrity_json = with_restricted_turn(turn_integrity_json, restricted_turn)
                 # Transcript-derived JSON passes the same sanitizer as its
                 # siblings execution_log_json / tool_calls_json above — the
                 # leaf's charset whitelist is the primary control, this is the
@@ -3521,9 +3579,9 @@ class TaskExecutionService:
                     turn_integrity_json = sanitize_execution_log(turn_integrity_json)
             except Exception as e:  # noqa: BLE001
                 logger.error(
-                    f"[TaskExecService] turn-integrity derivation failed for {eid}: {e}"
+                    f"[TaskExecService] turn-integrity serialization failed for {eid}: {e}"
                 )
-                turn_integrity_json, killed_notice = None, None
+                turn_integrity_json = None
             if killed_notice:
                 sanitized_resp = (
                     f"{killed_notice}\n\n{sanitized_resp}"
@@ -3637,6 +3695,9 @@ class TaskExecutionService:
                 status="success",
                 summary_or_error=sanitized_resp,
             )
+            # #4281: decide the creator's alert again, from their LIVE schedules,
+            # so a run that ends after its schedule was disabled files nothing.
+            schedule_tier_alerts.after_run(agent_name, restricted_rating)
 
             return TaskExecutionResult(
                 execution_id=eid or "",
@@ -3728,6 +3789,8 @@ class TaskExecutionService:
                     tool_calls=salvage_tool_calls_json,
                     claude_session_id=salvage_session_id,
                     retry_count=envelope.retry_count or None,
+                    # #4281: None (an owner-tier or non-schedule run) keeps the column.
+                    turn_integrity=_restricted_turn_json(eid, restricted_turn),
                     completed_at=envelope.completed_at,  # #3589
                 ),
             )
@@ -3805,6 +3868,8 @@ class TaskExecutionService:
                 status=str(getattr(envelope.status, "value", envelope.status)),
                 summary_or_error=envelope.error,
             )
+            # #4281: as on the success branch.
+            schedule_tier_alerts.after_run(agent_name, restricted_rating)
 
         return TaskExecutionResult(
             execution_id=eid or "",

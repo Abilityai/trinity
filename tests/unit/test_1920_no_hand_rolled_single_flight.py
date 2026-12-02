@@ -96,6 +96,9 @@ _ALLOWED = {
     "services/fleet_image_service.py": "fleetimage:leader — leader lease, stable cross-cycle worker id, the "
     "monitoring shape (#4483)",
     "services/canary_service.py": "canary:leader — Lua-CAD leader lease, the 8th shape (#1881)",
+    "services/queue_stall_service.py": "queuestall:leader — the queue-stall monitor's leader lease (#4635), the "
+    "canary's Lua renew/release over a stable per-worker id. NOT adoptable: SingleFlightLock mints a unique token "
+    "per acquire, so a lease could never recognise — and therefore never renew — its own grant across ticks",
     "services/sync_health_service.py": "synchealth:leader — leader lease in the #1464 monitoring shape (#2742). NOT adoptable: SingleFlightLock mints a unique token per acquire, so a lease could never recognise — and therefore never refresh — its own grant across cycles; a stable per-worker id is kept for exactly that",
     "services/subscription_recovery_service.py": "subscription:recovery:leader — leader lease in the #1464 monitoring shape (#447). NOT adoptable: SingleFlightLock mints a UNIQUE token per acquire, so a lease could never recognise — and therefore never refresh — its own grant across cycles; this one keeps a stable per-worker id for exactly that",
     # --- pre-#1920 hand-rolled single-flight locks NOT in this issue's scope ---
@@ -126,7 +129,9 @@ _ALLOWED = {
     "services/event_dispatch_service.py": "trinity:evt_fires:{source}:{subscriber}:alerted once-per-window alert "
     "flag (#2973) — a once-guard, not a mutex: no release, no token, TTL-expiry with the budget window only",
     "services/caller_wake_service.py": "{wake budget key}:alerted once-per-window 'wakes capped' notification "
-    "marker (#4357) — a once-guard, not a mutex: no release, no token, TTL-expiry with the wake window only",
+    "marker (#4357) — a once-guard, not a mutex: no release, no token, TTL-expiry with the wake window only; "
+    "and trinity:wake_missed:{caller} put back when its delivery was cancelled (#4538) — a parked-ending marker, "
+    "not a lock: NX only so a newer parked ending wins",
     "services/chat_execution_service.py": "terminate_audit:{agent}:{execution_id} audit-row DEDUP claim (#4475) — "
     "a once-guard, not a mutex: nothing waits on or renews it, it expires after 24 h, and it is deleted only when "
     "the audit write fails so a repeat terminate can record the turn. Fails OPEN by design (a duplicate audit "

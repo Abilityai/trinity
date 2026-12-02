@@ -77,6 +77,7 @@ MACHINE_ROW_KEYS = frozenset({
     "raised_by", "channel", "to_role", "proposal", "supersedes_expired",
     "replaces", "replaced_by",  # #3247
     "wake_state",  # abilityai/trinity-enterprise#1108 AC #4 — pending (agent not yet woken) | woken | None
+    "first_raised_at", "raise_count",  # abilityai/trinity-enterprise#1367 — a re-raised alert's history
     "aging", "aged_since",
     "subject", "last_seen_at",
 })
@@ -857,6 +858,7 @@ _OPS_RECEIVERS = frozenset({"_operator_queue_ops", "_queue_mention_ops", *_OPS_C
 #: accessor fails `test_every_queue_accessor_is_placed` until it is one or the other.
 _ROW_ACCESSORS = frozenset({
     "get_operator_queue_item", "get_operator_queue_item_for_agent_by_request_id",
+    "get_operator_queue_items_by_ids",   # #4671: the batch form of the first — same rows
     "list_operator_queue_items", "list_operator_queue_items_walk",
     "list_pending_operator_queue_asks", "list_recent_operator_queue_endings",
     "list_expired_operator_queue_proposals", "list_pending_operator_queue_proposals",
@@ -876,6 +878,8 @@ _ROW_ACCESSORS = frozenset({
     # abilityai/trinity-enterprise#1108 AC #4: the agent's own answered asks whose
     # wake is still owed — re-dispatched into its own turn on start.
     "list_operator_queue_pending_wakes",
+    # #4635: one platform emitter's own pending alerts, by subject prefix.
+    "list_pending_operator_queue_by_subject_prefix",
 })
 _NON_ROW_ACCESSORS = frozenset({
     "create_operator_queue_item", "create_operator_queue_item_with_outcome",   # ids (test_1677)
@@ -929,6 +933,11 @@ _ROW_READERS = {
                     "with no content — id, agent, kind, status, created_at, chat id and the reason enum, "
                     "never a title, question, options or context — shown only to the chat's owner "
                     "(`get_portal_session`, then the roster)"),
+    (_PORTAL_ASKS, "_prefetch"): (
+        "internal", "#4671: the asks a page's rows link to (`replaces` / `replaced_by`), read in one "
+                    "query to answer `_linked_request_id`'s per-row read for the rest of the request; "
+                    "the rows are returned to nobody here — what leaves is still only what "
+                    "`_linked_request_id` decides, a request_id its addressee could already see"),
     (_PORTAL_ASKS, "_owned_ask"): (
         "addressee", "the viewer's own ask (`_is_addressed_to`, visible kinds, then the roster — or, for "
                      "the reserved reach family the gate raised about them, trinity-enterprise#981, or an "
@@ -940,8 +949,8 @@ _ROW_READERS = {
         "addressee", "the discussion link on the viewer's own ask, after `_owned_ask`"),
     (_PORTAL_ASKS, "discussion_context_line"): (
         "agent", "the line a discussion chat carries to the agent: the viewer's own ask's request_id, "
-                 "kind, status, title and options, never its question or answer (a gate card's title "
-                 "names no person)"),
+                 "kind, status, title and options — plus question and proposal only for an agent-raised "
+                 "ask (#4781) — never the answer (a gate card's title names no person)"),
     (_PORTAL_ASKS, "list_asks_page"): (
         "addressee", "the Workspace inbox: addressed to the viewer in SQL, before the limit; the roster "
                      "set OR the reserved reach family the gate raised about them (trinity-enterprise#981) "
@@ -1017,9 +1026,14 @@ _ROW_READERS = {
     (_ALERTS, "clear"): ("internal", "ends a condition's pending row (#3246); returns a count"),
     (_ALERTS, "observe"): ("internal", "records a reading on a condition's row (#3246); returns an outcome"),
     (_ALERTS, "reconcile"): ("internal", "ends the rows whose condition cleared (#3246); returns a count"),
-    (_STALL, "_agents_with_pending_alerts"): (
-        "internal", "the agents whose stall row outlived its stalled head (#4257): the subject "
-                    "prefix and `agent_name` only, and a list of agent names is all that leaves"),
+    (_STALL, "_pending_alerts"): (
+        "internal", "the stall monitor's own pending rows (#4257, #4635): read to end the row "
+                    "of an agent whose queue drained and to compare a reading's priority with "
+                    "the row's; agent names and a priority decide, nothing leaves"),
+    ("services/managed_hooks_check_service.py", "_pending_named"): (
+        "internal", "the managed-hooks check's own pending alert (#4778): the agent names in its "
+                    "`context.agents` decide which silent agent holds the alert, and go only "
+                    "into the same alert's next reading"),
     (_PROMPT, "_resolve_ended_asks"): (
         "agent", "the agent's own ended asks for its prompt: reserved prefixes excluded in SQL"),
     (_PROMPT, "_resolve_pending_asks"): (
