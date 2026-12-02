@@ -93,7 +93,31 @@
 - **Status**: 🚧 In progress
 - **What**: once the instance is closed (Tailscale only), the person's own agent (Claude Code or any MCP client on a machine with Tailscale) connects with `/trinity:connect` through the existing `local-move` card, offered by the closed door as "Connect your own agent". On a public self-serve instance the same card recommends making it private first and still carries its outside-access step.
 - **The switch**: External MCP access comes on while the door is closed and goes off before a reopen; the instance only ever undoes a write it made itself (`mcp_external_access_set_by`). An admin's choice always stands: their PUT makes the switch theirs, an explicit `MCP_EXTERNAL_ACCESS` value (`false` too) is never overridden, and every Clear while the door is closed (of the feature's value, or after their own off) leaves a decline the feature respects until they turn it on by hand. Every on, heal and off is one serialized step with the admin's typed PUT and Clear (one transaction under a lock all workers and the background check share), so no read or write lands between the mark and the switch. The instance's own close (only the instance closes the door; the console can only reopen) leaves a local trace while it is still `closing`, so the feature follows the switch from then on; before the admin's typed PUT or Clear, and only while it follows the switch, it reads its own source first (bounded at 3 s, the admin named on any change it causes), so a close that finished while nobody was looking is known and the Clear is a decline there too, while a never-closed or reopened instance makes no gateway call; the reopen hold sits beside the mark's role and never replaces it. Neither key can be written or deleted through the generic settings catch-all. While access is on because of this feature, the instance checks the record about once a minute and turns it off once the door is no longer closed, so a reopen from the console needs nobody on a page. Each of the feature's own writes is audit-logged, and Settings → MCP Keys says private access set it.
-- **Not yet**: the assistant over MCP (asking it from the person's own agent) is a later step on the same issue.
+- **Not yet**: the assistant over MCP (asking it from the person's own agent) is 16.5.1f (trinity-enterprise#1424).
+#### 16.5.1f The Owner's Agent Asks the Assistant over MCP (trinity-enterprise#1424)
+- **Status**: 🚧 In progress
+- **What**: once the instance is closed, the owner's own agent can ask the instance's assistant through one MCP tool, `ask_trinity_assistant`. Since trinity-enterprise#1427 the assistant carries out what the agent asks, with a daily code for big changes (below).
+- **Who**: only the owner's own user-scoped key, and only while the instance is private. Every other key, and every key on a public or non-self-serve instance, gets the same answer as before.
+- **One allowance**: the agent's turns draw on the panel's allowance. The panel header says how many the agent used, and a spent allowance is said plainly to the agent. A turn still working when the tool hands back is resumed with the `conversation_id` and no message, which uses no message.
+- **Carrying out changes (trinity-enterprise#1427)**: the agent's turn now carries out what it asks, and the "Waiting for you" inbox is gone. Every MCP tool has one class in the instance's own map (an unmarked tool counts as big):
+  - **read** runs as before;
+  - **small** runs at once;
+  - **big** runs only within a day the person opened with a code;
+  - **person-only** never runs: terms, account, subscription and payment, the door, and every secret value.
+
+  Big changes are creating, deleting or building agents, starting another agent's work on free text (creating or changing a schedule, and waking a project's steward, included), sending a message, anything that leaves the instance or widens who can reach in, pulling code into agents, overwriting a workspace, and every change that cannot be undone.
+
+  **The code**: with no day open, a big change changes nothing. The instance holds it exactly as asked and mails one code through Trinity's relay only. The mail goes to the address the instance was claimed with, with the subject "Approve big changes by your agent". The code:
+  - is eight letters, written ABCD-EFGH;
+  - works once, for 15 minutes, with 5 tries;
+  - is refused unchecked when it has six digits.
+
+  The mail names the change by one of the gateway's fixed actions, and its target only when that is an agent's name. It never names a design, and the instance and the gateway both keep six digits in a row out of its target and key name.
+
+  The agent passes the code in the `code` field. The held change then runs, and big changes by that key need no code for 24 hours. That conversation is then report-only: the instance drives the gateway's reply to the end (`final`), sends back every tool call in it, and every later continue with no code, as not run, and acts on no card. A new message from the agent is its own request and runs as usual. The day ends at a reopen, even if the door is closed again, when the key is revoked, and at any write of External MCP access in Settings (on, off or Clear), for every key. A write made while Redis cannot be reached still ends every day. Each ending, and a day that runs out its 24 hours, has an audit row. Code mails are capped at 3 a day and are never counted against sign-in mail.
+
+  **Where the code never appears**: no reply, log, audit row or gateway conversation. Every change carried out has an audit row naming the key, the conversation and whether a day was open. An agent that can read the admin's mailbox makes the code prove nothing.
+- **Tests**: `src/mcp-server/src/tools/assistant.test.ts`. The gate, the class map, the code and the day are tested in the enterprise module (`test_1427_agent_carries_out.py`). The code mail and its cap are tested in the gateway.
 #### 16.5.1b First-Run Overlay (trinity-enterprise#581, epic ent#54)
 - **Status**: 🚧 In progress
 - **Problem**: five first-run surfaces from five issues (hardening guide #2380, front desk ent#319, activation checklist ent#238, finish-setup card #2381/ent#437, onboarding wizard ent#52) rendered inline in the Dashboard flow. #2380 stopped them stacking, but each still reflowed the page and dismissing one revealed the next — four dismissals deep on a fresh droplet.
