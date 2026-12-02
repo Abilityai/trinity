@@ -3306,8 +3306,10 @@ let asksTimer = null
 // Workspace pays nothing (#3058's landing cost is untouched).
 // trinity-enterprise#1226: past the fast phase, keep one quiet read a minute
 // up to `SETUP_SLOW_POLL_CEILING_MS`, so a failure filed after the fast phase
-// still turns the line to "the team has been told". It reads nothing while the
-// roster says stalled (the answer it waits for) and ends when the flag clears
+// still turns the line to "the team has been told". It keeps reading while the
+// roster says stalled, because the platform retries a failed set-up once its
+// cause clears (trinity-enterprise#1430) and the open page must see that success; it ends when
+// the flag clears
 // or the window closes. The two phases never run together, so they share one
 // timer.
 const SETUP_POLL_MS = 3000
@@ -3350,11 +3352,8 @@ function tickSlowSetupPoll() {
     stopSetupPoll()
     return
   }
-  // The one stalled guard: while the roster says stalled there is nothing to
-  // wait for, so nothing is read. The timer keeps its place, so a roster that
-  // turns un-stalled again (a re-acceptance, whose row belongs to the earlier
-  // one) is read again within a minute and a new failure still reaches the page.
-  if (store.agentSetupStalled) return
+  // Stalled is not an end state: a retried set-up can still finish, and a
+  // re-acceptance can clear it, so the slow phase reads on either way.
   refreshSetupRoster()
 }
 

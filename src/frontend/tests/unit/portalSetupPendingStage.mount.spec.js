@@ -14,8 +14,9 @@
  * roster once a minute, up to 30 minutes, so a failure filed after the fast
  * poll ended still reaches the page. When the roster says the set-up is
  * stalled (the team has been told), the line says so at once and the slow
- * poll reads nothing while that holds; otherwise the overdue line promises
- * nothing.
+ * poll keeps reading, so a set-up the platform retries and finishes later
+ * clears the line on the open page; otherwise the overdue line promises
+ * nothing. Only one roster read is ever in flight.
  *
  * `Portal.vue` mounted for real (shallow — the harness of
  * `portalAgentLandingStage.mount.spec.js`).
@@ -210,37 +211,62 @@ describe('trinity-enterprise#1226 stalled, and the slow poll', () => {
     expect(store.agentSetupStalled).toBe(true)
     expect(stageLine(w).text()).toBe("We couldn't set up your assistant yet — the team has been told.")
     expect(sidebarProps(w).props('setupStalled')).toBe(true)
-    // …and the poll stops.
+    // …and the slow poll keeps its pace: one read a minute, never the full fetch.
     const settled = store.refreshRoster.mock.calls.length
-    await vi.advanceTimersByTimeAsync(10 * MIN)
-    expect(store.refreshRoster.mock.calls.length).toBe(settled)
+    await vi.advanceTimersByTimeAsync(5 * MIN)
+    expect(store.refreshRoster.mock.calls.length - settled).toBe(5)
     expect(store.fetchRoster).toHaveBeenCalledTimes(1)
   })
 
-  it('reads nothing while stalled, and reads again once the roster is no longer stalled', async () => {
-    // A re-acceptance: the row filed for the earlier one no longer counts, so
-    // another read (the share event, the progress watcher) turns stalled off
-    // while the member still waits. A failure filed for the new acceptance
-    // must still reach the open page.
-    const state = { stalled: true }
-    const w = await boot({ refresh: async () => { store.agentSetupStalled = state.stalled } })
+  it('keeps reading while stalled, so a set-up retried and finished later clears the line', async () => {
+    // trinity-enterprise#1430 retries a failed set-up once its cause clears.
+    // The open page learns it from its own poll, with no other trigger.
+    const state = { pending: true, stalled: true }
+    const w = await boot({
+      stalled: true,
+      refresh: async () => {
+        store.agentSetupPending = state.pending
+        store.agentSetupStalled = state.stalled
+      },
+    })
+    expect(stageLine(w).text()).toBe("We couldn't set up your assistant yet — the team has been told.")
     await vi.advanceTimersByTimeAsync(3 * MIN + 1000)
     const fast = store.refreshRoster.mock.calls.length
     await vi.advanceTimersByTimeAsync(5 * MIN)
-    expect(store.refreshRoster.mock.calls.length).toBe(fast)
+    expect(store.refreshRoster.mock.calls.length - fast).toBe(5)
+    expect(stageLine(w).text()).toBe("We couldn't set up your assistant yet — the team has been told.")
+    // The retry succeeds at minute 8.
+    state.pending = false
     state.stalled = false
-    store.agentSetupStalled = false
+    await vi.advanceTimersByTimeAsync(MIN)
+    await flushPromises()
+    expect(stageLine(w).exists()).toBe(false)
+    const settled = store.refreshRoster.mock.calls.length
+    await vi.advanceTimersByTimeAsync(5 * MIN)
+    expect(store.refreshRoster.mock.calls.length).toBe(settled)
+  })
+
+  it('a re-acceptance that clears stalled shows the overdue line, and a new failure still reaches the page', async () => {
+    const state = { stalled: true }
+    const w = await boot({ stalled: true, refresh: async () => { store.agentSetupStalled = state.stalled } })
+    await vi.advanceTimersByTimeAsync(3 * MIN + 1000)
+    state.stalled = false
+    await vi.advanceTimersByTimeAsync(MIN)
     await flushPromises()
     expect(stageLine(w).text()).toBe('This is taking longer than usual.')
-    await vi.advanceTimersByTimeAsync(MIN)
-    expect(store.refreshRoster.mock.calls.length).toBe(fast + 1)
     state.stalled = true // the new acceptance's failure is filed
     await vi.advanceTimersByTimeAsync(MIN)
     await flushPromises()
     expect(stageLine(w).text()).toBe("We couldn't set up your assistant yet — the team has been told.")
-    const settled = store.refreshRoster.mock.calls.length
-    await vi.advanceTimersByTimeAsync(5 * MIN)
-    expect(store.refreshRoster.mock.calls.length).toBe(settled)
+  })
+
+  it('only one roster read is in flight, in both phases: a read that never answers holds the next', async () => {
+    let calls = 0
+    await boot({ refresh: () => { calls += 1; return new Promise(() => {}) } })
+    await vi.advanceTimersByTimeAsync(30000) // ten fast ticks
+    expect(calls).toBe(1)
+    await vi.advanceTimersByTimeAsync(5 * MIN) // into the slow phase
+    expect(calls).toBe(1)
   })
 
   it("the phone drawer's sidebar says the same as the stage", async () => {
