@@ -101,11 +101,8 @@ def _local_create(crud, monkeypatch, tmp_path, template, **config_kw):
 
 
 def _validated(crud, config):
-    """The two checks `create_agent_internal` runs once the template is resolved."""
-    crud.validate_runtime(config.runtime)
-    if config.runtime:
-        config.runtime = config.runtime.lower()
-    crud.validate_runtime_model(config.runtime, config.runtime_model)
+    """The check `create_agent_internal` runs once the template is resolved."""
+    crud._check_runtime(config)
     return config
 
 
@@ -239,16 +236,66 @@ def test_an_invalid_runtime_from_github_is_refused_like_a_local_one(
     from fastapi import HTTPException
 
     crud = _crud()
-    from_github, _ = _github_create(crud, monkeypatch, template)
-    from_local, _ = _local_create(crud, monkeypatch, tmp_path, template)
-
     with pytest.raises(HTTPException) as github_refusal:
-        _validated(crud, from_github)
+        _github_create(crud, monkeypatch, template)
+    from_local, _ = _local_create(crud, monkeypatch, tmp_path, template)
     with pytest.raises(HTTPException) as local_refusal:
         _validated(crud, from_local)
 
     assert github_refusal.value.status_code == local_refusal.value.status_code == 400
     assert github_refusal.value.detail == local_refusal.value.detail
+
+
+@pytest.mark.parametrize("template", [
+    {"runtime": {"type": "gemni-cli"}},
+    {"runtime": {"type": "opencode", "model": "qwen3.6"}},
+])
+@pytest.mark.parametrize("fork", [False, True])
+def test_a_bad_github_runtime_is_refused_before_anything_is_reserved(
+    db_backend, monkeypatch, template, fork,  # noqa: F811
+):
+    """Through `create_agent_internal`. The 400 used to come after the fork and
+    the `agent_git_config` reservation, before the rollback handles exist: the
+    row stayed, and the next create under that name failed on it."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from fastapi import HTTPException
+    from models import ForkToOwnRequest
+
+    crud = _crud()
+    for name in ("_apply_ephemeral_pregates", "_check_name_availability", "clear_agent_breakers",
+                 "_enforce_role_quota", "validate_base_image"):
+        monkeypatch.setattr(crud, name, lambda *a, **k: None)
+    monkeypatch.setattr(crud.template_source_policy, "enforce", AsyncMock())
+    monkeypatch.setattr(crud, "_guard_leftover_workspace_volume", AsyncMock())
+    monkeypatch.setattr(crud, "_validate_github_access", AsyncMock())
+    monkeypatch.setattr(
+        crud, "_resolve_github_repo_and_pat",
+        lambda *a, **k: (None, "owner/repo", "pat", "per_user"),
+    )
+    monkeypatch.setattr(
+        crud, "fetch_template_metadata_result_for_create",
+        lambda repo, pat=None, ref=None: (template, None),
+    )
+    forked = AsyncMock(side_effect=AssertionError("the template was forked"))
+    monkeypatch.setattr(crud, "fork_template_to_own_repo", forked)
+    monkeypatch.setattr(crud, "_apply_fork_to_own", AsyncMock(wraps=crud._apply_fork_to_own))
+    reserve = AsyncMock(return_value=("id", "branch"))
+    monkeypatch.setattr(crud.git_service, "reserve_and_generate_instance_id", reserve)
+    created = MagicMock()
+    monkeypatch.setattr(crud.db, "create_git_config", created)
+
+    extra = {"fork_to_own": ForkToOwnRequest(destination_repo="owner/mine", github_pat="pat")} if fork else {}
+    config = _config(template="github:owner/repo", **extra)
+    with pytest.raises(HTTPException) as refusal:
+        asyncio.run(crud.create_agent_internal(config, _user(), None))
+
+    assert refusal.value.status_code == 400
+    assert "untime" in str(refusal.value.detail) or "model" in str(refusal.value.detail)
+    crud._apply_fork_to_own.assert_not_awaited()
+    forked.assert_not_awaited()
+    reserve.assert_not_awaited()
+    created.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
