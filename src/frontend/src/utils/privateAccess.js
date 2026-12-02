@@ -1,0 +1,169 @@
+/**
+ * Private access for a self-serve instance (trinity-enterprise#1420).
+ *
+ * The person makes the instance answer only over Tailscale. The record of where
+ * that stands lives on Trinity's gateway; the instance reads it on every call
+ * and the page shows only what it read (`GET /api/enterprise/assistant/private-access`).
+ * Everything here turns that record into words. Nothing here keeps a state.
+ */
+
+/** "Offered and answered" is kept in this browser: a "Not now" never comes back. */
+export const PRIVATE_OFFER_KEY = 'trinity-assistant-private-offer'
+
+export function privateOfferAnswered() {
+  try {
+    return Boolean(localStorage.getItem(PRIVATE_OFFER_KEY))
+  } catch {
+    return true      // storage refused: never offer again and again
+  }
+}
+export function markPrivateOffer(answer) {
+  try {
+    localStorage.setItem(PRIVATE_OFFER_KEY, answer)
+  } catch { /* it may be offered once more; harmless */ }
+}
+
+export const OFFER_LABEL = 'Make this instance private. Recommended.'
+export const OFFER_NOTE = 'Recommended, unless you want your agents reachable from chat apps or webhooks today.'
+export const MARK = 'Private: Tailscale only'
+
+/** What closing changes and what stops, in three lines, said before the person confirms. */
+export const COSTS = [
+  'Only your devices with Tailscale on can open this instance, your phone included. A free Tailscale account is enough.',
+  'Anything that calls it from the internet stops: Slack, Telegram and WhatsApp connections, webhooks, public chat links, outside MCP clients and other companies\' agents.',
+  'The assistant, model calls, mail and scheduled runs keep working. You can reopen it to the internet in Settings.',
+]
+
+export const TAILSCALE_DOWNLOAD = 'https://tailscale.com/download'
+
+const NAMES = { chat: ['chat connection', 'chat connections'], webhooks: ['webhook', 'webhooks'], public_links: ['public chat link', 'public chat links'] }
+
+/** The warning when something here uses the public door now, or '' when nothing does. */
+export function inUseWarning(inUse = []) {
+  const parts = (inUse || []).filter((u) => NAMES[u?.kind] && u.count > 0)
+    .map((u) => `${u.count} ${NAMES[u.kind][u.count === 1 ? 0 : 1]}`)
+  if (!parts.length) return ''
+  const list = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`
+  const one = parts.length === 1 && parts[0].startsWith('1 ')
+  return `In use here now: ${list}. ${one ? 'It stops' : 'They stop'} working when the public door closes.`
+}
+
+/** States in which the pool is doing something: the page reads the record again until it is done. */
+export const WORKING = ['asked', 'closing', 'reopening']
+
+/**
+ * The own-tailnet method (trinity-enterprise#1456): the instance joins the person's own Tailscale
+ * tailnet from a sign-in link it makes itself. `record.switch` is the host's answer: waiting (the
+ * link is out), joined (with the instance's address on their tailnet), join_failed, left, error.
+ */
+export const OWN_TAILNET = 'own_tailnet'
+export function ownTailnet(record) {
+  return record?.method === OWN_TAILNET
+}
+export function switchState(record) {
+  return ownTailnet(record) ? record?.switch?.state || '' : ''
+}
+/** The instance's address on the person's tailnet, once it has joined; '' before. */
+export function tailnetAddress(record) {
+  const url = switchState(record) === 'joined' ? String(record.switch.url || '') : ''
+  return url.startsWith('https://') ? url : ''
+}
+/** Whether the page keeps reading the record: the pool is working, or the sign-in link waits to be used. */
+export function stillMoving(record) {
+  return WORKING.includes(record?.state) || switchState(record) === 'waiting'
+}
+const ON_RECORD = ['not_asked', 'asked', 'invited', 'accepted', 'proven', 'closing', 'closed', 'reopening']
+
+/** Whether there is anything to show: offered, or a door already closed (reopen works with the switch off). */
+export function shown(record) {
+  if (!record || !ON_RECORD.includes(record.state)) return false
+  return record.available === true || ['closing', 'closed', 'reopening'].includes(record.state)
+}
+
+/** Whether the "Make it private" offer stands: available and still public, not yet asked. */
+export function offerable(record) {
+  return record?.available === true && record.state === 'not_asked'
+}
+
+/** The close button is only ever live once the gateway records the proof. */
+export function canClose(record) {
+  return record?.available === true && record.state === 'proven'
+}
+
+export function isClosed(record) {
+  return record?.state === 'closed'
+}
+
+/**
+ * One line per step, from the record: install Tailscale, open the invitation,
+ * check my connection, close the public door. Each is
+ * `{ key, title, status, text }` with status done | current | waiting | todo.
+ */
+export function steps(record) {
+  const state = record?.state
+  const order = ['not_asked', 'asked', 'invited', 'accepted', 'proven', 'closing', 'closed']
+  const at = state === 'reopening' ? order.indexOf('closed') : order.indexOf(state)
+  const proven = at >= order.indexOf('proven')
+  const invited = at >= order.indexOf('invited')
+  // Taken, not merely read: a link read a moment ago is still the person's step now.
+  const read = proven || state === 'accepted'
+
+  const install = { key: 'install', title: 'Install Tailscale and sign in', status: proven ? 'done' : invited || state === 'asked' ? 'current' : 'todo',
+    text: proven ? '' : 'On each device you use. A free personal account is enough.' }
+  const invite = { key: 'invitation', title: 'Open your invitation',
+    status: read ? 'done' : state === 'asked' ? 'waiting' : invited ? 'current' : 'todo',
+    text: read ? '' : state === 'asked' ? 'Trinity is preparing your invitation. This takes under a minute.' : invited ? 'Shown once, here. Open it and accept, signed in to Tailscale.' : '' }
+  const check = { key: 'check', title: 'Check my connection', status: proven ? 'done' : invited ? 'current' : 'todo',
+    text: proven ? '' : invited ? 'With Tailscale on, open this instance through Tailscale in this browser, then press Check.' : '' }
+  const close = { key: 'close', title: 'Close the public door',
+    status: state === 'closed' ? 'done' : ['closing', 'reopening'].includes(state) ? 'waiting' : proven ? 'current' : 'todo',
+    text: state === 'closing' ? 'Closing. In about a minute this address works only with Tailscale on.'
+      : state === 'reopening' ? 'Reopening to the internet. This takes about a minute.'
+        : state === 'closed' ? MARK : '' }
+  if (ownTailnet(record)) ownTailnetWords(record, invite, check)
+  return [install, invite, check, close]
+}
+
+/** The invitation and check steps on the own-tailnet method: a sign-in link, then a new address. */
+function ownTailnetWords(record, invite, check) {
+  const state = record.state
+  const host = switchState(record)
+  const address = tailnetAddress(record)
+  const proven = ['proven', 'closing', 'closed', 'reopening'].includes(state)
+  const invited = state === 'invited' || state === 'accepted'
+  invite.title = 'Connect this instance to your tailnet'
+  if (proven || host === 'joined') {
+    invite.status = 'done'
+    invite.text = ''
+  } else if (state === 'asked' || (invited && !host)) {
+    invite.status = 'waiting'
+    invite.text = 'Trinity is preparing your Tailscale sign-in link. This takes a few seconds.'
+  } else if (host === 'waiting') {
+    invite.status = 'current'
+    invite.text = 'Open the link, sign in to your own Tailscale account and press Connect. It works for 30 minutes.'
+  } else if (invited) {
+    invite.status = 'current'
+    invite.text = 'The sign-in link was not used in time.'
+  }
+  if (!proven) {
+    check.status = address ? 'current' : 'todo'
+    check.text = address
+      ? 'With Tailscale on, open this instance at its new address in this browser, sign in there and press Check. The first visit can take 10 to 20 seconds.'
+      : ''
+  }
+}
+
+/** A failed pool step, in words, from the record's `reason`; '' when none. */
+export function failedWords(record) {
+  if (!record?.reason) return ''
+  const what = { not_asked: 'Preparing the invitation', proven: 'Closing the public door', closed: 'Reopening' }[record.state]
+  return `${what || 'The last step'} did not finish: ${String(record.reason).slice(0, 200)}. You can try again.`
+}
+
+/** What the assistant is told about it, in plain words, so it says the same. */
+export function privateLine(record, what) {
+  const where = record?.state === 'closed' ? 'private (Tailscale only)'
+    : record?.state === 'proven' ? 'still public, with the person\'s Tailscale connection checked'
+      : record?.state ? `still public (private access: ${record.state.replace('_', ' ')})` : 'public'
+  return `${what} This instance is ${where}.`
+}

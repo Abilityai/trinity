@@ -1483,7 +1483,7 @@ _ALLOWED: Tuple[_Allowed, ...] = (
     ),
     _Allowed(
         _BE + "services/chat_execution_service.py", "_apply_sub003_autoswitch",
-        "ChatDispatchError", frozenset({"agent_status_code", "error_msg"}),
+        "ChatDispatchError", frozenset({"agent_status_code", "error_msg", "response"}),
         "The sync chat failure: `error_msg` is `_parse_agent_http_error`'s, the "
         "agent's own error detail from its answer (credential-scrubbed, ent#279, and "
         "capped) or `HTTP error: <class>`, never httpx's text. It is the turn's "
@@ -1491,8 +1491,12 @@ _ALLOWED: Tuple[_Allowed, ...] = (
         "consumers read it (#2889). The agent server's chat and task 5xx are "
         "platform text, which this guard checks in that tree; an agent still on a "
         "base image from before #4293 answers `Execution error: <exception text>` "
-        "here until it is recreated (named in #4284's PR).",
-        count=5,
+        "here until it is recreated (named in #4284's PR). `response` (trinity-"
+        "enterprise#978) is the agent's answer, read only for its typed "
+        "`error_code`; it is never rendered. The sixth site, the 502 for a turn "
+        "check that could not ask the platform, answers fixed words; only its "
+        "`X-Trinity-Error-Code` header (an enum value) is derived from the answer.",
+        count=6,
     ),
     _Allowed(
         _BE + "services/chat_execution_service.py", "_finalize_budget_exhausted",
@@ -1588,15 +1592,6 @@ _ALLOWED: Tuple[_Allowed, ...] = (
         "The preview's per-member row, also apply's `template_unresolvable` blocker "
         "(a 409/503 body). " + _FAILURE_REASON,
         no_exception_text=_FAILURE_REASON_CLASSES,
-    ),
-    # --- held unedited --------------------------------------------------------
-    _Allowed(
-        _BE + "routers/slack.py", "connect_slack", "HTTPException", frozenset({"e"}),
-        "routers/slack.py stays unchanged until after 2026-11-19, so the "
-        "code-scanning dismissals reviewed against its current source stay valid "
-        "until then. Fix it the #1917 way after that date and drop this entry "
-        "(abilityai/trinity#4339).",
-        expires=datetime.date(2026, 11, 19),
     ),
 )
 
@@ -2217,10 +2212,22 @@ def test_a_pin_covers_only_its_construction():
                                             strict=False)
 
 
-def test_the_slack_hold_ends_after_2026_11_19():
-    assert _expired_holds(datetime.date(2026, 11, 19)) == []
-    assert _expired_holds(datetime.date(2026, 11, 20)) == [
-        "src/backend/routers/slack.py connect_slack: held until 2026-11-19"]
+def test_a_hold_stands_through_its_date_and_ends_the_day_after(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # No real entry is held (the slack hold ended with abilityai/trinity#4339),
+    # so the expiry check is pinned on a synthetic one: `>` vs `>=` decides
+    # which day the guard turns red.
+    held = _Allowed(
+        _BE + "routers/sample.py", "f", "HTTPException", frozenset({"e"}),
+        "A synthetic hold, so the expiry check stays pinned while no real entry "
+        "carries a date.",
+        expires=datetime.date(2030, 1, 1),
+    )
+    monkeypatch.setitem(_expired_holds.__globals__, "_ALLOWED", (held,))
+    assert _expired_holds(datetime.date(2030, 1, 1)) == []
+    assert _expired_holds(datetime.date(2030, 1, 2)) == [
+        "src/backend/routers/sample.py f: held until 2030-01-01"]
 
 
 # ---------------------------------------------------------------------------

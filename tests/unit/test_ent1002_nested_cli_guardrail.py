@@ -4,8 +4,9 @@ refuses a nested coding-agent CLI.
 
 The in-container skill check takes the run's identity from the parent claude's
 launch environment, and a `/<skill>` prompt expands in a nested session with no
-tool call at all. So on an agent with gates, starting `claude`, `codex` or
-`gemini` from Bash is refused. An agent with no gates keeps the old behaviour:
+tool call at all. So on an agent with gates, starting `claude`, `codex`,
+`gemini` or `opencode` from Bash is refused (`opencode` since
+trinity-enterprise#1382: the binary ships in every image). An agent with no gates keeps the old behaviour:
 the rows live under their own key and apply only with the root-owned marker
 `/opt/trinity/skill-gates-active`.
 
@@ -60,17 +61,24 @@ def _run(tmp_path: Path, command: str, *, gated: bool) -> subprocess.CompletedPr
 
 # --- the hook: gated agents only -------------------------------------------
 
-def test_a_nested_cli_is_refused_on_an_agent_with_gates(tmp_path):
-    result = _run(tmp_path, 'claude -p "hello"', gated=True)
+_ONE_PER_CLI = ('claude -p "hello"', 'codex exec "hello"', 'gemini -p "hello"', 'opencode run "hello"')
+
+
+@pytest.mark.parametrize("command", _ONE_PER_CLI)
+def test_a_nested_cli_is_refused_on_an_agent_with_gates(tmp_path, command):
+    result = _run(tmp_path, command, gated=True)
     assert result.returncode == 2, result.stderr
     assert "coding-agent CLI" in result.stderr
     [event] = H.log_events(tmp_path)
     assert event["event"] == "deny" and event["tool"] == "Bash"
-    assert event["command_prefix"] == 'claude -p "hello"'
+    assert event["command_prefix"] == command
 
 
-def test_a_nested_cli_still_runs_on_an_agent_with_no_gates(tmp_path):
-    result = _run(tmp_path, 'claude -p "hello"', gated=False)
+@pytest.mark.parametrize("command", _ONE_PER_CLI)
+def test_a_nested_cli_still_runs_on_an_agent_with_no_gates(tmp_path, command):
+    """The feature off: an agent whose gates were never set keeps every CLI,
+    `opencode` included (trinity-enterprise#1382)."""
+    result = _run(tmp_path, command, gated=False)
     assert result.returncode == 0, result.stderr
     assert H.log_events(tmp_path) == []
 
@@ -93,6 +101,7 @@ def test_the_rows_are_not_in_the_unconditional_list():
 
 def test_the_refusal_tells_the_model_what_to_use_instead():
     [row] = _BASELINE["gated_bash_deny"]
+    assert "(claude, codex, gemini, opencode)" in row["reason"]
     assert "gated skills" in row["reason"]
     assert "Agent subagent tool" in row["reason"]
     assert "chat_with_agent" in row["reason"]
@@ -183,6 +192,18 @@ def test_every_reader_names_the_one_marker(path, name):
     "claude mcp -p hi", "claude mcp list -p hi", "claude mcp --print hi", "claude mcp list --print hi",
     "claude plugin -p hi", "claude plugin list --print hi", "claude plugin marketplace list -p",
     "cd x && claude mcp list -p hi", "(claude mcp -p hi)",
+    # opencode (trinity-enterprise#1382): no `plugin` exception, since its
+    # `plugin <module>` installs a plugin; bare `opencode` starts the TUI
+    "opencode run x", "opencode", "opencode serve", "opencode plugin x", "/usr/local/bin/opencode run",
+    'sh -c "opencode run"', "env A=1 opencode", "sudo -u developer opencode serve",
+    "cd x && opencode run hi", "timeout 60 opencode run hi", "echo hi | opencode run",
+    # the npm package's own executable file is `bin/opencode.exe` on every platform
+    "opencode.exe run x", "/usr/local/lib/node_modules/opencode-ai/bin/opencode.exe run x",
+    "sudo opencode.exe serve",
+    # refused although they start no session: only --version, --help and mcp are
+    # exempt (as `claude -v` is refused); `-p` is opencode's --password, refused
+    # by the shared -p|--print scan. Pinned so a loosening is a decision.
+    "opencode -h", "opencode -v", "opencode models", "opencode auth list", "opencode mcp -p x",
 ])
 def test_refused(command):
     assert _refused(command), command
@@ -215,6 +236,9 @@ def test_refused(command):
     "echo 'run claude -p later'",
     # a variable in an inline script
     "python3 - <<EOF\nclaude = anthropic.Anthropic()\nEOF", "python3 - <<EOF\ngemini += 1\nEOF",
+    # opencode as a word, a path or a package (trinity-enterprise#1382)
+    "cd /opt/trinity/opencode", "ls ~/.tmp/opencode", 'echo "opencode run x"', "which opencode",
+    "grep -r opencode docs", "cat opencode.json", "cp opencode.exe.bak /tmp", "opencode.exe --version",
 ])
 def test_passes(command):
     assert not _refused(command), command
@@ -240,6 +264,8 @@ def test_known_limit_quoted_prose_at_a_command_position_is_refused_too(command):
     "echo 'claude -p hi' | sh", "eval 'claude -p hi'", "/usr/bin/env claude -p hi",
     "find . -exec claude -p {} \\;", "A=$(cat f) claude -p hi", '"$HOME/.local/bin/claude" -p hi',
     "timeout -s KILL 60 claude -p hi", "ls | xargs -I % claude -p %",
+    # The npm package name is not the binary's (trinity-enterprise#1382).
+    "npx opencode-ai run hi", "bun x opencode-ai run hi",
     # The price of letting `claude = x` pass as a variable in an inline script.
     "claude = -p hi",
     # Left out on purpose: inline code in a Markdown body written through a heredoc
@@ -275,6 +301,33 @@ def test_a_command_that_starts_no_session_passes(command):
     Every spelling here was run on CLI 2.1.281 against a stub that counts model
     calls; `test_refused` holds the ones that reached it."""
     assert not _refused(command), command
+
+
+# The OpenCode release the spellings below were run on. A test fails when the
+# image's pin moves; run each one again, then move this.
+_OPENCODE_EXEMPTION_VERIFIED = "1.18.32"
+
+
+@pytest.mark.parametrize("command", [
+    "opencode --version", "opencode --help", "opencode mcp list",
+    # a session-starting tail after the exempted word: each exits first
+    "opencode --version run x", "opencode --help run x", "opencode mcp list run x",
+    "opencode mcp --help run x", "opencode --version -- run x",
+])
+def test_opencode_exempted_forms_start_no_session(command):
+    """`opencode` shares the `--version`/`--help`/`mcp` exception
+    (trinity-enterprise#1382). Run on opencode-ai 1.18.32 against a stub model
+    that counts requests: each of these exited with zero model requests, while
+    `opencode run x` made them, so a tail cannot turn the exception into a session."""
+    assert not _refused(command), command
+
+
+def test_the_opencode_exemptions_were_run_on_the_pinned_binary():
+    dockerfile = (H.REPO / "docker" / "base-image" / "Dockerfile").read_text()
+    [pin] = re.findall(r"^ARG OPENCODE_VERSION=(\S+)$", dockerfile, re.M)
+    assert pin == _OPENCODE_EXEMPTION_VERIFIED, (
+        f"the image pins opencode {pin}: run test_opencode_exempted_forms_start_no_session's "
+        f"spellings on it, then move _OPENCODE_EXEMPTION_VERIFIED")
 
 
 # --- a hook that outlives its timeout lets the tool run ----------------------

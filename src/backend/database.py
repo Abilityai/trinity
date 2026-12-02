@@ -168,6 +168,7 @@ from db.canary import CanaryOperations
 from db.compatibility import CompatibilityOperations
 from db.metric_definitions import MetricDefinitionOperations
 from db.metric_points import MetricPointOperations
+from db.guardrail_events import GuardrailEventOperations
 from db.sync_state import SyncStateOperations
 from db.terms import TermsOperations  # trinity-enterprise#1107 terms acceptances
 from db.idempotency import IdempotencyOperations
@@ -1101,6 +1102,7 @@ class DatabaseManager:
         self._compatibility_ops = CompatibilityOperations()  # #668 agent compatibility
         self._metric_definition_ops = MetricDefinitionOperations()  # ent#477 metric registry
         self._metric_point_ops = MetricPointOperations()  # ent#478 recorded points
+        self._guardrail_event_ops = GuardrailEventOperations()  # ent#165 guardrail events
         self._sync_state_ops = SyncStateOperations()  # #389 sync health
         self._idempotency_ops = IdempotencyOperations()  # RELIABILITY-006, #525
         self._loop_ops = LoopOperations()  # #740 sequential agent loops
@@ -1119,8 +1121,16 @@ class DatabaseManager:
     def get_user_by_id(self, user_id: int):
         return self._user_ops.get_user_by_id(user_id)
 
+    def get_users_by_ids(self, user_ids):
+        return self._user_ops.get_users_by_ids(user_ids)
+
     def get_user_by_email(self, email: str):
         return self._user_ops.get_user_by_email(email)
+
+    def get_users_by_emails(self, emails):
+        # #4671: the batch form — one query, and it answers the per-email read
+        # for the rest of a `request_memo.scope()`.
+        return self._user_ops.get_users_by_emails(emails)
 
     def create_user(self, user_data: UserCreate):
         return self._user_ops.create_user(user_data)
@@ -1131,8 +1141,8 @@ class DatabaseManager:
     def update_last_login(self, username: str):
         return self._user_ops.update_last_login(username)
 
-    def update_user_password(self, username: str, hashed_password: str):
-        return self._user_ops.update_user_password(username, hashed_password)
+    def update_user_password(self, username: str, hashed_password: str, email: str = None):
+        return self._user_ops.update_user_password(username, hashed_password, email=email)
 
     def get_or_create_auth0_user(self, auth0_sub: str, email: str, name: str = None, picture: str = None):
         return self._user_ops.get_or_create_auth0_user(auth0_sub, email, name, picture)
@@ -1212,6 +1222,10 @@ class DatabaseManager:
 
     def get_agent_owner(self, agent_name: str):
         return self._agent_ops.get_agent_owner(agent_name)
+
+    def get_agent_owners(self, agent_names):
+        # #4671: the batch form of `get_agent_owner`.
+        return self._agent_ops.get_agent_owners(agent_names)
 
     def get_agents_by_owner(self, owner_username: str):
         return self._agent_ops.get_agents_by_owner(owner_username)
@@ -1339,6 +1353,10 @@ class DatabaseManager:
 
     def is_agent_shared_with_user(self, agent_name: str, username: str):
         return self._agent_ops.is_agent_shared_with_user(agent_name, username)
+
+    def agents_shared_with_user(self, agent_names, username: str):
+        # #4671: the batch form of `is_agent_shared_with_user`.
+        return self._agent_ops.agents_shared_with_user(agent_names, username)
 
     def can_user_share_agent(self, username: str, agent_name: str):
         return self._agent_ops.can_user_share_agent(username, agent_name)
@@ -1492,8 +1510,8 @@ class DatabaseManager:
     # Agent Guardrails (GUARD-001)
     # =========================================================================
 
-    def get_guardrails_config(self, agent_name: str) -> dict:
-        return self._agent_ops.get_guardrails_config(agent_name)
+    def get_guardrails_config(self, agent_name: str, strict: bool = False) -> dict:
+        return self._agent_ops.get_guardrails_config(agent_name, strict=strict)
 
     def set_guardrails_config(self, agent_name: str, config: dict = None) -> bool:
         return self._agent_ops.set_guardrails_config(agent_name, config)
@@ -1621,6 +1639,10 @@ class DatabaseManager:
 
     def get_execution_timeout(self, agent_name: str) -> int:
         return self._agent_ops.get_execution_timeout(agent_name)
+
+    def get_execution_timeouts(self, agent_names) -> dict:
+        # #4672: the batch form of `get_execution_timeout`.
+        return self._agent_ops.get_execution_timeouts(agent_names)
 
     def get_all_execution_timeouts(self) -> dict:
         return self._agent_ops.get_all_execution_timeouts()
@@ -1949,6 +1971,13 @@ class DatabaseManager:
     def purge_schedule(self, schedule_id: str):
         return self._schedule_ops.purge_schedule(schedule_id)
 
+    def reassign_schedule_creator(self, schedule_id: str, *, new_owner_id: int, expected_owner_id: int,
+                                  expected_updated_at, expected: dict, clear_delivery: bool):
+        """#4281: the take-over write (`db/schedules/crud.py`)."""
+        return self._schedule_ops.reassign_schedule_creator(
+            schedule_id, new_owner_id=new_owner_id, expected_owner_id=expected_owner_id,
+            expected_updated_at=expected_updated_at, expected=expected, clear_delivery=clear_delivery)
+
     def find_soft_deleted_schedules_past_retention(self, retention_days: int, limit: int = 5000):
         return self._schedule_ops.find_soft_deleted_schedules_past_retention(retention_days, limit)
 
@@ -1959,8 +1988,8 @@ class DatabaseManager:
         return self._schedule_ops.list_soft_deleted_schedules(agent_name, limit)
 
     # Webhook token management (WEBHOOK-001, #291)
-    def generate_webhook_token(self, schedule_id: str):
-        return self._schedule_ops.generate_webhook_token(schedule_id)
+    def generate_webhook_token(self, schedule_id: str, creator_id=None):
+        return self._schedule_ops.generate_webhook_token(schedule_id, creator_id)
 
     def get_schedule_by_webhook_token(self, token: str):
         return self._schedule_ops.get_schedule_by_webhook_token(token)
@@ -1978,6 +2007,12 @@ class DatabaseManager:
     def clear_webhook_secret(self, schedule_id: str):
         # ent#77: disable signature auth + drop the stored secret.
         return self._schedule_ops.clear_webhook_secret(schedule_id)
+
+    def set_schedule_email_results(self, schedule_id: str, user_id, *, error=None):
+        return self._schedule_ops.set_schedule_email_results(schedule_id, user_id, error=error)
+
+    def record_schedule_email_results_outcome(self, schedule_id: str, error):
+        return self._schedule_ops.record_schedule_email_results_outcome(schedule_id, error)
 
     def set_schedule_enabled(self, schedule_id: str, enabled: bool):
         return self._schedule_ops.set_schedule_enabled(schedule_id, enabled)
@@ -2010,6 +2045,10 @@ class DatabaseManager:
     def get_max_running_chain_depth(self, agent_name: str) -> int:
         """Deepest chain_depth among the agent's running rows, 0 if none (#2806)."""
         return self._schedule_ops.get_max_running_chain_depth(agent_name)
+
+    def has_execution_with_status(self, agent_name: str, statuses, triggered_by=None) -> bool:
+        """Whether the agent has a row in one of `statuses`, optionally of one trigger (#4733)."""
+        return self._schedule_ops.has_execution_with_status(agent_name, statuses, triggered_by)
 
     def get_deepest_running_chain_row(self, agent_name: str):
         """The running row that set that depth, for a refusal to name (#4357)."""
@@ -2099,6 +2138,10 @@ class DatabaseManager:
     def get_execution(self, execution_id: str):
         return self._schedule_ops.get_execution(execution_id)
 
+    def get_executions_by_ids(self, execution_ids):
+        # #4672: the batch form of `get_execution`.
+        return self._schedule_ops.get_executions_by_ids(execution_ids)
+
     def get_turn_attribution(self, execution_id: str):
         """One execution's rating columns and status (trinity-enterprise#1225)."""
         return self._schedule_ops.get_turn_attribution(execution_id)
@@ -2108,6 +2151,10 @@ class DatabaseManager:
 
     def get_execution_requester(self, execution_id: str):
         return self._schedule_ops.get_execution_requester(execution_id)
+
+    def backfill_failed_execution_evidence(self, execution_id: str, **evidence) -> bool:
+        """Fill the empty evidence columns of a FAILED row (#2887)."""
+        return self._schedule_ops.backfill_failed_execution_evidence(execution_id, **evidence)
 
     def get_execution_failure_stamp(self, execution_id: str):
         """`(status, error, completed_at)` or None — the #3245 liveness read."""
@@ -2531,6 +2578,10 @@ class DatabaseManager:
     def get_gate_request(self, request_id: str):
         return self._skill_gate_request_ops.get_gate_request(request_id)
 
+    def get_gate_requests(self, request_ids):
+        # #4671: the batch form of `get_gate_request`.
+        return self._skill_gate_request_ops.get_gate_requests(request_ids)
+
     def get_gate_request_by_dispatched_execution(self, execution_id: str):
         return self._skill_gate_request_ops.get_gate_request_by_dispatched_execution(execution_id)
 
@@ -2882,6 +2933,10 @@ class DatabaseManager:
 
     def delete_setting(self, key: str):
         return self._settings_ops.delete_setting(key)
+
+    def update_settings_together(self, keys, decide):
+        """Read, decide and write a set of settings as one serialized step (ent#1421)."""
+        return self._settings_ops.update_settings_together(keys, decide)
 
     def get_all_settings(self):
         return self._settings_ops.get_all_settings()
@@ -4242,7 +4297,8 @@ class DatabaseManager:
     def create_native_operator_queue_item(self, agent_name, item, *, max_pending, channel,
                                           raised_by, to_role, resolved_to, proposal,
                                           supersedes_expired, exclude_request_id_prefixes=None,
-                                          replaces=None, guard_pending_proposal=False):
+                                          replaces=None, guard_pending_proposal=False,
+                                          carry_raise_history=False):
         # trinity-enterprise#611: an agent-raised ask — replay, depth cap and insert
         # in one per-agent serialized step. #3130: the prefixes leave platform
         # rows out of the depth cap. #3247: `replaces` ends one of the agent's
@@ -4254,6 +4310,9 @@ class DatabaseManager:
             exclude_request_id_prefixes=exclude_request_id_prefixes,
             replaces=replaces,
             guard_pending_proposal=guard_pending_proposal,
+            # abilityai/trinity-enterprise#1367: an alert replacing the agent's
+            # own pending alert carries the first raise's date and a count.
+            carry_raise_history=carry_raise_history,
         )
 
     def prune_operator_queue_terminal_items(self, retention_days, responded_retention_days, limit=5000):
@@ -4264,6 +4323,10 @@ class DatabaseManager:
 
     def get_operator_queue_item(self, item_id):
         return self._operator_queue_ops.get_item(item_id)
+
+    def get_operator_queue_items_by_ids(self, item_ids):
+        # #4671: the batch form of `get_operator_queue_item`.
+        return self._operator_queue_ops.get_items(item_ids)
 
     def get_operator_queue_item_for_agent_by_request_id(self, agent_name, request_id):
         # trinity-enterprise#611: the agent's own readback — ignores Clear All.
@@ -4784,6 +4847,46 @@ class DatabaseManager:
             retention_days, chunk_size
         )
 
+    # -------------------------------------------------------------------------
+    # Guardrail events (trinity-enterprise#165 — db/guardrail_events.py)
+    # -------------------------------------------------------------------------
+
+    def insert_guardrail_events(self, agent_name: str, rows):
+        """Insert normalized events; returns `(accepted, duplicates)`."""
+        return self._guardrail_event_ops.insert_events(agent_name, rows)
+
+    def list_guardrail_events(self, agent_name: str, **filters):
+        """Newest-first rows for one agent. See GuardrailEventOperations.list_events."""
+        return self._guardrail_event_ops.list_events(agent_name, **filters)
+
+    def latest_guardrail_event_received_at(self, agent_name: str):
+        """When the newest stored event for this agent arrived, or None."""
+        return self._guardrail_event_ops.latest_received_at(agent_name)
+
+    def earliest_guardrail_event_received_at(self, agent_name: str):
+        """When the oldest stored event for this agent arrived, or None."""
+        return self._guardrail_event_ops.earliest_received_at(agent_name)
+
+    def guardrail_event_received_bounds_by_agent(self, agent_names):
+        """`{agent: (oldest, newest received_at)}` for the named agents that have rows."""
+        return self._guardrail_event_ops.received_at_bounds_by_agent(agent_names)
+
+    def count_guardrail_events_by_execution(self, agent_name: str, execution_ids):
+        """`(execution_id, kind, hook, code, n)` groups for this agent's rows."""
+        return self._guardrail_event_ops.count_by_execution(agent_name, execution_ids)
+
+    def count_guardrail_events_by_agent(self, since: str, agent_names=None):
+        """`(agent_name, kind, n)` groups for rows at or after `since`."""
+        return self._guardrail_event_ops.count_by_agent(since, agent_names)
+
+    def count_guardrail_event_candidates(self, retention_days: int, limit: int) -> int:
+        """Bounded count of rows past the window (#1644 guard)."""
+        return self._guardrail_event_ops.count_guardrail_event_candidates(retention_days, limit)
+
+    def prune_guardrail_events(self, retention_days: int = 90, chunk_size: int = 5000) -> int:
+        """Delete rows past the window, bounded per call."""
+        return self._guardrail_event_ops.prune_guardrail_events(retention_days, chunk_size)
+
     # =========================================================================
     # Idempotency keys (RELIABILITY-006, #525 — delegated to db/idempotency.py)
     # =========================================================================
@@ -4791,6 +4894,10 @@ class DatabaseManager:
     def idempotency_claim(self, scope: str, key: str, ttl_hours: int = 24, **intent) -> dict:
         """Atomically claim (scope, key). See IdempotencyOperations.claim."""
         return self._idempotency_ops.claim(scope, key, ttl_hours=ttl_hours, **intent)
+
+    def idempotency_peek(self, scope: str, key: str, ttl_hours: int = 24):
+        """Read (scope, key) without claiming it. See IdempotencyOperations.peek."""
+        return self._idempotency_ops.peek(scope, key, ttl_hours=ttl_hours)
 
     def idempotency_attach_execution(self, scope: str, key: str, execution_id: str, *, claim_token=None) -> None:
         """Record the execution_id for an in-flight idempotency claim."""
@@ -4865,6 +4972,10 @@ class DatabaseManager:
 
     def list_loop_runs(self, loop_id: str):
         return self._loop_ops.list_runs(loop_id)
+
+    def list_loop_runs_for_loops(self, loop_ids):
+        # #4672: the batch form of `list_loop_runs`.
+        return self._loop_ops.list_runs_for_loops(loop_ids)
 
     # ---- Terminal-driven advance (#2523) -----------------------------------
 
