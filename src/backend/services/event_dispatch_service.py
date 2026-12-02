@@ -368,8 +368,10 @@ async def trigger_subscription(
         headers["X-Internal-Secret"] = _internal_dispatch_secret()
 
     try:
-        # Call the agent's task endpoint directly (async, fire-and-forget)
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        # Call the agent's task endpoint directly (async, fire-and-forget).
+        # `trust_env=False`: the request is for this process's own port and
+        # is never routed through a proxy named in the environment.
+        async with httpx.AsyncClient(timeout=30.0, trust_env=False) as client:
             response = await client.post(
                 f"http://localhost:8000/api/agents/{subscription.subscriber_agent}/task",
                 json={
