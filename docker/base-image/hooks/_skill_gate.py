@@ -37,8 +37,9 @@ that names a gated skill in prose, and the model loading it.
 
 A nested `claude` is out of this hook's reach: it is checked as whatever
 execution id it was started with, and in it a `/<skill>` prompt expands with no
-tool call. So on an agent with gates, `gated_bash_deny` refuses `claude`, `codex`
-and `gemini` from the Bash tool (`bash-guardrail.py`, trinity-enterprise#1002).
+tool call. So on an agent with gates, `gated_bash_deny` refuses `claude`, `codex`,
+`gemini` and `opencode` from the Bash tool (`bash-guardrail.py`,
+trinity-enterprise#1002).
 That stops the ordinary spelling. A script file, an interpreter or a wrapper it
 does not list can still start the CLI; whether that CLI signs in depends on how
 the agent authenticates (CLI_FACTS_TO_REAUDIT).
