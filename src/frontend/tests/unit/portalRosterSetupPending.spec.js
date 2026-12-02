@@ -104,6 +104,23 @@ describe('trinity-enterprise#1226 agent_setup_stalled on the roster', () => {
     await store.refreshRoster()
     expect(store.agentSetupStalled).toBe(true)
   })
+
+  it('does not outlive sign-out: the next person on the same tab never inherits it', async () => {
+    portalHttp.defaults.adapter = answer(200, { agents: [], agent_setup_pending: true, agent_setup_stalled: true })
+    await store.fetchRoster()
+    expect(store.agentSetupPending).toBe(true)
+    expect(store.agentSetupStalled).toBe(true)
+    store.signOut()
+    expect(store.agentSetupPending).toBe(false)
+    expect(store.agentSetupStalled).toBe(false)
+    // The next person's first roster read fails: a failed read keeps the
+    // flags as they were, so they must already be false from the sign-out.
+    store.portalToken = 'tok-2'
+    portalHttp.defaults.adapter = answer(500, { detail: 'boom' })
+    await store.refreshRoster()
+    expect(store.agentSetupPending).toBe(false)
+    expect(store.agentSetupStalled).toBe(false)
+  })
 })
 
 describe('trinity-enterprise#1226 the set-up line', () => {

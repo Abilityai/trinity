@@ -765,6 +765,12 @@ export const useClientPortalStore = defineStore('clientPortal', {
       // and `rosterLoaded` must go back to "no verdict yet" or the room route
       // would read a stale one as authoritative.
       this.multiAgentChatAvailable = false
+      // ent#1201 / trinity-enterprise#1226: the set-up verdict is this session's
+      // too. A failed read keeps both flags as they were, so a stale `stalled`
+      // would tell the next person "the team has been told" about someone
+      // else's set-up; clearing `pending` also stops the view's set-up poll.
+      this.agentSetupPending = false
+      this.agentSetupStalled = false
       this.realtimeVoice = { available: false, reason: null }
       this.directVoice = { available: false, reason: null, provider: null }
       // ent#403: a per-session capability like the two above — a different
