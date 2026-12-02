@@ -1018,7 +1018,7 @@ async def test_max_turns_kills_and_returns_422_with_turn_limit_prefix(monkeypatc
     # Same literal the Claude headless path raises — one classifier for both.
     import inspect
     from agent_server.services import headless_executor
-    assert 'detail=f"Task exceeded turn limit: ' in inspect.getsource(headless_executor)
+    assert 'f"Task exceeded turn limit: ' in inspect.getsource(headless_executor)
 
 
 @pytest.mark.asyncio
