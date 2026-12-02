@@ -204,8 +204,15 @@ const RUN_ID = /^[A-Za-z0-9_-]{6,80}$/
 export function validRun(raw, fleet) {
   if (!raw || raw.action !== 'run' || typeof raw.execution_id !== 'string' || !RUN_ID.test(raw.execution_id)) return null
   if (!(fleet || []).some((a) => a.name === raw.agent)) return null
-  return { action: 'run', agent: raw.agent, execution_id: raw.execution_id, title: String(raw.title ?? '').slice(0, 120) || 'A run' }
+  const run = { action: 'run', agent: raw.agent, execution_id: raw.execution_id, title: String(raw.title ?? '').slice(0, 120) || 'A run' }
+  // ent#1448: the run of a file write the gateway marked; its result is never the person's first result.
+  if (fillsPath(raw.fills)) run.fills = raw.fills
+  return run
 }
+
+// ent#1448: the knowledge file a card writes, as the gateway marks it (a relative path, nothing else).
+const FILL_PATH = /^[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}$/
+const fillsPath = (value) => typeof value === 'string' && FILL_PATH.test(value) && !value.split('/').includes('..')
 
 /** A question the person answers with a click: its words and two to five answers. */
 export function validChoice(raw) {
@@ -507,8 +514,15 @@ export function validTool(raw) {
   } catch {
     return null
   }
-  if (size > 4000 || Object.keys(raw).some((k) => !['action', 'tool', 'args'].includes(k))) return null
-  return { action: 'tool', tool: raw.tool, args: JSON.parse(JSON.stringify(args)) }
+  if (size > 4000 || Object.keys(raw).some((k) => !['action', 'tool', 'args', 'fills'].includes(k))) return null
+  const card = { action: 'tool', tool: raw.tool, args: JSON.parse(JSON.stringify(args)) }
+  // ent#1448: a chat_with_agent the gateway marks as writing one knowledge file. The mark stays on
+  // the page: only `tool` and `args` are sent to the instance.
+  if (raw.fills !== undefined) {
+    if (raw.tool !== 'chat_with_agent' || !fillsPath(raw.fills)) return null
+    card.fills = raw.fills
+  }
+  return card
 }
 
 // A change the instance asks the person to confirm is not always one that
@@ -570,7 +584,7 @@ export function acceptCards(raw, fleet) {
  * `chat_with_agent` tool card. The page words it as that, in its own words.
  */
 export function firstRunCard(card, firstSession) {
-  return Boolean(firstSession) && card?.action === 'tool' && card.tool === 'chat_with_agent'
+  return Boolean(firstSession) && card?.action === 'tool' && card.tool === 'chat_with_agent' && !card.fills
     && typeof card.args?.agent_name === 'string' && card.args.agent_name !== ''
 }
 
@@ -650,7 +664,12 @@ function delivery(args, agent, { update = false } = {}) {
 
 // Tools the page has its own words for. `sentence` is what happens; `button` names it.
 const TOOL_COPY = Object.freeze({
-  chat_with_agent: (a, { firstSession }) => (firstSession
+  chat_with_agent: (a, { firstSession, fills }) => (fills
+    // ent#1448: writing a knowledge file before the first task; never worded as that task.
+    ? { title: `Write ${str(fills, 200)} on ${str(a.agent_name)}`,
+        sentence: `${str(a.agent_name)} writes ${str(fills, 200)} with what you told the assistant, as you, and does nothing else.`,
+        button: 'Write the file' }
+    : firstSession
     ? { sentence: `Starts ${str(a.agent_name)} on its first task now, as you.`, button: 'Run its first task' }
     : { sentence: `Gives ${str(a.agent_name)} this task to run now, as you.`, button: 'Run the task' }),
   create_agent_schedule: (a) => ({
@@ -688,7 +707,7 @@ const TOOL_COPY = Object.freeze({
 
 /** What a tool card says will happen, and what its button says. Never the tool's parameters. */
 export function toolCopy(card, { firstSession = false, fleet = [] } = {}) {
-  const words = Object.hasOwn(TOOL_COPY, card.tool) ? TOOL_COPY[card.tool](card.args || {}, { firstSession: firstRunCard(card, firstSession), fleet }) : null
+  const words = Object.hasOwn(TOOL_COPY, card.tool) ? TOOL_COPY[card.tool](card.args || {}, { firstSession: firstRunCard(card, firstSession), fills: card.fills, fleet }) : null
   if (words) return words
   const { title } = toolWords(card)
   const sentence = `Runs “${title.toLowerCase()}” on this instance, as you.${irreversibleTool(card) ? ' This cannot be undone.' : ''}`
