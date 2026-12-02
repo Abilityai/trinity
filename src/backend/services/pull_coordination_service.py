@@ -893,6 +893,12 @@ def apply_task_result(
                 cost=cost,
                 context_used=context_used,
                 context_max=context_max,
+                # #2887: a failed turn keeps its transcript and session id too
+                # (the worker now sends them for a structured failure body).
+                # `tool_calls` is the #1741 summary, never a second copy.
+                execution_log=log_json,
+                tool_calls=_tool_calls_summary_json(execution_log),
+                claude_session_id=session_id,
                 compact_metadata=compact_json,
                 turn_integrity=restricted_json,
             ),
@@ -1368,6 +1374,19 @@ async def _commit_before_success(
     except Exception as e:  # noqa: BLE001
         logger.error("[#3487] commit for a served pulled turn failed for %s: %s", execution_id, e)
     return token
+
+
+def _tool_calls_summary_json(execution_log) -> Optional[str]:
+    """The #1741 tool-call summary of a transcript, sanitized, or None (#2887)."""
+    if not isinstance(execution_log, list) or not execution_log:
+        return None
+    try:
+        from services.tool_call_summary import extract_tool_calls
+
+        calls = extract_tool_calls(execution_log)
+        return sanitize_execution_log(json.dumps(calls)) if calls else None
+    except Exception:  # noqa: BLE001 — a summary never fails a terminal write
+        return None
 
 
 async def handle_task_result(

@@ -12,6 +12,18 @@
       "description": "#4723: through the real _resolve_template and _build_base_env, a github: template's runtime block decides the container (gemini-cli, codex, opencode, and a Claude model), a missing block or an unreadable template leaves the defaults, the template wins over the request and undeclared fields keep the request's value; an invalid runtime or OpenCode model from github: is refused with the same 400 detail as from local:; create (github: and local:) and recovery give the same environment for eight templates; the copy-intent variant reads the staged tree for runtime and declared model; the boot model fill and the create seed write only into a blank column when the container carries a model."
     },
     {
+      "file": "unit/test_2887_failed_runs_keep_transcript.py",
+      "feature": "#2887",
+      "added": "2026-11-30",
+      "categories": [
+        "backend",
+        "agent-server",
+        "reliability",
+        "unit"
+      ],
+      "description": "#2887: a failed run keeps its transcript and usage. The real stream parser and _finalize_headless_result give a structured 422 for a turn limit (same message text, metadata, validated session id, transcript, no error_code), built by the one builder the 502 and 504 bodies use; the callback envelope and the pull worker's failed body carry the transcript and session id of a structured failure and a string body is unchanged; through the backend's own reader and apply_result a real SQLite row keeps the redacted transcript, the tool-call summary, the session id and the cost. db.backfill_failed_execution_evidence fills only NULL columns of a row that is still failed and has no transcript. timeout_salvage: an agent record that arrives after two empty polls lands on the row redacted, the terminal's status and error stay the backend's, an image without the route is asked once, the window ends, a failing read never raises. _handle_timeout names the backend on a timeout (not on an upstream cutoff) and starts the read only when its write is the row's terminal."
+    },
+    {
       "file": "unit/test_4407_health_probes.py",
       "feature": "#4407",
       "added": "2026-11-27",
@@ -10480,6 +10492,18 @@
         "grid"
       ],
       "description": "Dashboard mounted: \"Arrange as org chart\" sits right after Tidy up on the Grid only, and a click asks the Grid to arrange itself as the org chart (the FleetGrid's exposed arrangeOrgChart), nothing else."
+    },
+    {
+      "file": "unit/test_2363_node_version_parity.py",
+      "feature": "#2363",
+      "added": "2026-12-01",
+      "categories": [
+        "ci",
+        "unit",
+        "packaging",
+        "mcp"
+      ],
+      "description": "Node runtime parity and the zero-test floor (#2363, #3598), the #1891 shape applied to Node: every `node-version:` in .github/workflows/ belongs to a workflow mapped to the Dockerfile it answers to and equals that image's `FROM node:<major>` (a value with no single literal major and a `node-version-file:` fail closed; an unmapped workflow fails; a workflow running npm/npx/node with no pin fails); the dev and prod frontend images agree; every test-named file in src/mcp-server and src/helper-mcp is matched by the package's `node --test` globs as sh expands them; both workflows start the suite only through scripts/ci/node_test_floor.py and name it in every path filter; and the floor itself is executed against tap and spec summaries, a zero count, a missing summary (fails closed), coloured output, a decoy summary line, a failing and a signalled child. Stdlib only, not date-dependent (test_3886 owns end-of-life)."
     }
   ]
 }
