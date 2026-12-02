@@ -1246,12 +1246,18 @@ async def get_roster(email: str | None, include_owned: bool = False) -> PortalRo
     from services import portal_capabilities
 
     from .voice import direct_voice_capability, realtime_voice_capability
+    # trinity-enterprise#1226: "stalled" is asked only while "pending" holds,
+    # so an ordinary Workspace pays nothing for it.
+    capability_key = (email or "").strip().lower()
+    setup_pending = portal_capabilities.has("agent_setup_pending", capability_key)
+    setup_stalled = setup_pending and portal_capabilities.has("agent_setup_stalled", capability_key)
     return PortalRoster(
         client_email=(email or None),
         agents=cards,
         multi_agent_chat_available=multi_agent_chat,
         projects_available=_projects_available(include_owned, email),
-        agent_setup_pending=portal_capabilities.has("agent_setup_pending", (email or "").strip().lower()),
+        agent_setup_pending=setup_pending,
+        agent_setup_stalled=setup_stalled,
         realtime_voice=realtime_voice_capability(include_owned),
         direct_voice=direct_voice_capability(include_owned),
         # ent#403: instance-level, so it rides the roster rather than every card.
