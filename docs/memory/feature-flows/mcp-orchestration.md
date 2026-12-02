@@ -196,7 +196,7 @@ async def get_current_user(request: Request, token: str = Depends(oauth2_scheme)
         if username is None:
             raise credentials_exception
         # ... return User object
-    except JWTError:
+    except PyJWTError:
         # JWT failed, try MCP API key
         pass
 

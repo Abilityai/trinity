@@ -10,24 +10,34 @@ a private module still imports it.
 What this file pins:
 
 * **No `jose` import** anywhere under `src/backend/` (the private submodule is
-  not this PR's) nor under `tests/`. A test that kept importing `jose` would go
-  green on CI and red the day the pin is dropped.
+  not this PR's) nor under `tests/`, by `import` or by name through
+  `importlib`. A test that kept importing `jose` would go green on CI and red
+  the day the pin is dropped. An installed environment under the walked tree
+  (`tests/.venv`, which `tests/README.md` has a contributor create) is not read.
 * **Every `jwt.decode` in the OSS backend names the algorithm** as the explicit
   list `[ALGORITHM]`, or disables signature verification explicitly — never
-  `algorithms=None`, never the header's own `alg`.
+  `algorithms=None`, never the header's own `alg`. The library is imported
+  plainly as `jwt`, because that name is how these guards find its calls, and
+  the unverified reads are the two that are meant, counted per file.
 * **Tokens issued before the swap stay valid.** The two libraries produce the
   same bytes for the same claims, so a token of every kind the platform mints
   (session, MFA challenge, Workspace session, event loopback), minted once with
   python-jose 3.3.0 — the image's exact pin — and stored here as a fixture,
   still decodes; otherwise the upgrade signs every person out. PyJWT also
-  reproduces one of those fixtures byte for byte.
+  reproduces every one of those fixtures byte for byte, which is the rollback
+  half: the old library is handed the bytes it would have written itself.
+* **What refuses a token is its signature, its algorithm and its expiry.**
+  Every door is first shown a token it accepts, minted by the code under test,
+  and then the same claims signed with another key, signed with another HMAC
+  algorithm, unsigned (`alg=none`), edited after signing, and expired.
 * **PyJWT is pinned identically** in the image, in the test requirements and in
   the environment running this file — the version these assertions are about.
 * **A bad token is a `None`/401, never a 500**, at every decode helper and both
   auth routes: expired, wrong key, malformed, empty, `None`, `alg=none`, a
   different HMAC algorithm, an MCP-key-shaped bearer. PyJWT's failures are all
   `PyJWTError` subclasses (`InvalidKeyError` is NOT an `InvalidTokenError`, so
-  the catch must be the base class).
+  the catch must be the base class — pinned with a key PyJWT will not sign
+  with).
 * **The unverified reads stay unverified.** `PUT /api/users/me/password` copies
   the `mode` claim out of the caller's bearer without checking it (the bearer
   was already verified by the auth dependency), so an expired or foreign token
@@ -78,35 +88,93 @@ pytestmark = pytest.mark.unit
 # Static guards
 # =============================================================================
 
+# An installed environment inside the walked tree is other people's code:
+# `tests/README.md` has a contributor create `tests/.venv`, and a guard that
+# reads it is red on their machine and green on CI.
+INSTALLED = frozenset({".venv", "venv", "site-packages", "node_modules"})
+
+
 def _python_files(root: Path, *, skip_parts: frozenset[str]) -> list[Path]:
+    skip = skip_parts | INSTALLED
     out = []
     for p in sorted(root.rglob("*.py")):
         rel = p.relative_to(root).parts
-        if any(part in skip_parts for part in rel[:-1]):
+        if any(part in skip for part in rel[:-1]):
             continue
         out.append(p)
     return out
+
+
+def _rel(path: Path) -> str:
+    try:
+        return path.relative_to(REPO).as_posix()
+    except ValueError:  # a synthetic file the guards are tested on
+        return path.name
 
 
 def _parse(path: Path) -> ast.Module:
     return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
 
 
+def _is_python_jose(module: object) -> bool:
+    return isinstance(module, str) and (module == "jose" or module.startswith("jose."))
+
+
 def _jose_imports(path: Path) -> list[str]:
-    """`import jose`, `from jose import …`, `from jose.x import …` — the
-    python-jose distribution. `from services.aauth import jose` is the project's
-    own Ed25519 JWS module and does not count."""
+    """`import jose`, `from jose import …`, `from jose.x import …`, and the same
+    module loaded by name (`importlib.import_module("jose")`, `__import__`,
+    `pytest.importorskip`) — the python-jose distribution. `from services.aauth
+    import jose` is the project's own Ed25519 JWS module and does not count."""
     hits = []
     for node in ast.walk(_parse(path)):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name == "jose" or alias.name.startswith("jose."):
-                    hits.append(f"{path.relative_to(REPO)}:{node.lineno}")
+                if _is_python_jose(alias.name):
+                    hits.append(f"{_rel(path)}:{node.lineno}")
         elif isinstance(node, ast.ImportFrom):
-            mod = node.module or ""
-            if node.level == 0 and (mod == "jose" or mod.startswith("jose.")):
-                hits.append(f"{path.relative_to(REPO)}:{node.lineno}")
+            if node.level == 0 and _is_python_jose(node.module or ""):
+                hits.append(f"{_rel(path)}:{node.lineno}")
+        elif isinstance(node, ast.Call) and node.args:
+            func = node.func
+            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+            first = node.args[0]
+            if (name in ("import_module", "__import__", "importorskip")
+                    and isinstance(first, ast.Constant) and _is_python_jose(first.value)):
+                hits.append(f"{_rel(path)}:{node.lineno}")
     return hits
+
+
+@pytest.mark.parametrize("source", [
+    "import jose\n",
+    "import jose.jwt as j\n",
+    "from jose import jwt\n",
+    "from jose.exceptions import JWTError\n",
+    "import importlib\nlib = importlib.import_module('jose')\n",
+    "lib = __import__('jose.jwt')\n",
+    "import pytest\nlib = pytest.importorskip('jose')\n",
+])
+def test_the_jose_guard_sees_every_way_to_load_the_library(tmp_path, source):
+    module = tmp_path / "m.py"
+    module.write_text(source)
+    assert _jose_imports(module) != []
+
+
+def test_the_projects_own_jose_module_is_not_python_jose(tmp_path):
+    module = tmp_path / "m.py"
+    module.write_text(
+        "from services.aauth import jose\n"
+        "import importlib\nlib = importlib.import_module('services.aauth.jose')\n"
+    )
+    assert _jose_imports(module) == []
+
+
+def test_the_guards_do_not_read_an_installed_environment(tmp_path):
+    for installed in (".venv/lib/python3.13/site-packages/jose", "venv/jose", "node_modules/x"):
+        (tmp_path / installed).mkdir(parents=True)
+        (tmp_path / installed / "jwt.py").write_text("import jose\n")
+    (tmp_path / "unit").mkdir()
+    (tmp_path / "unit" / "test_mine.py").write_text("import jwt\n")
+    assert [f.name for f in _python_files(tmp_path, skip_parts=frozenset())] == ["test_mine.py"]
 
 
 def test_the_oss_backend_imports_no_python_jose():
@@ -175,12 +243,79 @@ def test_every_jwt_decode_in_the_oss_backend_names_the_algorithm_or_disables_ver
             )
             unverified = _disables_signature_check(kw.get("options"))
             if len(call.args) > 2 or not (explicit_alg or unverified):
-                bad.append(f"{p.relative_to(REPO)}:{call.lineno}")
+                bad.append(f"{_rel(p)}:{call.lineno}")
         for call in _jwt_calls(p, "encode"):
             kw = {k.arg: k.value for k in call.keywords}
             if len(call.args) > 2 or not _names_algorithm(kw.get("algorithm")):
-                bad.append(f"{p.relative_to(REPO)}:{call.lineno} (encode)")
+                bad.append(f"{_rel(p)}:{call.lineno} (encode)")
     assert bad == [], "jwt call without an explicit `[ALGORITHM]`:\n  " + "\n  ".join(bad)
+
+
+def _jwt_import_evasions(path: Path) -> list[str]:
+    """The call guard above finds the library by the name `jwt`. An alias
+    (`import jwt as j`), a submodule, or a bare function (`from jwt import
+    decode`) would walk past it, so the OSS backend imports the module plainly
+    and takes only exception and warning classes by name."""
+    hits = []
+    for node in ast.walk(_parse(path)):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                aliased = alias.name == "jwt" and alias.asname not in (None, "jwt")
+                if aliased or alias.name.startswith("jwt."):
+                    hits.append(f"{_rel(path)}:{node.lineno}")
+        elif isinstance(node, ast.ImportFrom) and node.level == 0:
+            mod = node.module or ""
+            if mod == "jwt" or mod.startswith("jwt."):
+                if any(not a.name.endswith(("Error", "Warning")) for a in node.names):
+                    hits.append(f"{_rel(path)}:{node.lineno}")
+    return hits
+
+
+@pytest.mark.parametrize("source, evades", [
+    ("import jwt\n", False),
+    ("import jwt\nfrom jwt import PyJWTError, InsecureKeyLengthWarning\n", False),
+    ("import jwt as tokens\n", True),
+    ("import jwt.api_jwt\n", True),
+    ("from jwt import decode\n", True),
+    ("from jwt import PyJWTError, decode as read\n", True),
+    ("from jwt.api_jwt import decode_complete\n", True),
+])
+def test_the_import_shape_guard_tells_a_plain_import_from_one_the_call_guard_cannot_see(tmp_path, source, evades):
+    module = tmp_path / "m.py"
+    module.write_text(source)
+    assert bool(_jwt_import_evasions(module)) is evades
+
+
+def test_the_oss_backend_imports_pyjwt_only_as_jwt():
+    offenders = []
+    for p in _python_files(BACKEND, skip_parts=frozenset({"enterprise", "aauth"})):
+        offenders += _jwt_import_evasions(p)
+    assert offenders == [], (
+        "import the library as plain `import jwt` (exception classes may be named): the "
+        "algorithm guard recognises a call by that name\n  " + "\n  ".join(offenders)
+    )
+
+
+# The two reads that are unverified on purpose. A third is a decision, so it is
+# an edit to this table and not a shape the algorithm guard waves through.
+UNVERIFIED_READS = {
+    # copies `mode` out of a bearer the auth dependency has already verified
+    "src/backend/routers/users.py": 1,
+    # reads the `jti` of the token minted on the line above it
+    "src/backend/services/password_service.py": 1,
+}
+
+
+def test_the_unverified_reads_are_the_two_that_are_meant():
+    found = {}
+    for p in _python_files(BACKEND, skip_parts=frozenset({"enterprise", "aauth"})):
+        unverified = [
+            call for call in _jwt_calls(p, "decode")
+            if _disables_signature_check({k.arg: k.value for k in call.keywords}.get("options"))
+        ]
+        if unverified:
+            found[_rel(p)] = len(unverified)
+    assert found == UNVERIFIED_READS
 
 
 # =============================================================================
@@ -205,7 +340,11 @@ def deps(monkeypatch):
         "alice": {"id": 7, "username": "alice", "email": "alice@example.com",
                   "role": "admin", "suspended_at": None},
     }
-    monkeypatch.setattr(mod, "db", SimpleNamespace(get_user_by_username=users.get))
+    monkeypatch.setattr(mod, "db", SimpleNamespace(
+        get_user_by_username=users.get,
+        # a bearer the JWT path refuses is tried as an MCP key next; none exists
+        validate_mcp_api_key=lambda token: None,
+    ))
     return mod
 
 
@@ -284,6 +423,163 @@ def test_logout_with_a_bearer_that_is_not_a_session_token_is_a_quiet_no_op(deps,
 
 
 # -----------------------------------------------------------------------------
+# What refuses a token is its signature, its algorithm and its expiry
+#
+# The matrix above hands every helper tokens it refuses on their CLAIMS alone (a
+# `{sub, exp}` token is no Workspace session, whoever signed it), so most of it
+# stays green with signature verification switched off. Here every door is
+# first shown a token it ACCEPTS — minted by the code under test — and then the
+# same claims forged five ways. The control is what makes each refusal mean
+# something.
+# -----------------------------------------------------------------------------
+FORGERIES = ("wrong_key", "other_hmac", "alg_none", "edited_after_signing", "expired")
+
+
+def _minted(deps, kind: str) -> str:
+    if kind == "session":
+        return deps.create_access_token({"sub": "alice"}, timedelta(minutes=5), mode="admin")
+    if kind == "mfa":
+        return deps.create_mfa_challenge_token("alice", mode="email")
+    if kind == "loopback":
+        return deps.create_access_token(
+            {"sub": "alice", "scope": deps.EVENT_LOOPBACK_SCOPE, "source_agent": "scout"},
+            timedelta(minutes=5))
+    if kind == "portal":
+        # Signed in long enough ago to be worth rotating, so the rotation check
+        # has a True to lose as well.
+        idle_s, _ = deps._portal_session_policy()
+        then = int(time.time()) - idle_s + 3600
+        return deps.create_access_token(
+            {"scope": deps.PORTAL_SESSION_SCOPE, "email": "bob@example.com", "iat": then, "sst": then,
+             "minted_by": "code", "interactive": True},
+            timedelta(minutes=5), mode="email")
+    raise AssertionError(kind)
+
+
+def _forge(deps, valid: str, how: str) -> str:
+    """The claims of `valid`, in a token the backend did not sign that way."""
+    import jwt as pyjwt
+    claims = pyjwt.decode(valid, options={"verify_signature": False})
+    head, body, signature = valid.split(".")
+    if how == "wrong_key":
+        return pyjwt.encode(claims, "k" * 32, algorithm=deps.ALGORITHM)
+    if how == "other_hmac":
+        return pyjwt.encode(claims, deps.SECRET_KEY, algorithm="HS512")
+    if how == "alg_none":
+        return _b64u({"alg": "none", "typ": "JWT"}) + "." + body + "."
+    if how == "edited_after_signing":
+        return head + "." + _b64u({**claims, "exp": claims["exp"] + 60}) + "." + signature
+    if how == "expired":
+        return pyjwt.encode({**claims, "exp": int(time.time()) - 1}, deps.SECRET_KEY, algorithm=deps.ALGORITHM)
+    raise AssertionError(how)
+
+
+def _resolve(deps, token):
+    """The credential resolution every platform route and Workspace door shares."""
+    from fastapi import HTTPException
+    request = SimpleNamespace(method="POST", scope={"path": "/api/agents/scribe/task"},
+                              headers={}, client=None)
+    try:
+        return asyncio.run(deps.resolve_platform_user_unfloored(request, token))
+    except HTTPException as refused:
+        return refused.status_code
+
+
+def _validate(deps, token):
+    from fastapi import HTTPException
+    from routers import auth as auth_router
+    request = SimpleNamespace(headers={"Authorization": f"Bearer {token}"}, cookies={}, query_params={})
+    try:
+        return asyncio.run(auth_router.validate_token(request))
+    except HTTPException as refused:
+        return refused.status_code
+
+
+def _logout_revokes(deps, token) -> bool:
+    """Whether signing out with this bearer puts its `jti` on the revocation list."""
+    import jwt as pyjwt
+    from routers import auth as auth_router
+    jti = pyjwt.decode(token, options={"verify_signature": False})["jti"]
+    out = asyncio.run(auth_router.logout(current_user=SimpleNamespace(username="alice"), token=token))
+    assert out == {"status": "logged_out"}
+    return deps.is_token_revoked(jti)
+
+
+# door: (the token kind it serves, the call, what an accepted token looks like)
+DOORS = {
+    "decode_token": ("session", lambda d, t: d.decode_token(t),
+                     lambda r: bool(r) and r["sub"] == "alice"),
+    "platform_credential": ("session", _resolve,
+                            lambda r: getattr(r, "username", None) == "alice"),
+    "platform_credential_loopback": ("loopback", _resolve,
+                                     lambda r: getattr(r, "is_event_loopback", None) is True),
+    "validate_route": ("session", _validate,
+                       lambda r: r == {"status": "valid", "user": "alice"}),
+    "logout": ("session", _logout_revokes, lambda r: r is True),
+    "decode_mfa_challenge": ("mfa", lambda d, t: d.decode_mfa_challenge(t),
+                             lambda r: r == {"username": "alice", "mode": "email"}),
+    "decode_portal_session": ("portal", lambda d, t: d.decode_portal_session(t),
+                              lambda r: r == "bob@example.com"),
+    "portal_session_minted_by": ("portal", lambda d, t: d.portal_session_minted_by(t),
+                                 lambda r: r == "code"),
+    "portal_session_is_interactive": ("portal", lambda d, t: d.portal_session_is_interactive(t),
+                                      lambda r: r is True),
+    "portal_session_needs_rotation": ("portal", lambda d, t: d.portal_session_needs_rotation(t),
+                                      lambda r: r is True),
+    "renew_portal_session": ("portal", lambda d, t: d.renew_portal_session(t),
+                             lambda r: isinstance(r, str) and r.count(".") == 2),
+}
+
+
+@pytest.fixture()
+def doors(deps, monkeypatch):
+    """`deps`, with the two auth routes on the same one-user database and the
+    same fake revocation store. The router can hold helpers from another
+    `dependencies` module object than the one `deps` patched (see `deps`), so
+    they are pointed at this one; the routes' own `jwt.decode` is untouched."""
+    from routers import auth as auth_router
+    monkeypatch.setattr(auth_router, "db", deps.db)
+    for helper in ("is_token_revoked", "revoke_token_jti", "session_predates_user_revoke"):
+        monkeypatch.setattr(auth_router, helper, getattr(deps, helper))
+    return deps
+
+
+@pytest.mark.parametrize("door", DOORS)
+def test_every_door_accepts_a_token_the_backend_minted(doors, door):
+    kind, call, accepted = DOORS[door]
+    assert accepted(call(doors, _minted(doors, kind))), (
+        "the control failed: without it the refusals below prove nothing"
+    )
+
+
+@pytest.mark.parametrize("how", FORGERIES)
+@pytest.mark.parametrize("door", DOORS)
+def test_the_same_claims_forged_are_refused_at_every_door(doors, door, how):
+    kind, call, accepted = DOORS[door]
+    forged = _forge(doors, _minted(doors, kind), how)
+    assert not accepted(call(doors, forged))
+
+
+def test_a_key_pyjwt_will_not_sign_with_is_a_refusal_not_an_error(doors, monkeypatch):
+    """`InvalidKeyError` is a `PyJWTError` but not an `InvalidTokenError`. Behind
+    a narrower catch, an operator who pastes a public key into `SECRET_KEY`
+    turns every request into a 500 instead of a refused sign-in."""
+    import jwt as pyjwt
+    from routers import auth as auth_router
+    tokens = {kind: _minted(doors, kind) for kind in ("session", "mfa", "loopback", "portal")}
+    # Assembled: a key-shaped literal in a public repository is a scanner finding.
+    unusable = "ssh-" + "rsa " + "A" * 40
+    with pytest.raises(pyjwt.InvalidKeyError) as refused:
+        pyjwt.decode(tokens["session"], unusable, algorithms=["HS256"])
+    assert not isinstance(refused.value, pyjwt.InvalidTokenError)
+
+    monkeypatch.setattr(doors, "SECRET_KEY", unusable)
+    monkeypatch.setattr(auth_router, "SECRET_KEY", unusable)
+    for door, (kind, call, accepted) in DOORS.items():
+        assert not accepted(call(doors, tokens[kind])), door
+
+
+# -----------------------------------------------------------------------------
 # Pre-swap fixtures — minted ONCE with python-jose 3.3.0, the version the backend
 # image pins (learnings 2026-10-26: the test floor would run 3.5.0). Re-mint with:
 #   pip install "python-jose[cryptography]==3.3.0"
@@ -291,8 +587,12 @@ def test_logout_with_a_bearer_that_is_not_a_session_token_is_a_quiet_no_op(deps,
 # with the claim dicts below in exactly this key order (neither library sorts the
 # payload, so the bytes depend on insertion order). `exp` is 2100-01-01, `iat`
 # 2026-11-17 00:00Z. The reverse direction (a PyJWT token read by python-jose,
-# the rollback case) was proven once by hand on 2026-11-17 and is not kept as a
-# test: it would need the old library installed.
+# the rollback case) needs the old library installed, so no test runs it. What
+# is tested is the identity it rests on: PyJWT writes every fixture below byte
+# for byte, so a rolled-back backend is handed the token it would have minted
+# itself. Measured directly as well, by hand: on 2026-11-17, and again on
+# 2026-12-02 against python-jose 3.5.0, a token of each kind minted by the
+# swapped code verified under the old library.
 # -----------------------------------------------------------------------------
 FIXTURE_KEY = "ent1124-fixture-key-0123456789abcdef"
 FIXTURE_EXP = 4102444800
@@ -352,13 +652,15 @@ def test_a_token_minted_by_python_jose_before_the_swap_still_authenticates(deps,
     assert principal.vouched_source_agent == "scout"
 
 
-def test_pyjwt_reproduces_a_python_jose_token_byte_for_byte(pre_swap):
+@pytest.mark.parametrize("kind", sorted(CLAIMS))
+def test_pyjwt_reproduces_a_python_jose_token_byte_for_byte(pre_swap, kind):
     """Same header, same payload serialisation, same signature — the property
-    that makes the swap invisible to every token already in a browser."""
+    that makes the swap invisible to every token already in a browser, and a
+    rollback invisible to every token minted after it."""
     import jwt as pyjwt
-    assert pyjwt.encode(dict(CLAIMS["identity"]), FIXTURE_KEY, algorithm="HS256") == pre_swap["identity"]
-    assert pyjwt.decode(pre_swap["identity"], FIXTURE_KEY, algorithms=["HS256"]) == CLAIMS["identity"]
-    assert pyjwt.get_unverified_header(pre_swap["identity"]) == {"alg": "HS256", "typ": "JWT"}
+    assert pyjwt.encode(dict(CLAIMS[kind]), FIXTURE_KEY, algorithm="HS256") == pre_swap[kind]
+    assert pyjwt.decode(pre_swap[kind], FIXTURE_KEY, algorithms=["HS256"]) == CLAIMS[kind]
+    assert pyjwt.get_unverified_header(pre_swap[kind]) == {"alg": "HS256", "typ": "JWT"}
 
 
 def _pinned(path: Path, package: str) -> str:
