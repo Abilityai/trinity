@@ -1027,7 +1027,7 @@
   - **FR-6 — Credential helper**: with the flag set, `git-credential-trinity` asks the route first, sending the agent key to `curl` on stdin. 200 yields the token with username `oauth2`. 204 continues to the existing sources. Any other outcome, including a missing backend URL, agent key or agent name, yields no credential and the stderr marker `TRINITY_GIT_NO_CREDENTIAL host=<host> broker=<status>`; the existing sources are skipped.
   - **FR-7 — `gh`**: `/usr/local/bin/gh` wraps the real `gh`. In broker mode with no token in the environment it asks the credential helper on every call and sets `GH_TOKEN` for that call. The token covers what the provider grants, which can be narrower than a PAT.
   - **FR-8 — Boot**: `startup.sh` treats the flag as a resolving credential without a network call, and removes `GITHUB_PAT`, `GH_TOKEN` and `GITHUB_TOKEN` lines from the workspace `.env`, which the agent server re-reads at every spawn.
-  - **FR-9 — Rotation**: a platform PAT rotation skips broker-mode containers (reported as `skipped_no_pat`).
+  - **FR-9 — Rotation**: a platform PAT rotation skips broker-mode containers (reported as `skipped_token_broker`). A container that cannot be read is reported as `failed` and gets no token.
   - **FR-10 — Narrower reach**: a converted agent's token covers one repo. Private plugin marketplaces, submodules in other repos and `gh` calls against other repos lose the access the platform PAT gave them.
   - **FR-11 — Harvest**: the credential harvest file never stores a `ghs_` token.
 - **Tests**: `tests/unit/test_ent1278_git_token_broker.py`, `tests/unit/test_ent109_git_env_seam.py::TestBrokerMode`, `tests/unit/test_ent123_tokenless_clone.py`, `tests/unit/test_ent615_token_free_remotes.py`
