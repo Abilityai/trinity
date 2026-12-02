@@ -1,6 +1,82 @@
 {
   "test_files": [
     {
+      "file": "unit/test_ent1392_room_voice_turn_tier.py",
+      "feature": "trinity-enterprise#1392",
+      "added": "2026-11-26",
+      "categories": [
+        "backend",
+        "auth",
+        "unit"
+      ],
+      "description": "A room turn and a voice tool turn are rated by the person they are for. The rule: a room row (source_channel=room) is rated by its source_user_id, else by the account of its email, else as a shared person with no account, never a visitor; a shared person gets no shell with visitor_shell on and the owner keeps it with visitor_shell off; a channel row is still a visitor. The stamp: a signed-in person is named by user id (also with no email), a Workspace participant and the engine's waker by verified email only, an agent's own key by the person of the turn it is acting in and never its owner, a failed lookup names nobody. The wake: the row _wake_agent dispatches is rated share/person for a shared person and owner for the owner and an admin. The voice tool: _execute_tool dispatches through dispatch_and_await_terminal stamped with the caller, the row is rated as the caller, keeps shared auto-memory off, a failed turn is voiced as an error, a blank prompt dispatches nothing. An AST scan finds no backend client.task call without an execution id, with a self-test on a synthetic file. With the fix reverted 22 of 30 turn red."
+    },
+    {
+      "file": "unit/test_4671_template_reads_off_the_loop.py",
+      "feature": "#4671",
+      "added": "2026-11-30",
+      "categories": [
+        "backend",
+        "reliability",
+        "unit"
+      ],
+      "description": "#4671: the template reads that reach the network run off the event loop. Through the real templates router and the real crud._resolve_template: the catalog read, one GitHub template, one local template, the agent-create GitHub resolve and the copy-intent catalog read each run on a thread that is not the loop's, while a 5 ms ticker keeps running; the catalog answer is still sorted and an unknown template is still 404."
+    },
+    {
+      "file": "unit/test_4813_scheduler_publishes_nothing.py",
+      "feature": "#4813",
+      "added": "2026-11-27",
+      "categories": [
+        "scheduler",
+        "unit"
+      ],
+      "description": "#4813: the scheduler sends nothing on Redis. Every path that used to publish a schedule_execution_* event (a run that starts, ends inline, fails to dispatch or is finished by the background poll; a tick skipped by an overlap, the agent's pre-check, the readiness gate or a sync freeze on a retry) runs on a real SchedulerService whose Redis client records its calls, and none publishes; an AST scan of src/scheduler/ finds no publish or xadd call and no mention of the old channel; SchedulerConfig has no publish_events field and no compose file sets PUBLISH_EVENTS."
+    },
+    {
+      "file": "../src/frontend/tests/unit/executionsStoreLiveRefresh4813.spec.js",
+      "feature": "#4813",
+      "added": "2026-11-27",
+      "categories": [
+        "frontend",
+        "unit"
+      ],
+      "description": "#4813: the fleet Executions list refreshes on a run's activity. The real store, fed the events the backend sends: a run's chat_start refreshes the open list at its start and at each end state; an agent_collaboration or schedule_end activity, another event type and a closed panel read nothing; socket refreshes are paced (a burst refreshes at once and once more when the 2 s window ends, the next event after a quiet window refreshes at once, a refresh still owed when the panel closes is dropped)."
+    },
+    {
+      "file": "unit/test_4410_scheduler_restart_follows_inflight.py",
+      "feature": "#4410",
+      "added": "2026-11-27",
+      "categories": [
+        "scheduler",
+        "reliability",
+        "unit"
+      ],
+      "description": "#4410: two SchedulerService objects over one SQLite database and one Redis hash stand for a restart. A run that fails, succeeds or is still going while the scheduler is down gets its retry or validation from the real poll loop after boot; the poll budget and agent survive; initialize() runs the recovery and a failing recovery does not stop boot; a poll that ends forgets the run and a cancelled one keeps it; a Redis fault does not stop a run being followed; pending_retry rows, missing rows and unreadable records are handled; the database fallback takes only running or queued rows a cron fire or a retry created."
+    },
+    {
+      "file": "unit/test_4778_managed_hooks_alert_hold.py",
+      "feature": "#4778",
+      "added": "2026-11-26",
+      "categories": [
+        "unit",
+        "backend",
+        "guardrails",
+        "operator-queue",
+        "reliability"
+      ],
+      "description": "#4778: the managed-hooks fleet check reads who the alert names from the alert's own pending row (context.agents) on every pass, not from a per-process global. Real passes against a real pending row on the unit island's SQLite, the starting row filed as another worker's pass files it: a silent agent the row does not name does not keep the alert (the restart / lease-move case) and one it names does; a named silent agent stays named while another is skipped; a worker that regains the lease decides from the row, not from its old term; after a person ends the alert a silent agent holds nothing and the same agents file nothing new; a row without a readable list, or a failed read, lets any silent agent hold (reason partial, not the outer handler's error) and clears once every agent answers; the named set of each row shape."
+    },
+    {
+      "file": "unit/test_4643_boot_sweeps_do_not_block_startup.py",
+      "feature": "#4643",
+      "added": "2026-11-24",
+      "categories": [
+        "agent-server",
+        "reliability"
+      ],
+      "description": "#4643: the boot result sweeps (result_callback and pull_worker) run as background tasks, so their 0-60 s jitter delays only the resend and not agent-server startup or /health; the sweep still runs, the pull periodic tick still follows it, and shutdown still cancels it."
+    },
+    {
       "file": "unit/test_ent978_narrowed_read_marker.py",
       "feature": "trinity-enterprise#978",
       "added": "2026-11-24",
@@ -6933,7 +7009,29 @@
         "security",
         "unit"
       ],
-      "description": "trinity-enterprise#1002: on an agent with gated skills the Bash guardrail refuses a nested claude, codex or gemini. The real hook runs under its registered flags and env with the skill-gate marker on and off (an agent with no gates keeps the old behaviour); a per-agent override cannot remove the rows; every reader names the one marker path; a must-refuse and a must-pass corpus pin the rule, commands that start no session pass (--version, --help, mcp, and plugin except on gemini, where that word is a prompt), with two known-limit tables (quoted prose refused too, deliberate wrappers get past) so tightening it prompts a docs change; 512k adversarial commands stay under 1 s, since a hook that outlives its timeout lets the tool run; the image smoke fails a hook that ignores the marker and never leaves the marker behind. Mutation-proven. No Docker."
+      "description": "trinity-enterprise#1002: on an agent with gated skills the Bash guardrail refuses a nested claude, codex, gemini or opencode (opencode since trinity-enterprise#1382, under its `opencode.exe` file name too, its exempted forms run on opencode-ai 1.18.32 with a session tail and pinned to the image's OPENCODE_VERSION, and the forms that start no session but are not exempt pinned as refused). The real hook runs under its registered flags and env with the skill-gate marker on and off (an agent with no gates keeps the old behaviour); a per-agent override cannot remove the rows; every reader names the one marker path; a must-refuse and a must-pass corpus pin the rule, commands that start no session pass (--version, --help, mcp, and plugin except on gemini, where that word is a prompt), with two known-limit tables (quoted prose refused too, deliberate wrappers get past) so tightening it prompts a docs change; 512k adversarial commands stay under 1 s, since a hook that outlives its timeout lets the tool run; the image smoke fails a hook that ignores the marker and never leaves the marker behind. Mutation-proven. No Docker."
+    },
+    {
+      "file": "unit/test_ent1382_opencode_read_only_signal.py",
+      "feature": "abilityai/trinity-enterprise#1382",
+      "added": "2026-11-29",
+      "categories": [
+        "agent",
+        "security",
+        "unit"
+      ],
+      "description": "trinity-enterprise#1382: an OpenCode agent's read-only mode is decided by the root-owned /opt/trinity/read-only-config.json while it exists and the agent-owned home copy only while it is missing (the read-only-guard.py and Codex order). Both path constants patched in every case: root on + home off is read-only, root missing + home on is read-only, root off + home on is not, a corrupt root file fails open and logs without falling back to the home copy, no file anywhere is writable and silent (fresh install), a root path that cannot be checked falls back to the home copy as in the hook; the per-turn config's edit/bash denies follow the root file; the paths equal the hook's and Codex's. Mutation-proven (home-only reader). No Docker."
+    },
+    {
+      "file": "unit/test_ent1382_opencode_mcp_denies.py",
+      "feature": "abilityai/trinity-enterprise#1382",
+      "added": "2026-11-29",
+      "categories": [
+        "agent",
+        "security",
+        "unit"
+      ],
+      "description": "trinity-enterprise#1382: a denied MCP tool in Claude form is denied on OpenCode. mcp__<server>__<tool> maps to <server>_<tool> and mcp__<server> / mcp__<server>__* to <server>_* with OpenCode 1.18.32's character rule; a name with __ inside denies every split; an empty half or an inner * stays unmapped and logged by name; the Claude-name table maps as before; every Tool access profile's Trinity tool maps to trinity_<tool>; the per-turn config's tools block carries them; the Claude spawn list is unchanged. Mutation-proven (mapping removed). No Docker."
     },
     {
       "file": "unit/test_ent815_broad_list_agent_scope.py",
@@ -10015,7 +10113,7 @@
         "operator-queue",
         "reliability"
       ],
-      "description": "trinity-enterprise#1176, platform side: the managed-hooks fleet check (run inside the leased fleet-image cycle, whose failure it never breaks) names every running, non-ephemeral agent whose /health reads guardrails_registration=skipped in ONE high alert (managed_hooks_skipped:fleet, approved words, singular and plural), ends it when none is, leaves it on Docker unreadable, and lets a silent agent hold it only if the last reading named it or before the first reading; the /health read maps every answer; the kind is registered under a reserved prefix with the new-agent escalation; a typed turn_refused 403 is not a switch failure while any other 403 still is; no new text reads as an auth failure and every refusal is recognised by the public status read; HOOK_STATES carries skipped."
+      "description": "trinity-enterprise#1176, platform side: the managed-hooks fleet check (run inside the leased fleet-image cycle, whose failure it never breaks) names every running, non-ephemeral agent whose /health reads guardrails_registration=skipped in ONE high alert (managed_hooks_skipped:fleet, approved words, singular and plural), ends it when none is, leaves it on Docker unreadable, and lets a silent agent hold it only if the alert's pending row names it (#4778; the alert runs for real on the unit island's SQLite through `_managed_hooks_fleet_world.Fleet`); the /health read maps every answer; the kind is registered under a reserved prefix with the new-agent escalation; a typed turn_refused 403 is not a switch failure while any other 403 still is; no new text reads as an auth failure and every refusal is recognised by the public status read; HOOK_STATES carries skipped."
     },
     {
       "file": "unit/test_ent1391_schedule_result_email.py",
@@ -10304,6 +10402,62 @@
         "assistant"
       ],
       "description": "trinity-enterprise#1421 backend: External MCP access follows the private-access record — on while closed where nobody chose (no row, no MCP_EXTERNAL_ACCESS value, no decline), an admin's setting never touched, a half-finished write healed on the next read, off before the gateway is asked to reopen, a background check (leased, ~1/min) turns it off after a console reopen, the feature's own writes audited, and no three-step sequence leaves the door open with access on because of this feature."
+    },
+    {
+      "file": "unit/test_4412_agent_server_is_container_lifetime.py",
+      "feature": "#4412",
+      "added": "2026-11-27",
+      "categories": [
+        "agent-runtime",
+        "reliability",
+        "unit"
+      ],
+      "description": "#4412: the block of startup.sh that starts the agent server and the block that ends the script are run under bash with a stand-in server: a server that dies, exits cleanly, never starts or is killed ends the script non-zero with its code; the script stays up while the server runs; steps after the start still run; without the server the container is kept alive and no server is started. The Dockerfile's single HEALTHCHECK command is run under sh with a stand-in curl: healthy when the server answers, unhealthy when it does not, follows AGENT_SERVER_PORT, healthy without probing when no server is started, fails on HTTP errors, and its time limit sits inside Docker's."
+    },
+    {
+      "file": "unit/test_ent1367_reraised_alert.py",
+      "feature": "trinity-enterprise#1367",
+      "added": "2026-11-26",
+      "categories": [
+        "backend",
+        "operator-queue",
+        "database",
+        "unit"
+      ],
+      "description": "A re-raised alert keeps its age and its history: an agent's alert replacing its own pending alert carries first_raised_at and raise_count in the replace's transaction (both schema tracks; nothing on a rollback, a replay, a question or an approval); a chain raised before the columns is counted by a bounded walk of the replaces links that stops at another agent's row, a non-alert, a broken back-link, a deleted row and a loop; the queue list, the aging bound and the agent's pending line read the first raise while the cursor walk stays newest first on the latest; a repeat to the same people in the same room at no higher priority sends no new-ask trigger and posts no room line, and a higher priority, another person, another room or a changed title in a room announces as ever; machine keys and the Workspace projection carry both fields and the replaced ask stays unnamed to a viewer who could not see it. Real per-process SQLite, the real sink and the room's real ending observer. No Docker, no network."
+    },
+    {
+      "file": "../src/frontend/tests/unit/reraisedAlert.mount.spec.js",
+      "feature": "trinity-enterprise#1367",
+      "added": "2026-11-26",
+      "categories": [
+        "frontend",
+        "unit",
+        "operator-queue"
+      ],
+      "description": "The raised line, mounted: 'raised N times · first raised 3d ago' on the Operating Room card for a pending alert raised more than once (a platform alert keeps its seen line), the Workspace Inbox row's own line under the badge row (never inside it, whatever badges the row carries, in the place of 'Replaces' and with no visible link; a row with no raise has no extra line), and the ask card's line beside 'Replaces'; the Operating Room order and the Inbox urgency order read the first raise, the Inbox newest-first order keeps the latest."
+    },
+    {
+      "file": "../src/frontend/tests/unit/gridOrgChart1453.spec.js",
+      "feature": "trinity-enterprise#1453",
+      "added": "2026-12-01",
+      "categories": [
+        "unit",
+        "frontend",
+        "grid"
+      ],
+      "description": "The org chart of a built system: the agency, recruitment and professional-services tags arranged as a top-down tree (Chief on top, Brain straight under it, each report under its manager, parents over their children), every line running down and crossing no tile, one zone per department never split by another's tiles, headers framed clear of the canvas controls; 70% with the assistant closed at 1440x900 (agency open measured at 59.5%); no Chief → the leads form the top row; agents with no line in a row of their own; tiles and the system agent below; a reporting loop is cut."
+    },
+    {
+      "file": "../src/frontend/tests/unit/dashboardArrangeOrgChart1453.mount.spec.js",
+      "feature": "trinity-enterprise#1453",
+      "added": "2026-12-01",
+      "categories": [
+        "unit",
+        "frontend",
+        "grid"
+      ],
+      "description": "Dashboard mounted: \"Arrange as org chart\" sits right after Tidy up on the Grid only, and a click asks the Grid to arrange itself as the org chart (the FleetGrid's exposed arrangeOrgChart), nothing else."
     }
   ]
 }

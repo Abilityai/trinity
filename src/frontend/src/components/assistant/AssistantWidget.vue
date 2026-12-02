@@ -430,6 +430,9 @@
             </template>
           </template>
 
+          <!-- What Trinity noticed about this instance; nothing at all unless the instance offers it (trinity-enterprise#1428) -->
+          <AssistantFindings :fleet="store.fleet" />
+
           <!-- What it can do, offered until the person has said something: also under a line it opened with -->
           <div v-if="fresh && !store.sending && openingDecided" class="space-y-3">
             <div v-for="g in starters" :key="g.heading" class="space-y-1.5" data-testid="assistant-starters">
@@ -742,6 +745,7 @@ import InlineError from '../InlineError.vue'
 import ChatBubble from '../chat/ChatBubble.vue'
 import AssistantCredentialField from './AssistantCredentialField.vue'
 import AssistantLocalMove from './AssistantLocalMove.vue'
+import AssistantFindings from './AssistantFindings.vue'
 import PrivateAccessFlow from '../privateAccess/PrivateAccessFlow.vue'
 import HelpChatWidget from '../HelpChatWidget.vue'
 import { maskAddress, useAssistantStore } from '../../stores/assistant'
@@ -779,7 +783,7 @@ const detailsOpen = reactive({})
 const FOLLOWED = ['job', 'run']
 // A followed card's heading follows what happened to it.
 const ENDED = Object.freeze({ done: 'Finished', refused: "Didn't finish", unsure: 'Still going' })
-const BUILT = Object.freeze({ running: 'Creating', done: 'Created', refused: "Couldn't create", unsure: 'Partly created' })
+const BUILT = Object.freeze({ running: 'Creating', making: 'Creating', done: 'Created', refused: "Couldn't create", unsure: 'Partly created' })
 const heading = (c) => (FOLLOWED.includes(c.card.action) && c.state !== 'making' && ENDED[c.state])
   || (c.card.action === 'build' && BUILT[c.state])
   || (c.card.action === 'use-claude' && c.state === 'making' && 'Switching')

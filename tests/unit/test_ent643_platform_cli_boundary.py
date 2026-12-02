@@ -1,6 +1,6 @@
 """The `### Stay inside Trinity's execution ledger` section (trinity-enterprise#643).
 
-An agent that runs a coding-agent CLI (`claude`, `codex`, `gemini`) as a
+An agent that runs a coding-agent CLI (`claude`, `codex`, `gemini`, `opencode`) as a
 subprocess steps outside the execution ledger: no cost attribution, no autonomy
 gate, no permission enforcement, no audit trail. The platform prompt now says
 so at every tier and on every runtime, gives the reason, and names an
@@ -55,7 +55,7 @@ HEADING = "Stay inside Trinity's execution ledger"
 MAX_SECTION_CHARS = 1000
 
 CLAUDE_RUNTIMES = ("claude-code", "claude", "", None, "CLAUDE-CODE")
-OTHER_RUNTIMES = ("codex", "CODEX", "gemini", "gemini-cli", "some-future-runtime")
+OTHER_RUNTIMES = ("codex", "CODEX", "gemini", "gemini-cli", "opencode", "some-future-runtime")
 ALL_RUNTIMES = CLAUDE_RUNTIMES + OTHER_RUNTIMES
 CODEX_RUNTIMES = ("codex", "CODEX")
 
@@ -64,7 +64,8 @@ CODEX_RUNTIMES = ("codex", "CODEX")
 MINIMAL_SENTINEL = "ent643-sentinel-minimal"
 TIERS = ("verbose", "minimal")
 
-EXECUTABLES = ("claude", "codex", "gemini")
+# `opencode` since trinity-enterprise#1382: its binary ships in every image.
+EXECUTABLES = ("claude", "codex", "gemini", "opencode")
 LAUNCHERS = ("Agent", "Task")
 MCP_TOOLS = ("chat_with_agent", "fan_out")
 ARGUMENT_FORMS = {"parallel=true": "parallel", "async=true": "async", "model": "model"}
