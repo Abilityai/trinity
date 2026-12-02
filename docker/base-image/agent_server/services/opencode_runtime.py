@@ -140,6 +140,11 @@ logger = logging.getLogger(__name__)
 
 _AGENT_HOME = "/home/developer"
 _READ_ONLY_CONFIG = Path(_AGENT_HOME) / ".trinity" / "read-only-config.json"
+# trinity-enterprise#787: root-owned and written by the backend as root. While
+# it exists it decides, whatever the agent-owned copy above says (the agent can
+# rewrite or delete that one without sudo); the home copy decides only while
+# this one is missing. The same order as `read-only-guard.py` and Codex.
+_ROOT_READ_ONLY_CONFIG = Path("/opt/trinity/read-only-config.json")
 
 # One long-lived reader-thread worker, mirroring claude_code / gemini / codex.
 # A fresh ThreadPoolExecutor per call would lean on CPython's non-deterministic
@@ -732,8 +737,10 @@ def apply_tool_policy(
 
     Read-only → ``permission.<id> = "deny"`` for ``_READ_ONLY_PERMISSION_DENIES``.
     Guardrail ``disallowed_tools`` (Claude names, ``merged_disallowed_tools``) →
-    ``tools.<id> = false`` via ``OPENCODE_TOOL_IDS``; names with no OpenCode id
-    are logged at WARNING naming them, never silently dropped. Denies are
+    ``tools.<id> = false`` via ``OPENCODE_TOOL_IDS``, and an ``mcp__…`` name via
+    OpenCode's ``<server>_<tool>`` id (``map_disallowed_to_opencode``); names
+    with no OpenCode id are logged at WARNING naming them, never silently
+    dropped. Denies are
     additive over whatever the shared config declared and only ever remove
     capability, so an operator's own ``permission``/``tools`` entries survive
     unless they would re-allow a denied tool.
@@ -763,16 +770,22 @@ def apply_tool_policy(
 def _is_read_only() -> bool:
     """True when the backend has put this agent in read-only mode.
 
-    Same signal the Claude read-only *hook* consumes
-    (``~/.trinity/read-only-config.json`` → ``enabled``). Fails OPEN and logs
-    on an unreadable/corrupt file, matching ``read-only-guard.py`` and the
-    Codex loader — diverging one runtime to fail-closed would make read-only
+    Same signal the Claude read-only *hook* consumes, in the same order
+    (trinity-enterprise#1382): the root-owned
+    ``/opt/trinity/read-only-config.json`` → ``enabled`` while it exists, the
+    agent-owned ``~/.trinity/read-only-config.json`` only while it is missing.
+    No file ⇒ not read-only, silently. Fails OPEN and logs on an
+    unreadable/corrupt file, matching ``read-only-guard.py`` and the Codex
+    loader — diverging one runtime to fail-closed would make read-only
     enforcement inconsistent across runtimes.
 
     Enforcement is ``apply_tool_policy`` (Abilityai/lilu#654).
     """
+    # `os.path.exists`, as the hook asks: a root path that cannot be checked
+    # reads as missing on every Python, where `Path.exists()` raises on 3.13.
+    config = _ROOT_READ_ONLY_CONFIG if os.path.exists(_ROOT_READ_ONLY_CONFIG) else _READ_ONLY_CONFIG
     try:
-        raw = _READ_ONLY_CONFIG.read_text()
+        raw = config.read_text()
     except FileNotFoundError:
         return False
     except OSError as exc:
