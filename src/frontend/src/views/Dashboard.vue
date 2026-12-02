@@ -236,6 +236,16 @@
                 >
                   Tidy up
                 </button>
+                <!-- trinity-enterprise#1453: the org chart of the current
+                     agents, read from their reporting lines, saved as the
+                     person's layout. -->
+                <BaseButton
+                  variant="secondary"
+                  size="sm"
+                  title="Arrange the agents as a top-down org chart from their reporting lines"
+                  data-testid="arrange-org-chart"
+                  @click="fleetGridRef?.arrangeOrgChart()"
+                >Arrange as org chart</BaseButton>
                 <button
                   @click="fleetGridRef?.resetToDefault()"
                   class="text-xs border border-gray-300 dark:border-gray-600 rounded px-2 py-1 bg-white dark:bg-gray-700 text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-gray-100 transition-colors"

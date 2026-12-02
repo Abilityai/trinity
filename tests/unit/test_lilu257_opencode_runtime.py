@@ -896,6 +896,9 @@ def _read_only(monkeypatch, tmp_path, enabled=True):
     cfg = tmp_path / "read-only-config.json"
     cfg.write_text(json.dumps({"enabled": enabled}))
     monkeypatch.setattr(opencode_runtime, "_READ_ONLY_CONFIG", cfg)
+    # The root-owned file decides while it exists (trinity-enterprise#1382);
+    # absent here, so the home copy above does.
+    monkeypatch.setattr(opencode_runtime, "_ROOT_READ_ONLY_CONFIG", tmp_path / "no-root-config.json")
 
 
 def _turn_config(monkeypatch, tmp_path, guardrails=None):
@@ -934,12 +937,13 @@ def test_read_only_deny_overrides_an_operator_allow(monkeypatch, tmp_path):
 
 def test_disallowed_tools_are_mapped_or_surfaced(monkeypatch, tmp_path, caplog):
     _read_only(monkeypatch, tmp_path, enabled=False)
-    guardrails = {"disallowed_tools": ["Bash", "Write", "MultiEdit", "WebSearch", "NotebookEdit", "mcp__x__y"]}
+    guardrails = {"disallowed_tools": ["Bash", "Write", "MultiEdit", "WebSearch", "NotebookEdit", "mcp__x__y", "mcp__x__"]}
     with caplog.at_level("WARNING"):
         config = _turn_config(monkeypatch, tmp_path, guardrails)
-    assert config["tools"] == {"bash": False, "write": False, "edit": False, "websearch": False}
+    # An MCP name maps to OpenCode's `<server>_<tool>` id (trinity-enterprise#1382).
+    assert config["tools"] == {"bash": False, "write": False, "edit": False, "websearch": False, "x_y": False}
     warning = " ".join(r.getMessage() for r in caplog.records)
-    assert "NotebookEdit" in warning and "mcp__x__y" in warning
+    assert "NotebookEdit" in warning and "mcp__x__" in warning and "mcp__x__y" not in warning
     # Platform-denied harness tools have no OpenCode counterpart: absence is
     # the deny, so they are neither mapped nor warned about every turn.
     for name in PLATFORM_DENIED_TOOLS:
