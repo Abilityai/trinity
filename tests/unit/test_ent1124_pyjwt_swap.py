@@ -670,6 +670,35 @@ def test_a_token_of_another_kind_is_not_a_session(doors, monkeypatch, door, kind
     assert result in (None, 401), "a refusal, never an error"
 
 
+@pytest.mark.parametrize("kind", ("mfa", "portal", "portal_as_minted", "portal_with_sub",
+                                  "unlisted_scope", "empty_scope", "null_scope", "number_scope"))
+def test_the_shared_resolver_refuses_every_scoped_token_but_the_loopback(doors, monkeypatch, kind):
+    """The door in front of every HTTP route applies the same rule, with one
+    exception it fences to one route: the loopback. The controls are the
+    `platform_credential` rows above (a session resolves) and
+    `platform_credential_loopback` (the loopback resolves on its route)."""
+    assert _resolve(doors, _not_a_session(doors, kind, monkeypatch)) == 401
+
+
+def test_the_shared_resolver_refuses_it_whatever_the_role_of_the_account(doors, monkeypatch):
+    """The rule does not look at the role. The same account's session resolves first."""
+    row = dict(doors.db.get_user_by_username("alice"), role="creator")
+    monkeypatch.setattr(doors.db, "get_user_by_username", {"alice": row}.get)
+    assert getattr(_resolve(doors, _minted(doors, "session")), "username", None) == "alice", "the control failed"
+    for kind in ("unlisted_scope", "empty_scope"):
+        assert _resolve(doors, _not_a_session(doors, kind, monkeypatch)) == 401, kind
+
+
+def test_the_loopback_is_still_fenced_to_its_route_at_the_shared_resolver(doors):
+    """Off its route the loopback is a 403 that says why, not the 401 of an
+    unknown kind: the presence rule must not swallow the fence's own answer."""
+    from fastapi import HTTPException
+    request = SimpleNamespace(method="GET", scope={"path": "/api/agents"}, headers={}, client=None)
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(doors.resolve_platform_user_unfloored(request, _minted(doors, "loopback")))
+    assert refused.value.status_code == 403
+
+
 @pytest.mark.parametrize("role", ["creator", "user"])
 @pytest.mark.parametrize("door", SESSION_DOORS)
 def test_the_kind_is_refused_whatever_the_role_of_the_account(doors, monkeypatch, door, role):

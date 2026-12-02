@@ -987,6 +987,14 @@ async def _resolve_platform_credential(request: Request, token: str) -> User:
                 detail="Event-loopback tokens may only dispatch a subscriber task",
             )
 
+        # abilityai/trinity-enterprise#1459 — a session carries no `scope`
+        # claim. The kinds above are named; any other token that carries the
+        # claim is refused by its presence, as at `decode_token`, so a kind
+        # added later is not a session here either. The loopback on its one
+        # route is the only scoped token a platform route takes.
+        if "scope" in payload and not loopback:
+            raise credentials_exception
+
         # #187 — reject a token revoked via logout.
         if is_token_revoked(payload.get("jti")):
             raise credentials_exception
