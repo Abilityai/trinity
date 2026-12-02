@@ -9,11 +9,12 @@
  */
 import { defineStore } from 'pinia'
 import api from '../api'
-import { stillMoving } from '../utils/privateAccess'
+import { stillMoving, switchState } from '../utils/privateAccess'
 
 const BASE = '/api/enterprise/assistant/private-access'
 export const FOLLOW_MS = 5000
-const FOLLOW_LIMIT = 60          // five minutes
+const FOLLOW_LIMIT = 60          // five minutes, for the pool's work
+const LINK_LIMIT = 372           // 31 minutes: a Tailscale sign-in link waits 30 (trinity-enterprise#1456)
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -106,7 +107,7 @@ export const usePrivateAccessStore = defineStore('privateAccess', {
       if (this.following) return
       this.following = true
       try {
-        for (let i = 0; i < FOLLOW_LIMIT && stillMoving(this.record); i++) {
+        for (let i = 0; stillMoving(this.record) && i < (switchState(this.record) === 'waiting' ? LINK_LIMIT : FOLLOW_LIMIT); i++) {
           await wait(FOLLOW_MS)
           await this.load()
         }

@@ -125,6 +125,9 @@ case "$1" in
     printf '{"BackendState":"%s","Self":{"DNSName":"trinity-ss-test.%s.ts.net."},"CurrentTailnet":{"Name":"%s"}}\n' "$st" "$net" "$net" ;;
   login)
     echo "new owner" >> "$TS/profiles"; echo new > "$TS/current"
+    # SWAP=<data dir>: the backend moves tailnet-state aside and links it elsewhere mid-join.
+    if [ -n "${SWAP:-}" ]; then mv "$SWAP/tailnet-state" "$SWAP/moved"; mkdir -p "$SWAP/../other"
+      ln -s "$SWAP/../other" "$SWAP/tailnet-state"; fi
     echo "To authenticate, visit:"; echo; echo "	https://login.tailscale.com/a/abc123"
     if [ "${LOGIN_UNUSED:-0}" = 1 ]; then touch "$TS/loggedout-new"; exit 1; fi ;;
   logout) touch "$TS/loggedout-$cur" ;;
@@ -133,7 +136,8 @@ esac
 '''
 
 
-def _switch_run(tmp_path, verb, env=None, home=None, request_is_link=False):
+def _switch_run(tmp_path, verb, env=None, home=None, request_is_link=False, folder_is_link=False,
+                no_tailscale=False):
     ts = tmp_path / "ts"
     ts.mkdir(exist_ok=True)
     if not (ts / "profiles").exists():
@@ -141,7 +145,10 @@ def _switch_run(tmp_path, verb, env=None, home=None, request_is_link=False):
         (ts / "current").write_text("ours\n")
     bindir = tmp_path / "bin"
     bindir.mkdir(exist_ok=True)
-    (bindir / "tailscale").write_text(_FAKE_TAILSCALE)
+    if no_tailscale:
+        (bindir / "tailscale").unlink(missing_ok=True)
+    else:
+        (bindir / "tailscale").write_text(_FAKE_TAILSCALE)
     (bindir / "sleep").write_text("#!/bin/bash\n:\n")
     (bindir / "install").write_text('#!/bin/bash\nfor a; do last="$a"; done; mkdir -p "$last"\n')
     for f in bindir.iterdir():
@@ -150,14 +157,24 @@ def _switch_run(tmp_path, verb, env=None, home=None, request_is_link=False):
     script.write_text((_DEPLOY / "tailnet-switch.sh").read_text().replace(
         "/var/lib/trinity-tailnet-switch", str(tmp_path / "varlib")))
     data = tmp_path / "data"
-    (data / "tailnet-request").mkdir(parents=True, exist_ok=True)
+    if folder_is_link:
+        (tmp_path / "target").mkdir(exist_ok=True)
+        (tmp_path / "target" / "request").write_text(verb + "\n")
+        data.mkdir(exist_ok=True)
+        (data / "tailnet-request").symlink_to(tmp_path / "target")
+    else:
+        (data / "tailnet-request").mkdir(parents=True, exist_ok=True)
     req = data / "tailnet-request" / "request"
-    if request_is_link:
+    if folder_is_link:
+        pass
+    elif request_is_link:
         (tmp_path / "elsewhere").write_text("join\n")
         req.symlink_to(tmp_path / "elsewhere")
     else:
         req.write_text(verb + "\n")
-    full = {"PATH": f"{bindir}:{os.environ['PATH']}", "TS": str(ts), **(env or {})}
+    path = f"{bindir}:{os.path.dirname(_JQ or '/usr/bin/jq')}:/usr/bin:/bin" if no_tailscale \
+        else f"{bindir}:{os.environ['PATH']}"
+    full = {"PATH": path, "TS": str(ts), **(env or {})}
     proc = subprocess.run([_BASH, str(script), str(data)], capture_output=True, text=True, env=full, timeout=30)
     state_file = data / "tailnet-state" / "state.json"
     state = json.loads(state_file.read_text()) if state_file.exists() else None
@@ -214,8 +231,77 @@ def test_anything_but_join_or_leave_does_nothing(tmp_path):
 
 
 @needs_jq
-def test_a_request_that_is_a_link_is_never_read(tmp_path):
+def test_a_request_that_is_a_link_is_never_read_and_is_answered(tmp_path):
     proc, state, ts = _switch_run(tmp_path, "join", request_is_link=True)
-    assert state is None
+    assert proc.returncode == 0, proc.stderr
+    assert state["state"] == "error" and "link" in state["reason"]
     assert not (ts / "calls").exists() or "login" not in (ts / "calls").read_text()
     assert (tmp_path / "elsewhere").read_text() == "join\n"
+    assert not (tmp_path / "data" / "tailnet-request" / "request").is_symlink()
+
+
+@needs_jq
+def test_a_request_folder_that_is_a_link_is_removed_and_answered(tmp_path):
+    proc, state, ts = _switch_run(tmp_path, "join", folder_is_link=True)
+    assert proc.returncode == 0, proc.stderr
+    assert state["state"] == "error" and "link" in state["reason"]
+    assert not (tmp_path / "data" / "tailnet-request").exists()     # the path unit cannot loop on it
+    assert (tmp_path / "target" / "request").read_text() == "join\n"  # nothing read or removed through it
+    assert not (ts / "calls").exists() or "login" not in (ts / "calls").read_text()
+
+
+@needs_jq
+def test_a_state_folder_swapped_mid_join_never_redirects_the_write(tmp_path):
+    data = tmp_path / "data"
+    proc, state, ts = _switch_run(tmp_path, "join", env={"SWAP": str(data)})
+    assert proc.returncode == 0, proc.stderr
+    assert not (tmp_path / "other" / "state.json").exists()
+    assert json.loads((data / "moved" / "state.json").read_text())["state"] == "joined"
+
+
+@needs_jq
+def test_a_host_without_tailscale_answers_and_drops_the_request(tmp_path):
+    if shutil.which("tailscale", path=f"{os.path.dirname(_JQ)}:/usr/bin:/bin"):
+        pytest.skip("this machine has tailscale on the system path")
+    proc, state, ts = _switch_run(tmp_path, "join", no_tailscale=True)
+    assert proc.returncode == 0, proc.stderr
+    assert state["state"] == "error" and "not installed" in state["reason"]
+    assert not (tmp_path / "data" / "tailnet-request" / "request").exists()
+
+
+# -- tailnet_switch_ask: the one question at provision time ------------------------------------
+
+def _ask(tmp_path, dotenv: str, answer: str = "", unattended: str = "0"):
+    import re
+    src = (_DEPLOY / "start.sh").read_text()
+
+    def extract(func):
+        m = re.search(rf"^{func}\(\) \{{\n?.*?^\}}$|^{func}\(\) \{{.*\}}$", src, re.MULTILINE | re.DOTALL)
+        assert m, func
+        return m.group(0)
+
+    (tmp_path / ".env").write_text(dotenv)
+    script = "\n".join([f". '{_DEPLOY / 'env-file.sh'}'", extract("env_value"), extract("tailnet_switch_ask"),
+                        f"UNATTENDED={unattended}", "tailnet_switch_ask"])
+    r = subprocess.run([_BASH, "-c", script], cwd=tmp_path, input=answer, capture_output=True, text=True,
+                       env={"PATH": "/usr/bin:/bin"})
+    assert r.returncode == 0, r.stderr
+    return (tmp_path / ".env").read_text(), r.stdout
+
+
+@pytest.mark.parametrize("answer,value", [("y\n", "1"), ("yes\n", "1"), ("n\n", "0"), ("\n", "0"), ("maybe\n", "0")])
+def test_the_question_writes_one_or_zero(tmp_path, answer, value):
+    dot, out = _ask(tmp_path, "", answer)
+    assert "tailnet switch" in out
+    assert f"TRINITY_TAILNET_SWITCH={value}" in dot
+
+
+def test_unattended_is_never_asked_and_writes_nothing(tmp_path):
+    dot, out = _ask(tmp_path, "", "y\n", unattended="1")
+    assert out == "" and "TRINITY_TAILNET_SWITCH" not in dot
+
+
+@pytest.mark.parametrize("prior", ["0", "1"])
+def test_an_answer_already_given_is_not_asked_again(tmp_path, prior):
+    dot, out = _ask(tmp_path, f"TRINITY_TAILNET_SWITCH={prior}\n", "y\n" if prior == "0" else "n\n")
+    assert out == "" and dot == f"TRINITY_TAILNET_SWITCH={prior}\n"

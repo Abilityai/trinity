@@ -10,6 +10,12 @@
 # is read from the request. The answer goes to <data-dir>/tailnet-state/state.json, which the
 # backend can read and not write.
 #
+# The backend (uid 1000) owns <data-dir>, so it can rename either folder and put a link in its
+# place, at any moment. The script therefore enters each folder once, checks that the folder it
+# entered is the real one at the expected path, and then reads and writes only relative to it.
+# A folder swapped later never redirects a read, a removal or a write. Every request is answered,
+# a refusal included, and the request is removed first, so the path unit never loops on it.
+#
 #   join   log in to a new tailnet profile with no key. The state carries the login link for the
 #          owner (`waiting`). Once the owner connects, publish the instance on the new tailnet with
 #          `tailscale serve` (`joined`, with its https address). A link not used in time switches
@@ -21,20 +27,19 @@
 set -euo pipefail
 
 DATA="${1:?usage: tailnet-switch.sh <data-dir>}"
-REQ="$DATA/tailnet-request/request"
-STATE_DIR="$DATA/tailnet-state"
 HOME_FILE=/var/lib/trinity-tailnet-switch/home-profile
 LOGIN_WAIT="${TAILNET_LOGIN_WAIT:-30m}"
 # Caddy's loopback site for `tailscale serve`, written by start.sh's Caddyfile render.
 SERVE_TARGET="http://127.0.0.1:${TAILNET_SERVE_PORT:-18090}"
 
-state() {   # state <name> [--arg key value]...  Written whole, then moved into place.
+state() {   # state <name> [--arg key value]...  Written whole into the current folder (main enters
+            # tailnet-state once), then moved into place.
     local tmp
-    tmp="$(mktemp "$STATE_DIR/.state.XXXXXX")"
+    tmp="$(mktemp ./.state.XXXXXX)"
     jq -n --arg state "$1" --arg at "$(date -u +%FT%TZ)" "${@:2}" \
         '{state: $state, at: $at} + ($ARGS.named | del(.state, .at))' > "$tmp"
     chmod 0644 "$tmp"
-    mv -f "$tmp" "$STATE_DIR/state.json"
+    mv -f "$tmp" ./state.json
 }
 
 current_profile() { tailscale switch --list | awk '$NF ~ /\*$/ {print $1}'; }
@@ -107,21 +112,42 @@ leave() {
     state left
 }
 
-main() {
-    command -v tailscale >/dev/null 2>&1 || { echo "tailscale is not installed" >&2; exit 1; }
-    # The backend (uid 1000) owns the data directory: never follow a link it placed there.
-    [ ! -L "$DATA/tailnet-request" ] || { echo "tailnet-request is a link: refused" >&2; exit 1; }
-    [ ! -L "$STATE_DIR" ] || rm -f "$STATE_DIR"
-    install -d -o root -g root -m 0755 "$STATE_DIR"
-    local verb=""
-    [ -f "$REQ" ] && [ ! -L "$REQ" ] || { rm -f "$REQ"; exit 0; }
-    read -r -n 8 verb < "$REQ" || true
-    rm -f "$REQ"
-    case "$verb" in
-        join)  join ;;
-        leave) leave ;;
-        *)     state error --arg reason "unknown request" ;;
-    esac
+take_request() {   # Prints the request's verb (at most 8 bytes) and removes the request.
+    local dir="$1/tailnet-request" verb=""
+    cd -P "$dir" 2>/dev/null || return 0
+    if [ "$(pwd -P)" != "$dir" ]; then   # a link: never read through it; remove the link itself
+        rm -f "$dir"
+        echo "linked"
+        return 0
+    fi
+    [ -e request ] || [ -L request ] || return 0
+    if [ -f request ] && [ ! -L request ]; then
+        read -r -n 8 verb < request || true
+    else
+        verb="linked"
+    fi
+    rm -f request
+    echo "$verb"
 }
 
+main() {
+    local data verb
+    data="$(cd -P "$DATA" && pwd -P)"
+    [ ! -L "$data/tailnet-state" ] || rm -f "$data/tailnet-state"
+    install -d -o root -g root -m 0755 "$data/tailnet-state"
+    cd -P "$data/tailnet-state"
+    [ "$(pwd -P)" = "$data/tailnet-state" ] || { echo "tailnet-state moved while entering it: refused" >&2; exit 1; }
+    verb="$(take_request "$data")"
+    [ -n "$verb" ] || exit 0
+    if ! command -v tailscale >/dev/null 2>&1; then
+        state error --arg reason "tailscale is not installed on this host"
+        exit 0
+    fi
+    case "$verb" in
+        join)   join ;;
+        leave)  leave ;;
+        linked) state error --arg reason "the request was a link: refused" ;;
+        *)      state error --arg reason "unknown request" ;;
+    esac
+}
 main

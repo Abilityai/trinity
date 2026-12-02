@@ -858,6 +858,8 @@ UNIT
     systemctl enable --now trinity-tailnet-switch.path >/dev/null \
         || echo "⚠️  trinity-tailnet-switch.path not enabled — private access cannot move this instance." >&2
     echo "→ Tailnet switch installed (requests in ${data}/tailnet-request)."
+    command -v tailscale >/dev/null 2>&1 \
+        || echo "⚠️  tailscale is not installed on this host: every private-access request will be answered with an error." >&2
 }
 
 provision_site() {
