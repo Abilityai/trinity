@@ -10469,6 +10469,18 @@
         "grid"
       ],
       "description": "Dashboard mounted: \"Arrange as org chart\" sits right after Tidy up on the Grid only, and a click asks the Grid to arrange itself as the org chart (the FleetGrid's exposed arrangeOrgChart), nothing else."
+    },
+    {
+      "file": "unit/test_2363_node_version_parity.py",
+      "feature": "#2363",
+      "added": "2026-12-01",
+      "categories": [
+        "ci",
+        "unit",
+        "packaging",
+        "mcp"
+      ],
+      "description": "Node runtime parity and the zero-test floor (#2363, #3598), the #1891 shape applied to Node: every `node-version:` in .github/workflows/ belongs to a workflow mapped to the Dockerfile it answers to and equals that image's `FROM node:<major>` (a value with no single literal major and a `node-version-file:` fail closed; an unmapped workflow fails; a workflow running npm/npx/node with no pin fails); the dev and prod frontend images agree; every test-named file in src/mcp-server and src/helper-mcp is matched by the package's `node --test` globs as sh expands them; both workflows start the suite only through scripts/ci/node_test_floor.py and name it in every path filter; and the floor itself is executed against tap and spec summaries, a zero count, a missing summary (fails closed), coloured output, a decoy summary line, a failing and a signalled child. Stdlib only, not date-dependent (test_3886 owns end-of-life)."
     }
   ]
 }
