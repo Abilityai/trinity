@@ -632,9 +632,16 @@ def _install_fake_subprocess(monkeypatch, *, stdout_lines, return_code=0, stderr
 
     monkeypatch.setattr(opencode_runtime, "get_process_registry", lambda: _FakeRegistry())
     monkeypatch.setattr(opencode_runtime, "_capture_pgid", lambda p: 4242)
-    monkeypatch.setattr(
-        opencode_runtime, "_drain_bounded", lambda *a, **k: None
-    )
+
+    def _join_readers(process, *threads, **_):
+        # The real drain waits for the reader threads, so the stand-in must
+        # too: otherwise the exit code is classified before the output has
+        # been parsed, and the turn's own error event is lost (#4870).
+        for thread in threads:
+            if thread is not None:
+                thread.join(timeout=5)
+
+    monkeypatch.setattr(opencode_runtime, "_drain_bounded", _join_readers)
     monkeypatch.setattr(
         opencode_runtime, "_terminate_process_group", lambda *a, **k: None
     )
@@ -1062,6 +1069,37 @@ async def test_unknown_model_error_is_a_400_model_unsupported(monkeypatch, tmp_p
     assert exc.value.detail["error_code"] == "model_unsupported"
     assert exc.value.detail["message"].startswith("Model unsupported: ")
     assert "does-not-exist" in exc.value.detail["message"]
+
+
+@pytest.mark.asyncio
+async def test_a_late_stdout_reader_is_read_before_the_exit_code_is_classified(monkeypatch, tmp_path):
+    """The runtime drains its reader threads before it classifies the exit
+    code, and the fake subprocess has to wait for them as the real drain does.
+    While the fake's drain was a no-op, a stdout reader that started late lost
+    the race: the turn's own error event was not parsed yet, and the test above
+    answered 500 "see agent logs" on a loaded runner (#4870)."""
+    import time
+
+    class _LateStdoutReader(threading.Thread):
+        def __init__(self, *args, target=None, **kwargs):
+            self._late = getattr(target, "__name__", "") == "read_stdout"
+            super().__init__(*args, target=target, **kwargs)
+
+        def run(self):
+            if self._late:
+                time.sleep(0.1)
+            super().run()
+
+    monkeypatch.setattr(threading, "Thread", _LateStdoutReader)
+    runtime = OpenCodeRuntime()
+    _an_ollama_endpoint(monkeypatch)
+    monkeypatch.setattr(runtime, "is_available", lambda: True)
+    monkeypatch.setattr(opencode_runtime, "_opencode_root", lambda: str(tmp_path))
+    _install_fake_subprocess(monkeypatch, stdout_lines=_lines(_OLLAMA_404), return_code=1)
+    with pytest.raises(HTTPException) as exc:
+        await runtime.execute_headless("t", model="ollama/does-not-exist")
+    assert exc.value.status_code == 400
+    assert exc.value.detail["error_code"] == "model_unsupported"
 
 
 @pytest.mark.parametrize(
