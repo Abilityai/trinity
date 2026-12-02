@@ -271,6 +271,34 @@ describe('the steps, read from the record', () => {
     w.unmount()
   })
 
+  it('own tailnet: the sign-in link, the page keeps reading while it waits, then the new address', async () => {
+    // trinity-enterprise#1456: the instance joins the person's own tailnet; the link waits 30 minutes.
+    const own = (state, sw, extra = {}) => RECORD(state, { method: 'own_tailnet', switch: sw, ...extra })
+    record = own('invited', { state: 'waiting', url: null }, { invitation: 'ready' })
+    const w = await flow()
+    expect(button(w, 'private-access-show-invitation').text()).toBe('Show my Tailscale sign-in link')
+    await button(w, 'private-access-show-invitation').trigger('click')
+    await flushPromises()
+    expect(w.get('[data-testid="private-access-invitation"] a').text()).toBe('Open the Tailscale sign-in')
+    expect(w.text()).toContain('It works for 30 minutes.')
+    expect(w.find('[data-testid="private-access-tailnet-address"]').exists()).toBe(false)
+
+    const before = reads()
+    await vi.advanceTimersByTimeAsync(10 * 60 * 1000)       // past the pool's five minutes
+    expect(reads()).toBeGreaterThan(before + 60)
+
+    record = own('invited', { state: 'joined', url: 'https://trinity-ss-test.tail0d519f.ts.net' }, { invitation: 'read' })
+    await vi.advanceTimersByTimeAsync(5000)
+    await flushPromises()
+    const link = w.get('[data-testid="private-access-tailnet-address"]')
+    expect(link.attributes('href')).toBe('https://trinity-ss-test.tail0d519f.ts.net')
+    expect(link.attributes('rel')).toBe('noopener noreferrer')
+    const settled = reads()
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(reads()).toBe(settled)                            // joined: nothing left to follow
+    w.unmount()
+  })
+
   it('asking again ends the earlier link: the person is told, and it is never shown again', async () => {
     // Abilityai/trinity-gateway#52 (9f64ab8): asking again queues a revoke of the earlier invite.
     record = RECORD('invited', { invitation: 'read' })
