@@ -814,7 +814,7 @@ async def _git_token_coverage(agent_name: str) -> Optional[bool]:
     provider registered, so the PAT-only path makes no network call."""
     from services import github_token_provider
 
-    git_config = db.get_git_config(agent_name)
+    git_config = await asyncio.to_thread(db.get_git_config, agent_name)
     repo = (
         git_config.get("github_repo") if isinstance(git_config, dict)
         else getattr(git_config, "github_repo", None)

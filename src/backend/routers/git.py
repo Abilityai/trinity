@@ -1287,7 +1287,7 @@ async def get_git_token(agent_name: str, current_user: User = Depends(get_curren
         # its PAT sources.
         raise HTTPException(status_code=503, detail="Agent container unavailable")
     env = container.attrs.get("Config", {}).get("Env") or []
-    config = db.get_git_config(agent_name)
+    config = await asyncio.to_thread(db.get_git_config, agent_name)
     repo = getattr(config, "github_repo", None) if config else None
     if f"{github_token_provider.BROKER_ENV}=1" not in env or not repo:
         return Response(status_code=204)
