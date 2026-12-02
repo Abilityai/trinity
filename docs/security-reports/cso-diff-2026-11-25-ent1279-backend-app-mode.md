@@ -20,7 +20,7 @@ None at or above the 8/10 gate.
 | Installation token persisted | the persist site keys on `fork`/`per_user`; tier `app` never matches |
 | Platform PAT fallback for a covered repo | create path, template read, skills sweep and template welcome all stop on a failed mint; pinned by tests and mutation |
 | Write credential to a pull-only agent | token route requests `contents: read` unless `source_mode` is false; an absent attribute reads as pull-only (least privilege) |
-| Working branch on a shared repo through the app | default path pull-only; explicit `source_mode=false` refused with 400 `GITHUB_APP_SHARED_REPO` |
+| Working branch on a shared repo through the app | default path pull-only; explicit `source_mode=false` refused with 400 `GITHUB_APP_SHARED_REPO`, and with 400 `GITHUB_APP_NO_WRITE` where the installation cannot write |
 | Rebuild-from-nothing handing the platform PAT to a working-branch agent | closed where a provider is configured (unknown coverage keeps the broker, uncovered gets no PAT) |
 | Guard tests: `test_ent435_settings_sink_guard`, `test_292_cmdline_credential_leak`, `test_2996_human_only_routes`, `test_1310_auth_wiring`, `test_293_admin_gate_rejects_agent_keys`, `test_186_enumeration_uniformity`, `test_agent_auth_header_guard`, `test_credential_sanitizer_backend` | 275 passed |
 | A10 failure direction of new guards | stated in code: `is_configured` fails closed (an erroring check counts as configured); `_apply_app_kind_default` treats a failed grant lookup as pull-only; `_create_time_token` fails closed with 503 |

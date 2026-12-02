@@ -23,6 +23,7 @@ reservation:
 | `kind=agent`, a repo the registered repo-token provider covers (tier `app`, trinity-enterprise#1279), installation grants `contents: write`, no other agent bound to the repo, not a catalog template, probe `ok` | **working branch**, container in broker mode | `GET /user` answers 403 for an installation token, and the owner always equals the installation account, so what the installation grants and whether the repo is shared decide |
 | `kind=agent`, tier `app`, installation read-only / repo shared / catalog / probe refused | source | named reason; another agent's name is never shown |
 | explicit `source_mode=false`, tier `app`, catalog or shared repo | 400 `GITHUB_APP_SHARED_REPO` | the provider needs no credential from the creator |
+| explicit `source_mode=false`, tier `app`, installation without `contents: write` | 400 `GITHUB_APP_NO_WRITE` | every push would fail |
 | ephemeral ghost | source | its workspace is throwaway (ent#69) |
 | `kind=deployment` | source | a deployment of a codebase |
 | fork-to-own | fork's own trio | it owns its fork |

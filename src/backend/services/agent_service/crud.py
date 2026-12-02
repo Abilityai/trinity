@@ -1403,8 +1403,8 @@ async def _apply_agent_kind_default(
         if github_pat_tier == "app" and not config.source_mode:
             # trinity-enterprise#1279: the app needs no credential from the
             # creator, so an explicit working-branch request still has to
-            # pass the shared-repository checks.
-            await _refuse_app_working_branch_on_shared_repo(
+            # pass the shared-repository and write-grant checks.
+            await _refuse_app_working_branch(
                 config, github_repo, catalog_template)
         return {**decision, "reason": "source_mode set explicitly"}
     if kind == "deployment":
@@ -1455,11 +1455,24 @@ async def _apply_agent_kind_default(
     return {**decision, "reason": "push access could not be verified: pull-only"}
 
 
-async def _refuse_app_working_branch_on_shared_repo(
+async def _app_can_write(github_repo: str) -> bool:
+    """Does the GitHub App installation grant ``contents: write`` on the repo?
+    A failed lookup answers False (fail closed)."""
+    try:
+        grant = await github_token_provider.token_for_repo(github_repo)
+    except github_token_provider.GithubTokenUnavailable:
+        grant = None
+    contents = ((grant.permissions if grant else None) or {}).get("contents")
+    return contents in ("write", "admin")
+
+
+async def _refuse_app_working_branch(
     config: AgentConfig, github_repo: str, catalog_template: bool
 ) -> None:
     """400 for an explicit working branch through the GitHub App on a catalog
-    template or a repository another agent already uses (the ent#162 class)."""
+    template or a repository another agent already uses (the ent#162 class),
+    or on a repository the installation cannot write to (every push would
+    fail)."""
     shared = catalog_template or any(
         n != config.name for n in db.get_git_config_agent_names_for_repo(github_repo))
     if shared:
@@ -1474,6 +1487,20 @@ async def _refuse_app_working_branch_on_shared_repo(
                     f"your own GitHub token."
                 ),
                 "code": "GITHUB_APP_SHARED_REPO",
+            },
+        )
+    if not await _app_can_write(github_repo):
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": (
+                    f"The GitHub App can read {github_repo} but cannot write "
+                    f"to it, so this agent cannot have a working branch there. "
+                    f"Give the app Repository permissions → Contents: Read and "
+                    f"write, create the agent in source mode (pull-only), or "
+                    f"use your own GitHub token."
+                ),
+                "code": "GITHUB_APP_NO_WRITE",
             },
         )
 
@@ -1505,12 +1532,7 @@ async def _apply_app_kind_default(
             f"{github_repo} is a shared catalog template: pull-only. Fork it to "
             f"your own repository to keep this agent's work in git"
         )}
-    try:
-        grant = await github_token_provider.token_for_repo(github_repo)
-    except github_token_provider.GithubTokenUnavailable:
-        grant = None
-    contents = ((grant.permissions if grant else None) or {}).get("contents")
-    if contents not in ("write", "admin"):
+    if not await _app_can_write(github_repo):
         return {**decision, "reason": (
             f"the GitHub App can read {github_repo} but cannot write to it "
             f"(it needs Repository permissions → Contents: Read and write): "

@@ -1913,6 +1913,31 @@ async def test_ent1279_an_explicit_working_branch_on_a_shared_repo_is_refused(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("permissions", [{"contents": "read", "metadata": "read"}, {}])
+async def test_ent1279_an_explicit_working_branch_needs_the_app_to_write(
+        crud_env, monkeypatch, _clear_provider, permissions):
+    """An unshared repo the installation can only read: `source_mode=false`
+    would give a working branch whose every push fails, so it is refused."""
+    from fastapi import HTTPException
+
+    crud, ctx = crud_env
+    _app_install(monkeypatch, crud, ctx, permissions=permissions)
+    with pytest.raises(HTTPException) as raised:
+        await _create_own_repo(crud, ctx, monkeypatch, "app-readonly", source_mode=False)
+    assert raised.value.status_code == 400
+    assert raised.value.detail["code"] == "GITHUB_APP_NO_WRITE"
+
+
+@pytest.mark.asyncio
+async def test_ent1279_an_explicit_working_branch_on_a_writable_unshared_repo_is_kept(
+        crud_env, monkeypatch, _clear_provider):
+    crud, ctx = crud_env
+    _app_install(monkeypatch, crud, ctx)
+    result = await _create_own_repo(crud, ctx, monkeypatch, "app-writable", source_mode=False)
+    assert result.git_mode["source_mode"] is False
+
+
+@pytest.mark.asyncio
 async def test_ent1279_a_fork_never_asks_the_app(crud_env, monkeypatch, _clear_provider):
     """Fork-to-own is PAT-only: a failed app lookup must not block it."""
     from services import github_token_provider as gtp
