@@ -538,7 +538,9 @@ def _browser_socket(monkeypatch, username):
     from fastapi.testclient import TestClient
 
     # #4871: the `/ws` handler imports `consume_ticket` by name, from `sys.modules`;
-    # pin the module patched here, so a stub another file left behind is not read.
+    # pin the module patched here, so the handler reads it and not a stub another
+    # file left behind. This does not help where `main` itself is first imported
+    # under such a stub: only the planting file's own cleanup does.
     monkeypatch.setitem(sys.modules, "services.ws_ticket_service", tickets)
     monkeypatch.setattr(tickets, "consume_ticket", lambda ticket, scope: {"sub": username, "scope": scope})
     monkeypatch.setattr(main.live_connections, "registry", lc.registry)

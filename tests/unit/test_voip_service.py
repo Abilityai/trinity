@@ -51,6 +51,8 @@ def _restore_sys_modules():
 
 
 def _import_voip_service(monkeypatch=None):
+    """Without `monkeypatch` the stub is removed by this file's autouse
+    `_restore_sys_modules` only, so that form is for tests in this file."""
     stub = types.ModuleType("services.ws_ticket_service")
     stub.mint_ticket = lambda subject, *, scope="user", ttl_seconds=None: "STUB_TICKET"
     if monkeypatch is not None:
