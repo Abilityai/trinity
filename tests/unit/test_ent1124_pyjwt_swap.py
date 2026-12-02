@@ -2,8 +2,8 @@
 
 The backend image pinned `python-jose[cryptography]==3.3.0` (7 OSV advisories);
 the latest release still carries two with no fixed version, so a bump cannot
-clear it. PyJWT (2.14.0) was already in the image; it is pinned at 2.15.1 here, the
-first release with no open advisory. The OSS backend now signs and
+clear it. PyJWT (2.14.0) was already in the image; it is pinned at 2.15.1 here,
+which has no open advisory (2.14.0 has two, fixed in 2.15.0). The OSS backend now signs and
 verifies every platform token with PyJWT; python-jose stays installed only while
 a private module still imports it.
 
@@ -27,7 +27,7 @@ What this file pins:
   reproduces every one of those fixtures byte for byte, which is the rollback
   half: the old library is handed the bytes it would have written itself.
 * **What refuses a token is its signature, its algorithm and its expiry.**
-  Every door is first shown a token it accepts, minted by the code under test,
+  Every door is first shown a token it accepts, signed by the code under test,
   and then the same claims signed with another key, signed with another HMAC
   algorithm, unsigned (`alg=none`), edited after signing, and expired.
 * **PyJWT is pinned identically** in the image, in the test requirements and in
@@ -428,7 +428,7 @@ def test_logout_with_a_bearer_that_is_not_a_session_token_is_a_quiet_no_op(deps,
 # The matrix above hands every helper tokens it refuses on their CLAIMS alone (a
 # `{sub, exp}` token is no Workspace session, whoever signed it), so most of it
 # stays green with signature verification switched off. Here every door is
-# first shown a token it ACCEPTS — minted by the code under test — and then the
+# first shown a token it ACCEPTS — signed by the code under test — and then the
 # same claims forged five ways. The control is what makes each refusal mean
 # something.
 # -----------------------------------------------------------------------------
@@ -563,7 +563,8 @@ def test_the_same_claims_forged_are_refused_at_every_door(doors, door, how):
 def test_a_key_pyjwt_will_not_sign_with_is_a_refusal_not_an_error(doors, monkeypatch):
     """`InvalidKeyError` is a `PyJWTError` but not an `InvalidTokenError`. Behind
     a narrower catch, an operator who pastes a public key into `SECRET_KEY`
-    turns every request into a 500 instead of a refused sign-in."""
+    turns every request that carries a JWT-shaped bearer into a 500 instead of
+    a refusal."""
     import jwt as pyjwt
     from routers import auth as auth_router
     tokens = {kind: _minted(doors, kind) for kind in ("session", "mfa", "loopback", "portal")}
