@@ -338,10 +338,11 @@ class TestChangeRoute:
         assert api.deps.decode_token(fresh)["sub"] == name
 
     def test_the_old_session_is_refused_at_validate(self, api, monkeypatch):
-        """`/api/auth/validate` is how the MCP server checks a platform token."""
+        """`/api/auth/validate` answers through the socket decoder, so the
+        cutoff reaches it too."""
         from fastapi import HTTPException
         from routers import auth as auth_router
-        monkeypatch.setitem(auth_router.session_predates_user_revoke.__globals__,
+        monkeypatch.setitem(auth_router.decode_token.__globals__,
                             "get_breaker_redis", lambda: api.redis)
         name = _admin(api.db)
         client, old_token = api.as_(name)

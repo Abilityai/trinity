@@ -43,6 +43,12 @@ What this file pins:
   was already verified by the auth dependency), so an expired or foreign token
   must still yield its `mode`, and garbage must yield `None`, not an error.
 * **The header is unchanged**: `{"alg": "HS256", "typ": "JWT"}`.
+* **A token of another kind is not a session**
+  (abilityai/trinity-enterprise#1459). The socket decoder and
+  `GET /api/auth/validate` refuse a well-signed token that carries a `scope`
+  claim, the three kinds the backend mints and one nobody mints, and the
+  session of a deactivated account; a plain session and the SPA's session are
+  still accepted at both.
 """
 from __future__ import annotations
 
@@ -402,7 +408,9 @@ def test_a_bad_token_is_refused_quietly_at_every_decode_helper(deps, helper, ref
 
 @pytest.mark.parametrize("kind", BAD_KINDS)
 def test_the_validate_route_answers_401_to_a_bad_token(deps, kind):
-    """`GET /api/auth/validate` is how nginx and the MCP server check a token."""
+    """`GET /api/auth/validate` answers whether a bearer is a live platform
+    session (written for nginx `auth_request`; the MCP server validates its keys
+    through `/api/mcp/validate`)."""
     from fastapi import HTTPException
     from routers import auth as auth_router
     token = _bad_tokens()[kind]
@@ -488,10 +496,14 @@ def _resolve(deps, token):
         return refused.status_code
 
 
-def _validate(deps, token):
+def _validate(deps, token, carrier: str = "header"):
     from fastapi import HTTPException
     from routers import auth as auth_router
-    request = SimpleNamespace(headers={"Authorization": f"Bearer {token}"}, cookies={}, query_params={})
+    request = SimpleNamespace(
+        headers={"Authorization": f"Bearer {token}"} if carrier == "header" else {},
+        cookies={"token": token} if carrier == "cookie" else {},
+        query_params={"token": token} if carrier == "query" else {},
+    )
     try:
         return asyncio.run(auth_router.validate_token(request))
     except HTTPException as refused:
@@ -536,13 +548,14 @@ DOORS = {
 
 @pytest.fixture()
 def doors(deps, monkeypatch):
-    """`deps`, with the two auth routes on the same one-user database and the
-    same fake revocation store. The router can hold helpers from another
-    `dependencies` module object than the one `deps` patched (see `deps`), so
-    they are pointed at this one; the routes' own `jwt.decode` is untouched."""
+    """`deps`, with the two auth routes on its one-user database and its fake
+    revocation store. The router can hold helpers from another `dependencies`
+    module object than the one `deps` patched (see `deps`), so they are pointed
+    at this one: the validate route answers through `decode_token` (which reads
+    the account and the revocation list), sign-out through `revoke_token_jti`.
+    Sign-out's own `jwt.decode` is untouched."""
     from routers import auth as auth_router
-    monkeypatch.setattr(auth_router, "db", deps.db)
-    for helper in ("is_token_revoked", "revoke_token_jti", "session_predates_user_revoke"):
+    for helper in ("decode_token", "revoke_token_jti"):
         monkeypatch.setattr(auth_router, helper, getattr(deps, helper))
     return deps
 
@@ -581,6 +594,344 @@ def test_a_key_pyjwt_will_not_sign_with_is_a_refusal_not_an_error(doors, monkeyp
     monkeypatch.setattr(auth_router, "SECRET_KEY", unusable)
     for door, (kind, call, accepted) in DOORS.items():
         assert not accepted(call(doors, tokens[kind])), door
+
+
+# -----------------------------------------------------------------------------
+# A token of another kind is not a session (abilityai/trinity-enterprise#1459)
+#
+# A platform session carries no `scope` claim; every token the backend mints for
+# another purpose carries one. Two doors answer "is this a signed-in person"
+# outside the shared credential resolver: the socket decoder (`decode_token`,
+# both terminal sockets) and `GET /api/auth/validate`. Both answer on the
+# claim's PRESENCE, not on a list of names, so a kind nobody has minted yet is
+# refused together with the three that exist.
+#
+# Every token below is signed by the code under test. The two Workspace tokens
+# as minted carry no `sub` and are refused for that already; every other one
+# names an existing, active account, so its kind is the only thing left to
+# refuse it. The controls are `test_every_door_accepts_a_token_the_backend_minted`
+# above (a plain session at both doors) and the sessions as sign-in mints them,
+# below.
+#
+# The absent claim is the privileged value, so the other direction matters as
+# much: every mint that is not a session must carry `scope`. The fixtures are
+# built by the real mint functions where one exists (and asserted to carry the
+# claim), and `MINT_SITES` at the end of this section counts the calls in the
+# public backend that sign a token. The private module's mints are not in that
+# count.
+# -----------------------------------------------------------------------------
+SESSION_DOORS = ("decode_token", "validate_route")
+NOT_A_SESSION = ("mfa", "loopback", "loopback_as_dispatched", "portal", "portal_as_minted",
+                 "portal_with_sub", "unlisted_scope", "empty_scope", "null_scope", "number_scope")
+WITHOUT_A_SUB = ("portal", "portal_as_minted")
+
+
+def _not_a_session(deps, kind: str, monkeypatch) -> str:
+    if kind == "loopback_as_dispatched":
+        # The token exactly as the event dispatcher mints it: no `jti`, no
+        # `iat`, no `mode`, `sub` = the provisioned admin.
+        from services import event_dispatch_service
+        monkeypatch.setenv("ADMIN_USERNAME", "alice")
+        return event_dispatch_service._get_internal_token("scout", 2)
+    if kind == "portal_as_minted":
+        return deps.create_portal_session_token("bob@example.com", mode="email", minted_by="code")
+    if kind == "portal_with_sub":
+        # A Workspace token carries no `sub` today, and that alone refuses it at
+        # both doors. With one, only its kind is left.
+        return deps.create_access_token(
+            {"sub": "alice", "scope": deps.PORTAL_SESSION_SCOPE, "email": "bob@example.com"},
+            timedelta(minutes=5), mode="email")
+    if kind == "unlisted_scope":
+        return deps.create_access_token(
+            {"sub": "alice", "scope": "a_kind_nobody_mints_yet"}, timedelta(minutes=5), mode="admin")
+    if kind == "empty_scope":
+        # Presence, not value: a session has no `scope` claim at all.
+        return deps.create_access_token({"sub": "alice", "scope": ""}, timedelta(minutes=5), mode="admin")
+    if kind == "null_scope":
+        return deps.create_access_token({"sub": "alice", "scope": None}, timedelta(minutes=5), mode="admin")
+    if kind == "number_scope":
+        return deps.create_access_token({"sub": "alice", "scope": 0}, timedelta(minutes=5), mode="admin")
+    return _minted(deps, kind)
+
+
+@pytest.mark.parametrize("kind", NOT_A_SESSION)
+@pytest.mark.parametrize("door", SESSION_DOORS)
+def test_a_token_of_another_kind_is_not_a_session(doors, monkeypatch, door, kind):
+    _, call, accepted = DOORS[door]
+    token = _not_a_session(doors, kind, monkeypatch)
+    import jwt as pyjwt
+    claims = pyjwt.decode(token, doors.SECRET_KEY, algorithms=[doors.ALGORITHM])
+    assert "scope" in claims, "the fixture must be a well-signed token of another kind"
+    assert claims.get("sub") == (None if kind in WITHOUT_A_SUB else "alice"), (
+        "the fixture must name the active account, or the refusal could be the missing account"
+    )
+    result = call(doors, token)
+    assert not accepted(result)
+    assert result in (None, 401), "a refusal, never an error"
+
+
+@pytest.mark.parametrize("role", ["creator", "user"])
+@pytest.mark.parametrize("door", SESSION_DOORS)
+def test_the_kind_is_refused_whatever_the_role_of_the_account(doors, monkeypatch, door, role):
+    """Neither door asks about the role (that is each terminal's own next step),
+    so the kind is refused for an account that is not an admin as well. The same
+    account's session is accepted first."""
+    _, call, accepted = DOORS[door]
+    row = dict(doors.db.get_user_by_username("alice"), role=role)
+    monkeypatch.setattr(doors.db, "get_user_by_username", {"alice": row}.get)
+    assert accepted(call(doors, _minted(doors, "session"))), "the control failed"
+    for kind in ("loopback", "unlisted_scope"):
+        result = call(doors, _not_a_session(doors, kind, monkeypatch))
+        assert not accepted(result), kind
+        assert result in (None, 401), kind
+
+
+@pytest.mark.parametrize("interactive", [False, True])
+@pytest.mark.parametrize("door", SESSION_DOORS)
+def test_a_session_as_sign_in_mints_it_is_a_session(doors, door, interactive):
+    """The other direction, with the claims the real builder returns (`sub`,
+    plus `interactive` from the SPA) and the ones the signer adds (`mode`, `jti`,
+    `iat`): none of them is a kind. If `_session_claims` ever put a `scope`
+    claim on a session, both doors would refuse everyone who signs in, and this
+    is the test that says so."""
+    from routers import auth as auth_router
+    _, call, accepted = DOORS[door]
+    claims = auth_router._session_claims("alice", interactive=interactive)
+    token = doors.create_access_token(claims, timedelta(minutes=5), mode="email" if interactive else "admin")
+    assert accepted(call(doors, token))
+
+
+@pytest.mark.parametrize("interactive", [False, True])
+@pytest.mark.parametrize("door", SESSION_DOORS)
+def test_a_signed_out_session_is_not_valid(doors, door, interactive):
+    """#187: sign-out puts the token's `jti` on the revocation list. Both doors
+    read that list in the decoder; the validate route has no check of its own.
+    Each session shape sign-in mints is accepted first, then signed out through
+    the real route."""
+    from routers import auth as auth_router
+    _, call, accepted = DOORS[door]
+    token = doors.create_access_token(
+        auth_router._session_claims("alice", interactive=interactive),
+        timedelta(minutes=5), mode="email" if interactive else "admin")
+    assert accepted(call(doors, token)), "the control failed"
+
+    assert _logout_revokes(doors, token) is True
+    result = call(doors, token)
+    assert not accepted(result)
+    assert result in (None, 401)
+
+
+@pytest.mark.parametrize("door", SESSION_DOORS)
+def test_the_session_of_a_deactivated_account_is_not_valid(doors, monkeypatch, door):
+    """`users.suspended_at` (#995) ends a session at both doors, as it does at
+    the shared resolver. Accepted first, so the refusal is that one field."""
+    _, call, accepted = DOORS[door]
+    token = _minted(doors, "session")
+    assert accepted(call(doors, token)), "the control failed"
+
+    row = dict(doors.db.get_user_by_username("alice"), suspended_at="2026-11-01T09:30:00Z")
+    monkeypatch.setattr(doors.db, "get_user_by_username", {"alice": row}.get)
+    result = call(doors, token)
+    assert not accepted(result)
+    assert result in (None, 401)
+
+
+@pytest.mark.parametrize("carrier", ["header", "cookie", "query"])
+def test_the_validate_route_asks_the_decoder_wherever_the_token_comes_from(doors, carrier):
+    """The route reads the token from the `Authorization` header, a `token`
+    cookie or a `token` query parameter. Each goes to the same decoder: a
+    session is valid, a token of another kind is not, and the session is not
+    valid any more once it is signed out."""
+    session = _minted(doors, "session")
+    assert _validate(doors, session, carrier) == {"status": "valid", "user": "alice"}
+    for kind in ("loopback", "mfa"):
+        assert _validate(doors, _minted(doors, kind), carrier) == 401, kind
+    assert _logout_revokes(doors, session) is True
+    assert _validate(doors, session, carrier) == 401
+
+
+# Where the OSS backend signs a token, and of which kind. A session is the token
+# WITHOUT a `scope` claim, so a mint for any other purpose that forgets the
+# claim is a session at both doors above. A new call that signs a token is
+# therefore a decision, and it is an edit to this table: "scoped" when the
+# claims it signs include `scope`, "session" when they do not. A call the reader
+# below cannot follow counts as "unreadable" and fails the guard until the code
+# is written so that it can be read. The private module is outside this count.
+MINT_SITES = {
+    # the 2FA challenge, the Workspace session
+    "src/backend/dependencies.py": {"scoped": 2},
+    # password sign-in, email-code sign-in (both through `_session_claims`)
+    "src/backend/routers/auth.py": {"session": 2},
+    # the one session a password change keeps
+    "src/backend/services/password_service.py": {"session": 1},
+    # the event loopback
+    "src/backend/services/event_dispatch_service.py": {"scoped": 1},
+}
+SIGNER = "create_access_token"
+_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+
+
+def _has_scope_key(d: ast.Dict) -> bool:
+    return any(isinstance(k, ast.Constant) and k.value == "scope" for k in d.keys)
+
+
+def _readable_dict(node) -> bool:
+    """A dict literal without a `**spread`: every key is there to read."""
+    return isinstance(node, ast.Dict) and None not in node.keys
+
+
+def _kind_of_local(fn, name: str) -> str:
+    """The kind of the claims bound to `name` in `fn`: bound once, to a dict
+    literal, with `name["scope"] = …` allowed only as a plain statement of the
+    function body. Rebound, built another way or written on one branch only, it
+    is not readable."""
+    binds = [n for n in ast.walk(fn) if isinstance(n, ast.Assign)
+             and any(isinstance(t, ast.Name) and t.id == name for t in n.targets)]
+    if len(binds) != 1 or not _readable_dict(binds[0].value):
+        return "unreadable"
+    if _has_scope_key(binds[0].value):
+        return "scoped"
+    stores = [n for n in ast.walk(fn) if isinstance(n, ast.Assign) and any(
+        isinstance(t, ast.Subscript) and isinstance(t.value, ast.Name) and t.value.id == name
+        and isinstance(t.slice, ast.Constant) and t.slice.value == "scope" for t in n.targets)]
+    if not stores:
+        return "session"
+    return "scoped" if all(store in fn.body for store in stores) else "unreadable"
+
+
+def _kind_of_helper(helper) -> str:
+    """The kind of the claims a helper returns: every `return` is a dict literal
+    or a local that reads as one, and they all agree."""
+    kinds = set()
+    for ret in (n for n in ast.walk(helper) if isinstance(n, ast.Return)):
+        if _readable_dict(ret.value):
+            kinds.add("scoped" if _has_scope_key(ret.value) else "session")
+        elif isinstance(ret.value, ast.Name):
+            kinds.add(_kind_of_local(helper, ret.value.id))
+        else:
+            kinds.add("unreadable")
+    return kinds.pop() if len(kinds) == 1 else "unreadable"
+
+
+def _is_jwt_encode(node) -> bool:
+    """`jwt.encode`, also reached through the package (`jwt.api_jwt.encode`,
+    `jwt.PyJWT().encode`)."""
+    if not (isinstance(node, ast.Attribute) and node.attr == "encode"):
+        return False
+    root = node.value
+    while isinstance(root, (ast.Attribute, ast.Call)):
+        root = root.value if isinstance(root, ast.Attribute) else root.func
+    return isinstance(root, ast.Name) and root.id == "jwt"
+
+
+def _mint_kinds(source: str) -> list[str]:
+    """One entry per call in `source` that signs a token (`create_access_token(…)`
+    or `jwt.encode(…)`, anywhere in the module except inside the signer itself),
+    and one "unreadable" per other use of either name (an alias, a `partial`, the
+    signer handed to a thread), which the reader cannot follow. The claims
+    argument is followed one step: a dict literal, a local name, or a helper of
+    the same module."""
+    tree = ast.parse(source)
+    parent = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    helpers: dict[str, list] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, _FUNCTIONS):
+            helpers.setdefault(node.name, []).append(node)
+
+    def enclosing(node):
+        while node in parent:
+            node = parent[node]
+            if isinstance(node, _FUNCTIONS):
+                return node
+        return None
+
+    def kind(call, fn) -> str:
+        keywords = {k.arg: k.value for k in call.keywords}
+        claims = keywords.get("data") or keywords.get("payload") or (call.args[0] if call.args else None)
+        if _readable_dict(claims):
+            return "scoped" if _has_scope_key(claims) else "session"
+        if isinstance(claims, ast.Name) and fn is not None:
+            parameters = {a.arg for a in fn.args.posonlyargs + fn.args.args + fn.args.kwonlyargs}
+            if claims.id in parameters:
+                return "unreadable"  # a pass-through wrapper is a second signer
+            return _kind_of_local(fn, claims.id)
+        if (isinstance(claims, ast.Call) and isinstance(claims.func, ast.Name)
+                and len(helpers.get(claims.func.id, [])) == 1):
+            return _kind_of_helper(helpers[claims.func.id][0])
+        return "unreadable"
+
+    kinds, callees = [], set()
+    for call in ast.walk(tree):
+        if not isinstance(call, ast.Call):
+            continue
+        func = call.func
+        named = ((isinstance(func, ast.Name) and func.id == SIGNER)
+                 or (isinstance(func, ast.Attribute) and func.attr == SIGNER))
+        if not named and not _is_jwt_encode(func):
+            continue
+        callees.add(func)
+        fn = enclosing(call)
+        if fn is not None and fn.name == SIGNER:
+            continue  # the signer's own `jwt.encode`
+        kinds.append(kind(call, fn))
+    for node in ast.walk(tree):
+        if node in callees:
+            continue
+        if ((isinstance(node, ast.Name) and node.id == SIGNER and isinstance(node.ctx, ast.Load))
+                or (isinstance(node, ast.Attribute) and (node.attr == SIGNER or _is_jwt_encode(node)))
+                or (isinstance(node, ast.ImportFrom)
+                    and any(a.name == SIGNER and a.asname not in (None, SIGNER) for a in node.names))):
+            kinds.append("unreadable")
+    return kinds
+
+
+@pytest.mark.parametrize("source, kinds", [
+    # the claims as a literal, a local, a helper
+    ('def f():\n    return create_access_token(data={"sub": u, "scope": X})\n', ["scoped"]),
+    ('def f():\n    return create_access_token({"sub": u}, ttl)\n', ["session"]),
+    ('def f():\n    data = {"scope": X}\n    return create_access_token(data=data)\n', ["scoped"]),
+    ('def f():\n    data = {"sub": u}\n    data["scope"] = X\n    return jwt.encode(data, K, algorithm=A)\n', ["scoped"]),
+    ('def f():\n    payload = {"sub": u}\n    return jwt.encode(payload, K, algorithm=A)\n', ["session"]),
+    ('def claims(u):\n    return {"sub": u}\ndef f():\n    return create_access_token(data=claims(u))\n', ["session"]),
+    ('def claims(u):\n    c = {"sub": u}\n    if i:\n        c["interactive"] = True\n    return c\n'
+     'def f():\n    return create_access_token(data=claims(u))\n', ["session"]),
+    ('def claims(u):\n    return {"sub": u, "scope": "session"}\ndef f():\n    return create_access_token(data=claims(u))\n',
+     ["scoped"]),
+    # outside a function, and through the package
+    ('TOKEN = create_access_token({"sub": "x"})\n', ["session"]),
+    ('def f():\n    return jwt.api_jwt.encode({"sub": u}, K, algorithm=A)\n', ["session"]),
+    # the signer itself is not a mint site
+    ('def create_access_token(data):\n    return jwt.encode(data, K, algorithm=A)\n', []),
+    # what the reader cannot follow is said, not guessed
+    ('def f():\n    return create_access_token(data=other.claims(u))\n', ["unreadable"]),
+    ('def f():\n    return create_access_token({**base, "sub": u})\n', ["unreadable"]),
+    ('def f(x):\n    data = {"sub": u}\n    if x:\n        data["scope"] = X\n    return create_access_token(data)\n',
+     ["unreadable"]),
+    ('def f():\n    data = {"scope": X}\n    data = {"sub": u}\n    return create_access_token(data)\n', ["unreadable"]),
+    ('def claims(u, x):\n    if x:\n        return {"sub": u, "scope": X}\n    return {"sub": u}\n'
+     'def f():\n    return create_access_token(claims(u, x))\n', ["unreadable"]),
+    ('def wrap(data):\n    return create_access_token(data)\n', ["unreadable"]),
+    ('from dependencies import create_access_token as mint\ndef f():\n    return mint({"sub": u})\n', ["unreadable"]),
+    ('def f():\n    mint = create_access_token\n    return mint({"sub": u})\n', ["unreadable"]),
+    ('def f():\n    return functools.partial(create_access_token, {"sub": u})()\n', ["unreadable"]),
+    ('def f():\n    enc = jwt.encode\n    return enc({"sub": u}, K, algorithm=A)\n', ["unreadable"]),
+    ('def f():\n    return deps.create_access_token\n', ["unreadable"]),
+])
+def test_the_mint_census_reads_the_claims_each_signing_call_is_given(source, kinds):
+    assert _mint_kinds(source) == kinds
+
+
+def test_every_call_that_signs_a_token_is_a_known_kind():
+    found = {}
+    for p in _python_files(BACKEND, skip_parts=frozenset({"enterprise"})):
+        kinds = _mint_kinds(p.read_text())
+        if kinds:
+            found[_rel(p)] = {kind: kinds.count(kind) for kind in sorted(set(kinds))}
+    assert found == MINT_SITES, (
+        "a token is signed somewhere new, a mint changed kind, or a signing call is written "
+        "so that this guard cannot read its claims. A token that is not a session must carry "
+        "a `scope` claim; a session must not"
+    )
 
 
 # -----------------------------------------------------------------------------

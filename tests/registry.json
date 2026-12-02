@@ -292,7 +292,7 @@
         "unit",
         "security"
       ],
-      "description": "Socket doors apply the #995 account-state check HTTP requests apply: the shared socket decoder dependencies.decode_token returns None for a deactivated account (users.suspended_at set; creator and admin) and the identity once the column is cleared (None or empty string); the real agent-terminal and system-agent-terminal handlers close 4001 before the container lookup for a deactivated account and reach it for a reactivated one. Stubs are patched through decode_token.__globals__ so the read row is the one asserted."
+      "description": "Socket doors apply the #995 account-state check HTTP requests apply: the shared socket decoder dependencies.decode_token returns None for a deactivated account (users.suspended_at set; creator and admin) and the identity once the column is cleared (None or empty string); the real agent-terminal and system-agent-terminal handlers close 4001 before the container lookup for a deactivated account and reach it for a reactivated one. Stubs are patched through decode_token.__globals__ so the read row is the one asserted. A well-signed token of another kind (MFA challenge, Workspace session, event loopback, or a scope nobody mints) held by an active account that owns the agent opens neither terminal, through the handlers and through the agent-terminal route (trinity-enterprise#1459)."
     },
     {
       "file": "unit/test_ent863_live_connections.py",

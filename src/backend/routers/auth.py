@@ -30,11 +30,10 @@ from database import db
 from dependencies import (
     authenticate_user,
     create_access_token,
+    decode_token,
     get_current_user,
     workspace_route,
     terms_route,
-    is_token_revoked,
-    session_predates_user_revoke,
     oauth2_scheme,
     revoke_token_jti,
 )
@@ -624,8 +623,16 @@ async def login_api(request: Request, form_data: OAuth2PasswordRequestForm = Dep
 @router.get("/api/auth/validate")
 async def validate_token(request: Request):
     """
-    Validate JWT token for nginx auth_request.
+    Validate a platform session token (written for nginx auth_request).
     Returns 200 if valid, 401 if invalid.
+
+    Valid means what the socket decoder accepts (`dependencies.decode_token`):
+    a signed, unexpired session token that is not revoked, for an existing
+    account that is not deactivated. A token of another kind (a 2FA challenge,
+    a Workspace session, the event loopback) is not a session and gets 401,
+    as does an MCP API key (abilityai/trinity-enterprise#1459). The answer is
+    about authentication only: it says nothing about the account's role, and
+    each terminal door applies its own authorization after the same decoder.
 
     Accepts token via:
     - Authorization header: Bearer <token>
@@ -651,24 +658,14 @@ async def validate_token(request: Request):
             headers={"WWW-Authenticate": "Bearer"}
         )
 
-    try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        username: str = payload.get("sub")
-        user = db.get_user_by_username(username) if username else None
-        if (username is None or user is None or is_token_revoked(payload.get("jti"))
-                or session_predates_user_revoke(payload)):
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid token",
-                headers={"WWW-Authenticate": "Bearer"}
-            )
-        return {"status": "valid", "user": username}
-    except (PyJWTError, UnicodeError):
+    identity = decode_token(token)
+    if identity is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid token",
             headers={"WWW-Authenticate": "Bearer"}
         )
+    return {"status": "valid", "user": identity["sub"]}
 
 
 @router.post("/api/auth/logout")
