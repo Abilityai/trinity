@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 
 _GUARDRAILS_RUNTIME_PATH = "/opt/trinity/guardrails-runtime.json"
 _GUARDRAILS_BASELINE_PATH = "/opt/trinity/guardrails-baseline.json"
@@ -282,12 +283,58 @@ OPENCODE_TOOL_IDS = {
 }
 
 
+# trinity-enterprise#1382: a Claude MCP tool name (`mcp__<server>__<tool>`,
+# or `mcp__<server>` / `mcp__<server>__*` for a whole server) on OpenCode.
+# OpenCode 1.18.32 names an MCP tool `sanitize(server) + "_" + sanitize(tool)`,
+# where sanitize turns every character outside [a-zA-Z0-9_-] into `_`
+# (packages/opencode/src/mcp/catalog.ts:117-119 at v1.18.32). Measured on that
+# binary: `tools: {"s_echo": false}` hides that one tool and `tools: {"s_*":
+# false}` hides every tool of server `s`. A server-wide deny also hides the
+# tools of a server whose own name starts with `<server>_`; that only ever
+# removes a tool, never re-offers one.
+_MCP_PREFIX = "mcp__"
+_OPENCODE_UNSAFE = re.compile(r"[^a-zA-Z0-9_-]")
+
+
+def _opencode_sanitize(value: str) -> str:
+    return _OPENCODE_UNSAFE.sub("_", value)
+
+
+def _map_mcp_to_opencode(name: str) -> list:
+    """The OpenCode tool ids a Claude MCP name denies, or ``[]`` if none.
+
+    `__` also occurs inside server and tool names, so a name with more than one
+    separator is ambiguous; every split is denied, which can only remove more.
+    A `*` anywhere but as the whole tool part has no OpenCode spelling (it
+    would sanitize to a literal `_`), so that name is left unmapped.
+    """
+    rest = name[len(_MCP_PREFIX):]
+    parts = rest.split("__")
+    if not parts[0]:
+        return []
+    if len(parts) == 1 or (len(parts) == 2 and parts[1] == "*"):
+        if "*" in parts[0]:
+            return []
+        return [_opencode_sanitize(parts[0]) + "_*"]
+    if "*" in rest:
+        return []
+    ids: list = []
+    for cut in range(1, len(parts)):
+        server, tool = "__".join(parts[:cut]), "__".join(parts[cut:])
+        if server and tool:
+            tool_id = _opencode_sanitize(server) + "_" + _opencode_sanitize(tool)
+            if tool_id not in ids:
+                ids.append(tool_id)
+    return ids
+
+
 def map_disallowed_to_opencode(disallowed) -> tuple:
     """Split a Claude disallow list into ``(opencode_ids, unmapped_names)``.
 
     Both lists are order-stable and de-duplicated. ``PLATFORM_DENIED_TOOLS``
     never reach ``unmapped`` (see the table's comment); every other name with
     no entry does, so the caller can say which guardrails it could not honour.
+    An MCP name maps through ``_map_mcp_to_opencode``.
     """
     ids: list = []
     unmapped: list = []
@@ -296,6 +343,8 @@ def map_disallowed_to_opencode(disallowed) -> tuple:
             continue
         name = name.strip()
         mapped = OPENCODE_TOOL_IDS.get(name)
+        if not mapped and name.startswith(_MCP_PREFIX):
+            mapped = _map_mcp_to_opencode(name)
         if mapped:
             for tool_id in mapped:
                 if tool_id not in ids:
