@@ -1,0 +1,221 @@
+"""trinity-enterprise#1456 — the tailnet switch: an instance moves onto its owner's own tailnet.
+
+The backend asks by writing one word into <data>/tailnet-request/request; a systemd path unit
+starts scripts/deploy/tailnet-switch.sh as root, which runs tailscale and answers in
+<data>/tailnet-state/state.json. start.sh installs the units and renders Caddy's loopback site for
+`tailscale serve` only where TRINITY_TAILNET_SWITCH=1.
+
+start.sh is EXECUTED with the host stubbed, via the harness in test_ent873_caddy_upgrade.py;
+tailnet-switch.sh is executed against a fake `tailscale`.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_ent873_caddy_upgrade import _BASH, _DEPLOY, _install, _scratch
+
+pytestmark = [pytest.mark.unit, pytest.mark.skipif(_BASH is None, reason="bash required")]
+
+UPGRADE = ("--hosted", "--unattended")
+OLD_WEB_IMAGE = {"DOCKER_PORT_OUT": ""}
+
+
+def _root(tmp_path: Path) -> Path:
+    """The harness's scratch install, with systemd's unit directory moved into it too and
+    `install` stubbed (ownership needs root)."""
+    root = _scratch(tmp_path)
+    start = root / "scripts" / "deploy" / "start.sh"
+    start.write_text(start.read_text().replace("/etc/systemd/system", str(root / "systemd")))
+    (root / "systemd").mkdir()
+    bindir = root / "bin"
+    bindir.mkdir()
+    (bindir / "install").write_text('#!/bin/bash\necho "install $*" >> "$CALL_LOG"\n'
+                                    'for a; do last="$a"; done; mkdir -p "$last"\n')
+    (bindir / "install").chmod(0o755)
+    return root
+
+
+def _switch(tmp_path, value: str | None, root=None):
+    root = root or _root(tmp_path)
+    if value is not None:
+        env = (root / ".env").read_text().replace("TRINITY_TAILNET_SWITCH=1\n", "").replace(
+            "TRINITY_TAILNET_SWITCH=0\n", "")
+        (root / ".env").write_text(env + f"TRINITY_TAILNET_SWITCH={value}\n")
+    return _install(tmp_path, *UPGRADE, env=OLD_WEB_IMAGE, root=root)
+
+
+def test_unset_renders_nothing_of_the_switch_and_installs_no_unit(tmp_path):
+    r = _switch(tmp_path, None)
+    assert r.proc.returncode == 0, r.proc.stderr[-2000:]
+    assert "18090" not in r.caddyfile and "trusted_proxies" not in r.caddyfile
+    assert not list((r.root / "systemd").iterdir())
+    assert "trinity-tailnet-switch" not in r.calls
+
+
+def test_on_renders_the_loopback_site_and_trusts_only_it(tmp_path):
+    r = _switch(tmp_path, "1")
+    assert r.proc.returncode == 0, r.proc.stderr[-2000:]
+    c = r.caddyfile
+    assert "servers 127.0.0.1:18090 {\n        trusted_proxies static 127.0.0.1/32\n    }\n}" in c
+    site = c[c.index("http://:18090 {"):]
+    assert site.startswith("http://:18090 {\n    bind 127.0.0.1\n")
+    assert "reverse_proxy 127.0.0.1:" in site.split("import ")[0]
+    assert c.count("trusted_proxies") == 1
+
+
+def test_on_installs_the_units_pointing_at_this_install(tmp_path):
+    r = _switch(tmp_path, "1")
+    path = (r.root / "systemd" / "trinity-tailnet-switch.path").read_text()
+    service = (r.root / "systemd" / "trinity-tailnet-switch.service").read_text()
+    data = r.root / "trinity-data"
+    assert f"PathExists={data}/tailnet-request/request" in path
+    assert f'ExecStart="{r.root}/scripts/deploy/tailnet-switch.sh" "{data}"' in service
+    assert "Type=oneshot" in service and "TimeoutStartSec=40min" in service
+    assert "systemctl enable --now trinity-tailnet-switch.path" in r.calls
+    assert f"install -d -o 1000 -g 1000 -m 0755 {data}/tailnet-request" in r.calls
+    assert f"install -d -o root -g root -m 0755 {data}/tailnet-state" in r.calls
+
+
+def test_a_render_with_the_switch_reads_as_trinitys_own_on_the_next_upgrade(tmp_path):
+    first = _switch(tmp_path, "1")
+    assert first.proc.returncode == 0
+    (first.root / "etc-caddy" / "Caddyfile.trinity-sha256").unlink()   # a pre-#4149 host: the line check
+    again = _switch(tmp_path, "1", root=first.root)
+    assert again.proc.returncode == 0, again.proc.stderr[-2000:]
+    assert "has been edited since Trinity wrote it" not in again.proc.stderr
+
+
+def test_turning_it_off_removes_the_units_and_the_site(tmp_path):
+    first = _switch(tmp_path, "1")
+    off = _switch(tmp_path, "0", root=first.root)
+    assert off.proc.returncode == 0, off.proc.stderr[-2000:]
+    assert not (off.root / "systemd" / "trinity-tailnet-switch.path").exists()
+    assert not (off.root / "systemd" / "trinity-tailnet-switch.service").exists()
+    assert "18090" not in off.caddyfile
+
+
+# -- tailnet-switch.sh ---------------------------------------------------------------------------
+
+_JQ = shutil.which("jq")
+
+# A fake tailscale: profiles in $TS/profiles ("id tailnet" per line), the current one in $TS/current.
+# `login` adds a profile and makes it current; it prints a login link, then succeeds unless
+# LOGIN_UNUSED=1 (the owner never used the link).
+_FAKE_TAILSCALE = r'''#!/bin/bash
+echo "tailscale $*" >> "$TS/calls"
+cur=$(cat "$TS/current")
+case "$1" in
+  switch)
+    if [ "$2" = --list ]; then
+      echo "ID    Tailnet     Account"
+      while read -r id net; do [ "$id" = "$cur" ] && s='*' || s=''; echo "$id  $net  host.$net$s"; done < "$TS/profiles"
+    else echo "$2" > "$TS/current"; fi ;;
+  status)
+    net=$(awk -v c="$cur" '$1==c {print $2}' "$TS/profiles")
+    st=Running; [ -f "$TS/loggedout-$cur" ] && st=NeedsLogin
+    printf '{"BackendState":"%s","Self":{"DNSName":"trinity-ss-test.%s.ts.net."},"CurrentTailnet":{"Name":"%s"}}\n' "$st" "$net" "$net" ;;
+  login)
+    echo "new owner" >> "$TS/profiles"; echo new > "$TS/current"
+    echo "To authenticate, visit:"; echo; echo "	https://login.tailscale.com/a/abc123"
+    if [ "${LOGIN_UNUSED:-0}" = 1 ]; then touch "$TS/loggedout-new"; exit 1; fi ;;
+  logout) touch "$TS/loggedout-$cur" ;;
+  serve) ;;
+esac
+'''
+
+
+def _switch_run(tmp_path, verb, env=None, home=None, request_is_link=False):
+    ts = tmp_path / "ts"
+    ts.mkdir(exist_ok=True)
+    if not (ts / "profiles").exists():
+        (ts / "profiles").write_text("ours ability.ai\n")
+        (ts / "current").write_text("ours\n")
+    bindir = tmp_path / "bin"
+    bindir.mkdir(exist_ok=True)
+    (bindir / "tailscale").write_text(_FAKE_TAILSCALE)
+    (bindir / "sleep").write_text("#!/bin/bash\n:\n")
+    (bindir / "install").write_text('#!/bin/bash\nfor a; do last="$a"; done; mkdir -p "$last"\n')
+    for f in bindir.iterdir():
+        f.chmod(0o755)
+    script = tmp_path / "tailnet-switch.sh"
+    script.write_text((_DEPLOY / "tailnet-switch.sh").read_text().replace(
+        "/var/lib/trinity-tailnet-switch", str(tmp_path / "varlib")))
+    data = tmp_path / "data"
+    (data / "tailnet-request").mkdir(parents=True, exist_ok=True)
+    req = data / "tailnet-request" / "request"
+    if request_is_link:
+        (tmp_path / "elsewhere").write_text("join\n")
+        req.symlink_to(tmp_path / "elsewhere")
+    else:
+        req.write_text(verb + "\n")
+    full = {"PATH": f"{bindir}:{os.environ['PATH']}", "TS": str(ts), **(env or {})}
+    proc = subprocess.run([_BASH, str(script), str(data)], capture_output=True, text=True, env=full, timeout=30)
+    state_file = data / "tailnet-state" / "state.json"
+    state = json.loads(state_file.read_text()) if state_file.exists() else None
+    return proc, state, ts
+
+
+needs_jq = pytest.mark.skipif(_JQ is None, reason="jq required")
+
+
+@needs_jq
+def test_join_shows_the_link_then_serves_on_the_owners_tailnet(tmp_path):
+    proc, state, ts = _switch_run(tmp_path, "join")
+    assert proc.returncode == 0, proc.stderr
+    assert state["state"] == "joined" and state["tailnet"] == "owner"
+    assert state["url"] == "https://trinity-ss-test.owner.ts.net"
+    calls = (ts / "calls").read_text()
+    assert "tailscale login --hostname=trinity-ss-test --accept-dns=false --timeout=30m" in calls
+    assert "tailscale serve --bg --https=443 http://127.0.0.1:18090" in calls
+    assert (tmp_path / "varlib" / "home-profile").read_text().strip() == "ours"
+    assert not (tmp_path / "data" / "tailnet-request" / "request").exists()
+
+
+@needs_jq
+def test_an_unused_link_switches_back_to_our_tailnet(tmp_path):
+    proc, state, ts = _switch_run(tmp_path, "join", env={"LOGIN_UNUSED": "1"})
+    assert state["state"] == "join_failed"
+    assert (ts / "current").read_text().strip() == "ours"
+    assert "serve --bg" not in (ts / "calls").read_text()
+
+
+@needs_jq
+def test_leave_returns_to_our_tailnet(tmp_path):
+    _switch_run(tmp_path, "join")
+    proc, state, ts = _switch_run(tmp_path, "leave")
+    assert proc.returncode == 0, proc.stderr
+    assert state["state"] == "left"
+    assert (ts / "current").read_text().strip() == "ours"
+    calls = (ts / "calls").read_text()
+    assert "tailscale serve --https=443 off" in calls and "tailscale logout" in calls
+
+
+@needs_jq
+def test_a_second_join_while_away_is_refused(tmp_path):
+    _switch_run(tmp_path, "join")
+    proc, state, ts = _switch_run(tmp_path, "join")
+    assert state["state"] == "error" and "leave first" in state["reason"]
+
+
+@needs_jq
+def test_anything_but_join_or_leave_does_nothing(tmp_path):
+    proc, state, ts = _switch_run(tmp_path, "reboot")
+    assert state["state"] == "error" and state["reason"] == "unknown request"
+    assert "login" not in (ts / "calls").read_text() if (ts / "calls").exists() else True
+
+
+@needs_jq
+def test_a_request_that_is_a_link_is_never_read(tmp_path):
+    proc, state, ts = _switch_run(tmp_path, "join", request_is_link=True)
+    assert state is None
+    assert not (ts / "calls").exists() or "login" not in (ts / "calls").read_text()
+    assert (tmp_path / "elsewhere").read_text() == "join\n"

@@ -403,7 +403,7 @@ provision_private_cidrs() {
 # replaceable is read off the FILE, never off which caller is rendering.
 provision_caddyfile() {
     local ip="$1" provenance="$2" _do_header="" _private="" _private_block="" _auto_https=""
-    local _target _t_port _t_proxy=0 _rp_site _rp_private
+    local _target _t_port _t_proxy=0 _rp_site _rp_private _ts_global="" _ts_site=""
 
     # Which web listener Caddy proxies to (trinity-enterprise#873). Chosen by a
     # LIVE probe on every render — first boot, --caddy-only, the IP refresh and
@@ -457,6 +457,16 @@ PRIVATE
         _private_block="    redir https://{host}{uri} permanent"
     fi
 
+    # The tailnet switch (trinity-enterprise#1456): `tailscale serve` publishes the instance on its
+    # owner's own tailnet through a loopback-only site here, and Caddy trusts serve's
+    # X-Forwarded-For on that listener alone, so the backend sees the visitor's tailnet address
+    # (the private-access proof). Nothing but a process on this host reaches 127.0.0.1. Both
+    # pieces are absent unless TRINITY_TAILNET_SWITCH=1, keeping the unset render byte-identical.
+    if tailnet_switch_on; then
+        _ts_global="$(printf '\n    servers 127.0.0.1:%s {\n        trusted_proxies static 127.0.0.1/32\n    }' "$TAILNET_SERVE_PORT")"
+        _ts_site="$(printf '\nhttp://:%s {\n    bind 127.0.0.1\n    encode gzip\n    %s\n}\n' "$TAILNET_SERVE_PORT" "$_rp_site")"
+    fi
+
     # Render beside the live file, never over it. Caddy keeps a bad config
     # only in memory until the next restart; an invalid file on disk with the
     # unit enabled takes the site down on the next reboot.
@@ -479,7 +489,7 @@ PRIVATE
     default_sni ${ip}
     on_demand_tls {
         ask http://127.0.0.1:8000/api/public/tls-allowed
-    }${_auto_https}
+    }${_auto_https}${_ts_global}
 }
 
 https://${ip} {
@@ -507,7 +517,7 @@ https://*.*, https://*.*.*, https://*.*.*.*, https://*.*.*.*.*, https://*.*.*.*.
 http:// {
 ${_private_block}
 }
-
+${_ts_site}
 import /etc/caddy/Caddyfile.d/*.caddy
 CADDY
 
@@ -684,6 +694,9 @@ provision_caddyfile_is_ours() {
             ok[n++] = "handle @private \\{"; ok[n++] = "handle \\{"
             ok[n++] = "redir https://\\{host\\}\\{uri\\} (permanent|308)"
             ok[n++] = "import [^ ]*Caddyfile\\.d/\\*\\.caddy"
+            # The tailnet switch (trinity-enterprise#1456)
+            ok[n++] = "servers 127\\.0\\.0\\.1:[0-9]+ \\{"; ok[n++] = "trusted_proxies static 127\\.0\\.0\\.1/32"
+            ok[n++] = "http://:[0-9]+ \\{"; ok[n++] = "bind 127\\.0\\.0\\.1"
         }
         { line = $0; sub(/#.*/, "", line); gsub(/^[ \t]+|[ \t]+$/, "", line) }
         line == "" { next }
@@ -693,7 +706,7 @@ provision_caddyfile_is_ours() {
             if (!known) foreign = 1
         }
         depth == 0 && line != "}" {
-            if (line !~ ("^(\\{|https://(" ip ")? \\{|http:// \\{|https://\\*\\.\\*(, https://(\\*\\.)+\\*)* \\{|import [^ ]*Caddyfile\\.d/\\*\\.caddy)$")) foreign = 1
+            if (line !~ ("^(\\{|https://(" ip ")? \\{|http:// \\{|http://:[0-9]+ \\{|https://\\*\\.\\*(, https://(\\*\\.)+\\*)* \\{|import [^ ]*Caddyfile\\.d/\\*\\.caddy)$")) foreign = 1
         }
         { o = gsub(/\{/, "{", line); c = gsub(/\}/, "}", line); depth += o - c }
         END { exit foreign }
@@ -778,6 +791,75 @@ provision_reverse_proxy_block() {
     printf '%s}' "$pad"
 }
 
+# --- The tailnet switch (trinity-enterprise#1456) ------------------------------
+# Lets the instance's owner move it onto their own Tailscale tailnet from the private-access panel.
+# The backend cannot run tailscale on the host, so it asks: one word in
+# <data>/tailnet-request/request starts scripts/deploy/tailnet-switch.sh as root through a systemd
+# path unit, and the answer comes back in <data>/tailnet-state/state.json. Installed only where
+# TRINITY_TAILNET_SWITCH=1 (provisioning sets it for self-serve spares; a person running this by
+# hand is asked); set to anything else on a later run, the units are removed again.
+TAILNET_SERVE_PORT=18090
+TAILNET_SWITCH_UNIT=/etc/systemd/system/trinity-tailnet-switch
+
+tailnet_switch_on() { [ "$(env_value TRINITY_TAILNET_SWITCH)" = "1" ]; }
+
+tailnet_switch_ask() {
+    local answer=""
+    [ -n "$(env_value TRINITY_TAILNET_SWITCH)" ] && return 0
+    [ "$UNATTENDED" = "1" ] && return 0
+    printf 'Install the private-access tailnet switch? It lets the owner move this instance onto their own Tailscale tailnet from the private-access panel. [y/N] '
+    read -r answer || true
+    case "$answer" in
+        y|Y|yes|YES) set_env_key TRINITY_TAILNET_SWITCH 1 ;;
+        *)           set_env_key TRINITY_TAILNET_SWITCH 0 ;;
+    esac
+}
+
+provision_tailnet_switch() {
+    local data
+    if ! tailnet_switch_on; then
+        if [ -e "${TAILNET_SWITCH_UNIT}.path" ]; then
+            systemctl disable --now trinity-tailnet-switch.path >/dev/null 2>&1 || true
+            rm -f "${TAILNET_SWITCH_UNIT}.path" "${TAILNET_SWITCH_UNIT}.service"
+            systemctl daemon-reload
+            echo "→ Tailnet switch removed (TRINITY_TAILNET_SWITCH is not 1)."
+        fi
+        return 0
+    fi
+    data="${TRINITY_DATA_PATH:-$(env_value TRINITY_DATA_PATH)}"
+    data="${data:-./trinity-data}"
+    data="$(cd "$data" 2>/dev/null && pwd)" || { echo "⚠️  Tailnet switch not installed: no data directory." >&2; return 0; }
+    install -d -o 1000 -g 1000 -m 0755 "$data/tailnet-request"
+    install -d -o root -g root -m 0755 "$data/tailnet-state"
+    cat > "${TAILNET_SWITCH_UNIT}.path" <<UNIT
+[Unit]
+Description=Trinity: a tailnet switch request from the backend (trinity-enterprise#1456)
+
+[Path]
+PathExists=${data}/tailnet-request/request
+Unit=trinity-tailnet-switch.service
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    cat > "${TAILNET_SWITCH_UNIT}.service" <<UNIT
+[Unit]
+Description=Trinity: move this instance between tailnets (trinity-enterprise#1456)
+After=tailscaled.service caddy.service
+
+[Service]
+Type=oneshot
+Environment=TAILNET_SERVE_PORT=${TAILNET_SERVE_PORT}
+ExecStart="${PWD}/scripts/deploy/tailnet-switch.sh" "${data}"
+# A join waits up to 30 minutes for the owner to use the login link.
+TimeoutStartSec=40min
+UNIT
+    systemctl daemon-reload
+    systemctl enable --now trinity-tailnet-switch.path >/dev/null \
+        || echo "⚠️  trinity-tailnet-switch.path not enabled — private access cannot move this instance." >&2
+    echo "→ Tailnet switch installed (requests in ${data}/tailnet-request)."
+}
+
 provision_site() {
     local ip provenance
     mkdir -p /etc/trinity
@@ -803,6 +885,7 @@ provision_site() {
     fi
     provision_default_admin_source
     provision_setup_claim
+    tailnet_switch_ask
 
     # No public address yet (an EC2 subnet that assigns none, an Elastic IP
     # still to come). On the Marketplace path nobody has a shell to re-run this,
@@ -818,6 +901,7 @@ provision_site() {
     echo "$ip" > /etc/trinity/public-ip
     rm -f /etc/trinity/site-pending
     provision_refresh_units
+    provision_tailnet_switch
 }
 
 # Everything in the host config that depends on the instance's public address,
@@ -1952,6 +2036,7 @@ if [ "$MANAGED_CADDY" = "1" ]; then
             echo "Reconfiguring Caddy for this release..."
             provision_caddyfile "$(cat /etc/trinity/public-ip)" "$(env_value TRINITY_INSTALL_SOURCE)" \
                 || echo "⚠️  Caddy was not reconfigured (see above); the previous configuration is still serving." >&2
+            provision_tailnet_switch
         else
             echo "⚠️  The web container did not answer on 127.0.0.1:${FRONTEND_PORT} — Caddy left as it was." >&2
             echo "    Re-run ./scripts/deploy/start.sh --hosted once it is up." >&2
