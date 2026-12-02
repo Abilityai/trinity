@@ -525,57 +525,18 @@ def _valid_session_id(session_id: Optional[str]) -> Optional[str]:
     return None
 
 
-def _timeout_504_detail(
-    ctx: "HeadlessRunContext",
-    message: str,
-    termination_reason: str,
-    stalled_tool: Optional[str] = None,
-) -> Dict:
-    """Structured 504 body for an agent-side timeout kill (#1094, #1201, #1853).
+def _failure_detail(ctx: "HeadlessRunContext", message: str) -> Dict:
+    """The structured body every failure that ran a turn answers with (#1853,
+    #2887): the telemetry accumulated before the failure under ``metadata``
+    (the sanitized ``ExecutionMetadata.model_dump()`` shape the #678
+    empty-result body uses) and the full stream-json transcript under
+    ``execution_log``. The backend's HTTPError salvage, the result callback and
+    the pull worker persist both onto the FAILED row, so the run can be read
+    after the fact instead of leaving a bare row.
 
-    Carries the telemetry accumulated before the kill (cost / context / tool
-    calls) under ``metadata`` — the same sanitized
-    ``ExecutionMetadata.model_dump()`` shape the #678 empty-result body uses —
-    plus the full stream-json transcript under ``execution_log`` (#1853), so the
-    backend's HTTPError salvage (`task_execution_service.py` HTTPError branch)
-    persists cost / context / session_id AND the transcript onto the timed-out
-    FAILED row instead of writing it bare. ``termination_reason``
-    ("max_duration" | "stall_no_output") and the timeout-failure semantics are
-    unchanged.
-    """
-    meta = sanitize_dict(ctx.metadata.model_dump())
-    # #1853: persist a session id pointing at the on-disk JSONL even when the
-    # reader race wedged before Claude echoed its id — validated, since the
-    # fallback can be an untrusted resume_session_id.
-    meta["session_id"] = _valid_session_id(
-        ctx.metadata.session_id or ctx.claude_session_uuid
-    )
-    detail: Dict = {
-        "message": message,
-        "termination_reason": termination_reason,
-        "metadata": meta,
-        # #1853: the full stream-json transcript (in-memory, so present for short
-        # runs too). Backend sanitizes it with sanitize_execution_log.
-        "execution_log": ctx.raw_messages,
-    }
-    if stalled_tool is not None:
-        detail["stalled_tool"] = stalled_tool
-    return detail
-
-
-def _execution_error_502_detail(ctx: "HeadlessRunContext", message: str) -> Dict:
-    """Structured 502 body for a Claude Code ``error_during_execution`` (#1853).
-
-    Mirrors ``_timeout_504_detail``: carries the telemetry accumulated before the
-    failure (``metadata``) plus the full stream-json transcript
-    (``execution_log`` = ``ctx.raw_messages``), so the backend's HTTPError salvage
-    persists cost / context / session_id AND the transcript onto the FAILED row
-    instead of writing it bare — making the whole ``error_during_execution``
-    failure class diagnosable after the fact.
-
-    The ``message`` text is unchanged from the pre-#1853 bare body, so #1938's
-    error-string fix and the backend's resume-not-found self-heal (which reads
-    ``detail["message"]``) are preserved.
+    One builder for the 422 (turn limit), 502 (``error_during_execution``) and
+    504 (timeout) bodies, so a failure class added later cannot ship without
+    its transcript.
     """
     meta = sanitize_dict(ctx.metadata.model_dump())
     # Persist a session id pointing at the on-disk JSONL even when the reader
@@ -590,10 +551,55 @@ def _execution_error_502_detail(ctx: "HeadlessRunContext", message: str) -> Dict
         "metadata": meta,
         # The full stream-json transcript SUCCESS sends as ``execution_log``
         # (routers/chat.py = raw_messages). In-memory, so present for short runs
-        # too (no #678 JSONL dependency). Backend sanitizes it with
+        # too (no #678 JSONL dependency). The backend sanitizes it with
         # sanitize_execution_log — same as the SUCCESS branch.
         "execution_log": ctx.raw_messages,
     }
+
+
+def _timeout_504_detail(
+    ctx: "HeadlessRunContext",
+    message: str,
+    termination_reason: str,
+    stalled_tool: Optional[str] = None,
+) -> Dict:
+    """Structured 504 body for an agent-side timeout kill (#1094, #1201, #1853).
+
+    ``_failure_detail`` plus ``termination_reason`` ("max_duration" |
+    "stall_no_output") and, for a stall kill, the tool that went silent. The
+    timeout-failure semantics are unchanged.
+    """
+    detail = _failure_detail(ctx, message)
+    detail["termination_reason"] = termination_reason
+    if stalled_tool is not None:
+        detail["stalled_tool"] = stalled_tool
+    return detail
+
+
+def _execution_error_502_detail(ctx: "HeadlessRunContext", message: str) -> Dict:
+    """Structured 502 body for a Claude Code ``error_during_execution`` (#1853).
+
+    The ``message`` text is unchanged from the pre-#1853 bare body, so #1938's
+    error-string fix and the backend's resume-not-found self-heal (which reads
+    ``detail["message"]``) are preserved.
+    """
+    return _failure_detail(ctx, message)
+
+
+def _max_turns_422_detail(ctx: "HeadlessRunContext", message: str) -> Dict:
+    """Structured 422 body for a turn that hit its turn limit (#2887).
+
+    This body used to be a plain string, which dropped the transcript, the
+    cost, ``num_turns`` and the session id the agent had in hand: the FAILED row
+    said only that the limit was reached, never what the turn had been doing.
+
+    ``message`` is the same text the string body carried and keeps its "Task
+    exceeded turn limit:" prefix, which the backend classifier keys on
+    (``failure_classifier.is_turn_limit``, #3984). No ``error_code`` key: the
+    callback and pull readers derive the class from the 422 status, and a body
+    that names a code overrides that.
+    """
+    return _failure_detail(ctx, message)
 
 
 @dataclass
@@ -1457,7 +1463,11 @@ def _finalize_headless_result(
             remedy = "Consider increasing max_turns_task in guardrails or breaking into smaller subtasks."
         raise HTTPException(
             status_code=422,
-            detail=f"Task exceeded turn limit: {error_msg}. {remedy}"
+            # #2887: structured, like the 502 and 504 bodies — the transcript,
+            # cost, num_turns and session id ride with the same message text.
+            detail=_max_turns_422_detail(
+                ctx, f"Task exceeded turn limit: {error_msg}. {remedy}"
+            ),
         )
 
     # Stream parser sets ``metadata.error_type = "authentication_failed"`` from

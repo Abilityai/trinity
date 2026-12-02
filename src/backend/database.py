@@ -2152,6 +2152,10 @@ class DatabaseManager:
     def get_execution_requester(self, execution_id: str):
         return self._schedule_ops.get_execution_requester(execution_id)
 
+    def backfill_failed_execution_evidence(self, execution_id: str, **evidence) -> bool:
+        """Fill the empty evidence columns of a FAILED row (#2887)."""
+        return self._schedule_ops.backfill_failed_execution_evidence(execution_id, **evidence)
+
     def get_execution_failure_stamp(self, execution_id: str):
         """`(status, error, completed_at)` or None — the #3245 liveness read."""
         return self._schedule_ops.get_execution_failure_stamp(execution_id)
