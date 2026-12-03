@@ -709,7 +709,6 @@ export const useAssistantStore = defineStore('assistant', {
       const { agent, execution_id: runId, title, fills } = find()?.card || {}
       let seen = null
       let firstResult = false
-      let missingSince = 0       // ent#1460: since when the instance has answered that it has no such run
       let lost = false
       for (let i = 0; i < JOB_POLL_LIMIT; i++) {
         await wait(i < 5 ? RUN_FIRST_POLL_MS : JOB_POLL_MS)
@@ -718,16 +717,27 @@ export const useAssistantStore = defineStore('assistant', {
         try {
           seen = (await api.get(`${BASE}/runs/${encodeURIComponent(agent)}/${encodeURIComponent(runId)}`)).data
         } catch (error) {
+          // ent#1460: since when the instance has answered, in a row, that it has no such run.
+          // Kept on the card, so a reload goes on with the same minute instead of starting a new one.
           if (error?.response?.status === 404) {
-            missingSince = missingSince || Date.now()
-            if (Date.now() - missingSince >= RUN_LOST_MS) {
+            if (!entry.missingSince) {
+              entry.missingSince = Date.now()
+              this.keep()
+            }
+            if (Date.now() - entry.missingSince >= RUN_LOST_MS) {
               lost = true
               break
             }
+          } else if (entry.missingSince) {                   // any other answer breaks the row
+            entry.missingSince = 0
+            this.keep()
           }
           continue                                            // any other missed poll is not an outcome
         }
-        missingSince = 0
+        if (entry.missingSince) {                             // found: the row is broken
+          entry.missingSince = 0
+          this.keep()
+        }
         entry.progress = seen.status === 'queued' ? 'Waiting its turn' : 'Running'
         if (seen.ended) break
       }
@@ -776,7 +786,7 @@ export const useAssistantStore = defineStore('assistant', {
     recheckRun(messageId, cardId, route) {
       const entry = this.messages.find((m) => m.id === messageId)?.cards?.find((c) => c.id === cardId)
       if (!entry || entry.state !== 'lost') return Promise.resolve()
-      Object.assign(entry, { state: 'making', reason: '', progress: '', since: Date.now() })
+      Object.assign(entry, { state: 'making', reason: '', progress: '', since: Date.now(), missingSince: 0 })
       this.keep()
       return this.followRun(messageId, cardId, route)
     },

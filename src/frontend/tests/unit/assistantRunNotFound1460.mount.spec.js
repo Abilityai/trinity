@@ -149,6 +149,44 @@ describe('a run the panel cannot find (ent#1460)', () => {
     expect(told().at(-1)).toContain(`finished (execution ${RUN_ID})`)
   })
 
+  // Reloads the page the way the tests above do: the conversation is written down, the old
+  // store lets go of its cards (its following stops), and a new widget and store pick it up.
+  const reload = async () => {
+    store.keep()
+    store.messages = []
+    wrapper.unmount()
+    setActivePinia(createPinia())
+    wrapper = mount(AssistantWidget, { attachTo: document.body })
+    store = useAssistantStore()
+    store.restore({ path: '/' })
+    await wrapper.get('[data-testid="assistant-launcher"]').trigger('click')
+  }
+
+  it('a reload during the minute does not start the minute again', async () => {
+    await followFor(40000)                     // 404s from the first poll, at 1.5 s
+    expect(entry().state).toBe('making')
+    await reload()
+    await vi.advanceTimersByTimeAsync(16000)   // 56 s: not yet a minute since the first 404
+    expect(entry().state).toBe('making')
+    await vi.advanceTimersByTimeAsync(10000)   // 66 s: a minute and one poll since the first 404
+    await settle()
+    expect(entry().state).toBe('lost')
+    expect(told()).toHaveLength(1)
+  })
+
+  it('the minute is of 404s in a row: another answer in between starts it again', async () => {
+    const held = await followFor(20000)        // 20 s of 404s
+    runAnswer = () => { throw axiosError({ response: { status: 500, data: 'Internal Server Error' } }) }
+    await vi.advanceTimersByTimeAsync(60000)   // then a minute of 500s
+    expect(entry().state).toBe('making')
+    runAnswer = NOT_FOUND
+    await vi.advanceTimersByTimeAsync(40000)   // 404s again, 40 s of them: not a minute in a row
+    expect(entry().state).toBe('making')
+    await vi.advanceTimersByTimeAsync(25000)   // now a minute of them
+    await settle(held)
+    expect(entry().state).toBe('lost')
+  })
+
   it('a lost card is kept as lost across a reload, with its button', async () => {
     await settle(await followFor(70000))
     store.keep()
