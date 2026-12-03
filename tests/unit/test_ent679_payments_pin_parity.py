@@ -2,7 +2,7 @@
 
 The #1891 shape, applied to a Python dependency instead of a Python version.
 ``tests/requirements-test.txt`` carried a FLOOR (``payments-py>=1.0.0``) while
-``docker/backend/Dockerfile`` pinned ``1.2.1``, so CI exercised 1.18.0 against a
+the backend image pinned ``1.2.1``, so CI exercised 1.18.0 against a
 1.2.1 image — a divergence that, by construction, cannot catch an incompatible
 SDK call (trinity-enterprise#763). Both are now exact and equal, and this file
 is what keeps them that way.
@@ -11,8 +11,9 @@ The import smoke is the second half and is not decoration:
 ``payments_py.payments`` imports the a2a package at module load, so ONE missing
 transitive dependency flips ``NEVERMINED_AVAILABLE`` to False and both payment
 doors answer 501 — with a green build and no error anywhere except a WARNING
-log. That is why the 1.18.0 runtime set is pinned explicitly in the Dockerfile
-(T8) and why those pins are compared against what is actually importable here.
+log. That is why the 1.18.0 runtime set is pinned explicitly in the image
+manifest, ``src/backend/requirements.txt`` (T8), and why those pins are
+compared against what is actually importable here.
 """
 from __future__ import annotations
 
@@ -23,11 +24,13 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
-DOCKERFILE = REPO / "docker" / "backend" / "Dockerfile"
+#: The backend image's pins; docker/backend/Dockerfile installs this file
+#: (trinity-enterprise#1124).
+IMAGE_MANIFEST = REPO / "src" / "backend" / "requirements.txt"
 REQUIREMENTS = REPO / "tests" / "requirements-test.txt"
 
 #: The 1.18.0 runtime dependency set pinned explicitly in the backend image.
-#: Each name must be pinned exactly in the Dockerfile AND resolve to that same
+#: Each name must be pinned exactly in the image manifest AND resolve to that same
 #: version in the environment running this test.
 TRANSITIVE_PINS = (
     "a2a-sdk",
@@ -53,7 +56,7 @@ PRE_EXISTING_FLOATERS = frozenset({"requests"})
 
 
 def _dockerfile_pin(package: str) -> str | None:
-    """The exact version ``package`` is pinned to in the backend Dockerfile.
+    """The exact version ``package`` is pinned to in the backend image manifest.
 
     Tolerates the extras form (``mkdocstrings[python]==0.29.1``) and the quoting
     the file uses for any requirement containing a bracket.
@@ -62,7 +65,7 @@ def _dockerfile_pin(package: str) -> str | None:
         r'^\s*"?' + re.escape(package) + r'(?:\[[^\]]+\])?==([0-9][^"\s\\]*)"?\s*\\?\s*$',
         re.IGNORECASE | re.MULTILINE,
     )
-    match = pattern.search(DOCKERFILE.read_text())
+    match = pattern.search(IMAGE_MANIFEST.read_text())
     return match.group(1) if match else None
 
 
@@ -77,7 +80,7 @@ def _dockerfile_declares(package: str) -> bool:
         r'^\s*"?' + re.escape(package) + r'(?:\[[^\]]+\])?\s*[=<>!]',
         re.IGNORECASE | re.MULTILINE,
     )
-    return pattern.search(DOCKERFILE.read_text()) is not None
+    return pattern.search(IMAGE_MANIFEST.read_text()) is not None
 
 
 def _requirements_pin(package: str) -> str | None:
@@ -96,7 +99,7 @@ def _requirements_pin(package: str) -> str | None:
 def test_payments_py_pin_is_exact_in_both_files():
     image = _dockerfile_pin("payments-py")
     tests = _requirements_pin("payments-py")
-    assert image is not None, "payments-py is not pinned exactly in docker/backend/Dockerfile"
+    assert image is not None, "payments-py is not pinned exactly in src/backend/requirements.txt"
     assert tests is not None, (
         "payments-py is not pinned exactly in tests/requirements-test.txt — a floor "
         "(>=) is what let CI run a different SDK than the image (#763)"
@@ -132,7 +135,7 @@ def test_transitive_runtime_dependency_is_pinned_to_the_installed_version(packag
     pinned = _dockerfile_pin(package)
     assert pinned is not None, (
         f"{package} is a RUNTIME dependency of payments-py but is not pinned in "
-        "docker/backend/Dockerfile — the image would float it (F6)"
+        "src/backend/requirements.txt — the image would float it (F6)"
     )
     assert pinned == md.version(package), (
         f"{package}: image pins {pinned}, this environment resolved "
@@ -174,7 +177,7 @@ def test_payments_py_imports_and_nevermined_is_available():
 
     assert NEVERMINED_AVAILABLE is True, (
         "payments_py failed to import under the pinned dependency set — both payment "
-        "doors would answer 501. Check the Dockerfile transitive pins."
+        "doors would answer 501. Check the image manifest's transitive pins."
     )
 
 
