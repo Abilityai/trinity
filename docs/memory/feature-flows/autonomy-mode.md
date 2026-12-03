@@ -1,6 +1,8 @@
 # Feature: Autonomy Mode
 
-> **Last Updated**: 2026-08-03 (#1945) — the toggle is a **gate, not a bulk edit**: it writes only `agent_ownership.autonomy_enabled` and no longer rewrites per-schedule `enabled`. Per-schedule intent now survives an off→on cycle.
+> **Last Updated**: 2026-12-03 (#4902) — every schedule answer says whether it will fire (`will_fire`, `held_by`, `will_fire_reason`) and shows `next_run_at` as null when it will not; autonomy is readable and settable over MCP (`get_agent_autonomy` / `set_agent_autonomy`).
+>
+> **Previous (2026-08-03, #1945)** — the toggle is a **gate, not a bulk edit**: it writes only `agent_ownership.autonomy_enabled` and no longer rewrites per-schedule `enabled`. Per-schedule intent now survives an off→on cycle.
 >
 > **Previous (2026-02-22)** - Dashboard visual indication: AgentNode now shows "(paused)" text next to schedule count when autonomy is disabled, providing immediate visual feedback that schedules are not executing.
 
@@ -18,6 +20,8 @@ Until #1945 both were written by the toggle: `set_autonomy_status_logic` looped 
 
 Consequences of the gate model:
 - An enabled schedule on a paused agent is a **normal, expected state**. The scheduler skips it (cron-only gate), writes no execution row, and advances its `next_run_at` projection so the UI never shows a receding "Next: Nd ago" (#1472). The Schedules tab labels it "Will not fire — autonomy off" and offers a one-click enable-autonomy banner (#1796).
+- **Every schedule answer carries the hold (#4902).** List, get, create, update, enable and disable compute `will_fire` / `held_by` (`autonomy_off` | `schedule_disabled` | null) / `will_fire_reason` (a plain sentence naming the next step) from the schedule's `enabled` and the agent's autonomy, read once per request (`services/schedule_fire_state.py`, `routers/schedules.py::_ScheduleView.fire_fields`). `next_run_at` is null in the answer whenever `will_fire` is not true, so a held schedule's advancing projection is never read as a coming run; the stored column is unchanged. An autonomy read that fails gives `will_fire: null` (not computed), never a guess. The MCP schedule tools carry these fields through, so an owner working over MCP sees the hold the Schedules tab shows.
+- **Over MCP (#4902).** `get_agent_autonomy` (GET `/api/agents/{name}/autonomy`, agent keys read self or permitted agents) and `set_agent_autonomy` (PUT, `require_person` + owner-or-admin; listed to a person's user key only, never an agent or system key). Turning autonomy on with the tool is how an agent made by `create_agent` / `deploy_system` gets its schedules running; the default for a new agent is unchanged (off).
 - Re-enabling autonomy restores exactly the per-schedule state the owner left, disabled ones included. **Upgrade note:** an agent whose schedules were already flattened to disabled by a pre-#1945 autonomy-off stays that way — nothing re-arms them, and the toggle response says so ("all N schedule(s) are disabled — nothing will run until you enable one").
 - Admin fleet ops (`POST /api/ops/schedules/pause|resume`, `emergency_stop`) still write `enabled` in bulk by design — those are explicit set-all incident tools, not a per-agent gate.
 

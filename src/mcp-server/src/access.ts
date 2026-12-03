@@ -433,6 +433,8 @@ export const TOOL_ACCESS_POLICY: Readonly<Record<string, ToolAccessPolicy>> = {
   toggle_agent_schedule: { kind: "in-tool", how: SCHEDULES_GATE },
   trigger_agent_schedule: { kind: "in-tool", how: SCHEDULES_GATE },
   get_schedule_executions: { kind: "in-tool", how: SCHEDULES_GATE },
+  get_agent_autonomy: { kind: "in-tool", how: SCHEDULES_GATE },
+  set_agent_autonomy: { kind: "baselined", owner: PERSON_ONLY },
   // --- tags.ts ---
   list_tags: { kind: "none", why: "no agent target" },
   get_agent_tags: { kind: "enforce", param: "agent_name" },

@@ -21,6 +21,7 @@ import type {
   ScheduleUpdate,
   ScheduleExecution,
   ScheduleToggleResult,
+  AgentAutonomyStatus,
   ScheduleTriggerResult,
   ActivityTimelineResponse,
   OperatorQueueAskReadback,
@@ -2355,6 +2356,23 @@ export class TrinityClient {
     return this.request<ScheduleToggleResult>(
       "POST",
       `/api/agents/${encodeURIComponent(agentName)}/schedules/${encodeURIComponent(scheduleId)}/enable`
+    );
+  }
+
+  /** An agent's autonomy switch and its schedule counts (#4902). */
+  async getAgentAutonomy(agentName: string): Promise<AgentAutonomyStatus> {
+    return this.request<AgentAutonomyStatus>(
+      "GET",
+      `/api/agents/${encodeURIComponent(agentName)}/autonomy`
+    );
+  }
+
+  /** Turn an agent's autonomy on or off (#4902). Backend: require_person + owner or admin. */
+  async setAgentAutonomy(agentName: string, enabled: boolean): Promise<AgentAutonomyStatus> {
+    return this.request<AgentAutonomyStatus>(
+      "PUT",
+      `/api/agents/${encodeURIComponent(agentName)}/autonomy`,
+      { enabled }
     );
   }
 

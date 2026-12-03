@@ -10606,6 +10606,17 @@
         "github"
       ],
       "description": "Use-time git token for agent containers: wants_broker truth table; tri-state coverage including a slow provider; the recreate matcher asks for a recreate only when the mode changes; the token route serves the calling agent's own broker-mode container, refuses a person and another agent's key, and never returns a PAT; the real credential helper script against a local HTTP server uses the route first, continues on 204 only, and gives no credential on 503/403/500/unreachable; the gh wrapper fetches per call; startup.sh treats the flag as credentialed with no network call and ignores a stale .env PAT; PAT rotation skips broker containers; AST pin that coverage reaches both env writers and the matcher. Mutation: 12 mutations, each turns a named test red."
+    },
+    {
+      "file": "unit/test_4902_schedule_autonomy_hold.py",
+      "feature": "#4902",
+      "added": "2026-12-03",
+      "categories": [
+        "backend",
+        "unit",
+        "scheduling"
+      ],
+      "description": "#4902: through the real schedules and agent_config routers, real get_current_user, real JWTs and an agent key on SQLite: with the agent's autonomy off, create/get/list/PUT/enable answer will_fire=false, held_by=autonomy_off, a will_fire_reason naming set_agent_autonomy, and next_run_at null; disable answers held_by=schedule_disabled; with autonomy on the schedule reads will_fire=true with its next_run_at; a new agent still starts with autonomy off; the owner reads and sets autonomy and an agent key is refused 403. MCP side: src/mcp-server/src/tools/schedules.autonomy-hold.test.ts (create/update/toggle carry the fields, get/set_agent_autonomy hit GET/PUT /autonomy, set is listed to user keys only)."
     }
   ]
 }

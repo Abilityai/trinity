@@ -4891,6 +4891,15 @@ class ScheduleResponse(BaseModel):
     # shared person's because of its creator. Defaults False, like
     # `can_manage_webhook`.
     can_take_over: bool = False
+    # #4902: whether this schedule will fire, and when it will not, why. The
+    # scheduler drops every cron fire on an agent whose autonomy is off, with
+    # no execution row, so `enabled` alone said nothing. `held_by` is
+    # `autonomy_off` | `schedule_disabled` | None; `will_fire` None = not
+    # computed (the autonomy read failed), never a guess. `next_run_at` is null
+    # whenever `will_fire` is not true (services/schedule_fire_state.py).
+    will_fire: Optional[bool] = None
+    held_by: Optional[Literal["autonomy_off", "schedule_disabled"]] = None
+    will_fire_reason: Optional[str] = None
 
     class Config:
         from_attributes = True

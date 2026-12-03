@@ -60,6 +60,7 @@ from dependencies import (
 from database import db, Schedule, ScheduleCreate, ScheduleExecution
 from services import (
     dispatch_admission_service,
+    schedule_fire_state,
     schedule_take_over_service,
     schedule_tier_alerts,
     skill_gate_map_service,
@@ -215,6 +216,24 @@ class _ScheduleView:
         # Who may take a schedule over: a person at the owner tier (#4281).
         self.owner_tier_person = self.tier == VIEWER_OWNER and _is_person(current_user)
         self.lookups = turn_tier_service.RunTierLookups(db)
+        self._autonomy: dict = {}
+
+    def autonomy_enabled(self, agent_name: str):
+        """The agent's autonomy, read once per request (#4902). None when the
+        read fails: the answer is then "not computed", never a guess."""
+        if agent_name not in self._autonomy:
+            try:
+                self._autonomy[agent_name] = bool(db.get_autonomy_enabled(agent_name))
+            except Exception:  # noqa: BLE001 - reported as not computed
+                logger.warning("[#4902] could not read autonomy for %s", agent_name, exc_info=True)
+                self._autonomy[agent_name] = None
+        return self._autonomy[agent_name]
+
+    def fire_fields(self, enabled: bool, next_run_at, agent_name: str) -> dict:
+        """`will_fire`, `held_by`, `will_fire_reason`, and the `next_run_at`
+        to show: null for a schedule that will not fire (#4902)."""
+        state = schedule_fire_state.fire_state(bool(enabled), self.autonomy_enabled(agent_name))
+        return {**state, "next_run_at": schedule_fire_state.shown_next_run_at(next_run_at, state)}
 
     def run_tier_fields(self, schedule, agent_name: str) -> dict:
         return turn_tier_service.schedule_read_fields(
@@ -241,8 +260,13 @@ def _schedule_response(schedule, agent_name: str, current_user: User,
     Also what tier the schedule's runs get, and who created it (#4281)."""
     view = view or _ScheduleView(agent_name, current_user)
     run_tier = view.run_tier_fields(schedule, agent_name)
+    row = schedule.model_dump()
     return ScheduleResponse(
-        **schedule.model_dump(),
+        **{
+            **row,
+            # #4902: will it fire, and if not why; `next_run_at` hidden when not.
+            **view.fire_fields(row.get("enabled"), row.get("next_run_at"), agent_name),
+        },
         can_manage_webhook=(
             view.admits_webhook
             and _can_manage_webhook(schedule, agent_name, current_user, viewer_tier=view.tier)
@@ -720,7 +744,11 @@ async def enable_schedule(
     db.set_schedule_enabled(schedule_id, True)
     schedule_tier_alerts.sync_for(name, schedule)  # #4281
 
-    return {"status": "enabled", "schedule_id": schedule_id, **view.run_tier_fields(schedule, name)}
+    # #4902: the answer says whether it will now fire (autonomy may hold it).
+    fresh = db.get_schedule(schedule_id) or schedule
+    return {"status": "enabled", "schedule_id": schedule_id, "schedule_name": schedule.name,
+            **view.fire_fields(True, getattr(fresh, "next_run_at", None), name),
+            **view.run_tier_fields(schedule, name)}
 
 
 @router.post("/{name}/schedules/{schedule_id}/disable", dependencies=[Depends(capability_fence("schedules.manage", own_agent_exempt=True))])
@@ -746,8 +774,10 @@ async def disable_schedule(
     db.set_schedule_enabled(schedule_id, False)
     schedule_tier_alerts.sync_for(name, schedule)  # #4281
 
-    return {"status": "disabled", "schedule_id": schedule_id,
-            **_ScheduleView(name, current_user).run_tier_fields(schedule, name)}
+    view = _ScheduleView(name, current_user)
+    return {"status": "disabled", "schedule_id": schedule_id, "schedule_name": schedule.name,
+            **view.fire_fields(False, None, name),  # #4902
+            **view.run_tier_fields(schedule, name)}
 
 
 @router.post("/{name}/schedules/{schedule_id}/email-me",
