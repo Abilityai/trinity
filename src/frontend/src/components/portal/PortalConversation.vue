@@ -2730,6 +2730,9 @@ async function cancelTurn({ restore = true, fromCall = false } = {}) {
   // the sentences already queued keep playing over a cancelled turn. The call's own stops
   // (`fromCall`) have already silenced it.
   if (directCallActive.value && !fromCall) direct.interrupt({ cancelTurn: false })
+  // #4456: a Stop from the composer takes back words still waiting behind this turn,
+  // after the call has ended too. Sent once it settled, they would start it again.
+  if (!fromCall) dropSpokenQueue()
   if (activeTurnSpoken.value) restore = false
   const executionId = activeExecutionId.value
   if (!executionId || cancelling.value) return
@@ -3525,7 +3528,7 @@ function dropSpokenQueue() { spokenQueue = ''; sendQueueAfterCall = false }
 function sendSpoken(text) {
   if (sending.value) { spokenQueue = spokenQueue ? `${spokenQueue} ${text}` : text; return 'queued' }
   void submitUserText(text, { spoken: true, tags: [] }).then((res) => {
-    if (res && !res.ok) direct.forgetSent()
+    if (res && !res.ok) direct.forgetSent(text)
     if (res && !res.ok && !res.cancelled) direct.notice.value = "That didn't send. It's marked in the chat."
   })
   return 'sent'
@@ -3556,7 +3559,8 @@ watch(sending, (isSending) => {
   if (isSending || !spokenQueue) return
   const text = spokenQueue
   spokenQueue = ''
-  if (directCallActive.value || sendQueueAfterCall) sendSpoken(text)
+  // Sent now, so on a live call they are the words a continuation carries (#4456).
+  if ((directCallActive.value || sendQueueAfterCall) && sendSpoken(text) === 'sent' && directCallActive.value) direct.noteSent(text)
   sendQueueAfterCall = false
 })
 // Answered as the person, on the same route their click uses. The socket never decides.

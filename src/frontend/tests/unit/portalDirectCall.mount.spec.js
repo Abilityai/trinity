@@ -427,6 +427,35 @@ describe('stopping the agent on a Direct call', () => {
     expect(store.startPortalChat.mock.calls[1][1]).toBe('Start the long job. Actually, list the files.')
   })
 
+  it('the composer Stop after End call takes back the words that were waiting (#4456)', async () => {
+    // The agent has finished speaking but its turn has not settled, so words said now
+    // wait behind it without stopping it. The call ends, then the person presses Stop:
+    // what was waiting must not go out once the turn has settled.
+    let finish
+    store.streamPortalExecution = vi.fn(() => new Promise((resolve) => { finish = resolve }))
+    const socket = await startCall()
+    await say(socket, 1, 'Start the long job.')
+    socket.push({ type: 'speak_state', state: 'thinking', execution_id: 'e1' })
+    socket.push({ type: 'speak_state', state: 'idle', execution_id: 'e1' })
+    hold.ms = 5000
+    socket.push({ type: 'transcript_live', seq: 2, text: 'Then list the files.' })
+    await flushPromises()
+    await wrapper.get('[data-testid="direct-call-end"]').trigger('click')
+    await flushPromises()
+    socket.push({ type: 'saved', rows: 0 })
+    await flushPromises()
+    expect(store.cancelPortalTurn).not.toHaveBeenCalled()
+    const stop = wrapper.get('[aria-label="Stop this turn"]')
+    expect(stop.attributes('disabled')).toBeUndefined()
+    await stop.trigger('click')
+    await flushPromises()
+    expect(store.cancelPortalTurn).toHaveBeenCalledWith('scout', 'e1')
+    store.fetchHistory = vi.fn(async () => ({ sessionId: SID, messages: [], lastTurnOutcome: { category: 'cancelled', execution_id: 'e1' } }))
+    finish()
+    for (let i = 0; i < 20; i++) { await flushPromises(); await wait(5) }
+    expect(store.startPortalChat).toHaveBeenCalledTimes(1)
+  })
+
   it('speaking again after a pause puts the call back on "Listening" (#4456)', async () => {
     // The real endpointer, fed through the mic hand-off: a phrase, the silence that ends
     // it ("Got it"), then a new onset. Without the onset wired through, the strip keeps
@@ -665,6 +694,32 @@ describe('the call and the conversation, joined (#4456)', () => {
     for (let i = 0; i < 20; i++) { await flushPromises(); await wait(5) }
     expect(store.startPortalChat).toHaveBeenCalledTimes(2)
     expect(store.startPortalChat.mock.calls[1][1]).toBe('Start the long job. Actually, wait. List the files instead.')
+  })
+
+  it('words sent from the queue are the first half of what the person carries on with', async () => {
+    // Parked behind a turn that had finished speaking but not settled, then sent once it
+    // had. The person carries on before the agent says anything: both halves go as one.
+    const finish = []
+    store.streamPortalExecution = vi.fn(() => new Promise((resolve) => { finish.push(resolve) }))
+    let n = 0
+    store.startPortalChat = vi.fn(async () => ({ execution_id: `e${++n}`, session_id: SID }))
+    const socket = await startCall()
+    await say(socket, 1, 'Start the long job.')
+    socket.push({ type: 'speak_state', state: 'thinking', execution_id: 'e1' })
+    socket.push({ type: 'speak_state', state: 'idle', execution_id: 'e1' })
+    await say(socket, 2, 'Open the portal')
+    expect(store.startPortalChat).toHaveBeenCalledTimes(1)
+    store.fetchHistory = vi.fn(async () => ({ sessionId: SID, messages: [], lastTurnOutcome: { category: 'cancelled', execution_id: 'e1' } }))
+    finish[0]()
+    for (let i = 0; i < 20; i++) { await flushPromises(); await wait(5) }
+    expect(store.startPortalChat).toHaveBeenCalledTimes(2)
+    expect(store.startPortalChat.mock.calls[1][1]).toBe('Open the portal')
+    await say(socket, 3, 'room file.')
+    store.fetchHistory = vi.fn(async () => ({ sessionId: SID, messages: [], lastTurnOutcome: { category: 'cancelled', execution_id: 'e2' } }))
+    finish[1]()
+    for (let i = 0; i < 20; i++) { await flushPromises(); await wait(5) }
+    expect(store.startPortalChat).toHaveBeenCalledTimes(3)
+    expect(store.startPortalChat.mock.calls[2][1]).toBe('Open the portal room file.')
   })
 
   it('noise after a phrase does not strand the words already collected', async () => {

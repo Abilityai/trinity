@@ -565,8 +565,15 @@ export function useDirectVoiceSession({ onTranscript, onBargeIn, onStop, onAnswe
       personSpeaking = false
       armHold()
     },
-    // The words last sent did not become a turn (the dispatch failed).
-    forgetSent() { lastSent = null },
+    // These words did not become a turn (the dispatch failed, or the turn was stopped).
+    // Only they are forgotten: an earlier turn's late answer must not take back words
+    // sent since.
+    forgetSent(text) { if (text === undefined || lastSent?.text === text) lastSent = null },
+    // Words the conversation had parked (`'queued'`) and has now sent as a turn: from
+    // here they are the first half of whatever the person carries on with.
+    noteSent(text) {
+      if (active.value && status.value !== 'ended' && text) lastSent = { text, answered: false, started: false, at: now() }
+    },
     speak(executionId) {
       if (!active.value) return
       if (notice.value === STOPPED_NOTICE || notice.value === STOPPED_REPLY_IN_CHAT) notice.value = ''

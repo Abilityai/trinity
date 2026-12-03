@@ -209,6 +209,21 @@ describe('words are never stranded', () => {
     expect(sent(hooks)).toEqual(['Open the report.'])
   })
 
+  it('a late transcript from before a Stop releases the words said after it', () => {
+    // Utterance 1 is still being transcribed when the person presses Stop, then says
+    // something new. When 1 lands it is dropped, and the new words go after the quiet
+    // period, not after the lost-frame wait.
+    const { hooks, call } = session()
+    onset(call); pass(500); endUtterance(call)         // 1, not heard yet
+    call.interrupt()
+    fragment(call, 2, 'Open the report.')
+    pass(GRACE_MS)
+    expect(hooks.onTranscript).not.toHaveBeenCalled()  // 1 is still on its way
+    hear(call, 1, 'Something from before the stop.')
+    pass(GRACE_MS)
+    expect(sent(hooks)).toEqual(['Open the report.'])
+  })
+
   it('a transcript that never arrives does not hold the rest for ever', () => {
     const { hooks, call } = session()
     fragment(call, 1, 'Open the report.')
@@ -332,6 +347,39 @@ describe('carrying on after the words were already sent', () => {
     expect(hooks.onBargeIn).not.toHaveBeenCalled()
     pass(GRACE_MS)
     expect(sent(hooks)).toEqual(['Delete the draft.', 'And the notes.'])
+  })
+
+  it('words that went out through the queue of the conversation are still the first half of what follows', () => {
+    // Parked behind a settling turn, then sent by the conversation once it settled
+    // (`noteSent`). The person carries on before the agent says anything.
+    let parked = true
+    const { hooks, call } = session({ onTranscript: vi.fn(() => (parked ? 'queued' : 'sent')) })
+    fragment(call, 1, 'Open the portal')
+    pass(HOLD_UNFINISHED_MS)
+    expect(sent(hooks)).toEqual(['Open the portal'])
+    parked = false
+    call.noteSent('Open the portal')                   // the conversation sent its queue
+    call.speak('e2')
+    thinking(call, 'e2')
+    pass(1500)
+    fragment(call, 2, 'room file.')
+    expect(hooks.onBargeIn).toHaveBeenCalledWith({ executionId: 'e2' })
+    pass(GRACE_MS)
+    expect(sent(hooks).at(-1)).toBe('Open the portal room file.')
+  })
+
+  it('a "stop" said while the first send is in flight does not bring those words back', () => {
+    let busy = false
+    const { hooks, call } = session({ isBusy: () => busy })
+    fragment(call, 1, 'Delete every draft.')
+    pass(GRACE_MS)
+    busy = true                                        // sent, its execution not started yet
+    fragment(call, 2, 'Stop.')
+    expect(hooks.onBargeIn).toHaveBeenCalledTimes(1)
+    fragment(call, 3, 'List the files.')               // the send is still settling
+    busy = false
+    pass(GRACE_MS)
+    expect(sent(hooks).at(-1)).toBe('List the files.')
   })
 
   it('a dispatch the conversation reports as failed is forgotten', () => {
@@ -470,6 +518,18 @@ describe('ending the call', () => {
     hear(call, 1, 'Delete the draft.')
     pass(HOLD_LOST_MS)
     expect(hooks.onTranscript).not.toHaveBeenCalled()
+  })
+
+  it('a transcript still on the wire when the call ended does not stop a running turn', () => {
+    const { hooks, call } = session()
+    fragment(call, 1, 'Run the long report.')
+    pass(GRACE_MS)
+    call.speak('e1')
+    thinking(call)
+    onset(call); pass(500); endUtterance(call)
+    call.status.value = 'ended'
+    hear(call, 2, 'And the summary.')
+    expect(hooks.onBargeIn).not.toHaveBeenCalled()
   })
 
   it('Stop takes back what was collected', () => {

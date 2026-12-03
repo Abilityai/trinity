@@ -54,7 +54,10 @@ browser send() ─▶ POST …/chat/stream {voice_call_id: vd_…} ◀──┘ 
      and after 15 s if its turn never started). The chat then shows the first half twice:
      once as the cancelled message, once inside the merged one. After a tool has started the
      new words go alone, so an action is not run twice. Words parked in the conversation's
-     `spokenQueue` behind a settling turn are joined there instead;
+     `spokenQueue` behind a settling turn are joined there instead; once the conversation
+     sends that queue on a live call it tells the call (`noteSent`), so they are carried
+     like any other first half. `forgetSent(text)` forgets only the words that failed, so
+     an earlier turn's late answer does not take back words sent since;
    - the status goes back to `listening` at an onset, so "Got it" is never shown while the
      person is talking;
    - ending the call sends what was collected (after the turn in front of it has settled,
@@ -69,8 +72,10 @@ browser send() ─▶ POST …/chat/stream {voice_call_id: vd_…} ◀──┘ 
 
    `VAD.endMs` stays 850 ms: the quiet period covers a mid-sentence pause, and a longer
    endpoint would also delay yes/no and stop words. The cost is up to `GRACE_MS` before every
-   spoken reply, less the time transcription takes anyway. The composer's draft is untouched. `deliver` adds `voiceCallId` for any turn during the call,
-   typed or spoken. The route validates it with `turn_may_join_call`; `portal_chat` writes both
+   spoken reply, less the time transcription takes anyway.
+
+   The composer's draft is untouched. `deliver` adds `voiceCallId` for any turn during the
+   call, typed or spoken. The route validates it with `turn_may_join_call`; `portal_chat` writes both
    rows with the id and adds `DIRECT_CALL_ETIQUETTE` to the system prompt.
 5. **Speaking.** `speak{execution_id}` → `execution_belongs_to_caller` → `speak_execution`:
    `normalize_stream_entry` per runtime (subagent text dropped), tool status lines on silence,
@@ -96,7 +101,9 @@ browser send() ─▶ POST …/chat/stream {voice_call_id: vd_…} ◀──┘ 
    `cancelTurn`, `onStop` (the conversation clears `spokenQueue`), a "Stopped." notice. Callers:
    a whole-utterance stop phrase (`isStopUtterance`, checked after an approval answer and before
    echo unless it is the agent's own sentence word for word), the strip's Stop button, the
-   composer's Stop (`cancelTurn` silences first, `{cancelTurn:false}`), and Escape
+   composer's Stop (`cancelTurn` silences first, `{cancelTurn:false}`, and drops
+   `spokenQueue` itself, so words left waiting after End call are not sent once the stopped
+   turn settles), and Escape
    (`turnCancel.directEscapeAction`: `silence` while the voice plays, else `end`; overlays own
    it first). `PortalConversation.stopCallTurn` cancels the composer's turn, or the bridge's
    `executionId` (an approved run) through the same `cancelPortalTurn`. Server side,
