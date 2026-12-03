@@ -3,7 +3,7 @@
  * trinity-enterprise#1463 — the first message after setup, answered by the gateway, never shown.
  * Mounted through the real AssistantWidget and the real store.
  *
- * ss-mfvipgx3, 2026-12-03: the first message was sent about 8 s after setup. The gateway
+ * On a new instance, 2026-12-03, the first message was sent about 8 s after setup. The gateway
  * answered it in full (one counted message), and the browser's request to the instance got no
  * response at all, so the panel said "Couldn't reach the assistant". Sending it again would have
  * been a second counted message.
@@ -76,10 +76,10 @@ describe('a reply lost on the way to the browser is fetched again (ent#1463)', (
     wrapper.unmount()
   })
 
-  const send = async (text = 'hi, what can you do?') => {
+  const send = async (text = 'hi, what can you do?', seconds = 40) => {
     await wrapper.get('[data-testid="assistant-input"]').setValue(text)
     await wrapper.get('[data-testid="assistant-input"]').trigger('keydown', { key: 'Enter' })
-    for (let i = 0; i < 40; i++) {           // the panel's waits, a few seconds each
+    for (let i = 0; i < seconds; i++) {           // the panel's waits, a few seconds each
       await flushPromises()
       await vi.advanceTimersByTimeAsync(1000)
     }
@@ -105,6 +105,18 @@ describe('a reply lost on the way to the browser is fetched again (ent#1463)', (
     expect(store.sendError).toBe('')
     expect(store.messages.at(-1)).toMatchObject({ role: 'assistant', content: ANSWER.text })
     expect(new Set(posted().map((b) => b.turn_id)).size).toBe(1)
+  })
+
+  it('an instance that stays "still answering" ends the send, in the panel\'s own words', async () => {
+    turns = [DROPPED, ...Array(200).fill(RUNNING)]
+    const store = await send('hi, what can you do?', 300)     // past the panel's longest wait
+    expect(store.sending).toBe(false)
+    expect(posted().length).toBeLessThan(201)                 // it stopped asking
+    expect(new Set(posted().map((b) => b.turn_id)).size).toBe(1)
+    expect(store.sendError).toBe('Trinity is still working on that message, and this panel stopped waiting for it. '
+      + 'Wait a minute, then ask what it did. Sending it again counts as a new message.')
+    expect(store.sendError).not.toContain('will show here')
+    expect(wrapper.text()).toContain('stopped waiting for it')
   })
 
   it('each new message is its own turn', async () => {

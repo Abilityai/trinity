@@ -135,6 +135,12 @@ async function postTurn(body) {
 const TIMED_OUT = new Set([408, 504, 522, 524])
 const STEP_MINUTES = Math.floor(STEP_TIMEOUT_MS / 60000)
 function turnWords(error) {
+  // trinity-enterprise#1463: postTurn only lets a `turn_running` through once it has stopped
+  // waiting, so the 409's own words ("the answer will show here") would be untrue by now.
+  if (stillRunning(error)) {
+    return 'Trinity is still working on that message, and this panel stopped waiting for it. '
+      + 'Wait a minute, then ask what it did. Sending it again counts as a new message.'
+  }
   const d = detail(error)
   const own = typeof d === 'string' ? d : d?.message
   if (own) return own
