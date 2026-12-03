@@ -6962,7 +6962,8 @@
         "dependencies",
         "payments"
       ],
-      "description": "payments-py pin parity + import smoke (ent#679 checkpoint A), the #1891 shape applied to a dependency: docker/backend/Dockerfile and tests/requirements-test.txt must pin payments-py EXACTLY and EQUALLY (a floor in the test requirements is how CI came to exercise 1.18.0 against a 1.2.1 image, trinity-enterprise#763), the pin must be >= 1.18 (below it the in-band A2A metadata rail does not exist), the installed version must equal the pin, every unconditional runtime requirement of payments-py must be constrained in the image (`requests` the one reasoned pre-existing exemption) and the 13 explicitly pinned transitives must equal what the venv resolved; plus the import smoke that is the real point — `payments_py.payments` imports the a2a package at module load, so one unimportable transitive flips NEVERMINED_AVAILABLE to False and both payment doors answer 501 with a green build and no error anywhere but a WARNING. Also pins the facilitator call signatures Trinity passes positionally. No Docker, no network."
+      "description": "payments-py pin parity + import smoke (ent#679 checkpoint A), the #1891 shape applied to a dependency: the backend image manifest (src/backend/requirements.txt, which docker/backend/Dockerfile installs; trinity-enterprise#1124) and tests/requirements-test.txt must pin payments-py EXACTLY and EQUALLY (a floor in the test requirements is how CI came to exercise 1.18.0 against a 1.2.1 image, trinity-enterprise#763), the pin must be >= 1.18 (below it the in-band A2A metadata rail does not exist), the installed version must equal the pin, every unconditional runtime requirement of payments-py must be constrained in the image (`requests` the one reasoned pre-existing exemption) and the 13 explicitly pinned transitives must equal what the venv resolved; plus the import smoke that is the real point — `payments_py.payments` imports the a2a package at module load, so one unimportable transitive flips NEVERMINED_AVAILABLE to False and both payment doors answer 501 with a green build and no error anywhere but a WARNING. Also pins the facilitator call signatures Trinity passes positionally. No Docker, no network.",
+      "updated": "2026-11-29"
     },
     {
       "file": "unit/test_ent679_payer_owns_execution.py",
@@ -10512,6 +10513,18 @@
         "assistant"
       ],
       "description": "trinity-enterprise#1421 backend: External MCP access follows the private-access record — on while closed where nobody chose (no row, no MCP_EXTERNAL_ACCESS value, no decline), an admin's setting never touched, a half-finished write healed on the next read, off before the gateway is asked to reopen, a background check (leased, ~1/min) turns it off after a console reopen, the feature's own writes audited, and no three-step sequence leaves the door open with access on because of this feature."
+    },
+    {
+      "file": "unit/test_ent1124_image_pin_manifest.py",
+      "feature": "abilityai/trinity-enterprise#1124",
+      "added": "2026-11-29",
+      "categories": [
+        "backend",
+        "dependencies",
+        "packaging",
+        "security"
+      ],
+      "description": "The backend image's Python pins live in a manifest Dependabot reads (trinity-enterprise#1124): inline pins in a Dockerfile RUN line never raised an advisory alert or a bump PR. Ten checks. (1) docker/backend/Dockerfile's only pip install is `-r` on the copied src/backend/requirements.txt, with no package named in a RUN line and no second pip/pip3/pipx/uv install. (2) Every manifest line is an exact pin with no trailing comment, no package is declared twice, and the two listed exceptions (pydantic's range, audioop-lts's marker) keep their shape. (3) Dependabot's pip entry for /src/backend reads the manifest; cryptography and grpcio share one group; the payments group carries payments-py's whole set; patch-and-minor excludes every coupled set, the capped single-package bumps and every package tests/requirements-test.txt pins exactly; ignore rules hold only the payments set. (4) Regression floors for the bumps that cleared advisories (python-multipart, aiohttp, cryptography, python-jose, Pillow, pyjwt). (5) cryptography, grpcio, python-multipart, python-jose, openpyxl and reportlab are exact and equal in both files and equal to what is installed. (6) Each advisory left open (python-jose GHSA-3qf3-8w2g-rqmx, python-socketio GHSA-5w7q-77mv-v69f) has its reason in the comment directly above its pin. (7) Behaviour of python-multipart >= 0.0.30: a raw `;` no longer splits a login form field (OAuth2PasswordRequestForm, the two login routes), and a part named only by `filename*=` is a plain field while a `filename=` part is still a file; red on 0.0.20. (8) Every image pin satisfies the test requirements' bounds. (9) The payments set stays inside payments-py's own Requires-Dist. (10) container-security.yml's PR change filter and push paths include the manifest, so a manifest-only change (every Dependabot bump) still runs the required verify-non-root image build and boot. Static except checks 5 (installed half), 7, 8 and 9, which skip without their packages. No Docker, no network."
     },
     {
       "file": "unit/test_4412_agent_server_is_container_lifetime.py",
