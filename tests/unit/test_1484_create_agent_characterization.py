@@ -2151,7 +2151,7 @@ async def test_ent1279_an_explicit_working_branch_on_a_shared_repo_is_refused(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("permissions", [{"contents": "read", "metadata": "read"}, {}])
+@pytest.mark.parametrize("permissions", [{"contents": "read", "metadata": "read"}, {"metadata": "read"}])
 async def test_ent1279_an_explicit_working_branch_needs_the_app_to_write(
         crud_env, monkeypatch, _clear_provider, permissions):
     """An unshared repo the installation can only read: `source_mode=false`

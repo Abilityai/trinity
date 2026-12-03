@@ -1481,15 +1481,23 @@ async def _apply_agent_kind_default(
     return {**decision, "reason": "push access could not be verified: pull-only"}
 
 
-async def _app_can_write(github_repo: str) -> bool:
+async def _app_can_write(github_repo: str) -> Optional[bool]:
     """Does the GitHub App installation grant ``contents: write`` on the repo?
-    A failed lookup answers False (fail closed)."""
+    None when the lookup failed, timed out or found the repo uncovered.
+
+    A provider that reports no permissions mints with ``contents: write`` by
+    default, and GitHub refuses that mint on a read-only installation, so a
+    token from it is a write grant."""
     try:
-        grant = await github_token_provider.token_for_repo(github_repo)
-    except github_token_provider.GithubTokenUnavailable:
-        grant = None
-    contents = ((grant.permissions if grant else None) or {}).get("contents")
-    return contents in ("write", "admin")
+        grant = await asyncio.wait_for(
+            github_token_provider.token_for_repo(github_repo), _APP_TOKEN_TIMEOUT)
+    except (github_token_provider.GithubTokenUnavailable, asyncio.TimeoutError):
+        return None
+    if grant is None:
+        return None
+    if not grant.permissions:
+        return True
+    return grant.permissions.get("contents") in ("write", "admin")
 
 
 async def _refuse_app_working_branch(
@@ -1500,14 +1508,16 @@ async def _refuse_app_working_branch(
     or on a repository the installation cannot write to (every push would
     fail)."""
     shared = catalog_template or any(
-        n != config.name for n in db.get_git_config_agent_names_for_repo(github_repo))
+        n != config.name for n in await asyncio.to_thread(
+            db.get_git_config_agent_names_for_repo, github_repo))
     if shared:
         raise HTTPException(
             status_code=400,
             detail={
                 "error": (
                     f"{github_repo} is shared (a catalog template, or already "
-                    f"used by another agent), so the GitHub App will not give "
+                    f"used by another agent; a deleted agent counts until it "
+                    f"is purged), so the GitHub App will not give "
                     f"this agent a working branch on it. Create it in source "
                     f"mode (pull-only), fork it to your own repository, or use "
                     f"your own GitHub token."
@@ -1515,7 +1525,20 @@ async def _refuse_app_working_branch(
                 "code": "GITHUB_APP_SHARED_REPO",
             },
         )
-    if not await _app_can_write(github_repo):
+    can_write = await _app_can_write(github_repo)
+    if can_write is None:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": (
+                    f"Could not check whether the GitHub App can write to "
+                    f"{github_repo}. Retry, or create the agent in source mode "
+                    f"(pull-only)."
+                ),
+                "code": "GITHUB_APP_TOKEN_UNAVAILABLE",
+            },
+        )
+    if not can_write:
         raise HTTPException(
             status_code=400,
             detail={
@@ -1558,19 +1581,26 @@ async def _apply_app_kind_default(
             f"{github_repo} is a shared catalog template: pull-only. Fork it to "
             f"your own repository to keep this agent's work in git"
         )}
-    if not await _app_can_write(github_repo):
+    can_write = await _app_can_write(github_repo)
+    if can_write is None:
+        return {**decision, "reason": (
+            f"could not check whether the GitHub App can write to "
+            f"{github_repo}: pull-only"
+        )}
+    if not can_write:
         return {**decision, "reason": (
             f"the GitHub App can read {github_repo} but cannot write to it "
             f"(it needs Repository permissions → Contents: Read and write): "
             f"pull-only"
         )}
-    others = [n for n in db.get_git_config_agent_names_for_repo(github_repo)
+    others = [n for n in await asyncio.to_thread(
+                  db.get_git_config_agent_names_for_repo, github_repo)
               if n != config.name]
     if others:
         # Never name them: the other agents may belong to someone else.
         return {**decision, "reason": (
-            f"{github_repo} is already used by another agent, so it is a "
-            f"shared repository: pull-only"
+            f"{github_repo} is already used by another agent (a deleted agent "
+            f"counts until it is purged), so it is a shared repository: pull-only"
         )}
     outcome, _detail = await git_service.probe_push_access(github_repo, token)
     if outcome == "ok":
@@ -1790,7 +1820,8 @@ async def _validate_push_access(github_repo: str, github_pat: str) -> None:
 
 
 async def _reserve_git_instance(
-    config: AgentConfig, current_user: User, github_repo_for_agent: str
+    config: AgentConfig, current_user: User, github_repo_for_agent: str,
+    via_app: bool = False,
 ) -> tuple[Optional[str], Optional[str]]:
     """S7 Layer 0 (#382): reserve the working branch atomically (writes the
     `agent_git_config` row that the except-block rolls back), then re-check the
@@ -1809,8 +1840,37 @@ async def _reserve_git_instance(
             github_repo=github_repo_for_agent,
             source_branch=config.source_branch or "main",
             source_mode=config.source_mode,
+            **({"via_token_provider": True} if via_app else {}),
         )
     )
+
+    # trinity-enterprise#1279: the shared-repository check ran before this row
+    # existed, so two creates at once can both have passed it. Each looks again
+    # now that its own row is in: whichever inserted second sees the other and
+    # is refused. Both are refused when the inserts overlap.
+    if via_app and not config.source_mode and any(
+        n != config.name
+        for n in await asyncio.to_thread(
+            db.get_git_config_agent_names_for_repo, github_repo_for_agent)
+    ):
+        try:
+            await asyncio.to_thread(db.delete_git_config, config.name)
+        except Exception as cleanup_exc:
+            logger.warning(
+                "app working branch: failed to roll back git config for %s: %s",
+                config.name, cleanup_exc,
+            )
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": (
+                    f"Another agent was created on {github_repo_for_agent} at "
+                    f"the same time, so this one cannot have a working branch "
+                    f"there. Retry to create it in source mode (pull-only)."
+                ),
+                "code": "GITHUB_APP_SHARED_REPO",
+            },
+        )
 
     # trinity-enterprise#93: the destination-binding pre-check above is
     # check-then-act with the entire fork copy (minutes) in between,
@@ -2325,7 +2385,8 @@ async def _resolve_template(
                 will_push=will_push,
             )
             tr.git_instance_id, tr.git_working_branch = await _reserve_git_instance(
-                config, current_user, tr.github_repo_for_agent
+                config, current_user, tr.github_repo_for_agent,
+                **({"via_app": True} if tr.github_pat_tier == "app" else {}),
             )
             # ent#1173 (AC-2): try to fetch a bundled avatar from the template
             # repo. Best-effort — a missing file or fetch failure does not

@@ -350,6 +350,9 @@ class AgentGitConfig(BaseModel):
     auto_sync_enabled: bool = False
     freeze_schedules_if_sync_failing: bool = False
     pull_sync_enabled: bool = False  # trinity-enterprise#703: the container's pull cycle
+    # trinity-enterprise#1279: created on the repo-token provider's credential, so
+    # this agent never held the platform PAT and a rebuild must not give it one.
+    via_token_provider: bool = False
 
 
 class GitSyncResult(BaseModel):

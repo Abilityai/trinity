@@ -70,6 +70,9 @@ class _Provider:
                             if permissions is None else permissions)
         self.calls = []
 
+    def is_configured(self):
+        return True
+
     async def token_for_repo(self, repo, permissions=None):
         self.calls.append((repo, permissions))
         if self.error:
@@ -186,16 +189,40 @@ def _rebuild(coverage):
 
 
 @pytest.mark.parametrize("coverage", [False, None])
-def test_a_rebuilt_working_branch_agent_never_gets_the_platform_pat(no_pat_install, coverage):
-    """Rebuild-from-nothing cannot see whether the agent was in broker mode.
+def test_a_rebuilt_app_created_agent_never_gets_the_platform_pat(no_pat_install, coverage):
+    """Rebuild-from-nothing has no old container; the row says how it was created.
     Uncovered: no credential. Unknown: the broker, which never answers with a
     PAT."""
     gtp.register_provider(_Provider())
     no_pat_install["global"] = "ghp_platform"
-    no_pat_install["row"]["source_mode"] = False
+    no_pat_install["row"].update(source_mode=False, via_token_provider=True)
     env = _rebuild(coverage)
     assert "GITHUB_PAT" not in env
     assert (env.get(FLAG) == "1") is (coverage is None)
+
+
+@pytest.mark.parametrize("coverage", [False, None])
+def test_a_rebuilt_working_branch_agent_the_app_did_not_create_keeps_its_pat(no_pat_install, coverage):
+    """Legacy rows, `/git/initialize` rows and explicit working branches on the
+    platform PAT, with a configured provider that does not cover the repo."""
+    gtp.register_provider(_Provider())
+    no_pat_install["global"] = "ghp_platform"
+    no_pat_install["row"]["source_mode"] = False
+    env = _rebuild(coverage)
+    assert env["GITHUB_PAT"] == "ghp_platform" and FLAG not in env
+    new, matches = _start(env, False)
+    assert new["GITHUB_PAT"] == "ghp_platform" and matches is True
+
+
+def test_a_provider_without_is_configured_is_not_configured():
+    """It registers on every install of its edition, set up or not."""
+    class _Bare:
+        async def token_for_repo(self, repo, permissions=None):
+            return None
+
+    gtp.register_provider(_Bare())
+    assert gtp.is_configured() is False
+    assert crud._app_not_installed_note(REPO) == ""
 
 
 def test_a_rebuilt_pull_only_agent_keeps_the_platform_pat(no_pat_install):
@@ -305,7 +332,7 @@ def test_a_writable_unshared_repo_gets_a_working_branch(monkeypatch):
 
 @pytest.mark.parametrize("kw,needle", [
     ({"permissions": {"contents": "read"}}, "Contents: Read and write"),
-    ({"permissions": {}}, "Contents: Read and write"),
+    ({"permissions": {"metadata": "read"}}, "Contents: Read and write"),
     ({"permissions": {"contents": "write"}, "others": ["someone-elses"]}, "shared repository"),
     ({"permissions": {"contents": "write"}, "catalog": True}, "catalog template"),
     ({"permissions": {"contents": "write"}, "probe": "denied"}, "cannot push"),
@@ -315,6 +342,64 @@ def test_every_other_case_is_pull_only_with_a_reason(monkeypatch, kw, needle):
     config, decision, _ = _kind(monkeypatch, **kw)
     assert decision["source_mode"] is True and config.source_mode is True
     assert needle in decision["reason"]
+
+
+def test_a_provider_that_reports_no_permissions_is_decided_by_the_push_probe(monkeypatch):
+    """Its default mint asks for contents: write, which GitHub refuses on a
+    read-only installation."""
+    _, decision, probes = _kind(monkeypatch, permissions={})
+    assert decision["source_mode"] is False and probes == [(REPO, APP_TOKEN)]
+    _, decision, _ = _kind(monkeypatch, permissions={}, probe="denied")
+    assert decision["source_mode"] is True
+
+
+@pytest.mark.parametrize("provider", [
+    _Provider(error=gtp.GithubTokenUnavailable("suspended")), _Provider(answer=False)])
+def test_a_failed_write_check_does_not_claim_the_app_is_read_only(monkeypatch, provider):
+    gtp.register_provider(provider)
+    monkeypatch.setattr(crud.db, "get_git_config_agent_names_for_repo", lambda repo: [])
+    config = crud.AgentConfig(name="a1", template=f"github:{REPO}")
+    decision = asyncio.run(crud._apply_app_kind_default(config, {"source_mode": True}, REPO, APP_TOKEN, False))
+    assert decision["source_mode"] is True and "could not check" in decision["reason"]
+    with pytest.raises(crud.HTTPException) as raised:
+        asyncio.run(crud._refuse_app_working_branch(config, REPO, False))
+    assert raised.value.status_code == 503
+
+
+def test_the_write_check_is_bounded(monkeypatch):
+    class _Slow(_Provider):
+        async def token_for_repo(self, repo, permissions=None):
+            await asyncio.sleep(5)
+
+    gtp.register_provider(_Slow())
+    monkeypatch.setattr(crud, "_APP_TOKEN_TIMEOUT", 0.05)
+    assert asyncio.run(crud._app_can_write(REPO)) is None
+
+
+@pytest.mark.parametrize("bound,source_mode,refused", [
+    (["a1"], False, False), (["a1", "b2"], False, True), (["a0", "a1"], False, True),
+    (["a1", "b2"], True, False)])
+def test_two_creates_at_once_do_not_both_get_a_working_branch(monkeypatch, bound, source_mode, refused):
+    """The row is in before the second look, whatever the names sort to."""
+    reserved, deleted = [], []
+
+    async def _reserve(**kw):
+        reserved.append(kw)
+        return "i1", "trinity/a1/i1"
+
+    monkeypatch.setattr(crud.git_service, "reserve_and_generate_instance_id", _reserve)
+    monkeypatch.setattr(crud.db, "get_git_config_agent_names_for_repo", lambda repo: bound)
+    monkeypatch.setattr(crud.db, "delete_git_config", deleted.append)
+    config = crud.AgentConfig(name="a1", template=f"github:{REPO}", source_mode=source_mode)
+    call = crud._reserve_git_instance(config, SimpleNamespace(username="u"), REPO, via_app=True)
+    if refused:
+        with pytest.raises(crud.HTTPException) as raised:
+            asyncio.run(call)
+        assert raised.value.status_code == 409 and deleted == ["a1"]
+        assert "b2" not in str(raised.value.detail) and "a0" not in str(raised.value.detail)
+    else:
+        assert asyncio.run(call) == ("i1", "trinity/a1/i1") and deleted == []
+    assert reserved[0]["via_token_provider"] is True
 
 
 def test_the_shared_reason_never_names_the_other_agent(monkeypatch):

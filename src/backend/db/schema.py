@@ -1350,6 +1350,7 @@ TABLES = {
             -- FK clause: _PG_TABLE_SUBS strips the clause only when it follows
             -- the comma directly, so a comment there breaks PostgreSQL.
             pull_sync_enabled INTEGER DEFAULT 0,
+            via_token_provider INTEGER DEFAULT 0,
             FOREIGN KEY (agent_name) REFERENCES agent_ownership(agent_name)
         )
     """,

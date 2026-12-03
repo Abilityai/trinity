@@ -83,14 +83,15 @@ def is_configured() -> bool:
     A provider module can be registered on an install that has not configured
     it (an enterprise install with no GitHub App credentials). Messages that
     name the provider, and rules that must hold only where it can cover a repo,
-    ask this. A provider without an ``is_configured`` method counts as
-    configured; one whose check fails counts as configured too (fail closed).
+    ask this. A provider without an ``is_configured`` method counts as not
+    configured: it registers on every install of its edition, set up or not.
+    One whose check fails counts as configured.
     """
     if _provider is None:
         return False
     check = getattr(_provider, "is_configured", None)
     if check is None:
-        return True
+        return False
     try:
         return bool(check())
     except Exception:  # noqa: BLE001
@@ -154,11 +155,14 @@ def token_for_repo_blocking(
     async def _bounded():
         return await asyncio.wait_for(token_for_repo(repo, permissions), timeout)
 
+    call = _bounded()
     try:
-        return asyncio.run(_bounded())
+        return asyncio.run(call)
     except asyncio.TimeoutError:
         raise GithubTokenUnavailable(
             f"GitHub token provider timed out for {normalize_repo(repo) or 'repo'}") from None
+    finally:
+        call.close()  # never started when the thread already runs a loop
 
 
 async def coverage(repo: str) -> Optional[bool]:

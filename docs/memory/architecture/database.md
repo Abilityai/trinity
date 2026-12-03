@@ -947,6 +947,9 @@ CREATE INDEX idx_sync_state_status
 -- Also adds to agent_git_config:
 --   auto_sync_enabled INTEGER DEFAULT 0
 --   freeze_schedules_if_sync_failing INTEGER DEFAULT 0
+-- trinity-enterprise#1279 adds to agent_git_config:
+--   via_token_provider INTEGER DEFAULT 0  -- created on the repo-token provider's credential (requirements/github.md 11.22 FR-6)
+--   SQLite `git_config_via_token_provider`, Alembic `0128_git_config_via_token_provider`
 ```
 
 **audit_log** (SEC-001 — append-only at the database layer):
