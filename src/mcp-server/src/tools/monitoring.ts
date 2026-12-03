@@ -42,7 +42,7 @@ export function createMonitoringTools(
       name: "get_fleet_health",
       description:
         "Get fleet-wide agent health summary. " +
-        "Returns overall health status including counts of healthy, degraded, unhealthy, critical and unknown agents; " +
+        "Returns overall health status including counts of healthy, degraded, unhealthy, critical, stopped (stopped by their owner; start_agent starts one) and unknown agents; " +
         "the counts always total total_agents, and an agent with no health check is counted unknown. " +
         "Also returns a list of all agents with their current health status and issues. " +
         "A reading older than stale_after_seconds (3x the check interval) reads unknown, and its first issue " +

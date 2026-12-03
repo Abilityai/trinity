@@ -33,6 +33,7 @@ from dependencies import (
 )
 from services.agent_auth import agent_httpx_client
 from services.docker_service import get_agent_container, get_agent_runtime
+from services.agent_run_state import not_running_detail  # #4891
 from services.agent_model_service import resolve_default_model
 from services import sync_waiter
 from services.pull_pilot import is_pull_pilot_agent, pull_queue_allowance
@@ -232,7 +233,8 @@ async def chat_with_agent(
         raise HTTPException(status_code=404, detail="Agent not found")
 
     if container.status != "running":
-        raise HTTPException(status_code=503, detail="Agent is not running")
+        # #4891: the one refusal every work-starting path answers.
+        raise HTTPException(status_code=503, detail=not_running_detail(name, container.status))
 
     # #2796: shape-check the caller-supplied model BEFORE the admission gate —
     # `admit_chat_request` begins the idempotency claim, and a request refused
@@ -431,7 +433,8 @@ async def execute_parallel_task(
         raise HTTPException(status_code=404, detail="Agent not found")
 
     if container.status != "running":
-        raise HTTPException(status_code=503, detail="Agent is not running")
+        # #4891: the one refusal every work-starting path answers.
+        raise HTTPException(status_code=503, detail=not_running_detail(name, container.status))
 
     # EXEC-023 (#1672): validate + authorize a resume target before it becomes
     # `claude --resume <id>` (or `codex resume <id>`) in the container.

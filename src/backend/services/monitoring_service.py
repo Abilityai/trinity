@@ -238,6 +238,7 @@ def check_docker_health(agent_name: str) -> DockerHealthCheck:
         exit_code=state.get("ExitCode"),
         restart_count=container.attrs.get("RestartCount", 0),
         oom_killed=state.get("OOMKilled", False),
+        restart_policy=((container.attrs.get("HostConfig") or {}).get("RestartPolicy") or {}).get("Name"),
         cpu_percent=round(cpu_percent, 2) if cpu_percent is not None else None,
         memory_percent=round(memory_percent, 2) if memory_percent is not None else None,
         memory_mb=round(memory_mb, 2) if memory_mb is not None else None,
@@ -584,6 +585,10 @@ async def check_business_health(
     )
 
 
+# #4891: restart policies under which an exited container was stopped on purpose.
+_RESTARTING_POLICIES = frozenset({"unless-stopped", "always"})
+
+
 def aggregate_health(
     docker: DockerHealthCheck,
     network: NetworkHealthCheck,
@@ -604,6 +609,18 @@ def aggregate_health(
     if docker.container_status == "not_found":
         issues.append("Container not found")
         return AgentHealthStatus.CRITICAL, issues
+
+    # #4891: a deliberate stop is not an incident. Under `unless-stopped`
+    # (every agent since AGENT_RESTART_POLICY) or `always`, Docker restarts a
+    # container that crashes, so one that stays `exited` was stopped on
+    # purpose; `created` was never started. OOM is a crash whatever the policy.
+    if not docker.oom_killed and (
+        docker.container_status == "created"
+        or (docker.container_status == "exited"
+            and docker.restart_policy in _RESTARTING_POLICIES)
+    ):
+        issues.append("Agent is stopped; start it with start_agent")
+        return AgentHealthStatus.STOPPED, issues
 
     if docker.container_status not in ("running", "unknown"):
         issues.append(f"Container status: {docker.container_status}")
@@ -923,6 +940,8 @@ async def perform_fleet_health_check(
                 summary.unhealthy += 1
             elif status == "critical":
                 summary.critical += 1
+            elif status == "stopped":
+                summary.stopped += 1
             else:
                 summary.unknown += 1
 

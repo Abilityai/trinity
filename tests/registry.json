@@ -10606,6 +10606,18 @@
         "github"
       ],
       "description": "Use-time git token for agent containers: wants_broker truth table; tri-state coverage including a slow provider; the recreate matcher asks for a recreate only when the mode changes; the token route serves the calling agent's own broker-mode container, refuses a person and another agent's key, and never returns a PAT; the real credential helper script against a local HTTP server uses the route first, continues on 204 only, and gives no credential on 503/403/500/unreachable; the gh wrapper fetches per call; startup.sh treats the flag as credentialed with no network call and ignores a stale .env PAT; PAT rotation skips broker containers; AST pin that coverage reaches both env writers and the matcher. Mutation: 12 mutations, each turns a named test red."
+    },
+    {
+      "file": "unit/test_4891_stopped_agent_work.py",
+      "feature": "#4891",
+      "added": "2026-12-03",
+      "categories": [
+        "unit",
+        "backend",
+        "api",
+        "monitoring"
+      ],
+      "description": "Work for a stopped agent is refused up front with one sentence naming the agent, its state and start_agent, on /chat, /task, the manual schedule trigger, loop start and fan-out, over HTTP on the real schema, with nothing recorded (no execution, loop row, idempotency claim or scheduler hop); a running agent and an unreadable Docker are not refused; a timed-out sync /task 504 names its execution; execution list rows carry a short first-line error; health reads an exited container under unless-stopped/always (or created) as `stopped`, not `critical`, and a crash stays critical; fleet summary counts stopped. Mutation: each of seven fixes reverted alone turns its named tests red."
     }
   ]
 }

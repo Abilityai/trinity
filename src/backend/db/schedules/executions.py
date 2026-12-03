@@ -27,6 +27,24 @@ from utils import request_memo
 
 logger = logging.getLogger(__name__)
 
+# #4891: list rows carry a short reason, never the full error text.
+_ERROR_HEAD_CHARS = 1000
+_SHORT_ERROR_MAX = 200
+
+
+def _short_error(error: Optional[str]) -> Optional[str]:
+    """The first non-empty line of an execution's error, cut to
+    ``_SHORT_ERROR_MAX`` characters (ending in an ellipsis when cut); None
+    when the row carries no error."""
+    if not error:
+        return None
+    line = next((ln.strip() for ln in error.splitlines() if ln.strip()), "")
+    if not line:
+        return None
+    if len(line) > _SHORT_ERROR_MAX:
+        line = line[: _SHORT_ERROR_MAX - 1].rstrip() + "…"
+    return line
+
 # #378: Error-message marker written by cleanup_service._process_stale_slot_reclaims
 # when Phase 3 fails an execution. Used to scope the residual-race WARNING log
 # below so it doesn't misfire on other legitimate FAILED→SUCCESS transitions
@@ -789,6 +807,9 @@ class ScheduleExecutionsMixin:
                 schedule_executions.c.business_status,
                 schedule_executions.c.validation_execution_id,
                 schedule_executions.c.turn_integrity,
+                # #4891: the head of the error only, so a list of failed runs
+                # reads as reasons without hauling a long trace per row.
+                func.substr(schedule_executions.c.error, 1, _ERROR_HEAD_CHARS).label("error"),
             )
             .where(schedule_executions.c.agent_name == agent_name)
             .order_by(schedule_executions.c.started_at.desc())
@@ -812,6 +833,7 @@ class ScheduleExecutionsMixin:
                 # reported TasksPanel relative-time shift).
                 d["started_at"] = _norm_ts(d.get("started_at"))
                 d["completed_at"] = _norm_ts(d.get("completed_at"))
+                d["error"] = _short_error(d.get("error"))
                 rows.append(d)
             return rows
 

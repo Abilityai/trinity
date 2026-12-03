@@ -38,6 +38,7 @@ from services.fan_out_service import (
     FanOutTaskInput,
     get_fan_out_service,
 )
+from services import agent_run_state  # #4891
 from services import dispatch_admission_service, idempotency_service
 from services import execution_attribution  # ent#1105
 from services.chat_execution_service import ERROR_CODE_HEADER
@@ -85,6 +86,12 @@ async def fan_out(
     # ent#1105: a named project_id is checked before anything is claimed or
     # dispatched (422 project_attribution_unavailable when no edition attributes).
     check_requested_project(request, current_user, name)
+
+    # #4891: a stopped agent is refused before the idempotency claim and any
+    # subtask row; each subtask would otherwise fail with ConnectError.
+    _stopped = agent_run_state.stopped_refusal(name)
+    if _stopped:
+        raise HTTPException(status_code=503, detail=_stopped)
 
     # #2806: chain-depth guard, after target access (the path dependency's
     # uniform 404) and before the idempotency claim — a refused batch burns no
