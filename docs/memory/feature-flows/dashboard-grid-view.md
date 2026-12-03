@@ -161,6 +161,39 @@ explains the colors once — never repeated per tile.
   trailing-debounced (800 ms) conditional `PUT /api/users/me/preferences/{key}`,
   cleared by `DELETE`. The same user gets their board on any browser; two users
   on one browser never see each other's. OSS-core by explicit decision.
+- **A department with a lead (trinity-enterprise#1446)**: in `firstLoadLayout`, a
+  non-core department with one member the others report to (`groupLead`: reported
+  to by a member, reporting to none) puts that lead alone on the block's top row.
+- **The org chart (trinity-enterprise#1453)** — `utils/gridOrg.js`
+  `orgChartLayout` / `orgChartBoard`. For a Grid nobody arranged whose roster has
+  a department beside the core one (`hasOwnDepartment`: a built system template,
+  tagged by the instance's builder with `dept-<department>` and
+  `reports-to-<agent that hands it work>`, else `reports-to-<Chief of Staff>`),
+  FleetGrid's `arrangeFirstLoad` uses `orgChartBoard` instead of `firstLoadBoard`.
+  The tree (`orgTree`): one parent per agent (its first `reports-to-*` present on
+  the roster; a loop is cut where it closes); the Chief of Staff (`core[0]`) on
+  top with the Company Brain (`core[1]`) straight under it, in the middle of the
+  Chief's row, so that line is a straight drop (a same-row line is a loop since
+  #2066); each parent over the middle of its children (the left of the middle
+  two); siblings in department groups (larger first), so a department is never
+  split; with no Chief, the agents that report to nobody present form the top
+  row. Agents with no line at all stand in rows under the tree (as wide as the
+  tree, four at least), one block per department (`placeLoners`): a free column
+  between groups, a department that already has a frame in the tree under that
+  frame, and no frame stretched over an agent of another department or of none
+  (a zone is the hull of all its members, tree included); the info tiles and the system agent one row below
+  everything, so `firstLoadView` frames the people. A department whose reports
+  are all leaves may wrap (`wraps[<parent>|<dept>]` columns); `orgChartBoard`
+  tries every wrap and the mirrored department order, and keeps the one that
+  reads at `FIRST_VIEW_MIN_ZOOM` with the fewest leaves past a group's first row
+  (each such line runs down the gap beside the column, crossing no tile), else
+  the largest. Without a canvas: the tree with no wraps. Measured in Chromium at
+  1440x900 with the `agency` tags (nine cards): 71.5% with the assistant closed
+  (1377x789), 59.5% open (1041x789); `professional-services` 79.5% / 71.5%.
+  **"Arrange as org chart"** (`Dashboard.vue`, beside Tidy up, Grid mode only)
+  calls `FleetGrid.arrangeOrgChart()`: the same board for the current roster and
+  canvas, through `gridStore.applyLayout` (saved as the person's `grid_layout`),
+  then framed like the first load. The column board of #1446 is gone.
 - **Persistence layering** (`stores/userPreferences.js` is the sync engine —
   one home for "this UI state belongs to the user, not the browser"; the grid
   store is its first consumer and every other per-user localStorage key

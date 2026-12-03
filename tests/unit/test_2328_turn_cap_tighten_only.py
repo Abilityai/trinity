@@ -172,7 +172,9 @@ def _turn_limit_422(ctx, *, reader_may_be_live: bool = False, error_message: str
     with pytest.raises(HTTPException) as exc:
         he._finalize_headless_result(ctx)
     assert exc.value.status_code == 422
-    return exc.value.detail
+    # #2887: the body is structured; the wording these tests read is its message.
+    assert isinstance(exc.value.detail, dict)
+    return exc.value.detail["message"]
 
 
 @pytest.mark.parametrize("reader_may_be_live", [False, True], ids=["clean-drain", "snapshot"])

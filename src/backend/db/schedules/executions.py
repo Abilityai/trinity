@@ -3,7 +3,7 @@
 import logging
 from dataclasses import asdict
 from datetime import datetime
-from typing import Optional, List, Dict
+from typing import Optional, List, Dict, Tuple
 
 from sqlalchemy import select, insert, update, and_, func, or_
 
@@ -126,8 +126,13 @@ class ScheduleExecutionsMixin:
         fields: Optional[TaskExecutionFields] = None,
         *,
         execution_id: Optional[str] = None,
+        schedule_id: Optional[str] = None,
     ) -> Optional[ScheduleExecution]:
         """Create a new execution record for a manual/API-triggered task (no schedule).
+
+        `schedule_id` (trinity-enterprise#1437): the one exception — the replay
+        of a schedule's run that a skill gate held, so it is rated by the
+        schedule's creator as its run would have been. None is `__manual__`.
 
         Args:
             agent_name: Target agent name
@@ -168,7 +173,9 @@ class ScheduleExecutionsMixin:
             conn.execute(
                 insert(schedule_executions).values(
                     id=execution_id,
-                    schedule_id="__manual__",  # Special marker for manual/API-triggered tasks
+                    # Special marker for manual/API-triggered tasks; a gated
+                    # schedule replay keeps its schedule (trinity-enterprise#1437).
+                    schedule_id=schedule_id or "__manual__",
                     agent_name=agent_name,
                     status=TaskExecutionStatus.RUNNING,
                     started_at=now,
@@ -183,7 +190,7 @@ class ScheduleExecutionsMixin:
         f.pop("fan_out_task_id")
         return ScheduleExecution(
                 id=execution_id,
-                schedule_id="__manual__",
+                schedule_id=schedule_id or "__manual__",
                 agent_name=agent_name,
                 status=TaskExecutionStatus.RUNNING,
                 started_at=datetime.fromisoformat(now),
@@ -826,6 +833,7 @@ class ScheduleExecutionsMixin:
     def get_fan_out_executions(
         self, agent_name: str, fan_out_id: str, limit: int = 200,
         *, source_user_id: Optional[int] = None,
+        started_by: Optional[Tuple[str, str]] = None,
     ) -> List[dict]:
         """Every execution row of one fan-out batch, oldest first (#2670).
 
@@ -869,7 +877,17 @@ class ScheduleExecutionsMixin:
         # trinity-enterprise#875: a share holder reads back only the rows they
         # dispatched (in the WHERE; the platform's own callers pass nothing).
         if source_user_id is not None:
-            stmt = stmt.where(schedule_executions.c.source_user_id == source_user_id)
+            mine = schedule_executions.c.source_user_id == source_user_id
+            # #4173: or the legs one turn started, `started_by` = (the
+            # dispatching agent, the link each leg records). It only widens a
+            # narrowed read, and a missing link never means "link IS NULL".
+            caller, link = started_by or (None, None)
+            if isinstance(caller, str) and caller and isinstance(link, str) and link:
+                mine = or_(mine, and_(
+                    schedule_executions.c.continues_execution_id == link,
+                    schedule_executions.c.source_agent_name == caller,
+                ))
+            stmt = stmt.where(mine)
         with get_engine().connect() as conn:
             rows = []
             for row in conn.execute(stmt).mappings():
@@ -981,6 +999,50 @@ class ScheduleExecutionsMixin:
         with get_engine().connect() as conn:
             row = conn.execute(stmt).first()
         return (row.status, row.error, row.completed_at) if row else None
+
+    def backfill_failed_execution_evidence(
+        self,
+        execution_id: str,
+        *,
+        execution_log: Optional[str] = None,
+        tool_calls: Optional[str] = None,
+        claude_session_id: Optional[str] = None,
+        cost: Optional[float] = None,
+        context_used: Optional[int] = None,
+        context_max: Optional[int] = None,
+    ) -> bool:
+        """Fill the EMPTY evidence columns of a FAILED row (#2887). True iff a
+        row was written.
+
+        Not a terminal write: the status, the error and the timestamps are never
+        touched, and it applies only while the row is still ``failed`` and has no
+        transcript. Each column is written only where it is NULL, so a value a
+        terminal writer recorded is never replaced. For the backend's own
+        timeout, which has to write its terminal before the agent has finished
+        tearing the turn down and can hand its transcript over."""
+        c = schedule_executions.c
+        given = {
+            c.execution_log: execution_log,
+            c.tool_calls: tool_calls,
+            c.claude_session_id: claude_session_id,
+            c.cost: cost,
+            c.context_used: context_used,
+            c.context_max: context_max,
+        }
+        values = {
+            col.name: func.coalesce(col, value)
+            for col, value in given.items()
+            if value is not None
+        }
+        if not values:
+            return False
+        stmt = update(schedule_executions).where(and_(
+            c.id == execution_id,
+            c.status == "failed",
+            c.execution_log.is_(None),
+        )).values(**values)
+        with get_engine().begin() as conn:
+            return (conn.execute(stmt).rowcount or 0) > 0
 
     # ent#525 — the in-flight rows a Workspace chat is waiting on.
     _CHAT_INFLIGHT_STATUSES = ("running", "queued")

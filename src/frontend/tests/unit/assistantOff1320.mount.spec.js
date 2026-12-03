@@ -385,6 +385,54 @@ it('stale tab: a brain follower stops after its in-flight agent read and tells t
   expect(store.messages.find((m) => m.id === 'm2').cards[0].state).toBe('making')
 })
 
+// ent#1449 (merged from dev) follows a build the reload caught by reading the agent API, which never
+// answers that the assistant is off: like the brain follower, it asks after every read.
+it('stale tab: a build the reload caught stops being read back once the assistant is off, and is not offered again', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const design = { title: 'Pair', summary: 's', to_do_after: [],
+    agents: ['pair-a', 'pair-b'].map((name) => ({ name, job: 'work', credentials: [], schedule: null, calls: [] })) }
+  localStorage.setItem(KEEP_KEY, JSON.stringify({ at: Date.now(), conversationId: 'c1', since: null, messages: [
+    { id: 'm1', role: 'user', content: 'build it' },
+    { id: 'm2', role: 'assistant', content: '', cards: [
+      { id: 'm3', card: { action: 'build', design_id: 'd-1', design }, label: 'Build "Pair"', state: 'running', since: Date.now() },
+    ] },
+  ] }))
+  status = { ...ON_STATUS }
+  const store = useAssistantStore()
+  await store.loadStatus()
+  await mountWidget()                               // restore() follows the build: none of its agents there yet
+  await openPanel()
+  const agentReads = () => calls.filter((c) => c.url === '/api/agents').length
+  await vi.advanceTimersByTimeAsync(5100)
+  expect(store.messages.find((m) => m.id === 'm2').cards[0].state).toBe('making')
+
+  status = { ...OFF_STATUS }                        // the switch is set; the next message is refused
+  turns = [{ refuse: true }]
+  await wrapper.get('[data-testid="assistant-input"]').setValue('hello')
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(store.off).toEqual({ reason: 'do_not_track', message: OFF })
+  const reads = agentReads()
+
+  await vi.advanceTimersByTimeAsync(11 * 60000)     // past the build's own ten minutes from the press
+  await flushPromises()
+  expect(agentReads()).toBe(reads)                  // read back no more
+  expect(store.messages.find((m) => m.id === 'm2').cards[0].state).toBe('making')   // not turned back into a live Build
+  expect(calls.filter((c) => c.method === 'post' && c.url === '/api/enterprise/assistant/turn')).toHaveLength(1)   // no comeBack
+})
+
+// ent#1460 (merged from dev): "Check again" on a run the card could not follow starts a follower; not while off.
+it('a run the card could not follow is not followed again while the assistant is off', async () => {
+  const store = useAssistantStore()
+  await store.loadStatus()                          // off
+  const card = { id: 'm3', card: { action: 'run', agent: 'issue-digest', execution_id: 'exec-12345', title: 'Digest' }, state: 'lost', reason: 'r' }
+  store.messages = [{ id: 'm2', role: 'assistant', content: '', cards: [card] }]
+  calls.length = 0
+  await store.recheckRun('m2', 'm3', { path: '/' })
+  expect(store.messages[0].cards[0].state).toBe('lost')
+  expect(calls).toEqual([])
+})
+
 describe("stale tab: a run or a credential switch whose poll is refused stops polling", () => {
   // A kept card the page follows again on load; the switch is set after this page read the status,
   // so the follower's first poll is refused with do_not_track (every assistant route but status is).

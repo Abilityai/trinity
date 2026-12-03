@@ -47,6 +47,7 @@ logged). ``SUPPORTED_CHANNELS`` derives from the map keys, so a third channel
 """
 from __future__ import annotations
 
+import asyncio
 import html
 import logging
 import re
@@ -369,8 +370,13 @@ def _resolve_portal(
     status: str,
     summary_or_error: Optional[str],
     execution_id: str,
+    body: Optional[str] = None,
 ) -> Optional[Callable[[], Awaitable[bool]]]:
     """Deliver a terminal into the Workspace chat that started it (ent#457).
+
+    `body` (trinity-enterprise#1437) replaces the composed report for a
+    platform notice that is not a run's ending (an approval that lapsed); every
+    other check and write is the same.
 
     The Workspace was the one surface with no report-back: #2157 stamped portal
     rows with the SURFACE but never a destination, so every one of them died at
@@ -456,7 +462,7 @@ def _resolve_portal(
         )
         return None
 
-    body = _portal_body(
+    body = body or _portal_body(
         executing_agent=executing_agent,
         session_agent=session_agent,
         status=status,
@@ -789,6 +795,40 @@ def _is_approved_gate_run(execution_id: str) -> bool:
         return bool(record) and record.get("state") in APPROVED_RUN_STATES
     except Exception:  # noqa: BLE001
         logger.warning("[ent#751] gate-record read failed for %s; not reporting", execution_id)
+        return False
+
+
+async def deliver_to_workspace_chat(
+    *,
+    agent_name: str,
+    chat_id: str,
+    client_email: str,
+    status: str,
+    summary_or_error: Optional[str],
+    execution_id: str,
+    body: Optional[str] = None,
+) -> bool:
+    """Post a run's ending into a Workspace chat the run itself was never
+    stamped with (trinity-enterprise#1437: an approval's run carries no channel
+    stamp, which would rate it as a shared person). The caller names the chat;
+    this checks it is that (agent, person)'s own chat, then writes through the
+    portal leg above — the same recipient check, body, marker, in-flight wait
+    and session touch. The caller keeps it once (no `effect_guard` here: there
+    is no stamped row to key it on). Never raises."""
+    from client_portal import db as portal_db
+
+    try:
+        session = await asyncio.to_thread(portal_db.get_portal_session, chat_id, agent_name,
+                                          client_email)
+        if not session:
+            return False
+        deliver = _resolve_portal(
+            binding_agent=agent_name, executing_agent=agent_name, chat_id=chat_id,
+            context_client=client_email, thread=None, status=status,
+            summary_or_error=summary_or_error, execution_id=execution_id, body=body)
+        return bool(deliver and await deliver())
+    except Exception:  # noqa: BLE001 — a report never fails the run it reports
+        logger.warning("[ent#1437] workspace delivery to %s failed", chat_id, exc_info=True)
         return False
 
 

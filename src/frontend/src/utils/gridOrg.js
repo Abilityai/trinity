@@ -583,6 +583,28 @@ export { GAP_X, GAP_Y }
  * first block, so the pair does not jump when the tags land a poll later.
  * Blocks wrap onto a new band past MAX_COLS like `arrangeByDept`.
  */
+/**
+ * The lead of a department on first load (trinity-enterprise#1446): the one
+ * member that other members report to and that reports to no member itself.
+ * None when no member, or more than one, is that.
+ */
+function groupLead(names, agents) {
+  if (names.length < 2) return null
+  const inGroup = new Set(names)
+  const byName = new Map(agents.map((a) => [a.name, a]))
+  const reports = new Map()
+  const managed = new Set()
+  for (const n of names) {
+    for (const m of managersOf(byName.get(n) || {})) {
+      if (!inGroup.has(m) || m === n) continue
+      reports.set(m, (reports.get(m) || 0) + 1)
+      managed.add(n)
+    }
+  }
+  const tops = [...reports.keys()].filter((m) => !managed.has(m))
+  return tops.length === 1 ? tops[0] : null
+}
+
 export function firstLoadLayout(agents, widgetKeys = [], meta = null, core = [], { tileCols = null } = {}) {
   const m = meta || orgMeta(agents)
   const coreNames = (core || []).filter((n) => agents.some((a) => a.name === n && !a.is_system))
@@ -625,17 +647,33 @@ export function firstLoadLayout(agents, widgetKeys = [], meta = null, core = [],
     // (#2066 lines leave a bottom and enter a top; side by side drew a loop).
     // Others in the core department fill further columns of the same height.
     const coreRows = g === CORE_GROUP ? Math.max(1, coreNames.length) : 0
-    const cols = coreRows ? Math.ceil(names.length / coreRows) : blockCols(names.length)
-    const rows = coreRows ? Math.min(coreRows, names.length) : Math.ceil(names.length / cols)
+    // trinity-enterprise#1446: a department with a lead (a built system
+    // template: everyone else reports to it) puts the lead alone on the top
+    // row and its reports below, so every line runs down, as on an org chart.
+    // Its reports go three to a row from five up, so the block is wide rather
+    // than tall and the board still reads with the assistant open. A lead that
+    // reports to the Chief of Staff starts one row down, level with the Brain,
+    // so that line runs down too.
+    const lead = coreRows ? null : groupLead(names, agents)
+    const rest = lead ? names.filter((n) => n !== lead) : names
+    const drop = lead && coreNames.length && managersOf(agents.find((a) => a.name === lead) || {})
+      .some((m) => coreNames.includes(m)) ? 1 : 0
+    const cols = coreRows ? Math.ceil(names.length / coreRows)
+      : lead && rest.length >= 5 ? 3 : Math.max(1, blockCols(rest.length))
+    const rows = coreRows
+      ? Math.min(coreRows, names.length)
+      : (lead ? 1 + drop : 0) + Math.ceil(rest.length / cols)
     if (blockC > 0 && blockC + cols > MAX_COLS) {
       blockC = 0
       blockR += bandRows
       bandRows = 0
     }
-    names.forEach((n, i) => {
+    if (lead) out[lead] = { c: blockC, r: blockR + drop }
+    const top = blockR + (lead ? 1 + drop : 0)
+    ;(coreRows ? names : rest).forEach((n, i) => {
       out[n] = coreRows
         ? { c: blockC + Math.floor(i / coreRows), r: blockR + (i % coreRows) }
-        : { c: blockC + (i % cols), r: blockR + Math.floor(i / cols) }
+        : { c: blockC + (i % cols), r: top + Math.floor(i / cols) }
     })
     blockC += cols
     bandRows = Math.max(bandRows, rows)
@@ -697,7 +735,7 @@ export const FIRST_VIEW_MIN_ZOOM = 0.7
  */
 export function firstLoadFit(layout, vw, vh, {
   obstacles = firstViewObstacles(vw, vh), margin = 14, clearance = 6,
-  overhang = 28, zMax = 1.1, zMin = 0.15, step = 0.005,
+  overhang = 28, zMax = 1.1, zMin = 0.15, step = 0.005, zones = [],
 } = {}) {
   const cells = Object.values(layout || {})
   if (!cells.length) cells.push({ c: 0, r: 0 })
@@ -705,6 +743,10 @@ export function firstLoadFit(layout, vw, vh, {
     const [x, y] = cellXY(p.c, p.r)
     return { x0: x - overhang, y0: y, x1: x + CELL_W + ZONE_CHROME.right, y1: y + CELL_H + ZONE_CHROME.bottom }
   })
+  // trinity-enterprise#1446: a department's frame, its header band above the
+  // top row of cards included, is framed with the cards, so the header is
+  // never left above the canvas, under the toolbar.
+  for (const z of zones || []) boxes.push({ x0: z.x, y0: z.y, x1: z.x + z.w, y1: z.y + z.h })
   const bx = Math.min(...boxes.map((b) => b.x0))
   const by = Math.min(...boxes.map((b) => b.y0))
   const keepOut = (obstacles || []).filter((o) => o && o.w > 0 && o.h > 0)
@@ -734,11 +776,317 @@ export function firstLoadFit(layout, vw, vh, {
  * narrow for that (the assistant open beside it) the tiles go two to a row,
  * when that frames the board larger.
  */
-export function firstLoadBoard(build, vw, vh, fitOptions = {}) {
+export function firstLoadBoard(build, vw, vh, fitOptions = {}, agents = null) {
   const one = build(null)
   if (!vw || !vh) return one
-  const z1 = firstLoadFit(one, vw, vh, fitOptions).z
+  const z1 = firstLoadView(one, agents, vw, vh, fitOptions).z
   if (z1 >= FIRST_VIEW_MIN_ZOOM) return one
   const two = build(2)
-  return firstLoadFit(two, vw, vh, fitOptions).z > z1 ? two : one
+  const z2 = firstLoadView(two, agents, vw, vh, fitOptions).z
+  return z2 > z1 ? two : one
+}
+
+/**
+ * Whether some agent sits in a department that is not the core agents' own: a
+ * built system, which opens as the org chart (`orgChartBoard`, ent#1453).
+ */
+export function hasOwnDepartment(agents) {
+  const m = orgMeta(agents)
+  const depts = new Set(agents.filter((a) => !a.is_system).map((a) => deptOf(a, m)).filter(Boolean))
+  return depts.size > 1
+}
+
+/**
+ * The view of a first-load board (trinity-enterprise#1446): the whole board
+ * (`firstLoadFit`), except on the org chart (ent#1453), where the info tiles and the
+ * system agent sit in a row below every one of the person's agents: there,
+ * when the whole board cannot be read, the person's agents are framed and
+ * the row below is one scroll away. `agents` names who is a person's agent;
+ * without it the whole board is framed, as before.
+ */
+export function firstLoadView(layout, agents, vw, vh, fitOptions = {}) {
+  if (agents && !fitOptions.zones) fitOptions = { ...fitOptions, zones: computeZones(layout || {}, agents) }
+  const whole = firstLoadFit(layout, vw, vh, fitOptions)
+  if (!agents || whole.z >= FIRST_VIEW_MIN_ZOOM) return whole
+  const people = new Set(agents.filter((a) => !a.is_system).map((a) => a.name))
+  const mine = {}
+  const others = []
+  for (const [k, p] of Object.entries(layout || {})) {
+    if (people.has(k)) mine[k] = p
+    else others.push(p)
+  }
+  const rows = Object.values(mine).map((p) => p.r)
+  if (!rows.length || !others.length || !others.every((p) => p.r > Math.max(...rows))) return whole
+  const framed = firstLoadFit(mine, vw, vh, fitOptions)
+  return framed.z > whole.z ? framed : whole
+}
+
+/**
+ * The org chart (trinity-enterprise#1453): a top-down tree read from the
+ * `reports-to-*` lines, on the same lattice.
+ *
+ *   - The Chief of Staff (`core[0]`) is the top of the tree; the Company Brain
+ *     (`core[1]`, when it answers to the Chief or to nobody) stands directly
+ *     under the Chief, as on the first-load board, so its line is one straight
+ *     drop (#2066 lines leave a bottom and enter a top; side by side is a loop).
+ *   - Everyone else stands one row under the person they report to, each
+ *     parent over the middle of its children (the left one of the middle two,
+ *     on the lattice, so the parent always stands over one of them).
+ *   - Siblings stand in department groups, so a department is never split by
+ *     another department's tiles.
+ *   - With no Chief, the agents that report to nobody here (or to an agent
+ *     that is not here) form the top row.
+ *   - Agents with no line (no `reports-to-*` tag and nobody reporting to them)
+ *     stand in a row of their own under the tree, each department clear of
+ *     the others and under its own frame (`placeLoners`).
+ *   - The info tiles and the system agent stand in a row below everything,
+ *     like the column board of #1446, so `firstLoadView` frames the people.
+ *
+ * The lattice is 384px cells; a 1440x900 screen reads four columns at 70%. A
+ * department whose reports are all leaves may therefore stand in rows of
+ * `wraps[group]` (group = `<parent>|<department>`); a line into its second row
+ * runs down the gap beside the column, never across a tile. `flip` mirrors
+ * the order of the departments. `orgChartBoard` picks both for a canvas.
+ */
+function orgTree(agents, meta, core) {
+  const m = meta || orgMeta(agents)
+  const people = agents.filter((a) => !a.is_system)
+  const byName = new Map(people.map((a) => [a.name, a]))
+  const coreNames = (core || []).filter((n) => byName.has(n))
+  const chief = coreNames[0] || null
+  const parent = new Map()
+  const names = people.map((a) => a.name).sort()
+  const reaches = (from, to) => {
+    const seen = new Set()
+    for (let n = from; n && !seen.has(n); n = parent.get(n)) {
+      if (n === to) return true
+      seen.add(n)
+    }
+    return false
+  }
+  for (const n of names) {
+    const p = managersOf(byName.get(n)).find((x) => x !== n && byName.has(x))
+    if (p && !reaches(p, n)) parent.set(n, p)   // a loop is cut where it closes
+  }
+  const second = coreNames[1]
+  const brain = chief && second && (!parent.has(second) || parent.get(second) === chief) ? second : null
+  if (brain) parent.set(brain, chief)
+  const children = new Map()
+  for (const [n, p] of parent) {
+    if (!children.has(p)) children.set(p, [])
+    children.get(p).push(n)
+  }
+  const dept = (n) => deptOf(byName.get(n), m) || ''
+  const size = (n) => 1 + (children.get(n) || []).reduce((s, k) => s + size(k), 0)
+  const roots = []
+  const loners = []
+  for (const n of names) {
+    if (parent.has(n)) continue
+    const lined = n === chief || children.has(n) || managersOf(byName.get(n)).length > 0
+    ;(lined ? roots : loners).push(n)
+  }
+  roots.sort((x, y) => (x === chief ? -1 : y === chief ? 1 : 0))
+  return { chief, brain, children, roots, loners, dept, size }
+}
+
+/** Siblings in department groups: the larger first, then by name, no department last. */
+function deptGroups(kids, t, flip) {
+  const groups = new Map()
+  for (const k of kids) {
+    const d = t.dept(k)
+    if (!groups.has(d)) groups.set(d, [])
+    groups.get(d).push(k)
+  }
+  const weight = (list) => list.reduce((s, k) => s + t.size(k), 0)
+  const order = [...groups.entries()].sort((x, y) => {
+    if (!x[0] !== !y[0]) return x[0] ? -1 : 1
+    return weight(y[1]) - weight(x[1]) || x[0].localeCompare(y[0])
+  })
+  if (flip) {
+    const named = order.filter(([d]) => d)
+    order.splice(0, named.length, ...named.reverse())
+  }
+  return order
+}
+
+/** The departments whose reports are all leaves, with how many: what may wrap. */
+function leafGroups(t) {
+  const out = []
+  for (const [p, kids] of t.children) {
+    const leaves = kids.filter((k) => !t.children.has(k) && k !== t.brain)
+    const byDept = new Map()
+    for (const k of leaves) byDept.set(t.dept(k), (byDept.get(t.dept(k)) || 0) + 1)
+    for (const [d, n] of byDept) if (n > 1) out.push({ id: `${p}|${d}`, n })
+  }
+  return out.sort((a, b) => a.id.localeCompare(b.id))
+}
+
+export function orgChartLayout(agents, widgetKeys = [], meta = null, core = [], { wraps = {}, flip = false } = {}) {
+  const t = orgTree(agents, meta, core)
+  // A block: { w, h, cells: [[name, c, r]] }, its top-left at 0,0.
+  const side = (blocks) => {
+    const cells = []
+    let w = 0
+    let h = 0
+    for (const b of blocks) {
+      for (const [n, c, r] of b.cells) cells.push([n, c + w, r])
+      w += b.w
+      h = Math.max(h, b.h)
+    }
+    return { w, h, cells }
+  }
+  const leafBlock = (names, cols) => ({
+    w: cols,
+    h: Math.ceil(names.length / cols),
+    cells: names.map((n, i) => [n, i % cols, Math.floor(i / cols)]),
+  })
+  const block = (n) => {
+    const kids = (t.children.get(n) || []).filter((k) => k !== t.brain)
+    const pieces = []
+    for (const [d, list] of deptGroups(kids, t, flip)) {
+      const inner = list.filter((k) => t.children.has(k)).sort()
+      const leaves = list.filter((k) => !t.children.has(k)).sort()
+      const cols = Math.max(1, Math.min(leaves.length, wraps[`${n}|${d}`] || leaves.length))
+      pieces.push(side([...inner.map(block), ...(leaves.length ? [leafBlock(leaves, cols)] : [])]))
+    }
+    if (n === t.chief && t.brain) {
+      // The Brain goes in the middle of the row under the Chief, the Chief over it.
+      const total = pieces.reduce((s, b) => s + b.w, 0)
+      let at = 0
+      let best = Infinity
+      for (let i = 0, x = 0; i <= pieces.length; x += (pieces[i] ? pieces[i].w : 0), i++) {
+        const off = Math.abs(x - total / 2)
+        if (off < best) { best = off; at = i }
+      }
+      pieces.splice(at, 0, { w: 1, h: 1, cells: [[t.brain, 0, 0]] })
+    }
+    if (!pieces.length) return { w: 1, h: 1, cells: [[n, 0, 0]] }
+    const row = side(pieces)
+    const pc = n === t.chief && t.brain
+      ? row.cells.find(([x]) => x === t.brain)[1]
+      : Math.floor((row.w - 1) / 2)
+    return { w: row.w, h: 1 + row.h, cells: [[n, pc, 0], ...row.cells.map(([x, c, r]) => [x, c, r + 1])] }
+  }
+  const tree = side(deptGroups(t.roots, t, flip).flatMap(([, list]) => list.map(block)))
+  const out = {}
+  for (const [n, c, r] of tree.cells) out[n] = { c, r }
+  // No line: rows of their own under the tree, one clear block per department (placeLoners).
+  let below = tree.h
+  if (t.loners.length) below = placeLoners(out, t, tree.h, Math.max(tree.w, 4))
+  const keys = widgetKeys || []
+  keys.forEach((k, i) => { out[k] = { c: i, r: below } })
+  const system = agents.filter((a) => a.is_system).map((a) => a.name).sort()
+  system.forEach((n, i) => { out[n] = { c: (keys.length ? keys.length + 1 : 0) + i, r: below } })
+  return out
+}
+
+/**
+ * The agents with no line, placed into `out` from row `top` (trinity-enterprise#1453).
+ * A department's frame is the hull of ALL its agents, the tree's included, so
+ * a no-line agent placed blindly stretches its department's frame over
+ * whatever stands between. Each group (a department, or none) is one block:
+ *   - never beside another group's agent (a free column between them);
+ *   - never inside another department's frame;
+ *   - never stretching its own frame over an agent of another department or none.
+ * Departments that already have a frame in the tree go first (they have the
+ * fewest places to stand: under their frame), the rest fill around them.
+ * Where no place keeps a frame clean (the tree itself interleaves that
+ * department with another), the group still stands clear of its neighbours.
+ * Returns the first row under the no-line agents.
+ */
+function placeLoners(out, t, top, per) {
+  const groups = deptGroups(t.loners, t, false).map(([d, l]) => [d, [...l].sort()])
+  const framed = (d) => d && Object.keys(out).some((n) => t.dept(n) === d)
+  groups.sort((x, y) => (framed(y[0]) ? 1 : 0) - (framed(x[0]) ? 1 : 0))
+  const taken = new Map()
+  for (const [n, p] of Object.entries(out)) taken.set(`${p.c},${p.r}`, n)
+  const hull = (d, extra = []) => {
+    const cells = Object.keys(out).filter((n) => t.dept(n) === d).map((n) => out[n]).concat(extra)
+    if (!cells.length) return null
+    return {
+      c0: Math.min(...cells.map((p) => p.c)), c1: Math.max(...cells.map((p) => p.c)),
+      r0: Math.min(...cells.map((p) => p.r)), r1: Math.max(...cells.map((p) => p.r)),
+    }
+  }
+  const inside = (h, p) => h && p.c >= h.c0 && p.c <= h.c1 && p.r >= h.r0 && p.r <= h.r1
+  const depts = () => new Set(Object.keys(out).map((n) => t.dept(n)).filter(Boolean))
+  const span = t.loners.length * 2 + per
+  for (const [d, list] of groups) {
+    const cellsAt = (c, r, cols) => list.map((_, i) => ({ c: c + (i % cols), r: r + Math.floor(i / cols) }))
+    const clear = (cells) => cells.every((p) => !taken.has(`${p.c},${p.r}`) &&
+      [-1, 1].every((dx) => {
+        const n = taken.get(`${p.c + dx},${p.r}`)
+        return !n || (t.dept(n) || '') === d
+      }))
+    const clean = (cells) => {
+      for (const e of depts()) {
+        if (e !== d && cells.some((p) => inside(hull(e), p))) return false
+      }
+      if (!d) return true
+      const h = hull(d, cells)
+      return Object.keys(out).every((n) => t.dept(n) === d || !inside(h, out[n]))
+    }
+    let at = null
+    let fallback = null
+    // One row as wide as it needs (up to the tree's width), then narrower and
+    // taller (a frame in the tree may be narrower than the group); within the
+    // tree's width first, then past it; row by row from the top.
+    for (let cols = Math.min(list.length, per); cols >= 1 && !at; cols--) {
+      for (const [lo, hi] of [[0, per - cols], [per - cols + 1, span]]) {
+        for (let r = top; r <= top + t.loners.length && !at; r++) {
+          for (let c = lo; c <= hi && !at; c++) {
+            const cells = cellsAt(c, r, cols)
+            if (!clear(cells)) continue
+            if (!fallback) fallback = cells
+            if (clean(cells)) at = cells
+          }
+        }
+        if (at) break
+      }
+    }
+    list.forEach((n, i) => {
+      const p = (at || fallback)[i]
+      out[n] = { c: p.c, r: p.r }
+      taken.set(`${p.c},${p.r}`, n)
+    })
+  }
+  return Math.max(...t.loners.map((n) => out[n].r)) + 1
+}
+
+/** How many lines a choice bends (a leaf past the first row of its wrapped group). */
+function bentLines(groups, wraps) {
+  return groups.reduce((s, g) => s + g.n - Math.min(g.n, wraps[g.id] || g.n), 0)
+}
+
+/**
+ * The org chart for this canvas (trinity-enterprise#1453): of the ways the
+ * leaf departments may wrap (and the departments' order, mirrored or not), the
+ * one that reads at FIRST_VIEW_MIN_ZOOM with the fewest bent lines; when none
+ * does, the one framed largest. Without a canvas, the tree with no wraps.
+ */
+export function orgChartBoard(agents, widgetKeys = [], meta = null, core = [], vw = 0, vh = 0, fitOptions = {}) {
+  const build = (o) => orgChartLayout(agents, widgetKeys, meta, core, o)
+  if (!vw || !vh) return build({})
+  const groups = leafGroups(orgTree(agents, meta, core))
+  let combos = [{}]
+  const total = groups.reduce((p, g) => p * g.n, 1)
+  for (const g of groups) {
+    const ks = total <= 256 ? Array.from({ length: g.n }, (_, i) => i + 1) : [g.n, Math.ceil(g.n / 2), 1]
+    combos = combos.flatMap((w) => ks.map((k) => ({ ...w, [g.id]: k })))
+  }
+  let best = null
+  for (const wraps of combos) {
+    for (const flip of [false, true]) {
+      const layout = build({ wraps, flip })
+      const z = firstLoadView(layout, agents, vw, vh, fitOptions).z
+      const reads = z >= FIRST_VIEW_MIN_ZOOM - 1e-9
+      const bent = bentLines(groups, wraps)
+      const better = !best ||
+        (reads !== best.reads ? reads
+          : reads ? bent < best.bent || (bent === best.bent && z > best.z)
+          : z > best.z || (z === best.z && bent < best.bent))
+      if (better) best = { layout, z, reads, bent }
+    }
+  }
+  return best.layout
 }

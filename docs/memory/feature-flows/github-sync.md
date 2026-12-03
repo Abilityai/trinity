@@ -989,6 +989,11 @@ back the PAT save.
 }
 ```
 
+**`skipped_token_broker`** (trinity-enterprise#1278): the container fetches a
+short-lived token per git operation, so the platform PAT is never written to it.
+A container that cannot be read may be one of these: it is listed under `failed`
+and gets no token.
+
 **`skipped_env_unreadable`** (trinity-enterprise#1073): the agent did not hand
 `.env` back as text (non-UTF-8 bytes, a read error, or an image too old to
 report the file absent), so step 3's whole-file write is skipped rather than

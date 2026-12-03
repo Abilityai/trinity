@@ -266,7 +266,9 @@
                      on the same card that offers the decision (desktop parity). -->
                 <!-- trinity-enterprise#755: a gated-skill approval has its own card. -->
                 <GatedSkillRequest v-if="item.gate" :item="item" class="mt-2" />
-                <QueueProposal v-else-if="item.proposal" :proposal="item.proposal" class="mt-2" />
+                <QueueProposal v-else-if="item.proposal" :proposal="item.proposal" :uncapped="item.approval_run?.code === 'approver'" class="mt-2" />
+                <!-- trinity-enterprise#1437: what THIS answer will do (desktop parity). -->
+                <p v-if="approvalRunNotice(item)" class="ops-card-body mt-2" data-testid="queue-approval-run">{{ approvalRunNotice(item) }}</p>
                 <!-- Controls switch on the item TYPE (desktop parity), and an
                      approval is never answered on one tap: select → restated
                      consequence → optional note → explicit Send. The decision
@@ -312,6 +314,9 @@
                   <div v-if="selectedOptions[item.id]" class="ops-approval-form" data-testid="queue-approval-form">
                     <p v-if="selectedOptions[item.id] === SOMETHING_ELSE" class="ops-card-body" role="status" data-testid="queue-consequence">
                       Sending your instruction to {{ item.agent_name }} — it will carry out none of the options and re-plan from your text.
+                    </p>
+                    <p v-else-if="approvalRunLifts(item, selectedOptions[item.id])" class="ops-card-body" role="status" data-testid="queue-consequence">
+                      Sending <strong>{{ selectedOptions[item.id] }}</strong> to {{ item.agent_name }} — it runs the proposed action once, with owner-level access.
                     </p>
                     <p v-else class="ops-card-body" role="status" data-testid="queue-consequence">
                       Sending <strong><AskMarkdown :text="selectedOptions[item.id]" inline /></strong> to {{ item.agent_name }} — it reads this as your decision on its next run.
@@ -697,6 +702,8 @@ import {
   notAddresseeMessage, respondRefusedAsNotAddressee } from '../utils/operatorQueue'
 // trinity-enterprise#611: a second line so the #2370 import pin above stays byte-exact.
 import { queueEnding, queueEndingText, queueSeenLine, recentlyEnded } from '../utils/operatorQueue'
+// trinity-enterprise#1437: its own line, for the same reason.
+import { approvalRunNotice, approvalRunLifts } from '../utils/operatorQueue'
 import { readQueueSnapshot, pendingPartialLine } from '../utils/operatorQueueRead'
 import { formatLocalDateTime } from '../utils/timestamps'
 import LoadFailed from '../components/LoadFailed.vue'

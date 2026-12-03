@@ -26,9 +26,10 @@ Abilityai/lilu#257 pre-dispatch findings)
 * There is **no separate result line**. The final response is the
   concatenation of the ``text`` parts belonging to the LAST step.
 
-Two subset traps, both of which would silently inflate billing:
-``tokens.reasoning`` is a SUBSET of ``tokens.output`` and ``tokens.cache.read``
-is a subset of ``tokens.input``. Neither is ever added to anything. Cost is
+The token buckets are DISJOINT (OpenCode's ``getUsage``): ``tokens.input``
+excludes cache reads and writes, and ``tokens.output`` excludes
+``tokens.reasoning``. Trinity's ``input_tokens`` includes cached tokens and its
+``output_tokens`` includes reasoning, so they are added back here. Cost is
 read, not computed.
 
 Empty final text is a FAILED turn (#520)
@@ -124,6 +125,7 @@ from .opencode_provider import (
     require_openrouter_key,
 )
 from .process_registry import get_process_registry
+from . import turn_scope
 from .runtime_adapter import (
     AgentRuntime,
     RuntimeCapabilities,
@@ -137,8 +139,16 @@ from .subprocess_lifecycle import (
 
 logger = logging.getLogger(__name__)
 
+# The name a person reads in a refusal (`turn_scope`).
+RUNTIME_LABEL = "OpenCode"
+
 _AGENT_HOME = "/home/developer"
 _READ_ONLY_CONFIG = Path(_AGENT_HOME) / ".trinity" / "read-only-config.json"
+# trinity-enterprise#787: root-owned and written by the backend as root. While
+# it exists it decides, whatever the agent-owned copy above says (the agent can
+# rewrite or delete that one without sudo); the home copy decides only while
+# this one is missing. The same order as `read-only-guard.py` and Codex.
+_ROOT_READ_ONLY_CONFIG = Path("/opt/trinity/read-only-config.json")
 
 # One long-lived reader-thread worker, mirroring claude_code / gemini / codex.
 # A fresh ThreadPoolExecutor per call would lean on CPython's non-deterministic
@@ -731,8 +741,10 @@ def apply_tool_policy(
 
     Read-only → ``permission.<id> = "deny"`` for ``_READ_ONLY_PERMISSION_DENIES``.
     Guardrail ``disallowed_tools`` (Claude names, ``merged_disallowed_tools``) →
-    ``tools.<id> = false`` via ``OPENCODE_TOOL_IDS``; names with no OpenCode id
-    are logged at WARNING naming them, never silently dropped. Denies are
+    ``tools.<id> = false`` via ``OPENCODE_TOOL_IDS``, and an ``mcp__…`` name via
+    OpenCode's ``<server>_<tool>`` id (``map_disallowed_to_opencode``); names
+    with no OpenCode id are logged at WARNING naming them, never silently
+    dropped. Denies are
     additive over whatever the shared config declared and only ever remove
     capability, so an operator's own ``permission``/``tools`` entries survive
     unless they would re-allow a denied tool.
@@ -762,16 +774,22 @@ def apply_tool_policy(
 def _is_read_only() -> bool:
     """True when the backend has put this agent in read-only mode.
 
-    Same signal the Claude read-only *hook* consumes
-    (``~/.trinity/read-only-config.json`` → ``enabled``). Fails OPEN and logs
-    on an unreadable/corrupt file, matching ``read-only-guard.py`` and the
-    Codex loader — diverging one runtime to fail-closed would make read-only
+    Same signal the Claude read-only *hook* consumes, in the same order
+    (trinity-enterprise#1382): the root-owned
+    ``/opt/trinity/read-only-config.json`` → ``enabled`` while it exists, the
+    agent-owned ``~/.trinity/read-only-config.json`` only while it is missing.
+    No file ⇒ not read-only, silently. Fails OPEN and logs on an
+    unreadable/corrupt file, matching ``read-only-guard.py`` and the Codex
+    loader — diverging one runtime to fail-closed would make read-only
     enforcement inconsistent across runtimes.
 
     Enforcement is ``apply_tool_policy`` (Abilityai/lilu#654).
     """
+    # `os.path.exists`, as the hook asks: a root path that cannot be checked
+    # reads as missing on every Python, where `Path.exists()` raises on 3.13.
+    config = _ROOT_READ_ONLY_CONFIG if os.path.exists(_ROOT_READ_ONLY_CONFIG) else _READ_ONLY_CONFIG
     try:
-        raw = _READ_ONLY_CONFIG.read_text()
+        raw = config.read_text()
     except FileNotFoundError:
         return False
     except OSError as exc:
@@ -944,9 +962,9 @@ def _accumulate_usage(state: _OpenCodeParseState, event: dict) -> None:
     budget is a spend control, so the safe failure direction is over- not
     under-reporting.
 
-    ``tokens.reasoning`` ⊂ ``tokens.output`` and ``tokens.cache.read`` ⊂
-    ``tokens.input``. Both are recorded separately and NEITHER is added to any
-    total — adding them is the double-count this runtime must not commit.
+    OpenCode reports ``input``, ``cache.read`` and ``cache.write`` as disjoint
+    buckets, and likewise ``output`` and ``reasoning``. A step's context size
+    is the sum of the first three; its output is the sum of the last two.
 
     A reported ``cost: 0`` (Ollama, free OpenRouter models) is kept as
     ``0.0``, not ``None``: it is the binary's own native figure, and ``None``
@@ -967,15 +985,18 @@ def _accumulate_usage(state: _OpenCodeParseState, event: dict) -> None:
         tokens = (event.get("usage") or {}) if isinstance(event.get("usage"), dict) else {}
     cache = tokens.get("cache") if isinstance(tokens.get("cache"), dict) else {}
 
-    step_input = _as_int(tokens.get("input"))
+    cache_read = _as_int(cache.get("read"))
+    cache_write = _as_int(cache.get("write"))
+    reasoning = _as_int(tokens.get("reasoning"))
+    step_input = _as_int(tokens.get("input")) + cache_read + cache_write
     state.input_tokens_total += step_input
     if step_input:
         state.metadata.input_tokens = step_input
-    state.metadata.output_tokens += _as_int(tokens.get("output"))
-    state.metadata.cache_read_tokens += _as_int(cache.get("read"))
-    state.cache_write_tokens += _as_int(cache.get("write"))
-    state.metadata.cache_creation_tokens += _as_int(cache.get("write"))
-    state.reasoning_tokens += _as_int(tokens.get("reasoning"))
+    state.metadata.output_tokens += _as_int(tokens.get("output")) + reasoning
+    state.metadata.cache_read_tokens += cache_read
+    state.cache_write_tokens += cache_write
+    state.metadata.cache_creation_tokens += cache_write
+    state.reasoning_tokens += reasoning
 
     cost = event.get("cost")
     if cost is None and isinstance(event.get("usage"), dict):
@@ -1676,7 +1697,8 @@ class OpenCodeRuntime(AgentRuntime):
             metadata.status = "success"
             logger.info(
                 "[OpenCode] done execution_id=%s outcome=%s cost=$%s tokens=%s/%s "
-                "(input summed over steps=%s, reasoning=%s ⊂ output, cache r/w=%s/%s) tools=%s",
+                "(input summed over steps=%s, reasoning=%s added to output, "
+                "cache r/w=%s/%s) tools=%s",
                 execution_id, outcome, metadata.cost_usd, metadata.input_tokens,
                 metadata.output_tokens, state.input_tokens_total, state.reasoning_tokens,
                 metadata.cache_read_tokens, state.cache_write_tokens,
@@ -1797,6 +1819,11 @@ class OpenCodeRuntime(AgentRuntime):
                 status_code=503,
                 detail="OpenCode CLI is not available in this container",
             )
+        # ent#1384: nothing here holds a shared person's turn to that person's
+        # reach, so it is refused before the CLI starts, as on Gemini CLI and
+        # Codex (ent#926). The turn's tool policy (`apply_tool_policy`) is the
+        # agent's read-only mode and guardrails, not a per-person fence.
+        await turn_scope.require_owner_tier(RUNTIME_LABEL, execution_id)
 
         guardrails = _load_guardrails()
         timeout_seconds = int(
@@ -1911,9 +1938,6 @@ class OpenCodeRuntime(AgentRuntime):
             agent_state.opencode_chat_session_model = effective_model
             agent_state.session_started = True
 
-        if metadata.cost_usd:
-            agent_state.session_total_cost += metadata.cost_usd
-        agent_state.session_total_output_tokens += metadata.output_tokens
         if metadata.input_tokens > agent_state.session_context_tokens:
             agent_state.session_context_tokens = metadata.input_tokens
         agent_state.session_context_window = metadata.context_window
@@ -1952,6 +1976,11 @@ class OpenCodeRuntime(AgentRuntime):
                 status_code=503,
                 detail="OpenCode CLI is not available in this container",
             )
+        # ent#1384: nothing here holds a shared person's turn to that person's
+        # reach, so it is refused before the CLI starts, as on Gemini CLI and
+        # Codex (ent#926). The turn's tool policy (`apply_tool_policy`) is the
+        # agent's read-only mode and guardrails, not a per-person fence.
+        await turn_scope.require_owner_tier(RUNTIME_LABEL, execution_id)
         if allowed_tools:
             logger.info(
                 "[OpenCode] allowed_tools=%s requested; per-tool gating lands in "

@@ -160,4 +160,8 @@ class TestExecuteTaskTimeoutBranch:
         result = self._run_execute(timeout_seconds=1)
         assert result.status == "failed"
         assert result.error_code == "timeout"
-        assert result.error == "Task execution timed out after 1 seconds"
+        # #2887: the backend's own timeout names itself after the sentence.
+        assert result.error == (
+            "Task execution timed out after 1 seconds"
+            " (the agent had not answered; ended by the platform)"
+        )

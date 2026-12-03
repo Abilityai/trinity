@@ -2035,12 +2035,16 @@ class DatabaseManager:
         fields: Optional[TaskExecutionFields] = None,
         *,
         execution_id: Optional[str] = None,
+        schedule_id: Optional[str] = None,
     ):
         """Create an execution record for a manual/API-triggered task (no schedule).
         Optional columns ride `fields` (#1482, `db/write_params.py`).
-        `execution_id`: a caller-chosen id (trinity-enterprise#751)."""
+        `execution_id`: a caller-chosen id (trinity-enterprise#751).
+        `schedule_id`: the schedule an approved gated replay belongs to
+        (trinity-enterprise#1437); None is the `__manual__` marker."""
         return self._schedule_ops.create_task_execution(
-            agent_name, message, triggered_by, fields, execution_id=execution_id)
+            agent_name, message, triggered_by, fields, execution_id=execution_id,
+            schedule_id=schedule_id)
 
     def get_max_running_chain_depth(self, agent_name: str) -> int:
         """Deepest chain_depth among the agent's running rows, 0 if none (#2806)."""
@@ -2152,15 +2156,20 @@ class DatabaseManager:
     def get_execution_requester(self, execution_id: str):
         return self._schedule_ops.get_execution_requester(execution_id)
 
+    def backfill_failed_execution_evidence(self, execution_id: str, **evidence) -> bool:
+        """Fill the empty evidence columns of a FAILED row (#2887)."""
+        return self._schedule_ops.backfill_failed_execution_evidence(execution_id, **evidence)
+
     def get_execution_failure_stamp(self, execution_id: str):
         """`(status, error, completed_at)` or None — the #3245 liveness read."""
         return self._schedule_ops.get_execution_failure_stamp(execution_id)
 
     def get_fan_out_executions(self, agent_name: str, fan_out_id: str, limit: int = 200, *,
-                               source_user_id=None):
-        """Every execution row of one fan-out batch (#2670)."""
+                               source_user_id=None, started_by=None):
+        """Every execution row of one fan-out batch (#2670). `started_by`
+        (#4173) adds the legs one turn started to a narrowed read."""
         return self._schedule_ops.get_fan_out_executions(
-            agent_name, fan_out_id, limit, source_user_id=source_user_id)
+            agent_name, fan_out_id, limit, source_user_id=source_user_id, started_by=started_by)
 
     def get_all_agents_execution_stats(self, hours: int = 24):
         """Get execution statistics for all agents."""
@@ -4293,7 +4302,8 @@ class DatabaseManager:
     def create_native_operator_queue_item(self, agent_name, item, *, max_pending, channel,
                                           raised_by, to_role, resolved_to, proposal,
                                           supersedes_expired, exclude_request_id_prefixes=None,
-                                          replaces=None, guard_pending_proposal=False):
+                                          replaces=None, guard_pending_proposal=False,
+                                          carry_raise_history=False):
         # trinity-enterprise#611: an agent-raised ask — replay, depth cap and insert
         # in one per-agent serialized step. #3130: the prefixes leave platform
         # rows out of the depth cap. #3247: `replaces` ends one of the agent's
@@ -4305,6 +4315,9 @@ class DatabaseManager:
             exclude_request_id_prefixes=exclude_request_id_prefixes,
             replaces=replaces,
             guard_pending_proposal=guard_pending_proposal,
+            # abilityai/trinity-enterprise#1367: an alert replacing the agent's
+            # own pending alert carries the first raise's date and a count.
+            carry_raise_history=carry_raise_history,
         )
 
     def prune_operator_queue_terminal_items(self, retention_days, responded_retention_days, limit=5000):
