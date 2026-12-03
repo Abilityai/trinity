@@ -47,7 +47,8 @@ HEADING = "Your environment"
 HOME = "/home/developer"
 
 # Ships on every turn of every agent (the #1535 / ent#536 budget discipline).
-MAX_BLOCK_CHARS = 2600
+# 2600 until trinity-enterprise#1385 named OpenCode's protected paths.
+MAX_BLOCK_CHARS = 2760
 
 TIERS = (PromptTier.VERBOSE, PromptTier.MINIMAL)
 # trinity-enterprise#1382: OpenCode runs the same hooks through its guard bridge.

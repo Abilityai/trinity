@@ -302,6 +302,12 @@ RUN set -eu; \
            exit 1 ;; \
     esac
 
+# OpenCode's glob and grep tools run ripgrep, which the image ships root-owned
+# on PATH (trinity-enterprise#1385).
+RUN apt-get update && apt-get install -y --no-install-recommends ripgrep \
+    && rm -rf /var/lib/apt/lists/* \
+    && test "$(command -v rg)" = /usr/bin/rg
+
 # Pre-seed OpenCode's provider packages into the image (Abilityai/lilu#257).
 #
 # OpenCode installs provider npm packages at RUNTIME into
