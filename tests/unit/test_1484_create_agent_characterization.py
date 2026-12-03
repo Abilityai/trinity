@@ -2028,7 +2028,8 @@ async def test_ent704_git_mode_pushes_for_fork_to_own(crud_env, monkeypatch):
 _APP_TOKEN = "ghs_1279_create_token"
 
 
-def _app_install(monkeypatch, crud, ctx, *, permissions=None, error=None, others=()):
+def _app_install(monkeypatch, crud, ctx, *, permissions=None, error=None, others=(),
+                 selection="selected"):
     """Register a provider and route the resolver through it, with no PAT tier."""
     from services import github_token_provider as gtp
 
@@ -2040,7 +2041,7 @@ def _app_install(monkeypatch, crud, ctx, *, permissions=None, error=None, others
                 _APP_TOKEN, "2026-11-25T12:00:00Z",
                 permissions={"contents": "write", "metadata": "read"}
                 if permissions is None else permissions,
-                repository_selection="selected")
+                repository_selection=selection)
 
     gtp.register_provider(_P())
     monkeypatch.setattr(crud, "resolve_github_pat", MagicMock(return_value=("", "none")))
@@ -2111,6 +2112,21 @@ async def test_ent1279_a_failed_mint_refuses_the_create_before_any_container(
         await _create_own_repo(crud, ctx, monkeypatch, "app-fail")
     assert raised.value.status_code == 503
     assert raised.value.detail["code"] == "GITHUB_APP_TOKEN_UNAVAILABLE"
+    assert not any(c.kwargs.get("detach") for c in ctx["docker_utils"].containers_run.call_args_list)
+
+
+@pytest.mark.asyncio
+async def test_ent1279_an_app_on_all_repositories_creates_no_container(
+        crud_env, monkeypatch, _clear_provider):
+    from fastapi import HTTPException
+
+    crud, ctx = crud_env
+    _app_install(monkeypatch, crud, ctx, selection="all")
+    with pytest.raises(HTTPException) as raised:
+        await _create_own_repo(crud, ctx, monkeypatch, "app-all")
+    assert raised.value.status_code == 400
+    assert raised.value.detail["code"] == "GITHUB_APP_ALL_REPOSITORIES"
+    ctx["template_service"].fetch_template_metadata_result_for_create.assert_not_called()
     assert not any(c.kwargs.get("detach") for c in ctx["docker_utils"].containers_run.call_args_list)
 
 

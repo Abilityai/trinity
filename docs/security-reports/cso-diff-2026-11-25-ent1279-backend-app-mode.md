@@ -28,6 +28,7 @@ None at or above the 8/10 gate.
 
 ## Design notes (not findings)
 
+- An installation on "All repositories" is refused at creation (400 `GITHUB_APP_ALL_REPOSITORIES`), so the reach below is the list picked on GitHub.
 - The provider's reach is shared by every creator, as the platform PAT's is. A creator can read any repo the installation covers and, when the repo is writable and unbound, get a working branch on it. The platform PAT already allows the same with an explicit `source_mode=false`. The template-source allowlist still applies.
 - Provider caches are now also touched from worker threads (`token_for_repo_blocking`). A race costs one extra mint; no token is shared across fingerprints.
 

@@ -733,6 +733,10 @@ async def _create_time_token(repo: str, owner_id: Optional[int]) -> tuple:
 
     A covered repo whose token cannot be produced is a 503, never a fall back
     to the platform PAT.
+
+    An app installed on "All repositories" is a 400. The repositories picked on
+    GitHub are the list creators may build agents from, and Trinity does not
+    check a creator's own access to them. Running agents are not affected.
     """
     if not github_token_provider.has_provider():
         # No provider registered (every OSS install): the PAT ladder as before.
@@ -740,10 +744,14 @@ async def _create_time_token(repo: str, owner_id: Optional[int]) -> tuple:
 
     from services.settings_service import resolve_github_token
 
+    async def _resolve() -> tuple:
+        token, tier, _expires_at = await resolve_github_token(repo, owner_id=owner_id)
+        # The provider caches the token, so reading the grant mints nothing new.
+        grant = await github_token_provider.token_for_repo(repo) if tier == "app" else None
+        return token, tier, grant
+
     try:
-        token, tier, _expires_at = await asyncio.wait_for(
-            resolve_github_token(repo, owner_id=owner_id), _APP_TOKEN_TIMEOUT
-        )
+        token, tier, grant = await asyncio.wait_for(_resolve(), _APP_TOKEN_TIMEOUT)
     except (github_token_provider.GithubTokenUnavailable, asyncio.TimeoutError):
         raise HTTPException(
             status_code=503,
@@ -756,7 +764,23 @@ async def _create_time_token(repo: str, owner_id: Optional[int]) -> tuple:
                 "code": "GITHUB_APP_TOKEN_UNAVAILABLE",
             },
         ) from None
+    if grant is not None and grant.repository_selection == "all":
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": (
+                    "The GitHub App is installed on all repositories of the "
+                    "account, so no agent can be created through it. In the "
+                    "app's installation settings on GitHub, choose 'Only "
+                    "select repositories' and pick the agents' repositories, "
+                    "then retry in about 5 minutes."
+                ),
+                "code": "GITHUB_APP_ALL_REPOSITORIES",
+            },
+        )
     return token or "", tier
+
+
 _DEFAULT_GIT_BASE_URL = "https://github.com"
 
 

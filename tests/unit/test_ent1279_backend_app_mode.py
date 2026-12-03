@@ -64,8 +64,8 @@ APP_TOKEN = "ghs_1279_installation_token"
 
 
 class _Provider:
-    def __init__(self, answer=None, error=None, permissions=None):
-        self.answer, self.error = answer, error
+    def __init__(self, answer=None, error=None, permissions=None, selection="selected"):
+        self.answer, self.error, self.selection = answer, error, selection
         self.permissions = ({"contents": "write", "metadata": "read"}
                             if permissions is None else permissions)
         self.calls = []
@@ -81,7 +81,7 @@ class _Provider:
             return None
         return gtp.RepoToken(APP_TOKEN, "2026-11-25T12:00:00Z",
                              permissions=self.permissions,
-                             repository_selection="all")
+                             repository_selection=self.selection)
 
 
 @pytest.fixture(autouse=True)
@@ -286,6 +286,44 @@ def test_a_failed_mint_is_a_named_503_and_no_pat(monkeypatch, error):
     assert raised.value.status_code == 503
     assert raised.value.detail["code"] == "GITHUB_APP_TOKEN_UNAVAILABLE"
     assert "ghp_platform" not in str(raised.value.detail)
+
+
+def test_an_app_installed_on_all_repositories_is_refused_and_no_pat_is_tried(monkeypatch):
+    gtp.register_provider(_Provider(selection="all"))
+    monkeypatch.setattr(ss, "resolve_github_pat",
+                        lambda agent_name=None, owner_id=None: ("ghp_platform", "global"))
+    with pytest.raises(HTTPException) as raised:
+        asyncio.run(crud._create_time_token(REPO, 7))
+    assert raised.value.status_code == 400
+    assert raised.value.detail["code"] == "GITHUB_APP_ALL_REPOSITORIES"
+    assert "Only select repositories" in raised.value.detail["error"]
+
+
+def test_the_creators_own_token_is_not_subject_to_the_app_selection(monkeypatch):
+    gtp.register_provider(_Provider(selection="all"))
+    monkeypatch.setattr(ss, "resolve_github_pat",
+                        lambda agent_name=None, owner_id=None: ("ghp_mine", "per_user"))
+    assert asyncio.run(crud._create_time_token(REPO, 7)) == ("ghp_mine", "per_user")
+
+
+def test_a_provider_that_reports_no_selection_is_accepted(monkeypatch):
+    gtp.register_provider(_Provider(selection=None))
+    monkeypatch.setattr(ss, "resolve_github_pat", lambda agent_name=None, owner_id=None: ("", "none"))
+    assert asyncio.run(crud._create_time_token(REPO, 7)) == (APP_TOKEN, "app")
+
+
+def test_an_app_switched_to_all_repositories_keeps_serving_existing_agents(monkeypatch):
+    """The refusal is at creation. A running agent's token still covers its own
+    repo only, so its git keeps working."""
+    import services.docker_service as docker_service
+
+    gtp.register_provider(_Provider(selection="all"))
+    monkeypatch.setattr(ss, "resolve_github_pat", lambda agent_name=None, owner_id=None: ("", "none"))
+    monkeypatch.setattr(docker_service, "get_agent_container", lambda n: _container(**{FLAG: "1"}))
+    monkeypatch.setattr(gitmod.db, "get_git_config",
+                        lambda n: SimpleNamespace(github_repo=REPO, source_mode=False))
+    response = asyncio.run(gitmod.get_git_token("a1", current_user=_agent()))
+    assert response.status_code == 200 and APP_TOKEN in response.body.decode()
 
 
 def test_an_app_read_that_fails_does_not_walk_the_pat_ladder(monkeypatch):
