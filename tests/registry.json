@@ -10628,6 +10628,16 @@
         "api"
       ],
       "description": "Duplicate schedule names on one agent are refused with 409 schedule_name_taken naming the existing schedule (create and rename; trimmed, case-insensitive; across creators; deleted names free; other agents unaffected; self-rename allowed). Run now relays the scheduler's in-flight execution id as X-Execution-Id with the #4281 detail string unchanged."
+    },
+    {
+      "file": "unit/test_4892_stuck_run_and_cron_overlap.py",
+      "feature": "#4892",
+      "added": "2026-12-03",
+      "categories": [
+        "scheduler",
+        "unit"
+      ],
+      "description": "A run that died without ending stops blocking manual triggers once the backend cleanup sweep has failed it, and the 409 names the run; a cron fire while a manual run of the schedule is in flight is recorded as skipped naming that run instead of starting a second run."
     }
   ]
 }

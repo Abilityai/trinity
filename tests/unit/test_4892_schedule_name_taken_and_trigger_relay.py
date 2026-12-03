@@ -171,6 +171,54 @@ def test_an_update_that_keeps_its_own_name_is_fine(client, world):
     assert resp.status_code == 200, resp.text
 
 
+def _preexisting_duplicates(world, n=2):
+    """Same-named schedules written the way the rule cannot see: a template or
+    `apply_system` materialisation, or anything created before #4892."""
+    from db_models import ScheduleCreate
+
+    ids = []
+    for i in range(n):
+        name = "Weekly digest" if i == 0 else "  weekly DIGEST "
+        s = db.create_schedule(world.agent, world.owner.username,
+                               ScheduleCreate(**{**BODY, "name": name}))
+        assert s is not None
+        ids.append(s.id)
+    return ids
+
+
+def test_existing_duplicates_are_each_still_saved_through_the_full_form(client, world):
+    """Validation vo1cv9Rf: the Schedules panel PUTs the whole form, name
+    included, on every save. An unchanged name must not be checked, or an
+    agent that already has two same-named schedules can save neither."""
+    for sid in _preexisting_duplicates(world):
+        current = db.get_schedule(sid)
+        form = {
+            "name": current.name,
+            "cron_expression": current.cron_expression,
+            "message": f"changed {sid}",
+            "timezone": current.timezone,
+            "description": current.description,
+            "enabled": current.enabled,
+            "model": None,
+        }
+        resp = call(client, world, "owner", "PUT", f"/{sid}", json=form)
+        assert resp.status_code == 200, resp.text
+        assert db.get_schedule(sid).message == f"changed {sid}"
+
+
+def test_a_duplicate_may_restyle_its_own_name_but_not_rename_onto_its_twin(client, world):
+    a, b = _preexisting_duplicates(world)
+    # Same name once trimmed and case-folded: not a change, so not checked.
+    resp = call(client, world, "owner", "PUT", f"/{b}", json={"name": "Weekly Digest"})
+    assert resp.status_code == 200, resp.text
+    # A real rename is still checked — here onto a free name, then back onto
+    # the twin's.
+    assert call(client, world, "owner", "PUT", f"/{b}", json={"name": "Daily"}).status_code == 200
+    resp = call(client, world, "owner", "PUT", f"/{b}", json={"name": "weekly digest"})
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"]["code"] == "schedule_name_taken"
+
+
 # ---- trigger relay ----------------------------------------------------------------------
 
 
@@ -193,6 +241,9 @@ def test_the_already_running_409_carries_the_in_flight_execution_id(client, worl
     assert resp.headers.get("X-Execution-Id") == "run-in-flight"
     # The detail the MCP tool matches on is unchanged (#4281).
     assert resp.json()["detail"] == "Schedule is already executing"
+    # ...and the answer says, in the body too, which run the trigger is held by.
+    assert resp.json()["execution_id"] == "run-in-flight"
+    assert "run-in-flight" in resp.json()["message"]
 
 
 def test_an_already_running_409_without_an_id_sends_no_header(client, world):

@@ -910,6 +910,33 @@ class SchedulerService:
             )
             return
 
+        # #4892: a manual run of this schedule in flight. The schedule lock
+        # covers only the dispatch and is released once the backend accepts the
+        # run, so a cron tick landing during a manual run found it free and
+        # started a second run of the same schedule. Cron only, and only
+        # against a MANUAL run: an earlier cron run still in flight keeps
+        # today's overlap behaviour (#132). Recorded like the freeze gate: a
+        # skipped row naming the run, the projection advanced, last_run_at
+        # untouched (nothing ran).
+        if triggered_by == "schedule" and execution is None:
+            manual_run = self.db.get_inflight_execution_for_schedule(
+                schedule_id, triggered_by="manual"
+            )
+            if manual_run:
+                logger.warning(
+                    f"Schedule {schedule_id} skipped: manual run {manual_run.id} "
+                    "is still in flight"
+                )
+                self._record_skipped_agent_schedule(
+                    schedule_id,
+                    skip_reason=(
+                        f"A manual run of this schedule is still in flight "
+                        f"(execution {manual_run.id})"
+                    ),
+                )
+                self._advance_next_run_only(schedule)
+                return
+
         # Readiness gate (trinity-enterprise#689): a calibrating companion's cron
         # seat brief is held until its owner marks it ready. Same shape as the
         # pre-check: cron only, a skipped row with the reason, fail-open. Asked

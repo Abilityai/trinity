@@ -240,7 +240,11 @@ class SchedulerApp:
                 "schedule_id": schedule_id,
                 "schedule_name": schedule.name,
                 "agent_name": schedule.agent_name,
-                "message": "Schedule is already executing",
+                "message": (
+                    f"Schedule is already executing: run {inflight.id} is in flight, "
+                    "so no new run was started"
+                    if inflight else "Schedule is already executing"
+                ),
             }
             # #4892: the run the caller should follow instead — never an id of
             # its own, since nothing was started. Absent only while a cron fire

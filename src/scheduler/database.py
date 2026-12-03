@@ -725,7 +725,7 @@ class SchedulerDatabase:
             return self._row_to_execution(row) if row else None
 
     def get_inflight_execution_for_schedule(
-        self, schedule_id: str
+        self, schedule_id: str, triggered_by: Optional[str] = None
     ) -> Optional[ScheduleExecution]:
         """The newest run of this schedule that has not reached a terminal
         (`running` or `queued`), whoever started it, or None (#4892).
@@ -733,16 +733,23 @@ class SchedulerDatabase:
         A manual trigger reads it to answer `already_running` with this run's
         id. The schedule lock alone cannot: it covers only the dispatch, and
         is released once the backend accepts the run, while the run itself goes
-        on for as long as the agent takes."""
-        with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute("""
+        on for as long as the agent takes.
+
+        `triggered_by` narrows it to runs one kind of trigger started: a cron
+        fire asks only for a manual run in flight."""
+        sql = """
                 SELECT * FROM schedule_executions
                 WHERE schedule_id = ?
                   AND status IN (?, ?)
-                ORDER BY started_at DESC
-                LIMIT 1
-            """, (schedule_id, ExecutionStatus.RUNNING, ExecutionStatus.QUEUED))
+        """
+        params = [schedule_id, ExecutionStatus.RUNNING, ExecutionStatus.QUEUED]
+        if triggered_by is not None:
+            sql += " AND triggered_by = ?"
+            params.append(triggered_by)
+        sql += " ORDER BY started_at DESC LIMIT 1"
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(sql, tuple(params))
             row = cursor.fetchone()
             return self._row_to_execution(row) if row else None
 
