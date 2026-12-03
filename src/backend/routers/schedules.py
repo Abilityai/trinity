@@ -131,6 +131,39 @@ async def get_scheduler_status(
 # Schedule CRUD Endpoints
 
 
+def _refuse_taken_schedule_name(
+    agent_name: str, requested_name: Optional[str], exclude_id: Optional[str] = None
+) -> None:
+    """#4892: one live schedule per name on an agent.
+
+    Two schedules named "Weekly digest" on one agent could only be told apart
+    by their ids — in the UI, in a schedule list over MCP, in a notification.
+    Names are compared trimmed and case-insensitively, so "weekly digest " is
+    the same name; soft-deleted schedules do not count (`list_agent_schedules`
+    excludes them). `exclude_id` is the schedule being renamed, which never
+    clashes with itself. Check-then-write: two creates racing in the same
+    instant can still both land — there is no unique index, which existing
+    duplicates would block.
+    """
+    if not requested_name:
+        return
+    wanted = requested_name.strip().casefold()
+    for existing in db.list_agent_schedules(agent_name):
+        if existing.id == exclude_id:
+            continue
+        if (existing.name or "").strip().casefold() == wanted:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "schedule_name_taken",
+                    "message": (
+                        f'This agent already has a schedule named "{existing.name}". '
+                        "Choose a different name, or change that schedule instead."
+                    ),
+                },
+            )
+
+
 def _enforce_timeout_below_agent_cap(agent_name: str, requested_seconds: int) -> None:
     """#929 Approach A: refuse a schedule timeout above the agent cap.
 
@@ -453,6 +486,8 @@ async def create_schedule(
     _enforce_delivery_target_authority(
         current_user, name, schedule_data.deliver_to_workspace_email)
 
+    _refuse_taken_schedule_name(name, schedule_data.name)  # #4892
+
     view = _ScheduleView(name, current_user)
     if schedule_data.enabled:
         # The creator is the caller (`db.create_schedule` records them).
@@ -647,6 +682,13 @@ async def update_schedule(
         _refuse_agent_third_party(current_user, update_dict["deliver_to_workspace_email"])
         _enforce_delivery_target_authority(
             current_user, name, update_dict["deliver_to_workspace_email"])
+
+    # #4892: a rename onto a name another schedule of this agent has. Access is
+    # checked first, so the refusal says nothing to a caller who could not see
+    # the agent's schedules anyway.
+    if update_dict.get("name") is not None:
+        assert_agent_access(current_user, name)
+        _refuse_taken_schedule_name(name, update_dict["name"], exclude_id=schedule_id)
 
     view = _ScheduleView(name, current_user)
     if update_dict.get("enabled") is True and not schedule.enabled:
@@ -930,9 +972,17 @@ async def trigger_schedule(
                 # goes out as a coded refusal instead.
                 body = _scheduler_conflict_body(response)
                 if body.get("status") == "already_running":
+                    # #4892: the scheduler names the run in flight. It rides a
+                    # header so `detail` stays the exact string the MCP tool
+                    # matches as the lock (#4281).
+                    inflight_id = body.get("execution_id")
                     raise HTTPException(
                         status_code=status.HTTP_409_CONFLICT,
-                        detail="Schedule is already executing"
+                        detail="Schedule is already executing",
+                        headers=(
+                            {"X-Execution-Id": inflight_id}
+                            if isinstance(inflight_id, str) and inflight_id else None
+                        ),
                     )
                 code = body.get("code")
                 message = body.get("message")

@@ -724,6 +724,28 @@ class SchedulerDatabase:
             row = cursor.fetchone()
             return self._row_to_execution(row) if row else None
 
+    def get_inflight_execution_for_schedule(
+        self, schedule_id: str
+    ) -> Optional[ScheduleExecution]:
+        """The newest run of this schedule that has not reached a terminal
+        (`running` or `queued`), whoever started it, or None (#4892).
+
+        A manual trigger reads it to answer `already_running` with this run's
+        id. The schedule lock alone cannot: it covers only the dispatch, and
+        is released once the backend accepts the run, while the run itself goes
+        on for as long as the agent takes."""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT * FROM schedule_executions
+                WHERE schedule_id = ?
+                  AND status IN (?, ?)
+                ORDER BY started_at DESC
+                LIMIT 1
+            """, (schedule_id, ExecutionStatus.RUNNING, ExecutionStatus.QUEUED))
+            row = cursor.fetchone()
+            return self._row_to_execution(row) if row else None
+
     def get_inflight_scheduled_executions(self) -> List[ScheduleExecution]:
         """Runs a cron fire or a retry created that have not reached a terminal
         (#4410). Read at boot so the scheduler can follow them again."""
