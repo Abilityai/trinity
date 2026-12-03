@@ -106,14 +106,12 @@ export function createAssistantTools(
       name: "ask_trinity_assistant",
       description:
         "Ask this instance's built-in Trinity assistant to explain, build or change something, as its owner. " +
-        "Small changes run at once: starting or stopping an agent, its tags and skills, projects and their " +
-        "tasks, canvases, reports, decisions and metrics. A big change waits until the owner approves big " +
-        "changes for the day: creating, deleting or building agents; any message or task to an agent, " +
-        "including asking it to rewrite its own instructions or files; a schedule (creating one, switching one " +
-        "on or off, moving its time, running it now), a reminder, an event or a loop; sending a message or " +
-        "notification; sharing outside the instance (a file, A2A, a git sync); deploying, restarting or removing a " +
-        "system; changing who can reach an agent; adding or syncing a skill source; overwriting files, a " +
-        "project or a workspace; and anything that cannot be undone. " +
+        "Some changes run at once and the rest wait for the owner's code; which is which is the instance's own " +
+        "list, by tool: ask the assistant \"which changes need the code?\" and it answers from that list. A big " +
+        "change waits until the owner approves big changes for the day, for example: creating, deleting or " +
+        "building agents; any message or task to an agent, including asking it to rewrite its own instructions; " +
+        "a schedule (creating one, switching one on or off, moving its time, running it now); clearing a canvas; " +
+        "sending a message; and anything that cannot be undone. " +
         "`status` says where the turn is: `final` (answered), `working` (still running: call again with the " +
         "`conversation_id` and no `message`; that uses no message), `waiting_for_code` (a change asked for in " +
         "this conversation is held: nothing changed, and a code was emailed to the instance's admin with the " +

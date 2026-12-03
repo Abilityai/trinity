@@ -212,8 +212,18 @@ describe("ent#1470 the owner's agent can branch on what came back", () => {
     const d = createAssistantTools({ getBaseUrl: () => "" } as unknown as TrinityClient, false)
       .ask_trinity_assistant.description;
     for (const words of ["waiting_for_code", "code_sent_at", "working", "conversation_not_found",
-      "switching one on or off", "instructions"]) {
+      "switching one on or off", "instructions", "clearing a canvas"]) {
       assert.ok(d.includes(words), words);
     }
+    assert.ok(d.length <= 2048, String(d.length));
+  });
+
+  it("keeps no run-at-once list of its own: the instance's list is the one answer (validation KoCjxcdtDifxdt8yGQFLpw)", () => {
+    const d = createAssistantTools({ getBaseUrl: () => "" } as unknown as TrinityClient, false)
+      .ask_trinity_assistant.description;
+    // A small list in words said "canvases" and "skills" ran at once while clear_canvas and
+    // unassign_skill_set waited for the code. Only the instance names what runs at once.
+    assert.ok(!/run at once:/i.test(d) && !/small changes/i.test(d), d);
+    assert.ok(d.includes("instance's own") && d.includes("which changes need the code?"), d);
   });
 });

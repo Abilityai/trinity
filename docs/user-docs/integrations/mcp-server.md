@@ -211,11 +211,12 @@ When the caller is an agent serving a Slack, Telegram or Workspace conversation,
 
 On a private self-serve instance, your own agent can ask the instance's assistant to build and change things with `ask_trinity_assistant`, using your own key.
 
-- **Small changes run at once.** For example: starting or stopping an agent, its tags and skills, projects and their tasks, canvases, reports, decisions and metrics.
-- **Big changes wait for your code.** Big changes are:
+- **Small changes run at once.** Exactly these tools: `add_project_log_entry`, `add_project_task_note`, `ask_operator`, `assign_skill_to_agent`, `cancel_reminder`, `create_project`, `create_project_task`, `create_room`, `link_to_project`, `patch_canvas`, `propose_project_changes`, `propose_project_plan`, `record_decision`, `record_metrics`, `refresh_metric_definitions`, `report`, `set_agent_skills`, `set_agent_tags`, `set_canvas`, `set_member_progress`, `set_project_health`, `set_project_lifecycle`, `set_skill_gate`, `start_agent`, `stop_agent`, `stop_loop`, `tag_agent`, `trigger_health_check`, `untag_agent`, `update_project_settings`, `update_project_task`, `write_user_memory`. Reading tools always run. The assistant answers "which changes need the code?" from the same list, which the instance sends it on every message.
+- **Big changes wait for your code.** Every other tool that changes something waits for your code, unless it is yours alone in the browser (below). Big changes include:
   - creating, deleting or building agents;
   - any message or task to an agent, including asking it to rewrite its own instructions or files;
-  - a schedule: creating one, switching one on or off, moving its time, or running it now; also reminders, events, loops, and waking a project's steward;
+  - a schedule: creating one, switching one on or off, moving its time, or running it now; also setting a reminder, emitting or subscribing to an event, starting a loop, and waking a project's steward;
+  - clearing a canvas, unassigning a skill set, clearing a skill gate, changing a project's members, and deciding a project's runs;
   - sending a message, or anything else that leaves the instance;
   - changing who can reach your agents;
   - pulling new code into agents, or overwriting a workspace;
@@ -227,7 +228,7 @@ On a private self-serve instance, your own agent can ask the instance's assistan
 
   Once the change has run on the code, that conversation runs nothing more. To ask for anything else, your agent sends a new message.
 - **What comes back.** `status` is `final` (answered), `working` (still running: call again with the `conversation_id` and no `message`, which uses no message), `waiting_for_code` (a change asked for in this conversation is held: nothing changed yet) or `limit` (the allowance is used up). While any change by your key waits, `waiting_for_code` holds `code_sent_at` (when the code email was sent), `expires_at` and the `conversation_id` holding the change. Replies never mention a button: where the panel would show one, the reply says in words what would happen. For example, a saved team lists every member with its one job and says its schedules start switched off.
-- **Refusals are named.** A `conversation_id` your key has no conversation under returns `success: false` with `code: "conversation_not_found"`, and nothing is asked or counted. Your own key is told which condition is missing: `external_mcp_off`, `not_private`, `not_granted`, `not_connected`, `do_not_track` or `gateway_unreachable`.
+- **Refusals are named.** A `conversation_id` your key has no conversation under (it never existed, it is the panel's, or another of your keys started it) returns `success: false` with `code: "conversation_not_found"`, and nothing is asked or counted. Your own key is told which condition is missing: `external_mcp_off`, `not_private`, `not_granted`, `not_connected` or `gateway_unreachable`. With `DO_NOT_TRACK` set the agent path is off, and the refusal does not say why.
 - **The day ends early** if you reopen the instance to the internet or revoke the key. **Any change to External MCP access in Settings ends the day for every key**: turning it on, turning it off, or Clear. The next big change after that sends a new code email. Each day that ends, and each day that runs out its 24 hours, is recorded in the audit log.
 - **At most three code emails a day**, and they never use up your sign-in emails.
 - **Still yours alone, in the browser:** the terms, your account, the subscription and payment, and opening or closing the instance. Your agent can cause a credential to be asked for, but you type the value into the masked field yourself.
