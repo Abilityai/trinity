@@ -34,7 +34,7 @@ The `PreToolUse` hook on `Bash` matches commands against a deny-list of dangerou
 
 When a command is blocked, the agent sees a clear denial message with the reason. The event is logged to `/logs/guardrails.jsonl`.
 
-On an agent with [gated skills](../guides/keeping-agents-in-bounds.md), the deny-list also refuses starting a coding-agent CLI: `claude`, `codex` or `gemini` as a command, for example `claude -p "hello"` or `cd repo && codex exec "fix it"`. Naming one is fine (`ls .claude`, `grep claude notes.md`, `which codex`), and so is a command that starts no session: `--version`, `--help`, `mcp`, and `plugin` on `claude` and `codex`. Adding `-p` or `--print` to `mcp` or `plugin` starts a session, so that is refused. The rule applies to the whole agent while it has at least one gate, from the moment the gate is saved, and per-agent overrides cannot remove it. An agent with no gates is not affected. Any skill on a gated agent that runs `claude -p` for a sub-step stops working, not only the gated one; rewrite that step as described in the [Recommended Trinity Prompt](recommended-fleet-prompt.md#what-the-trinity-prompt-is).
+On an agent with [gated skills](../guides/keeping-agents-in-bounds.md), the deny-list also refuses starting a coding-agent CLI: `claude`, `codex`, `gemini` or `opencode` as a command, for example `claude -p "hello"` or `cd repo && codex exec "fix it"`. Naming one is fine (`ls .claude`, `grep claude notes.md`, `which codex`), and so is a command that starts no session: `--version`, `--help`, `mcp`, and `plugin` on `claude` and `codex`. Adding `-p` or `--print` to `mcp` or `plugin` starts a session, so that is refused. The rule applies to the whole agent while it has at least one gate, from the moment the gate is saved, and per-agent overrides cannot remove it. An agent with no gates is not affected. Any skill on a gated agent that runs `claude -p` for a sub-step stops working, not only the gated one; rewrite that step as described in the [Recommended Trinity Prompt](recommended-fleet-prompt.md#what-the-trinity-prompt-is).
 
 ### 2. Credential File Protection
 
@@ -92,7 +92,7 @@ Trinity also redacts credentials again on the way out: in chat replies from Clau
 
 When someone the agent is shared with is chatting with it, a `PreToolUse` hook on `Read`, `Grep`, `Glob`, `NotebookRead`, `Write`, `Edit`, `MultiEdit` and `NotebookEdit` holds the file tools to the paths that person could open in the [Files tab](agent-files.md), and the `Bash` tool is refused. The hook asks the platform whose turn is running; only an owner-tier turn (the owner, an admin, or work the owner set up) gets past an owner-tier path or the shell. If the platform cannot answer, the call is refused. What a shared person's turn may do is described in [Agent Sharing](../sharing-and-access/agent-sharing.md#what-the-agent-does-for-someone-you-share-it-with).
 
-Gemini CLI and Codex run no Claude Code hooks, so on those runtimes the agent refuses a shared person's turn before the CLI starts, with a message saying the owner can switch the agent to Claude Code.
+Gemini CLI, Codex and OpenCode run no Claude Code hooks, so on those runtimes the agent refuses a shared person's turn before the CLI starts, with a message saying the owner can switch the agent to Claude Code.
 
 ### 5. Turn Limits
 
@@ -137,8 +137,8 @@ The read-only part applies at once; the tool list applies when the agent restart
 
 Under **Settings › Guardrails › Bounds › Manage rules**, the **Channel and public visitors may run commands** switch decides what the agent may do for conversations from Slack, Telegram, WhatsApp, a public link, voice or a paid call:
 
-- **On** (the default, so channel agents keep working as before): those conversations can use the shell, schedule standing work, and a Gemini or Codex agent answers them. The shell reaches everything the agent can, so turn this off if those visitors should not.
-- **Off**: they get answers without running commands. On a Gemini or Codex agent, a visitor's message is refused; a public-link visitor sees *This agent isn't taking conversations from public links right now. Please contact its owner.*
+- **On** (the default, so channel agents keep working as before): those conversations can use the shell, schedule standing work, and a Gemini, Codex or OpenCode agent answers them. The shell reaches everything the agent can, so turn this off if those visitors should not.
+- **Off**: they get answers without running commands. On a Gemini, Codex or OpenCode agent, a visitor's message is refused; a public-link visitor sees *This agent isn't taking conversations from public links right now. Please contact its owner.*
 
 The switch saves as soon as you change it and applies to the next message, with no restart. People you share the agent with never get the shell, whatever this switch says. If Trinity cannot read the agent's guardrail settings (for example, the stored settings are damaged), it treats the switch as **off** for that message and records a warning in the backend log (`visitor_shell_unreadable`).
 

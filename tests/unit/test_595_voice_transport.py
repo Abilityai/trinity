@@ -180,7 +180,7 @@ def test_a_valid_session_jwt_in_the_url_no_longer_opens_the_socket(bridge):
     refused with reload words, and the session is never looked up."""
     import config
     import database
-    from jose import jwt
+    import jwt
     bridge.add(owner=1)
     bridge.monkeypatch.setattr(database.db, "get_user_by_username", lambda u: ROWS[1] if u == "alice" else None)
     bridge.monkeypatch.setattr(bridge.voice, "db", database.db)
@@ -429,6 +429,12 @@ def two_workers(monkeypatch):
     for n in ("a", "b"):
         tickets = _load(_BACKEND / "services" / "ws_ticket_service.py", f"_ent595_tickets_{n}")
         tickets.get_redis_client = lambda: store
+        # `voice_auth_service.py` imports the ticket service by name while it
+        # loads. Point that name at this worker's own copy for the load, so the
+        # import cannot pick up a stub another test file left in `sys.modules`
+        # (seen on CI under xdist: "cannot import name 'TicketStoreUnavailable'
+        # ... (unknown location)").
+        monkeypatch.setitem(sys.modules, "services.ws_ticket_service", tickets)
         auth = _load(_BACKEND / "services" / "voice_auth_service.py", f"_ent595_auth_{n}")
         auth.mint_ticket = tickets.mint_ticket
         auth.consume_ticket = tickets.consume_ticket

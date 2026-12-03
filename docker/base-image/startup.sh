@@ -107,7 +107,23 @@ fi
 # recreate. An ops-path raw restart re-runs this script with the tokenless
 # baked env — without this fallback the origin rewrite below would scrub the
 # working credential. Baked env wins when both are set.
-if [ -z "${GITHUB_PAT}" ] && [ -f /home/developer/.env ]; then
+# trinity-enterprise#1278: a broker container holds no PAT by design. A
+# GITHUB_PAT line left in the workspace .env from before the switch is not
+# adopted, or it would come back as GH_TOKEN/GITHUB_TOKEN below.
+if [ "${TRINITY_GIT_TOKEN_BROKER:-}" = "1" ] && [ -f /home/developer/.env ]; then
+    # The platform PAT a rotation wrote here before the switch would otherwise
+    # reach every turn (the agent server re-reads .env per spawn) and the
+    # credential helper's fallback. The file is on the workspace volume, so
+    # no recreate removes it.
+    if grep -q -E '^[[:space:]]*(GITHUB_PAT|GH_TOKEN|GITHUB_TOKEN)=' /home/developer/.env; then
+        _ENV_TMP=$(mktemp /home/developer/.env.XXXXXX) && \
+            { grep -v -E '^[[:space:]]*(GITHUB_PAT|GH_TOKEN|GITHUB_TOKEN)=' /home/developer/.env > "${_ENV_TMP}" || true; } && \
+            chmod 600 "${_ENV_TMP}" && mv "${_ENV_TMP}" /home/developer/.env && \
+            echo "Broker mode: removed stale GitHub token lines from workspace .env"
+        unset _ENV_TMP
+    fi
+fi
+if [ -z "${GITHUB_PAT}" ] && [ "${TRINITY_GIT_TOKEN_BROKER:-}" != "1" ] && [ -f /home/developer/.env ]; then
     _ENV_PAT=$(grep -m1 '^GITHUB_PAT=' /home/developer/.env | cut -d= -f2- | tr -d '"' | tr -d "'" | tr -d '\r')
     if [ -n "${_ENV_PAT}" ]; then
         echo "Using GITHUB_PAT from workspace .env (live-injected, not yet baked)"
@@ -252,6 +268,10 @@ if [ -n "${GITHUB_REPO}" ]; then
     # `git credential fill` PRINTS the credential on stdout, and this script's
     # output is the container log.
     credential_resolves() {
+        # trinity-enterprise#1278: broker mode is credentialed by definition.
+        # Answered without a network call: the backend may not be reachable
+        # yet at boot, and a "no" here blackholes the push remote.
+        [ "${TRINITY_GIT_TOKEN_BROKER:-}" = "1" ] && return 0
         [ -x /usr/local/bin/git-credential-trinity ] || return 1
         printf 'protocol=%s\nhost=%s\n\n' "${GIT_SCHEME}" "${GIT_HOSTPORT}" \
             | git credential fill >/dev/null 2>&1
@@ -866,9 +886,14 @@ if [ -s /var/lib/trinity/oauth-token ]; then
 fi
 
 # Start Agent Web Server (self-contained UI)
+# #4412: its pid is kept. The last block of this script waits on it, so the
+# container lives exactly as long as the server does. Everything between here
+# and that block still runs while the server is up.
+AGENT_SERVER_PID=""
 if [ "${ENABLE_AGENT_UI}" = "true" ]; then
     echo "Starting Agent Web UI on port ${AGENT_SERVER_PORT:-8000}..."
     python3 /app/agent-server.py &
+    AGENT_SERVER_PID=$!
 fi
 
 # === Persistent Setup Script ===
@@ -979,6 +1004,27 @@ mkdir -p /home/developer/content/{videos,audio,images,exports}
 # shell-level append created `M .gitignore` drift for freshly-deployed
 # agents whose template already shipped the patterns correctly.
 
-echo "Agent ready. Keeping container alive..."
+# === The container lives as long as the agent server (#4412) ===
+# This script is the container's main process. It used to end in
+# `tail -f /dev/null`, so an agent server that exited (or never started, #3106)
+# left a container Docker reported as Up: the restart policy never fired and
+# every dispatch failed until someone restarted the agent by hand.
+#
+# Now it waits on the server. When the server exits, so does this script, with
+# a non-zero code, and the container's `unless-stopped` policy starts it again.
+# `wait` also returns at once for a server that already exited during the steps
+# above. A clean exit is still reported as 1: the server is not meant to stop
+# while the container runs.
+if [ -n "${AGENT_SERVER_PID}" ]; then
+    echo "Agent ready. The container runs for as long as the agent server (pid ${AGENT_SERVER_PID})."
+    wait "${AGENT_SERVER_PID}"
+    _agent_server_rc=$?
+    echo "ERROR: agent server exited (code ${_agent_server_rc}); ending the container so its restart policy applies (#4412)"
+    [ "${_agent_server_rc}" -eq 0 ] && _agent_server_rc=1
+    exit "${_agent_server_rc}"
+fi
+
+# No agent server was started (ENABLE_AGENT_UI is not "true"): nothing to wait on.
+echo "Agent ready (no agent server). Keeping container alive..."
 tail -f /dev/null
 

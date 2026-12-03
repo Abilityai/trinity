@@ -160,9 +160,6 @@
       </button>
     </header>
 
-    <!-- ent#1424: changes the person's own agent proposed, waiting for their click. -->
-    <AssistantProposals />
-
     <!--
       Getting started: the same server-derived steps the systems rail shows where
       there is no assistant (stores/onboarding.js). One quiet line that says what
@@ -421,6 +418,14 @@
                   @click="answer(m.id, c.id, false)"
                 >Not now</BaseButton>
               </div>
+              <!-- A run the instance could not find for a minute: said, with a way to look again (ent#1460) -->
+              <div v-else-if="c.state === 'lost'" class="space-y-1.5" data-testid="assistant-run-lost">
+                <p class="flex items-start gap-1.5 text-[12.5px] font-medium" :class="OUTCOME.lost.tone">
+                  <svg class="w-4 h-4 flex-none mt-px" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path :d="OUTCOME.lost.icon" /></svg>
+                  <span>{{ `${OUTCOME.lost.words} ${c.reason}` }}</span>
+                </p>
+                <BaseButton variant="secondary" size="sm" @click="store.recheckRun(m.id, c.id, route)">Check again</BaseButton>
+              </div>
               <p
                 v-else
                 class="flex items-start gap-1.5 text-[12.5px] font-medium"
@@ -432,6 +437,9 @@
             </div>
             </template>
           </template>
+
+          <!-- What Trinity noticed about this instance; nothing at all unless the instance offers it (trinity-enterprise#1428) -->
+          <AssistantFindings :fleet="store.fleet" />
 
           <!-- What it can do, offered until the person has said something: also under a line it opened with -->
           <div v-if="fresh && !store.sending && openingDecided" class="space-y-3">
@@ -745,7 +753,7 @@ import InlineError from '../InlineError.vue'
 import ChatBubble from '../chat/ChatBubble.vue'
 import AssistantCredentialField from './AssistantCredentialField.vue'
 import AssistantLocalMove from './AssistantLocalMove.vue'
-import AssistantProposals from './AssistantProposals.vue'
+import AssistantFindings from './AssistantFindings.vue'
 import PrivateAccessFlow from '../privateAccess/PrivateAccessFlow.vue'
 import HelpChatWidget from '../HelpChatWidget.vue'
 import { maskAddress, useAssistantStore } from '../../stores/assistant'
@@ -773,6 +781,7 @@ const OUTCOME = Object.freeze({
   declined: { words: 'Not now.', tone: 'text-gray-600 dark:text-gray-300', icon: 'M6 12h12' },
   refused: { words: "That didn't work.", tone: 'text-status-danger-700 dark:text-status-danger-400', icon: 'M6 18L18 6M6 6l12 12' },
   unsure: { words: 'Not sure it all worked.', tone: 'text-status-warning-700 dark:text-status-warning-400', icon: 'M12 8v5M12 16.5h.01' },
+  lost: { words: "Couldn't follow this run.", tone: 'text-status-warning-700 dark:text-status-warning-400', icon: 'M12 8v5M12 16.5h.01' },
 })
 const CONFIRM = Object.freeze({ build: 'Build', upgrade: 'Continue', feedback: 'Send', 'use-claude': 'Yes, switch them', 'email-results': 'Email it to me', brain: 'Set it up' })
 const LOADING = Object.freeze({ build: 'Building…', feedback: 'Sending…', 'use-claude': 'Switching…', brain: 'Starting…' })
@@ -782,8 +791,8 @@ const SHOWN_STEPS = 4
 const detailsOpen = reactive({})
 const FOLLOWED = ['job', 'run']
 // A followed card's heading follows what happened to it.
-const ENDED = Object.freeze({ done: 'Finished', refused: "Didn't finish", unsure: 'Still going' })
-const BUILT = Object.freeze({ running: 'Creating', done: 'Created', refused: "Couldn't create", unsure: 'Partly created' })
+const ENDED = Object.freeze({ done: 'Finished', refused: "Didn't finish", unsure: 'Still going', lost: "Couldn't follow" })
+const BUILT = Object.freeze({ running: 'Creating', making: 'Creating', done: 'Created', refused: "Couldn't create", unsure: 'Partly created' })
 const heading = (c) => (FOLLOWED.includes(c.card.action) && c.state !== 'making' && ENDED[c.state])
   || (c.card.action === 'build' && BUILT[c.state])
   || (c.card.action === 'use-claude' && c.state === 'making' && 'Switching')

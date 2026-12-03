@@ -18,7 +18,7 @@ import json
 import logging
 import re
 import secrets
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import HTTPException
 
@@ -65,6 +65,11 @@ def normalize_e164(number: str) -> str:
         )
     return candidate
 
+
+
+# trinity-enterprise#1392: "the call is for its initiator", told apart from
+# "the call is for nobody" (None), which is what a visitor's turn carries.
+_SAME_AS_INITIATOR = object()
 
 class VoipService:
     """Outbound-call orchestration + post-call transcript dispatch."""
@@ -134,6 +139,8 @@ class VoipService:
         public_url: str,
         context: Optional[str] = None,
         process_transcript: bool = True,
+        turn_user_id: Any = _SAME_AS_INITIATOR,
+        turn_user_email: Any = _SAME_AS_INITIATOR,
         execution_id: Optional[str] = None,
         dedup_label: str = "",
         idempotency_key: Optional[str] = None,
@@ -207,6 +214,12 @@ class VoipService:
                         binding=binding,
                         initiator_user_id=initiator_user_id,
                         initiator_email=initiator_email,
+                        turn_user_id=(
+                            initiator_user_id if turn_user_id is _SAME_AS_INITIATOR else turn_user_id
+                        ),
+                        turn_user_email=(
+                            initiator_email if turn_user_email is _SAME_AS_INITIATOR else turn_user_email
+                        ),
                         public_url=public_url,
                         context=context,
                         process_transcript=process_transcript,
@@ -223,6 +236,8 @@ class VoipService:
         binding: dict,
         initiator_user_id: int,
         initiator_email: str,
+        turn_user_id: Optional[int],
+        turn_user_email: Optional[str],
         public_url: str,
         context: Optional[str],
         process_transcript: bool,
@@ -252,10 +267,19 @@ class VoipService:
 
         # --- Build session context ---------------------------------------------
         call_id = f"voip_{secrets.token_urlsafe(24)}"  # ≥128-bit routing token
+        # trinity-enterprise#1392: two parties. The INITIATOR is the caller that
+        # is accountable for the dial (rate limit, ticket, call log). The TURN
+        # USER is the person the call is for: an agent's key acting in a shared
+        # person's turn dials as its owner but for that person, and for nobody
+        # when the turn is a visitor's. The call's session carries the turn
+        # user, so the tool turns on the call and the transcript's follow-up are
+        # rated by them and never by the key's owner. The transcript goes to
+        # that person's chat with the agent, or to the initiator's when the
+        # turn names nobody.
         chat_session = db.get_or_create_chat_session(
             agent_name=agent_name,
-            user_id=initiator_user_id,
-            user_email=initiator_email,
+            user_id=turn_user_id if turn_user_id is not None else initiator_user_id,
+            user_email=turn_user_email if turn_user_id is not None else initiator_email,
         )
         system_prompt = await self._build_call_system_prompt(agent_name, dest, context)
 
@@ -269,8 +293,8 @@ class VoipService:
             "call_id": call_id,
             "agent_name": agent_name,
             "chat_session_id": chat_session.id,
-            "user_id": initiator_user_id,
-            "user_email": initiator_email,
+            "user_id": turn_user_id,
+            "user_email": turn_user_email,
             "system_prompt": system_prompt,
             # Persisted per-agent voice (#28); falls back to 'Kore' inside the
             # accessor. Always set here so twilio_media_stream's intent.get(...,

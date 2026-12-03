@@ -1,0 +1,78 @@
+{
+  "version": "1.2.3",
+  "date": "2026-12-01",
+  "mode": "daily",
+  "scope": "diff",
+  "branch": "feature/2363-node-ci-gates",
+  "merge_base": "ef329cfbf",
+  "issue": "abilityai/trinity#2363, abilityai/trinity#3598",
+  "counts_as_full_run": false,
+  "docker_available": false,
+  "docker_note": "Diff run. No image, dependency or compose file changed; the stack was not booted on the audit host.",
+  "phases_run": [
+    0,
+    1,
+    2,
+    4,
+    8,
+    12,
+    13,
+    14
+  ],
+  "phases_skipped_no_overlap": [
+    3,
+    5,
+    6,
+    7,
+    9,
+    10,
+    11
+  ],
+  "stack_cve_quicklist": [
+    {
+      "note": "No pin in any quicklist row is moved by this diff; rows not re-evaluated (diff scope)."
+    }
+  ],
+  "attack_surface": {
+    "ci_workflows_changed": 5,
+    "ci_scripts_added": 1,
+    "endpoints_added": 0,
+    "agent_context_ingress_added": 0
+  },
+  "findings": [],
+  "hypotheses": [],
+  "coverage_gaps": [
+    "No Docker pass (no image, dependency or compose change).",
+    "Workflows not executed on GitHub before the report; the pull request's runs are the first real execution (Node 22 for the MCP packages, Node 26 for the frontend).",
+    "zizmor and actionlint not installed; Phase 4 walked by hand over the five changed workflows, changed lines only.",
+    "98 unit ids red on the audit host, identical on the merge-base (local environment).",
+    "No dependency scanner ran: no dependency changed.",
+    "No independent verifier: no finding to verify."
+  ],
+  "supply_chain_summary": {
+    "scanner": "none (no dependency changed)",
+    "dependencies_changed": 0,
+    "install_script_deps_added": 0
+  },
+  "checks": {
+    "expression_injection_in_added_lines": "none",
+    "pull_request_target": "absent in the five workflows",
+    "permissions": "contents: read on the two workflows that gain a step; publish workflow unchanged apart from comments",
+    "failure_direction": "wrapper propagates a non-zero exit, fails on zero tests, fails closed on a missing summary",
+    "secrets_in_diff": "none",
+    "hidden_unicode": "none",
+    "enterprise_docs_guard": "clean"
+  },
+  "filter_stats": {
+    "candidates": 0,
+    "reported": 0
+  },
+  "totals": {
+    "critical": 0,
+    "high": 0,
+    "medium": 0,
+    "low": 0
+  },
+  "verifier": "none needed: no finding. Two independent reviewers read the plan before implementation.",
+  "trend": "Diff run: no trend."
+}

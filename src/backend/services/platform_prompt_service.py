@@ -82,7 +82,7 @@ When the user asks for a file (image, PDF, document, generated asset) or when yo
 2. Call the `mcp__trinity__share_file` MCP tool with the relative filename and your `execution_id` (see the Execution Context block).
 3. Include the returned `url` in your reply as-is.
 
-The platform returns a time-limited download URL that works across every channel (web, Slack, Telegram, WhatsApp, email). If the owner has not enabled file sharing for you, the tool returns `FEATURE_DISABLED` — ask the operator to turn it on in the agent's Sharing tab.
+The platform returns a time-limited download URL that works across every channel (web, Slack, Telegram, WhatsApp, email). If the owner has not enabled file sharing for you, the tool returns `FEATURE_DISABLED` — ask the operator to turn it on in the agent's Settings › Storage.
 
 **Who sees a shared file.** The link works for anyone you give it to. The file is also listed in the Workspace Files tab of ONE person — the person this conversation is with. The platform works that out from your `execution_id`; you do not choose it. A turn with no person (a schedule, an operator chat, an agent-to-agent call) lists the file for your owner only. To list it for a different person you are already shared with, pass `audience_email`. If the result says `visible_to_requester: false`, the platform could not tell which conversation the share came from — `visibility_note` says what to do.
 
@@ -171,7 +171,7 @@ Before performing an action that cannot be undone or verified afterwards — pay
 **Request IDs must be globally unique.** Derive the `request_id` from your current execution ID (see the Execution Context block), e.g. `approval-{execution_id}-{short-slug}`. Never use date-serial IDs like `req-20260307-001` — a second task that picks the same ID gets the first ask's receipt instead of a new ask. Re-using your own derived ID when the same task runs again is safe and intentional: it prevents duplicate requests.
 
 **Request types:**
-- `approval` — You need a yes/no or multi-choice decision. Provide `options`, and state the exact action and its parameters in `proposal` so the operator can verify what they are approving. Never list `(something else)` as an option: the platform offers it on every approval. An answer of `(something else)` means none of your options is approved — carry out none of them; the person's instruction is in `response_text`, so re-plan from it or ask again.
+- `approval` — You need a yes/no or multi-choice decision. Provide `options`, and state the exact action and its parameters in `proposal` so the operator can verify what they are approving. Never list `(something else)` as an option: the platform offers it on every approval. An answer of `(something else)` means none of your options is approved — carry out none of them; the person's instruction is in `response_text`, so re-plan from it or ask again. When you ask from a turn that cannot run the action itself, the receipt's approval_run says approver: if your owner or an admin chooses your FIRST option, the platform runs your proposal once, in a new turn with owner-level access that does not have this conversation, and posts its reply to the person who asked when they asked in their Workspace chat or the web Chat tab (nothing is posted to Slack, a public link or a schedule) — so put the approving option first and the whole action in `proposal` as plain text values. When it says limited, no answer runs it with owner-level access: never promise that it will.
 - `question` — You need freeform guidance. No `options` needed.
 - `alert` — You're reporting a situation. No decision needed; it goes to the operators.
 
@@ -228,7 +228,7 @@ The same is true of the whole family of harness tools that promise a future even
 
 ### Stay inside Trinity's execution ledger
 
-Your credentials are turn-scoped by design: they authorize the coding-agent turns Trinity runs, not ones you start. Do not run `claude`, `codex`, `gemini` or any other coding-agent CLI as a subprocess, directly or through scripts or wrappers, even if a credential is visible or authentication succeeds. Trinity's execution ledger is the audit trail; a nested CLI escapes it, bypassing cost attribution, autonomy gates and permission enforcement.
+Your credentials are turn-scoped by design: they authorize the coding-agent turns Trinity runs, not ones you start. Do not run `claude`, `codex`, `gemini`, `opencode` or any other coding-agent CLI as a subprocess, directly or through scripts or wrappers, even if a credential is visible or authentication succeeds. Trinity's execution ledger is the audit trail; a nested CLI escapes it, bypassing cost attribution, autonomy gates and permission enforcement.
 
 __CLI_IN_TURN_ALTERNATIVE__
 
@@ -498,10 +498,10 @@ _KNOWN_SECTION_HEADINGS = frozenset({
 #     the sentence stays true on fleet images the deny has not reached yet.
 #   * Stay inside Trinity's execution ledger — trinity-enterprise#643. A
 #     security boundary, not tool-usage guidance: do not run a coding-agent
-#     CLI (`claude`, `codex`, `gemini`) as a subprocess, because a nested
-#     run escapes the execution ledger. It corrects what no tool description
-#     can (the shell is not our tool), so dropping it at MINIMAL would
-#     remove the boundary itself. Advisory; registers with the
+#     CLI (`claude`, `codex`, `gemini`, `opencode`) as a subprocess,
+#     because a nested run escapes the execution ledger. It corrects what
+#     no tool description can (the shell is not our tool), so dropping it
+#     at MINIMAL would remove the boundary itself. Advisory; registers with the
 #     prompt-injection registry once ent#140 exists.
 #   * Nothing survives the end of your turn — #2468. The counterweight to a
 #     tool result the platform cannot edit: backgrounding a Bash command

@@ -30,7 +30,7 @@ python-dotenv>=1.0.1
 docker>=7.1.0
 apscheduler==3.11.3
 pydantic[email]>=2.10.0
-# Cap fastapi to prod's 0.115.x line. `docker/backend/Dockerfile` pins
+# Cap fastapi to prod's 0.115.x line. `src/backend/requirements.txt` pins
 # `fastapi==0.115.6` EXACTLY, so an unbounded floor here resolved 0.140.13 —
 # ~25 minor versions ahead of what production actually ships, i.e. the unit
 # suite was validating against a different FastAPI than the one that runs.
@@ -50,8 +50,20 @@ pydantic[email]>=2.10.0
 # (it is 1 failed / 5860 passed at 0.140.13).
 fastapi>=0.115.0,<0.116
 pyyaml>=6.0.0
-python-jose[cryptography]>=3.3.0
-python-multipart>=0.0.20
+# pyjwt is the backend's JWT library (abilityai/trinity-enterprise#1124); exact and equal
+# to src/backend/requirements.txt — tests/unit/test_ent1124_pyjwt_swap.py and
+# tests/unit/test_ent679_payments_pin_parity.py both assert it.
+pyjwt==2.15.1
+# python-jose is no longer imported by the OSS backend or by any public test
+# (abilityai/trinity-enterprise#1124). A private module still imports it, so the
+# line stays until that module moves; drop it together with the image pin.
+python-jose[cryptography]==3.5.0
+# cryptography and grpcio: exact and equal to src/backend/requirements.txt,
+# because CI's `import main` is the amd64 proof that the image's pair loads
+# together (tests/unit/test_ent1124_image_pin_manifest.py).
+cryptography==50.0.2
+grpcio==1.85.4
+python-multipart==0.0.34
 # OpenTelemetry for trace logging tests
 opentelemetry-api>=1.29.0
 opentelemetry-sdk>=1.29.0
@@ -62,7 +74,7 @@ opentelemetry-sdk>=1.29.0
 # route is silently shadowed by `/{name}` — skip with a message blaming the
 # `tests/utils` shadowing. They were therefore skipping ALWAYS, standalone
 # included, while reading as an environment quirk. Versions match
-# docker/backend/Dockerfile so the tests import the same tree production runs.
+# src/backend/requirements.txt so the tests import the same tree production runs.
 opentelemetry-exporter-otlp>=1.29.0
 opentelemetry-instrumentation-fastapi>=0.50b0
 opentelemetry-instrumentation-httpx>=0.50b0
@@ -75,7 +87,7 @@ alembic>=1.14.0
 # Backend deps reachable via unit-test transitive imports (#660). The
 # contributor command `uv pip install -r tests/requirements-test.txt` must
 # pull these so `tests/unit/` runs green out-of-the-box. Versions match the
-# floors set in docker/backend/Dockerfile.
+# floors set in src/backend/requirements.txt.
 pytz>=2024.1
 # Capped below 8.2: redis 8.2.0 (2026-11-23) breaks fakeredis 2.40.0 — every
 # `FakeRedis()` raises "'method_descriptor' object has no attribute
@@ -85,7 +97,7 @@ redis>=5.2.0,<8.2
 # Configurable database backend (#300). sqlalchemy is imported by db/engine.py,
 # db/tables.py and the migrated db/users.py pilot; psycopg2-binary is the
 # PostgreSQL driver exercised by the dual-backend pilot test (skipped when no
-# postgres is reachable). Versions match docker/backend/Dockerfile.
+# postgres is reachable). Versions match src/backend/requirements.txt.
 # Capped below 2.1: SQLAlchemy 2.1 (2026-09-24) resolves a bare `postgresql://`
 # URL to the psycopg (v3) driver, which neither this file nor the image ships —
 # the image pins 2.0.36, so an uncapped floor made CI run a stack prod never does.
@@ -102,13 +114,13 @@ python-magic>=0.4.27
 # idna: UTS-46 host canonicalisation in services/setup_url_display.py, which
 # tests/unit/test_ent127_setup_url.py imports directly. httpx pulls it in
 # transitively, but an undeclared direct import is exactly the dependency a
-# resolver change drops silently. Floor matches docker/backend/Dockerfile's
+# resolver change drops silently. Floor matches src/backend/requirements.txt's
 # exact pin. (trinity-enterprise#127)
 idna>=3.10
 slack_sdk[socket-mode]>=3.41.0
 slackify-markdown>=0.2.0
 twilio>=9.10.0
-# Floor matches docker/backend/Dockerfile's exact pin (trinity-enterprise#1124).
+# Floor matches src/backend/requirements.txt's exact pin (trinity-enterprise#1124).
 Pillow>=13.0.0
 tenacity>=9.0.0
 passlib[bcrypt]>=1.7.4
@@ -118,30 +130,31 @@ passlib[bcrypt]>=1.7.4
 bcrypt>=4.2.0,<5
 pydantic-settings>=2.0.0
 google-genai>=1.0.0
-# Exact, and equal to docker/backend/Dockerfile (ent#679): a floor here is
+# Exact, and equal to src/backend/requirements.txt (ent#679): a floor here is
 # how CI came to run 1.18.0 against a 1.2.1 image (trinity-enterprise#763).
 # Guarded by tests/unit/test_ent679_payments_pin_parity.py.
 payments-py==1.18.0
 # payments-py 1.18.0's own unconditional runtime dependency set, pinned here to
-# exactly what `docker/backend/Dockerfile` pins. Leaving them to pip is what
+# exactly what `src/backend/requirements.txt` pins. Leaving them to pip is what
 # turned this branch red: payments-py declares `pyjwt<3.0.0,>=2.9.0`, nothing in
 # this file constrained it, so CI resolved the newest release (2.15.1) against
 # an image pinning 2.14.0 — the SAME image-vs-CI divergence the exact
 # `payments-py` pin above exists to prevent, one layer down. The other twelve
 # were green only because the newest release still happened to equal the image
-# pin; the Dockerfile's "versions are the ones the test venv resolved" note was
+# pin; the image's "versions are the ones the test venv resolved" note was
 # true when written and expires the moment any of these publishes a release.
 #
-# Keep this block equal to the Dockerfile's, name for name and version for
+# Keep this block equal to the image manifest's, name for name and version for
 # version: `tests/unit/test_ent679_payments_pin_parity.py` asserts
 # image-pin == installed-version for every one of them, and the whole point of
 # that test is that CI exercises the SDK stack production ships (an import
 # failure in any one of them flips NEVERMINED_AVAILABLE to False and both
 # payment doors answer 501 with a green build). Bump both files together.
+# (pyjwt is part of this set too; it is pinned above with the backend's own
+# dependencies because it is the backend's JWT library, trinity-enterprise#1124.)
 a2a-sdk==0.3.26
 mcp==1.30.0
 python-socketio==5.14.3
-pyjwt==2.14.0
 jsonschema==4.26.0
 websocket-client==1.9.2
 helicone-helpers==1.2.1
@@ -174,7 +187,7 @@ pytest-asyncio==1.4.0
 # `hypothesis[zoneinfo]` declares tzdata as a floor for the same reason.
 tzdata>=2024.1
 # Python 3.13 removed the `audioop` stdlib module. The backend image pins the
-# replacement (docker/backend/Dockerfile: "audioop-lts; python_version >= '3.13'"),
+# replacement (src/backend/requirements.txt: audioop-lts; python_version >= "3.13"),
 # so VoIP mu-law transcoding works in production — but CI installs THIS file, not
 # the image, so without the same pin `tests/unit/test_voip_audio.py` skips at
 # collection on 3.13 and 7 codec tests silently stop running.
@@ -199,7 +212,7 @@ openpyxl==3.1.5
 reportlab==4.2.5
 
 # trinity-enterprise#1022 retrieval memory — local ONNX embeddings and the
-# vector math. EXACT pins, equal to docker/backend/Dockerfile; pinned by
+# vector math. EXACT pins, equal to src/backend/requirements.txt; pinned by
 # tests/unit/test_ent1022_retrieval_memory.py (the #1891 / ent#679 shape).
 fastembed==0.9.1
 onnxruntime==1.31.1

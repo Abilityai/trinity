@@ -11,13 +11,15 @@ agent: the hook identifies the turn by `TRINITY_EXECUTION_ID` in the claude
 process's launch environment, which the agent cannot change once it is running.
 The agent key's own reads start from the ledger instead (`running_share_people`,
 trinity-enterprise#875), so a header it omits or forges can only narrow them.
+One read is decided from the header, by id only: the acting turn's own row and
+the runs it started (`dependencies.acting_turn_reach`, #4173).
 
   owner    the person is the agent's owner or an admin, or the turn was started
            by something set up at owner tier (a schedule rates as its creator)
   share    anyone else, in one of two kinds:
              person   a person the agent is shared with
              visitor  a turn with no platform user: a channel (Slack, Telegram,
-                      WhatsApp), a public link, voice, a paid call
+                      WhatsApp), a public link, a paid call
   unknown  the execution does not exist, or belongs to another agent
 
 The shell (and running on Gemini/Codex, which no hook can scope) is owner tier,
@@ -42,6 +44,19 @@ the owner or an admin is `owner`, anyone else a shared `person`, never a
 visitor. Only that channel's email counts: a public-link turn shares
 `triggered_by="public"`, but its email is what the visitor typed, and reading
 it as an account would let a visitor claim the owner's tier.
+
+A room turn is rated the same way (trinity-enterprise#1392). The room stamps
+its row with the person whose post started the turn: `source_user_id` for a
+signed-in platform person, else the verified email of a Workspace participant
+(`source_channel="room"`). An agent's reply that wakes the next agent carries
+the same person, and an agent posting with its own key carries the person of
+the turn it is acting in. A room row that names nobody (the engine continuing
+an ask whose answerer is not seated) is a shared person with no account. A
+room turn is never a visitor: anyone in a room is someone the platform knows.
+
+A voice tool turn (the Agent Detail voice session and a phone call) runs under
+its own row, stamped with the person who started the call, and is rated as
+that person.
 
 Two more answers are `owner` with a kind, so the person stays on record
 (trinity-enterprise#1148):
@@ -77,6 +92,14 @@ no shell, no reads. A row with no link is rated as before. A delegated callee
 row also records its caller's turn (the turn its wake continues), but only a
 continuation trigger follows the link: a callee is rated by the delegation rule.
 
+An approval is not a continuation (trinity-enterprise#1437). When the agent's
+owner or an admin approves an action the agent proposed in a turn that cannot run
+it, the platform dispatches `approved_action`: a new turn whose row names the
+approver (`source_user_id`) and no link, so it is rated by `_person_tier` as
+theirs, like a turn they start. Nothing here rates a continuation above its
+origin. `owner_tier_person` is the approver check; the rule lives in
+`services/approver_run_service.py`.
+
 What tier a schedule's runs get, and why, has one home: `schedule_run_tier`
 (#4281). `turn_actor` reads its tier half, so the turn's rating and every
 schedule read agree. The cause is a separate, total function that the fences
@@ -87,7 +110,7 @@ import logging
 import unicodedata
 from typing import Callable, Dict, Iterable, NamedTuple, Optional, Tuple
 
-from config import PORTAL_SOURCE_CHANNEL
+from config import PORTAL_SOURCE_CHANNEL, ROOM_SOURCE_CHANNEL
 
 logger = logging.getLogger(__name__)
 
@@ -147,6 +170,12 @@ OWNER_CONFIGURED_TRIGGERS = frozenset({
 _NO_SCHEDULE_IDS = frozenset({"", "__manual__"})
 
 VISITOR_SHELL_KEY = "visitor_shell"
+
+# Surfaces whose `source_user_email` the platform wrote from a person it
+# authenticated, so the email may be read as an account: a Workspace thread and
+# a room (trinity-enterprise#1392). Every other row's email is what a visitor
+# typed or a channel reported.
+_PERSON_EMAIL_CHANNELS = frozenset({PORTAL_SOURCE_CHANNEL, ROOM_SOURCE_CHANNEL})
 
 
 def _user_tier(db, user_id, agent_name: str) -> str:
@@ -604,12 +633,13 @@ def schedule_read_fields(lookups, agent_name: str, schedule, *, show_creator: bo
 
 
 def _workspace_person(db, execution) -> Tuple[bool, Optional[int]]:
-    """`(is_workspace_turn, user id)` for a Workspace turn: the platform account
-    of the signed-in person it was stamped with, or None when that email has no
-    account (an email-only client the agent is shared with). Not a Workspace
-    turn → `(False, None)`; an unreadable lookup → no account, which rates the
-    turn as a shared person — never higher."""
-    if _field(execution, "source_channel") != PORTAL_SOURCE_CHANNEL:
+    """`(is_workspace_turn, user id)` for a Workspace turn or a room turn with
+    no `source_user_id`: the platform account of the person it was stamped
+    with, or None when that email has no account (an email-only client the
+    agent is shared with) or the row names nobody. Neither surface →
+    `(False, None)`; an unreadable lookup → no account, which rates the turn as
+    a shared person — never higher, and never a visitor."""
+    if _field(execution, "source_channel") not in _PERSON_EMAIL_CHANNELS:
         return False, None
     email = _field(execution, "source_user_email")
     if not isinstance(email, str) or "@" not in email:
@@ -715,6 +745,23 @@ def person_may_continue(db, agent_name: str, origin_execution_id: str,
         return mine == turn_actor(db, agent_name, origin_execution_id)
     except Exception:  # noqa: BLE001 - fail closed: an unreadable answer lifts nobody
         return False
+
+
+def owner_tier_person(db, agent_name: str, user_id) -> Optional[int]:
+    """`user_id` as an int when that person rates at owner tier on `agent_name`
+    now — the agent's owner or an admin, not a provider's `member` — and their
+    account is active; else None (trinity-enterprise#1437: whose approval may
+    run as their own turn). A deleted, suspended or unreadable account is None."""
+    person = _int_or_none(user_id)
+    if person is None:
+        return None
+    try:
+        user = db.get_user_by_id(person)
+        if not user or user.get("suspended_at"):
+            return None
+        return person if _person_tier(db, person, agent_name) == (OWNER, None, None) else None
+    except Exception:  # noqa: BLE001 - fail closed: an unreadable answer lifts nobody
+        return None
 
 
 def turn_actor(db, agent_name: str, execution_id: Optional[str] = None, *,
@@ -921,6 +968,23 @@ def _is_the_owners_own(acting: Tuple[str, Optional[str], Optional[int]]) -> bool
     decides again there (trinity-enterprise#1148)."""
     tier, kind, person = acting[0], acting[1], acting[2]
     return tier == OWNER and not (kind in (MEMBER, DELEGATED) and person)
+
+
+def turn_origin_is_unnamed_person(db, principal) -> bool:
+    """Whether this caller acts in a turn for a person who has no account
+    (trinity-enterprise#1392).
+
+    `turn_origin_user_id` answers None for such a turn, as it does for a
+    visitor's. A producer whose row carries nothing but that id would then be
+    rated a visitor, which `visitor_shell` may give the shell, where the turn
+    that dispatched it has none. Such a producer asks this first and refuses."""
+    acting = acting_turn(db, principal)
+    return (
+        acting is not None
+        and not _is_the_owners_own(acting)
+        and acting[1] == PERSON
+        and not acting[2]
+    )
 
 
 def turn_origin_execution_id(db, principal) -> Optional[str]:

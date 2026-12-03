@@ -43,9 +43,11 @@ updates:
           - patch
           - minor
 
-  # Backend (FastAPI). Trinity's existing Dependabot guidance (referenced in
-  # the security report's supply_chain_summary note) flows through PR #793 —
-  # this entry continues that cadence.
+  # Backend image (trinity-enterprise#1124): reads src/backend/requirements.txt,
+  # the exact pins docker/backend/Dockerfile installs. Version updates read the
+  # manifest on `dev` (target-branch), so they start once the file is on dev.
+  # A bump to a package that tests/requirements-test.txt also pins exactly
+  # needs the same edit there by hand; the parity tests stay red until it lands.
   - package-ecosystem: pip
     directory: /src/backend
     target-branch: dev
@@ -55,10 +57,56 @@ updates:
       - dependencies
       - backend
     groups:
+      # Sets that must move together (src/backend/requirements.txt says why).
+      crypto-grpc:
+        patterns: ["cryptography", "grpcio"]
+      opentelemetry:
+        patterns: ["opentelemetry-*"]
+      retrieval-memory:
+        patterns: ["fastembed", "onnxruntime", "numpy", "tokenizers", "huggingface-hub"]
+      payments:
+        patterns: ["payments-py", "a2a-sdk", "mcp", "python-socketio", "pyjwt", "jsonschema",
+                   "websocket-client", "helicone-helpers", "black", "mkdocs", "mkdocs-material",
+                   "mkdocstrings", "mike", "pytest-asyncio"]
+      # Pinned exactly in tests/requirements-test.txt too: the bump needs a hand edit there.
+      test-parity:
+        patterns: ["python-multipart", "python-jose", "openpyxl", "reportlab"]
       patch-and-minor:
-        update-types:
-          - patch
-          - minor
+        update-types: [patch, minor]
+        exclude-patterns: ["python-multipart", "python-jose", "openpyxl", "reportlab", "cryptography", "grpcio", "opentelemetry-*", "fastembed", "onnxruntime",
+                           "numpy", "tokenizers", "huggingface-hub", "payments-py", "a2a-sdk", "mcp",
+                           "python-socketio", "pyjwt", "jsonschema", "websocket-client",
+                           "helicone-helpers", "black", "mkdocs", "mkdocs-material", "mkdocstrings",
+                           "mike", "pytest-asyncio", "fastapi", "sqlalchemy", "apscheduler"]
+    ignore:
+      # Versions payments-py 1.18.0's Requires-Dist forbids, so pip could never
+      # install them next to it. Raise each bound together with payments-py.
+      - dependency-name: "python-socketio"   # ==5.14.3
+        versions: [">5.14.3"]
+      - dependency-name: "a2a-sdk"           # <0.4.0
+        versions: [">=0.4.0"]
+      - dependency-name: "mcp"               # <2.0.0
+        versions: [">=2.0.0"]
+      - dependency-name: "mkdocstrings"      # <0.30.0
+        versions: [">=0.30.0"]
+      - dependency-name: "black"             # <27.0.0
+        versions: [">=27.0.0"]
+      - dependency-name: "helicone-helpers"  # <2.0.0
+        versions: [">=2.0.0"]
+      - dependency-name: "jsonschema"        # <5.0.0
+        versions: [">=5.0.0"]
+      - dependency-name: "mike"              # <3.0.0
+        versions: [">=3.0.0"]
+      - dependency-name: "mkdocs"            # <2.0.0
+        versions: [">=2.0.0"]
+      - dependency-name: "mkdocs-material"   # <10.0.0
+        versions: [">=10.0.0"]
+      - dependency-name: "pyjwt"             # <3.0.0
+        versions: [">=3.0.0"]
+      - dependency-name: "pytest-asyncio"    # <2.0.0
+        versions: [">=2.0.0"]
+      - dependency-name: "websocket-client"  # <2.0.0
+        versions: [">=2.0.0"]
 
   # Agent image (#3106): the exact pins in agent-image-requirements.txt only
   # move by a deliberate bump, so this is their only bump channel — without it

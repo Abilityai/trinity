@@ -381,7 +381,7 @@ import {
   widgetById,
   widgetIdFromKey,
 } from '@/utils/gridWidgets'
-import { zoneAt, firstLoadLayout, firstLoadFit, firstLoadBoard, firstViewObstacles, orgMeta } from '@/utils/gridOrg'
+import { zoneAt, firstLoadLayout, firstLoadView, firstLoadBoard, firstViewObstacles, orgMeta, orgChartBoard, hasOwnDepartment } from '@/utils/gridOrg'
 import { useFirstRunStore } from '@/stores/firstRun'
 import { CORE_AGENT_ROLES, coreAgentOrder } from '@/utils/firstSession'
 import { useOrgOverlay } from '@/composables/useOrgOverlay'
@@ -595,8 +595,12 @@ function arrangeFirstLoad(widgetKeys) {
   const roster = unfilteredAgents.value
   const meta = orgMeta(roster)
   const core = coreAgentOrder(firstRunStore.coreAgents)
+  const obstacles = overlayObstacles(boardCanvas.w, boardCanvas.h)
+  // trinity-enterprise#1453: a built system (a department beside headquarters)
+  // opens as its org chart, read from the reporting lines.
+  if (hasOwnDepartment(roster)) return orgChartBoard(roster, widgetKeys, meta, core, boardCanvas.w, boardCanvas.h, { obstacles })
   const build = (tileCols) => firstLoadLayout(roster, widgetKeys, meta, core, { tileCols })
-  return firstLoadBoard(build, boardCanvas.w, boardCanvas.h, { obstacles: overlayObstacles(boardCanvas.w, boardCanvas.h) })
+  return firstLoadBoard(build, boardCanvas.w, boardCanvas.h, { obstacles }, roster)
 }
 const waitForInstallKind = () => null
 let heldForInstallKind = false
@@ -1184,7 +1188,25 @@ function refresh() {
   gridStore.forceRefresh([...visibleNames.value])
 }
 
-defineExpose({ tidyUp, resetToDefault, refresh, fitView })
+// trinity-enterprise#1453: "Arrange as org chart" — the org chart for the
+// current agents and this canvas, saved as the person's layout (a gesture,
+// like Tidy up), then framed as on first load.
+function arrangeOrgChart() {
+  const roster = unfilteredAgents.value
+  const w = canvasW.value
+  const h = canvasH.value
+  const obstacles = overlayObstacles(w, h)
+  gridStore.applyLayout(orgChartBoard(roster, gridStore.activeWidgetKeys, orgMeta(roster), coreAgentOrder(firstRunStore.coreAgents), w, h, { obstacles }))
+  nextTick(() => {
+    if (!w || !h) return fitView()
+    const f = firstLoadView(layout.value, roster, w, h, { obstacles })
+    vz.value = f.z
+    vtx.value = f.tx
+    vty.value = f.ty
+  })
+}
+
+defineExpose({ tidyUp, resetToDefault, refresh, fitView, arrangeOrgChart })
 
 // --- lifecycle ---
 let resizeObserver = null
@@ -1225,8 +1247,9 @@ function overlayObstacles(vw, vh) {
 // person pans or zooms. A saved layout is never re-fitted here.
 function fitIfAutomatic() {
   if (!gridStore.layoutIsAuto || viewTouched || !canvasW.value || !canvasH.value) return
-  // The whole board, placed from the top-left, clear of the canvas controls.
-  const f = firstLoadFit(layout.value, canvasW.value, canvasH.value, { obstacles: overlayObstacles(canvasW.value, canvasH.value) })
+  // The whole board, placed from the top-left, clear of the canvas controls;
+  // on the org chart (ent#1453) the person's agents, the info tiles a scroll below.
+  const f = firstLoadView(layout.value, unfilteredAgents.value, canvasW.value, canvasH.value, { obstacles: overlayObstacles(canvasW.value, canvasH.value) })
   vz.value = f.z
   vtx.value = f.tx
   vty.value = f.ty

@@ -394,6 +394,16 @@ the text rather than silently attributing its work. Failure is stated
 ("Didn't finish — <status>"), never a silent vanish, and success detail is capped at
 `_MAX_REPORT_CHARS`.
 
+**An approval's run (trinity-enterprise#1437).** The turn an owner's approval starts
+(`approved_action`) carries no channel stamp — a stamp would rate it as the shared
+person it serves — so it never reaches this leg through `report_completion`.
+`approver_run_service` names the chat itself and posts through
+`deliver_to_workspace_chat`, which first checks the chat is that agent's and that
+person's own (`get_portal_session(chat_id, agent, email)`), then writes through
+`_resolve_portal` (same recipient check, body, marker, in-flight wait and session
+touch; `body=` carries the caller's own words). The caller keeps it once with its own
+claim, not `effect_guard`: there is no stamped row to key it on.
+
 **A failure never posts the row's error (#4482)** — on any leg (Workspace, Slack,
 Telegram). The error is the operator's diagnosis: the subscription walk trail names
 subscriptions and the auth message carries operator guidance. `person_safe_failure`
