@@ -37,6 +37,7 @@ from services.template_service import (
 from services.docker_service import get_agent_container
 from services.docker_utils import container_stop, container_start, agent_volume_labels
 from utils.helpers import sanitize_agent_name
+from utils.template_runtime import template_runtime
 from utils.log_masking import masked_traceback
 from dependencies import agent_may_reach
 from services.settings_service import get_agent_quota_for_role
@@ -1457,15 +1458,9 @@ async def deploy_local_agent_logic(
         verified = manifest_entries is not None
 
         # 10. Create agent
-        # Extract runtime config from template
-        runtime_config = template_data.get("runtime", {})
-        runtime_type = None
-        runtime_model = None
-        if isinstance(runtime_config, dict):
-            runtime_type = runtime_config.get("type")
-            runtime_model = runtime_config.get("model")
-        elif isinstance(runtime_config, str):
-            runtime_type = runtime_config
+        # The template's runtime, through the one reader every create path
+        # uses (#4723). The `local:` create below reads the same block again.
+        runtime_type, runtime_model = template_runtime(template_data)
 
         agent_config = AgentConfig(
             name=version_name,
