@@ -12,7 +12,7 @@ No. Credential files — `.env`, `.mcp.json`, key and certificate files, SSH and
 
 ## Can someone I share an agent with get it to do what they can't do themselves?
 
-No. An agent acts for whoever is chatting with it, and Trinity holds it to that person's limits for their turn, decided from the execution record. For a person the agent is shared with, the agent's file tools reach only the paths that person could open in the Files tab, it gets no shell, it cannot set up schedules, loops or reminders for them or create agents, and its key reads only their executions. Gemini CLI and Codex agents cannot enforce this inside the run, so they refuse a shared person's message outright. Channel and public-link visitors get the shell only while the owner's **Channel and public visitors may run commands** switch is on. See [Agent Sharing](../sharing-and-access/agent-sharing.md#what-the-agent-does-for-someone-you-share-it-with).
+No. An agent acts for whoever is chatting with it, and Trinity holds it to that person's limits for their turn, decided from the execution record. For a person the agent is shared with, the agent's file tools reach only the paths that person could open in the Files tab, it gets no shell, it cannot set up schedules, loops or reminders for them or create agents, and its key reads only their executions. Gemini CLI, Codex and OpenCode agents cannot enforce this inside the run, so they refuse a shared person's message outright. Channel and public-link visitors get the shell only while the owner's **Channel and public visitors may run commands** switch is on. See [Agent Sharing](../sharing-and-access/agent-sharing.md#what-the-agent-does-for-someone-you-share-it-with).
 
 ## Can an agent reach the platform database or Redis?
 
