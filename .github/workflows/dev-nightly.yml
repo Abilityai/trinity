@@ -140,17 +140,24 @@ jobs:
           echo "ADMIN_PASSWORD=$PASS" >> "$GITHUB_ENV"
 
       - name: Run the live suite on dev
-        # The stack boot and the pytest selection mirror integration-nightly.yml;
-        # only the subject differs (dev itself, one side, absolute failures).
+        # The subject is dev itself, one side, absolute failures. So a test that
+        # cannot pass on this job's own stack is red every night (#4620), and
+        # the stack holds NO provider credential, the shape journey-smoke.yml
+        # uses: `.env.example` ships the key empty and nothing here fills it.
+        #   - A keyed journey skips on such a stack with its audited reason. With
+        #     a key that is present and invalid it runs and fails: its gate
+        #     (#2812) asks the instance and cannot see a placeholder.
+        #   - A `requires_model` test fails at the provider preflight (#2889) on
+        #     any stack that cannot run a turn, so the selection leaves it out.
+        # Both groups belong to a job that holds a real credential. Pinned by
+        # tests/unit/test_4620_nightly_without_model.py.
         env:
-          ANTHROPIC_API_KEY: placeholder
           TRINITY_API_URL: http://localhost:8000
           TRINITY_TEST_CLEANUP_SWEEP: '1'
         run: |
           set -uo pipefail
           cp .env.example .env
           echo "ADMIN_PASSWORD=$ADMIN_PASSWORD" >> .env
-          echo "ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY" >> .env
           echo "SECRET_KEY=$(openssl rand -hex 32)" >> .env
           echo "TRINITY_DEFAULT_SYSTEM_MANIFEST=disabled" >> .env
           ./scripts/deploy/start.sh
@@ -164,7 +171,7 @@ jobs:
             docker compose down -v --remove-orphans || true
             exit 1
           fi
-          ( cd tests && python -m pytest -m "not slow" \
+          ( cd tests && python -m pytest -m "not slow and not requires_model" \
               --ignore=unit \
               --continue-on-collection-errors \
               --timeout=300 --timeout-method=signal \

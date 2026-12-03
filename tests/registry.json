@@ -10606,6 +10606,17 @@
         "github"
       ],
       "description": "Use-time git token for agent containers: wants_broker truth table; tri-state coverage including a slow provider; the recreate matcher asks for a recreate only when the mode changes; the token route serves the calling agent's own broker-mode container, refuses a person and another agent's key, and never returns a PAT; the real credential helper script against a local HTTP server uses the route first, continues on 204 only, and gives no credential on 503/403/500/unreachable; the gh wrapper fetches per call; startup.sh treats the flag as credentialed with no network call and ignores a stale .env PAT; PAT rotation skips broker containers; AST pin that coverage reaches both env writers and the matcher. Mutation: 12 mutations, each turns a named test red."
+    },
+    {
+      "file": "unit/test_4620_nightly_without_model.py",
+      "feature": "#4620",
+      "added": "2026-12-03",
+      "categories": [
+        "ci",
+        "unit",
+        "reliability"
+      ],
+      "description": "#4620: dev-nightly's live job reports absolute failures, so it boots its stack with no provider credential and leaves out what cannot pass there. The job's -m expression is evaluated by pytest's own parser: a requires_model test is not run (alone or beside another marker), everything else and the slow-tier exclusion are unchanged, and the marker named is the one the provider preflight keys on. The .env the suite step boots from (.env.example plus the lines the step appends) carries no model credential by start.sh's own pattern, and no provider credential is named in the workflow, job or step environment, so a keyed journey skips with its audited reason and does not run against a placeholder key."
     }
   ]
 }
