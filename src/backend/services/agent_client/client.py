@@ -519,8 +519,8 @@ class AgentClient:
         execution_log = result.get("execution_log")
 
         # Context usage
-        # NOTE: cache_creation_tokens and cache_read_tokens are SUBSETS of input_tokens
-        # for billing purposes, NOT additional tokens. Do NOT sum them.
+        # NOTE: the agent server already sums cache_read and cache_creation into
+        # input_tokens (full prompt size), so do NOT add them again here.
         context_used = session_data.get("context_tokens") or metadata.get("input_tokens", 0)
         context_max = session_data.get("context_window") or metadata.get("context_window") or DEFAULT_CONTEXT_WINDOW
         context_percent = round(context_used / max(context_max, 1) * 100, 1)
