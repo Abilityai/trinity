@@ -198,7 +198,7 @@ The one admin-declared relaxation of the A2A address rules (`services/a2a_truste
 - **Old images.** A share holder's write, delete or mkdir is refused with `agent_restart_required` until the agent runs an image whose router carries `_walk_dir_nofollow` (probed like ent#819's read probe, cached per container + image). Agent keys pass and their audit row carries `unverified_image: true`.
 - **Hard links.** Below the owner tier, download/preview refuse a file whose link count (`X-File-Nlink`, sent by the agent server) is above 1 (`hardlinked_file`): a second name for a credential is invisible to every path pattern. A pre-#820 image sends no count and is served as before.
 - **Audit.** One `agent_files` row per write / delete / mkdir (`file_write`, `file_delete`, `file_mkdir`), every caller; tier refusals are `authorization` rows (`file_*_refused`).
-- **The agent's own tools (ent#926).** A shared person's turn is held to the same policy by the turn-tier hook and gets no shell; Gemini and Codex refuse such a turn (§5g). A turn rated `owner` under the delegation rule or a registered provider (trinity-enterprise#1148) is not such a turn. `/app` is owned by the agent user, so the image probe reads a file an owner-tier turn could rewrite (pre-existing).
+- **The agent's own tools (ent#926).** A shared person's turn is held to the same policy by the turn-tier hook and gets no shell; Gemini, Codex and OpenCode refuse such a turn (§5g). A turn rated `owner` under the delegation rule or a registered provider (trinity-enterprise#1148) is not such a turn. `/app` is owned by the agent user, so the image probe reads a file an owner-tier turn could rewrite (pre-existing).
 
 ### 6. System Agent
 

@@ -216,14 +216,20 @@ def test_the_scan_sees_each_way_a_route_can_start_a_runtime(source):
 def test_every_route_into_a_runtime_passes_the_turns_execution_id():
     """The gate asks nothing about a call with no execution id, so a route that
     left it out would run every turn unasked."""
-    sites, missing = [], []
+    sites, missing, constant = [], [], []
     for path, tree in _trees():
         for call in _runtime_calls(tree):
             where = f"{path.relative_to(AGENT_SERVER)}:{call.lineno}"
             sites.append(where)
-            if "execution_id" not in {kw.arg for kw in call.keywords}:
+            passed = [kw.value for kw in call.keywords if kw.arg == "execution_id"]
+            if not passed:
                 missing.append(where)
+            # The keyword being present is not the id being passed: `execution_id=None`
+            # reads the same to the check above and the gate then asks about nobody.
+            elif isinstance(passed[0], ast.Constant):
+                constant.append(where)
     assert not missing, f"runtime started without the turn's execution id: {missing}"
+    assert not constant, f"runtime started with a constant in place of the turn's execution id: {constant}"
     # The sync chat, the task push, a pull-mode claim, and the async result callback.
     assert {s.split(":")[0] for s in sites} == {"routers/chat.py", "services/pull_worker.py",
                                                "services/result_callback.py"}, sites

@@ -64,7 +64,7 @@ When a Trinity user who is logged in opens a public chat link, a **history dropd
 - Anonymous sessions have no cross-session continuity.
 - A link whose stored expiry cannot be read (a value written before validation existed) is treated as already expired: visitors get the expired notice and the owner's list shows it as expired, so it can be fixed or deleted.
 - Per-user memory requires email verification to be enabled.
-- A visitor's conversation runs with the limits the owner set for channel and public visitors. On a Gemini CLI or Codex agent whose owner turned off **Channel and public visitors may run commands**, visitors are told *This agent isn't taking conversations from public links right now. Please contact its owner.* (a `403` on the direct chat call). See [Agent Guardrails → Visitors and the Shell](../agents/agent-guardrails.md#visitors-and-the-shell).
+- A visitor's conversation runs with the limits the owner set for channel and public visitors. On a Gemini CLI, Codex or OpenCode agent whose owner turned off **Channel and public visitors may run commands**, visitors are told *This agent isn't taking conversations from public links right now. Please contact its owner.* (a `403` on the direct chat call). See [Agent Guardrails → Visitors and the Shell](../agents/agent-guardrails.md#visitors-and-the-shell).
 
 ## See Also
 
