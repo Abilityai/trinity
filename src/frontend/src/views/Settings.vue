@@ -209,6 +209,10 @@
                The panel fetches the gated enterprise endpoint itself. -->
           <ActivationFunnelPanel v-if="activeTab === 'activation'" />
 
+          <!-- ent#1420 — Private access: make a self-serve instance private, or reopen it.
+               Renders nothing on any other instance. -->
+          <PrivateAccessPanel v-if="activeTab === 'general'" />
+
           <!-- ent#581 — Re-run setup: reopens the first-run overlay the same
                way `?onboarding=1` does, so a skipped step is recoverable. -->
           <div v-if="activeTab === 'general'" class="mb-6">
@@ -512,7 +516,7 @@
                     Secure-by-default. When on, newly created agents require a verified email on
                     incoming DMs / public chat / shared access. Applies to <strong>new agents
                     only</strong> — existing agents keep their current setting, and owners can
-                    override per agent in the agent's Channels tab.
+                    override per agent in the agent's Settings › Channels.
                   </p>
                 </div>
 
@@ -1311,7 +1315,7 @@
                     <p><strong>5.</strong> Subscribe to events: <code class="px-1 py-0.5 bg-gray-200 dark:bg-gray-600 rounded text-xs">message.im</code>, <code class="px-1 py-0.5 bg-gray-200 dark:bg-gray-600 rounded text-xs">app_mention</code></p>
                     <p><strong>6.</strong> Add OAuth Redirect URL: <code class="px-1 py-0.5 bg-gray-200 dark:bg-gray-600 rounded text-xs break-all">https://YOUR_DOMAIN/api/public/slack/oauth/callback</code></p>
                     <p><strong>7.</strong> Click <strong>Connect</strong> above to start receiving messages</p>
-                    <p><strong>8.</strong> Install the app to your workspace, then bind agents to channels from each agent's Channels tab</p>
+                    <p><strong>8.</strong> Install the app to your workspace, then bind agents to channels from each agent's Settings › Channels</p>
                   </div>
                 </details>
               </div>
@@ -2373,6 +2377,7 @@ import McpKeysTab from '../components/settings/McpKeysTab.vue'
 import SubscriptionsPanel from '../components/settings/SubscriptionsPanel.vue'
 import UserGitHubPatPanel from '../components/settings/UserGitHubPatPanel.vue'
 import ChangePasswordPanel from '../components/settings/ChangePasswordPanel.vue'
+import PrivateAccessPanel from '../components/privateAccess/PrivateAccessPanel.vue'
 import AgentPermissionsMatrix from '../components/AgentPermissionsMatrix.vue'
 import SkillSourcesPanel from '../components/SkillSourcesPanel.vue'
 import SkillManagersPanel from '../components/SkillManagersPanel.vue'
@@ -2769,7 +2774,9 @@ const adminEmailCurrent = computed(() => {
 })
 
 // Platform default model (#831)
-const platformDefaultModelValue = ref('claude-sonnet-4-6')
+// Until the saved value loads, the catalog's recommended entry — the backend's
+// code default (#4757), so the two cannot drift.
+const platformDefaultModelValue = ref(MODEL_CATALOG.find((m) => m.recommended)?.id || '')
 // Admin fleet-default dropdown options — the catalog filtered to models an admin
 // may set as the platform default. Haiku is deliberately excluded (#1080). Order
 // follows the catalog; "(recommended)" rides the `recommended` flag in the template.

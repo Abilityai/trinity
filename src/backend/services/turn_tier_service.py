@@ -17,13 +17,14 @@ trinity-enterprise#875), so a header it omits or forges can only narrow them.
   share    anyone else, in one of two kinds:
              person   a person the agent is shared with
              visitor  a turn with no platform user: a channel (Slack, Telegram,
-                      WhatsApp), a public link, voice, a paid call
+                      WhatsApp), a public link, a paid call
   unknown  the execution does not exist, or belongs to another agent
 
 The shell (and running on Gemini/Codex, which no hook can scope) is owner tier,
 with one owner-controlled exception: visitors, by the per-agent guardrail
-`visitor_shell` (default on, so channel agents keep working). A shared person's
-turn never gets it (ruling 2026-10-19).
+`visitor_shell` (default on, so channel agents keep working; off while the
+setting cannot be read, trinity-enterprise#978). A shared person's turn never
+gets it (ruling 2026-10-19).
 
 A schedule run carries no `source_user_id`: the person behind it is the
 schedule's creator (`agent_schedules.owner_id`). A share holder may create a
@@ -41,6 +42,19 @@ the owner or an admin is `owner`, anyone else a shared `person`, never a
 visitor. Only that channel's email counts: a public-link turn shares
 `triggered_by="public"`, but its email is what the visitor typed, and reading
 it as an account would let a visitor claim the owner's tier.
+
+A room turn is rated the same way (trinity-enterprise#1392). The room stamps
+its row with the person whose post started the turn: `source_user_id` for a
+signed-in platform person, else the verified email of a Workspace participant
+(`source_channel="room"`). An agent's reply that wakes the next agent carries
+the same person, and an agent posting with its own key carries the person of
+the turn it is acting in. A room row that names nobody (the engine continuing
+an ask whose answerer is not seated) is a shared person with no account. A
+room turn is never a visitor: anyone in a room is someone the platform knows.
+
+A voice tool turn (the Agent Detail voice session and a phone call) runs under
+its own row, stamped with the person who started the call, and is rated as
+that person.
 
 Two more answers are `owner` with a kind, so the person stays on record
 (trinity-enterprise#1148):
@@ -86,7 +100,7 @@ import logging
 import unicodedata
 from typing import Callable, Dict, Iterable, NamedTuple, Optional, Tuple
 
-from config import PORTAL_SOURCE_CHANNEL
+from config import PORTAL_SOURCE_CHANNEL, ROOM_SOURCE_CHANNEL
 
 logger = logging.getLogger(__name__)
 
@@ -146,6 +160,12 @@ OWNER_CONFIGURED_TRIGGERS = frozenset({
 _NO_SCHEDULE_IDS = frozenset({"", "__manual__"})
 
 VISITOR_SHELL_KEY = "visitor_shell"
+
+# Surfaces whose `source_user_email` the platform wrote from a person it
+# authenticated, so the email may be read as an account: a Workspace thread and
+# a room (trinity-enterprise#1392). Every other row's email is what a visitor
+# typed or a channel reported.
+_PERSON_EMAIL_CHANNELS = frozenset({PORTAL_SOURCE_CHANNEL, ROOM_SOURCE_CHANNEL})
 
 
 def _user_tier(db, user_id, agent_name: str) -> str:
@@ -560,6 +580,15 @@ RUNS_AS_MESSAGES = {
 }
 
 
+# Why an agent key's read is narrowed (`X-Trinity-Read-Narrowed`,
+# trinity-enterprise#978). Codes only; the wording lives with the MCP tools
+# that show it (`src/mcp-server/src/read-narrowing.ts`, parity-tested).
+READ_NARROWED_TURN_PERSON = "turn_person"      # the key's own turn is a person's or a visitor's
+READ_NARROWED_RUNNING_TURN = "running_turn"    # a share-tier turn running on the agent narrows this one
+READ_NARROWED_UNVERIFIED = "unverified"        # the turn or the running turns could not be checked
+READ_NARROWED_CODES = (READ_NARROWED_TURN_PERSON, READ_NARROWED_RUNNING_TURN, READ_NARROWED_UNVERIFIED)
+
+
 def schedule_read_fields(lookups, agent_name: str, schedule, *, show_creator: bool,
                          viewer_id) -> Dict:
     """The run-tier fields of a schedule read: `runs_as`, `runs_as_reason`,
@@ -594,12 +623,13 @@ def schedule_read_fields(lookups, agent_name: str, schedule, *, show_creator: bo
 
 
 def _workspace_person(db, execution) -> Tuple[bool, Optional[int]]:
-    """`(is_workspace_turn, user id)` for a Workspace turn: the platform account
-    of the signed-in person it was stamped with, or None when that email has no
-    account (an email-only client the agent is shared with). Not a Workspace
-    turn → `(False, None)`; an unreadable lookup → no account, which rates the
-    turn as a shared person — never higher."""
-    if _field(execution, "source_channel") != PORTAL_SOURCE_CHANNEL:
+    """`(is_workspace_turn, user id)` for a Workspace turn or a room turn with
+    no `source_user_id`: the platform account of the person it was stamped
+    with, or None when that email has no account (an email-only client the
+    agent is shared with) or the row names nobody. Neither surface →
+    `(False, None)`; an unreadable lookup → no account, which rates the turn as
+    a shared person — never higher, and never a visitor."""
+    if _field(execution, "source_channel") not in _PERSON_EMAIL_CHANNELS:
         return False, None
     email = _field(execution, "source_user_email")
     if not isinstance(email, str) or "@" not in email:
@@ -803,13 +833,33 @@ def running_share_people(db, agent_name: str) -> set:
     return people
 
 
+def _visitor_shell_unreadable(agent_name: str, reason: str) -> bool:
+    logger.warning(f"event=visitor_shell_unreadable agent={agent_name} reason={reason} "
+                   f"shell=off")
+    return False
+
+
 def visitor_shell_allowed(db, agent_name: str) -> bool:
-    """The owner's choice for channel and public-link visitors (default on)."""
+    """The owner's choice for channel and public-link visitors (default on).
+
+    A setting that cannot be read turns the shell off for that turn (ruling
+    2026-11-25, trinity-enterprise#978): the read raising, a stored value that
+    is not JSON or not an object, or a `visitor_shell` that is not true or
+    false (the route writes booleans only). Logged, so an owner can find why a
+    channel agent lost its shell. A setting that is simply not there keeps the
+    default, so channel agents keep working."""
     try:
-        value = (db.get_guardrails_config(agent_name) or {}).get(VISITOR_SHELL_KEY, True)
-    except Exception:  # noqa: BLE001 - an unreadable setting keeps the default
-        value = True
-    return value is not False
+        config = db.get_guardrails_config(agent_name, strict=True)
+    except Exception as exc:  # noqa: BLE001 - unreadable: fail closed
+        return _visitor_shell_unreadable(agent_name, type(exc).__name__)
+    if config is None:
+        return True
+    if not isinstance(config, dict):
+        return _visitor_shell_unreadable(agent_name, "not_an_object")
+    value = config.get(VISITOR_SHELL_KEY, True)
+    if not isinstance(value, bool):
+        return _visitor_shell_unreadable(agent_name, "not_a_boolean")
+    return value
 
 
 def shell_allowed(db, agent_name: str, tier: str, kind: Optional[str]) -> bool:
@@ -891,6 +941,23 @@ def _is_the_owners_own(acting: Tuple[str, Optional[str], Optional[int]]) -> bool
     decides again there (trinity-enterprise#1148)."""
     tier, kind, person = acting[0], acting[1], acting[2]
     return tier == OWNER and not (kind in (MEMBER, DELEGATED) and person)
+
+
+def turn_origin_is_unnamed_person(db, principal) -> bool:
+    """Whether this caller acts in a turn for a person who has no account
+    (trinity-enterprise#1392).
+
+    `turn_origin_user_id` answers None for such a turn, as it does for a
+    visitor's. A producer whose row carries nothing but that id would then be
+    rated a visitor, which `visitor_shell` may give the shell, where the turn
+    that dispatched it has none. Such a producer asks this first and refuses."""
+    acting = acting_turn(db, principal)
+    return (
+        acting is not None
+        and not _is_the_owners_own(acting)
+        and acting[1] == PERSON
+        and not acting[2]
+    )
 
 
 def turn_origin_execution_id(db, principal) -> Optional[str]:

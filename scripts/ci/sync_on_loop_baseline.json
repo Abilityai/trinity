@@ -1,6 +1,6 @@
 {
   "_comment": "Blocking calls written directly inside `async def`, per file (#4674). May only shrink. Regenerate: python scripts/ci/check_sync_on_loop.py --write",
-  "total": 1919,
+  "total": 1912,
   "files": {
     "src/backend/adapters/message_router.py": 19,
     "src/backend/adapters/slack_adapter.py": 17,
@@ -71,7 +71,7 @@
     "src/backend/routers/settings/flags.py": 2,
     "src/backend/routers/settings/generic.py": 5,
     "src/backend/routers/settings/integrations.py": 15,
-    "src/backend/routers/settings/mcp_url.py": 9,
+    "src/backend/routers/settings/mcp_url.py": 7,
     "src/backend/routers/settings/ops.py": 3,
     "src/backend/routers/settings/provider_keys.py": 2,
     "src/backend/routers/settings/retention.py": 1,
@@ -118,7 +118,6 @@
     "src/backend/services/audit_retention_service.py": 1,
     "src/backend/services/backlog_service.py": 12,
     "src/backend/services/brain_orb_postprocess.py": 1,
-    "src/backend/services/caller_wake_service.py": 4,
     "src/backend/services/canary_service.py": 2,
     "src/backend/services/capacity_manager.py": 6,
     "src/backend/services/channel_completion_report.py": 2,
@@ -141,7 +140,6 @@
     "src/backend/services/git_service/sync.py": 7,
     "src/backend/services/git_service/token_scrub.py": 1,
     "src/backend/services/github_pat_propagation_service.py": 6,
-    "src/backend/services/heartbeat_service.py": 1,
     "src/backend/services/idempotency_service.py": 9,
     "src/backend/services/loop_service.py": 34,
     "src/backend/services/mcp_auth_service.py": 4,

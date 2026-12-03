@@ -43,7 +43,7 @@ Related: [public-channel-model.md](public-channel-model.md) (#894, the middle ru
 
 ```
   explicit choice   →   the agent's public_channel_model (#894)   →   the platform default
-   (the dropdown)          (set by the owner, Channels tab)            (#831, execute_task)
+   (the dropdown)          (set by the owner, Settings › Channels)            (#831, execute_task)
 ```
 
 `None` means **inherit**, all the way down — the shape the #894 plumbing already uses
@@ -192,7 +192,7 @@ like `claude-sonnet-4-6[1m]` are in legitimate circulation, so the resolver is
 
 ```
   Workspace composer (platform user, Claude runtime, control rendered)
-        │  BaseSelect:  "" = Agent's default (Sonnet 4.6) | <curated id>
+        │  BaseSelect:  "" = Agent's default (Sonnet 5.5) | <curated id>
         ▼
   POST /client-portal/agents/{n}/chat[/stream]        body.model
         │  ① (body.model or "").strip() or None   ← BEFORE validation, or "" 422s

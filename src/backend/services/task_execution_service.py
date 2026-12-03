@@ -244,6 +244,8 @@ from .execution_classification import (  # noqa: F401
     _salvage_attempt_cost,
     classify_switch_failure,
     detect_unresolved_slash_command,
+    is_turn_check_unavailable_response,
+    is_turn_refusal,
 )
 
 
@@ -288,6 +290,10 @@ _AUTO_RETRY_MAX_TIMEOUT_S = 300.0
 # applied identically to the first dispatch and to every retry (#2789) — the
 # retries used to collapse the two onto the same instant.
 _AGENT_HTTP_SLACK_S = 10.0
+
+# #2887: appended to the error of a timeout the BACKEND declared (its HTTP read
+# gave up), so the row can be told from one the agent declared with its own 504.
+BACKEND_TIMEOUT_NOTE = " (the agent had not answered; ended by the platform)"
 
 
 
@@ -3198,15 +3204,40 @@ class TaskExecutionService:
         # Claude processes from accumulating. Best-effort — watchdog is safety net.
         await terminate_execution_on_agent(agent_name, execution_id)
 
+        # #2887: this terminal is the BACKEND's — its HTTP read gave up before
+        # the agent answered. Say so on the row: the agent's own 504 carries
+        # the same first sentence, and without the note the two cannot be told
+        # apart afterwards. Appended, so every reader keyed on the sentence
+        # ("Task execution timed out after N seconds") still matches.
+        # `is`, not `==`: the `@dataclass` on this fieldless str-Enum gives every
+        # member an `__eq__` that is True for any two members (`NETWORK ==
+        # TIMEOUT` is True; see the #1085 note in `apply_result`).
+        if error_code is TaskExecutionErrorCode.TIMEOUT:
+            error_msg = f"{error_msg}{BACKEND_TIMEOUT_NOTE}"
+
         # #671/H4: CAS-gate the terminal write (replaces the CANCELLED-only
         # check-then-act guard); complete the activity only if we won.
-        await _write_terminal_and_gate(
+        won = await _write_terminal_and_gate(
             execution_id,
             activity_id,
             status=TaskExecutionStatus.FAILED,
             error=error_msg,
             agent_name=agent_name,  # #1578: emit agent.task.failed on won
         )
+        # #2887: the agent is still tearing the turn down and will retain its
+        # terminal, transcript included (#2944). Read it back in the background
+        # and fill this row's empty columns. Only when this write is the row's
+        # terminal; never on the turn's clock.
+        # `is True`: a stand-in that is merely truthy must not start a read
+        # against an agent.
+        if won is True:
+            from services import timeout_salvage
+            # `state.start_time` is this ATTEMPT's start (reset before a retry):
+            # a record the agent retained before it is an earlier attempt's.
+            timeout_salvage.schedule(
+                agent_name, execution_id,
+                attempt_started_at=getattr(state, "start_time", None),
+            )
         return TaskExecutionResult(
             execution_id=execution_id or "",
             status=TaskExecutionStatus.FAILED,
@@ -3328,10 +3359,20 @@ class TaskExecutionService:
         # rejection answers 503 (zero tokens), so the status test below would
         # otherwise switch on it and code it AUTH for the dispatch breaker.
         credential_independent = is_turn_limit(error_msg) or is_prompt_too_long(error_msg)
+        # trinity-enterprise#1176: a typed turn refusal carries free text (a
+        # schedule's name, a creator's label) that `is_auth_failure` below
+        # would read as an auth word. No credential changes a refusal.
+        turn_refused = is_turn_refusal(getattr(e, "response", None))
+        # trinity-enterprise#978: the agent could not ask the platform whose
+        # turn it is (typed 502, or an older image's 503 that would read as
+        # auth below). No credential changes that either.
+        turn_unchecked = is_turn_check_unavailable_response(getattr(e, "response", None))
         if (
             not state.subscription_switch_attempted
             and not model_rejected
             and not credential_independent
+            and not turn_refused
+            and not turn_unchecked
         ):
             try:
                 from services.subscription_auto_switch import (
@@ -3359,10 +3400,16 @@ class TaskExecutionService:
         if model_rejected:
             logger.warning(f"[TaskExecService] Model rejected on {agent_name}: {error_msg[:200]}")
             error_code = TaskExecutionErrorCode.MODEL_UNSUPPORTED
-        elif agent_status_code == 403:
+        elif turn_refused:
             # ent#926: the agent refused the turn for who it is for (a runtime
             # that cannot scope it). A refusal, not an outage or an auth fault.
+            # Read from the typed body (ent#978 item 3): a bare 403 is not one.
             error_code = TaskExecutionErrorCode.TURN_REFUSED
+        elif turn_unchecked:
+            # ent#978: before the 503 → AUTH branch, which an older image's
+            # answer would otherwise take (and the AUTH breaker count).
+            logger.warning(f"[TaskExecService] Turn check unavailable on {agent_name}: {error_msg[:200]}")
+            error_code = TaskExecutionErrorCode.TURN_CHECK_UNAVAILABLE
         elif agent_status_code == 422 and is_turn_limit(error_msg):
             # #3988: the turn stopped at its cap. Coded so the caller is told to
             # raise the cap or split the task, not that the agent is down. The
@@ -3375,6 +3422,13 @@ class TaskExecutionService:
         elif agent_status_code == 503:
             logger.warning(f"[TaskExecService] Auth failure detected on {agent_name}: {error_msg[:200]}")
             error_code = TaskExecutionErrorCode.AUTH
+            # trinity-enterprise#1408: an agent on no Claude credential at all
+            # is told what to do next, not only "Not logged in". Appended, so
+            # every reader keyed on the agent's own prefix still matches.
+            from services.subscription_service import no_credential_next_step
+            next_step = await asyncio.to_thread(no_credential_next_step, agent_name)
+            if next_step:
+                error_msg = f"{error_msg} {next_step}"
         elif agent_status_code == 429:
             # #2638: a Claude subscription usage limit surfaces from the agent
             # as 429, not 503 — and this branch classified only 503, so the code
@@ -3409,7 +3463,7 @@ class TaskExecutionService:
             execution_id=execution_id,
             status=TaskExecutionStatus.FAILED,
             error=f"{error_msg}{walk_trail}",
-            error_code=error_code,  # MODEL_UNSUPPORTED (#3012) / AUTH (503) / BILLING (429, #2638) / MAX_TURNS (422, #3988) / None
+            error_code=error_code,  # MODEL_UNSUPPORTED (#3012) / TURN_REFUSED / TURN_CHECK_UNAVAILABLE (ent#978) / AUTH (503) / BILLING (429, #2638) / MAX_TURNS (422, #3988) / None
             metadata=partial_metadata,
             # #1853: thread the agent's salvaged transcript + session id onto
             # the FAILED envelope so apply_result persists them (mirrors

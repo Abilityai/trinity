@@ -1,78 +1,61 @@
-# Code Health Report — 2026-11-16 (aebf54286)
+## Code Health Report — 2026-11-30 (547deefe5)
 
 ### Executive Summary
 
 | Metric | Value | Trend |
 |--------|-------|-------|
-| Top hotspot score | 24,621 | → |
-| Files > 300 lines | 297 | → |
+| Top hotspot score | 22348 (`client_portal/service.py`) | → |
+| Files > 300 lines | 304 | → |
 | Stale TODOs | 10 | → |
-| High fan-out files (>20 imports) | 21 | → |
+| High fan-out files (>20 imports) | 20 | → |
 | Circular imports | 0 | → |
 
-All five headline metrics are stable vs the 2026-11-11 baseline — no regression and no
-meaningful improvement this week. `high_coupling_count` moved 20 → 21 (one file crossed
-the >20-import line) but stays inside the 10% noise band.
+Trend baseline: `docs/metrics/code-health-baseline.json` @ 2026-11-24 (c62030cf9). No metric moved by more than 10% this week; the backend's debt profile is holding steady rather than trending up or down.
 
 ### Top 3 Hotspots (churn × complexity — highest refactoring ROI)
 
 | Rank | File | Churn (90d) | CC Score | Hotspot Score | Lines |
 |------|------|-------------|----------|---------------|-------|
-| 1 | `src/backend/client_portal/service.py` | 87 | 283 | 24,621 | 6,762 |
-| 2 | `src/backend/services/system_service.py` | 28 | 693 | 19,404 | 5,161 |
-| 3 | `src/backend/services/task_execution_service.py` | 58 | 271 | 15,718 | 3,835 |
+| 1 | `src/backend/client_portal/service.py` | 74 | 302 | 22348 | 6839 |
+| 2 | `src/backend/services/task_execution_service.py` | 59 | 276 | 16284 | 3900 |
+| 3 | `src/backend/services/system_service.py` | 23 | 707 | 16261 | 5161 |
 
-**Interpretation**: These files are both frequently changed and cognitively expensive.
-Refactoring them reduces ongoing maintenance cost the most. All three held the same top-3
-ranks last run; `system_service.py`'s complexity score rose 664 → 693 (churn flat at 28),
-the largest single-file complexity increase this period, while `client_portal/service.py`'s
-churn eased 96 → 87 as older commits fell out of the 90-day window.
+**Interpretation**: `client_portal/service.py` stays the single highest-ROI refactor target for the sixth consecutive baseline — both the most frequently touched file in the backend (74 commits/90d) and a top-3 complexity score. `task_execution_service.py` and `system_service.py` are effectively tied (16284 vs 16261, a 0.2% gap) and sit on opposite ends of the churn/complexity axis: `task_execution_service.py` is churn-driven (59 commits, moderate complexity), while `system_service.py` is complexity-driven (707 — the single highest complexity score in the backend — but only 23 commits). These are different refactoring shapes: the former benefits from stabilizing its change surface (it's already named in `architecture.md`'s execution invariant as the CAS-gated terminal-writer file), the latter from decomposition regardless of churn.
 
 ### Top 3 Size Violations
 
 | File | Lines | Threshold Exceeded | Suggested Action |
 |------|----|------|---------|
-| `src/backend/client_portal/service.py` | 6,762 | critical (>800) | Extract service layer (already the #1 hotspot — same file, two independent signals) |
-| `src/backend/models.py` | 6,654 | critical (>800) | Split per Invariant #14's router-model exception map; centralized file has grown past single-file-reviewable size |
-| `src/backend/db/migrations.py` | 6,540 | critical (>800) | Long-lived append-only migration log (Invariant #3) — size growth here is expected, not a defect |
+| `src/backend/models.py` | 6857 | critical (>800) | Split Pydantic models by domain (agent/chat/schedule/credential) — Invariant #14 centralizes router models here but offers no internal substructure |
+| `src/backend/client_portal/service.py` | 6839 | critical (>800) | Extract service layer per client-portal sub-feature (asks, work, delegate) — it's already the top hotspot by churn×complexity |
+| `src/backend/db/migrations.py` | 6595 | critical (>800) | Monotonically growing by design (append-only versioned migrations, Invariant #3) — not a refactor candidate; exclude from future "critical size" alerting or track separately from organically-grown files |
+
+99 files now exceed the 800-line critical threshold (up from an unmeasured prior count — this is the first run tracking the >800 breakdown explicitly); 185 exceed 500 lines.
 
 ### Top 3 Coupling Issues
 
 | File | Import Count | Issue |
 |------|-------------|-------|
-| `src/backend/main.py` | 151 | High fan-out — app wiring hub; expected given its role registering ~72 routers |
-| `src/backend/database.py` | 72 | High fan-out — facade re-exports many DB operation classes (Invariant #2) |
-| `src/backend/services/agent_service/crud.py` | 44 | High fan-out — also the #6 hotspot; a coupling + complexity double-signal worth a closer look |
+| `src/backend/main.py` | 154 | Very high fan-out — expected for an app-assembly entrypoint wiring ~72 routers, but worth confirming no business logic rides along with the wiring |
+| `src/backend/database.py` | 73 | High fan-out — the DB facade importing every `XOperations` mixin module (Invariant #1/#2 composition pattern); structurally expected, not a smell |
+| `src/backend/services/agent_service/crud.py` | 45 | High fan-out in a service module — candidate for checking whether all 45 imports are load-bearing or some are vestigial |
+
+No circular imports detected across `src/backend/`.
 
 ### Stale Smell Inventory
 
-- **Total TODO/FIXME/HACK/XXX markers**: 10 (unchanged vs baseline)
-- Top smell-dense files: `services/monitoring_service.py` (2 real TODOs — error-rate calc,
-  notification-backed alerts), `routers/ops.py` (2 — dedicated alerts table), `routers/monitoring.py`
-  (1, duplicate of the `monitoring_service.py` alerts TODO)
-- 4 of the 10 raw matches are false positives from the `XXXX`/`XXXXXX` literal pattern
-  (`mktemp` templates in `skill_gate_service.py` and `agent_service/read_only.py`, the AAuth
-  challenge-code format string in `aauth/requirement.py`) — not TODO markers, just substrings
+- **Total TODO/FIXME/HACK markers**: 10 (unchanged from baseline)
+- Top smell-dense files: `services/skill_gate_service.py` (2 — both false positives: `XXXX`/`XXXXXX` inside a unicode-escape comment and a `mktemp` template, not actual markers), `services/monitoring_service.py` (2 — real: unimplemented alert-fetch and error-rate-calculation TODOs), `routers/ops.py` (2 — real: deferred alerts-table work)
+
+Note: of the 10 raw grep hits, 4 are `mktemp`/unicode-escape template strings containing literal `X`/`XXXX` sequences, not debt markers. The real backlog is ~6 TODOs, concentrated in alerting/monitoring (`monitoring_service.py`, `routers/ops.py`, `routers/monitoring.py`) around a not-yet-built alerts table.
 
 ### Suggested Refactorings (Top 3 Hotspots)
 
-1. **`client_portal/service.py`** (6,762 lines, score 24,621) — Still the single largest
-   backend file and the top hotspot for at least two consecutive runs. Per Invariant #1
-   (layer-per-package), split by sub-domain (asks already has its own `client_portal/asks/`
-   package per the Architecture Map) the same way — e.g. extract a `client_portal/projects/`
-   or `client_portal/goals/` slice for whichever concern dominates the file, re-exporting the
-   public surface from `client_portal/service.py` or an `__init__.py` package the way
-   `services/git_service/` and `services/agent_client/` already do. Estimated reduction:
-   2,000–3,000 lines moved into focused siblings.
+1. **`client_portal/service.py`** (6839 lines, churn 74, cc 302) — Extract per-sub-feature service modules (the file already has sibling packages `client_portal/asks/service.py` and `client_portal/work/service.py` showing the pattern works); moving portal-delegate and roster logic out would directly reduce both churn concentration and complexity in one file. Supports Invariant #1 (layer-outgrows-one-file → package, not a bigger module).
 
-2. **`services/system_service.py`** (5,161 lines, score 19,404, complexity now 693 — up from
-   664) — The complexity increase without a churn increase suggests recent changes added
-   branching rather than new call sites. Worth a manual read to find the function(s) driving
-   the C+ sum before extraction; a mixin-style split (Invariant #2's pattern) likely applies
-   if the growth is settings/domain-shaped.
+2. **`services/task_execution_service.py`** (3900 lines, churn 59, cc 276) — This is the CAS-gated terminal-writer file named in `architecture.md`'s execution invariant; its churn is structural (every new trigger/terminal-effect type touches it). Rather than splitting the file (risky given the CAS-winner-must-close-dispatch-activity invariant), consider whether newer terminal-effect handlers can be registered via a dispatch table instead of added inline, reducing the *rate* of future churn without touching the CAS-critical core.
 
-3. **`services/task_execution_service.py`** (3,835 lines, score 15,718) — Owned by
-   `architecture/execution.md`; any extraction here must preserve the CAS-then-close
-   dispatch-activity invariant that file documents (closing a terminal writer's own activity
-   is easy to lose during a refactor — it was the root cause of #1804). Read that area file
-   before touching this one, not after.
+3. **`services/system_service.py`** (5161 lines, churn 23, cc 707) — Lowest churn but highest complexity of the three; a good decomposition candidate precisely because low churn means a split is lower-risk (fewer concurrent in-flight changes to rebase). Candidate for `services/system_service/` package split (Invariant #1 pattern) by sub-domain (manifest handling, deploy orchestration, teardown) — would cut the single largest complexity score in the backend roughly in proportion to how many sub-domains are extracted.
+
+---
+*Generated by `/code-health`. Dashboard only — no GitHub issues filed. Debt-to-issue conversion happens in `/groom`'s Debt Health section.*

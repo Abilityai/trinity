@@ -36,6 +36,7 @@ from services.skill_service import skill_service
 from .helpers import check_shared_folder_mounts_match, check_api_key_env_matches, check_github_pat_env_matches, check_resource_limits_match, check_full_capabilities_match, check_guardrails_env_matches, check_agent_auth_token_env_matches, check_agent_name_env_matches, check_pull_mode_env_matches, check_agent_mcp_key_matches, check_base_image_matches, is_claude_runtime, is_system_agent_name
 from services.agent_auth import derive_agent_token
 from utils.helpers import utc_now_iso
+from utils.template_runtime import template_runtime
 from .file_sharing import check_public_folder_mount_matches
 from .read_only import inject_read_only_hooks, remove_read_only_hooks
 
@@ -645,7 +646,13 @@ async def start_agent_internal(agent_name: str, *, allow_key_mint: bool = True) 
     try:
         if db.get_git_auto_sync_enabled(agent_name):
             from services import git_service
-            git_service.spawn_gitignore_merge_after_clone(agent_name)
+            # abilityai/trinity-enterprise#1373: the one exception to "start =
+            # prevent only" — also untrack committed uploaded documents (two
+            # patterns, nothing else), or a never-Pushed auto-sync agent keeps
+            # re-committing them. Creation does not pass this.
+            git_service.spawn_gitignore_merge_after_clone(
+                agent_name, untrack_dropped_documents=True
+            )
     except Exception as e:
         logger.warning(
             "[#2069] failed to spawn the creation-parity .gitignore merge for "
@@ -1637,6 +1644,15 @@ def _reconstruct_template_id(agent_name: str, tmpl: dict) -> str:
     return f"local:{name}" if name else ""
 
 
+def recovered_runtime(template_data) -> tuple:
+    """`(AGENT_RUNTIME, AGENT_RUNTIME_MODEL)` for a container rebuilt from the
+    template on its volume (#4723). Read through the same `template_runtime`
+    agent creation uses, so a recreated agent comes back on the runtime and
+    model it was created with."""
+    declared_type, declared_model = template_runtime(template_data)
+    return (declared_type or "claude-code").lower(), declared_model or ""
+
+
 async def _read_template_yaml_from_volume(agent_name: str) -> dict:
     """Read the agent's `template.yaml` off its persisted workspace volume
     without a running container (#1559).
@@ -1731,16 +1747,7 @@ async def recreate_missing_container(agent_name: str):
 
     tmpl = await _read_template_yaml_from_volume(agent_name)
     # #2104: template.yaml `type:` is parsed but ignored — the taxonomy is retired.
-    runtime_cfg = tmpl.get("runtime", {})
-    if isinstance(runtime_cfg, dict):
-        runtime = (runtime_cfg.get("type") or "claude-code").lower()
-        runtime_model = runtime_cfg.get("model") or ""
-    elif isinstance(runtime_cfg, str):
-        runtime = runtime_cfg.lower()
-        runtime_model = ""
-    else:
-        runtime = "claude-code"
-        runtime_model = ""
+    runtime, runtime_model = recovered_runtime(tmpl)
     # #1811: the original template id (`local:scout`, `github:Org/repo@main`)
     # lived ONLY in the destroyed container's TEMPLATE_NAME env and
     # `trinity.template` label — the workspace `template.yaml` carries `name:`

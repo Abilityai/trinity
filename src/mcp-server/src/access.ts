@@ -613,6 +613,8 @@ export const TOOL_ACCESS_POLICY: Readonly<Record<string, ToolAccessPolicy>> = {
   get_agent_capability_grants: { kind: "baselined", owner: GRANTS_OWNER_TIER },
   // --- member_progress.ts ---
   set_member_progress: { kind: "enforce", param: "agent_name" },
+  // ent#1424: names no agent; user-scoped keys only, and the backend answers only the owner's own key on a private instance.
+  ask_trinity_assistant: { kind: "none", why: "instance-level assistant turn; no agent target, user scope only (ent#1424)" },
   // --- connector.ts (connector / anonymous tiers) ---
   list_playbooks: { kind: "baselined", owner: CONNECTOR_SCOPE },
   run_playbook: { kind: "baselined", owner: CONNECTOR_SCOPE },

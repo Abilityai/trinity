@@ -9,9 +9,9 @@ The load-bearing cases, in the order they matter:
   * **empty final text is a FAILED turn** (#520) — live on qwen3.6:27b via
     Ollama, which answers in a non-standard ``reasoning`` field with
     ``content: ""`` *while reporting success*. Exit code 0 is not proof.
-  * **no cost double-count** — ``tokens.reasoning`` ⊂ ``tokens.output`` and
-    ``tokens.cache.read`` ⊂ ``tokens.input``. Cost is native, so the assertion
-    is that nothing is added to it and no pricing table exists.
+  * **token buckets and native cost** — OpenCode's ``input``/``cache`` and
+    ``output``/``reasoning`` are disjoint and get summed; cost is native, so no
+    pricing table exists.
   * **final text is the LAST step's text**, not every text ever emitted.
   * error→HTTP: auth 503, rate 429, generic 500 (NOT 503 — that is the
     backend's AUTH signal and the dispatch breaker counts AUTH only), pipe
@@ -84,8 +84,8 @@ def test_parse_populates_metadata_and_session():
 
     assert outcome == FINAL_OK
     assert text == "the answer"
-    assert metadata.input_tokens == 1000
-    assert metadata.output_tokens == 500
+    assert metadata.input_tokens == 1300
+    assert metadata.output_tokens == 800
     assert metadata.cache_read_tokens == 200
     assert metadata.cost_usd == pytest.approx(0.0042)
     assert metadata.session_id == "ses_1"
@@ -169,19 +169,28 @@ def test_error_event_is_recorded_on_metadata():
 # cost: native, and no double-count
 # ---------------------------------------------------------------------------
 
-def test_reasoning_tokens_are_not_added_to_output():
-    """`tokens.reasoning` is a SUBSET of `tokens.output`. Adding it would
-    inflate every thinking-model turn's billed output."""
-    lines = _step("x", tokens={"input": 10, "output": 500, "reasoning": 400})
+def test_reasoning_tokens_are_counted_as_output():
+    """OpenCode reports ``tokens.output`` WITHOUT reasoning (``getUsage``
+    subtracts it), so a thinking-model turn's output is the sum of both (#4824)."""
+    lines = (
+        _step("x", tokens={"input": 10, "output": 100, "reasoning": 400})
+        + _step("y", tokens={"input": 10, "output": 5, "reasoning": 20})
+    )
     _text, _log, metadata, _raw, _outcome = parse_opencode_jsonl(lines)
-    assert metadata.output_tokens == 500, "reasoning must not be summed into output"
+    assert metadata.output_tokens == 525
 
 
-def test_cache_read_is_not_added_to_input():
-    """`tokens.cache.read` is a SUBSET of `tokens.input`."""
-    lines = _step("x", tokens={"input": 1000, "output": 1, "cache": {"read": 900}})
+def test_cached_tokens_are_part_of_the_context_size():
+    """OpenCode reports ``tokens.input`` WITHOUT cache reads/writes, while
+    ``metadata.input_tokens`` includes them. A mostly cached last step must
+    not read as an almost empty context (#4824)."""
+    lines = (
+        _step("a", tokens={"input": 1000, "output": 1})
+        + _step("b", tokens={"input": 0, "output": 1,
+                             "cache": {"read": 900, "write": 150}})
+    )
     _text, _log, metadata, _raw, _outcome = parse_opencode_jsonl(lines)
-    assert metadata.input_tokens == 1000
+    assert metadata.input_tokens == 1050
     assert metadata.cache_read_tokens == 900
 
 
@@ -261,6 +270,7 @@ async def test_empty_turn_raises_500_even_on_exit_zero(monkeypatch, tmp_path):
     """The end-to-end half: the runtime must refuse to report the reasoning-only
     turn as a success, even though the process exited 0."""
     runtime = OpenCodeRuntime()
+    _an_ollama_endpoint(monkeypatch)
     monkeypatch.setattr(runtime, "is_available", lambda: True)
     monkeypatch.setattr(opencode_runtime, "_opencode_root", lambda: str(tmp_path))
 
@@ -570,6 +580,19 @@ class _FakeStdin:
         self.closed = True
 
 
+def _an_ollama_endpoint(monkeypatch):
+    """A turn on an `ollama/...` model is refused before it spawns unless the
+    provider has a base URL, and the runtime reads that from the environment
+    captured when `execution_env` was first imported. A test that runs such a
+    turn sets it there itself: these used to pass only when the variable
+    happened to be in the process environment at that first import, and failed
+    alone or in a different order."""
+    monkeypatch.setitem(
+        opencode_runtime.build_execution_env.__globals__["INITIAL_ENV"],
+        "OPENCODE_PROVIDER_OLLAMA_BASE_URL", "http://127.0.0.1:11434",
+    )
+
+
 def _install_fake_subprocess(monkeypatch, *, stdout_lines, return_code=0, stderr=""):
     """Replace ``subprocess.Popen`` in the runtime module with a stub that
     replays ``stdout_lines``. The real binary is never invoked in CI."""
@@ -873,6 +896,9 @@ def _read_only(monkeypatch, tmp_path, enabled=True):
     cfg = tmp_path / "read-only-config.json"
     cfg.write_text(json.dumps({"enabled": enabled}))
     monkeypatch.setattr(opencode_runtime, "_READ_ONLY_CONFIG", cfg)
+    # The root-owned file decides while it exists (trinity-enterprise#1382);
+    # absent here, so the home copy above does.
+    monkeypatch.setattr(opencode_runtime, "_ROOT_READ_ONLY_CONFIG", tmp_path / "no-root-config.json")
 
 
 def _turn_config(monkeypatch, tmp_path, guardrails=None):
@@ -911,12 +937,13 @@ def test_read_only_deny_overrides_an_operator_allow(monkeypatch, tmp_path):
 
 def test_disallowed_tools_are_mapped_or_surfaced(monkeypatch, tmp_path, caplog):
     _read_only(monkeypatch, tmp_path, enabled=False)
-    guardrails = {"disallowed_tools": ["Bash", "Write", "MultiEdit", "WebSearch", "NotebookEdit", "mcp__x__y"]}
+    guardrails = {"disallowed_tools": ["Bash", "Write", "MultiEdit", "WebSearch", "NotebookEdit", "mcp__x__y", "mcp__x__"]}
     with caplog.at_level("WARNING"):
         config = _turn_config(monkeypatch, tmp_path, guardrails)
-    assert config["tools"] == {"bash": False, "write": False, "edit": False, "websearch": False}
+    # An MCP name maps to OpenCode's `<server>_<tool>` id (trinity-enterprise#1382).
+    assert config["tools"] == {"bash": False, "write": False, "edit": False, "websearch": False, "x_y": False}
     warning = " ".join(r.getMessage() for r in caplog.records)
-    assert "NotebookEdit" in warning and "mcp__x__y" in warning
+    assert "NotebookEdit" in warning and "mcp__x__" in warning and "mcp__x__y" not in warning
     # Platform-denied harness tools have no OpenCode counterpart: absence is
     # the deny, so they are neither mapped nor warned about every turn.
     for name in PLATFORM_DENIED_TOOLS:
@@ -963,6 +990,7 @@ class _SlowProcess:
 @pytest.mark.asyncio
 async def test_max_turns_kills_and_returns_422_with_turn_limit_prefix(monkeypatch, tmp_path):
     runtime = OpenCodeRuntime()
+    _an_ollama_endpoint(monkeypatch)
     monkeypatch.setattr(runtime, "is_available", lambda: True)
     monkeypatch.setattr(opencode_runtime, "_opencode_root", lambda: str(tmp_path))
     _install_fake_subprocess(monkeypatch, stdout_lines=[])
@@ -990,7 +1018,7 @@ async def test_max_turns_kills_and_returns_422_with_turn_limit_prefix(monkeypatc
     # Same literal the Claude headless path raises — one classifier for both.
     import inspect
     from agent_server.services import headless_executor
-    assert 'detail=f"Task exceeded turn limit: ' in inspect.getsource(headless_executor)
+    assert 'f"Task exceeded turn limit: ' in inspect.getsource(headless_executor)
 
 
 @pytest.mark.asyncio
@@ -1024,6 +1052,7 @@ async def test_unknown_model_error_is_a_400_model_unsupported(monkeypatch, tmp_p
     """The event is the one the pinned CLI emitted for an OpenAI-compatible
     endpoint answering like Ollama does for an unpulled model."""
     runtime = OpenCodeRuntime()
+    _an_ollama_endpoint(monkeypatch)
     monkeypatch.setattr(runtime, "is_available", lambda: True)
     monkeypatch.setattr(opencode_runtime, "_opencode_root", lambda: str(tmp_path))
     _install_fake_subprocess(monkeypatch, stdout_lines=_lines(_OLLAMA_404), return_code=1)

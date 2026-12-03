@@ -225,6 +225,11 @@ RUN set -eu; \
         ls -l "$CC_DIR/bin/claude.exe"; \
     fi; \
     claude --version
+# #4757: the CLI version as an image label (Docker merges image labels into
+# each container's), so the backend can tell whether an agent's Claude Code can
+# run the platform default before handing it over. An image without this label
+# is treated as too old, and its agents keep a model every CLI accepts.
+LABEL trinity.claude-code-version="${CLAUDE_CODE_VERSION}"
 
 # Install Gemini CLI for multi-runtime support.
 # Pinned (#2971): an unpinned install took 0.60.0, which rejected the flags the
@@ -609,6 +614,15 @@ RUN chmod 0755 /usr/local/bin/git-credential-trinity && \
     git config --system --replace-all credential.helper trinity
 
 USER developer
+
+# #4412: the container reports whether the agent server answers, not only
+# whether a process exists. Shell form, so the port and the "no server" switch
+# are read from the container's environment at check time. An agent started
+# without the server (ENABLE_AGENT_UI not "true") is healthy by definition.
+# The start period covers startup.sh's work before the server is launched
+# (dependency check, first clone); failures inside it are not counted.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=300s --retries=3 \
+    CMD [ "${ENABLE_AGENT_UI}" != "true" ] || curl -fsS -o /dev/null --max-time 8 "http://127.0.0.1:${AGENT_SERVER_PORT:-8000}/health" || exit 1
 
 CMD ["/app/startup.sh"]
 
