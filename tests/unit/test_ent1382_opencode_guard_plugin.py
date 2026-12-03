@@ -335,6 +335,19 @@ def test_the_config_hook_lifts_only_the_star_deny_with_the_bridge_intact(w):
     assert w.marker() == {"nonce": "n-42", "state": "loaded"}
 
 
+def test_the_lift_leaves_the_turn_agents_denies(w):
+    """trinity-enterprise#1385 puts the turn's denies on a per-turn primary
+    agent; lifting the config `*` must not touch them."""
+    cfg = {
+        "permission": {"*": "deny"},
+        "agent": {"trinity-0123": {"mode": "primary", "permission": {"bash": "deny", "task": "deny"}}},
+    }
+    (res,) = w.run([{"hook": "config", "output": cfg}], nonce="n-7")["results"]
+    assert res["output"]["permission"] == {}
+    assert res["output"]["agent"]["trinity-0123"]["permission"] == {"bash": "deny", "task": "deny"}
+    assert w.marker() == {"nonce": "n-7", "state": "loaded"}
+
+
 def test_a_star_allow_is_not_touched(w):
     (res,) = w.run([{"hook": "config", "output": {"permission": {"*": "allow"}}}])[
         "results"

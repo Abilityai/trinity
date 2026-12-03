@@ -58,6 +58,19 @@ from agent_server.services.opencode_runtime import (  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
+
+@pytest.fixture(autouse=True)
+def _an_owners_turn(monkeypatch):
+    """Every turn in this file is the owner's. The runtime asks the platform
+    whose turn it is before it starts the CLI (trinity-enterprise#1384, pinned
+    in `test_ent1384_opencode_turn_scope.py`); with no platform to ask, a test
+    that passes an execution id would be refused."""
+    from agent_server.services import turn_scope
+
+    async def owner(agent, run):
+        return "owner", True, None, None
+    monkeypatch.setattr(turn_scope, "fetch_turn", owner)
+
 MARKER = opencode_runtime.GUARD_MARKER_NAME
 
 
@@ -639,25 +652,26 @@ def real(monkeypatch, tmp_path):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     shared = tmp_path / "shared"
     shared.mkdir()
-    (shared / "opencode.json").write_text(
-        json.dumps(
-            {
-                "provider": {
-                    "fake": {
-                        "npm": "@ai-sdk/openai-compatible",
-                        "name": "Fake",
-                        "options": {
-                            "baseURL": f"http://127.0.0.1:{server.server_address[1]}/v1",
-                            "apiKey": "x",
-                        },
-                        "models": {"m": {"name": "m", "tool_call": True}},
-                    }
-                }
-            }
-        )
+    # trinity-enterprise#1385: the shared file is not read; a provider is
+    # declared through the container env, and each turn's config folder is
+    # copied from the image seed.
+    from agent_server.services import execution_env
+
+    monkeypatch.setitem(
+        execution_env.INITIAL_ENV,
+        "OPENCODE_PROVIDER_FAKE_BASE_URL",
+        f"http://127.0.0.1:{server.server_address[1]}/v1",
     )
+    monkeypatch.setitem(execution_env.INITIAL_ENV, "OPENCODE_PROVIDER_FAKE_API_KEY", "x")
+    seed = tmp_path / "seed"
+    seed.mkdir()
     if _SEED:
-        shutil.copytree(_SEED, shared / "node_modules", symlinks=True)
+        shutil.copytree(_SEED, seed / "node_modules", symlinks=True)
+        for name in ("package.json", "package-lock.json"):
+            beside = Path(_SEED).parent / name
+            if beside.is_file():
+                shutil.copy2(beside, seed / name)
+    monkeypatch.setattr(opencode_runtime, "_SEEDED_PROVIDER_DIR", str(seed))
     home = tmp_path / "home"
     home.mkdir()
     bridge = Bridge(tmp_path / "bridge", home=home)

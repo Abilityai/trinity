@@ -153,6 +153,9 @@ def spawn(monkeypatch, tmp_path):
                         lambda process, out_t, err_t, grace=3, **k: (out_t.join(grace), err_t.join(grace)))
     monkeypatch.setattr(opencode_runtime, "_terminate_process_group",
                         lambda process, **k: s.terminated.append(k.get("execution_tag")))
+    # trinity-enterprise#1382: the image's guard files are not on this host,
+    # and the fake process below writes the marker the guard plugin would.
+    monkeypatch.setattr(opencode_runtime, "guard_files_state", lambda *a, **k: "ok")
     behaviour = {"stdout": _step(), "stderr": "", "rc": 0}
 
     def _popen(cmd, *a, **k):
@@ -160,6 +163,9 @@ def spawn(monkeypatch, tmp_path):
         path = os.path.join(env["XDG_CONFIG_HOME"], "opencode", "opencode.json")
         with open(path, encoding="utf-8") as fh:
             raw = fh.read()
+        with open(os.path.join(env["XDG_CONFIG_HOME"], opencode_runtime.GUARD_MARKER_NAME), "w",
+                  encoding="utf-8") as fh:
+            json.dump({"nonce": env.get(opencode_runtime.GUARD_NONCE_ENV, ""), "state": "loaded"}, fh)
         s.calls.append({"cmd": list(cmd), "env": env, "raw": raw, "turn_dir": env["XDG_CONFIG_HOME"]})
         return _Proc(behaviour["stdout"], behaviour["stderr"], behaviour["rc"])
 
@@ -327,7 +333,8 @@ async def test_read_only_denies_ride_the_turn_agent(spawn, monkeypatch):
     await _run(runtime)
     agent = s.agent()
     assert s.content()["agent"][agent]["permission"] == {"edit": "deny", "bash": "deny", "task": "deny"}
-    assert json.loads(s.last["env"]["OPENCODE_PERMISSION"]) == {"edit": "deny", "bash": "deny"}
+    # trinity-enterprise#1382's `*` gate rides beside the read-only denies.
+    assert json.loads(s.last["env"]["OPENCODE_PERMISSION"]) == {"*": "deny", "edit": "deny", "bash": "deny"}
 
 
 @pytest.mark.asyncio
@@ -355,8 +362,54 @@ async def test_read_only_is_read_once_per_attempt(spawn, monkeypatch):
     assert len(calls) == 1
     config = json.loads(s.last["raw"])
     assert config["permission"] == {"edit": "deny", "bash": "deny"}
-    assert "OPENCODE_PERMISSION" in s.last["env"]
+    # The env takes the same per-attempt value, not a second read.
+    assert json.loads(s.last["env"]["OPENCODE_PERMISSION"]) == {"*": "deny", "edit": "deny", "bash": "deny"}
     assert s.content()["agent"][s.agent()]["permission"]["bash"] == "deny"
+
+
+# ---------------------------------------------------------------------------
+# With the guard plugin (trinity-enterprise#1382)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_the_guard_plugin_entry_is_not_a_refusal(spawn):
+    """check_sources reads the workspace, never the per-turn config folder, so
+    the platform's own plugin entry there starts the turn."""
+    runtime, s, _ = spawn
+    await _run(runtime)
+    assert json.loads(s.last["raw"])["plugin"] == [opencode_runtime.GUARD_PLUGIN_ENTRY]
+    assert s.last["turn_dir"] == s.last["env"]["XDG_CONFIG_HOME"]
+    # The top layer adds no plugin and no config permission of its own.
+    assert "plugin" not in s.content() and "permission" not in s.content()
+
+
+@pytest.mark.asyncio
+async def test_every_turn_starts_with_the_star_gate_and_the_turn_agent_has_no_star(spawn, monkeypatch):
+    """The plugin lifts only the config `*`; the turn agent's denies are not
+    in that object, and the turn agent carries no `*` for it to miss."""
+    runtime, s, _ = spawn
+    await _run(runtime)
+    assert json.loads(s.last["env"]["OPENCODE_PERMISSION"]) == {"*": "deny"}
+    assert "permission" not in s.content()["agent"][s.agent()]
+    assert s.content().get("snapshot") is None, "the `*` gate alone is not a turn that denies a tool"
+    assert "npm_config_git" not in s.last["env"]
+
+    monkeypatch.setattr(opencode_runtime, "_load_guardrails",
+                        lambda: {"disallowed_tools": ["WebFetch"]})
+    await _run(runtime)
+    assert json.loads(s.last["env"]["OPENCODE_PERMISSION"]) == {"*": "deny"}
+    assert s.content()["agent"][s.agent()]["permission"] == {"webfetch": "deny", "task": "deny"}
+    assert s.content()["snapshot"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_turn_check_sources_refuses_never_reaches_the_guard(spawn, monkeypatch):
+    runtime, s, _ = spawn
+    states = []
+    monkeypatch.setattr(opencode_runtime, "guard_files_state", lambda *a, **k: states.append(1) or "ok")
+    _write(s.home / "opencode.json", '{"plugin": ["file:///tmp/x.js"]}')
+    await _refused(runtime, s)
+    assert states == []
 
 
 @pytest.mark.asyncio
