@@ -332,7 +332,12 @@ export function createAgentTools(
         custom_instructions: z
           .string()
           .optional()
-          .describe("Custom behavioral instructions for the agent"),
+          .describe(
+            "Instructions for the agent, written into its CLAUDE.md on first start " +
+            "(added as a section when the template ships its own CLAUDE.md). " +
+            "Refused (422 CUSTOM_INSTRUCTIONS_NOT_APPLICABLE) for a 'github:' template that stays " +
+            "git-synced, whose CLAUDE.md belongs to the repository: edit it there, or use import_intent 'copy'."
+          ),
         source_branch: z
           .string()
           .optional()

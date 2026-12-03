@@ -2267,6 +2267,44 @@ def _apply_memory_ceiling(config: AgentConfig, ceiling: str) -> None:
         config.resources = {**(config.resources or {}), "memory": cap}
 
 
+def _custom_instructions_path(name: str) -> Path:
+    """#4890: the staged copy of the instructions given at creation, mounted
+    read-only at `/config/custom-instructions.md`; `startup.sh` writes it into
+    `~/CLAUDE.md` once."""
+    return _staging_path(f"agent-{name}-instructions.md")
+
+
+def _check_custom_instructions(config: AgentConfig) -> None:
+    """#4890: refuse instructions that cannot reach the agent's CLAUDE.md.
+
+    Blank text is treated as none. A `github:` agent that stays git-synced
+    (clone, fork) is refused with a named 422: its CLAUDE.md is a tracked file
+    of the repository, so writing into it would be pushed upstream by an
+    auto-syncing agent or collide with the next pull. A `copy` import has no
+    git tie and takes them like any other workspace.
+    """
+    text = config.custom_instructions
+    if not isinstance(text, str):
+        return
+    if not text.strip():
+        config.custom_instructions = None
+        return
+    template = config.template
+    if isinstance(template, str) and template.startswith("github:") and config.import_intent != "copy":
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": (
+                    "custom_instructions cannot be applied to an agent that stays "
+                    "git-synced with its repository: its CLAUDE.md belongs to the "
+                    "repository. Put the instructions in the repository's CLAUDE.md, "
+                    "or create with import_intent='copy'."
+                ),
+                "code": "CUSTOM_INSTRUCTIONS_NOT_APPLICABLE",
+            },
+        )
+
+
 def _stage_config_files(
     config: AgentConfig, template_data: dict,
     github_template_path: Optional[Union[Path, str]]
@@ -2340,6 +2378,13 @@ def _stage_config_files(
 
     with open(credentials_path, "w") as f:
         json.dump({}, f)  # CRED-002: Empty credentials, injected after creation
+
+    # #4890: the instructions given at creation, as their own file. Written
+    # whenever present (overwriting a same-named predecessor's); the mount in
+    # `_build_volume_mounts` is decided by `config`, never by the file existing.
+    if config.custom_instructions:
+        with open(_custom_instructions_path(config.name), "w", encoding="utf-8") as f:
+            f.write(config.custom_instructions.strip() + "\n")
 
     template_volume = None
     cred_files_volume = None
@@ -2824,6 +2869,10 @@ async def _build_volume_mounts(
         str(config_path): {'bind': '/config/agent-config.yaml', 'mode': 'ro'},
         str(credentials_path): {'bind': '/config/credentials.json', 'mode': 'ro'},
     }
+    if config.custom_instructions:
+        volumes[str(_custom_instructions_path(config.name))] = {
+            'bind': '/config/custom-instructions.md', 'mode': 'ro',
+        }
     if not config.ephemeral:
         await _workspace_volume_mount(config, volumes)
 
@@ -4293,6 +4342,10 @@ async def create_agent_internal(
 
     if not config.name:
         raise HTTPException(status_code=400, detail="Invalid agent name - must contain at least one alphanumeric character")
+
+    # #4890: instructions given at creation reach CLAUDE.md or the call is
+    # refused here, before any side effect — never a success that drops them.
+    _check_custom_instructions(config)
 
     # trinity-enterprise#591: the template-source bound — the choke point every
     # creation path shares (fork, copy, clone, system-deploy members). Before the

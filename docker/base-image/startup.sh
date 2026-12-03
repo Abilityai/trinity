@@ -666,6 +666,32 @@ if [ -d "/generated-creds" ]; then
     echo "Credential files copied"
 fi
 
+# === Instructions given at creation (#4890) ===
+# `create_agent(custom_instructions=...)` mounts them read-only here. They are
+# written into CLAUDE.md ONCE — after the template copy, so a template's own
+# CLAUDE.md keeps its content and gains them as a section, and before the Codex
+# AGENTS.md mirror below, so every runtime reads them. The marker lives on the
+# workspace volume: a restart neither writes them twice nor undoes an edit the
+# owner or the agent made afterwards. The mount exists only on the container
+# created with them, so a recreate has nothing to apply.
+# >>> custom-instructions
+if [ -f /config/custom-instructions.md ] && [ ! -f /home/developer/.trinity/custom-instructions-applied ]; then
+    mkdir -p /home/developer/.trinity
+    if [ -s /home/developer/CLAUDE.md ]; then
+        { printf '\n\n## Instructions given at creation\n\n'; cat /config/custom-instructions.md; } \
+            >> /home/developer/CLAUDE.md
+    else
+        cat /config/custom-instructions.md > /home/developer/CLAUDE.md
+    fi
+    if [ $? -eq 0 ]; then
+        date -u +%Y-%m-%dT%H:%M:%SZ > /home/developer/.trinity/custom-instructions-applied
+        echo "Wrote the instructions given at creation into CLAUDE.md"
+    else
+        echo "ERROR: could not write the instructions given at creation into CLAUDE.md" >&2
+    fi
+fi
+# <<< custom-instructions
+
 # === Codex runtime setup (#1187) ===
 # Codex is the third agent runtime. Two Codex-specific quirks are fixed here:
 #  1. Identity: Codex reads AGENTS.md (NOT CLAUDE.md). Mirror the agent's
@@ -833,12 +859,6 @@ if [ "${ENABLE_SSH}" = "true" ]; then
     sudo mkdir -p /var/run/sshd
     sudo chmod 0755 /var/run/sshd
     sudo /usr/sbin/sshd -D &
-fi
-
-# Load agent configuration
-if [ -f "/config/agent-config.yaml" ]; then
-    echo "Loading agent configuration..."
-    python3 /app/configure_agent.py
 fi
 
 # Configure MCP servers
