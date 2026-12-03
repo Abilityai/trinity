@@ -68,6 +68,7 @@ from .fork_to_own import (
 )
 from . import snapshot_import
 from .helpers import validate_base_image, is_claude_runtime, validate_runtime, validate_runtime_model
+from utils.template_runtime import template_runtime
 from .lifecycle import RESTRICTED_CAPABILITIES, FULL_CAPABILITIES
 from .capabilities import (
     AGENT_TMPFS_MOUNT,
@@ -427,8 +428,9 @@ class _TemplateResolution:
     declared_library_skills: list = field(default_factory=list)
     # #4442: the model the template declares (`runtime.model`, else a top-level
     # `model:`), fed by both resolver branches. Seeds the agent's own model
-    # (`default_model`) at registration; the `github:` path never set
-    # `config.runtime_model`, so its agents' wakes ran on the platform default.
+    # (`default_model`) at registration. Before #4442 nothing did on the
+    # `github:` path, so its agents' wakes ran on the platform default; since
+    # #4723 that path also gives the container the same model.
     declared_model: Optional[str] = None
     # trinity-enterprise#15: staged backend-materialized snapshot for the
     # "copy" import intent. When set, `github_repo_for_agent` stays None by
@@ -888,6 +890,25 @@ def _declared_plugins_for_snapshot(snapshot) -> dict:
             snapshot.source_repo, e,
         )
         return {}
+
+
+def _template_for_snapshot(snapshot) -> dict:
+    """The staged tree's parsed `template.yaml` for a copy-intent agent, or `{}`
+    when it is absent or unreadable (#4723). Read for the runtime and the
+    declared model, which this branch used to leave at the defaults. Non-fatal,
+    like its siblings: `{}` declares nothing, so both stay as they were."""
+    template_yaml = Path(snapshot.staging_dir) / "template.yaml"
+    if not template_yaml.is_file():
+        return {}
+    try:
+        metadata = load_template_yaml(template_yaml.read_text(encoding="utf-8"))
+    except Exception as e:  # noqa: BLE001 — advisory, never fatal
+        logger.warning(
+            "snapshot-import: could not read template.yaml runtime for %s: %s",
+            snapshot.source_repo, e,
+        )
+        return {}
+    return metadata if isinstance(metadata, dict) else {}
 
 
 def _declared_library_skills_for_snapshot(snapshot) -> list:
@@ -1659,6 +1680,42 @@ async def _reserve_git_instance(
     return git_instance_id, git_working_branch
 
 
+def _apply_template_runtime(config: AgentConfig, template_data) -> None:
+    """Take the container's runtime and model from the template (#4723).
+
+    Shared by the `local:` and the `github:` create paths. What the template
+    declares wins over the request; what it does not declare leaves the
+    request's value (or the default) in place. The `github:` branches check
+    the result at once (`_check_runtime`), before the fork and the reservation;
+    `create_agent_internal` checks it again for every path.
+    """
+    declared_type, declared_model = template_runtime(template_data)
+    if declared_type is not None:
+        config.runtime = declared_type
+    if declared_model is not None:
+        config.runtime_model = declared_model
+
+
+def _check_runtime(config: AgentConfig) -> None:
+    """Refuse an unknown runtime or a runtime/model pair that cannot run (400),
+    and store the runtime lowercased. Idempotent.
+
+    #1187: `validate_runtime` accepts mixed case and does not normalize, while
+    the `AGENT_RUNTIME` env var and the `trinity.agent-runtime` label are read
+    by exact-case checks (startup.sh's Codex block, the Gemini key injection),
+    so a template `runtime: Codex` would pass and then skip its setup.
+
+    #2981: the pairing is checked after the lowercase, so a template
+    `runtime: OpenCode` is checked and not skipped. OpenCode's `-m` takes
+    `provider/model`; a bare id would otherwise fail inside the container long
+    after creation reported success.
+    """
+    validate_runtime(config.runtime)
+    if config.runtime:
+        config.runtime = config.runtime.lower()
+    validate_runtime_model(config.runtime, config.runtime_model)
+
+
 def _resolve_local_template_dir(raw_name: str) -> Path:
     """Curated root first, then the deploy-local store (#950) — the single
     definition of "where does `local:<raw_name>` live".
@@ -1776,12 +1833,7 @@ def _resolve_local_template(config: AgentConfig) -> tuple[dict, Optional[dict]]:
             if mcp_servers:
                 config.mcp_servers = mcp_servers
             # Multi-runtime support - extract runtime config from template
-            runtime_config = template_data.get("runtime", {})
-            if isinstance(runtime_config, dict):
-                config.runtime = runtime_config.get("type", config.runtime)
-                config.runtime_model = runtime_config.get("model", config.runtime_model)
-            elif isinstance(runtime_config, str):
-                config.runtime = runtime_config
+            _apply_template_runtime(config, template_data)
             # Phase 9.11: Extract shared folder config from template
             shared_folders_config = template_data.get("shared_folders", {})
             if shared_folders_config:
@@ -2000,6 +2052,11 @@ async def _resolve_template(
                 tr.declared_library_skills = _declared_library_skills_for_snapshot(
                     tr.copy_snapshot
                 )
+                # #4723: a copy of a `github:` source is a `github:` create too.
+                _snapshot_template = _template_for_snapshot(tr.copy_snapshot)
+                tr.declared_model = agent_model_seed.declared_model(_snapshot_template)
+                _apply_template_runtime(config, _snapshot_template)
+                _check_runtime(config)
                 return tr
 
             (
@@ -2075,6 +2132,19 @@ async def _resolve_template(
                 source_metadata.get("library_skills")
             )
             tr.declared_model = agent_model_seed.declared_model(source_metadata)
+            # #4723: the container's runtime and model, from the same read. A
+            # `github:` create used to set neither, so a Gemini, Codex or
+            # OpenCode template got a Claude Code container, and a Claude one
+            # chatted on the CLI default while its backend turns ran on the
+            # declared model. An unreadable template is `{}` here and declares
+            # nothing, so both stay as they were.
+            _apply_template_runtime(config, source_metadata)
+            # Checked now, not only once the template is resolved: the fork
+            # and the `agent_git_config` reservation come next, and a 400
+            # raised after them is before the rollback handles exist. A typo
+            # in the template's runtime would leave the reserved row behind
+            # and fail the next create under that name.
+            _check_runtime(config)
             (
                 tr.github_repo_for_agent,
                 tr.github_pat_for_agent,
@@ -4270,25 +4340,9 @@ async def create_agent_internal(
     # #1187: runtime is final here (request value, possibly overridden by the
     # template). Reject an unknown one now (clear 400) instead of letting the
     # agent container crash-loop on boot when get_runtime() can't resolve it.
-    validate_runtime(config.runtime)
-
-    # #1187: normalize the stored runtime to lowercase so the AGENT_RUNTIME env
-    # var and the `trinity.agent-runtime` label agree with the exact-case checks
-    # downstream — startup.sh's `[ "${AGENT_RUNTIME}" = "codex" ]` Codex setup
-    # block and the Gemini key-injection branch below (`config.runtime ==
-    # 'gemini-cli'`). validate_runtime() accepts mixed case (it lowercases only
-    # for the membership test) but does not normalize the stored value, so a
-    # template `runtime: Codex` would pass validation yet silently skip Codex's
-    # startup setup (AGENTS.md mirror / CODEX_HOME) or Gemini's credential inject.
-    if config.runtime:
-        config.runtime = config.runtime.lower()
-
-    # The runtime is final, so the runtime/model PAIRING can be checked too
-    # (#2981). OpenCode's `-m` takes `provider/model`; a bare model id would
-    # otherwise surface as a failed turn inside the container, long after
-    # creation reported success. Runs AFTER the lowercase normalization above so
-    # a template `runtime: OpenCode` is checked, not skipped.
-    validate_runtime_model(config.runtime, config.runtime_model)
+    # The `github:` branches already checked a template's declaration before
+    # reserving anything; this covers `local:` and a request with no template.
+    _check_runtime(config)
 
     # #2215: the SSH-port allocation moved INTO the docker try-block below (just
     # before the container run) — see the comment there. `config.port` is

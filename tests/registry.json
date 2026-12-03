@@ -23,6 +23,17 @@
       "description": "#4408: with the scheduler's real retry decision and poll loop over SQLite, a run failed with the backend-shutdown error is retried (the suspected interaction, confirmed), and a run left running is not retried and is followed to its real terminal."
     },
     {
+      "file": "unit/test_4723_github_template_runtime.py",
+      "feature": "#4723",
+      "added": "2026-11-30",
+      "categories": [
+        "backend",
+        "reliability",
+        "unit"
+      ],
+      "description": "#4723: through the real _resolve_template and _build_base_env, a github: template's runtime block decides the container (gemini-cli, codex, opencode, and a Claude model), a missing block or an unreadable template leaves the defaults, the template wins over the request and undeclared fields keep the request's value; an invalid runtime or OpenCode model from github: is refused with the same 400 detail as from local:; create (github: and local:) and recovery give the same environment for eight templates; the copy-intent variant reads the staged tree for runtime and declared model; the boot model fill and the create seed write only into a blank column when the container carries a model."
+    },
+    {
       "file": "unit/test_2887_failed_runs_keep_transcript.py",
       "feature": "#2887",
       "added": "2026-11-30",
