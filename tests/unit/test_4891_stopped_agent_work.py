@@ -309,17 +309,23 @@ _STUBBED = ["database", "services.agent_auth", "services.docker_service", "servi
 
 
 def _load_monitoring_service():
-    """Standalone load (the #762 pattern `test_1439_clone_status_health.py` uses)."""
-    saved = {k: sys.modules.get(k) for k in _STUBBED}
+    """Standalone load (the #762 pattern `test_1439_clone_status_health.py`
+    uses). The stubs go in through a MonkeyPatch context, which puts every
+    sys.modules entry back on exit (tests/lint_sys_modules.py)."""
     fake_db = types.ModuleType("database")
     fake_db.db = MagicMock()
-    sys.modules["database"] = fake_db
     fake_auth = types.ModuleType("services.agent_auth")
     fake_auth.agent_httpx_client = MagicMock()
-    sys.modules["services.agent_auth"] = fake_auth
-    sys.modules["services.docker_service"] = types.ModuleType("services.docker_service")
-    sys.modules["services.docker_utils"] = types.ModuleType("services.docker_utils")
-    try:
+    stubs = {
+        "database": fake_db,
+        "services.agent_auth": fake_auth,
+        "services.docker_service": types.ModuleType("services.docker_service"),
+        "services.docker_utils": types.ModuleType("services.docker_utils"),
+    }
+    assert set(stubs) == set(_STUBBED)
+    with pytest.MonkeyPatch.context() as mp:
+        for name, module in stubs.items():
+            mp.setitem(sys.modules, name, module)
         spec = importlib.util.spec_from_file_location(
             "monitoring_service_4891_under_test",
             str(_BACKEND / "services" / "monitoring_service.py"),
@@ -327,12 +333,6 @@ def _load_monitoring_service():
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         return mod
-    finally:
-        for k, v in saved.items():
-            if v is None:
-                sys.modules.pop(k, None)
-            else:
-                sys.modules[k] = v
 
 
 _MS = _load_monitoring_service()
