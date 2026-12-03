@@ -113,6 +113,21 @@ describe('PersonMemorySection — the people list', () => {
     expect(q('[data-testid="person-memory-total"]').textContent).toContain('2 people')
   })
 
+  it('reserves the list height while loading and for the list, not around the empty state (#4877)', async () => {
+    serve({ people: { ...PEOPLE, total: 0, people: [] } })
+    w = mount(PersonMemorySection, { props: { agentName: AGENT }, attachTo: document.body })
+    expect(q('[data-testid="person-memory-region"]').classList.contains('min-h-[96px]')).toBe(true)    // skeleton
+    await flushPromises()
+    expect(q('[data-testid="person-memory-empty"]')).not.toBeNull()
+    expect(q('[data-testid="person-memory-region"]').classList.contains('min-h-[96px]')).toBe(false)   // empty
+    w.unmount(); document.body.innerHTML = ''
+
+    setActivePinia(createPinia())
+    serve()
+    await mountSection()
+    expect(q('[data-testid="person-memory-region"]').classList.contains('min-h-[96px]')).toBe(true)    // list
+  })
+
   it('an empty agent says so only after a read that succeeded; a failed read is a failed state', async () => {
     serve({ people: { ...PEOPLE, total: 0, people: [] } })
     await mountSection()

@@ -16,7 +16,9 @@
       What this agent remembers about each person it talks to, what changed it, and Undo.
     </p>
 
-    <div class="min-h-[96px]">
+    <!-- The list reserves its height while it loads and once people land;
+         the empty state is its two lines of copy, no more (#4877). -->
+    <div :class="{ 'min-h-[96px]': view.state !== 'empty' }" data-testid="person-memory-region">
       <SkeletonLoader v-if="view.state === 'loading'" variant="rows" :count="3" height="40px" gap="8px" />
 
       <LoadFailed

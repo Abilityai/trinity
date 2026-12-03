@@ -52,9 +52,15 @@
       @dismiss="error = ''"
     />
 
-    <!-- The results region reserves its height whatever the face, so the box
-         above stays put when hits arrive (principle 4/29). -->
-    <div class="mt-3 min-h-[96px]">
+    <!-- The results region reserves its height while a search is loading or
+         has landed, so the box above stays put when hits arrive (principle
+         4/29). Idle and empty are one line of copy with nothing coming, so the
+         row ends at that line (#4877). -->
+    <div
+      class="mt-3"
+      :class="{ 'min-h-[96px]': view.state !== 'idle' && view.state !== 'empty' }"
+      data-testid="retrieval-memory-search-region"
+    >
       <p
         v-if="view.state === 'idle'"
         class="text-[12.5px] text-gray-600 dark:text-gray-400"

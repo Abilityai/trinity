@@ -54,6 +54,26 @@ describe('RetrievalMemorySearch (agent settings → Memory)', () => {
     expect(api.get).not.toHaveBeenCalled()
   })
 
+  it('reserves the results height only while a search is loading or has hits, not idle or empty (#4877)', async () => {
+    const region = (w) => w.get('[data-testid="retrieval-memory-search-region"]')
+    const w = mount(RetrievalMemorySearch, { props: { agentName: 'analyst' } })
+    expect(region(w).classes()).not.toContain('min-h-[96px]')   // idle: ends at its hint line
+
+    let resolve
+    api.get.mockReturnValueOnce(new Promise((r) => { resolve = r }))
+    await w.get('[data-testid="retrieval-memory-search-input"]').setValue('report')
+    await w.get('[data-testid="retrieval-memory-search-input"]').trigger('keydown.enter')
+    expect(region(w).classes()).toContain('min-h-[96px]')       // loading: the box above stays put
+    resolve({ data: HITS })
+    await flushPromises()
+    expect(region(w).classes()).toContain('min-h-[96px]')       // hits
+
+    api.get.mockResolvedValueOnce({ data: [] })
+    await search(w, 'unicorns')
+    expect(w.find('[data-testid="retrieval-memory-search-empty"]').exists()).toBe(true)
+    expect(region(w).classes()).not.toContain('min-h-[96px]')   // empty: ends at its copy
+  })
+
   it('Enter searches the agent scope with q and k', async () => {
     api.get.mockResolvedValue({ data: HITS })
     const w = mount(RetrievalMemorySearch, { props: { agentName: 'analyst' } })
