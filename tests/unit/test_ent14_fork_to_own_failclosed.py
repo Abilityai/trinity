@@ -314,6 +314,9 @@ def github(monkeypatch):
             )
             config = types.SimpleNamespace(
                 template=template, fork_to_own=None,
+                # What `AgentConfig` always carries; the `github:` branch checks
+                # the runtime before it reserves anything (#4723).
+                runtime="claude-code", runtime_model=None,
                 source_branch=None, source_mode=True,
                 import_intent=None,  # ent#15 (#2040)
                 # trinity-enterprise#705: the two attributes the real AgentConfig

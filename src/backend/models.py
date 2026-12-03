@@ -1894,7 +1894,8 @@ class AgentPropagationStatus(BaseModel):
     """Per-agent result when propagating the global GitHub PAT."""
     agent_name: str
     # "updated", "skipped_per_agent_pat", "skipped_no_pat", "failed",
-    # "skipped_env_unreadable" (trinity-enterprise#1073: .env not readable as text, left untouched)
+    # "skipped_env_unreadable" (trinity-enterprise#1073: .env not readable as text, left untouched),
+    # "skipped_token_broker" (trinity-enterprise#1278: fetches its own token per git operation)
     status: str
     error: Optional[str] = None
     # #1967: whether the LIVE git remote was re-templated. The `.env` write only

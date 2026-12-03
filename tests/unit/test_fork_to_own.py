@@ -765,6 +765,33 @@ async def test_non_fork_github_creation_unchanged(crud_env, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_creation_on_a_covered_repo_bakes_the_broker_flag_and_no_pat(crud_env, monkeypatch):
+    """trinity-enterprise#1278: the whole creation path, to the container's env.
+
+    Pins both the `wants_broker` assignment in `create_agent_internal` and the
+    `token_broker=` argument in `_build_env_vars`. The uncovered half is
+    `test_non_fork_github_creation_unchanged` above."""
+    crud, ctx = crud_env
+    _script_github_template(ctx)
+    _patch_repo_validation(monkeypatch, crud)
+
+    class _Covers:
+        async def token_for_repo(self, repo, permissions=None):
+            return MagicMock()
+
+    monkeypatch.setattr(crud.github_token_provider, "_provider", _Covers())
+    await crud.create_agent_internal(
+        AgentConfig(name="broker-gh", template="github:Abilityai/cornelius", kind="deployment"),
+        _user(), MagicMock())
+
+    env = ctx["docker_utils"].containers_run.call_args.kwargs["environment"]
+    assert env[crud.github_token_provider.BROKER_ENV] == "1"
+    assert env["GITHUB_REPO"] == "Abilityai/cornelius"
+    assert not {"GITHUB_PAT", "GH_TOKEN", "GITHUB_TOKEN"} & set(env)
+    assert "platform-pat" not in env.values()
+
+
+@pytest.mark.asyncio
 async def test_repo_visibility_timeout_maps_to_502(fork_env, monkeypatch):
     f2o, gh, git_calls, _ = fork_env
     monkeypatch.setattr(f2o, "CREATE_VISIBILITY_TIMEOUT_S", 0.05)
