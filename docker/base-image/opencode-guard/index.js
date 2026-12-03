@@ -10,14 +10,17 @@
 // is an async function, importing node built-ins only. A CommonJS export is
 // logged as "Plugin export is not a function" and the turn runs on without it.
 //
-// Liveness: Trinity starts every OpenCode turn with OPENCODE_PERMISSION
-// `"*": "deny"`, so the model is offered no tool at all. The config hook below
-// lifts that one rule, and only when the bridge's files are intact. A turn whose
-// plugin did not load, failed to load or found its bridge broken keeps the
-// deny. That holds against Trinity's own settings only: the agent's own
-// OpenCode settings and files can still get around it until
-// trinity-enterprise#1385 closes this. The marker file it writes is how the
-// agent server tells, after the turn, whether the guard ran.
+// Liveness: Trinity starts every OpenCode turn's agent (a fresh `trinity-…`
+// primary agent, named to this plugin in TRINITY_TURN_AGENT) with the rule
+// `"*": "deny"` first in its permission. An agent's rules are evaluated after
+// every config `permission` and `tools` rule and the last match wins, so no
+// config layer, the agent's own workspace files included, can offer the model
+// a tool past it. The config hook below lifts that one rule from that one agent,
+// and only when the bridge's files are intact; it leaves the agent's other
+// denies and every config `permission`, an owner's own `"*": "deny"` included.
+// A turn whose plugin did not load, failed to load, found its bridge broken or
+// did not find the turn agent keeps the gate. The marker file it writes is how
+// the agent server tells, after the turn, whether the guard ran.
 import fs from "fs";
 import path from "path";
 import { spawn } from "child_process";
@@ -41,6 +44,9 @@ const GUARD_FILES = [
 ];
 const MARKER_NAME = "trinity-guard-loaded";
 const NONCE_ENV = "TRINITY_GUARD_NONCE";
+// Must equal opencode_runtime.GUARD_TURN_AGENT_ENV and TURN_AGENT_PREFIX (unit-tested).
+const TURN_AGENT_ENV = "TRINITY_TURN_AGENT";
+const TURN_AGENT_PREFIX = "trinity-";
 // Trinity's own deadline per bridge run: never left to OpenCode to time out.
 const DEADLINE_MS = 30000;
 const OUTPUT_MAX_BYTES = 64 * 1024 * 1024;
@@ -66,6 +72,18 @@ function bridgeIntact() {
   } catch {
     return false;
   }
+}
+
+// The turn agent's permission object, when it is there and still carries the
+// gate; otherwise null, and the gate stays.
+function turnAgentGate(cfg, name) {
+  if (typeof name !== "string" || !name.startsWith(TURN_AGENT_PREFIX)) return null;
+  const agents = cfg && cfg.agent && typeof cfg.agent === "object" ? cfg.agent : null;
+  if (!agents || !Object.prototype.hasOwnProperty.call(agents, name)) return null;
+  const agent = agents[name];
+  const permission = agent && typeof agent === "object" ? agent.permission : null;
+  if (!permission || typeof permission !== "object" || permission["*"] !== "deny") return null;
+  return permission;
 }
 
 function runBridge(mode, payload) {
@@ -152,8 +170,10 @@ export const TrinityGuard = async (input) => {
     skill_urls: [],
   };
   const nonce = process.env[NONCE_ENV] || "";
-  // A tool's own child processes do not need it.
+  const turnAgent = process.env[TURN_AGENT_ENV] || "";
+  // A tool's own child processes do not need them.
   delete process.env[NONCE_ENV];
+  delete process.env[TURN_AGENT_ENV];
   // callID -> { from, to }: a failed call's error text, scanned once.
   const scannedErrors = new Map();
 
@@ -187,11 +207,11 @@ export const TrinityGuard = async (input) => {
       const skills = cfg && cfg.skills && typeof cfg.skills === "object" ? cfg.skills : {};
       context.skill_paths = Array.isArray(skills.paths) ? skills.paths.filter((p) => typeof p === "string") : [];
       context.skill_urls = Array.isArray(skills.urls) ? skills.urls.filter((p) => typeof p === "string") : [];
-      const intact = bridgeIntact();
-      if (intact && cfg && cfg.permission && typeof cfg.permission === "object" && cfg.permission["*"] === "deny") {
-        delete cfg.permission["*"];
-      }
-      writeMarker(intact ? "loaded" : "bridge_missing");
+      if (!bridgeIntact()) return writeMarker("bridge_missing");
+      const gate = turnAgentGate(cfg, turnAgent);
+      if (!gate) return writeMarker("turn_agent_missing");
+      delete gate["*"];
+      writeMarker("loaded");
     },
 
     "tool.execute.before": async (input, output) => {

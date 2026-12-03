@@ -308,7 +308,8 @@ async def test_the_turn_runs_under_its_own_agent_with_the_top_layer(spawn):
     content = s.content()
     assert content["share"] == "disabled" and content["autoupdate"] is False
     assert content["enabled_providers"] == ["anthropic"]
-    assert content["agent"] == {agent: {"mode": "primary", "model": _MODEL}}
+    # trinity-enterprise#1382: the guard's gate, which its plugin lifts.
+    assert content["agent"] == {agent: {"mode": "primary", "model": _MODEL, "permission": {"*": "deny"}}}
     assert s.last["env"]["OPENCODE_DISABLE_SHARE"] == "1"
     # No key ever rides the env document.
     assert "apiKey" not in s.last["env"]["OPENCODE_CONFIG_CONTENT"]
@@ -332,9 +333,11 @@ async def test_read_only_denies_ride_the_turn_agent(spawn, monkeypatch):
     monkeypatch.setattr(opencode_runtime, "_is_read_only", lambda: True)
     await _run(runtime)
     agent = s.agent()
-    assert s.content()["agent"][agent]["permission"] == {"edit": "deny", "bash": "deny", "task": "deny"}
-    # trinity-enterprise#1382's `*` gate rides beside the read-only denies.
-    assert json.loads(s.last["env"]["OPENCODE_PERMISSION"]) == {"*": "deny", "edit": "deny", "bash": "deny"}
+    # trinity-enterprise#1382's `*` gate comes first; the plugin lifts only it.
+    assert s.content()["agent"][agent]["permission"] == {
+        "*": "deny", "edit": "deny", "bash": "deny", "task": "deny",
+    }
+    assert json.loads(s.last["env"]["OPENCODE_PERMISSION"]) == {"edit": "deny", "bash": "deny"}
 
 
 @pytest.mark.asyncio
@@ -344,7 +347,7 @@ async def test_guardrail_denies_ride_the_turn_agent(spawn, monkeypatch):
                         lambda: {"disallowed_tools": ["WebFetch", "Write"]})
     await _run(runtime)
     assert s.content()["agent"][s.agent()]["permission"] == {
-        "webfetch": "deny", "edit": "deny", "task": "deny",
+        "*": "deny", "webfetch": "deny", "edit": "deny", "task": "deny",
     }
 
 
@@ -363,7 +366,7 @@ async def test_read_only_is_read_once_per_attempt(spawn, monkeypatch):
     config = json.loads(s.last["raw"])
     assert config["permission"] == {"edit": "deny", "bash": "deny"}
     # The env takes the same per-attempt value, not a second read.
-    assert json.loads(s.last["env"]["OPENCODE_PERMISSION"]) == {"*": "deny", "edit": "deny", "bash": "deny"}
+    assert json.loads(s.last["env"]["OPENCODE_PERMISSION"]) == {"edit": "deny", "bash": "deny"}
     assert s.content()["agent"][s.agent()]["permission"]["bash"] == "deny"
 
 
@@ -384,21 +387,23 @@ async def test_the_guard_plugin_entry_is_not_a_refusal(spawn):
 
 
 @pytest.mark.asyncio
-async def test_every_turn_starts_with_the_star_gate_and_the_turn_agent_has_no_star(spawn, monkeypatch):
-    """The plugin lifts only the config `*`; the turn agent's denies are not
-    in that object, and the turn agent carries no `*` for it to miss."""
+async def test_every_turn_agent_starts_with_the_star_gate_and_the_config_has_none(spawn, monkeypatch):
+    """The gate is the turn agent's first rule, named to the plugin; no config
+    `*` (where an owner's own `"*": "deny"` lands) and no env permission on a
+    writable turn. The gate alone is not a turn that denies a tool."""
     runtime, s, _ = spawn
     await _run(runtime)
-    assert json.loads(s.last["env"]["OPENCODE_PERMISSION"]) == {"*": "deny"}
-    assert "permission" not in s.content()["agent"][s.agent()]
+    assert "OPENCODE_PERMISSION" not in s.last["env"]
+    assert s.last["env"][opencode_runtime.GUARD_TURN_AGENT_ENV] == s.agent()
+    assert s.content()["agent"][s.agent()]["permission"] == {"*": "deny"}
     assert s.content().get("snapshot") is None, "the `*` gate alone is not a turn that denies a tool"
     assert "npm_config_git" not in s.last["env"]
 
     monkeypatch.setattr(opencode_runtime, "_load_guardrails",
                         lambda: {"disallowed_tools": ["WebFetch"]})
     await _run(runtime)
-    assert json.loads(s.last["env"]["OPENCODE_PERMISSION"]) == {"*": "deny"}
-    assert s.content()["agent"][s.agent()]["permission"] == {"webfetch": "deny", "task": "deny"}
+    assert "OPENCODE_PERMISSION" not in s.last["env"]
+    assert s.content()["agent"][s.agent()]["permission"] == {"*": "deny", "webfetch": "deny", "task": "deny"}
     assert s.content()["snapshot"] is False
 
 

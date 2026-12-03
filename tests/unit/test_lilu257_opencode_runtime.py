@@ -1613,11 +1613,10 @@ async def test_share_kill_switch_and_read_only_deny_ride_the_env(
     await runtime.execute_headless("hi", model="anthropic/claude-sonnet-5")
     env = envs[0]
     assert env["OPENCODE_DISABLE_SHARE"] == "1"
-    # trinity-enterprise#1382: every turn starts with `"*": "deny"`.
     if read_only:
-        assert json.loads(env["OPENCODE_PERMISSION"]) == {"*": "deny", "edit": "deny", "bash": "deny"}
+        assert json.loads(env["OPENCODE_PERMISSION"]) == {"edit": "deny", "bash": "deny"}
     else:
-        assert json.loads(env["OPENCODE_PERMISSION"]) == {"*": "deny"}
+        assert "OPENCODE_PERMISSION" not in env
 
 
 def test_input_tokens_is_the_last_steps_input_not_the_sum():

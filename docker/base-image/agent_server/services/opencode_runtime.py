@@ -380,9 +380,19 @@ GUARD_HOOK_FILES = tuple(f"/opt/trinity/hooks/{name}" for name in (
 GUARD_SKILL_FILES = ("/opt/trinity/hooks/skill-gate.py", "/opt/trinity/hooks/_skill_gate.py")
 GUARD_FILES = GUARD_BASE_FILES + GUARD_HOOK_FILES + GUARD_SKILL_FILES
 # Written by the plugin's config hook into this turn's XDG_CONFIG_HOME, holding
-# this attempt's nonce and `loaded` or `bridge_missing`.
+# this attempt's nonce and `loaded`, `bridge_missing` or `turn_agent_missing`.
 GUARD_MARKER_NAME = "trinity-guard-loaded"
 GUARD_NONCE_ENV = "TRINITY_GUARD_NONCE"
+# The name of this attempt's turn agent, whose gate the plugin lifts. Like the
+# nonce, set after `build_execution_env`, so no `.env` value reaches the plugin.
+GUARD_TURN_AGENT_ENV = "TRINITY_TURN_AGENT"
+# The liveness gate, first on the turn agent. The agent's rules are evaluated
+# after every config `permission` (and `tools`), so no config layer can offer
+# the model a tool until the plugin lifts this one rule.
+GUARD_GATE = {"*": "deny"}
+# What a marker other than `loaded` can say; anything else reads as
+# `bridge_missing`.
+_GUARD_MARKER_FAILURES = ("bridge_missing", "turn_agent_missing")
 GUARD_MARKER_MAX_BYTES = 4096
 GUARDRAILS_NOT_LOADED = "guardrails_not_loaded"
 GUARDRAILS_NOT_LOADED_MESSAGE = (
@@ -416,9 +426,22 @@ def guard_files_state(paths=GUARD_FILES) -> str:
     return "ok"
 
 
+def gate_turn_agent(content: str, turn_agent: str) -> str:
+    """The top layer (``top_layer_content``'s text) with ``GUARD_GATE`` first
+    in the turn agent's ``permission``, ahead of the turn's denies, so the
+    plugin's lift of that one rule leaves them in place. The 12 bytes it adds
+    sit inside ``MAX_TOP_LAYER_BYTES``'s margin under Linux's per-string
+    limit."""
+    document = json.loads(content)
+    agent = document["agent"][turn_agent]
+    agent["permission"] = {**GUARD_GATE, **(agent.get("permission") or {})}
+    return _dumps_protected(document, separators=(",", ":"))
+
+
 def guard_marker_state(turn_dir: str, nonce: str) -> str:
     """`loaded` when the plugin wrote this attempt's marker with the bridge
-    intact; otherwise `missing`, `wrong_nonce` or `bridge_missing`."""
+    intact and the turn agent's gate lifted; otherwise `missing`,
+    `wrong_nonce`, `bridge_missing` or `turn_agent_missing`."""
     path = os.path.join(turn_dir, GUARD_MARKER_NAME)
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
@@ -431,7 +454,10 @@ def guard_marker_state(turn_dir: str, nonce: str) -> str:
         return "missing"
     if not isinstance(data, dict) or not nonce or data.get("nonce") != nonce:
         return "wrong_nonce"
-    return "loaded" if data.get("state") == "loaded" else "bridge_missing"
+    state = data.get("state")
+    if state == "loaded":
+        return "loaded"
+    return state if state in _GUARD_MARKER_FAILURES else "bridge_missing"
 
 
 def guard_turn_state() -> Optional[str]:
@@ -1597,18 +1623,16 @@ class OpenCodeRuntime(AgentRuntime):
         # `.opencode/opencode.json` merges over it. Two settings are therefore
         # also delivered through env, which OpenCode applies after every file:
         # the share kill switch (no session upload, whatever any config says)
-        # and `OPENCODE_PERMISSION` (the guard's `*` gate and, in read-only
-        # mode, the deny set).
+        # and, in read-only mode, the deny set as `OPENCODE_PERMISSION`.
         env["OPENCODE_DISABLE_SHARE"] = "1"
-        # trinity-enterprise#1382: every turn starts with a `*` deny, which
-        # the guard plugin lifts only when it finds its bridge intact; the
-        # read-only denies (this attempt's `read_only`) stay after it does, and
-        # the turn agent carries the turn's denies as well (trinity-enterprise#1385).
-        # The nonce is this attempt's, set here so no `.env` value can supply it.
-        permission = {"*": "deny"}
         if read_only:
-            permission.update({tool_id: "deny" for tool_id in _READ_ONLY_PERMISSION_DENIES})
-        env["OPENCODE_PERMISSION"] = json.dumps(permission)
+            env["OPENCODE_PERMISSION"] = json.dumps(
+                {tool_id: "deny" for tool_id in _READ_ONLY_PERMISSION_DENIES}
+            )
+        else:
+            env.pop("OPENCODE_PERMISSION", None)
+        # trinity-enterprise#1382: the nonce is this attempt's, set here so no
+        # `.env` value can supply it.
         guard_nonce = uuid.uuid4().hex
         env[GUARD_NONCE_ENV] = guard_nonce
         try:
@@ -1622,15 +1646,23 @@ class OpenCodeRuntime(AgentRuntime):
         # to, set after `build_execution_env` so no `.env` value survives, and
         # this attempt's own primary agent, which carries the turn's denies.
         turn_agent = new_turn_agent_name()
-        env["OPENCODE_CONFIG_CONTENT"] = top_layer_content(
-            turn_agent=turn_agent,
-            model=model or self.get_default_model(),
-            provider_config=(turn_config or {}).get("provider"),
-            deny_ids=deny_ids,
-            commands=commands,
-            command_name=command_name,
-            env=env,
+        # trinity-enterprise#1382: that agent also starts with the guard's `*`
+        # gate, which the plugin lifts only from the agent this env names,
+        # and only when it finds its bridge intact. A turn whose plugin did
+        # not load, or did not find this agent, is offered no tool.
+        env["OPENCODE_CONFIG_CONTENT"] = gate_turn_agent(
+            top_layer_content(
+                turn_agent=turn_agent,
+                model=model or self.get_default_model(),
+                provider_config=(turn_config or {}).get("provider"),
+                deny_ids=deny_ids,
+                commands=commands,
+                command_name=command_name,
+                env=env,
+            ),
+            turn_agent,
         )
+        env[GUARD_TURN_AGENT_ENV] = turn_agent
         # Abilityai/lilu#660: an image the provider cannot receive is NOT
         # passed and the turn is NOT silently text-only — the model is told,
         # and the caller gets a warning plus a prepended sentence.

@@ -2,8 +2,9 @@
 
 Target: `docker/base-image/opencode-guard/index.js`, the root-owned plugin
 OpenCode loads. It holds no policy: it spawns the bridge, throws or replaces
-what the bridge says, lifts the turn's `"*": "deny"` only with the bridge's
-files intact, and writes the marker the agent server reads after the turn.
+what the bridge says, lifts the `"*": "deny"` gate from the turn agent the
+runtime names, only with the bridge's files intact, and writes the marker the
+agent server reads after the turn.
 
 The plugin runs here under `node` from PATH (the file imports only node
 built-ins, so Node and Bun load it the same way), as a copy whose path
@@ -87,7 +88,11 @@ for (const step of spec.steps) {
   if (step.parallel) results.push(await Promise.all(step.parallel.map(one)));
   else results.push(await one(step));
 }
-console.log(JSON.stringify({ names, results, nonceLeft: process.env.TRINITY_GUARD_NONCE ?? null }));
+console.log(JSON.stringify({
+  names, results,
+  nonceLeft: process.env.TRINITY_GUARD_NONCE ?? null,
+  turnAgentLeft: process.env.TRINITY_TURN_AGENT ?? null,
+}));
 """
 
 
@@ -120,7 +125,7 @@ class World:
             deadline=deadline,
         )
 
-    def run(self, steps, *, plugin=None, nonce="nonce-1") -> dict:
+    def run(self, steps, *, plugin=None, nonce="nonce-1", turn_agent="trinity-0123abcd") -> dict:
         spec = self.tmp / "spec.json"
         spec.write_text(
             json.dumps({"plugin": str(plugin or self.plugin()), "steps": steps})
@@ -133,6 +138,8 @@ class World:
         }
         if nonce is not None:
             env["TRINITY_GUARD_NONCE"] = nonce
+        if turn_agent is not None:
+            env["TRINITY_TURN_AGENT"] = turn_agent
         r = subprocess.run(
             [NODE, str(driver), str(spec)],
             capture_output=True,
@@ -322,41 +329,74 @@ def test_an_mcp_failure_withholds_every_item_whatever_its_type(w, scenario):
 
 
 # -- liveness: the config hook ------------------------------------------------------
+#
+# The gate is `"*": "deny"` first on the turn agent the runtime names in
+# TRINITY_TURN_AGENT (option A). The hook lifts that one rule from that one
+# agent; it never touches a config `permission`.
+
+AGENT = "trinity-0123abcd"
 
 
-def test_the_config_hook_lifts_only_the_star_deny_with_the_bridge_intact(w):
-    cfg = {
-        "permission": {"*": "deny", "edit": "deny", "bash": "deny"},
-        "mcp": {"github": {}},
-        "skills": {"paths": ["~/more"], "urls": []},
-    }
+def _cfg(agent_permission=None, permission=None, agents=None):
+    cfg = {"agent": dict(agents or {})}
+    if agent_permission is not None:
+        cfg["agent"][AGENT] = {"mode": "primary", "permission": agent_permission}
+    if permission is not None:
+        cfg["permission"] = permission
+    return cfg
+
+
+def test_the_config_hook_lifts_only_the_turn_agents_gate_with_the_bridge_intact(w):
+    cfg = _cfg({"*": "deny", "edit": "deny", "bash": "deny", "task": "deny"})
+    cfg.update(mcp={"github": {}}, skills={"paths": ["~/more"], "urls": []})
     (res,) = w.run([{"hook": "config", "output": cfg}], nonce="n-42")["results"]
-    assert res["output"]["permission"] == {"edit": "deny", "bash": "deny"}
+    assert res["output"]["agent"][AGENT]["permission"] == {
+        "edit": "deny", "bash": "deny", "task": "deny",
+    }
     assert w.marker() == {"nonce": "n-42", "state": "loaded"}
 
 
-def test_the_lift_leaves_the_turn_agents_denies(w):
-    """trinity-enterprise#1385 puts the turn's denies on a per-turn primary
-    agent; lifting the config `*` must not touch them."""
-    cfg = {
-        "permission": {"*": "deny"},
-        "agent": {"trinity-0123": {"mode": "primary", "permission": {"bash": "deny", "task": "deny"}}},
-    }
+def test_the_lift_leaves_every_config_permission_and_other_agents_alone(w):
+    """dolho's I1 on #4836: an owner's own workspace `"*": "deny"` merges into
+    the config `permission`, which the plugin no longer touches. Read-only's
+    denies in that object stay too, and another agent's `*` is not the gate."""
+    cfg = _cfg(
+        {"*": "deny"},
+        permission={"*": "deny", "edit": "deny", "bash": "deny"},
+        agents={"trinity-other": {"permission": {"*": "deny"}}, "build": {"permission": {"*": "deny"}}},
+    )
     (res,) = w.run([{"hook": "config", "output": cfg}], nonce="n-7")["results"]
-    assert res["output"]["permission"] == {}
-    assert res["output"]["agent"]["trinity-0123"]["permission"] == {"bash": "deny", "task": "deny"}
+    out = res["output"]
+    assert out["agent"][AGENT]["permission"] == {}
+    assert out["permission"] == {"*": "deny", "edit": "deny", "bash": "deny"}
+    assert out["agent"]["trinity-other"]["permission"] == {"*": "deny"}
+    assert out["agent"]["build"]["permission"] == {"*": "deny"}
     assert w.marker() == {"nonce": "n-7", "state": "loaded"}
 
 
-def test_a_star_allow_is_not_touched(w):
-    (res,) = w.run([{"hook": "config", "output": {"permission": {"*": "allow"}}}])[
-        "results"
-    ]
-    assert res["output"]["permission"] == {"*": "allow"}
+@pytest.mark.parametrize(
+    "cfg,turn_agent",
+    [
+        (_cfg({"*": "deny"}), None),  # the runtime named no agent
+        (_cfg({"*": "deny"}), ""),
+        (_cfg({"*": "deny"}), "trinity-not-this-one"),  # no such agent
+        (_cfg({"*": "deny"}, agents={"build": {"permission": {"*": "deny"}}}), "build"),  # not a turn agent
+        (_cfg({"bash": "deny"}), AGENT),  # the agent carries no gate
+        (_cfg({"*": "allow"}), AGENT),
+        ({"agent": {AGENT: {"mode": "primary"}}}, AGENT),
+        ({"permission": {"*": "deny"}}, AGENT),  # no agents at all
+    ],
+    ids=["unset", "empty", "unknown", "not-trinity", "no-gate", "star-allow", "no-permission", "no-agents"],
+)
+def test_without_the_turn_agents_gate_nothing_is_lifted_and_the_marker_says_so(w, cfg, turn_agent):
+    before = json.loads(json.dumps(cfg))
+    (res,) = w.run([{"hook": "config", "output": cfg}], nonce="n-9", turn_agent=turn_agent)["results"]
+    assert res["output"] == before
+    assert w.marker() == {"nonce": "n-9", "state": "turn_agent_missing"}
 
 
 @pytest.mark.parametrize("break_it", ["writable", "missing"])
-def test_a_broken_bridge_keeps_the_deny_and_says_so(w, break_it):
+def test_a_broken_bridge_keeps_the_gate_and_says_so(w, break_it):
     files = list(w.guard_files)
     if break_it == "writable":
         w.guard_dir.chmod(0o755)
@@ -364,26 +404,27 @@ def test_a_broken_bridge_keeps_the_deny_and_says_so(w, break_it):
     else:
         files.append(w.tmp / "absent.py")
     (res,) = w.run(
-        [{"hook": "config", "output": {"permission": {"*": "deny"}}}],
+        [{"hook": "config", "output": _cfg({"*": "deny", "bash": "deny"})}],
         plugin=w.plugin(files=files),
     )["results"]
-    assert res["output"]["permission"] == {"*": "deny"}
+    assert res["output"]["agent"][AGENT]["permission"] == {"*": "deny", "bash": "deny"}
     assert w.marker()["state"] == "bridge_missing"
 
 
 def test_a_plugin_started_without_a_nonce_leaves_the_turn_marker_alone(w):
     """A tool that runs opencode inside a turn starts a second plugin with no
-    nonce (the outer one removed it from the env). Its marker would replace the
-    turn's own and the turn would read as a guard that did not load."""
+    nonce and no turn agent (the outer one removed both from the env). Its
+    marker would replace the turn's own and the turn would read as a guard that
+    did not load; and it lifts nothing."""
     w.config_home.mkdir(parents=True, exist_ok=True)
     (w.config_home / "trinity-guard-loaded").write_text(
         json.dumps({"nonce": "outer-turn", "state": "loaded"})
     )
     (res,) = w.run(
-        [{"hook": "config", "output": {"permission": {"*": "deny"}}}], nonce=None
+        [{"hook": "config", "output": _cfg({"*": "deny"})}], nonce=None, turn_agent=None
     )["results"]
     assert w.marker() == {"nonce": "outer-turn", "state": "loaded"}
-    assert res["output"]["permission"] == {}
+    assert res["output"]["agent"][AGENT]["permission"] == {"*": "deny"}
 
 
 def test_the_context_comes_from_the_merged_config_and_the_nonce_is_not_inherited(w):
@@ -399,7 +440,7 @@ def test_the_context_comes_from_the_merged_config_and_the_nonce_is_not_inherited
             _before(),
         ]
     )
-    assert out["nonceLeft"] is None
+    assert out["nonceLeft"] is None and out["turnAgentLeft"] is None
     ctx = w.calls_made()[0]["input"]["context"]
     assert ctx["mcp_servers"] == ["github", "trinity"]
     assert ctx["skill_paths"] == ["p"] and ctx["skill_urls"] == ["u"]
@@ -491,6 +532,18 @@ def test_the_constants_match_the_agent_server_and_the_scanner():
         re.search(r'^const NONCE_ENV = "([^"]+)";', SOURCE, re.M).group(1)
         == opencode_runtime.GUARD_NONCE_ENV
     )
+    from agent_server.services import opencode_authority
+
+    assert (
+        re.search(r'^const TURN_AGENT_ENV = "([^"]+)";', SOURCE, re.MULTILINE).group(1)
+        == opencode_runtime.GUARD_TURN_AGENT_ENV
+    )
+    assert (
+        re.search(r'^const TURN_AGENT_PREFIX = "([^"]+)";', SOURCE, re.MULTILINE).group(1)
+        == opencode_authority.TURN_AGENT_PREFIX
+    )
+    # The hook never writes to a config-level `permission`.
+    assert "cfg.permission" not in SOURCE
     assert (
         re.search(r'^const BRIDGE = "([^"]+)";', SOURCE, re.M).group(1)
         == opencode_runtime.GUARD_BRIDGE

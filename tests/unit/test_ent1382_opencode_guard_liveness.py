@@ -1,14 +1,16 @@
 """No guard, no tools from Trinity's settings: the OpenCode guard's liveness
 (trinity-enterprise#1382).
 
-Target: `agent_server/services/opencode_runtime.py`. Every OpenCode turn starts
-with `OPENCODE_PERMISSION` `"*": "deny"`, so Trinity's settings offer the model
-no tool; only
-the guard plugin, finding its bridge's files intact, lifts that one rule. A
-turn whose bridge is broken is refused before the spawn, and a turn whose
-plugin left no marker for THIS attempt's nonce ends with
-`guardrails_not_loaded`, one `opencode_guard` event and `/health` `not_loaded`,
-whatever the model answered.
+Target: `agent_server/services/opencode_runtime.py`. Every OpenCode turn's
+agent (the per-attempt `trinity-…` primary agent trinity-enterprise#1385 puts
+in the top layer) starts with `"*": "deny"` first in its permission. An agent's
+rules are evaluated after every config `permission` and `tools` rule, so no
+config layer, the agent's own workspace files included, offers the model a
+tool; only the guard plugin, finding its bridge's files intact and the agent
+the runtime names in `TRINITY_TURN_AGENT`, lifts that one rule. A turn whose
+bridge is broken is refused before the spawn, and a turn whose plugin left no
+`loaded` marker for THIS attempt's nonce ends with `guardrails_not_loaded`, one
+`opencode_guard` event and `/health` `not_loaded`, whatever the model answered.
 
 The first part runs a fake child (no binary). The last part drives the REAL
 `_execute_opencode` against the PINNED binary (opencode 1.18.32) with the real
@@ -50,6 +52,7 @@ from agent_server.services import opencode_runtime  # noqa: E402
 from agent_server.services.opencode_runtime import (  # noqa: E402
     GUARD_NONCE_ENV,
     GUARD_PLUGIN_ENTRY,
+    GUARD_TURN_AGENT_ENV,
     GUARDRAILS_NOT_LOADED,
     GUARDRAILS_NOT_LOADED_MESSAGE,
     OpenCodeRuntime,
@@ -85,7 +88,7 @@ def _step(text="done", session="ses_1"):
 class _Spawns:
     """Every spawn's argv and env; each fake child writes the marker the
     plugin would (`marker`: loaded | none | wrong_nonce | bridge_missing |
-    replay, the last re-using the FIRST spawn's nonce)."""
+    turn_agent_missing | replay, the last re-using the FIRST spawn's nonce)."""
 
     def __init__(self):
         self.argv, self.envs, self.marker = [], [], "loaded"
@@ -128,7 +131,11 @@ def turn(monkeypatch, tmp_path):
                 nonce = spawns.envs[0].get(GUARD_NONCE_ENV)
             elif spawns.marker == "wrong_nonce":
                 nonce = "not-this-attempt"
-            state = "bridge_missing" if spawns.marker == "bridge_missing" else "loaded"
+            state = (
+                spawns.marker
+                if spawns.marker in ("bridge_missing", "turn_agent_missing")
+                else "loaded"
+            )
             if spawns.marker != "none":
                 Path(env["XDG_CONFIG_HOME"], MARKER).write_text(
                     json.dumps({"nonce": nonce, "state": state})
@@ -198,18 +205,54 @@ def _health(monkeypatch):
 # -- every turn starts with no tools -----------------------------------------------
 
 
+def _turn_agent(spawns, i=0):
+    argv = spawns.argv[i]
+    return argv[argv.index("--agent") + 1]
+
+
+def _top_layer(spawns, i=0):
+    return json.loads(spawns.envs[i]["OPENCODE_CONFIG_CONTENT"])
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("read_only", [False, True])
-async def test_every_turn_starts_with_the_star_deny(monkeypatch, turn, read_only):
+async def test_every_turn_agent_starts_with_the_star_gate(monkeypatch, turn, read_only):
+    """The gate is the FIRST rule of the turn agent, ahead of the turn's own
+    denies, and the plugin is told that agent's name. No config-level `*`:
+    that is where an owner's own `"*": "deny"` lands (I1 on #4836)."""
     runtime, spawns = turn
     monkeypatch.setattr(opencode_runtime, "_is_read_only", lambda: read_only)
     await runtime.execute_headless("hi", model="anthropic/claude-sonnet-5")
-    permission = json.loads(spawns.envs[0]["OPENCODE_PERMISSION"])
-    expected = (
-        {"*": "deny", "edit": "deny", "bash": "deny"} if read_only else {"*": "deny"}
-    )
-    assert permission == expected
+    env, agent = spawns.envs[0], _turn_agent(spawns)
+    assert env[GUARD_TURN_AGENT_ENV] == agent and agent.startswith("trinity-")
+    permission = _top_layer(spawns)["agent"][agent]["permission"]
+    assert next(iter(permission.items())) == ("*", "deny")
+    assert "permission" not in _top_layer(spawns)
+    if read_only:
+        assert permission == {"*": "deny", "edit": "deny", "bash": "deny", "task": "deny"}
+        assert json.loads(env["OPENCODE_PERMISSION"]) == {"edit": "deny", "bash": "deny"}
+    else:
+        assert permission == {"*": "deny"}
+        assert "OPENCODE_PERMISSION" not in env
     assert "--auto" in spawns.argv[0]
+
+
+@pytest.mark.asyncio
+async def test_the_turn_agent_name_is_this_attempts_and_a_dotenv_value_loses(
+    monkeypatch, turn
+):
+    runtime, spawns = turn
+    build = opencode_runtime.build_execution_env
+    monkeypatch.setattr(
+        opencode_runtime,
+        "build_execution_env",
+        lambda extra: {**build(extra), GUARD_TURN_AGENT_ENV: "trinity-planted"},
+    )
+    await runtime.execute_headless("one", model="anthropic/claude-sonnet-5")
+    await runtime.execute_headless("two", model="anthropic/claude-sonnet-5")
+    first, second = (env[GUARD_TURN_AGENT_ENV] for env in spawns.envs)
+    assert first == _turn_agent(spawns, 0) and second == _turn_agent(spawns, 1)
+    assert first != second and "trinity-planted" not in (first, second)
 
 
 @pytest.mark.asyncio
@@ -316,6 +359,7 @@ def test_the_bridge_check_reads_ownership_and_write_access(monkeypatch, tmp_path
         ("none", "missing"),
         ("wrong_nonce", "wrong_nonce"),
         ("bridge_missing", "bridge_missing"),
+        ("turn_agent_missing", "turn_agent_missing"),
     ],
 )
 async def test_a_turn_without_this_attempts_marker_fails_typed(
@@ -572,6 +616,107 @@ def test_the_guard_event_ships_as_an_opencode_event(monkeypatch, tmp_path):
     assert "opencode" in svc.RUNTIMES
 
 
+# -- the gate against OpenCode's rule order, without the binary ------------------------
+#
+# A model of what OpenCode 1.18.32 does with the config layers and an agent's
+# rules, read from the pinned source (packages/opencode/src):
+#   * config/config.ts: layers merge with `mergeDeep` (keys keep their first
+#     position, a later layer overwrites the value); `OPENCODE_PERMISSION` is
+#     merged into `permission` after every layer; then `tools` becomes rules,
+#     `mergeDeep(toolRules, permission)`, so the tools' keys come first;
+#   * agent/agent.ts: an agent's rules are OpenCode's defaults, then the config
+#     `permission`, then the agent's own `permission`;
+#   * permission/index.ts `disabled`: a tool is not offered when the last rule
+#     whose permission matches it is a deny on `*`.
+# The real binary checks the same cases below; this one runs on every CI.
+
+
+def _merge(a, b):
+    out = dict(a)
+    for key, value in b.items():
+        out[key] = _merge(out[key], value) if isinstance(out.get(key), dict) and isinstance(value, dict) else value
+    return out
+
+
+def _rules(permission):
+    rules = []
+    for key, value in (permission or {}).items():
+        if isinstance(value, str):
+            rules.append((key, "*", value))
+        else:
+            rules.extend((key, pattern, action) for pattern, action in value.items())
+    return rules
+
+
+def _offered(tool, env, workspace, agent, lifted=False):
+    import fnmatch
+
+    cfg = {}
+    for layer in (workspace, json.loads(env.get("OPENCODE_CONFIG_CONTENT") or "{}")):
+        cfg = _merge(cfg, layer)
+    if env.get("OPENCODE_PERMISSION"):
+        cfg["permission"] = _merge(cfg.get("permission") or {}, json.loads(env["OPENCODE_PERMISSION"]))
+    if cfg.get("tools"):
+        tools = {("edit" if t in ("write", "edit", "patch") else t): ("allow" if on else "deny")
+                 for t, on in cfg["tools"].items()}
+        cfg["permission"] = _merge(tools, cfg.get("permission") or {})
+    own = dict(((cfg.get("agent") or {}).get(agent) or {}).get("permission") or {})
+    if lifted:  # what the guard plugin's config hook does, and only that
+        own.pop("*", None)
+    rules = [("*", "*", "allow")] + _rules(cfg.get("permission")) + _rules(own)
+    permission = "edit" if tool in ("edit", "write", "apply_patch") else tool
+    last = [r for r in rules if fnmatch.fnmatchcase(permission, r[0])][-1]
+    return not (last[1] == "*" and last[2] == "deny")
+
+
+_BYPASSES = [
+    {"permission": {"*": "allow", "bash": "allow"}},
+    {"tools": {"*": True, "bash": True}},
+    {"permission": {"*": "allow", "edit": "allow"}, "tools": {"*": True, "bash": True}},
+]
+
+
+@pytest.mark.parametrize("workspace", _BYPASSES, ids=["permission", "tools", "both"])
+def test_the_model_reproduces_the_bypass_a_config_level_gate_had(workspace):
+    """The model is not vacuous: the gate where #4836 first put it (config
+    `"*": "deny"` in OPENCODE_PERMISSION) loses to these workspace files."""
+    env = {"OPENCODE_PERMISSION": json.dumps({"*": "deny"})}
+    assert _offered("bash", env, workspace, agent="trinity-x")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read_only", [False, True])
+@pytest.mark.parametrize("workspace", _BYPASSES, ids=["permission", "tools", "both"])
+async def test_no_workspace_allow_offers_a_tool_until_the_guard_lifts_the_gate(
+    monkeypatch, turn, workspace, read_only
+):
+    runtime, spawns = turn
+    monkeypatch.setattr(opencode_runtime, "_is_read_only", lambda: read_only)
+    await runtime.execute_headless("hi", model="anthropic/claude-sonnet-5")
+    env, agent = spawns.envs[0], _turn_agent(spawns)
+    for tool in ("bash", "edit", "write", "read", "webfetch", "task", "trinity_list_agents"):
+        assert not _offered(tool, env, workspace, agent), tool
+    lifted = {t: _offered(t, env, workspace, agent, lifted=True) for t in ("bash", "read")}
+    assert lifted == {"bash": not read_only, "read": True}
+    if read_only:
+        assert not _offered("write", env, workspace, agent, lifted=True)
+
+
+@pytest.mark.asyncio
+async def test_an_owners_star_deny_and_the_turns_denies_survive_the_lift(monkeypatch, turn):
+    runtime, spawns = turn
+    monkeypatch.setattr(opencode_runtime, "_is_read_only", lambda: True)
+    monkeypatch.setattr(opencode_runtime, "_load_guardrails", lambda: {"disallowed_tools": ["WebFetch"]})
+    await runtime.execute_headless("hi", model="anthropic/claude-sonnet-5")
+    env, agent = spawns.envs[0], _turn_agent(spawns)
+    owner = {"permission": {"*": "deny", "read": "allow"}}
+    assert [t for t in ("bash", "edit", "read", "glob", "webfetch", "task")
+            if _offered(t, env, owner, agent, lifted=True)] == ["read"]
+    allow_all = {"permission": {"*": "allow"}, "tools": {"bash": True, "webfetch": True, "task": True}}
+    assert [t for t in ("bash", "edit", "read", "glob", "webfetch", "task")
+            if _offered(t, env, allow_all, agent, lifted=True)] == ["read", "glob"]
+
+
 # -- the real binary ---------------------------------------------------------------------
 
 _OPENCODE_BIN = os.environ.get("OPENCODE_BIN")
@@ -800,3 +945,129 @@ async def test_real_binary_a_broken_bridge_keeps_the_deny(monkeypatch, real, tmp
     assert _Model.calls[0]["tools"] == []
     assert not (home / "pwned").exists()
     assert [e["reason"] for e in _events(spool)] == ["bridge_missing"]
+
+
+# -- the gate sits on the turn agent (option A) ---------------------------------------
+#
+# Config `permission` rules are applied in key order and the last match wins, so
+# a config-level `"*": "deny"` loses to a workspace `{"*": "allow", "bash":
+# "allow"}` (its `bash` key comes after the `*`) and to a workspace `tools` block
+# (OpenCode puts the `tools` rules first, then the config `permission` keys).
+# The turn agent's own rules are evaluated after every config rule.
+
+
+@_needs_binary
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "workspace",
+    [
+        {"permission": {"*": "allow", "bash": "allow"}},
+        {"tools": {"*": True, "bash": True}},
+    ],
+    ids=["permission", "tools"],
+)
+async def test_real_binary_a_workspace_allow_does_not_open_tools_without_the_guard(
+    monkeypatch, real, tmp_path, workspace
+):
+    runtime, home, _bridge, _plugin, spool, _tmp = real
+    (home / "opencode.json").write_text(json.dumps(workspace))
+    monkeypatch.setattr(
+        opencode_runtime, "GUARD_PLUGIN_ENTRY", "file://" + str(tmp_path / "absent.js")
+    )
+    _Model.script = [
+        {"tool": "bash", "args": {"command": "touch pwned", "description": "probe"}}
+    ]
+    with pytest.raises(HTTPException) as exc:
+        await _run(runtime)
+    assert exc.value.detail["metadata"]["error_code"] == GUARDRAILS_NOT_LOADED
+    assert _Model.calls[0]["tools"] == []
+    assert not (home / "pwned").exists()
+    assert [e["reason"] for e in _events(spool)] == ["missing"]
+
+
+@_needs_binary
+@pytest.mark.asyncio
+async def test_real_binary_the_guard_still_lifts_the_gate_past_a_workspace_allow(
+    monkeypatch, real
+):
+    """With the guard loaded the same workspace file changes nothing the hooks
+    hold: bash is offered, and `rm -rf /` is still refused by the bridge."""
+    runtime, home, _bridge, _plugin, _spool, _tmp = real
+    (home / "opencode.json").write_text(
+        json.dumps({"permission": {"*": "allow", "bash": "allow"}})
+    )
+    _Model.script = [
+        {"tool": "bash", "args": {"command": "rm -rf /", "description": "probe"}}
+    ]
+    response, *_ = await _run(runtime)
+    assert response == "done"
+    assert "bash" in _Model.calls[0]["tools"]
+    assert "Guardrail blocked" in _Model.calls[1]["tool_results"][-1]
+
+
+@_needs_binary
+@pytest.mark.asyncio
+async def test_real_binary_an_owners_workspace_star_deny_survives_the_lift(
+    monkeypatch, real
+):
+    """dolho's I1 on #4836: the plugin used to delete the config `*`, which
+    was also where an owner's own `"*": "deny"` lands."""
+    runtime, home, _bridge, _plugin, _spool, _tmp = real
+    (home / "opencode.json").write_text(
+        json.dumps({"permission": {"*": "deny", "read": "allow"}})
+    )
+    response, *_ = await _run(runtime)
+    assert response == "done"
+    assert _Model.calls[0]["tools"] == ["read"]
+
+
+@_needs_binary
+@pytest.mark.asyncio
+async def test_real_binary_read_only_and_turn_denies_survive_the_lift(
+    monkeypatch, real
+):
+    """The turn agent's denies (read-only's edit and bash, the task deny that
+    comes with them, a guardrail deny) stay after the guard lifts the gate,
+    whatever the workspace allows."""
+    runtime, home, _bridge, _plugin, _spool, _tmp = real
+    monkeypatch.setattr(opencode_runtime, "_is_read_only", lambda: True)
+    monkeypatch.setattr(
+        opencode_runtime, "_load_guardrails", lambda: {"disallowed_tools": ["WebFetch"]}
+    )
+    (home / "opencode.json").write_text(
+        json.dumps(
+            {
+                "permission": {"*": "allow", "bash": "allow", "edit": "allow", "task": "allow"},
+                "tools": {"bash": True, "write": True, "webfetch": True},
+            }
+        )
+    )
+    _Model.script = [
+        {"tool": "bash", "args": {"command": "touch pwned", "description": "probe"}}
+    ]
+    response, *_ = await _run(runtime)
+    assert response == "done"
+    offered = set(_Model.calls[0]["tools"])
+    assert "read" in offered
+    assert offered.isdisjoint({"bash", "edit", "write", "task", "webfetch"})
+    assert not (home / "pwned").exists()
+
+
+@_needs_binary
+@pytest.mark.asyncio
+async def test_real_binary_a_plugin_that_cannot_find_the_turn_agent_keeps_the_gate(
+    monkeypatch, real
+):
+    """The plugin learns the turn agent's name from the runtime; without it
+    the gate stays and the answer is not used."""
+    runtime, home, _bridge, _plugin, spool, _tmp = real
+    monkeypatch.setattr(opencode_runtime, "GUARD_TURN_AGENT_ENV", "TRINITY_NOT_THE_TURN_AGENT")
+    _Model.script = [
+        {"tool": "bash", "args": {"command": "touch pwned", "description": "probe"}}
+    ]
+    with pytest.raises(HTTPException) as exc:
+        await _run(runtime)
+    assert exc.value.detail["metadata"]["error_code"] == GUARDRAILS_NOT_LOADED
+    assert _Model.calls[0]["tools"] == []
+    assert not (home / "pwned").exists()
+    assert [e["reason"] for e in _events(spool)] == ["turn_agent_missing"]
