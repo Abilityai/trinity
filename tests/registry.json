@@ -1,6 +1,28 @@
 {
   "test_files": [
     {
+      "file": "unit/test_4408_shutdown_keeps_live_turn.py",
+      "feature": "#4408",
+      "added": "2026-11-27",
+      "categories": [
+        "backend",
+        "reliability",
+        "unit"
+      ],
+      "description": "#4408: settle_cancelled_dispatch leaves a row carrying a dispatch marker running and writes nothing, fails a row that never reached the agent and closes its activity only when the write won, never touches a terminal row and never raises; the real execute_task cancelled during the agent call writes no terminal, cancelled before the dispatch marker writes FAILED, and still releases the slot; the internal background wrapper follows the same rule; an AST scan keeps both cancellation handlers on the one writer."
+    },
+    {
+      "file": "unit/test_4408_scheduler_retry_of_shutdown_failure.py",
+      "feature": "#4408",
+      "added": "2026-11-27",
+      "categories": [
+        "scheduler",
+        "reliability",
+        "unit"
+      ],
+      "description": "#4408: with the scheduler's real retry decision and poll loop over SQLite, a run failed with the backend-shutdown error is retried (the suspected interaction, confirmed), and a run left running is not retried and is followed to its real terminal."
+    },
+    {
       "file": "unit/test_4723_github_template_runtime.py",
       "feature": "#4723",
       "added": "2026-11-30",
@@ -10504,6 +10526,19 @@
         "mcp"
       ],
       "description": "Node runtime parity and the zero-test floor (#2363, #3598), the #1891 shape applied to Node: every `node-version:` in .github/workflows/ belongs to a workflow mapped to the Dockerfile it answers to and equals that image's `FROM node:<major>` (a value with no single literal major and a `node-version-file:` fail closed; an unmapped workflow fails; a workflow running npm/npx/node with no pin fails); the dev and prod frontend images agree; every test-named file in src/mcp-server and src/helper-mcp is matched by the package's `node --test` globs as sh expands them; both workflows start the suite only through scripts/ci/node_test_floor.py and name it in every path filter; and the floor itself is executed against tap and spec summaries, a zero count, a missing summary (fails closed), coloured output, a decoy summary line, a failing and a signalled child. Stdlib only, not date-dependent (test_3886 owns end-of-life)."
+    },
+    {
+      "file": "unit/test_ent1278_git_token_broker.py",
+      "feature": "trinity-enterprise#1278",
+      "added": "2026-11-19",
+      "categories": [
+        "unit",
+        "backend",
+        "agent",
+        "security",
+        "github"
+      ],
+      "description": "Use-time git token for agent containers: wants_broker truth table; tri-state coverage including a slow provider; the recreate matcher asks for a recreate only when the mode changes; the token route serves the calling agent's own broker-mode container, refuses a person and another agent's key, and never returns a PAT; the real credential helper script against a local HTTP server uses the route first, continues on 204 only, and gives no credential on 503/403/500/unreachable; the gh wrapper fetches per call; startup.sh treats the flag as credentialed with no network call and ignores a stale .env PAT; PAT rotation skips broker containers; AST pin that coverage reaches both env writers and the matcher. Mutation: 12 mutations, each turns a named test red."
     }
   ]
 }
