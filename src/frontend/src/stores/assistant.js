@@ -41,6 +41,8 @@ const BUILD_STILL_MS = 60000     // the same few of its agents there for this lo
 const MAX_STEPS = 40
 const JOB_POLL_MS = 4000
 const RUN_FIRST_POLL_MS = 1500   // a short run is over before the first slow poll
+// ent#1460: the instance answering "no such run" for this long ends the following (not half an hour of "Starting…").
+const RUN_LOST_MS = 60000
 // A plain yes to a design that is waiting. Nothing longer: "yes but change the name" is a message.
 const SAID_YES = /^(yes|yep|yeah|ok|okay|sure|go|go ahead|do it|build it|build|create it|create them|make it|please do|yes please|yes go ahead|ok build it|yes build it)[.! ]*$/i
 const FOLLOWED = ['job', 'run']    // cards the page follows instead of asking about
@@ -95,6 +97,26 @@ const CHOICE_UNSENT = "Couldn't reach the assistant, so your choice wasn't sent.
 const words = (error, fallback) => {
   const d = detail(error)
   return (typeof d === 'string' ? d : d?.message) || fallback
+}
+
+// trinity-enterprise#1460: why a turn got no answer, when the answer carries no words of its own.
+// Only a request that got no answer at all is about the connection.
+const TIMED_OUT = new Set([408, 504, 522, 524])
+const STEP_MINUTES = Math.floor(STEP_TIMEOUT_MS / 60000)
+function turnWords(error) {
+  const d = detail(error)
+  const own = typeof d === 'string' ? d : d?.message
+  if (own) return own
+  const status = error?.response?.status
+  if (status && TIMED_OUT.has(status)) {
+    return `Trinity took too long to answer (error ${status}), so the answer was lost on the way. It may have done part of it: ask what it did before sending that again.`
+  }
+  if (status) return `Trinity answered with an error (error ${status}) instead of a reply. Try again in a moment; if it keeps happening, tell the Trinity team.`
+  if (['ECONNABORTED', 'ETIMEDOUT'].includes(error?.code)) {
+    return `The assistant didn't answer within ${STEP_MINUTES} minutes, so this panel stopped waiting. It may still have done some of it: ask what it did before sending that again.`
+  }
+  if (!error?.isAxiosError) return 'Something went wrong in this page while handling the answer. Reload the page and try again; the conversation is kept.'
+  return "Couldn't reach the assistant. Check your connection and try again."
 }
 
 // The conversation is kept in this browser so a reload does not lose it, or the
@@ -618,7 +640,7 @@ export const useAssistantStore = defineStore('assistant', {
           return
         }
         if (code === 404 || code === 403) this.absent = true
-        this.sendError = words(error, "Couldn't reach the assistant. Check your connection and try again.")
+        this.sendError = turnWords(error)
         if (!reached && neverArrived(error)) return 'unsent'
       } finally {
         this.sending = false
@@ -687,20 +709,51 @@ export const useAssistantStore = defineStore('assistant', {
       const { agent, execution_id: runId, title, fills } = find()?.card || {}
       let seen = null
       let firstResult = false
+      let lost = false
       for (let i = 0; i < JOB_POLL_LIMIT; i++) {
         await wait(i < 5 ? RUN_FIRST_POLL_MS : JOB_POLL_MS)
         const entry = find()
         if (!entry || entry.state !== 'making') return
         try {
           seen = (await api.get(`${BASE}/runs/${encodeURIComponent(agent)}/${encodeURIComponent(runId)}`)).data
-        } catch {
-          continue
+        } catch (error) {
+          // ent#1460: since when the instance has answered, in a row, that it has no such run.
+          // Kept on the card, so a reload goes on with the same minute instead of starting a new one.
+          if (error?.response?.status === 404) {
+            if (!entry.missingSince) {
+              entry.missingSince = Date.now()
+              this.keep()
+            }
+            if (Date.now() - entry.missingSince >= RUN_LOST_MS) {
+              lost = true
+              break
+            }
+          } else if (entry.missingSince) {                   // any other answer breaks the row
+            entry.missingSince = 0
+            this.keep()
+          }
+          continue                                            // any other missed poll is not an outcome
+        }
+        if (entry.missingSince) {                             // found: the row is broken
+          entry.missingSince = 0
+          this.keep()
         }
         entry.progress = seen.status === 'queued' ? 'Waiting its turn' : 'Running'
         if (seen.ended) break
       }
       const entry = find()
       if (!entry || entry.state !== 'making') return
+      if (lost) {
+        // ent#1460: never "Starting…" without end. The card says so and offers to check again;
+        // the assistant is told once, so it can read the run or its file itself and go on.
+        entry.state = 'lost'
+        entry.reason = "Trinity couldn't find this run for a minute, so this card can't tell whether it finished. The agent may still have done it."
+        const told = entry.toldLost
+        entry.toldLost = true
+        this.keep()
+        if (told) return
+        return this.comeBack(`I could not follow the run "${title}" on ${agent} (execution ${runId}): for a minute this instance answered that it has no such run. The person sees that the card could not follow it, with a button to check again. Look at the run or what it was to produce yourself and go on; do not wait for the card.`, route)
+      }
       let line
       if (seen?.ended && seen.ok) {
         entry.state = 'done'
@@ -727,6 +780,15 @@ export const useAssistantStore = defineStore('assistant', {
       if (firstResult) await this.offerBrain()
       // ent#1420: and, on a self-serve instance, making it private. Once.
       if (firstResult) await this.offerPrivate()
+    },
+
+    /** ent#1460: the person asked to check again on a run the card could not follow. */
+    recheckRun(messageId, cardId, route) {
+      const entry = this.messages.find((m) => m.id === messageId)?.cards?.find((c) => c.id === cardId)
+      if (!entry || entry.state !== 'lost') return Promise.resolve()
+      Object.assign(entry, { state: 'making', reason: '', progress: '', since: Date.now(), missingSince: 0 })
+      this.keep()
+      return this.followRun(messageId, cardId, route)
     },
 
     /**
