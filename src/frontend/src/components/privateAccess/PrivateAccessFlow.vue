@@ -74,8 +74,8 @@
                   target="_blank"
                   rel="noopener noreferrer"
                   class="inline-block font-medium underline text-action-primary-600 dark:text-action-primary-400"
-                >Open the invitation</a>
-                <p class="text-gray-600 dark:text-gray-300">This link is shown only now. It is not kept anywhere.</p>
+                >{{ own ? 'Open the Tailscale sign-in' : 'Open the invitation' }}</a>
+                <p class="text-gray-600 dark:text-gray-300">{{ own ? 'It works for 30 minutes. It never leaves this instance.' : 'This link is shown only now. It is not kept anywhere.' }}</p>
               </div>
               <BaseButton
                 v-else-if="record.invitation === 'ready'"
@@ -85,15 +85,23 @@
                 loading-label="Opening…"
                 data-testid="private-access-show-invitation"
                 @click="store.readInvitation()"
-              >Show my invitation</BaseButton>
+              >{{ own ? 'Show my Tailscale sign-in link' : 'Show my invitation' }}</BaseButton>
               <div v-else class="space-y-1">
-                <p class="text-gray-600 dark:text-gray-300">The invitation was already shown. If you did not accept it, ask for a new one. The earlier link then stops working.</p>
+                <p v-if="!own" class="text-gray-600 dark:text-gray-300">The invitation was already shown. If you did not accept it, ask for a new one. The earlier link then stops working.</p>
                 <BaseButton size="sm" variant="secondary" :loading="store.busy === 'ask'" loading-label="Asking…" data-testid="private-access-ask-again" @click="ask">
-                  Ask for a new invitation
+                  {{ own ? 'Ask for a new sign-in link' : 'Ask for a new invitation' }}
                 </BaseButton>
               </div>
             </template>
 
+            <a
+              v-if="s.key === 'check' && s.status === 'current' && address"
+              :href="address"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="block font-medium underline break-all text-action-primary-600 dark:text-action-primary-400"
+              data-testid="private-access-tailnet-address"
+            >{{ address }}</a>
             <BaseButton
               v-if="s.key === 'check' && s.status === 'current'"
               size="sm"
@@ -147,7 +155,7 @@ import InlineError from '../InlineError.vue'
 import AssistantLocalMove from '../assistant/AssistantLocalMove.vue'
 import { OWN_AGENT_NOTE, OWN_AGENT_TITLE } from '../../utils/localMove'
 import { usePrivateAccessStore } from '../../stores/privateAccess'
-import { COSTS, MARK, TAILSCALE_DOWNLOAD, WORKING, canClose, failedWords, inUseWarning, isClosed, offerable, shown, steps } from '../../utils/privateAccess'
+import { COSTS, MARK, TAILSCALE_DOWNLOAD, canClose, failedWords, inUseWarning, isClosed, offerable, ownTailnet, shown, stillMoving, steps, tailnetAddress } from '../../utils/privateAccess'
 
 const props = defineProps({
   // The assistant's card offers "Not now"; Settings offers reopen.
@@ -161,6 +169,8 @@ const record = computed(() => store.record)
 const lines = computed(() => steps(record.value))
 const warning = computed(() => inUseWarning(store.inUse))
 const failed = computed(() => failedWords(record.value))
+const own = computed(() => ownTailnet(record.value))
+const address = computed(() => tailnetAddress(record.value))
 const pastAsking = computed(() => !['not_asked', 'asked'].includes(record.value?.state))
 
 const TONE = {
@@ -176,8 +186,8 @@ async function ask() {
   if (out) emit('asked')
 }
 
-onMounted(() => {
-  if (!store.loaded) store.load()
-  else if (WORKING.includes(store.record?.state)) store.follow()
+onMounted(async () => {
+  if (!store.loaded) await store.load()
+  if (stillMoving(store.record)) store.follow()
 })
 </script>

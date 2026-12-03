@@ -50,6 +50,28 @@ export function inUseWarning(inUse = []) {
 
 /** States in which the pool is doing something: the page reads the record again until it is done. */
 export const WORKING = ['asked', 'closing', 'reopening']
+
+/**
+ * The own-tailnet method (trinity-enterprise#1456): the instance joins the person's own Tailscale
+ * tailnet from a sign-in link it makes itself. `record.switch` is the host's answer: waiting (the
+ * link is out), joined (with the instance's address on their tailnet), join_failed, left, error.
+ */
+export const OWN_TAILNET = 'own_tailnet'
+export function ownTailnet(record) {
+  return record?.method === OWN_TAILNET
+}
+export function switchState(record) {
+  return ownTailnet(record) ? record?.switch?.state || '' : ''
+}
+/** The instance's address on the person's tailnet, once it has joined; '' before. */
+export function tailnetAddress(record) {
+  const url = switchState(record) === 'joined' ? String(record.switch.url || '') : ''
+  return url.startsWith('https://') ? url : ''
+}
+/** Whether the page keeps reading the record: the pool is working, or the sign-in link waits to be used. */
+export function stillMoving(record) {
+  return WORKING.includes(record?.state) || switchState(record) === 'waiting'
+}
 const ON_RECORD = ['not_asked', 'asked', 'invited', 'accepted', 'proven', 'closing', 'closed', 'reopening']
 
 /** Whether there is anything to show: offered, or a door already closed (reopen works with the switch off). */
@@ -98,7 +120,37 @@ export function steps(record) {
     text: state === 'closing' ? 'Closing. In about a minute this address works only with Tailscale on.'
       : state === 'reopening' ? 'Reopening to the internet. This takes about a minute.'
         : state === 'closed' ? MARK : '' }
+  if (ownTailnet(record)) ownTailnetWords(record, invite, check)
   return [install, invite, check, close]
+}
+
+/** The invitation and check steps on the own-tailnet method: a sign-in link, then a new address. */
+function ownTailnetWords(record, invite, check) {
+  const state = record.state
+  const host = switchState(record)
+  const address = tailnetAddress(record)
+  const proven = ['proven', 'closing', 'closed', 'reopening'].includes(state)
+  const invited = state === 'invited' || state === 'accepted'
+  invite.title = 'Connect this instance to your tailnet'
+  if (proven || host === 'joined') {
+    invite.status = 'done'
+    invite.text = ''
+  } else if (state === 'asked' || (invited && !host)) {
+    invite.status = 'waiting'
+    invite.text = 'Trinity is preparing your Tailscale sign-in link. This takes a few seconds.'
+  } else if (host === 'waiting') {
+    invite.status = 'current'
+    invite.text = 'Open the link, sign in to your own Tailscale account and press Connect. It works for 30 minutes.'
+  } else if (invited) {
+    invite.status = 'current'
+    invite.text = 'The sign-in link was not used in time.'
+  }
+  if (!proven) {
+    check.status = address ? 'current' : 'todo'
+    check.text = address
+      ? 'With Tailscale on, open this instance at its new address in this browser, sign in there and press Check. The first visit can take 10 to 20 seconds.'
+      : ''
+  }
 }
 
 /** A failed pool step, in words, from the record's `reason`; '' when none. */
