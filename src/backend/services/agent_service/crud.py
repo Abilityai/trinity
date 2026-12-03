@@ -68,6 +68,7 @@ from .fork_to_own import (
     saved_token_needs_a_session,
 )
 from . import snapshot_import
+from . import custom_instructions  # #4890
 from .helpers import validate_base_image, is_claude_runtime, validate_runtime, validate_runtime_model
 from utils.template_runtime import template_runtime
 from .lifecycle import RESTRICTED_CAPABILITIES, FULL_CAPABILITIES
@@ -2267,13 +2268,6 @@ def _apply_memory_ceiling(config: AgentConfig, ceiling: str) -> None:
         config.resources = {**(config.resources or {}), "memory": cap}
 
 
-def _custom_instructions_path(name: str) -> Path:
-    """#4890: the staged copy of the instructions given at creation, mounted
-    read-only at `/config/custom-instructions.md`; `startup.sh` writes it into
-    `~/CLAUDE.md` once."""
-    return _staging_path(f"agent-{name}-instructions.md")
-
-
 def _check_custom_instructions(config: AgentConfig) -> None:
     """#4890: refuse instructions that cannot reach the agent's CLAUDE.md.
 
@@ -2387,13 +2381,6 @@ def _stage_config_files(
 
     with open(credentials_path, "w") as f:
         json.dump({}, f)  # CRED-002: Empty credentials, injected after creation
-
-    # #4890: the instructions given at creation, as their own file. Written
-    # whenever present (overwriting a same-named predecessor's); the mount in
-    # `_build_volume_mounts` is decided by `config`, never by the file existing.
-    if config.custom_instructions:
-        with open(_custom_instructions_path(config.name), "w", encoding="utf-8") as f:
-            f.write(config.custom_instructions.strip() + "\n")
 
     template_volume = None
     cred_files_volume = None
@@ -2878,10 +2865,6 @@ async def _build_volume_mounts(
         str(config_path): {'bind': '/config/agent-config.yaml', 'mode': 'ro'},
         str(credentials_path): {'bind': '/config/credentials.json', 'mode': 'ro'},
     }
-    if config.custom_instructions:
-        volumes[str(_custom_instructions_path(config.name))] = {
-            'bind': '/config/custom-instructions.md', 'mode': 'ro',
-        }
     if not config.ephemeral:
         await _workspace_volume_mount(config, volumes)
 
@@ -4628,7 +4611,6 @@ async def create_agent_internal(
                 current_user=current_user,
                 request=request,
             )
-            return agent_status
         except Exception as e:
             _rollback_failed_creation(handles)
             # ent#313: and the container + its name-keyed Redis state, which the
@@ -4641,6 +4623,16 @@ async def create_agent_internal(
             _cleanup_copy_artifacts(handles)
             logger.error(f"Failed to create agent {config.name}: {e}")
             raise HTTPException(status_code=500, detail="Failed to create agent. Please try again.")
+        # #4890: after the rollback fence on purpose. The agent exists whatever
+        # happens here, and the answer says plainly whether the instructions
+        # reached CLAUDE.md. The delivery never raises.
+        if config.custom_instructions:
+            agent_status.custom_instructions_delivery = (
+                await custom_instructions.deliver_custom_instructions(
+                    config.name, config.custom_instructions
+                )
+            )
+        return agent_status
     else:
         _release_ephemeral_on_no_docker(handles)
         raise HTTPException(

@@ -2145,3 +2145,45 @@ async def test_4387_an_ephemeral_creation_never_runs_the_library_skills_fence(
         c.args[1] for c in ctx["db"].agent_has_capability.call_args_list
         if len(c.args) > 1
     ]
+
+
+# ===========================================================================
+# #4890 — instructions given at creation: delivered after the rollback fence,
+# and the verdict rides the create answer
+# ===========================================================================
+
+
+@pytest.fixture
+def instructions_delivery(crud_env, monkeypatch):
+    crud, ctx = crud_env
+    sent = []
+    verdict = {"written": False, "reason": "agent_not_ready", "detail": "NOT written"}
+
+    async def _deliver(name, text):
+        sent.append((name, text))
+        return verdict
+
+    monkeypatch.setattr(crud.custom_instructions, "deliver_custom_instructions", _deliver)
+    return crud, ctx, sent, verdict
+
+
+@pytest.mark.asyncio
+async def test_4890_a_create_with_instructions_delivers_them_once_and_says_how_it_went(
+    instructions_delivery,
+):
+    crud, _ctx, sent, verdict = instructions_delivery
+    status = await crud.create_agent_internal(
+        AgentConfig(name="briefed", custom_instructions="Be brief."), _user(), None)
+
+    assert sent == [("briefed", "Be brief.")]
+    # Not delivered is an answer, never a rolled-back creation.
+    assert status is not None
+    assert status.custom_instructions_delivery == verdict
+
+
+@pytest.mark.asyncio
+async def test_4890_a_create_without_instructions_waits_for_nothing(instructions_delivery):
+    crud, _ctx, sent, _verdict = instructions_delivery
+    await crud.create_agent_internal(AgentConfig(name="plain"), _user(), None)
+
+    assert sent == []

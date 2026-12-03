@@ -334,6 +334,10 @@ class AgentStatus(BaseModel):
     # answer. `pushes` (ent#704) is whether it auto-pushes; fork-to-own is
     # source_mode AND pushes, so the UI must never infer it from source_mode.
     git_mode: Optional[dict] = None
+    # #4890: on a create that carried `custom_instructions`, whether they were
+    # written into CLAUDE.md — {written, reason, detail}. `written` false means
+    # nothing was written, and `detail` says why in a sentence.
+    custom_instructions_delivery: Optional[Dict[str, Any]] = None
     # trinity-enterprise#1007: the create-time kind, read from the `trinity.kind`
     # label. None = unknown (created before the label, rebuilt by
     # recreate_missing_container, or the system agent) — never a default.

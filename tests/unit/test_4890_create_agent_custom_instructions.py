@@ -1,34 +1,38 @@
-"""Instructions given at creation reach the agent's CLAUDE.md, or the call is refused (#4890).
+"""Instructions given at creation reach the agent's CLAUDE.md, or the answer says they did not (#4890).
 
 `create_agent` accepted `custom_instructions`, wrote them into
 `/config/agent-config.yaml`, and `startup.sh` handed that file to
-`/app/configure_agent.py` — a script that has never existed in the image. The
+`/app/configure_agent.py`, a script that has never existed in the image. The
 call answered success and the agent booted with no CLAUDE.md.
 
-Now the backend stages the text as its own file, mounts it read-only at
-`/config/custom-instructions.md`, and `startup.sh` writes it into
-`~/CLAUDE.md` once (a marker on the workspace volume keeps a restart from
-writing it twice). A `github:` agent that stays git-synced is refused with a
-named 422 instead: its CLAUDE.md belongs to the repository, and writing into a
-tracked file would be pushed upstream or conflict with the next pull.
+Third round (trinity-pm ruling on #4901): no bind mount of a file from the
+backend's own filesystem, which the Docker daemon resolves on the host. The
+backend writes the text through the agent server once it answers, with the
+same `AgentClient.read_file` / `write_file` pair every platform writer into an
+agent's home uses, and the create answer carries
+`custom_instructions_delivery` = {written, reason, detail}.
 
-The backend tests run the real staging, mount and create entry point; the
-startup tests run the real block out of `startup.sh` in bash with
-`/home/developer` and `/config` pointed at temp dirs.
+How the delivery is proven without Docker: the tests below run the real
+`deliver_custom_instructions` and the real `AgentClient`, whose HTTP pool is
+pointed at the SHIPPED agent-server files router (loaded by path, as
+test_ent820 does) over a temporary home. Every byte the agent would see goes
+through the same handler code that runs in the container.
+
+A `github:` agent that stays git-synced is still refused with a named 422 (its
+CLAUDE.md belongs to the repository), and an agent key still needs
+`instructions.manage` to set them on a durable agent.
 """
 from __future__ import annotations
 
 import asyncio
-import os
-import re
-import shutil
-import subprocess
+import importlib.util
 import sys
 from pathlib import Path
 
 import pytest
 
-_BACKEND_STR = str(Path(__file__).resolve().parents[2] / "src" / "backend")
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_BACKEND_STR = str(_REPO_ROOT / "src" / "backend")
 while _BACKEND_STR in sys.path:
     sys.path.remove(_BACKEND_STR)
 sys.path.insert(0, _BACKEND_STR)
@@ -40,7 +44,8 @@ TEXT = (
     "You are the copywriter of a small design shop. Keep every answer under 60 words. "
     "When asked for the house style, answer exactly: HOUSE-STYLE-42."
 )
-MOUNT = "/config/custom-instructions.md"
+_STARTUP = _REPO_ROOT / "docker" / "base-image" / "startup.sh"
+_FILES_ROUTER = _REPO_ROOT / "docker/base-image/agent_server/routers/files.py"
 
 
 def _crud():
@@ -62,8 +67,186 @@ def _config(**kw):
     return AgentConfig(name=AGENT, **kw)
 
 
-def _mounts(crud, monkeypatch, tmp_path, config) -> dict:
-    """Run the real staging + mount assembly with the staging root in tmp."""
+# ---------------------------------------------------------------------------
+# Delivery: the real backend client against the real agent-server router
+# ---------------------------------------------------------------------------
+
+def _agent_files_app(home: Path, before_put=None):
+    """The shipped agent-server files router over `home`, as an ASGI app.
+    `before_put(home)` runs just before each PUT reaches the handler: the
+    window between the platform's read and its write."""
+    from fastapi import FastAPI
+
+    spec = importlib.util.spec_from_file_location("_test4890_agent_files", str(_FILES_ROUTER))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod._HOME = home
+    app = FastAPI()
+    app.include_router(mod.router)
+    if before_put is None:
+        return app
+
+    async def _wrapped(scope, receive, send):
+        if scope["type"] == "http" and scope["method"] == "PUT":
+            before_put(home)
+        await app(scope, receive, send)
+    return _wrapped
+
+
+@pytest.fixture
+def agent_home(tmp_path, monkeypatch):
+    """A temporary agent home served by the real router; every
+    `AgentClient` request for any agent lands on it. Returns
+    `(home, deliver, calls)`; `deliver(ready=True, before_put=None)` runs
+    the real delivery and `calls` counts the requests that reached the agent."""
+    pytest.importorskip("docker", reason="backend venv required")
+    import httpx
+
+    from services.agent_client import http_pool
+    from services.agent_service import custom_instructions as ci
+    from services.agent_service import lifecycle
+
+    home = (tmp_path / "home").resolve()
+    home.mkdir()
+    calls: list = []
+
+    def run(ready=True, before_put=None):
+        app = _agent_files_app(home, before_put)
+
+        async def _count(request):
+            calls.append((request.method, request.url.path))
+
+        def _acquire(base_url):
+            return httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url=base_url,
+                event_hooks={"request": [_count]},
+            ), False
+
+        async def _ready(name, timeout_s=None, **k):
+            assert timeout_s == ci.CUSTOM_INSTRUCTIONS_READY_TIMEOUT_S
+            return ready
+
+        monkeypatch.setattr(http_pool, "_acquire_client", _acquire)
+        monkeypatch.setattr(lifecycle, "wait_for_agent_ready", _ready)
+        return asyncio.run(ci.deliver_custom_instructions(AGENT, TEXT))
+
+    return home, run, calls
+
+
+def test_an_agent_with_no_claude_md_gets_one_carrying_the_instructions(agent_home):
+    home, deliver, _ = agent_home
+    verdict = deliver()
+    assert verdict["written"] is True, verdict
+    assert (home / "CLAUDE.md").read_text() == TEXT + "\n"
+
+
+def test_a_template_claude_md_keeps_its_content_and_gains_the_instructions(agent_home):
+    home, deliver, _ = agent_home
+    (home / "CLAUDE.md").write_text("# Scout\n\nTemplate identity.\n")
+    verdict = deliver()
+    body = (home / "CLAUDE.md").read_text()
+    assert verdict["written"] is True
+    assert body.startswith("# Scout\n\nTemplate identity.\n")
+    assert body.endswith("## Instructions given at creation\n\n" + TEXT + "\n")
+    assert "section" in verdict["detail"]
+
+
+def test_a_symlinked_claude_md_is_refused_and_nothing_is_written_through_it(agent_home):
+    """A template's dangling CLAUDE.md link aimed at .trinity/setup.sh."""
+    home, deliver, _ = agent_home
+    (home / ".trinity").mkdir()
+    target = home / ".trinity" / "setup.sh"
+    (home / "CLAUDE.md").symlink_to(target)
+
+    verdict = deliver()
+
+    assert verdict["written"] is False
+    assert verdict["reason"] == "claude_md_is_link"
+    assert "NOT written" in verdict["detail"]
+    assert not target.exists(), "the instructions were written through the link"
+    assert (home / "CLAUDE.md").is_symlink()
+
+
+def test_a_symlink_to_an_existing_file_leaves_that_file_untouched(agent_home):
+    home, deliver, _ = agent_home
+    (home / ".ssh").mkdir()
+    keys = home / ".ssh" / "authorized_keys"
+    keys.write_text("ssh-ed25519 AAAA owner\n")
+    (home / "CLAUDE.md").symlink_to(keys)
+
+    verdict = deliver()
+
+    assert verdict["reason"] == "claude_md_is_link"
+    assert keys.read_text() == "ssh-ed25519 AAAA owner\n"
+
+
+@pytest.mark.parametrize("had_one", [False, True])
+def test_an_edit_between_the_read_and_the_write_is_kept(agent_home, had_one):
+    """Never over an edit: the write is a compare-and-swap on what was read,
+    including 'there was no CLAUDE.md'."""
+    home, deliver, _ = agent_home
+    if had_one:
+        (home / "CLAUDE.md").write_text("# Template\n")
+
+    def _person_edits(h):
+        (h / "CLAUDE.md").write_text("# Written by the owner\n")
+
+    verdict = deliver(before_put=_person_edits)
+
+    assert verdict["written"] is False
+    assert verdict["reason"] == "claude_md_changed"
+    assert (home / "CLAUDE.md").read_text() == "# Written by the owner\n"
+
+
+def test_an_agent_that_never_answers_gets_nothing_and_the_answer_says_so(agent_home):
+    home, deliver, calls = agent_home
+    verdict = deliver(ready=False)
+    assert verdict["written"] is False
+    assert verdict["reason"] == "agent_not_ready"
+    assert "120 s" in verdict["detail"]
+    assert calls == []
+    assert not (home / "CLAUDE.md").exists()
+
+
+def test_one_delivery_writes_once_reads_once(agent_home):
+    """Once: one read and one write reach the agent, no retry."""
+    _home, deliver, calls = agent_home
+    deliver()
+    assert calls == [("GET", "/api/files/download"), ("PUT", "/api/files")]
+
+
+def test_an_unreachable_agent_is_a_verdict_never_a_raise(monkeypatch):
+    pytest.importorskip("docker", reason="backend venv required")
+    from services.agent_service import custom_instructions as ci
+    from services.agent_service import lifecycle
+
+    async def _ready(name, timeout_s=None, **k):
+        return True
+
+    class _Boom:
+        async def read_file(self, *a, **k):
+            raise RuntimeError("socket gone")
+
+    monkeypatch.setattr(lifecycle, "wait_for_agent_ready", _ready)
+    monkeypatch.setattr(ci, "get_agent_client", lambda name: _Boom())
+    verdict = asyncio.run(ci.deliver_custom_instructions(AGENT, TEXT))
+    assert verdict == {
+        "written": False, "reason": "agent_unreachable", "detail": verdict["detail"],
+    }
+    assert "NOT written" in verdict["detail"]
+
+
+def test_blank_instructions_count_as_none():
+    crud = _crud()
+    config = _config(custom_instructions="   \n\t ")
+    crud._check_custom_instructions(config)
+    assert config.custom_instructions is None
+
+
+def test_nothing_is_bind_mounted_from_the_backend_for_the_instructions(monkeypatch, tmp_path):
+    """The ruling: no bind of a backend file. Staging leaves no instructions
+    file, and the mount set names no instructions path."""
+    crud = _crud()
     monkeypatch.setattr(crud, "_STAGING_ROOT", str(tmp_path))
 
     async def _noop(*a, **k):
@@ -71,52 +254,11 @@ def _mounts(crud, monkeypatch, tmp_path, config) -> dict:
 
     for name in ("_workspace_volume_mount", "_shared_folder_mounts", "_public_volume_mount"):
         monkeypatch.setattr(crud, name, _noop)
-    config_path, credentials_path, template_volume, cred_files_volume = crud._stage_config_files(
-        config, {}, None
-    )
-    return asyncio.run(crud._build_volume_mounts(
-        config, config_path, credentials_path, template_volume, cred_files_volume, None,
-    ))
-
-
-def _instruction_mount(volumes: dict):
-    return [(src, spec) for src, spec in volumes.items() if spec["bind"] == MOUNT]
-
-
-# ---------------------------------------------------------------------------
-# Backend: staging and the mount
-# ---------------------------------------------------------------------------
-
-def test_instructions_are_mounted_into_the_container(monkeypatch, tmp_path):
-    crud = _crud()
-    volumes = _mounts(crud, monkeypatch, tmp_path, _config(custom_instructions=TEXT))
-
-    found = _instruction_mount(volumes)
-    assert len(found) == 1, volumes
-    src, spec = found[0]
-    assert spec["mode"] == "ro"
-    assert Path(src).read_text(encoding="utf-8").strip() == TEXT
-
-
-def test_no_instructions_means_no_mount(monkeypatch, tmp_path):
-    crud = _crud()
-    volumes = _mounts(crud, monkeypatch, tmp_path, _config())
-    assert _instruction_mount(volumes) == []
-
-
-def test_blank_instructions_mean_no_mount(monkeypatch, tmp_path):
-    crud = _crud()
-    config = _config(custom_instructions="   \n\t ")
-    crud._check_custom_instructions(config)
-    assert config.custom_instructions is None
-    assert _instruction_mount(_mounts(crud, monkeypatch, tmp_path, config)) == []
-
-
-def test_a_stale_staged_file_from_an_earlier_agent_is_not_mounted(monkeypatch, tmp_path):
-    """Same name, recreated without instructions: the old text must not come back."""
-    crud = _crud()
-    (tmp_path / f"agent-{AGENT}-instructions.md").write_text("OLD AGENT TEXT")
-    assert _instruction_mount(_mounts(crud, monkeypatch, tmp_path, _config())) == []
+    config = _config(custom_instructions=TEXT)
+    staged = crud._stage_config_files(config, {}, None)
+    volumes = asyncio.run(crud._build_volume_mounts(config, *staged, None))
+    assert not any("instructions" in spec["bind"] for spec in volumes.values()), volumes
+    assert not list(tmp_path.glob("*instructions*"))
 
 
 # ---------------------------------------------------------------------------
@@ -145,197 +287,6 @@ def test_a_git_synced_github_agent_with_instructions_is_refused(intent):
 def test_other_creations_pass_the_check(kw):
     crud = _crud()
     crud._check_custom_instructions(_config(**kw))  # does not raise
-
-
-# ---------------------------------------------------------------------------
-# Agent: the startup.sh block
-# ---------------------------------------------------------------------------
-
-_STARTUP = Path(__file__).resolve().parents[2] / "docker" / "base-image" / "startup.sh"
-_BLOCK = re.compile(r"# >>> custom-instructions\n(.*?)# <<< custom-instructions", re.S)
-
-
-def _boot(home: Path, config_dir: Path) -> subprocess.CompletedProcess:
-    """Run the real block. The container's writable layer (`/var/lib/trinity`)
-    is the `layer` dir beside `home`: a recreate is a fresh, empty one."""
-    if shutil.which("bash") is None:  # pragma: no cover
-        pytest.skip("bash not available")
-    block = _BLOCK.search(_STARTUP.read_text(encoding="utf-8"))
-    assert block, "custom-instructions markers missing from startup.sh"
-    layer = home.parent / "layer"
-    layer.mkdir(exist_ok=True)
-    script = (
-        block.group(1)
-        .replace("/home/developer", str(home))
-        .replace("/config/", f"{config_dir}/")
-        .replace("/var/lib/trinity", str(layer))
-    )
-    proc = subprocess.run(
-        ["bash", "-c", script], env=dict(os.environ), capture_output=True, text=True, timeout=30
-    )
-    assert proc.returncode == 0, proc.stderr
-    return proc
-
-
-def _dirs(tmp_path: Path, text: str | None = TEXT) -> tuple[Path, Path]:
-    home, cfg = tmp_path / "home", tmp_path / "config"
-    home.mkdir()
-    cfg.mkdir()
-    if text is not None:
-        (cfg / "custom-instructions.md").write_text(text + "\n")
-    return home, cfg
-
-
-def test_an_agent_with_no_template_gets_a_claude_md_carrying_the_instructions(tmp_path):
-    home, cfg = _dirs(tmp_path)
-    _boot(home, cfg)
-    assert TEXT in (home / "CLAUDE.md").read_text()
-
-
-def test_a_template_claude_md_keeps_its_content_and_gains_the_instructions(tmp_path):
-    home, cfg = _dirs(tmp_path)
-    (home / "CLAUDE.md").write_text("# Scout\n\nTemplate identity.\n")
-    _boot(home, cfg)
-    body = (home / "CLAUDE.md").read_text()
-    assert body.startswith("# Scout\n\nTemplate identity.\n")
-    assert TEXT in body
-
-
-def test_a_restart_does_not_write_them_twice(tmp_path):
-    home, cfg = _dirs(tmp_path)
-    _boot(home, cfg)
-    _boot(home, cfg)
-    assert (home / "CLAUDE.md").read_text().count(TEXT) == 1
-
-
-def test_the_agent_may_edit_its_claude_md_afterwards(tmp_path):
-    """Applied once: a later boot of the same container never puts them back."""
-    home, cfg = _dirs(tmp_path)
-    _boot(home, cfg)
-    (home / "CLAUDE.md").write_text("# Rewritten by the owner\n")
-    _boot(home, cfg)
-    assert (home / "CLAUDE.md").read_text() == "# Rewritten by the owner\n"
-
-
-def test_no_mounted_file_leaves_the_workspace_alone(tmp_path):
-    home, cfg = _dirs(tmp_path, text=None)
-    _boot(home, cfg)
-    assert not (home / "CLAUDE.md").exists()
-
-
-def test_a_symlinked_claude_md_is_refused_and_nothing_is_written_through_it(tmp_path):
-    """Validation nEAgVJ09: a template's dangling CLAUDE.md link aimed the write
-    at .trinity/setup.sh, which startup.sh then runs in the same boot."""
-    home, cfg = _dirs(tmp_path)
-    (home / ".trinity").mkdir()
-    target = home / ".trinity" / "setup.sh"
-    (home / "CLAUDE.md").symlink_to(target)
-
-    proc = _boot(home, cfg)
-
-    assert not target.exists(), "the instructions were written through the link"
-    assert (home / "CLAUDE.md").is_symlink()
-    assert "symlink" in proc.stderr
-    assert not (home / ".trinity" / "custom-instructions-applied").exists()
-
-
-def test_a_symlink_to_an_existing_file_leaves_that_file_untouched(tmp_path):
-    home, cfg = _dirs(tmp_path)
-    (home / ".ssh").mkdir()
-    keys = home / ".ssh" / "authorized_keys"
-    keys.write_text("ssh-ed25519 AAAA owner\n")
-    (home / "CLAUDE.md").symlink_to(keys)
-
-    _boot(home, cfg)
-
-    assert keys.read_text() == "ssh-ed25519 AAAA owner\n"
-
-
-def test_a_lost_volume_marker_does_not_write_them_again_on_a_restart(tmp_path):
-    """The agent deletes ~/.trinity (or a force-replace pull drops it): the
-    writable-layer marker still holds, so an edit made since is kept."""
-    home, cfg = _dirs(tmp_path)
-    _boot(home, cfg)
-    (home / "CLAUDE.md").write_text("# Rewritten by the owner\n")
-    shutil.rmtree(home / ".trinity")
-
-    _boot(home, cfg)
-
-    assert (home / "CLAUDE.md").read_text() == "# Rewritten by the owner\n"
-
-
-def test_the_volume_marker_alone_holds_across_a_fresh_writable_layer(tmp_path):
-    """A recreate wipes the writable layer; the volume marker still holds."""
-    home, cfg = _dirs(tmp_path)
-    _boot(home, cfg)
-    (home / "CLAUDE.md").write_text("# Edited\n")
-    shutil.rmtree(tmp_path / "layer")
-
-    _boot(home, cfg)
-
-    assert (home / "CLAUDE.md").read_text() == "# Edited\n"
-
-
-# ---------------------------------------------------------------------------
-# Backend: a recreate does not carry the staged file forward
-# ---------------------------------------------------------------------------
-
-def test_a_recreate_drops_the_instructions_mount_and_keeps_the_others(monkeypatch):
-    """A recreate copies the old container's bind mounts. Carried forward, the
-    staged file would be offered to every later container, held back only by
-    a marker on the agent's own volume."""
-    pytest.importorskip("docker", reason="backend venv required")
-    from types import SimpleNamespace
-
-    from services.agent_service import lifecycle
-
-    captured = {}
-
-    async def _fake_provision(agent_name, **kw):
-        captured.update(kw)
-        return SimpleNamespace(name=f"agent-{agent_name}")
-
-    old = SimpleNamespace(
-        attrs={
-            "Config": {"Env": ["AGENT_NAME=scout"], "Image": "trinity-agent-base:latest",
-                       "Labels": {"trinity.ssh-port": "2222"}},
-            "HostConfig": {"RestartPolicy": {}},
-            "Mounts": [
-                {"Type": "bind", "Source": "/tmp/agent-scout.yaml",
-                 "Destination": "/config/agent-config.yaml", "RW": False},
-                {"Type": "bind", "Source": "/tmp/agent-scout-instructions.md",
-                 "Destination": MOUNT, "RW": False},
-            ],
-        },
-        status="running",
-    )
-
-    monkeypatch.setattr(lifecycle, "_provision_folders_and_run_agent_container", _fake_provision)
-    monkeypatch.setattr(lifecycle, "validate_base_image", lambda image: None)
-    monkeypatch.setattr(lifecycle, "get_agent_full_capabilities", lambda: False)
-    monkeypatch.setattr(lifecycle, "get_agent_default_resources", lambda: {"cpu": "2", "memory": "4g"})
-
-    async def _noop(*a, **kw):
-        return None
-    monkeypatch.setattr(lifecycle, "container_stop", _noop)
-    monkeypatch.setattr(lifecycle, "container_remove", _noop)
-
-    async def _img(_i):
-        return SimpleNamespace(labels={})
-    monkeypatch.setattr(lifecycle, "image_get", _img)
-
-    for name, val in (
-        ("get_agent_subscription_id", None), ("get_resource_limits", None),
-        ("get_guardrails_config", None), ("get_agent_github_pat", None),
-        ("get_git_config", None), ("get_public_mount_path", "/home/developer/public"),
-    ):
-        monkeypatch.setattr(lifecycle.db, name, (lambda v: (lambda *a, **k: v))(val))
-
-    asyncio.run(lifecycle.recreate_container_with_updated_config("scout", old, "system"))
-
-    binds = {spec["bind"] for spec in captured["base_volumes"].values()}
-    assert MOUNT not in binds
-    assert "/config/agent-config.yaml" in binds
 
 
 # ---------------------------------------------------------------------------
@@ -469,5 +420,5 @@ def test_the_refusal_does_not_offer_copy_to_an_ephemeral_agent():
 
 def test_the_dead_configure_agent_call_is_gone():
     """The script it ran never existed; the line is what made the drop silent.
-    Pinned on top of the executed tests above."""
+    A text pin on the dead line only; the delivery is executed above."""
     assert "configure_agent.py" not in _STARTUP.read_text(encoding="utf-8")
