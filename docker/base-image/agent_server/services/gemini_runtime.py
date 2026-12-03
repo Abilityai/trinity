@@ -628,10 +628,7 @@ class GeminiRuntime(AgentRuntime):
                     response_text = "(No response from model)"
                     logger.warning("Gemini returned empty response with no tool calls")
 
-            # Update session stats
-            if metadata.cost_usd:
-                agent_state.session_total_cost += metadata.cost_usd
-            agent_state.session_total_output_tokens += metadata.output_tokens
+            # Update context usage
             if metadata.input_tokens > agent_state.session_context_tokens:
                 agent_state.session_context_tokens = metadata.input_tokens
             agent_state.session_context_window = metadata.context_window

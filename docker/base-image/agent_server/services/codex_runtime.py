@@ -1597,10 +1597,7 @@ class CodexRuntime(AgentRuntime):
             self._chat_thread_id = session_id
             agent_state.session_started = True
 
-        # Update session rollups (mirrors the Gemini path).
-        if metadata.cost_usd:
-            agent_state.session_total_cost += metadata.cost_usd
-        agent_state.session_total_output_tokens += metadata.output_tokens
+        # Update context usage.
         if metadata.input_tokens > agent_state.session_context_tokens:
             agent_state.session_context_tokens = metadata.input_tokens
         agent_state.session_context_window = metadata.context_window
