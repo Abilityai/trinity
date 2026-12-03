@@ -4891,15 +4891,26 @@ class ScheduleResponse(BaseModel):
     # shared person's because of its creator. Defaults False, like
     # `can_manage_webhook`.
     can_take_over: bool = False
-    # #4902: whether this schedule will fire, and when it will not, why. The
-    # scheduler drops every cron fire on an agent whose autonomy is off, with
-    # no execution row, so `enabled` alone said nothing. `held_by` is
-    # `autonomy_off` | `schedule_disabled` | None; `will_fire` None = not
-    # computed (the autonomy read failed), never a guess. `next_run_at` is null
+    # #4902: whether this schedule will fire, and when it will not, why. Never
+    # true for a schedule held by a fixed, readable reason (the #4910 ruling);
+    # None = not computed (a read failed), never a guess. `next_run_at` is null
     # whenever `will_fire` is not true (services/schedule_fire_state.py).
-    will_fire: Optional[bool] = None
-    held_by: Optional[Literal["autonomy_off", "schedule_disabled"]] = None
-    will_fire_reason: Optional[str] = None
+    will_fire: Optional[bool] = Field(
+        default=None,
+        description=(
+            "Whether this schedule will fire. False when a fixed, readable condition holds it "
+            "(see held_by); null when that could not be worked out. "
+            "Conditions decided at each fire are not predicted: the companion readiness gate, "
+            "the agent's own pre-check, capacity, and the run itself failing."
+        ),
+    )
+    held_by: Optional[Literal["schedule_disabled", "autonomy_off", "sync_frozen",
+                              "workspace_unreachable", "agent_stopped"]] = Field(
+        default=None,
+        description="What holds the schedule, in the order a cron fire meets it; null when nothing does.",
+    )
+    will_fire_reason: Optional[str] = Field(
+        default=None, description="A plain sentence with the next step, when will_fire is not true.")
 
     class Config:
         from_attributes = True

@@ -15,13 +15,22 @@ carries:
 and `next_run_at` is null for a schedule that will not fire, so it is never
 shown as a coming run.
 
+Fix round on #4910 (trinity-pm ruling): `will_fire` is never true for a
+schedule that will not run for a fixed, readable reason, so it also holds on a
+stopped agent (`agent_stopped`), on a git-sync freeze (`sync_frozen`) and on a
+Workspace-delivery address that can no longer reach the agent
+(`workspace_unreachable`). Every read runs off the event loop.
+
 Real routes, the real `get_current_user`, real JWTs and a real agent key, on
-the unit conftest's SQLite (the #4281 harness). Docker is stubbed only for the
-autonomy route, which reads the container's status.
+the unit conftest's SQLite (the #4281 harness). Docker is stubbed (the unit island
+has none): the autonomy route's container read, and the container state the
+fire answer reads — "running" unless a test says otherwise.
 """
 from __future__ import annotations
 
+import asyncio
 import uuid
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -29,15 +38,46 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from database import db
-from db_models import UserCreate
+from db_models import McpApiKeyCreate, UserCreate
 from dependencies import create_access_token
 from routers import agent_config as agent_config_router
 from routers import schedules as schedules_router
+from services import schedule_fire_state
 from services.agent_service import autonomy as autonomy_service
 
 pytestmark = pytest.mark.unit
 
 BODY = {"name": "tick", "cron_expression": "* * * * *", "message": "Reply TICK.", "timezone": "UTC"}
+
+
+CONTAINER = {}
+
+
+def _no_running_loop():
+    """True when called off the event loop (a worker thread)."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return True
+    return False
+
+
+#: Where each fire-state read ran: True = off the event loop.
+READS_OFF_LOOP = []
+
+
+@pytest.fixture(autouse=True)
+def container_state(monkeypatch):
+    """The container state the fire answer reads: "running" by default."""
+    CONTAINER.clear()
+    READS_OFF_LOOP.clear()
+
+    def read(name):
+        READS_OFF_LOOP.append(_no_running_loop())
+        return CONTAINER.get(name, "running")
+
+    monkeypatch.setattr(schedule_fire_state, "_read_container_state", read)
+    return CONTAINER
 
 
 @pytest.fixture
@@ -54,20 +94,34 @@ def client(monkeypatch):
 def _person(role):
     username = f"p4902-{uuid.uuid4().hex[:8]}@example.com"
     db.create_user(UserCreate(username=username, email=username, role=role, password="x"))
-    return SimpleNamespace(username=username, jwt=create_access_token({"sub": username}))
+    user_key = db.create_mcp_api_key(username, McpApiKeyCreate(name="own key")).api_key
+    return SimpleNamespace(username=username, email=username, user_key=user_key,
+                           jwt=create_access_token({"sub": username}))
 
 
 @pytest.fixture
 def world():
     owner = _person("creator")
+    mate = _person("operator")
     agent = f"a4902-{uuid.uuid4().hex[:8]}"
     db.register_agent_owner(agent, owner.username)
+    db.share_agent(agent, owner.username, mate.username)
     key = db.create_agent_mcp_api_key(agent, owner.username).api_key
-    return SimpleNamespace(agent=agent, owner=owner, key=key)
+    return SimpleNamespace(agent=agent, owner=owner, mate=mate, key=key)
+
+
+def _token(world, who):
+    return {
+        "key": lambda: world.key,
+        "owner": lambda: world.owner.jwt,
+        "owner_user_key": lambda: world.owner.user_key,
+        "mate": lambda: world.mate.jwt,
+        "mate_user_key": lambda: world.mate.user_key,
+    }[who]()
 
 
 def _auth(world, who):
-    return {"Authorization": f"Bearer {world.key if who == 'key' else world.owner.jwt}"}
+    return {"Authorization": f"Bearer {_token(world, who)}"}
 
 
 def sched(client, world, method, path="", who="owner", **kw):
@@ -145,7 +199,7 @@ def test_disable_says_the_schedule_is_off(client, world):
 
 # ---- autonomy on: the schedule fires, and the hold is gone ---------------------------
 
-def test_with_autonomy_on_the_schedule_will_fire(client, world):
+def test_with_autonomy_on_and_the_agent_running_the_schedule_will_fire(client, world):
     sid = created(client, world)["id"]
     resp = autonomy(client, world, "PUT", json={"enabled": True})
     assert resp.status_code == 200, resp.text
@@ -174,3 +228,137 @@ def test_an_agent_key_cannot_set_autonomy(client, world):
     resp = autonomy(client, world, "PUT", who="key", json={"enabled": True})
     assert resp.status_code == 403, resp.text
     assert db.get_autonomy_enabled(world.agent) is False
+
+
+def test_the_owners_own_user_key_sets_autonomy(client, world):
+    """The real MCP path for set_agent_autonomy: a person's own user key."""
+    resp = autonomy(client, world, "PUT", who="owner_user_key", json={"enabled": True})
+    assert resp.status_code == 200, resp.text
+    assert db.get_autonomy_enabled(world.agent) is True
+
+
+@pytest.mark.parametrize("who", ["mate", "mate_user_key"])
+def test_a_shared_person_cannot_set_autonomy(client, world, who):
+    """A person the agent is shared with reads it but may not switch its autonomy,
+    from a signed-in session or from their own user key."""
+    resp = autonomy(client, world, "PUT", who=who, json={"enabled": True})
+    assert resp.status_code == 403, resp.text
+    assert db.get_autonomy_enabled(world.agent) is False
+
+
+# ---- ruling (3) through the real create path -----------------------------------------
+
+def test_an_agent_registered_by_the_create_path_starts_with_autonomy_off(client, world, monkeypatch):
+    """`create_agent` / `deploy_system` both register through `crud._register_agent`;
+    the agent it writes reads autonomy off, and a schedule on it is held."""
+    from models import AgentConfig
+    from services.agent_service import crud
+
+    name = f"c4902-{uuid.uuid4().hex[:8]}"
+    monkeypatch.setattr(crud, "get_agent_default_require_email", lambda: False)
+    user = db.get_user_by_username(world.owner.username)
+    owner = SimpleNamespace(username=world.owner.username, agent_name=None, id=user["id"])
+    crud._register_agent(AgentConfig(name=name, template="local:scribe"), owner, {}, None, None)
+
+    world.agent = name
+    assert autonomy(client, world, "GET").json()["autonomy_enabled"] is False
+    assert_held_by_autonomy(created(client, world))
+
+
+# ---- the fixed, readable holds beyond autonomy (ruling on #4910) --------------------
+
+def _autonomy_on(world):
+    db.set_autonomy_enabled(world.agent, True)
+
+
+@pytest.mark.parametrize("state", ["stopped", "missing"])
+def test_a_stopped_agent_holds_the_schedule(client, world, container_state, state):
+    _autonomy_on(world)
+    container_state[world.agent] = state
+    body = created(client, world)
+    assert (body["will_fire"], body["held_by"]) == (False, "agent_stopped")
+    assert "not running" in body["will_fire_reason"]
+    assert "start_agent" in body["will_fire_reason"]       # the next step, named
+    assert body["next_run_at"] is None
+    sid = body["id"]
+    for read in (sched(client, world, "GET", f"/{sid}").json(),
+                 next(r for r in sched(client, world, "GET").json() if r["id"] == sid),
+                 sched(client, world, "POST", f"/{sid}/enable").json()):
+        assert (read["will_fire"], read["held_by"], read["next_run_at"]) == (False, "agent_stopped", None)
+
+
+def test_autonomy_off_is_named_ahead_of_a_stopped_agent(client, world, container_state):
+    """The scheduler meets the autonomy gate first: that is the hold named."""
+    container_state[world.agent] = "stopped"
+    assert created(client, world)["held_by"] == "autonomy_off"
+
+
+def test_docker_unreadable_is_not_computed_never_true(client, world, container_state):
+    _autonomy_on(world)
+    container_state[world.agent] = None
+    body = created(client, world)
+    assert body["will_fire"] is None
+    assert body["held_by"] is None
+    assert "whether the agent is running" in body["will_fire_reason"]
+    assert body["next_run_at"] is None
+
+
+def _freeze(world, *, failing=True):
+    db.create_git_config(agent_name=world.agent, github_repo=f"owner/{world.agent}",
+                         working_branch=f"trinity/{world.agent}/x",
+                         instance_id=f"inst-{world.agent}", source_mode=False)
+    db.set_freeze_schedules_if_sync_failing(world.agent, True)
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    # `consecutive_failures` is counted by the upsert itself, one per failed poll.
+    for _ in range(5 if failing else 1):
+        db.upsert_sync_state(world.agent, last_sync_status="failed" if failing else "success",
+                             last_check_at=now)
+
+
+def test_a_git_sync_freeze_holds_the_schedule(client, world):
+    _autonomy_on(world)
+    _freeze(world)
+    body = created(client, world)
+    assert (body["will_fire"], body["held_by"]) == (False, "sync_frozen")
+    reason = body["will_fire_reason"]
+    assert "git sync is failing" in reason and "last sync failed" in reason
+    assert "get_git_sync_state" in reason                  # the next step, named
+    assert body["next_run_at"] is None
+
+
+def test_the_freeze_flag_with_a_healthy_sync_does_not_hold(client, world):
+    _autonomy_on(world)
+    _freeze(world, failing=False)
+    assert created(client, world)["will_fire"] is True
+
+
+def test_a_delivery_address_that_left_the_roster_holds_the_schedule(client, world):
+    _autonomy_on(world)
+    body = created(client, world, deliver_to_workspace_email=world.mate.email)
+    assert body["will_fire"] is True, body                 # still shared: it fires
+    db.unshare_agent(world.agent, world.owner.username, world.mate.username)
+    read = sched(client, world, "GET", f"/{body['id']}").json()
+    assert (read["will_fire"], read["held_by"]) == (False, "workspace_unreachable")
+    assert world.mate.email in read["will_fire_reason"]
+    assert "update_agent_schedule" in read["will_fire_reason"]
+    assert read["next_run_at"] is None
+
+
+def test_every_fire_state_read_runs_off_the_event_loop(client, world, monkeypatch):
+    """Ruling: the autonomy read (and every other read the answer needs) is off
+    the event loop, so a list, a read and a toggle never block the worker."""
+    real = schedule_fire_state._read_autonomy
+    where = []
+
+    def autonomy_read(name):
+        where.append(_no_running_loop())
+        return real(name)
+
+    monkeypatch.setattr(schedule_fire_state, "_read_autonomy", autonomy_read)
+    sid = created(client, world)["id"]
+    sched(client, world, "GET", f"/{sid}")
+    sched(client, world, "GET")
+    sched(client, world, "PUT", f"/{sid}", json={"message": "Reply TOCK."})
+    sched(client, world, "POST", f"/{sid}/enable")
+    assert len(where) >= 5 and all(where), where
+    assert READS_OFF_LOOP and all(READS_OFF_LOOP), READS_OFF_LOOP

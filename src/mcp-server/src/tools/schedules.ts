@@ -70,10 +70,14 @@ function fireFields(row: {
 
 /** The sentence every schedule tool's description carries (#4902). */
 const FIRE_STATE_DESCRIPTION =
-  "Every answer says whether the schedule will fire: `will_fire`, `held_by` (`autonomy_off` | `schedule_disabled` | null) " +
-  "and `will_fire_reason`, a plain sentence with the next step. An enabled schedule on an agent whose autonomy is off " +
-  "is HELD: it will not run and no run is recorded, and its `next_run_at` is null. Tell the user so, and that the " +
-  "agent's owner can turn autonomy on with set_agent_autonomy. ";
+  "Every answer says whether the schedule will fire: `will_fire`, `held_by` and `will_fire_reason`, a plain sentence " +
+  "with the next step. `held_by` names what holds it, in the order a fire meets it: `schedule_disabled`, " +
+  "`autonomy_off` (the agent's owner can turn autonomy on with set_agent_autonomy), `sync_frozen` (its git sync is " +
+  "failing and the owner froze schedules on that), `workspace_unreachable` (it delivers to a Workspace address that " +
+  "can no longer reach the agent) or `agent_stopped` (start the agent with start_agent). A held schedule will not run " +
+  "and its `next_run_at` is null; `will_fire: null` means it could not be worked out. Tell the user when a schedule is " +
+  "held, and why. Not predicted, because they are decided at each fire: the companion readiness gate, the agent's own " +
+  "pre-check, capacity, and the run itself failing. ";
 
 export function createScheduleTools(
   client: TrinityClient,

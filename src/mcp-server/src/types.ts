@@ -313,13 +313,21 @@ export interface Schedule {
   // The creator's display name, else username: only for the agent's owner
   // tier and for an agent key that is not acting for a shared person.
   created_by?: string | null;
-  // #4902: whether this schedule will fire, and when not, why — the agent's
-  // autonomy being off holds every enabled schedule. `next_run_at` is null
+  // #4902: whether this schedule will fire, and when not, why — never true
+  // for a schedule held by a fixed, readable reason. `next_run_at` is null
   // whenever `will_fire` is not true. `will_fire` null = not computed.
   will_fire?: boolean | null;
-  held_by?: "autonomy_off" | "schedule_disabled" | null;
+  held_by?: ScheduleHeldBy | null;
   will_fire_reason?: string | null;
 }
+
+/** What holds a schedule, in the order a cron fire meets it (#4902). */
+export type ScheduleHeldBy =
+  | "schedule_disabled"
+  | "autonomy_off"
+  | "sync_frozen"
+  | "workspace_unreachable"
+  | "agent_stopped";
 
 export interface ScheduleCreate {
   name: string;
@@ -509,11 +517,11 @@ export interface ScheduleToggleResult {
   schedule_id: string;
   schedule_name?: string;
   next_run_at?: string | null;
-  // #4902: whether this schedule will fire, and when not, why — the agent's
-  // autonomy being off holds every enabled schedule. `next_run_at` is null
+  // #4902: whether this schedule will fire, and when not, why — never true
+  // for a schedule held by a fixed, readable reason. `next_run_at` is null
   // whenever `will_fire` is not true. `will_fire` null = not computed.
   will_fire?: boolean | null;
-  held_by?: "autonomy_off" | "schedule_disabled" | null;
+  held_by?: ScheduleHeldBy | null;
   will_fire_reason?: string | null;
 }
 

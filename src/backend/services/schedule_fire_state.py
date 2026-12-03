@@ -3,52 +3,229 @@
 The scheduler drops every cron fire on an agent whose autonomy is off and
 writes no execution row (`src/scheduler/service.py`, the cron-only autonomy
 gate), while it keeps advancing the schedule's `next_run_at`. So `enabled` plus
-a live `next_run_at` is not evidence that anything will run. This module turns
-the two switches that decide it — the schedule's own `enabled` and the agent's
-autonomy — into one answer: `will_fire`, `held_by`, and a plain sentence with
-the next step.
+a live `next_run_at` is not evidence that anything will run.
 
-Pure: the caller reads autonomy once per request and passes it in.
+Ruling (trinity-pm, #4910): `will_fire` is never true for a schedule that will
+not run for a FIXED, READABLE reason. The holds, in the order a cron fire meets
+them:
+
+1. `schedule_disabled` — the schedule's own switch;
+2. `autonomy_off` — the agent's autonomy (no run, no row);
+3. `sync_frozen` — the owner's "freeze schedules if sync is failing" is on and
+   the sync verdict freezes (each fire is a skipped row). Same policy the
+   scheduler vendors (`sync_freeze_policy.classify` via `sync_health_view`);
+4. `workspace_unreachable` — the schedule delivers to a Workspace address that
+   can no longer reach the agent (each fire is refused at dispatch, a failed
+   row). Read with `check_workspace_reachable`, which writes nothing;
+5. `agent_stopped` — the agent's container is not running (or is gone), and a
+   scheduled run does not start it, so each fire fails.
+
+NOT predicted, because they are decided at each fire: the companion readiness
+gate (trinity-enterprise#689), the agent's own pre-check hook (#454), capacity,
+and the run itself failing. `will_fire: true` means no fixed hold was found.
+
+A gate that cannot be read is "not computed", never a guess either way: if no
+readable gate holds and one could not be read, `will_fire` is null. A gate that
+does hold is named even when an earlier one could not be read — the schedule
+will not run either way.
+
+`read_agent_facts` does every read (db + Docker) and is synchronous: callers in
+an `async def` run it with `asyncio.to_thread`. `fire_state` is pure.
 """
 from __future__ import annotations
 
-from typing import Optional
+import logging
+from dataclasses import dataclass, field
+from typing import Dict, Iterable, Optional, Tuple
 
-AUTONOMY_OFF = "autonomy_off"
+logger = logging.getLogger(__name__)
+
 SCHEDULE_DISABLED = "schedule_disabled"
+AUTONOMY_OFF = "autonomy_off"
+SYNC_FROZEN = "sync_frozen"
+WORKSPACE_UNREACHABLE = "workspace_unreachable"
+AGENT_STOPPED = "agent_stopped"
 
+HELD_BY_VALUES = (SCHEDULE_DISABLED, AUTONOMY_OFF, SYNC_FROZEN, WORKSPACE_UNREACHABLE, AGENT_STOPPED)
+
+#: The sentence describing `will_fire` wherever the field is documented (the
+#: response model, the MCP tool descriptions say the same thing).
+NOT_PREDICTED = (
+    "Conditions decided at each fire are not predicted: the companion readiness gate, "
+    "the agent's own pre-check, capacity, and the run itself failing."
+)
+
+SCHEDULE_DISABLED_REASON = (
+    "This schedule will not fire: it is switched off. Turn it on with toggle_agent_schedule "
+    "or the switch on the agent's Schedules tab."
+)
 AUTONOMY_OFF_REASON = (
     "This schedule will not fire: the agent's autonomy is off, so no scheduled run starts "
     "and none is recorded. The agent's owner or an admin can turn autonomy on with the "
     "set_agent_autonomy tool or the Autonomy switch on the agent's page; the schedule then "
     "fires at its next time."
 )
-SCHEDULE_DISABLED_REASON = (
-    "This schedule will not fire: it is switched off. Turn it on with toggle_agent_schedule "
-    "or the switch on the agent's Schedules tab."
-)
-UNKNOWN_REASON = (
-    "Whether this schedule will fire could not be worked out just now (the agent's autonomy "
-    "could not be read). Read the schedule again."
+AGENT_STOPPED_REASON = (
+    "This schedule will not fire: the agent is not running, and a scheduled run does not "
+    "start it, so each fire would fail. Start the agent with the start_agent tool or the "
+    "Start button on the agent's page; the schedule then fires at its next time."
 )
 
 
-def fire_state(enabled: bool, autonomy_enabled: Optional[bool]) -> dict:
+def _sync_frozen_reason(freeze_reason: str) -> str:
+    return (
+        f"This schedule will not fire: the agent's schedules are frozen because its git sync "
+        f"is failing ({freeze_reason}). Each fire is skipped and recorded as skipped. Fix the "
+        f"sync (get_git_sync_state says what is wrong), or turn off \"freeze schedules if sync "
+        f"is failing\" in the agent's Git settings; the schedule then fires at its next time."
+    )
+
+
+def _workspace_reason(email: str, why: str) -> str:
+    return (
+        f"This schedule will not fire: it delivers to {email} in the Workspace, and {why}. "
+        f"Each fire is refused before the agent runs and recorded as failed. Share the agent "
+        f"with them again, or point the schedule at someone who can reach it "
+        f"(update_agent_schedule, deliver_to_workspace_email)."
+    )
+
+
+def _unknown_reason(unread: Iterable[str]) -> str:
+    return (
+        "Whether this schedule will fire could not be worked out just now (could not read "
+        f"{', '.join(unread)}). Read the schedule again."
+    )
+
+
+@dataclass
+class AgentFireFacts:
+    """What one request read about the agent, once, for every schedule it answers.
+
+    Each field uses None for "could not be read".
+    """
+    autonomy_enabled: Optional[bool] = None
+    #: `running` | `stopped` | `missing` | None (Docker unreadable).
+    container_state: Optional[str] = None
+    #: True / False, or None when the freeze could not be read.
+    frozen: Optional[bool] = None
+    freeze_reason: Optional[str] = None
+    #: address -> (reachable True/False, or None unreadable; the "why" when False).
+    delivery: Dict[str, Tuple[Optional[bool], Optional[str]]] = field(default_factory=dict)
+
+
+# ---- the reads (sync: run off the event loop) -------------------------------------------
+
+def _read_autonomy(agent_name: str) -> Optional[bool]:
+    from database import db
+    try:
+        return bool(db.get_autonomy_enabled(agent_name))
+    except Exception:  # noqa: BLE001 - reported as not computed
+        logger.warning("[#4902] could not read autonomy for %s", agent_name, exc_info=True)
+        return None
+
+
+def _read_container_state(agent_name: str) -> Optional[str]:
+    from services import docker_service
+    return docker_service.agent_container_state(agent_name)
+
+
+def _read_freeze(agent_name: str) -> Tuple[Optional[bool], Optional[str]]:
+    """The same verdict the scheduler's freeze gate reaches (`sync_freeze_reason`)."""
+    from database import db
+    try:
+        config = db.get_git_config(agent_name)
+        if config is None or not getattr(config, "freeze_schedules_if_sync_failing", False):
+            return False, None
+        from services.sync_health_view import sync_view
+        view = sync_view(db.get_sync_state(agent_name), config)
+        if view.get("freeze"):
+            return True, view.get("freeze_reason") or "sync failing"
+        return False, None
+    except Exception:  # noqa: BLE001 - reported as not computed
+        logger.warning("[#4902] could not read the sync freeze for %s", agent_name, exc_info=True)
+        return None, None
+
+
+def _read_delivery(agent_name: str, email: str) -> Tuple[Optional[bool], Optional[str]]:
+    """Whether a delivery address can still reach the agent. Writes nothing."""
+    from services.schedule_workspace_delivery import (
+        WorkspaceDeliveryRefused,
+        check_workspace_reachable,
+    )
+    try:
+        check_workspace_reachable(agent_name, email)
+        return True, None
+    except WorkspaceDeliveryRefused as refusal:
+        if refusal.reason == "workspace_delivery_target_blocked":
+            return False, f"{email} is blocked from this Workspace"
+        if refusal.reason == "workspace_delivery_target_unreachable":
+            return False, (f"{email} can no longer reach this agent there (it is neither "
+                           f"shared with them nor owned by them)")
+        return None, None
+    except Exception:  # noqa: BLE001 - reported as not computed
+        logger.warning("[#4902] could not check delivery for %s", agent_name, exc_info=True)
+        return None, None
+
+
+def read_agent_facts(agent_name: str, delivery_emails: Iterable[str] = ()) -> AgentFireFacts:
+    """Every read `fire_state` needs for one agent. Synchronous: db and Docker."""
+    frozen, freeze_reason = _read_freeze(agent_name)
+    emails = {(e or "").strip().lower() for e in delivery_emails if (e or "").strip()}
+    return AgentFireFacts(
+        autonomy_enabled=_read_autonomy(agent_name),
+        container_state=_read_container_state(agent_name),
+        frozen=frozen,
+        freeze_reason=freeze_reason,
+        delivery={e: _read_delivery(agent_name, e) for e in sorted(emails)},
+    )
+
+
+# ---- the verdict (pure) ----------------------------------------------------------------
+
+def _held(code: str, reason: str) -> dict:
+    return {"will_fire": False, "held_by": code, "will_fire_reason": reason}
+
+
+def fire_state(enabled: bool, facts: Optional[AgentFireFacts],
+               deliver_to: Optional[str] = None) -> dict:
     """`will_fire`, `held_by` and `will_fire_reason` for one schedule.
 
-    `autonomy_enabled=None` means the autonomy read failed: `will_fire` is then
-    null (not computed), never a guess in either direction. A disabled schedule
-    is reported as switched off whatever autonomy says — turning autonomy on
-    would not make it run, so naming autonomy would send the reader the wrong way.
+    Walks the holds in the scheduler's order. The first that holds is named; a
+    gate that cannot be read is remembered, and only if nothing holds is the
+    answer null ("not computed") rather than true.
     """
     if not enabled:
-        return {"will_fire": False, "held_by": SCHEDULE_DISABLED,
-                "will_fire_reason": SCHEDULE_DISABLED_REASON}
-    if autonomy_enabled is None:
-        return {"will_fire": None, "held_by": None, "will_fire_reason": UNKNOWN_REASON}
-    if not autonomy_enabled:
-        return {"will_fire": False, "held_by": AUTONOMY_OFF,
-                "will_fire_reason": AUTONOMY_OFF_REASON}
+        return _held(SCHEDULE_DISABLED, SCHEDULE_DISABLED_REASON)
+    if facts is None:
+        return {"will_fire": None, "held_by": None,
+                "will_fire_reason": _unknown_reason(["the agent's state"])}
+
+    unread = []
+    if facts.autonomy_enabled is None:
+        unread.append("the agent's autonomy")
+    elif not facts.autonomy_enabled:
+        return _held(AUTONOMY_OFF, AUTONOMY_OFF_REASON)
+
+    if facts.frozen is None:
+        unread.append("the agent's git sync")
+    elif facts.frozen:
+        return _held(SYNC_FROZEN, _sync_frozen_reason(facts.freeze_reason or "sync failing"))
+
+    address = (deliver_to or "").strip().lower()
+    if address:
+        reachable, why = facts.delivery.get(address, (None, None))
+        if reachable is None:
+            unread.append("whether the delivery address can reach the agent")
+        elif not reachable:
+            return _held(WORKSPACE_UNREACHABLE, _workspace_reason(address, why))
+
+    if facts.container_state is None:
+        unread.append("whether the agent is running")
+    elif facts.container_state != "running":
+        return _held(AGENT_STOPPED, AGENT_STOPPED_REASON)
+
+    if unread:
+        return {"will_fire": None, "held_by": None, "will_fire_reason": _unknown_reason(unread)}
     return {"will_fire": True, "held_by": None, "will_fire_reason": None}
 
 

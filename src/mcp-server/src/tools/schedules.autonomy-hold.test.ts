@@ -104,6 +104,47 @@ describe("#4902 schedule answers say whether the schedule will fire", () => {
   });
 });
 
+describe("#4910 ruling: every fixed, readable hold reaches the caller", () => {
+  for (const held_by of ["agent_stopped", "sync_frozen", "workspace_unreachable"]) {
+    it(`toggle_agent_schedule on carries held_by ${held_by}`, async () => {
+      const reason = `This schedule will not fire: ${held_by}.`;
+      const { out } = await run("toggleAgentSchedule",
+        () => ({ status: "enabled", schedule_id: "s1", schedule_name: "tick", next_run_at: null,
+          will_fire: false, held_by, will_fire_reason: reason }),
+        { agent_name: "alpha", schedule_id: "s1", enabled: true });
+      assert.equal(out.will_fire, false);
+      assert.equal(out.held_by, held_by);
+      assert.equal(out.will_fire_reason, reason);
+      assert.equal(out.next_run_at, null);
+    });
+  }
+
+  it("create_agent_schedule carries a not-computed answer as null, never true", async () => {
+    const { out } = await run("createAgentSchedule",
+      () => ({ ...ROW, will_fire: null, held_by: null, will_fire_reason: "could not be worked out" }),
+      { agent_name: "alpha", name: "tick", cron_expression: "* * * * *", message: "TICK" });
+    const sched = out.schedule as Record<string, unknown>;
+    assert.equal(sched.will_fire, null);
+    assert.equal(sched.next_run_at, null);
+  });
+
+  it("each schedule tool's description names every hold and what is not predicted", () => {
+    const tools = createScheduleTools(new TrinityClient("http://localhost:8000"), false) as unknown as
+      Record<string, { description: string }>;
+    for (const tool of ["listAgentSchedules", "getAgentSchedule", "createAgentSchedule",
+      "updateAgentSchedule", "toggleAgentSchedule"]) {
+      const d = tools[tool].description;
+      for (const held of ["schedule_disabled", "autonomy_off", "sync_frozen", "workspace_unreachable",
+        "agent_stopped"]) {
+        assert.ok(d.includes(held), `${tool} does not name ${held}`);
+      }
+      assert.match(d, /Not predicted/);
+      assert.match(d, /readiness/);
+      assert.match(d, /pre-check/);
+    }
+  });
+});
+
 describe("#4902 get_agent_autonomy / set_agent_autonomy", () => {
   it("set_agent_autonomy PUTs {enabled} to the agent's autonomy route", async () => {
     const answer = { status: "updated", agent_name: "alpha", autonomy_enabled: true,
