@@ -117,9 +117,8 @@ def _opencode_guard_state(paths) -> str:
     """trinity-enterprise#1382: on OpenCode the hooks run through the guard
     bridge, so its files are what is checked, and `not_loaded` follows a turn
     whose plugin did not load (until a later turn loads it). `ok` says the
-    files are intact, not that the guard held: the agent's own OpenCode
-    settings and files can still get around it until trinity-enterprise#1385
-    closes this."""
+    files are intact, not that every program a turn starts passed a hook:
+    `guardrail_controls` says which one does not."""
     from ..services import opencode_runtime
 
     state = opencode_runtime.guard_files_state(paths)
@@ -165,10 +164,10 @@ def _guardrails_registration() -> str:
 def _read_only_enforcement() -> dict:
     """Abilityai/lilu#654: OpenCode enforces read-only mode with ``permission``
     denies on ``edit`` and ``bash``, not through a Claude hook, so it reports
-    ``"config"``. The denies ride in the per-turn ``opencode.json`` and in
-    ``OPENCODE_PERMISSION``, which OpenCode merges in as config; the agent's
-    own OpenCode settings can still override them until
-    trinity-enterprise#1385 closes this.
+    ``"config"``. The denies ride on the turn's own agent
+    (trinity-enterprise#1385), whose rules OpenCode evaluates after every config
+    file's, so the agent's own OpenCode settings cannot allow those tools again;
+    they are also in the per-turn ``opencode.json`` and ``OPENCODE_PERMISSION``.
     Other runtimes report nothing here (their payload is unchanged)."""
     if _runtime_key() == "opencode":
         return {"read_only_enforcement": "config"}
@@ -176,12 +175,14 @@ def _read_only_enforcement() -> dict:
 
 
 # trinity-enterprise#1382: how each guardrail control is delivered on OpenCode.
-# `hook_overridable`: the Claude hook runs through the guard bridge, but the
-# agent's own OpenCode settings and files can still switch it off or get around
-# it (trinity-enterprise#1385 closes this).
-# `config`: an OpenCode config rule, which the agent's own OpenCode settings
-# can also override until then. `off`: the bridge's files are not
-# intact. Mechanism only, fixed per runtime and image: never this agent's
+# `hook_overridable`: the Claude hook runs through the guard bridge, and a turn
+# without the guard is offered no tool, whatever the agent's own OpenCode
+# settings say (the gate sits on the turn's own agent). One path still runs
+# without it: the shell block (!`...`) of a Trinity skill a turn runs as a
+# command, on a turn that allows the shell; OpenCode runs it before the model,
+# with no tool call and no hook. `config`: a deny rule on the turn's own agent,
+# which the agent's own OpenCode settings cannot re-allow. `off`: the bridge's
+# files are not intact. Mechanism only, fixed per runtime and image: never this agent's
 # policy (`/health` is unauthenticated), and never the last turn's outcome: after
 # a turn whose guard did not load these still read `hook_overridable`, and
 # `guardrails_registration` / `skill_gate_hook` are the fields that say
@@ -189,12 +190,11 @@ def _read_only_enforcement() -> dict:
 GUARDRAIL_CONTROL_STATES = ("hook_overridable", "off", "config", "not_enforced")
 _BRIDGE_CONTROLS = ("bash_deny", "path_deny", "output_scanner", "skill_gate", "peer_skill_check")
 _FIXED_CONTROLS = {
-    # Both are OpenCode config rules (read-only's edit/bash deny is also sent in
-    # OPENCODE_PERMISSION, which OpenCode merges in as config), and the agent's
-    # own OpenCode settings can override either until trinity-enterprise#1385
-    # closes this.
+    # Both are deny rules on the turn's own agent (trinity-enterprise#1385),
+    # evaluated after every config file's, and they stay when the guard lifts
+    # its gate; read-only's are also sent in OPENCODE_PERMISSION.
     "read_only": "config",
-    "disallowed_tools": "config",  # the per-turn config's `tools`
+    "disallowed_tools": "config",  # also the per-turn config's `tools`
     "allowed_tools": "not_enforced",
     "max_turns_chat": "not_enforced",
 }

@@ -121,8 +121,10 @@ def test_the_controls_map_names_every_control_with_enum_values_only(opencode):
     controls = _body()["guardrail_controls"]
     assert set(controls) == CONTROLS
     assert set(controls.values()) <= STATES
-    # Q3 interim: the agent's own OpenCode settings and files can still get
-    # around the bridge-carried controls, so they never read `hook` yet.
+    # Q3 interim: the agent's OpenCode settings no longer get around the
+    # bridge-carried controls (the gate sits on the turn agent), but a Trinity
+    # skill's shell block still runs with no hook on a turn that allows the
+    # shell, so they do not read `hook` yet.
     for name in (
         "bash_deny",
         "path_deny",
@@ -131,9 +133,8 @@ def test_the_controls_map_names_every_control_with_enum_values_only(opencode):
         "peer_skill_check",
     ):
         assert controls[name] == "hook_overridable"
-    # Read-only's denies are permission rules OpenCode merges in as config, which
-    # the agent's own OpenCode settings can override: no stronger than the
-    # per-turn config's tools.
+    # Read-only's and the guardrail denies are deny rules on the turn's own
+    # agent, which the agent's own OpenCode settings cannot re-allow.
     assert controls["read_only"] == controls["disallowed_tools"] == "config"
     assert controls["allowed_tools"] == controls["max_turns_chat"] == "not_enforced"
     assert set(_body()) == DEV_KEYS | {"read_only_enforcement", "guardrail_controls"}

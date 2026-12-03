@@ -78,9 +78,10 @@ OPENCODE_FACTS_TO_REAUDIT = (
     "tool.execute.after does not run for a tool that throws (an MCP isError result is thrown); "
     "experimental.chat.messages.transform runs before every model request and rewriting a tool part's "
     "state.error in place changes what the model receives (undocumented, experimental)",
-    "permission.ask is never called; OPENCODE_PERMISSION is applied after every config file and a `*` deny "
-    "leaves the model no tools; a plugin's config hook runs before any agent or tool is built and deleting "
-    "that rule there gives the turn its tools back (undocumented)",
+    "permission.ask is never called; an agent's rules are evaluated after every config permission and tools "
+    "rule, and a `*` deny first in the turn agent's permission leaves the model no tools; a plugin's config "
+    "hook runs before any agent or tool is built (project/bootstrap.ts) and deleting that rule from the "
+    "agent there gives the turn its tools back (undocumented)",
     "with a plugin configured, the turn waits for @opencode-ai/plugin@<version> to be installed into every "
     "config directory unless it is declared and locked there",
     "the apply_patch grammar (packages/opencode/src/patch/index.ts parsePatch)",
@@ -173,9 +174,8 @@ CLAUDE_HOOK_COVERAGE = {
     ("PostToolUseFailure", "^mcp__", "output-scanner.py"): "mcp (failure)",
 }
 EXEMPT_SCRIPTS = {
-    "read-only-guard.py": "read-only mode denies edit and bash whole through OPENCODE_PERMISSION, a wider "
-    "deny than the hook's, which the agent's own OpenCode settings can still override until "
-    "trinity-enterprise#1385 closes this",
+    "read-only-guard.py": "read-only mode denies edit and bash whole, a wider deny than the hook's, on the "
+    "turn's own agent (trinity-enterprise#1385), which the agent's own OpenCode settings cannot re-allow",
     "turn-tier-guard.py": "a turn below owner tier is refused on OpenCode before it starts "
     "(trinity-enterprise#1384)",
 }

@@ -26,7 +26,7 @@
 - **Status**: ✅ Implemented (base image with the pinned CLI not yet published)
 - **Description**: `opencode run --format json --auto`, CLI pinned to v1.18.32; one runtime reaches OpenRouter, a local Ollama, or any OpenAI-compatible endpoint by the `provider/` prefix of the model id. Detail: [RT-OPENCODE](#rt-opencode--opencode-as-a-fourth-runtime-abilityaililu257-steps-01) below, flow [opencode-runtime.md](../feature-flows/opencode-runtime.md)
 - **Model sources**: `OPENCODE_PROVIDER_<ID>_{BASE_URL,API_KEY,MODELS,NPM,IMAGES}` in the agent `.env`; platform settings `openrouter_api_key` (encrypted, injected as `OPENROUTER_API_KEY` into `runtime == opencode` agents only), `opencode_default_provider_base_url` (Ollama fallback), `platform_default_model_opencode` (the model a turn with none runs on — never the Claude fleet default). An `openrouter/…` turn with no key anywhere is refused with a named 400 before the subprocess starts
-- **Env-delivered controls (B1)**: the per-turn config is OpenCode's lowest-precedence layer, so a workspace `opencode.json` could override it. The share kill switch (`OPENCODE_DISABLE_SHARE=1`, every spawn) and `OPENCODE_PERMISSION` (the guard's `"*": "deny"` on every spawn, plus the read-only deny set in read-only mode, FR-13) are therefore delivered through env, which OpenCode applies after every config file. Guardrail `disallowed_tools` reach the turn through the top layer below
+- **Env-delivered controls (B1)**: the per-turn config is OpenCode's lowest-precedence layer, so a workspace `opencode.json` could override it. The share kill switch (`OPENCODE_DISABLE_SHARE=1`, every spawn) and the read-only deny set (`OPENCODE_PERMISSION`, read-only mode only) are therefore delivered through env, which OpenCode applies after every config file. Guardrail `disallowed_tools` reach the turn through the top layer below
 - **Turn authority (trinity-enterprise#1385)**: an agent's own files (its `.env`, a workspace `opencode.json` or `.opencode/`, its skill files, OpenCode's state under `.tmp/opencode/`) cannot add plugins or custom tools, turn sharing on, or allow a denied tool again through OpenCode's settings, and cannot change which providers a turn uses or where its model calls go, except a per-agent provider address in `.env`, which still applies. Every turn takes `OPENCODE_CONFIG_CONTENT` (sharing, providers, the built-in model catalog, the running command, and a per-turn primary agent carrying the turn's denies); a workspace source no later layer can take back refuses the turn with a named 400 before OpenCode starts. On a turn that denies a tool, OpenCode's own program starts are held only where checked (snapshots off, no package from git, no git transport while the shell is denied, the image's ripgrep); that list is not complete. Not held on any turn: a workspace MCP server, a process that outlives a turn, telemetry endpoints set in `.env`. Cost: a model id newer than the pinned release fails before any model call. User guide: `docs/user-docs/agents/agent-runtimes.md`
 - **Guardrail signals (trinity-enterprise#1382)**: read-only is decided by the root-owned `/opt/trinity/read-only-config.json` while it exists and the agent-owned `~/.trinity/read-only-config.json` only while it is missing (the `read-only-guard.py` and Codex order), so an agent cannot leave read-only mode by rewriting its own copy. A denied MCP tool in Claude form maps to OpenCode's id: `mcp__<server>__<tool>` → `<server>_<tool>`, `mcp__<server>` or `mcp__<server>__*` → `<server>_*`, each half with characters outside `[a-zA-Z0-9_-]` turned into `_`; a name with `__` inside it denies every split; a server-wide deny (`<server>_*`) also hides a server whose name starts with `<server>_`, over-denial only, because OpenCode's own names cannot tell the two apart; a name with no OpenCode spelling stays logged by name
 - **Prompt on stdin (B2)**: the message is written to stdin and stdin closed, never an argv element (the #3838 class), so a >128 KiB message cannot fail `Popen` with `E2BIG`; a failed handoff ends and unregisters the child
@@ -679,13 +679,22 @@ tool is routed to a hook, passes by name because no hook applies, or is refused
 by name; an unknown tool is refused. A Claude hook registration the bridge
 neither routes nor exempts fails CI.
 
-**FR-13 — no guard, no tools from Trinity's settings.** Every turn starts with
-`OPENCODE_PERMISSION` `"*": "deny"`, which only the guard, finding its files
-intact, lifts. Until trinity-enterprise#1385 closes this, the agent's own
-OpenCode settings and files can still get around it, which FR-14's
-`hook_overridable` states. A turn
+**FR-13 — no guard, no tools.** Every turn's own agent (the per-attempt
+`trinity-…` primary agent of trinity-enterprise#1385) starts with `"*": "deny"`
+as its first rule. OpenCode evaluates an agent's rules after every config
+`permission` and `tools` rule, and the last match wins, so no config layer, the
+agent's own workspace files included, offers the model a tool past it. Only the
+guard lifts it: the plugin removes that one rule from the agent the runtime
+names in `TRINITY_TURN_AGENT` (set after the `.env` is read), and only with its
+bridge's files intact. The plugin touches no config `permission`, so an
+owner's own `"*": "deny"` and the turn's other denies stay. A plugin that does
+not load, finds its bridge broken or does not find that agent with the gate
+leaves the gate in place. Not covered: a Trinity skill's shell block
+(``!`…` ``), which OpenCode runs before the model on a turn that allows the
+shell, with no tool call and so no hook and no gate; FR-14's
+`hook_overridable` states this. A turn
 whose bridge is broken is refused before it starts; a turn that started (or
-exited cleanly) with no guard marker for that attempt fails with
+exited cleanly) with no `loaded` guard marker for that attempt fails with
 `guardrails_not_loaded` (HTTP 500, code in `metadata`, never redelivered), one
 `opencode_guard` event and `/health` `not_loaded`. An OpenCode failure before
 the first step is reported as OpenCode's own error, never as a guard that did

@@ -81,9 +81,9 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
   global config is OpenCode's **lowest**-precedence layer: a workspace
   `opencode.json` or `.opencode/opencode.json` merges over it. So the controls
   are also delivered through env, which OpenCode applies after every file:
-  `OPENCODE_DISABLE_SHARE=1` on every spawn, `OPENCODE_PERMISSION` on every
-  spawn (the guard's `"*": "deny"`, plus `{"edit":"deny","bash":"deny"}` in
-  read-only mode, below), and the top layer below.
+  `OPENCODE_DISABLE_SHARE=1` on every spawn, in read-only mode
+  `OPENCODE_PERMISSION={"edit":"deny","bash":"deny"}` (popped otherwise), and the
+  top layer below.
 - **Turn authority (trinity-enterprise#1385, `opencode_authority.py`).** Every
   turn hands OpenCode `OPENCODE_CONFIG_CONTENT`, the layer that merges after
   every config file: sharing off, the providers the turn may load with their
@@ -104,8 +104,8 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
   refusal. On a turn that denies a tool, OpenCode takes no snapshots and
   installs no package from git, and while the shell is denied its git calls get
   no transport; its file search runs the image's `/usr/bin/rg`. The guard's
-  `"*": "deny"` is not one of those denies: it is lifted on every turn whose
-  guard loads. The programs OpenCode starts on its own are held only as far as
+  `"*": "deny"` on the same agent (below) is not one of those denies: it is
+  lifted on every turn whose guard loads. The programs OpenCode starts on its own are held only as far as
   they were checked (`PROGRAM_STARTS`, read by hand from the pinned source and
   not known to be complete). Refusals and kept settings are listed in
   `docs/user-docs/agents/agent-runtimes.md`.
@@ -128,16 +128,28 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
   version, and each turn's config folder is copied from that seed, so a turn on
   this image fetches nothing for it. An agent on an older image runs no bridge
   until it is recreated on this one.
-- **No guard, no tools from Trinity's settings (liveness).** `OPENCODE_PERMISSION`
-  always carries `"*": "deny"` (read-only adds `edit`/`bash`), so a turn starts
-  with no tool offered by Trinity's own settings. Only the plugin's `config`
-  hook, finding every bridge file root-owned and unwritable, deletes that one
-  rule from the config `permission`; the read-only denies and the turn agent's
-  denies stay. The `"*"` rule is a config rule, so a workspace `permission` or
-  `tools` block that lists `"*"` before a tool can still re-open that tool
-  while the rule holds. A broken
+- **No guard, no tools (liveness).** The turn agent's first rule is
+  `"*": "deny"` (`gate_turn_agent`, ahead of the turn's own denies), so a turn
+  starts with no tool offered. OpenCode 1.18.32 builds an agent's rules as its
+  defaults, then the config `permission` (the workspace's, with `tools` turned
+  into rules ahead of it), then the agent's own, and a tool is offered only when
+  the last rule that matches it is not a `*` deny
+  (`packages/opencode/src/agent/agent.ts`, `config/config.ts`,
+  `permission/index.ts`); so no workspace `permission` or `tools` allow gets
+  past the gate, which a config-level `"*"` did not hold (a workspace
+  `{"*": "allow", "bash": "allow"}` re-opened bash; measured). Only the
+  plugin's `config` hook lifts it: it reads the agent's name from
+  `TRINITY_TURN_AGENT` (set after `.env` is read, like the nonce), requires a
+  `trinity-` name whose agent carries the gate, needs every bridge file
+  root-owned and unwritable, and then deletes that one rule from that agent.
+  OpenCode runs plugin `config` hooks before anything reads the agents
+  (`project/bootstrap.ts`), and the change reaches the turn (measured). The
+  plugin touches no config `permission`, so an owner's own `"*": "deny"` in a
+  workspace config still holds, and the read-only and guardrail denies stay.
+  A plugin that does not find the agent or its gate lifts nothing and writes
+  `turn_agent_missing`. A broken
   bridge refuses the turn before the spawn; after the child exits, a turn whose
-  plugin did not write this attempt's marker
+  plugin did not write this attempt's `loaded` marker
   (`$XDG_CONFIG_HOME/trinity-guard-loaded`, matched against a fresh
   `TRINITY_GUARD_NONCE` set after `.env` is read) ends with a 500 whose
   `metadata.error_code` is `guardrails_not_loaded`, one `opencode_guard` event
@@ -231,4 +243,4 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
 
 - The base image with the pinned binary is not yet built and published; agents need a base-image rebuild + recreate.
 - A UI for the OpenCode settings (they are API-only).
-- The guardrail hooks run on OpenCode (above), but the agent's own OpenCode settings and files can still switch them off or get around them, read-only and denied tools included; `/health` `guardrail_controls` reports those controls as `hook_overridable` (read-only and denied tools as `config`) until trinity-enterprise#1385 closes this. A schedule's or skill's allowed tools and the chat-path turn cap read `not_enforced`.
+- The guardrail hooks run on OpenCode (above), and the agent's own OpenCode settings can no longer offer a tool past the guard's gate or re-allow a read-only or denied tool. One path still runs with no hook: a Trinity skill's shell block (``!`…` ``), which OpenCode runs before the model, with no tool call, on a turn that allows the shell (refused while the shell is denied); measured on 1.18.32, with and without the guard. `/health` `guardrail_controls` therefore still reports the bridge-carried controls as `hook_overridable` (read-only and denied tools as `config`). A schedule's or skill's allowed tools and the chat-path turn cap read `not_enforced`.
