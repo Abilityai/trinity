@@ -211,10 +211,11 @@ When the caller is an agent serving a Slack, Telegram or Workspace conversation,
 
 On a private self-serve instance, your own agent can ask the instance's assistant to build and change things with `ask_trinity_assistant`, using your own key.
 
-- **Small changes run at once.** Examples: tags, the canvas, project notes, and starting or stopping an agent.
+- **Small changes run at once.** For example: starting or stopping an agent, its tags and skills, projects and their tasks, canvases, reports, decisions and metrics.
 - **Big changes wait for your code.** Big changes are:
   - creating, deleting or building agents;
-  - starting another agent's work, including creating or changing a schedule and waking a project's steward;
+  - any message or task to an agent, including asking it to rewrite its own instructions or files;
+  - a schedule: creating one, switching one on or off, moving its time, or running it now; also reminders, events, loops, and waking a project's steward;
   - sending a message, or anything else that leaves the instance;
   - changing who can reach your agents;
   - pulling new code into agents, or overwriting a workspace;
@@ -225,6 +226,8 @@ On a private self-serve instance, your own agent can ask the instance's assistan
   The email names the agent a change is about, when there is one. It never names a design, and it never carries six or more digits in a row.
 
   Once the change has run on the code, that conversation runs nothing more. To ask for anything else, your agent sends a new message.
+- **What comes back.** `status` is `final` (answered), `working` (still running: call again with the `conversation_id` and no `message`, which uses no message), `waiting_for_code` (a change asked for in this conversation is held: nothing changed yet) or `limit` (the allowance is used up). While any change by your key waits, `waiting_for_code` holds `code_sent_at` (when the code email was sent), `expires_at` and the `conversation_id` holding the change. Replies never mention a button: where the panel would show one, the reply says in words what would happen. For example, a saved team lists every member with its one job and says its schedules start switched off.
+- **Refusals are named.** A `conversation_id` your key has no conversation under returns `success: false` with `code: "conversation_not_found"`, and nothing is asked or counted. Your own key is told which condition is missing: `external_mcp_off`, `not_private`, `not_granted`, `not_connected`, `do_not_track` or `gateway_unreachable`.
 - **The day ends early** if you reopen the instance to the internet or revoke the key. **Any change to External MCP access in Settings ends the day for every key**: turning it on, turning it off, or Clear. The next big change after that sends a new code email. Each day that ends, and each day that runs out its 24 hours, is recorded in the audit log.
 - **At most three code emails a day**, and they never use up your sign-in emails.
 - **Still yours alone, in the browser:** the terms, your account, the subscription and payment, and opening or closing the instance. Your agent can cause a credential to be asked for, but you type the value into the masked field yourself.
