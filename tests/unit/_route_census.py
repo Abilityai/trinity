@@ -831,6 +831,10 @@ ADMIN_WIDENED: Dict[str, Tuple[str, Tuple[str, ...], str]] = {
 # changes what the agent itself may do is person-only however it is fenced.
 # key -> ("METHOD /full/path", reason)
 AGENT_CALLABLE_SELF: Dict[str, Tuple[str, str]] = {
+    "routers/git.py::get_git_token": (
+        "GET /api/agents/{agent_name}/git/token",
+        "the in-container credential helper fetches a short-lived token for the agent's OWN repo "
+        "(trinity-enterprise#1278); a person or another agent's key gets 403, and a PAT is never returned"),
     "routers/agent_memory.py::get_retrieval_memory_endpoint": (
         "GET /api/agents/{agent_name}/retrieval-memory",
         "a READ of the agent's own retrieval-memory status (trinity-enterprise#1022): on/off, available, counts. "
@@ -1240,6 +1244,7 @@ OWN_AUTH: Dict[str, Tuple[str, str]] = {
     "routers/aauth.py::aauth_resource_metadata": ("GET /.well-known/aauth-resource.json", "unauthenticated by design (AAuth resource metadata; 404 unless the prototype flag is on)"),
     "routers/mcp_keys.py::validate_mcp_api_key_http_endpoint": ("POST /api/mcp/validate", "validates the presented MCP key itself (MCP server auth)"),
     "main.py::health_check": ("GET /health", "unauthenticated by design (health probe)"),
+    "main.py::readiness_check": ("GET /health/ready", "unauthenticated by design (#4407 readiness probe: fixed words per dependency and loop tick times, no dependency error text, 2 s answer cache)"),
     "routers/slack.py::handle_slack_event": ("POST /api/public/slack/events", "Slack request signature"),
     "routers/slack.py::slack_oauth_callback": ("GET /api/public/slack/oauth/callback", "OAuth state parameter"),
     "routers/telegram.py::handle_telegram_webhook": ("POST /api/telegram/webhook/{webhook_secret}", "per-binding webhook secret"),

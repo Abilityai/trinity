@@ -208,6 +208,9 @@ def chain(monkeypatch):
                 fields.add("source_mode")
             config = types.SimpleNamespace(
                 template="github:" + REPO, fork_to_own=fork_to_own,
+                # What `AgentConfig` always carries; the `github:` branch checks
+                # the runtime before it reserves anything (#4723).
+                runtime="claude-code", runtime_model=None,
                 source_branch=None, source_mode=source_mode, import_intent=None,
                 name="public-tpl", kind=None, ephemeral=None,
                 model_fields_set=fields,

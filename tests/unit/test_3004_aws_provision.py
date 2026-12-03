@@ -96,6 +96,9 @@ def _run(tmp_path: Path, body: str, funcs: list[str], env: dict[str, str] | None
         'provision_die() { echo "DIE: $1" >&2; exit 1; }',
         'provision_caddyfile() { echo "caddyfile $1 $2" >> "$CALL_LOG"; }',
         'provision_caddyfile_writable() { return 0; }',
+        # The tailnet switch (trinity-enterprise#1456) is covered by test_1456_tailnet_switch.py.
+        'tailnet_switch_ask() { :; }',
+        'provision_tailnet_switch() { :; }',
         src,
         body,
     ])

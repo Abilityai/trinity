@@ -2156,15 +2156,20 @@ class DatabaseManager:
     def get_execution_requester(self, execution_id: str):
         return self._schedule_ops.get_execution_requester(execution_id)
 
+    def backfill_failed_execution_evidence(self, execution_id: str, **evidence) -> bool:
+        """Fill the empty evidence columns of a FAILED row (#2887)."""
+        return self._schedule_ops.backfill_failed_execution_evidence(execution_id, **evidence)
+
     def get_execution_failure_stamp(self, execution_id: str):
         """`(status, error, completed_at)` or None — the #3245 liveness read."""
         return self._schedule_ops.get_execution_failure_stamp(execution_id)
 
     def get_fan_out_executions(self, agent_name: str, fan_out_id: str, limit: int = 200, *,
-                               source_user_id=None):
-        """Every execution row of one fan-out batch (#2670)."""
+                               source_user_id=None, started_by=None):
+        """Every execution row of one fan-out batch (#2670). `started_by`
+        (#4173) adds the legs one turn started to a narrowed read."""
         return self._schedule_ops.get_fan_out_executions(
-            agent_name, fan_out_id, limit, source_user_id=source_user_id)
+            agent_name, fan_out_id, limit, source_user_id=source_user_id, started_by=started_by)
 
     def get_all_agents_execution_stats(self, hours: int = 24):
         """Get execution statistics for all agents."""

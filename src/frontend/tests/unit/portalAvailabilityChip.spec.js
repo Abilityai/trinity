@@ -304,11 +304,12 @@ describe('ent#1201 a member-tier viewer', () => {
 })
 
 describe('ent#1201 the set-up poll', () => {
-  it('polls while pending, stops when the flag clears, and goes overdue at the ceiling', () => {
+  it('polls while pending, stops when the flag clears, and slows down at the ceiling', () => {
     expect(SETUP_POLL_CEILING_MS).toBe(3 * 60 * 1000)
     expect(setupPollVerdict({ pending: true, elapsedMs: 0 })).toBe('poll')
     expect(setupPollVerdict({ pending: true, elapsedMs: SETUP_POLL_CEILING_MS - 1 })).toBe('poll')
-    expect(setupPollVerdict({ pending: true, elapsedMs: SETUP_POLL_CEILING_MS })).toBe('overdue')
+    // trinity-enterprise#1226: past the fast ceiling the poll slows down.
+    expect(setupPollVerdict({ pending: true, elapsedMs: SETUP_POLL_CEILING_MS })).toBe('slow')
     expect(setupPollVerdict({ pending: false, elapsedMs: 0 })).toBe('idle')
     expect(setupPollVerdict({ pending: false, elapsedMs: SETUP_POLL_CEILING_MS * 2 })).toBe('idle')
   })

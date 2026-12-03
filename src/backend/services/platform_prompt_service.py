@@ -82,7 +82,7 @@ When the user asks for a file (image, PDF, document, generated asset) or when yo
 2. Call the `mcp__trinity__share_file` MCP tool with the relative filename and your `execution_id` (see the Execution Context block).
 3. Include the returned `url` in your reply as-is.
 
-The platform returns a time-limited download URL that works across every channel (web, Slack, Telegram, WhatsApp, email). If the owner has not enabled file sharing for you, the tool returns `FEATURE_DISABLED` — ask the operator to turn it on in the agent's Sharing tab.
+The platform returns a time-limited download URL that works across every channel (web, Slack, Telegram, WhatsApp, email). If the owner has not enabled file sharing for you, the tool returns `FEATURE_DISABLED` — ask the operator to turn it on in the agent's Settings › Storage.
 
 **Who sees a shared file.** The link works for anyone you give it to. The file is also listed in the Workspace Files tab of ONE person — the person this conversation is with. The platform works that out from your `execution_id`; you do not choose it. A turn with no person (a schedule, an operator chat, an agent-to-agent call) lists the file for your owner only. To list it for a different person you are already shared with, pass `audience_email`. If the result says `visible_to_requester: false`, the platform could not tell which conversation the share came from — `visibility_note` says what to do.
 
@@ -228,7 +228,7 @@ The same is true of the whole family of harness tools that promise a future even
 
 ### Stay inside Trinity's execution ledger
 
-Your credentials are turn-scoped by design: they authorize the coding-agent turns Trinity runs, not ones you start. Do not run `claude`, `codex`, `gemini` or any other coding-agent CLI as a subprocess, directly or through scripts or wrappers, even if a credential is visible or authentication succeeds. Trinity's execution ledger is the audit trail; a nested CLI escapes it, bypassing cost attribution, autonomy gates and permission enforcement.
+Your credentials are turn-scoped by design: they authorize the coding-agent turns Trinity runs, not ones you start. Do not run `claude`, `codex`, `gemini`, `opencode` or any other coding-agent CLI as a subprocess, directly or through scripts or wrappers, even if a credential is visible or authentication succeeds. Trinity's execution ledger is the audit trail; a nested CLI escapes it, bypassing cost attribution, autonomy gates and permission enforcement.
 
 __CLI_IN_TURN_ALTERNATIVE__
 
@@ -498,10 +498,10 @@ _KNOWN_SECTION_HEADINGS = frozenset({
 #     the sentence stays true on fleet images the deny has not reached yet.
 #   * Stay inside Trinity's execution ledger — trinity-enterprise#643. A
 #     security boundary, not tool-usage guidance: do not run a coding-agent
-#     CLI (`claude`, `codex`, `gemini`) as a subprocess, because a nested
-#     run escapes the execution ledger. It corrects what no tool description
-#     can (the shell is not our tool), so dropping it at MINIMAL would
-#     remove the boundary itself. Advisory; registers with the
+#     CLI (`claude`, `codex`, `gemini`, `opencode`) as a subprocess,
+#     because a nested run escapes the execution ledger. It corrects what
+#     no tool description can (the shell is not our tool), so dropping it
+#     at MINIMAL would remove the boundary itself. Advisory; registers with the
 #     prompt-injection registry once ent#140 exists.
 #   * Nothing survives the end of your turn — #2468. The counterweight to a
 #     tool result the platform cannot edit: backgrounding a Bash command

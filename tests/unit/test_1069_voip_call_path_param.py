@@ -90,6 +90,7 @@ _STUBBED_MODULE_NAMES = [
     "services.idempotency_service",
     "services.settings_service",
     "services.platform_audit_service",
+    "services.turn_tier_service",
     "routers.voip",
 ]
 
@@ -160,6 +161,13 @@ def _load_voip_router() -> types.ModuleType:
     guard_mod = types.ModuleType("services.tool_access_guard")
     guard_mod.assert_tool_allowed = lambda *a, **k: None
 
+    # trinity-enterprise#1392: who a call is for. A leaf here; these tests are
+    # about the path parameter.
+    tier_mod = types.ModuleType("services.turn_tier_service")
+    tier_mod.turn_origin_is_unnamed_person = lambda db, principal: False
+    tier_mod.turn_origin_user_id = lambda db, principal: getattr(principal, "id", None)
+    tier_mod.turn_origin_email = lambda db, principal, default: default
+
     path = _BACKEND / "routers" / "voip.py"
     spec = importlib.util.spec_from_file_location("routers.voip", str(path))
     mod = importlib.util.module_from_spec(spec)
@@ -171,6 +179,7 @@ def _load_voip_router() -> types.ModuleType:
         "services.settings_service": settings_mod,
         "services.platform_audit_service": audit_mod,
         "services.tool_access_guard": guard_mod,
+        "services.turn_tier_service": tier_mod,
         "routers.voip": mod,
     }
     # Save only the keys we touch; restore them in finally. Real modules that

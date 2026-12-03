@@ -163,24 +163,37 @@ explains the colors once — never repeated per tile.
   on one browser never see each other's. OSS-core by explicit decision.
 - **A department with a lead (trinity-enterprise#1446)**: in `firstLoadLayout`, a
   non-core department with one member the others report to (`groupLead`: reported
-  to by a member, reporting to none) puts that lead first: alone on the block's
-  top row in the regular board, at the top of its column on the column board.
-- **The column board (trinity-enterprise#1446)**: for a Grid nobody arranged whose
-  roster has a department beside the core one (a built system template: the
-  instance's builder tags `dept-<design department>` on each agent and
+  to by a member, reporting to none) puts that lead alone on the block's top row.
+- **The org chart (trinity-enterprise#1453)** — `utils/gridOrg.js`
+  `orgChartLayout` / `orgChartBoard`. For a Grid nobody arranged whose roster has
+  a department beside the core one (`hasOwnDepartment`: a built system template,
+  tagged by the instance's builder with `dept-<department>` and
   `reports-to-<agent that hands it work>`, else `reports-to-<Chief of Staff>`),
-  `firstLoadBoard(build, w, h, fit, roster)` tries `build(null, { columns: true })`
-  when neither the one-row nor the two-row board reaches `FIRST_VIEW_MIN_ZOOM`.
-  Each department stands in columns of up to `COLUMN_ROWS` (4), and the info tiles
-  and the system agent go in one row below the agents. `firstLoadView` (used by
-  `firstLoadBoard` and by FleetGrid's `fitIfAutomatic`) then frames the person's
-  agents only, so the tiles are one scroll away. The whole board stays framed
-  whenever it reads, and a roster with no department of its own keeps the #1416
-  boards unchanged. Measured with the `agency` template's tags (headquarters plus
-  `requests` and `desks`, nine cards): 74% at 1377x789 and 70% at 1041x789 (it was
-  45% and 34% before); 1280x800 gives 64.5% / 56.5%. Two lines from the Chief of
-  Staff (to the first card of each department column, on its row) take the routed
-  same-row shape; every line inside a department runs down.
+  FleetGrid's `arrangeFirstLoad` uses `orgChartBoard` instead of `firstLoadBoard`.
+  The tree (`orgTree`): one parent per agent (its first `reports-to-*` present on
+  the roster; a loop is cut where it closes); the Chief of Staff (`core[0]`) on
+  top with the Company Brain (`core[1]`) straight under it, in the middle of the
+  Chief's row, so that line is a straight drop (a same-row line is a loop since
+  #2066); each parent over the middle of its children (the left of the middle
+  two); siblings in department groups (larger first), so a department is never
+  split; with no Chief, the agents that report to nobody present form the top
+  row. Agents with no line at all stand in rows under the tree (as wide as the
+  tree, four at least), one block per department (`placeLoners`): a free column
+  between groups, a department that already has a frame in the tree under that
+  frame, and no frame stretched over an agent of another department or of none
+  (a zone is the hull of all its members, tree included); the info tiles and the system agent one row below
+  everything, so `firstLoadView` frames the people. A department whose reports
+  are all leaves may wrap (`wraps[<parent>|<dept>]` columns); `orgChartBoard`
+  tries every wrap and the mirrored department order, and keeps the one that
+  reads at `FIRST_VIEW_MIN_ZOOM` with the fewest leaves past a group's first row
+  (each such line runs down the gap beside the column, crossing no tile), else
+  the largest. Without a canvas: the tree with no wraps. Measured in Chromium at
+  1440x900 with the `agency` tags (nine cards): 71.5% with the assistant closed
+  (1377x789), 59.5% open (1041x789); `professional-services` 79.5% / 71.5%.
+  **"Arrange as org chart"** (`Dashboard.vue`, beside Tidy up, Grid mode only)
+  calls `FleetGrid.arrangeOrgChart()`: the same board for the current roster and
+  canvas, through `gridStore.applyLayout` (saved as the person's `grid_layout`),
+  then framed like the first load. The column board of #1446 is gone.
 - **Persistence layering** (`stores/userPreferences.js` is the sync engine —
   one home for "this UI state belongs to the user, not the browser"; the grid
   store is its first consumer and every other per-user localStorage key

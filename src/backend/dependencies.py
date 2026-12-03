@@ -9,7 +9,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional, Annotated, Tuple
 from fastapi import Depends, HTTPException, status, Request, Path
 from fastapi.security import OAuth2PasswordBearer
-from jose import JWTError, jwt
+import jwt
+from jwt import PyJWTError
 from passlib.context import CryptContext
 from models import User
 from config import SECRET_KEY, ALGORITHM
@@ -365,7 +366,7 @@ def decode_mfa_challenge(token: str) -> Optional[dict]:
     resolve the half-authenticated identity before minting the real token."""
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-    except JWTError:
+    except PyJWTError:
         return None
     if payload.get("scope") != MFA_CHALLENGE_SCOPE:
         return None
@@ -533,7 +534,7 @@ def portal_session_minted_by(token: str) -> Optional[str]:
     """
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-    except JWTError:
+    except PyJWTError:
         return None
     if payload.get("scope") != PORTAL_SESSION_SCOPE:
         return None
@@ -547,7 +548,7 @@ def portal_session_is_interactive(token: str) -> bool:
     token `decode_portal_session` accepted. False for a token without it."""
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-    except JWTError:
+    except PyJWTError:
         return False
     return payload.get("scope") == PORTAL_SESSION_SCOPE and payload.get("interactive") is True
 
@@ -558,7 +559,7 @@ def decode_portal_session(token: str) -> Optional[str]:
     by the entitled portal endpoints to resolve the client identity."""
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-    except JWTError:
+    except PyJWTError:
         return None
     if payload.get("scope") != PORTAL_SESSION_SCOPE:
         return None
@@ -621,7 +622,7 @@ def portal_session_needs_rotation(token: str) -> bool:
 
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-    except JWTError:
+    except PyJWTError:
         return False
     if payload.get("scope") != PORTAL_SESSION_SCOPE:
         return False
@@ -664,7 +665,7 @@ def renew_portal_session(token: str) -> Optional[str]:
 
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-    except JWTError:
+    except PyJWTError:
         return None
     if payload.get("scope") != PORTAL_SESSION_SCOPE:
         return None
@@ -794,7 +795,7 @@ def decode_token(token: str) -> Optional[dict]:
             "exp": payload.get("exp"),
             "mode": payload.get("mode")
         }
-    except JWTError:
+    except PyJWTError:
         return None
 
 
@@ -1013,7 +1014,7 @@ async def _resolve_platform_credential(request: Request, token: str) -> User:
             # trinity-enterprise#1107: the session the SPA declared at sign-in.
             interactive_session=bool(payload.get("interactive")) and not loopback,
         )
-    except JWTError:
+    except PyJWTError:
         # JWT failed, try MCP API key
         pass
 
@@ -1140,6 +1141,10 @@ _EPHEMERAL_ALLOWED_ROUTES = (
     ("POST", re.compile(r"^/api/notifications$")),
     ("GET", re.compile(r"^/api/agents/(?P<name>[^/]+)$")),
     ("GET", re.compile(r"^/api/agents/(?P<name>[^/]+)/info$")),
+    # trinity-enterprise#1278: the in-container credential helper's fetch of
+    # a short-lived token for the agent's own repo. A broker-mode container
+    # holds no baked token, so without this route it has no git credential.
+    ("GET", re.compile(r"^/api/agents/(?P<name>[^/]+)/git/token$")),
 )
 
 
@@ -3392,6 +3397,9 @@ def acting_turn_user_id(current_user: User) -> Optional[int]:
     Fails closed: a ledger that cannot be read returns `NO_ROWS_USER_ID`. The
     turn is the KEY's agent's, whatever agent the route names.
 
+    This function only narrows. The one read the header opens is by id and sits
+    beside it: `acting_turn_reach` (#4173).
+
     A narrowed answer is noted for the response (`X-Trinity-Read-Narrowed`,
     trinity-enterprise#978): here, where the view is decided and before any row
     is read, so every reader that narrows through this function is marked and
@@ -3649,6 +3657,132 @@ def row_is_viewers(scope_user_id: Optional[int], source_user_id) -> bool:
         return source_user_id is not None and int(source_user_id) == scope_user_id
     except (TypeError, ValueError):
         return False
+
+
+def acting_turn_reach(
+    current_user: User, scope: Optional[int]
+) -> Optional[Tuple[str, str, str]]:
+    """`(the key's agent, the acting turn's id, its link)` for an agent key
+    acting in a RUNNING share-tier turn of its own agent, else None (#4173).
+
+    While an agent runs a turn for a shared person or a visitor its key reads as
+    that person (`viewer_row_scope`), which left the turn unable to read its own
+    row or a run it had just started: a visitor has no rows, a Workspace or room
+    turn's row carries an email and no user id, and a callee the person cannot
+    open shows none (trinity-enterprise#1148). So a by-id reader also lets
+    through a row `row_is_acting_turns` matches against this answer: the turn's
+    own row, and a run the key's agent dispatched from this turn. Operator
+    ruling 2026-11-23: the agent's own reach, by id only; lists stay narrowed.
+    A turn can therefore read the full transcript of a run it started on an
+    agent its person cannot open. That is the ruling, not an oversight.
+
+    This is the one place the turn header opens something. The VIEW
+    (`acting_turn_user_id`) stays ledger-first and only ever narrows; here the
+    id is accepted when, and only when, the platform's own rows say it is a
+    share-tier turn RUNNING on the key's agent:
+
+      * an owner-tier turn's id opens nothing: a share turn that learnt it
+        would read the owner's work. So the owner's own concurrent run stays
+        narrowed while a share turn runs;
+      * a finished, unknown or foreign id, `manual` and no header open nothing
+        (`continuation_origin`, the rule the dispatch link is written by);
+      * the link is what `continuation_origin` records on a run this turn
+        dispatches: the turn itself, or for a continuation (a wake) the root
+        it continues, so a wake reads the runs of the turn it stands as. That
+        root must be a row of this agent that itself rates `share`. A
+        continuation whose root cannot be read (pruned, another agent's, or
+        `NO_SINGLE_ORIGIN`, one string shared by unrelated turns) opens
+        nothing: the platform rates it `share` as its fail-closed answer,
+        which says nothing about whose work it continues;
+      * the turn's person must be the one the ledger narrows the key to
+        (merge-train Gate 1 ruling, 2026-11-30): every share-tier turn
+        RUNNING on the agent is that person's (`running_share_people`, read
+        from the ledger, never from the request). Turns with no person (a
+        visitor's, a room's) count as one group. So while two people's turns
+        overlap, neither id opens anything, its own row included: the 404
+        comes back, which is the known cost. Between turns of one person, or
+        between turns with no person, the bound is the id itself: a turn's
+        MCP calls carry its own id, and naming another turn takes a raw
+        request with the agent's key, which is what the shell gives.
+
+    Decided BEFORE the row is read, like the scope (trinity-enterprise#978):
+    every lookup here keys on the header, so a row that exists and one that
+    does not cost the same. `scope is None` is the full view, where
+    `row_is_viewers` already passes every row, so nothing is looked up. Fails
+    closed. Only the by-id readers call it
+    (`tests/unit/test_4173_turn_reads_own_runs.py` fails a fifth caller)."""
+    if scope is None:
+        return None
+    agent = getattr(current_user, "agent_name", None)
+    if getattr(current_user, "mcp_scope", None) != "agent" or not (isinstance(agent, str) and agent):
+        return None
+    run = getattr(current_user, "_acting_execution_id", None)
+    if not run or run == _MANUAL_EXECUTION_ID:
+        return None
+    from services import turn_tier_service
+    try:
+        link = turn_tier_service.continuation_origin(db, agent, run)
+        if not link:
+            return None
+        acting = turn_tier_service.acting_turn(db, current_user)
+        if acting is None or acting[0] != turn_tier_service.SHARE:
+            return None
+        if link != run:
+            # A continuation. `share` is also what one rates when its turn
+            # could not be read, so the turn it names is read and rated here:
+            # a missing row or another agent's rates `unknown`.
+            root = db.get_turn_attribution(link)
+            if turn_tier_service.turn_tier(db, agent, execution=root) != turn_tier_service.SHARE:
+                return None
+        # Gate 1 ruling: the person must match. `running_share_people` holds
+        # this turn's own person too (it is running), so the difference is
+        # empty only when no other person's share turn runs on the agent.
+        person = turn_tier_service.turn_person(db, agent, db.get_turn_attribution(run))
+        if turn_tier_service.running_share_people(db, agent) - {person}:
+            return None
+    except Exception:  # noqa: BLE001 — fail closed: an unreadable answer opens nothing
+        logger.warning("[#4173] acting-turn reach lookup failed", exc_info=True)
+        return None
+    return agent, run, link
+
+
+def row_is_acting_turns(
+    reach: Optional[Tuple[str, str, str]], row, *, live: bool = False
+) -> bool:
+    """Whether `row` is the acting turn's own row, or a run the key's agent
+    dispatched from it, by `acting_turn_reach`'s answer (#4173). No lookup: the
+    reach was decided before the row was read. Both halves of the second rule
+    are needed: wake and answered-ask rows copy the link and name no agent. A
+    link that is not a non-empty string matches nothing, so a row with no link
+    is never "started by" a turn with none.
+
+    A read this grants is logged. One whose answer carries the run's
+    transcript is recorded at INFO, one record each, since it may be the
+    transcript of a run on an agent the turn's person cannot open: the row
+    holds its log (the detail and log reads both answer with it), or the
+    reader carries the log as it is written (`live`, the stream). A read of a
+    row with no log yet is written at DEBUG: a caller that waits on a run
+    repeats it for minutes."""
+    if reach is None or row is None:
+        return False
+    agent, turn, link = reach
+    row_id = getattr(row, "id", None)
+    own = row_id == turn
+    started = bool(
+        isinstance(link, str) and link
+        and getattr(row, "continues_execution_id", None) == link
+        and getattr(row, "source_agent_name", None) == agent
+    )
+    if not (own or started):
+        return False
+    transcript = live or bool(getattr(row, "execution_log", None))
+    logger.log(
+        logging.INFO if transcript else logging.DEBUG,
+        "[#4173] by-id read for the acting turn: agent=%s turn=%s row=%s on=%s (%s)",
+        agent, turn, row_id, getattr(row, "agent_name", None),
+        "its own row" if own else "a run it started",
+    )
+    return True
 
 
 def assert_owns_or_admin(current_user: User, owner_id: int, *, detail: str = "Not authorized") -> None:
