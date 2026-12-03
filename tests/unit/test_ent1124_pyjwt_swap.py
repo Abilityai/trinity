@@ -368,11 +368,14 @@ def _bad_tokens() -> dict[str, object]:
         "alg_none": _b64u({"alg": "none", "typ": "JWT"}) + "." + _b64u({"sub": "alice", "exp": now + 300}) + ".",
         "other_hmac": pyjwt.encode({"sub": "alice", "exp": now + 300}, SECRET_KEY, algorithm="HS512"),
         "mcp_key_shaped": "trinity_mcp_" + "a" * 43,
+        # #4872: a string that does not encode as UTF-8 (a JSON message can
+        # carry one); the library raises UnicodeEncodeError, not a PyJWTError.
+        "lone_surrogate": "\ud800",
     }
 
 
 BAD_KINDS = ("expired", "wrong_key", "malformed", "two_segments", "empty", "none",
-             "alg_none", "other_hmac", "mcp_key_shaped")
+             "alg_none", "other_hmac", "mcp_key_shaped", "lone_surrogate")
 
 
 def test_the_bad_token_matrix_is_the_one_the_parametrize_reads():
