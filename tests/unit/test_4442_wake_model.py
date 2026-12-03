@@ -146,13 +146,14 @@ def test_no_seed_for_an_unrunnable_blank_or_non_claude_model(ops, kw):
 
 def test_both_template_branches_feed_the_seed():
     """Wiring pin on top of the executed tests above: the `local:` and
-    `github:` resolvers each set `declared_model`, and registration passes it."""
+    `github:` resolvers each set `declared_model`, and registration passes it.
+    #4723 added the third: a copy of a `github:` source, read from its staged tree."""
     src = (_BACKEND / "services" / "agent_service" / "crud.py").read_text()
     tree = ast.parse(src)
     fed = [n for n in ast.walk(tree) if isinstance(n, ast.Assign)
            and any(isinstance(t, ast.Attribute) and t.attr == "declared_model" for t in n.targets)]
     args = sorted(ast.unparse(n.value.args[0]) for n in fed)
-    assert args == ["source_metadata", "tr.template_data"]
+    assert args == ["_snapshot_template", "source_metadata", "tr.template_data"]
     calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
              and getattr(n.func, "id", None) == "_register_agent"]
     assert calls and all(any(k.arg == "declared_model" and ast.unparse(k.value) == "tr.declared_model"

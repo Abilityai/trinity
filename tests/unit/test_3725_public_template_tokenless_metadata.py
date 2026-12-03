@@ -449,6 +449,9 @@ def chain(monkeypatch):
             )
             config = types.SimpleNamespace(
                 template="github:" + repo, fork_to_own=None,
+                # What `AgentConfig` always carries; the `github:` branch checks
+                # the runtime before it reserves anything (#4723).
+                runtime="claude-code", runtime_model=None,
                 source_branch=None, source_mode=source_mode, import_intent=None,
                 name="public-tpl", kind=None, ephemeral=None,
                 model_fields_set={"template", "fork_to_own", "source_branch",
