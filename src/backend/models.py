@@ -571,6 +571,13 @@ class ChatMessageRequest(BaseModel):
     # ent#1105: an edition may attribute this execution to a project. Checked
     # before the row exists; refused 422 project_attribution_unavailable in OSS.
     project_id: Optional[str] = Field(None, min_length=1, max_length=64)
+    # #4538: the caller's own word on its wake, read only for an agent's call.
+    # `wake: false` declines the turn started on the caller when this run ends;
+    # `true` or absent keep the default (it never forces a wake the owner
+    # switched off). `caller_wait_ms` is how long the caller waits for the
+    # reply: a run that ends inside it was answered inline and wakes nobody.
+    wake: Optional[bool] = None
+    caller_wait_ms: Optional[int] = Field(None, ge=1, le=86_400_000)
 
 
 class ReportBackRequest(BaseModel):
@@ -617,6 +624,11 @@ class ParallelTaskRequest(BaseModel):
     # ent#1105: an edition may attribute this execution to a project. Checked
     # before the row exists; refused 422 project_attribution_unavailable in OSS.
     project_id: Optional[str] = Field(None, min_length=1, max_length=64)
+    # #4538: as on ChatMessageRequest. `wake: false` works on a sync and an
+    # async call; `caller_wait_ms` is read on a sync call only (an async call
+    # answers with a receipt, never inline).
+    wake: Optional[bool] = None
+    caller_wait_ms: Optional[int] = Field(None, ge=1, le=86_400_000)
 
 
 # ============================================================================
@@ -1882,7 +1894,8 @@ class AgentPropagationStatus(BaseModel):
     """Per-agent result when propagating the global GitHub PAT."""
     agent_name: str
     # "updated", "skipped_per_agent_pat", "skipped_no_pat", "failed",
-    # "skipped_env_unreadable" (trinity-enterprise#1073: .env not readable as text, left untouched)
+    # "skipped_env_unreadable" (trinity-enterprise#1073: .env not readable as text, left untouched),
+    # "skipped_token_broker" (trinity-enterprise#1278: fetches its own token per git operation)
     status: str
     error: Optional[str] = None
     # #1967: whether the LIVE git remote was re-templated. The `.env` write only
@@ -2856,6 +2869,7 @@ _PULL_ERROR_CODES = frozenset({
     "circuit_open", "reconciled", "lease_expired", "oom", "max_turns",
     "model_unsupported",  # #3012 — the agent's model-rejection 400
     "turn_refused",  # ent#926 — a runtime that cannot scope the turn refused it
+    "turn_check_unavailable",  # ent#978 — the agent could not ask whose turn it is
 })
 # reply.status value set (MESSAGE_ENVELOPE_SCHEMA §2.4/§4; `cancelled` per the
 # live #1083 3-way map — OPEN-1).
@@ -3044,6 +3058,9 @@ class AgentAnalyticsTimelinePoint(BaseModel):
     success_rate: Optional[float] = None
     duration_avg_ms: Optional[int] = None
     context_avg: Optional[int] = None
+    # Share of each run's own context window, averaged (0-100); null when no
+    # run that day recorded a window (trinity-enterprise#1317).
+    context_pct_avg: Optional[int] = None
     by_type: Dict[str, int] = {}
 
 
@@ -3065,6 +3082,7 @@ class AgentAnalyticsResponse(BaseModel):
     success_rate: float
     duration_ms: DurationStats
     context_avg: Optional[int] = None
+    context_pct_avg: Optional[int] = None
     by_type: List[AgentTypeTotal] = []
     buckets: List[str] = []
     timeline: List[AgentAnalyticsTimelinePoint] = []
@@ -3303,6 +3321,85 @@ class HeartbeatPayload(BaseModel):
     executions: Optional[List[HeartbeatExecutionActivity]] = Field(
         default=None, max_length=HEARTBEAT_ACTIVITY_MAX_EXECUTIONS
     )
+
+
+# =============================================================================
+# Guardrail Event Models (routers/guardrail_events.py, trinity-enterprise#165)
+# =============================================================================
+
+
+class GuardrailEventBatch(BaseModel):
+    """The forwarder's envelope. Only the ENVELOPE is validated here: each event
+    is validated on its own by the service (one bad event never fails a batch),
+    so `events` is a plain list. Unknown top-level keys are ignored, and a newer
+    `schema` number is read event by event rather than refused (version skew).
+    """
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    schema_version: StrictInt = Field(alias="schema", ge=1)
+    runtime: Optional[str] = Field(default=None, max_length=64)
+    events: List[Any]
+    dropped: StrictInt = Field(default=0, ge=0, le=1_000_000_000)
+
+
+class GuardrailEventIngestResponse(BaseModel):
+    accepted: int
+    duplicates: int
+    rejected: int
+
+
+class GuardrailReportingState(BaseModel):
+    """`never` | `reporting` | `stale` — so "no events" is never mistaken for
+    "not reporting". `first_report_at` is the coverage start (ISO-8601 UTC,
+    `Z`): events before it were never reported, so history before it is not
+    "clean". Null exactly when `state` is `never`."""
+    state: str
+    last_report_at: Optional[str] = None
+    first_report_at: Optional[str] = None
+    runtime: Optional[str] = None
+    dropped_total: int = 0
+
+
+class GuardrailEventItem(BaseModel):
+    event_id: str
+    occurred_at: str
+    received_at: str
+    kind: str
+    hook: str
+    tool: Optional[str] = None
+    code: Optional[str] = None
+    execution_id: Optional[str] = None
+    details: Dict[str, Any] = Field(default_factory=dict)
+
+
+class GuardrailEventsPage(BaseModel):
+    events: List[GuardrailEventItem]
+    next_cursor: Optional[str] = None
+    reporting: GuardrailReportingState
+
+
+class GuardrailStatsAgent(BaseModel):
+    """One agent in the fleet read. `coverage` is `no_hooks` | `never` |
+    `stale` | `reporting`: an agent with no events is still listed, so silence
+    is visible."""
+    agent_name: str
+    runtime: Optional[str] = None
+    coverage: str
+    events: int
+    by_kind: Dict[str, int] = Field(default_factory=dict)
+    reporting: GuardrailReportingState
+    # The system agent never reports by design (#1816); the UI words it so.
+    system: bool = False
+
+
+class GuardrailStatsResponse(BaseModel):
+    """`GET /api/ops/guardrail-stats` (trinity-enterprise#165 S4)."""
+    hours: int
+    since: str
+    events: int
+    by_kind: Dict[str, int] = Field(default_factory=dict)
+    coverage: Dict[str, int] = Field(default_factory=dict)
+    agents: List[GuardrailStatsAgent]
 
 
 # =============================================================================
@@ -3882,6 +3979,16 @@ class InternalTaskExecutionRequest(BaseModel):
     # (#2426). `execute_task_internal` resolves and stamps the pre-created row
     # before dispatch.
     deliver_to_workspace_email: Optional[str] = None
+
+
+class ScheduleEmailMeRequest(BaseModel):
+    """ent#1391: mail each run of this schedule to me (the caller), or stop. No address: it is the caller's own."""
+    enabled: bool = True
+
+
+class InternalScheduleRetryDroppedRequest(BaseModel):
+    """ent#1391: the scheduler dropped a pending retry of this failed attempt."""
+    execution_id: str
 
 
 class InternalPreCheckRequest(BaseModel):
@@ -4558,7 +4665,8 @@ class SkillGateMapResponse(BaseModel):
     trinity-enterprise#754: `approvers` is `approver_kinds` with each kind's
     reach and whether the caller fills it. `hook` is the in-agent gate check's
     state (`ok`, `missing`, `not_root_owned`, `writable`, `unsupported_runtime`,
-    `predates` or `unknown`), read only on `?probe=true` by a person who may
+    `skipped` — Claude Code is not applying the managed hooks,
+    trinity-enterprise#1176 — `predates` or `unknown`), read only on `?probe=true` by a person who may
     manage the agent's skills; null otherwise."""
     agent_name: str
     gates: List[SkillGateEntry]
@@ -4715,6 +4823,14 @@ class ScheduleUpdateRequest(BaseModel):
         return ScheduleCreate._normalize_delivery_email(v)
 
 
+class ScheduleRunsAsReason(BaseModel):
+    """Why a schedule's runs have the tier `runs_as` names (#4281)."""
+    # creator_owner_tier | no_recorded_creator | creator_not_owner_tier |
+    # agent_has_no_owner | creator_missing | unknown (the cause could not be read)
+    code: str
+    message: str
+
+
 class ScheduleResponse(BaseModel):
     """Response model for schedule data."""
     id: str
@@ -4741,6 +4857,16 @@ class ScheduleResponse(BaseModel):
     # it the field is silently dropped from every response — `ScheduleResponse`
     # is built with `**schedule.model_dump()`, and pydantic ignores extra keys.
     deliver_to_workspace_email: Optional[str] = None
+    # ent#1391: whether each run's result is mailed, and whether to THIS caller.
+    # Never the address: a person the agent is shared with must not read the
+    # owner's email off a schedule read, and the caller's own needs no echo.
+    # Set only through POST .../schedules/{id}/email-me, by the person it mails.
+    email_results: bool = False
+    email_results_to_me: bool = False
+    # Why the last result mail did not go (NULL after one that went), for the
+    # schedule card: a dropped mail is never silent.
+    email_results_error: Optional[str] = None
+    email_results_error_at: Optional[str] = None
     # ent#875: whether THIS caller may mint, rotate, revoke or read the schedule's
     # webhook (its creator, the agent owner, an admin). Computed server-side by
     # both checks the webhook routes enforce — the principal rule (a person, or an
@@ -4749,9 +4875,50 @@ class ScheduleResponse(BaseModel):
     # and the creator's id is not exposed.
     # Defaults False: a response built without the predicate claims nothing.
     can_manage_webhook: bool = False
+    # #4281: the tier this schedule's runs get, computed live from its creator
+    # (`turn_tier_service.schedule_run_tier`). `shared_person` runs have no
+    # shell and no owner-added tools. None = not computed (a lookup failed),
+    # never a guessed `owner`.
+    runs_as: Optional[Literal["owner", "shared_person"]] = None
+    runs_as_reason: Optional[ScheduleRunsAsReason] = None
+    # Whether the caller created it. The creator's id stays unexposed.
+    created_by_you: bool = False
+    # The creator's display name, else username: only for the agent's owner
+    # tier and for an agent key that is not acting for a shared person.
+    created_by: Optional[str] = None
+    # Whether THIS caller may take the schedule over (#4281): a person at the
+    # agent's owner tier who did not create it, on a schedule whose runs are a
+    # shared person's because of its creator. Defaults False, like
+    # `can_manage_webhook`.
+    can_take_over: bool = False
 
     class Config:
         from_attributes = True
+
+
+class ScheduleReviewed(BaseModel):
+    """What a schedule's runs will do, as the person taking it over read it
+    (#4281). Every field is required, null included, and is echoed verbatim
+    from the `ScheduleResponse` the person reviewed: the take-over adopts
+    exactly this, or nothing."""
+    message: str
+    allowed_tools: Optional[List[str]]
+    model: Optional[str]
+    validation_enabled: bool
+    validation_prompt: Optional[str]
+
+
+class ScheduleTakeOverRequest(BaseModel):
+    """`POST /api/agents/{name}/schedules/{id}/take-over` (#4281).
+
+    `expected_updated_at` is the reviewed response's `updated_at`, compared as
+    an instant. `delivery` decides a delivery to another person's Workspace:
+    `clear` removes it; `keep` keeps it only when `keep_delivery_to` repeats
+    the address. A delivery to the taker's own Workspace needs neither."""
+    expected_updated_at: datetime
+    reviewed: ScheduleReviewed
+    delivery: Optional[Literal["clear", "keep"]] = None
+    keep_delivery_to: Optional[str] = None
 
 
 class ExecutionSummary(BaseModel):
@@ -5083,9 +5250,14 @@ class SetAdminPasswordRequest(BaseModel):
     # #3004: under ADMIN_PASSWORD_SOURCE=instance-id the handler accepts a blank
     # value (AWS review: no PII required); the field itself stays required.
     email: str = Field(..., max_length=254)
-    # #3004 (PROV-018): the EC2 instance ID, checked only when
+    # #3004 (PROV-018): the EC2 instance ID, or the code from an emailed setup
+    # link (trinity-enterprise#1312), checked only when
     # ADMIN_PASSWORD_SOURCE=instance-id and ignored otherwise.
     claim_code: Optional[str] = Field(None, max_length=64)
+    # trinity-enterprise#1329: the registration-terms version the person
+    # accepted on the setup page. Read only when a provider of registration
+    # terms is registered and the claim is an emailed link; ignored otherwise.
+    registration_terms_version: Optional[str] = Field(None, max_length=100)
     # Optional operator profile — all skippable; setup completes without them.
     company: Optional[str] = Field(None, max_length=200)
     name: Optional[str] = Field(None, max_length=200)
@@ -5887,6 +6059,38 @@ class FirstRunState(BaseModel):
     seeded_agents: List[str] = []
     own_agent_count: int = 0
     demo_agent: Optional[str] = None
+    # trinity-enterprise#1408: the seeded company brain (Cornelius) when the
+    # caller can see it, else None. The assistant puts it on the Claude
+    # credential connected in the first session; the examples stay as they are.
+    brain_agent: Optional[str] = None
+    # trinity-enterprise#1416: the seeded agents that are the person's team from
+    # the start (the Company Brain and the Chief of Staff) — still "seeded" for
+    # `first_run`, but never an example to hide. Present and visible ones only.
+    core_agents: List[str] = []
+    # trinity-enterprise#1416: this install's first seed ran under the version
+    # that seeds the core pair (the persisted Chief of Staff verdict). Only then
+    # does the Grid open on the new first-load arrangement; an existing install
+    # with nothing saved keeps the old default placement. None = not known yet
+    # (the verdict is not recorded, or unreadable): the browser then shows the
+    # old placement WITHOUT saving it and asks again.
+    fresh_install: Optional[bool] = None
+    # A short opaque mark of this install: the browser remembers "setup closed"
+    # against it, so a fresh install at the same address offers setup again.
+    install: Optional[str] = None
+
+
+class BrainState(BaseModel):
+    """The company brain's state, for the assistant (trinity-enterprise#1409).
+
+    `agent` is the seeded Cornelius when the caller can see it, else None and
+    `state` is `absent`. Otherwise `state` is `not_set_up` (no setup marker),
+    `ready` (the template's setup finished) or `unknown` (the agent could not be
+    read: stopped, or unreachable). `notes` counts the person's notes in the
+    vault, scaffold excluded; None when it could not be counted.
+    """
+    agent: Optional[str] = None
+    state: str
+    notes: Optional[int] = None
 
 
 # =============================================================================

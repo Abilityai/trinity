@@ -382,14 +382,16 @@ def test_gh_wrapper_is_inert_outside_broker_mode(tmp_path, backend):
 
 # --- PAT rotation ------------------------------------------------------------
 
-def test_rotation_skips_broker_containers(monkeypatch):
-    agents = [SimpleNamespace(name="broker", status="running"),
-              SimpleNamespace(name="pat", status="running")]
-    envs = {"broker": {FLAG: "1"}, "pat": {"GITHUB_PAT": "ghp_old"}}
+def test_rotation_skips_broker_and_unreadable_containers(monkeypatch):
+    """An unreadable container may be a broker one: it fails by name and gets no PAT."""
+    names = ("broker", "pat", "gone", "noenv")
+    agents = [SimpleNamespace(name=n, status="running") for n in names]
+    containers = {"broker": _container(**{FLAG: "1"}), "pat": _container(GITHUB_PAT="ghp_old"),
+                  "gone": None, "noenv": SimpleNamespace(attrs={})}
     applied = []
 
     monkeypatch.setattr(prop, "list_all_agents_fast", lambda: agents)
-    monkeypatch.setattr(prop, "get_agent_container", lambda n: _container(**envs[n]))
+    monkeypatch.setattr(prop, "get_agent_container", containers.get)
     monkeypatch.setattr(prop.db, "has_agent_github_pat", lambda n: False)
 
     async def _propagate(agent_name, new_pat, client):
@@ -397,8 +399,15 @@ def test_rotation_skips_broker_containers(monkeypatch):
         return prop.AgentPropagationStatus(agent_name=agent_name, status="updated")
 
     monkeypatch.setattr(prop, "_propagate_to_agent", _propagate)
-    asyncio.run(prop.propagate_github_pat("ghp_new"))
+    result = asyncio.run(prop.propagate_github_pat("ghp_new"))
     assert applied == ["pat"]
+    assert [(s.agent_name, s.status) for s in result.skipped] == [("broker", "skipped_token_broker")]
+    assert [s.agent_name for s in result.failed] == ["gone", "noenv"]
+    assert all("could not be read" in s.error for s in result.failed)
+
+
+def test_the_settings_page_names_the_broker_skip():
+    assert "skipped_token_broker" in (_ROOT / "src/frontend/src/views/Settings.vue").read_text()
 
 
 # --- startup.sh --------------------------------------------------------------

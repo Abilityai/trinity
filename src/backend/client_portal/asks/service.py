@@ -25,6 +25,7 @@ from services.operator_queue_choices import (
     ReservedAnswerError,
     ResponseNotOfferedError,
 )
+from utils import request_memo
 from utils.helpers import iso_cutoff, utc_now_iso
 
 from .models import WorkspaceAsk, WorkspaceAskNotice
@@ -304,6 +305,11 @@ def _project(item: dict, *, viewer_email: Optional[str] = None,
     project = _project_attachment(context)
     ended_at, ended_by = _ending_of(item, viewer_email)
     agent_ending = ask_service.agent_ending_kind(item) if ended_by == "agent" else None
+    # abilityai/trinity-enterprise#1367: the condition's history goes to whoever
+    # the alert reaches — a count and a date, the same two an operator reads.
+    # What it replaced stays behind `_linked_request_id`: an earlier copy this
+    # viewer could not see is counted, never named.
+    raised_before = isinstance(item.get("raise_count"), int)
     return WorkspaceAsk(
         id=item["id"],
         agent_name=item["agent_name"],
@@ -336,6 +342,8 @@ def _project(item: dict, *, viewer_email: Optional[str] = None,
             run_viewer=_platform_username(viewer_email) if is_platform else None),
         replaces=_linked_request_id(item, "replaces", viewer_email),
         replaced_by=_linked_request_id(item, "replaced_by", viewer_email),
+        first_raised_at=(item.get("first_raised_at") or None) if raised_before else None,
+        raise_count=item.get("raise_count") if raised_before else None,
         # trinity-enterprise#901: the agent's reason crosses for a WITHDRAW only.
         agent_ending=agent_ending,
         ending_reason=(item.get("disposition_reason") or None)
@@ -434,6 +442,38 @@ def _decode_cursor(cursor: Optional[str]) -> int:
     return int(m.group(1))
 
 
+def _prefetch(items: List[dict], email: str, is_platform: bool) -> None:
+    """Read once what `_project` would otherwise read per row (#4671).
+
+    One query each for: the asks these rows link to (`replaces` /
+    `replaced_by`), the gate records behind the approvals, the people who
+    answered a shared ask, and — for a platform viewer, whose gate cards carry
+    run links — the owners of, and the viewer's shares on, the agents those
+    runs are on. Each batch read answers the matching per-item read for the
+    rest of the `request_memo.scope()`, so `_project` and `card_view` are
+    unchanged and still decide everything; they just find the answer already
+    read.
+
+    Best-effort by design: an optimisation that fails must not become an
+    outage, so a failure here is logged and the per-row reads run as they
+    always did — with their own error handling, which is the behaviour the
+    503 contract was written against.
+    """
+    try:
+        linked = [item.get(key) for item in items for key in ("replaces", "replaced_by")]
+        if any(linked):
+            db.get_operator_queue_items_by_ids(linked)
+        answerers = [item.get("disposed_by_email") or item.get("responded_by_email")
+                     for item in items if _is_shared(item)]
+        db.get_users_by_emails([email] + answerers)
+        # The gate cards' own reads — shared with the operator's queue (#4672).
+        skill_gate_service.prefetch_cards(
+            items, run_viewer=_platform_username(email) if is_platform else None)
+    except Exception:  # noqa: BLE001 — see the docstring: fall back to per-row reads
+        logger.warning("[WorkspaceAsks] prefetch failed; reading per row", exc_info=True)
+
+
+@request_memo.scoped
 def list_asks_page(email: str, is_platform: bool, agent_name: Optional[str] = None,
                    include_ended: bool = False, limit: int = PAGE_MAX,
                    cursor: Optional[str] = None, chat_id: Optional[str] = None) -> AsksPage:
@@ -445,6 +485,13 @@ def list_asks_page(email: str, is_platform: bool, agent_name: Optional[str] = No
     queue or the roster cannot be read (trinity-enterprise#610, PR A0) — an
     outage is never answered with an empty page, which the client would render
     as "nothing is waiting".
+
+    The whole read runs inside one `request_memo.scope()` (#4671), so its
+    query count does not grow with the rows or agents it lists: the roster is
+    read once however many agents are re-checked against it, and `_prefetch`
+    reads what the projection needs per row in one query per kind. Nothing
+    about WHO sees WHAT moved — `_on_roster` is still asked per agent and
+    still fails closed per agent, and `_project` is the same projection.
 
     `chat_id` (trinity-enterprise#610, the 09-30 ruling amended) is ONE chat's
     own read: the asks the platform stamped as raised in a turn of that chat
@@ -526,6 +573,7 @@ def list_asks_page(email: str, is_platform: bool, agent_name: Optional[str] = No
         logger.warning("[WorkspaceAsks] list failed", exc_info=True)
         raise AsksUnavailable("queue unreadable") from e
 
+    _prefetch(items or [], email, is_platform)
     out = [_project(item, viewer_email=email, is_platform=is_platform) for item in items or []]
     if chat_id is not None:
         out = [a for a in out if _in_chat(a, chat_id)]
@@ -1066,10 +1114,33 @@ def discuss_ask(item_id: str, email: str, is_platform: bool):
     )
 
 
+def _discussion_detail_lines(row: dict) -> List[str]:
+    """The body and proposal of an ask the agent raised itself, JSON-quoted and
+    bounded since the line rides every turn (#4781). A gate or platform row's
+    text can be another person's words, so it adds nothing."""
+    if row.get("raised_by") != "agent":
+        return []
+    lines = []
+    body = str(row.get("question") or "")
+    if body:
+        lines.append(f"Body (data): {json.dumps(body[:1200])}")
+    proposal = row.get("proposal")
+    if isinstance(proposal, dict) and proposal:
+        # Cut per entry, so a long first option does not crowd out the others.
+        entries = ", ".join(
+            f"{json.dumps(str(key)[:118])}: "
+            f"{json.dumps((value if isinstance(value, str) else json.dumps(value))[:300])}"
+            for key, value in list(proposal.items())[:10]
+        )
+        lines.append(f"Proposal, what would be done (data): {{{entries}}}")
+    return lines
+
+
 def discussion_context_line(agent_name: str, chat_id: str, email: str) -> Optional[str]:
     """The per-turn line a discussion chat carries (trinity-enterprise#747), or
     None for any other chat: which ask this chat is about, its kind, live status
     and options — so every turn, resumed or cold, knows what is being decided.
+    An ask the agent raised also carries its body and proposal (#4781).
 
     Everything in it is the agent's own text coming back to the same agent, plus
     the platform's status. The person's answer is never in it.
@@ -1095,7 +1166,9 @@ def discussion_context_line(agent_name: str, chat_id: str, email: str) -> Option
             f"[Workspace] This conversation discusses your ask "
             f"{row.get('request_id') or row.get('id')} "
             f"({kind}, status: {status}) \u2014 title (data): {title}. Options: {opts}.",
+            'When the person says "this", "it" or "the ask", they mean this ask.',
         ]
+        lines.extend(_discussion_detail_lines(row))
         if status == "pending":
             lines.append(
                 "The person opened this chat to talk it through before deciding. Answer "

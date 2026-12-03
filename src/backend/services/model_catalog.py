@@ -55,6 +55,7 @@ one-way — ``settings_service`` imports this, never the reverse.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 
 
@@ -171,7 +172,7 @@ MODEL_CATALOG: tuple[ModelEntry, ...] = (
         "Fast + smart, 1M context (latest)",
         True,
         True,
-        False,
+        True,  # the recommended fleet default (PLATFORM_DEFAULT_MODEL_VALUE, #4757)
         workspace=True,
         workspace_tier="Balanced \u2014 fast and smart",
         min_claude_code="2.1.284",
@@ -194,9 +195,11 @@ MODEL_CATALOG: tuple[ModelEntry, ...] = (
     ),
     ModelEntry("claude-opus-4-7", "Claude Opus 4.7", "Legacy", True, True, False),
     ModelEntry("claude-opus-4-6", "Claude Opus 4.6", "Legacy", True, True, False),
-    # The recommended fleet default (PLATFORM_DEFAULT_MODEL_VALUE, #831).
+    # The fleet default until #4757, and still the step-down default for an
+    # agent whose Claude Code is too old for the current one
+    # (OLD_CLI_DEFAULT_MODEL below). It needs no minimum CLI.
     ModelEntry(
-        "claude-sonnet-4-6", "Claude Sonnet 4.6", "Fast + smart", True, True, True
+        "claude-sonnet-4-6", "Claude Sonnet 4.6", "Fast + smart", True, True, False
     ),
     # Public-channel-selectable but NOT an admin default (#1080) — the rule is
     # about the cheap tier, so it holds for every Haiku. Haiku 5.5 (#4528) is the
@@ -243,6 +246,40 @@ assert _recommended[0].admin_default_selectable, (
     "the recommended model must be admin_default_selectable "
     "(you cannot recommend a model the admin cannot pick)"
 )
+
+# #4757: the platform-default rung for an agent whose Claude Code cannot be
+# shown to run the configured default. The default moved to a model with a
+# `min_claude_code`; an agent still on an older base image would otherwise
+# start failing `model_unsupported` on every turn that names no model. This is
+# the old default: it has no minimum, so every CLI the platform ever shipped
+# accepts it, and it is admin-default-selectable, so it is a model the admin
+# could have chosen anyway.
+OLD_CLI_DEFAULT_MODEL = "claude-sonnet-4-6"
+_old_cli_default = next(m for m in MODEL_CATALOG if m.id == OLD_CLI_DEFAULT_MODEL)
+assert _old_cli_default.min_claude_code == "" and _old_cli_default.admin_default_selectable, (
+    "OLD_CLI_DEFAULT_MODEL must need no minimum Claude Code and be admin-default-selectable"
+)
+
+_CLI_VERSION_RX = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)")
+
+
+def claude_code_can_run(model_id: str | None, cli_version: str | None) -> bool:
+    """Can a Claude Code at ``cli_version`` run ``model_id`` (#4757)?
+
+    A model with no recorded ``min_claude_code`` (or one outside the catalog,
+    e.g. an alias or a ``[1m]`` id) is runnable by any CLI. Otherwise the CLI
+    must be at least that version; an absent or unparseable version is NOT
+    proof, so it answers False — the caller steps down rather than guess.
+    """
+    entry = next((m for m in MODEL_CATALOG if m.id == model_id), None)
+    if entry is None or not entry.min_claude_code:
+        return True
+    have = _CLI_VERSION_RX.match((cli_version or "").strip())
+    if have is None:
+        return False
+    need = tuple(int(p) for p in entry.min_claude_code.split("."))
+    return tuple(int(g) for g in have.groups()) >= need
+
 
 # ent#403: the Workspace dimension IS a subset lattice, unlike the two above.
 # The Workspace turn route validates against WORKSPACE_MODELS, and the value it
@@ -309,6 +346,17 @@ _MODEL_FAMILY_PREFIXES: tuple[str, ...] = (
 )
 
 
+# Abilityai/lilu#652: OpenCode's `-m` takes `provider/model`, never a bare id, so
+# none of the families above can name a model for it and every per-request
+# override 422'd here. A TWIN of `agent_service/helpers.py::_OPENCODE_MODEL_RE`
+# (create-time) and of the agent image's `opencode_runtime._PROVIDER_MODEL_RE`
+# (turn-time) — mirrored, not imported, because this module is a stdlib-only
+# leaf. `test_lilu652_*` asserts the three patterns are byte-identical.
+_OPENCODE_MODEL_RE = re.compile(
+    r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][\w./:@+-]*$"
+)
+
+
 class InvalidModelError(ValueError):
     """A caller-supplied model id that cannot name a model (#2796).
 
@@ -318,7 +366,7 @@ class InvalidModelError(ValueError):
     """
 
 
-def validate_dispatch_model(raw: str | None) -> str | None:
+def validate_dispatch_model(raw: str | None, runtime: str | None = None) -> str | None:
     """Normalise and shape-check a caller-supplied model id for a dispatch.
 
     Order matches ``client_portal.service.validate_requested_model`` and is
@@ -328,6 +376,11 @@ def validate_dispatch_model(raw: str | None) -> str | None:
 
     Args:
         raw: The model id as the caller sent it, or ``None``.
+        runtime: The target agent's runtime (``trinity.agent-runtime`` label),
+            or ``None`` for the Claude/Gemini/Codex family gate. ``opencode``
+            accepts ``provider/model`` ONLY (Abilityai/lilu#652): a bare id is
+            what the agent refuses one spawn later, so it is refused here,
+            where the error can name it.
 
     Returns:
         The stripped id, or ``None`` to inherit. The value is never rewritten
@@ -341,13 +394,21 @@ def validate_dispatch_model(raw: str | None) -> str | None:
     model = (raw or "").strip() or None
     if model is None:
         return None
-    if model.lower().startswith(_MODEL_FAMILY_PREFIXES):
-        return model
     # Bounded before it is echoed. The field is deliberately unbounded at the
     # payload layer, so without this an authenticated caller could have a
     # megabyte-long value reflected verbatim into the error body — the same
     # reasoning, and the same 64-char cut, as the ent#403 Workspace refusal.
     shown = model if len(model) <= 64 else model[:64] + "…"
+    if runtime == "opencode":
+        if _OPENCODE_MODEL_RE.match(model):
+            return model
+        raise InvalidModelError(
+            f"'{shown}' is not an OpenCode model id. OpenCode agents take "
+            f"'provider/model', such as 'ollama/qwen3.6:27b' or "
+            f"'anthropic/claude-sonnet-5'."
+        )
+    if model.lower().startswith(_MODEL_FAMILY_PREFIXES):
+        return model
     raise InvalidModelError(
         f"'{shown}' is not a model id. Use a short alias (sonnet, opus, haiku, "
         f"fable) or a full id such as '{_recommended[0].id}'."

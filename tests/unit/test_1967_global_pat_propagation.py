@@ -38,6 +38,8 @@ while _BACKEND_STR in sys.path:
     sys.path.remove(_BACKEND_STR)
 sys.path.insert(0, _BACKEND_STR)
 
+from types import SimpleNamespace  # noqa: E402
+
 import services.github_pat_propagation_service as svc  # noqa: E402
 
 
@@ -70,6 +72,8 @@ def _wire(
     calls = {"env": [], "remote": []}
 
     monkeypatch.setattr(svc, "list_all_agents_fast", lambda: list(agents))
+    # trinity-enterprise#1278: a rotation writes only to a container it can read.
+    monkeypatch.setattr(svc, "get_agent_container", lambda n: SimpleNamespace(attrs={"Config": {"Env": []}}))
     monkeypatch.setattr(
         svc.db, "has_agent_github_pat", lambda n: n in per_agent_pats
     )

@@ -34,6 +34,8 @@ from database import db
 from models import TaskExecutionStatus
 from services import channel_completion_report
 from services import event_dispatch_service
+from services import schedule_tier_alerts
+from services.execution_integrity import with_restricted_turn
 from services import subscription_auto_switch
 from services.activity_service import activity_service
 from services.platform_prompt_service import (
@@ -598,6 +600,7 @@ def _switch_failure_kind(
     from services.failure_classifier import (
         is_model_rejection,
         is_prompt_too_long,
+        is_turn_check_unavailable,
         is_turn_limit,
     )
 
@@ -607,6 +610,10 @@ def _switch_failure_kind(
     # no credential changes a turn cap or a prompt's length.
     if is_turn_limit(error_text) or is_prompt_too_long(error_text):
         return None
+    # trinity-enterprise#978: a worker older than it reports "could not check
+    # whose turn this is" (a 503) as `auth`.
+    if is_turn_check_unavailable(error_text):
+        return None
     return _SWITCH_FAILURE_KINDS.get((error_code or "").strip().lower())
 
 
@@ -615,14 +622,22 @@ def _recode_credential_independent_auth(error_code: str, error_text: str) -> str
 
     Mirrors ``execution_envelope.terminal_from_callback_payload`` (#1083): a
     model rejection is ``model_unsupported`` (#3012), a prompt-length refusal
-    ``agent_error`` (#3849); anything else keeps ``auth``.
+    ``agent_error`` (#3849), a turn check that could not ask the platform
+    ``turn_check_unavailable`` (trinity-enterprise#978); anything else keeps
+    ``auth``.
     """
-    from services.failure_classifier import is_model_rejection, is_prompt_too_long
+    from services.failure_classifier import (
+        is_model_rejection,
+        is_prompt_too_long,
+        is_turn_check_unavailable,
+    )
 
     if is_model_rejection(error_text):
         return "model_unsupported"
     if is_prompt_too_long(error_text):
         return "agent_error"
+    if is_turn_check_unavailable(error_text):
+        return "turn_check_unavailable"
     return error_code
 
 
@@ -829,6 +844,14 @@ def apply_task_result(
     compact_events = metadata.get("compact_events") or []
     compact_json = json.dumps(compact_events) if compact_events else None
 
+    # #4281: a schedule-backed run whose tier is not owner records that it ran
+    # without the shell, as `apply_result` does. None keeps the column. Never
+    # raises (`run_restriction` is total, the merge of one record into nothing
+    # cannot fail), so it cannot fail the CAS write below.
+    _rated, restricted_turn = schedule_tier_alerts.run_restriction(
+        db, execution.agent_name, execution)
+    restricted_json = with_restricted_turn(None, restricted_turn)
+
     if row_status == TaskExecutionStatus.SUCCESS:
         won = db.update_execution_status(
             execution_id=execution_id,
@@ -842,6 +865,7 @@ def apply_task_result(
                 tool_calls=log_json,
                 claude_session_id=session_id,
                 compact_metadata=compact_json,
+                turn_integrity=restricted_json,
             ),
             claim_token=claim_token,
         )
@@ -869,7 +893,14 @@ def apply_task_result(
                 cost=cost,
                 context_used=context_used,
                 context_max=context_max,
+                # #2887: a failed turn keeps its transcript and session id too
+                # (the worker now sends them for a structured failure body).
+                # `tool_calls` is the #1741 summary, never a second copy.
+                execution_log=log_json,
+                tool_calls=_tool_calls_summary_json(execution_log),
+                claude_session_id=session_id,
                 compact_metadata=compact_json,
+                turn_integrity=restricted_json,
             ),
             claim_token=claim_token,
         )
@@ -1343,6 +1374,19 @@ async def _commit_before_success(
     except Exception as e:  # noqa: BLE001
         logger.error("[#3487] commit for a served pulled turn failed for %s: %s", execution_id, e)
     return token
+
+
+def _tool_calls_summary_json(execution_log) -> Optional[str]:
+    """The #1741 tool-call summary of a transcript, sanitized, or None (#2887)."""
+    if not isinstance(execution_log, list) or not execution_log:
+        return None
+    try:
+        from services.tool_call_summary import extract_tool_calls
+
+        calls = extract_tool_calls(execution_log)
+        return sanitize_execution_log(json.dumps(calls)) if calls else None
+    except Exception:  # noqa: BLE001 — a summary never fails a terminal write
+        return None
 
 
 async def handle_task_result(

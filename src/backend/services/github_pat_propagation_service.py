@@ -52,7 +52,6 @@ it, but its job flipped: it places the credential (writing `.env` over
 credential-less, refusing to touch the URL if nothing resolves.
 """
 import asyncio
-import asyncio
 import logging
 import re
 from typing import List
@@ -373,6 +372,7 @@ async def propagate_github_pat(new_pat: str) -> GithubPatPropagationResult:
 
     targets: List[str] = []
     pre_skipped: List[AgentPropagationStatus] = []
+    unreadable: List[AgentPropagationStatus] = []
 
     for agent in running_agents:
         if db.has_agent_github_pat(agent.name):
@@ -385,18 +385,30 @@ async def propagate_github_pat(new_pat: str) -> GithubPatPropagationResult:
         # trinity-enterprise#1278: a broker container fetches a repo-scoped
         # token per operation. Writing the platform PAT into its `.env` would
         # hand it the wider credential it was started without.
+        # A container that cannot be read may be one of them, so it gets nothing.
         container = await asyncio.to_thread(get_agent_container, agent.name)
-        env = (container.attrs.get("Config", {}).get("Env") or []) if container else []
+        env = container.attrs.get("Config", {}).get("Env") if container else None
+        if env is None:
+            logger.warning(
+                "GITHUB_PAT not propagated to %s: its container could not be read", agent.name
+            )
+            unreadable.append(
+                AgentPropagationStatus(
+                    agent_name=agent.name, status="failed",
+                    error="container could not be read; token not written",
+                )
+            )
+            continue
         if f"{BROKER_ENV}=1" in env:
             pre_skipped.append(
-                AgentPropagationStatus(agent_name=agent.name, status="skipped_no_pat")
+                AgentPropagationStatus(agent_name=agent.name, status="skipped_token_broker")
             )
             continue
         targets.append(agent.name)
 
     updated: List[str] = []
     skipped: List[AgentPropagationStatus] = list(pre_skipped)
-    failed: List[AgentPropagationStatus] = []
+    failed: List[AgentPropagationStatus] = list(unreadable)
     remotes_updated = 0
 
     if targets:

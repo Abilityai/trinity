@@ -24,7 +24,7 @@
   ├── onMounted → store.startPolling(30000)   [tears down onUnmounted / on tab leave]
   │     ├── refresh({keepLoaded: false}) → page one (limit 51) + GET /api/executions/stats
   │     └── every 30 s → refresh() → re-reads the loaded window (#3451; during a read: once, after it)
-  ├── WS agent_activity event (schedule_start / schedule_end)
+  ├── WS agent_activity event (a run's chat_start activity, at its start and at its end)
   │     └── store.handleWebSocketEvent() → refresh() [only while the panel is mounted; during a read: once, after it]
   ├── filter change → store.setFilter(key, value) → refresh({keepLoaded: false}) + the list scrolls to its top
   └── load more → store.loadMore() → GET /api/executions?offset=N&limit=51
@@ -138,13 +138,23 @@ if (data.type === 'agent_activity') {
 }
 ```
 
-Store handler refreshes on `schedule_start` / `schedule_end` activity types only, only
-while the panel is mounted (the socket feeds this store on every operator page, #3451), and
-guarded by `!loading.value` to prevent concurrent fetches on burst events.
+Store handler refreshes when a run starts or ends (#4813): every dispatch (chat, task or
+scheduled) opens a `chat_start` activity and the run's end closes that same activity, so
+`chat_start` in any state is the trigger. Only while the panel is mounted (the socket feeds
+this store on every operator page, #3451); a burst during a read collapses into the one
+refresh that follows it.
+
+Socket-driven refreshes are paced: at most one per 2 s. The first event after a quiet spell
+refreshes at once, and the events inside the window collapse into one refresh at its end. A
+refresh also reads `/api/executions/stats`, which aggregates the whole executions table, and
+a busy fleet sends two events per run. A run that never reaches dispatch (refused at
+admission, cancelled while queued) sends no event, so the list shows it at the 30 s poll.
 
 ## Whose Executions a Viewer Sees (trinity-enterprise#875)
 
 `GET /api/executions` (and the per-agent list, detail, log, schedule history, live stream, running list, queue, fan-out status and `GET /api/activities/timeline`) narrow to the **caller's own executions** (`source_user_id`) on an agent they only hold a share on; on an agent they own, as an admin, or with an agent/system/ops/connector key, every row. The narrowing is in the WHERE, before the LIMIT/OFFSET and before the `search` LIKE, so another person's busy day cannot push the caller's own turns off the list and a search cannot reach their text. Rows with no user id (scheduled, Slack, Telegram, VoIP, public-link and legacy turns) are not a share holder's own and are hidden. A row that is not theirs answers the same 404 as an unknown id. Aggregates (`/stats`, `/timeline`) carry counts and cost, no text, and are unchanged. The container's shared state (`/chat/history`, `/activity`, `/logs`) cannot be split by user, so a share holder gets 403 `owner_tier_path` there (their own conversations are under `chat/history/persistent`). Helpers: `dependencies.agent_viewer_tier`, `viewer_row_scope`, `row_is_viewers`; fleet reads use `services/agent_service/helpers.viewer_own_rows`. See [security.md §5d](../architecture/security.md).
+
+**An agent key narrowed by a running turn is told so (trinity-enterprise#978).** An agent's key is narrowed the same way while a shared person's or a visitor's turn runs on its agent, the owner's own concurrent and scheduled runs included. Every response computed under that view carries `X-Trinity-Read-Narrowed` (`turn_person`, `running_turn` or `unverified`), on a full list, an empty list, a detail read and a 404 alike, and the MCP read tools show it as `narrowed: {code, message}`. The dashboard never shows it: a signed-in person is not narrowed by a running turn.
 
 ## Models
 
@@ -210,7 +220,7 @@ running_count, queued_count, total_cost, success_rate, hours.
 
 **Verify**:
 - [ ] The count disappears when execution completes (WS event fires refresh) — requires live schedule run to fully verify end-to-end; WS handler logic confirmed via code review
-- [x] No manual refresh required — `handleWebSocketEvent` calls `refresh()` on `schedule_start`/`schedule_end` events
+- [x] No manual refresh required — `handleWebSocketEvent` calls `refresh()` on a run's `chat_start` activity, at its start and at its end (#4813)
 
 ### 5. Load more pagination
 **Action**:
