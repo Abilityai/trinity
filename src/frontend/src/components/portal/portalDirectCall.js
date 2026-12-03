@@ -28,10 +28,18 @@ export function classifyAnswer(text) {
   return YES.has(t) ? 'yes' : NO.has(t) ? 'no' : 'other'
 }
 
+// trinity-enterprise#1437: an approval whose answer runs the proposed action with
+// owner-level access is answered on its card, where that action is shown — never by a
+// spoken yes, which hears only the title. Not offered on the call at all.
+export function voiceMayAnswer(ask) {
+  return ask?.approval_run?.code !== 'approver'
+}
+
 // Which offered option a spoken answer maps to, or null when the ask cannot be answered
 // by yes or no. Only an approval is: an open question needs its real answer.
 export function optionForAnswer(ask, answer) {
   if (!ask || ask.kind !== 'approval' || !Array.isArray(ask.options)) return null
+  if (!voiceMayAnswer(ask)) return null
   const labels = ask.options.map((o) => (typeof o === 'string' ? o : o?.value ?? o?.label)).filter(Boolean)
   const want = answer === 'yes' ? /^(approve|approved|yes|allow)\b/i : answer === 'no' ? /^(reject|rejected|deny|denied|no)\b/i : null
   return want ? labels.find((l) => want.test(String(l))) ?? null : null

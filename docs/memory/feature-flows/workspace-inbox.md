@@ -158,7 +158,10 @@ Sign-in / reload on bare /workspace
               badges in the card header, portalAskUrgency's row rule, 30 s clock) and
               agent-label ("<display name> recommends"); order inside the card: body
               (PortalMarkdown) → QueueProposal (a gated-skill approval: GatedSkillRequest,
-              ent#755, skill-gate.md §7) → QueueBrief lead (Why now → "{agent}
+              ent#755, skill-gate.md §7; every row uncapped when the viewer's answer runs
+              it with owner-level access) → the approval-run notice (`approval_run`,
+              trinity-enterprise#1437: who it runs as, where it came from, where the
+              reply goes; operating-room.md) → QueueBrief lead (Why now → "{agent}
               recommends") → options (stacked with an impact hint when the brief has one)
               → answer row → QueueBrief fallback ("If you don't answer by …") — the brief
               is the E2 seam, fixture-tested; L8 supplies it

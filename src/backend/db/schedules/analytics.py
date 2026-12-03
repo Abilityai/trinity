@@ -53,6 +53,9 @@ _TRIGGER_BUCKETS = {
     # trinity-enterprise#751: the notice that wakes an agent whose gated request
     # was decided — driven by the approver's decision, like the two above.
     "skill_gate": "Operator queue",
+    # trinity-enterprise#1437: an approval running as the approver's own turn —
+    # the same queue, the same human-driven spend.
+    "approved_action": "Operator queue",
     # ent#220: a room turn is an agent woken by an @mention in a shared room.
     # It was unmapped, so every one landed in `Other` — the catch-all that is
     # supposed to mean "a trigger nobody has classified yet", quietly turned

@@ -9818,6 +9818,39 @@
       "description": "ent#1225: caller_wake, operator_response, operator_ending and skill_gate rows name the turn they continue (continues_execution_id) and are rated exactly as it: owner, shared person, visitor, delegated. Only a running turn of the same agent is recorded; an agent-written context key is stripped; a link that cannot be followed, or one ending over asks from different turns, fails closed to (share, person, None). An answer or ending wake follows the link only when the answerer or canceller is owner tier or the asking turn's own person; a shared person ending the owner's ask fails closed (real ask_service.answer/cancel and wake filer). The pull claim carries the link for auto-memory. Real /task and /chat admission, real maybe_wake_caller, maybe_dispatch_resume/maybe_dispatch_ending, raise_ask, the gate notice, the ledger and acting_turn_user_id on a real DB."
     },
     {
+      "file": "unit/test_ent1437_approver_run.py",
+      "feature": "trinity-enterprise#1437",
+      "added": "2026-11-30",
+      "categories": [
+        "unit",
+        "backend",
+        "security"
+      ],
+      "description": "ent#1437: the owner's or an admin's approval of an agent's ask raised in a turn whose wake has no shell (a shared person's Workspace turn, a visitor with the visitor shell off, any ask answered from the approver's discussion chat) runs as approved_action: a new turn ar-<ask id> recorded as the approver (source_user_id, no link, no stamp), rated owner with the shell, told only the proposal, the first option and the note; its reply is posted to the requester's Workspace thread or Chat tab thread and the discussion chat from the terminal fan-out (never to another person's thread, never to a requester who lost the agent). No lift for a shared answerer, a later option, Something else, no or non-plain proposal, a refusal or markup first option, a diverged card, an answer with no account id, a suspended or demoted approver, an owner-tier origin, an unreadable origin; once by primary key across re-offers, never retried, a lapse after 24 h; a share-tier carried wake keeps it owed. Receipt approval_run/approval_run_reason, the Operations and Workspace card notice, the answered_via and run_as audit fields, auto-memory off and the trigger wiring. Real raise_ask/answer/wake filer/maybe_dispatch_resume/redispatch, idempotency table and terminal side effects on a real DB."
+    },
+    {
+      "file": "unit/test_ent1437_gate_lift.py",
+      "feature": "trinity-enterprise#1437",
+      "added": "2026-11-30",
+      "categories": [
+        "unit",
+        "backend",
+        "security"
+      ],
+      "description": "ent#1437 G1: the owner's or an admin's APPROVE (recorded by account) of a gated request that, replayed as frozen, would run without the shell runs it as approved_action with source_user_id = the approver, keeping only the request text (no model, tools, timeout, turn cap, subscription, requester email or stamp) and the owner's public-channel prompt; its reply reaches the requester's Workspace chat; the outcome audit carries run_as/approved_by; the approver's card shows the whole input. No lift for an answer with no account, a requester-written system prompt, invisible text, the owner's own request, or a seated approver who is not owner or admin. Real enforce, ask sink, resolve, _approve and _dispatch_approved on a real DB."
+    },
+    {
+      "file": "unit/test_ent1437_gate_schedule_replay.py",
+      "feature": "trinity-enterprise#1437",
+      "added": "2026-11-30",
+      "categories": [
+        "unit",
+        "backend",
+        "security"
+      ],
+      "description": "ent#1437: a shared person's schedule held by a skill gate (the real execute_task backstop over the scheduler's own row) and approved by a seated approver who is not the owner (its creator) replays with the schedule (schedule_id) and is rated by its creator, share/person with no shell, never an owner-configured turn; the owner's approval of it still runs as the owner's own turn because the lift reads the same schedule."
+    },
+    {
       "file": "unit/test_4579_credential_primary_reach.py",
       "feature": "#4579",
       "added": "2026-11-14",

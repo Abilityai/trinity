@@ -139,7 +139,7 @@ schedules                         validate cron expression          INSERT agent
 
 ### 1a. Run Tier (#4281)
 
-A schedule's runs are rated by its creator (`agent_schedules.owner_id`): an admin or the agent's owner gives owner-tier runs, anyone else a shared person's (no shell, no owner-added tools). Every read says which, computed live:
+A schedule's runs are rated by its creator (`agent_schedules.owner_id`): an admin or the agent's owner gives owner-tier runs, anyone else a shared person's (no shell, no owner-added tools). A run a skill gate held keeps its schedule when it is approved and replayed, so the replay is rated the same way (trinity-enterprise#1437, [skill-gate.md](skill-gate.md) §3). Every read says which, computed live:
 
 ```
 GET/POST/PUT /api/agents/{name}/schedules[/{id}]      routers/schedules.py

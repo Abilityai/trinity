@@ -2035,12 +2035,16 @@ class DatabaseManager:
         fields: Optional[TaskExecutionFields] = None,
         *,
         execution_id: Optional[str] = None,
+        schedule_id: Optional[str] = None,
     ):
         """Create an execution record for a manual/API-triggered task (no schedule).
         Optional columns ride `fields` (#1482, `db/write_params.py`).
-        `execution_id`: a caller-chosen id (trinity-enterprise#751)."""
+        `execution_id`: a caller-chosen id (trinity-enterprise#751).
+        `schedule_id`: the schedule an approved gated replay belongs to
+        (trinity-enterprise#1437); None is the `__manual__` marker."""
         return self._schedule_ops.create_task_execution(
-            agent_name, message, triggered_by, fields, execution_id=execution_id)
+            agent_name, message, triggered_by, fields, execution_id=execution_id,
+            schedule_id=schedule_id)
 
     def get_max_running_chain_depth(self, agent_name: str) -> int:
         """Deepest chain_depth among the agent's running rows, 0 if none (#2806)."""

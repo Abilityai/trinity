@@ -125,7 +125,15 @@
       <!-- trinity-enterprise#755: a gated-skill approval has its own card —
            the same one Operations draws (one object, two windows). -->
       <GatedSkillRequest v-if="isGateCard(ask)" :item="ask" class="mt-2" />
-      <QueueProposal v-else-if="ask.proposal" :proposal="ask.proposal" class="mt-2" />
+      <QueueProposal v-else-if="ask.proposal" :proposal="ask.proposal" :uncapped="ask.approval_run?.code === 'approver'" class="mt-2" />
+      <!-- trinity-enterprise#1437: what THIS answer will do — the owner or an
+           admin signed in with their platform account only (the platform sends
+           nothing to anyone else). -->
+      <p
+        v-if="approvalRunNotice(ask)"
+        class="mt-2 rounded-lg bg-status-info-50 dark:bg-status-info-900/20 px-3 py-2 text-sm text-status-info-700 dark:text-status-info-300"
+        :data-testid="`${tid.prefix}-approval-run-${ask.id}`"
+      >{{ approvalRunNotice(ask) }}</p>
       <!-- trinity-enterprise#1234: a steward's kickoff plan is too big for these
            rows; the platform attached its project, where the whole plan is. -->
       <router-link
@@ -449,6 +457,7 @@ import { briefImpactFor } from '@/utils/operatorQueue'
 import { isGateCard, gateRejecting } from '@/utils/skillGateCard'
 // #3242: the reserved off-menu approval answer.
 import { SOMETHING_ELSE, SOMETHING_ELSE_LABEL, offeredChips, decidedByOptions } from '@/utils/operatorQueue'
+import { approvalRunNotice } from '@/utils/operatorQueue'
 import { formatLocalDateTime, formatRelativeTime } from '@/utils/timestamps'
 // trinity-enterprise#610 A2 round 1: the row's urgency rule, for the pane's card header.
 import { priorityBadge, expiresSoonLabel, needsExpiryTick } from './portalAskUrgency'

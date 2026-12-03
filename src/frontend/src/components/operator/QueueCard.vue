@@ -95,7 +95,15 @@
            shown — it is what the operator is deciding, unlike `context` below. -->
       <!-- trinity-enterprise#755: a gated-skill approval has its own card. -->
       <GatedSkillRequest v-if="isGateCard(item)" :item="item" class="px-4 pt-3 pb-4" />
-      <QueueProposal v-else-if="item.proposal" :proposal="item.proposal" class="px-4 pb-4" />
+      <QueueProposal v-else-if="item.proposal" :proposal="item.proposal" :uncapped="runLifts" class="px-4 pb-4" />
+
+      <!-- trinity-enterprise#1437: what THIS answer will do — run the proposed
+           action with owner-level access, or not — said before the answer. -->
+      <p
+        v-if="runNotice"
+        class="mx-4 mb-4 rounded-lg bg-status-info-50 dark:bg-status-info-900/20 px-3 py-2 text-sm text-status-info-700 dark:text-status-info-300"
+        data-testid="queue-approval-run"
+      >{{ runNotice }}</p>
 
       <!-- trinity-enterprise#980: an approval addressed to someone else — said
            up front, with no controls, rather than learned from a refusal. -->
@@ -262,6 +270,7 @@ import { agentNameTooltip } from '../../utils/agentName'
 import {
   queueTypeLabel, queueResponseKind, queueSyncBadge, queueReaskBadges, queueSeenLine,
   SOMETHING_ELSE, SOMETHING_ELSE_LABEL, offeredChips, decidedByOptions, buildQueueResponse,
+  approvalRunNotice,
 } from '../../utils/operatorQueue'
 import AgentAvatar from '../AgentAvatar.vue'
 import BaseBadge from '../base/BaseBadge.vue'
@@ -290,6 +299,9 @@ const seenLine = computed(() => queueSeenLine(props.item))   // #3246
 const reaskBadges = computed(() => queueReaskBadges(props.item, store.items))   // trinity-enterprise#611
 const diverged = computed(() => store.divergedItemId === props.item.id)
 const notAddressee = computed(() => store.notAddresseeItemId === props.item.id)
+// trinity-enterprise#1437: the platform's per-viewer `approval_run`.
+const runNotice = computed(() => approvalRunNotice(props.item))
+const runLifts = computed(() => props.item?.approval_run?.code === 'approver')
 
 const isExpanded = computed(() => store.expandedItemId === props.item.id)
 const agentAvatarUrl = computed(() => {
