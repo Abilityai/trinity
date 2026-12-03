@@ -670,24 +670,45 @@ fi
 # `create_agent(custom_instructions=...)` mounts them read-only here. They are
 # written into CLAUDE.md ONCE — after the template copy, so a template's own
 # CLAUDE.md keeps its content and gains them as a section, and before the Codex
-# AGENTS.md mirror below, so every runtime reads them. The marker lives on the
-# workspace volume: a restart neither writes them twice nor undoes an edit the
-# owner or the agent made afterwards. The mount exists only on the container
-# created with them, so a recreate has nothing to apply.
+# AGENTS.md mirror below, so every runtime reads them.
+#
+# "Once" is held by two markers, so losing either one never writes them again
+# over an edit the owner or the agent made afterwards:
+#   * ~/.trinity/custom-instructions-applied, on the workspace volume (survives
+#     a recreate);
+#   * /var/lib/trinity/custom-instructions-applied, on the container's writable
+#     layer (survives a stop and start, and is out of the agent's home, so
+#     deleting ~/.trinity or a force-replace pull does not remove it).
+# A recreate copies the old container's bind mounts, but drops this one
+# (`lifecycle.recreate_container_with_updated_config`), so a recreated
+# container has nothing to apply even with the volume marker gone.
+#
+# A symlinked ~/CLAUDE.md is refused, as the AGENTS.md mirror below refuses it
+# (ent#819): `>`/`>>` follow a link, and a template's link could aim the write
+# at .trinity/setup.sh or .ssh/authorized_keys.
 # >>> custom-instructions
-if [ -f /config/custom-instructions.md ] && [ ! -f /home/developer/.trinity/custom-instructions-applied ]; then
-    mkdir -p /home/developer/.trinity
-    if [ -s /home/developer/CLAUDE.md ]; then
-        { printf '\n\n## Instructions given at creation\n\n'; cat /config/custom-instructions.md; } \
-            >> /home/developer/CLAUDE.md
+_ci_marker=/home/developer/.trinity/custom-instructions-applied
+_ci_layer_marker=/var/lib/trinity/custom-instructions-applied
+if [ -f /config/custom-instructions.md ] && [ ! -f "$_ci_marker" ] && [ ! -f "$_ci_layer_marker" ]; then
+    if [ -L /home/developer/CLAUDE.md ]; then
+        echo "ERROR: ~/CLAUDE.md is a symlink; the instructions given at creation were not written" >&2
     else
-        cat /config/custom-instructions.md > /home/developer/CLAUDE.md
-    fi
-    if [ $? -eq 0 ]; then
-        date -u +%Y-%m-%dT%H:%M:%SZ > /home/developer/.trinity/custom-instructions-applied
-        echo "Wrote the instructions given at creation into CLAUDE.md"
-    else
-        echo "ERROR: could not write the instructions given at creation into CLAUDE.md" >&2
+        mkdir -p /home/developer/.trinity
+        if [ -s /home/developer/CLAUDE.md ]; then
+            { printf '\n\n## Instructions given at creation\n\n'; cat /config/custom-instructions.md; } \
+                >> /home/developer/CLAUDE.md
+        else
+            cat /config/custom-instructions.md > /home/developer/CLAUDE.md
+        fi
+        if [ $? -eq 0 ]; then
+            _ci_stamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            printf '%s\n' "$_ci_stamp" > "$_ci_marker"
+            printf '%s\n' "$_ci_stamp" > "$_ci_layer_marker" 2>/dev/null || \
+                echo "WARNING: could not write $_ci_layer_marker" >&2
+            echo "Wrote the instructions given at creation into CLAUDE.md"
+        else
+            echo "ERROR: could not write the instructions given at creation into CLAUDE.md" >&2
+        fi
     fi
 fi
 # <<< custom-instructions

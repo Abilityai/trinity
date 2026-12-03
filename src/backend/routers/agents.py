@@ -558,14 +558,29 @@ async def _require_create_capability(request: Request, current_user, config) -> 
     """trinity-enterprise#164: an agent creating a DURABLE agent needs
     `agents.manage`. Spawning an ephemeral ("ghost") helper does not — ent#69
     already bounds it (TTL, quota, the ephemeral key fence) and agents rely on
-    it (decided 2026-10-05). Humans pass by scope, as everywhere."""
+    it (decided 2026-10-05). Humans pass by scope, as everywhere.
+
+    #4890: a durable create that carries `custom_instructions` writes the new
+    agent's CLAUDE.md, so it also needs `instructions.manage`, the grant the
+    Files API asks for the same write. An agent key acting for a shared person
+    is refused, as the Files API drops it to the share tier. The route fence
+    in `get_current_user` already refuses that turn for every create
+    (`OWNER_TIER_UNNAMED`); this check keeps the instructions rule in one place
+    with the grant it pairs with."""
     if getattr(config, "ephemeral", None):
         return
     from dependencies import enforce_agent_capability
     # The slug `create_agent_internal` will use, not the raw body: the audit row
     # names an agent that can exist, and a raw name can carry what a row must not.
-    await enforce_agent_capability(request, current_user, "agents.manage",
-                                   target=sanitize_agent_name(getattr(config, "name", None) or "") or None)
+    target = sanitize_agent_name(getattr(config, "name", None) or "") or None
+    await enforce_agent_capability(request, current_user, "agents.manage", target=target)
+    instructions = getattr(config, "custom_instructions", None)
+    if isinstance(instructions, str) and instructions.strip():
+        from dependencies import restricted_agent_turn, _turn_refusal_detail
+        if restricted_agent_turn(current_user):
+            raise HTTPException(status_code=403,
+                                detail=_turn_refusal_detail(current_user, "owner_tier"))
+        await enforce_agent_capability(request, current_user, "instructions.manage", target=target)
 
 
 @router.post("")

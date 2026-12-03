@@ -1403,6 +1403,12 @@ async def recreate_container_with_updated_config(
         # Skip public mount — re-added below based on current file_sharing_enabled flag.
         if dest == db.get_public_mount_path():
             continue
+        # #4890: the instructions given at creation are applied by the first
+        # container's first successful boot only. Carried forward, a recreate
+        # would offer them again, held back by nothing but a marker on the
+        # agent's own volume.
+        if dest == "/config/custom-instructions.md":
+            continue
         # Keep other mounts
         if m.get("Type") == "bind":
             volumes[m.get("Source")] = {"bind": dest, "mode": "rw" if m.get("RW", True) else "ro"}

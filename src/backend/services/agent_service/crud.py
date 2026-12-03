@@ -2281,7 +2281,9 @@ def _check_custom_instructions(config: AgentConfig) -> None:
     (clone, fork) is refused with a named 422: its CLAUDE.md is a tracked file
     of the repository, so writing into it would be pushed upstream by an
     auto-syncing agent or collide with the next pull. A `copy` import has no
-    git tie and takes them like any other workspace.
+    git tie and takes them like any other workspace; the refusal says that a
+    copy is cut off from the repository, and does not offer it to an
+    ephemeral agent, which cannot be a copy.
     """
     text = config.custom_instructions
     if not isinstance(text, str):
@@ -2291,17 +2293,24 @@ def _check_custom_instructions(config: AgentConfig) -> None:
         return
     template = config.template
     if isinstance(template, str) and template.startswith("github:") and config.import_intent != "copy":
+        reason = (
+            "custom_instructions cannot be applied to an agent that stays "
+            "git-synced with its repository: its CLAUDE.md belongs to the "
+            "repository. Put the instructions in the repository's CLAUDE.md"
+        )
+        if config.ephemeral:
+            # A copy import cannot be ephemeral, so offering it here would only
+            # lead to a second refusal.
+            remedy = ", or create the helper without them."
+        else:
+            remedy = (
+                ", or create with import_intent='copy'. A copy takes the "
+                "repository's files once and cuts the agent off from the "
+                "repository for good: it never pulls from it again."
+            )
         raise HTTPException(
             status_code=422,
-            detail={
-                "error": (
-                    "custom_instructions cannot be applied to an agent that stays "
-                    "git-synced with its repository: its CLAUDE.md belongs to the "
-                    "repository. Put the instructions in the repository's CLAUDE.md, "
-                    "or create with import_intent='copy'."
-                ),
-                "code": "CUSTOM_INSTRUCTIONS_NOT_APPLICABLE",
-            },
+            detail={"error": reason + remedy, "code": "CUSTOM_INSTRUCTIONS_NOT_APPLICABLE"},
         )
 
 
