@@ -422,3 +422,118 @@ def test_the_dead_configure_agent_call_is_gone():
     """The script it ran never existed; the line is what made the drop silent.
     A text pin on the dead line only; the delivery is executed above."""
     assert "configure_agent.py" not in _STARTUP.read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# The library-skills writer and the delivery are safe against each other
+# (validation run z9dvuNP3tut-xMb-v8T6Lg)
+# ---------------------------------------------------------------------------
+
+def _interleaved_app(home: Path, during_first_put):
+    """The shipped router over `home`; `during_first_put()` (a coroutine
+    function) runs to completion just before the FIRST PUT reaches the
+    handler — after that writer's read, before its write."""
+    app = _agent_files_app(home)
+    state = {"fired": False}
+
+    async def _wrapped(scope, receive, send):
+        if scope["type"] == "http" and scope["method"] == "PUT" and not state["fired"]:
+            state["fired"] = True
+            await during_first_put()
+        await app(scope, receive, send)
+    return _wrapped
+
+
+@pytest.mark.parametrize("template_md", [None, "# Template\n"])
+def test_a_skills_write_racing_the_delivery_keeps_the_instructions(
+    tmp_path, monkeypatch, template_md,
+):
+    """The interleaving the validator reproduced: the skills-section writer
+    reads CLAUDE.md, the delivery reads and writes the instructions, then the
+    skills writer writes. Before the fix its write carried no compare and
+    replaced the file with the Platform Skills section alone while the create
+    answer said written: true. Now the stale write is refused (412), the
+    writer re-reads once, and CLAUDE.md holds both."""
+    pytest.importorskip("docker", reason="backend venv required")
+    import httpx
+
+    from services.agent_client import get_agent_client, http_pool
+    from services.agent_service import custom_instructions as ci
+    from services.agent_service import lifecycle
+    from services.skill_service import SkillService
+
+    home = (tmp_path / "home").resolve()
+    home.mkdir()
+    if template_md is not None:
+        (home / "CLAUDE.md").write_text(template_md)
+    verdicts: list = []
+    calls: list = []
+
+    async def _deliver():
+        verdicts.append(await ci.deliver_custom_instructions(AGENT, TEXT))
+
+    app = _interleaved_app(home, _deliver)
+
+    async def _count(request):
+        calls.append(request.method)
+
+    def _acquire(base_url):
+        return httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url=base_url,
+            event_hooks={"request": [_count]},
+        ), False
+
+    async def _ready(name, timeout_s=None, **k):
+        return True
+
+    monkeypatch.setattr(http_pool, "_acquire_client", _acquire)
+    monkeypatch.setattr(lifecycle, "wait_for_agent_ready", _ready)
+
+    asyncio.run(SkillService()._update_claude_md_skills_section(
+        get_agent_client(AGENT), ["groom"]))
+
+    (verdict,) = verdicts
+    assert verdict["written"] is True
+    final = (home / "CLAUDE.md").read_text()
+    assert TEXT in final, "the skills write erased the instructions it raced"
+    assert "## Platform Skills" in final and "/groom" in final
+    if template_md:
+        assert final.startswith("# Template")
+    # skills GET, skills PUT (held while the delivery's GET + PUT run, then
+    # refused with 412), one re-read, one write
+    assert calls == ["GET", "PUT", "GET", "PUT", "GET", "PUT"]
+
+
+def test_the_skills_write_rereads_once_and_then_gives_up(tmp_path, monkeypatch):
+    """One re-read on a 412, never a loop: a CLAUDE.md that keeps changing is
+    left as the last writer made it."""
+    pytest.importorskip("docker", reason="backend venv required")
+    import httpx
+
+    from services.agent_client import get_agent_client, http_pool
+    from services.skill_service import SkillService
+
+    home = (tmp_path / "home").resolve()
+    home.mkdir()
+    (home / "CLAUDE.md").write_text("# v0\n")
+    n = {"put": 0}
+
+    def _someone_edits(h):
+        n["put"] += 1
+        (h / "CLAUDE.md").write_text(f"# edit {n['put']}\n")
+
+    app = _agent_files_app(home, before_put=_someone_edits)
+    calls: list = []
+
+    async def _count(request):
+        calls.append(request.method)
+
+    monkeypatch.setattr(http_pool, "_acquire_client", lambda base_url: (httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url=base_url,
+        event_hooks={"request": [_count]}), False))
+
+    asyncio.run(SkillService()._update_claude_md_skills_section(
+        get_agent_client(AGENT), ["groom"]))
+
+    assert calls == ["GET", "PUT", "GET", "PUT"]
+    assert (home / "CLAUDE.md").read_text() == "# edit 2\n"

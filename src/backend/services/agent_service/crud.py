@@ -19,7 +19,7 @@ from typing import Optional, Union
 import yaml
 from fastapi import HTTPException, Request
 
-from models import AgentConfig, AgentStatus, User
+from models import AgentConfig, AgentCreateStatus, AgentStatus, User
 from db_models import ScheduleCreate
 from database import db
 from services.docker_service import (
@@ -3524,12 +3524,19 @@ async def _materialize_agent_files(
     library_skills_assigned_by_agent: Optional[str] = None,
     current_user=None,
     request: Optional[Request] = None,
-) -> None:
+    defer_library_skill_delivery: bool = False,
+) -> bool:
     """Materialize the S4 persistent-state allowlist (#383), the declared
     data_paths (#1169), the declared `plugins:` (#1704) and the declared
     `schedules:` (trinity-enterprise#89) into the agent, reconcile the declared
     `metrics:` into the registry (ent#477), then opt non-source-mode GitHub
-    agents into the auto-sync heartbeat (#389). All are non-fatal."""
+    agents into the auto-sync heartbeat (#389). All are non-fatal.
+
+    #4890: with `defer_library_skill_delivery`, assigned library skills are
+    not delivered from here; the return value is True when a delivery is owed,
+    and the caller starts it (`_spawn_library_skill_delivery`) once the
+    instructions given at creation are in CLAUDE.md."""
+    library_skill_delivery_owed = False
     # S4 (#383): Materialize persistent-state allowlist into the agent.
     # Runtime sync/reset paths read `.trinity/persistent-state.yaml`;
     # template.yaml is only read at creation (10-min cache), so this
@@ -3603,7 +3610,10 @@ async def _materialize_agent_files(
                 current_user=current_user, request=request,
             )
             if assigned:
-                _spawn_library_skill_delivery(config.name)
+                if defer_library_skill_delivery:
+                    library_skill_delivery_owed = True
+                else:
+                    _spawn_library_skill_delivery(config.name)
         except Exception as e:  # noqa: BLE001
             logger.warning(
                 f"[§21.3.4] Failed to assign template library skills to "
@@ -3704,6 +3714,7 @@ async def _materialize_agent_files(
         config, github_repo_for_agent, github_pat_for_agent, fork_upstream_repo
     ):
         git_service.spawn_gitignore_merge_after_clone(config.name)
+    return library_skill_delivery_owed
 
 
 def _rollback_failed_creation(handles: _RollbackHandles) -> None:
@@ -4596,7 +4607,7 @@ async def create_agent_internal(
                     # Only after a successful install: a URL to a file that was
                     # never written breaks the image instead of showing initials.
                     _stamp_bundled_avatar(config.name, tr.bundled_avatar_prompt)
-            await _materialize_agent_files(
+            library_skill_delivery_owed = await _materialize_agent_files(
                 config,
                 tr.template_data,
                 tr.github_repo_for_agent,
@@ -4610,6 +4621,9 @@ async def create_agent_internal(
                 library_skills_assigned_by_agent=_library_skills_attribution(current_user),
                 current_user=current_user,
                 request=request,
+                # #4890: the library-skills delivery rewrites CLAUDE.md, so on
+                # a create that carries instructions it starts after them.
+                defer_library_skill_delivery=bool(config.custom_instructions),
             )
         except Exception as e:
             _rollback_failed_creation(handles)
@@ -4627,11 +4641,18 @@ async def create_agent_internal(
         # happens here, and the answer says plainly whether the instructions
         # reached CLAUDE.md. The delivery never raises.
         if config.custom_instructions:
-            agent_status.custom_instructions_delivery = (
-                await custom_instructions.deliver_custom_instructions(
-                    config.name, config.custom_instructions
-                )
+            verdict = await custom_instructions.deliver_custom_instructions(
+                config.name, config.custom_instructions
             )
+            # Only this answer carries the verdict: AgentStatus itself has no
+            # such key, so every other payload keeps its shape.
+            agent_status = AgentCreateStatus(
+                **agent_status.model_dump(), custom_instructions_delivery=verdict
+            )
+        # The skill delivery starts only once the instructions are in
+        # CLAUDE.md (validation z9dvuNP3tut); both writes also compare.
+        if library_skill_delivery_owed:
+            _spawn_library_skill_delivery(config.name)
         return agent_status
     else:
         _release_ephemeral_on_no_docker(handles)

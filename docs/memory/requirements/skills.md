@@ -178,7 +178,7 @@
   - **Declaration-only dep check (v1)**: declared binaries probed via `shutil.which`, env keys by NAME against process env ∪ `.env` key names (values never read) — one injected-python exec, fail-open; runs for `unchanged` skills too. Dep *provisioning* belongs to placement (trinity-enterprise#139)
   - Exec bits restored post-injection from git member modes (injected-python chmod)
   - **Git-sync guard**: injected skill dirs are appended per-name to the agent's own `.gitignore` and untracked (`git rm --cached`) so the 15-min auto-sync never commits platform-injected packages into agent repos (#1595/#1596 bloat class); agent-authored Playbooks keep committing
-  - CLAUDE.md "Platform Skills" section rebuilt from **all** assigned skills present on the agent (unchanged included) with missing-dep annotations
+  - CLAUDE.md "Platform Skills" section rebuilt from **all** assigned skills present on the agent (unchanged included) with missing-dep annotations. The write is a compare-and-swap (`if_match` = sha256 of the CLAUDE.md it read, #2915): on a 412 it re-reads once and rebuilds on the new text, and a second 412 leaves CLAUDE.md as the other writer made it — so it never erases what another writer put there after its read (#4890: the instructions given at creation, which are also delivered before a template's `library_skills:` delivery starts)
   - Old agent image (no restore endpoint) → graceful fallback to single-file `SKILL.md` write + `multi_file_dropped_old_image` warning
   - Concurrency: per-agent Redis lock `skill_inject:{name}` (SETNX+TTL, fail-open; manual inject → 409, start path → skip)
 - **Fleet re-inject + removal-on-unassign**: trinity-enterprise#236 — see §21.7

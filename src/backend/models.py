@@ -334,10 +334,6 @@ class AgentStatus(BaseModel):
     # answer. `pushes` (ent#704) is whether it auto-pushes; fork-to-own is
     # source_mode AND pushes, so the UI must never infer it from source_mode.
     git_mode: Optional[dict] = None
-    # #4890: on a create that carried `custom_instructions`, whether they were
-    # written into CLAUDE.md — {written, reason, detail}. `written` false means
-    # nothing was written, and `detail` says why in a sentence.
-    custom_instructions_delivery: Optional[Dict[str, Any]] = None
     # trinity-enterprise#1007: the create-time kind, read from the `trinity.kind`
     # label. None = unknown (created before the label, rebuilt by
     # recreate_missing_container, or the system agent) — never a default.
@@ -348,6 +344,15 @@ class AgentStatus(BaseModel):
             # Use to_utc_iso to ensure 'Z' suffix for frontend compatibility
             datetime: lambda v: to_utc_iso(v) if v else None
         }
+
+
+class AgentCreateStatus(AgentStatus):
+    """#4890: the create answer of a call that carried `custom_instructions`.
+    A separate model so that no other AgentStatus payload (a create without
+    instructions, the agent list) gains the key, even as null."""
+    # Whether the instructions were written into CLAUDE.md — {written, reason,
+    # detail}. `written` false means nothing was written; `detail` says why.
+    custom_instructions_delivery: Dict[str, Any]
 
 
 class AgentSubscriptionPressure(BaseModel):
