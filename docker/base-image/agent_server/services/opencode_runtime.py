@@ -1929,9 +1929,6 @@ class OpenCodeRuntime(AgentRuntime):
             agent_state.opencode_chat_session_model = effective_model
             agent_state.session_started = True
 
-        if metadata.cost_usd:
-            agent_state.session_total_cost += metadata.cost_usd
-        agent_state.session_total_output_tokens += metadata.output_tokens
         if metadata.input_tokens > agent_state.session_context_tokens:
             agent_state.session_context_tokens = metadata.input_tokens
         agent_state.session_context_window = metadata.context_window
