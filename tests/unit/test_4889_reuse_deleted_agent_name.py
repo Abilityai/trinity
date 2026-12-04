@@ -269,6 +269,44 @@ class TestFreeDeletedName:
         assert db.move_deleted_agent_to(NAME, f"{NAME}-deleted-x") is False
         assert db.get_name_holder(NAME)["deleted_at"] is None
 
+    def test_a_restore_that_commits_after_the_read_is_never_moved(self, world, monkeypatch):
+        """The move reads the row, then writes it. A restore committing in
+        between is replayed here: the read sees the row as it was (deleted),
+        the table holds it as it now is (restored, live). The write must not
+        move it."""
+        import db.agents as agents_mod
+        from types import SimpleNamespace
+
+        world.seed_agent(NAME, owner=W.ALICE)  # restored: live, no pin
+        real_engine = agents_mod.get_engine
+
+        class _Begin:
+            def __enter__(self):
+                self._cm = real_engine().begin()
+                conn = self._cm.__enter__()
+                real_execute, first = conn.execute, [True]
+
+                def execute(stmt, *a, **k):
+                    if first[0]:  # the move's read, served from before the restore
+                        first[0] = False
+                        stale = SimpleNamespace(deleted_at="2026-12-01T00:00:00Z",
+                                                volume_base_name=None)
+                        return SimpleNamespace(first=lambda: stale)
+                    return real_execute(stmt, *a, **k)
+
+                conn.execute = execute
+                return conn
+
+            def __exit__(self, *exc):
+                return self._cm.__exit__(*exc)
+
+        monkeypatch.setattr(agents_mod, "get_engine", lambda: SimpleNamespace(begin=_Begin))
+        assert db.move_deleted_agent_to(NAME, f"{NAME}-deleted-x") is False
+        monkeypatch.setattr(agents_mod, "get_engine", real_engine)
+        holder = db.get_name_holder(NAME)
+        assert holder is not None and holder["deleted_at"] is None
+        assert db.get_name_holder(f"{NAME}-deleted-x") is None
+
     def test_reports_to_tags_follow_the_deleted_agent(self, world):
         _deleted(world)
         world.seed_agent(f"{SYSTEM}-report", owner=W.ALICE, tags=(f"reports-to-{NAME}",))

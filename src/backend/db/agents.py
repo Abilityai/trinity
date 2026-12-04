@@ -343,14 +343,25 @@ class AgentOperations(
             if held:
                 return False
             pin = row.volume_base_name
-            conn.execute(
+            # The read above is not a lock: a restore (or a re-pin) can commit
+            # between it and this write. The UPDATE re-asserts both facts it
+            # acted on and must hit exactly the one row, or nothing moves —
+            # a restored, live agent is never re-keyed to an archive name.
+            moved = conn.execute(
                 update(agent_ownership)
-                .where(agent_ownership.c.agent_name == agent_name)
+                .where(
+                    agent_ownership.c.agent_name == agent_name,
+                    agent_ownership.c.deleted_at.isnot(None),
+                    agent_ownership.c.volume_base_name.is_(None) if pin is None
+                    else agent_ownership.c.volume_base_name == pin,
+                )
                 .values(
                     agent_name=archive_name,
                     volume_base_name=None if pin in (None, agent_name) else pin,
                 )
-            )
+            ).rowcount
+            if moved != 1:
+                return False
             cascade_rename(conn, agent_name, archive_name)
             rename_reports_to_refs(conn, agent_name, archive_name)
             return True
