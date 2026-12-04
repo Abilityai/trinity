@@ -346,6 +346,15 @@ class AgentStatus(BaseModel):
         }
 
 
+class AgentCreateStatus(AgentStatus):
+    """#4890: the create answer of a call that carried `custom_instructions`.
+    A separate model so that no other AgentStatus payload (a create without
+    instructions, the agent list) gains the key, even as null."""
+    # Whether the instructions were written into CLAUDE.md — {written, reason,
+    # detail}. `written` false means nothing was written; `detail` says why.
+    custom_instructions_delivery: Dict[str, Any]
+
+
 class AgentSubscriptionPressure(BaseModel):
     """One agent's subscription-pressure row for the Dashboard batch endpoint
     (#471). `auth_mode` reuses the `AgentAuthStatus` vocabulary verbatim
