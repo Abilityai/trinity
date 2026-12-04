@@ -164,6 +164,20 @@ describe("cancel_execution — ends one run and reads it back", () => {
     assert.equal(out.reason, "agent_not_running");
   });
 
+  it("a stopped agent with a row still reading running: could not be ended, never 'no run'", async () => {
+    const { fake } = makeFake({
+      terminate: new ApiError(503, JSON.stringify({ detail: "Agent is not running" })),
+      rows: [{ id: "e-1", agent_name: "studio-planner", status: "running" }],
+    });
+    const out = JSON.parse(await tool(fake).execute(ARGS, session("user")));
+    assert.equal(out.ended, false);
+    assert.equal(out.reason, "agent_not_running");
+    assert.equal(out.status, "running");
+    assert.doesNotMatch(out.message, /no run/);
+    assert.match(out.message, /could not be ended/);
+    assert.match(out.message, /still reads running/);
+  });
+
   it("a read-back that still says running is reported, never hidden", async () => {
     const { fake } = makeFake({
       terminate: { status: "terminated", execution_id: "e-1" },

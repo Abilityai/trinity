@@ -336,9 +336,15 @@ export function createExecutionTools(
             }, "HTTP 404: not found");
           }
           if (e.status === 503) {
+            // A row orphaned on a stopped agent can still read `running`: say the run
+            // could not be ended, never that there is no run.
+            const row = await readBack();
+            const status = row?.status ?? null;
             return toolFailed(context, {
-              ended: false, reason: "agent_not_running", agent_name, execution_id,
-              message: `'${agent_name}' is not running, so it has no run to end. Nothing was ended.`,
+              ended: false, reason: "agent_not_running", agent_name, execution_id, status,
+              message:
+                `'${agent_name}' is not running, so run ${execution_id} could not be ended` +
+                (status ? `; it still reads ${status}` : "") + `. Nothing was ended.`,
             }, "HTTP 503: agent not running");
           }
           return toolFailed(context, {
