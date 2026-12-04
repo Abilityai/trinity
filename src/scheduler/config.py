@@ -101,6 +101,12 @@ class SchedulerConfig:
         "READINESS_CHECK_TIMEOUT", "5"
     )))
 
+    # #4891: the backend's run-state read before a cron fire / reminder (a
+    # Docker lookup + one Redis GET). Fail-open past it.
+    run_state_check_timeout: float = field(default_factory=lambda: float(os.getenv(
+        "RUN_STATE_CHECK_TIMEOUT", "5"
+    )))
+
     # Misfire grace time — how long after a missed trigger APScheduler will
     # still execute the job.  Default 30s is far too low for weekly cron jobs
     # whose container may restart.  3600s (1 hour) gives ample runway.

@@ -634,6 +634,17 @@ def test_start_restart_and_both_recreates_hold_the_marker(redis, monkeypatch):
     assert _RS.is_starting(A) is False
 
 
+def test_internal_run_state_answers_the_shared_verdict(redis, monkeypatch):
+    import routers.internal as _INTERNAL
+
+    monkeypatch.setattr(_DOCKER, "get_agent_container", lambda _n: _Container("exited"))
+    body = asyncio.run(_INTERNAL.internal_agent_run_state("x"))
+    assert body == {"agent_name": "x", "state": "stopped",
+                    "detail": not_running_detail("x", "exited")}
+    _RS.mark_starting("x")
+    assert asyncio.run(_INTERNAL.internal_agent_run_state("x"))["state"] == "starting"
+
+
 # ---------------------------------------------------------------------------
 # validation run (3): health reads stopped only for a deliberate stop
 # ---------------------------------------------------------------------------

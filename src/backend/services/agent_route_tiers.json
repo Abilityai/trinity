@@ -1158,6 +1158,12 @@
   "reason": "internal router, shared-secret authenticated (agent-to-backend)",
   "tier": "internal"
  },
+ "internal.py::internal_agent_run_state": {
+  "method": "GET",
+  "path": "/api/internal/agents/{agent_name}/run-state",
+  "reason": "internal router, shared-secret authenticated (agent-to-backend)",
+  "tier": "internal"
+ },
  "loops.py::list_loops": {
   "method": "GET",
   "path": "/api/agents/{name}/loops",
