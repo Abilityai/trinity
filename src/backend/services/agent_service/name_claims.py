@@ -78,6 +78,20 @@ class NameClaim:
         return HTTPException(status_code=409, detail=self.message)
 
 
+# The one sentence for a name held by something the caller may not manage
+# (ent#695's uniform refusal): it never says whose it is, whether it is live,
+# deleted or a former name — that would turn the refusal into an enumeration
+# oracle over other people's agents.
+UNAVAILABLE_REASON = "The agent name '{name}' is in use or reserved by an agent you cannot manage."
+UNAVAILABLE_REMEDY = "Pick a different name, or have the agent's owner or an admin use it."
+
+
+def _unavailable(name: str) -> "NameClaim":
+    return NameClaim(name, "unavailable", code="name_unavailable",
+                     reason=UNAVAILABLE_REASON.format(name=name),
+                     remedy=UNAVAILABLE_REMEDY)
+
+
 def _is_person(user: User) -> bool:
     """A person's credential — never an agent key, a connector or a portal
     delegate. Moving another agent's record is a person's decision."""
@@ -132,12 +146,7 @@ async def _attached_volumes(name: str) -> Optional[set]:
 def _deleted_claim(name: str, holder: dict, user: User) -> NameClaim:
     when = _date(holder.get("deleted_at"))
     if not _may_manage_deleted(user, holder):
-        return NameClaim(
-            name, "deleted", code="name_held_by_deleted_agent",
-            reason=(f"The name '{name}' belongs to an agent deleted on {when} that "
-                    "you cannot manage; it is kept for recovery until it is purged."),
-            remedy="Pick a different name, or ask an admin to reuse it.",
-        )
+        return _unavailable(name)
     who = _deleted_by(name) or holder.get("owner_username")
     by = f" by {who}" if who else ""
     if holder.get("is_system") or holder.get("is_ephemeral"):
@@ -179,16 +188,16 @@ def classify_name(name: str, user: User, *, ephemeral: bool = False) -> NameClai
     if live_owner and (holder is None or holder.get("deleted_at") is not None):
         holder = {"deleted_at": None}
     if holder is not None and holder.get("deleted_at") is None:
-        manage = False
         try:
             manage = bool(db.can_user_share_agent(user.username, name))
         except Exception:  # noqa: BLE001
-            pass
+            manage = False
+        if not manage:
+            return _unavailable(name)
         return NameClaim(
             name, "live", code="name_in_use",
             reason=f"An agent named '{name}' already exists.",
-            remedy=(f"Pick a different name, or delete '{name}' first."
-                    if manage else "Pick a different name."),
+            remedy=f"Pick a different name, or delete '{name}' first.",
         )
     if holder is not None:
         claim = _deleted_claim(name, holder, user)
@@ -201,10 +210,12 @@ def classify_name(name: str, user: User, *, ephemeral: bool = False) -> NameClai
         return claim
 
     if container:
+        if getattr(user, "role", None) != "admin":
+            return _unavailable(name)
         return NameClaim(
             name, "container_only", code="name_held_by_container",
             reason=f"A container named '{name}' already exists with no agent record.",
-            remedy="Pick a different name, or have an admin remove the container.",
+            remedy="Pick a different name, or remove the container first.",
         )
     renamed = db.get_volume_base_holder(name)
     if renamed is None and not container and not reserved:
@@ -228,6 +239,8 @@ def classify_name(name: str, user: User, *, ephemeral: bool = False) -> NameClai
             owner_of = f"'{current}'" if visible else "another agent"
             remedy = (f"Pick a different name, or rename '{current}' back to '{name}'."
                       if visible else "Pick a different name.")
+        if not visible:
+            return _unavailable(name)
         return NameClaim(
             name, "renamed", code="name_held_by_renamed_agent",
             reason=(f"The name '{name}' is the former name of {who}, which was renamed: "

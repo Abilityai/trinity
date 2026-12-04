@@ -919,7 +919,8 @@ async def test_case9_volume_base_reserved_409_before_1667_probe(crud_env):
     with pytest.raises(HTTPException) as exc:
         await crud.create_agent_internal(_local_config("renamed"), _user(), None)
     assert exc.value.status_code == 409
-    assert "belong to another agent" in exc.value.detail
+    # #4889: a holder the caller cannot see gets the uniform refusal.
+    assert "reserved by an agent you cannot manage" in exc.value.detail
     # The #1664 gate (line 298) precedes the #1667 volume probe (line 336).
     ctx["docker_utils"].volume_get.assert_not_awaited()
 
@@ -935,7 +936,7 @@ async def test_case9_volume_base_reserved_409_even_with_adopt(crud_env):
             _local_config("renamed2"), _user(), None,
             adopt_existing_workspace=True)
     assert exc.value.status_code == 409
-    assert "belong to another agent" in exc.value.detail
+    assert "reserved by an agent you cannot manage" in exc.value.detail
 
 
 # ===========================================================================
@@ -1000,10 +1001,12 @@ async def test_case11_existence_guard_409(crud_env, monkeypatch, source):
     with pytest.raises(HTTPException) as exc:
         await crud.create_agent_internal(_local_config("dupe"), _user(), None)
     assert exc.value.status_code == 409
-    if source == "is_agent_name_reserved":
-        assert "deleted on 2026-12-01" in exc.value.detail
+    if source == "get_agent_owner":
+        assert "already exists" in exc.value.detail  # the caller manages it
     else:
-        assert "already exists" in exc.value.detail
+        # #4889: a container or deleted agent the caller cannot manage gets
+        # the uniform refusal (ent#695), which never says whose it is.
+        assert "reserved by an agent you cannot manage" in exc.value.detail
 
 
 # ===========================================================================
