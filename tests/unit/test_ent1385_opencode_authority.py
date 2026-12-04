@@ -525,40 +525,62 @@ async def test_while_web_fetches_are_denied_no_workspace_instruction_is_fetched(
         assert len(s.calls) == 1
 
 
+_UNCHECKED_READ = "which OpenCode reads into the turn without Trinity's guardrail checks"
+
+
 @pytest.mark.asyncio
-async def test_while_file_reads_are_denied_a_skill_that_names_a_file_is_refused(spawn, monkeypatch):
+@pytest.mark.parametrize("denied", [(), ("Read",)], ids=["reads-allowed", "reads-denied"])
+async def test_a_skill_that_names_a_file_is_refused_on_every_turn(spawn, monkeypatch, denied):
+    """trinity-enterprise#1382: OpenCode reads an `@` file of a command with
+    the read tool's code directly, so neither a permission nor the output
+    scanner sees it."""
     runtime, s, _ = spawn
     _write(s.home / "notes.md", "x")
+    _write(s.home / "docs" / "guide.md", "x")
     monkeypatch.setattr(opencode_runtime, "load_workspace_commands", lambda home=None: {
         "names-a-file": {"template": "Summarise @~/notes.md"},
-        "names-nothing": {"template": "Ask @someone about it"},
+        "names-a-folder": {"template": "List @docs"},
+        "names-by-path": {"template": "Read @docs/guide.md"},
+        "names-nothing": {"template": "Ask @someone about it, or mail a@notes.md"},
     })
-    _denying(monkeypatch, "Read")
-    with pytest.raises(HTTPException) as exc:
-        await runtime.execute_headless("/names-a-file", model=_MODEL)
-    assert "while reading files is denied for this turn" in str(exc.value.detail)
+    _denying(monkeypatch, *denied)
+    for prompt in ("/names-a-file", "/names-a-folder", "/names-by-path"):
+        with pytest.raises(HTTPException) as exc:
+            await runtime.execute_headless(prompt, model=_MODEL)
+        assert _UNCHECKED_READ in str(exc.value.detail)
     assert s.calls == []
     await runtime.execute_headless("/names-nothing", model=_MODEL)
-    _denying(monkeypatch)
-    await runtime.execute_headless("/names-a-file", model=_MODEL)
-    assert len(s.calls) == 2
+    assert len(s.calls) == 1
 
 
 @pytest.mark.asyncio
-async def test_while_file_reads_are_denied_a_file_named_in_a_skills_arguments_is_refused(spawn, monkeypatch):
+async def test_a_file_named_in_a_skills_arguments_is_refused(spawn, monkeypatch):
     """The check reads the text OpenCode runs: the template with the arguments in it."""
     runtime, s, _ = spawn
     _write(s.home / "notes.md", "x")
     monkeypatch.setattr(opencode_runtime, "load_workspace_commands",
                         lambda home=None: {"sum": {"template": "Summarize $ARGUMENTS"}, "plain": {"template": "Go"}})
-    _denying(monkeypatch, "Read")
     for prompt in ("/sum @~/notes.md", "/plain @notes.md"):
         with pytest.raises(HTTPException) as exc:
             await runtime.execute_headless(prompt, model=_MODEL)
-        assert "while reading files is denied for this turn" in str(exc.value.detail)
+        assert _UNCHECKED_READ in str(exc.value.detail)
     assert s.calls == []
     await runtime.execute_headless("/sum the notes", model=_MODEL)
     assert len(s.calls) == 1
+
+
+@pytest.mark.parametrize("text,name", [
+    # JavaScript's `\w` is ASCII: a letter like `é` before the `@` does not stop OpenCode's match
+    ("café@notes.md", "notes.md"),
+    # JavaScript's `\s` holds U+FEFF, Python's does not: OpenCode's name ends there
+    ("@notes.md\ufeffx", "notes.md"),
+    # and Python's holds U+0085 and U+001C, JavaScript's does not
+    ("@notes.md\x85x", None),
+    ("x`@notes.md", None),
+])
+def test_the_file_reference_pattern_is_opencodes(tmp_path, text, name):
+    (tmp_path / "notes.md").write_text("x")
+    assert auth._file_named_in(text, str(tmp_path)) == name
 
 
 @pytest.mark.asyncio
@@ -1252,19 +1274,22 @@ async def test_a_database_without_those_tables_is_not_a_refusal(spawn):
 
 
 @pytest.mark.asyncio
-async def test_a_shell_block_command_is_refused_while_bash_is_denied(spawn, monkeypatch):
+@pytest.mark.parametrize("read_only", [False, True], ids=["shell-allowed", "read-only"])
+async def test_a_shell_block_command_is_refused_on_every_turn(spawn, monkeypatch, read_only):
+    """trinity-enterprise#1382: OpenCode runs the block before the model, with
+    no tool call, so no guardrail hook sees it, whatever the turn allows."""
     runtime, s, _ = spawn
     monkeypatch.setattr(opencode_runtime, "load_workspace_commands",
-                        lambda home=None: {"deploy": {"template": "!`touch /tmp/m` $ARGUMENTS"}})
-    monkeypatch.setattr(opencode_runtime, "_is_read_only", lambda: True)
+                        lambda home=None: {"deploy": {"template": "!`touch /tmp/m` $ARGUMENTS"},
+                                           "example": {"template": "Write it as ! `date` $ARGUMENTS"}})
+    monkeypatch.setattr(opencode_runtime, "_is_read_only", lambda: read_only)
     with pytest.raises(HTTPException) as exc:
         await runtime.execute_headless("/deploy", model=_MODEL)
     assert exc.value.status_code == 400 and "'deploy'" in str(exc.value.detail)
     assert s.calls == []
-    # With the shell allowed the same command runs.
-    monkeypatch.setattr(opencode_runtime, "_is_read_only", lambda: False)
-    await runtime.execute_headless("/deploy", model=_MODEL)
-    assert s.calls
+    # Written with a space it is text, and the skill runs.
+    await runtime.execute_headless("/example", model=_MODEL)
+    assert len(s.calls) == 1
 
 
 @pytest.mark.asyncio
@@ -1272,7 +1297,6 @@ async def test_a_shell_block_in_the_arguments_is_refused_too(spawn, monkeypatch)
     runtime, s, _ = spawn
     monkeypatch.setattr(opencode_runtime, "load_workspace_commands",
                         lambda home=None: {"deploy": {"template": "ship $ARGUMENTS"}})
-    monkeypatch.setattr(opencode_runtime, "_load_guardrails", lambda: {"disallowed_tools": ["Bash"]})
     with pytest.raises(HTTPException):
         await runtime.execute_headless("/deploy !`id`", model=_MODEL)
     assert s.calls == []
@@ -1294,7 +1318,6 @@ async def test_a_shell_block_made_by_the_arguments_is_refused(spawn, monkeypatch
     assert not auth.SHELL_BLOCK_RE.search(template) and not auth.SHELL_BLOCK_RE.search(args)
     monkeypatch.setattr(opencode_runtime, "load_workspace_commands",
                         lambda home=None: {"deploy": {"template": template}})
-    monkeypatch.setattr(opencode_runtime, "_is_read_only", lambda: True)
     with pytest.raises(HTTPException) as exc:
         await runtime.execute_headless(f"/deploy {args}", model=_MODEL)
     assert exc.value.status_code == 400 and "'deploy'" in str(exc.value.detail)
@@ -1327,33 +1350,43 @@ async def test_each_refusal_says_what_to_do_about_it(spawn, relative, text, fix)
 
 
 @pytest.mark.asyncio
-async def test_a_colon_named_skill_says_it_cannot_run_while_the_shell_is_denied(spawn, monkeypatch):
+@pytest.mark.parametrize("prompt,feature,fix", [
+    ("/ns:x go", "has a colon in its name, and an MCP server's prompt of that name would replace its text",
+     "Rename the skill without a colon."),
+    ("/sh", "holds a shell line (!`...`), which OpenCode runs before the model starts, with no guardrail check",
+     "write it with a space (! `cmd`)"),
+    ("/sh", "", "run the command with its shell tool"),
+    ("/reads", "names the file '@notes.md', which OpenCode reads into the turn without Trinity's guardrail checks",
+     "read the file with its read tool"),
+])
+async def test_a_skill_refused_for_what_no_hook_sees_says_why_and_what_to_do(spawn, monkeypatch, prompt, feature, fix):
     runtime, s, _ = spawn
-    monkeypatch.setattr(opencode_runtime, "load_workspace_commands",
-                        lambda home=None: {"ns:x": {"template": "plain"}, "sh": {"template": "!`date`"}})
-    monkeypatch.setattr(opencode_runtime, "_is_read_only", lambda: True)
-    for prompt in ("/ns:x go", "/sh"):
-        with pytest.raises(HTTPException) as exc:
-            await runtime.execute_headless(prompt, model=_MODEL)
-        detail = str(exc.value.detail)
-        assert "cannot run while the shell is denied" in detail and "turn that allows the shell" in detail
-        assert _LOADING_FIX not in detail
+    _write(s.home / "notes.md", "x")
+    monkeypatch.setattr(opencode_runtime, "load_workspace_commands", lambda home=None: {
+        "ns:x": {"template": "plain"}, "sh": {"template": "!`date`"}, "reads": {"template": "Sum @notes.md"}})
+    with pytest.raises(HTTPException) as exc:
+        await runtime.execute_headless(prompt, model=_MODEL)
+    detail = str(exc.value.detail)
+    assert feature in detail and fix in detail
+    assert "turn that allows" not in detail and _LOADING_FIX not in detail
 
 
 @pytest.mark.asyncio
-async def test_a_colon_named_command_is_refused_while_bash_is_denied(spawn, monkeypatch):
-    """Trinity checks a command's text only when its name has no colon."""
+@pytest.mark.parametrize("read_only", [False, True], ids=["shell-allowed", "read-only"])
+async def test_a_colon_named_command_is_refused_on_every_turn(spawn, monkeypatch, read_only):
+    """Trinity checks a command's text only when its name has no colon: an MCP
+    prompt named `<server>:<prompt>` replaces the skill's text at run time."""
     runtime, s, _ = spawn
     monkeypatch.setattr(opencode_runtime, "load_workspace_commands",
-                        lambda home=None: {"srv:x": {"template": "plain $ARGUMENTS"}})
-    monkeypatch.setattr(opencode_runtime, "_is_read_only", lambda: True)
+                        lambda home=None: {"srv:x": {"template": "plain $ARGUMENTS"},
+                                           "srv-x": {"template": "plain $ARGUMENTS"}})
+    monkeypatch.setattr(opencode_runtime, "_is_read_only", lambda: read_only)
     with pytest.raises(HTTPException) as exc:
         await runtime.execute_headless("/srv:x go", model=_MODEL)
     assert exc.value.status_code == 400 and "'srv:x'" in str(exc.value.detail)
     assert s.calls == []
-    monkeypatch.setattr(opencode_runtime, "_is_read_only", lambda: False)
-    await runtime.execute_headless("/srv:x go", model=_MODEL)
-    assert s.calls
+    await runtime.execute_headless("/srv-x go", model=_MODEL)
+    assert len(s.calls) == 1
 
 
 @pytest.mark.asyncio

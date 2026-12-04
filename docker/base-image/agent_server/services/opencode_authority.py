@@ -24,10 +24,12 @@ Three pieces live here, all pure apart from the reads in ``check_sources``:
   agent-writable source holds what no later layer can take back: a plugin or a
   custom tool, front matter OpenCode would run, a workspace config setting
   outside the classified set (``WORKSPACE_KEYS_KEPT``), a remote ``wellknown`` auth entry, a
-  signed-in console account, a resumed session that stores an allow rule, or a
-  command shell block while bash is denied (looked for in the command's text
-  after OpenCode puts the arguments into it, as ``expand_command_template``
-  does). It reads, never writes, and fails closed: a source it cannot read or
+  signed-in console account, a resumed session that stores an allow rule, or,
+  on every turn, what a command runs or reads in with no tool call and so no
+  guardrail hook (trinity-enterprise#1382): a shell block or a file named with
+  ``@`` (both looked for in the command's text after OpenCode puts the
+  arguments into it, as ``expand_command_template`` does), or a colon in the
+  command's name. It reads, never writes, and fails closed: a source it cannot read or
   parse is a refusal, except a folder this user may not list, which OpenCode,
   running as the same user, cannot list either.
 * ``protect_substitutions`` keeps text the platform serialises from being read
@@ -69,10 +71,14 @@ re-check each fact on the new version:
 * an agent's rules are OpenCode's defaults, then config ``permission``, then
   the agent's own, and the last matching rule wins; a session's stored rules
   are merged after the agent's on every tool call;
-* a command whose name contains a colon may not be the configured one;
+* a command whose name contains a colon may not be the configured one: an
+  MCP server's prompt becomes the command ``<server>:<prompt>`` and replaces a
+  configured command of that name, its text fetched only when it runs;
 * a command's ``agent`` and ``model`` override ``--agent`` / ``-m``, and a
-  command's ``!`…``` blocks run through a shell with no permission check,
-  looked for after the arguments are put into the template;
+  command's ``!`…``` blocks run through a shell with no permission check and
+  no plugin hook, looked for after the arguments are put into the template; a
+  file the command's text names with ``@`` is read into the turn by the read
+  tool's code directly, with no permission check and no hook either;
 * ``--agent <name>`` that resolves to nothing, or to a subagent, prints a line
   containing ``AGENT_FALLBACK_MARKER`` and runs the default agent instead;
 * the Anthropic and OpenAI SDKs read ``ANTHROPIC_BASE_URL`` /
@@ -128,7 +134,8 @@ PROGRAM_STARTS: Mapping[str, str] = {
               "bundled ones",
     "config/config.ts": "the per-turn config folder Trinity writes fresh",
     "config/managed.ts": "macOS only",
-    "session/prompt.ts": "refused: a command shell block, or a file a command names while reading files is denied",
+    "session/prompt.ts": "refused on every turn: a command shell block, a file a command names with @, a "
+                         "command name with a colon",
     "tool/shell.ts": "the bash tool, under the turn's permissions",
     "session/instruction.ts": "refused: an instruction file or address while reading files or web fetches is denied",
     "skill/discovery.ts": "refused: a workspace skills setting that is not empty",
@@ -286,7 +293,11 @@ _FIX_SKILL_NAME = "Rename it or remove it: the Trinity skill of that name is the
 _FIX_ACCOUNT = "Sign the OpenCode account out: Trinity sets OpenCode's configuration for each turn."
 _FIX_SESSION = "Start a new session."
 _FIX_RETRY = "Try the turn again."
-_FIX_SHELL = "Run it on a turn that allows the shell."
+_FIX_SHELL_BLOCK = ("If the text is an example, write it with a space (! `cmd`); otherwise have the skill tell "
+                    "the agent to run the command with its shell tool.")
+_FIX_COLON = "Rename the skill without a colon."
+_FIX_TEMPLATE_FILE = ("Have the skill tell the agent to read the file with its read tool, or write the name "
+                      "without the '@'.")
 _FIX_READS = "Run it on a turn that allows reading files, or remove it."
 _FIX_FETCHES = "Run it on a turn that allows fetching from the web, or remove it."
 
@@ -612,8 +623,13 @@ _REFUSED_KEY_RE = re.compile(r'"(%s)"\s*:' % "|".join(_REFUSED_KEYS_ANYWHERE))
 #: OpenCode's ``{file:…}`` token (``config/variable.ts``), matched on the raw
 #: text before parsing, as OpenCode matches it.
 _FILE_TOKEN_RE = re.compile(r"\{file:[^}]+\}")
-#: A file reference in a command's text (``config/markdown.ts`` FILE_REGEX).
-_TEMPLATE_FILE_RE = re.compile(r"(?<![\w`])@(\.?[^\s`,.]*(?:\.[^\s`,.]+)*)")
+#: A file reference in a command's text (``config/markdown.ts`` FILE_REGEX),
+#: with JavaScript's ``\w`` (ASCII only) and ``\s`` spelled out: Python's own
+#: differ, and a name cut where OpenCode's is not would name a file that does
+#: not exist and so pass.
+_TEMPLATE_FILE_RE = re.compile(
+    r"(?<![A-Za-z0-9_`])@(\.?[^" + re.escape(_JS_WS) + r"`,.]*(?:\.[^" + re.escape(_JS_WS) + r"`,.]+)*)"
+)
 
 
 def _string_spans(text: str) -> List[tuple]:
@@ -992,7 +1008,6 @@ def check_sources(
     command_name: Optional[str] = None,
     command_template: Optional[str] = None,
     command_args: Optional[str] = None,
-    bash_denied: bool = False,
     read_denied: bool = False,
     webfetch_denied: bool = False,
     platform_commands: Optional[Mapping[str, object]] = None,
@@ -1005,6 +1020,11 @@ def check_sources(
     ``instructions``, ``model``, ...) are not refused: the top layer holds
     against them, except that a turn denying ``read`` or ``webfetch`` refuses a
     workspace setting that would read a file or fetch a page for it.
+
+    The command the turn runs is refused on every turn when OpenCode would run
+    or read something for it with no tool call, so with no guardrail hook
+    (trinity-enterprise#1382): a shell block, a file named with ``@``, or a
+    name with a colon, whose text an MCP prompt can replace after this check.
     """
     commands = platform_commands or {}
     _check_home(home, commands, read_denied, webfetch_denied)
@@ -1012,31 +1032,32 @@ def check_sources(
     if data_dir:
         _check_auth(data_dir)
         _check_database(data_dir, session_id)
-    if (bash_denied or read_denied) and command_name and ":" in command_name:
+    if not command_name:
+        return
+    if ":" in command_name:
         # Trinity checks the text of a command whose name has no colon.
-        what = "the shell" if bash_denied else "reading files"
         _refuse(
             f"the command {_shown(command_name)}",
-            f"cannot run while {what} is denied for this turn, because its name contains a colon",
-            f"Run it on a turn that allows {what}, or rename the skill without a colon.",
+            "has a colon in its name, and an MCP server's prompt of that name would replace its text when it "
+            "runs, after Trinity's checks",
+            _FIX_COLON,
         )
-    if read_denied and command_name:
-        named = _file_named_in(expand_command_template(command_template or "", command_args or ""), home)
-        if named:
-            _refuse(
-                f"the command {_shown(command_name)}",
-                f"names the file {_shown('@' + named)} while reading files is denied for this turn",
-                _FIX_READS,
-            )
-    if bash_denied and command_name:
-        template, arguments = command_template or "", command_args or ""
-        if (SHELL_BLOCK_RE.search(template) or SHELL_BLOCK_RE.search(arguments)
-                or SHELL_BLOCK_RE.search(expand_command_template(template, arguments))):
-            _refuse(
-                f"the command {_shown(command_name)}",
-                "holds a shell block (!`...`), which cannot run while the shell is denied for this turn",
-                _FIX_SHELL,
-            )
+    template, arguments = command_template or "", command_args or ""
+    expanded = expand_command_template(template, arguments)
+    if SHELL_BLOCK_RE.search(template) or SHELL_BLOCK_RE.search(arguments) or SHELL_BLOCK_RE.search(expanded):
+        _refuse(
+            f"the command {_shown(command_name)}",
+            "holds a shell line (!`...`), which OpenCode runs before the model starts, with no guardrail check",
+            _FIX_SHELL_BLOCK,
+        )
+    named = _file_named_in(expanded, home)
+    if named:
+        _refuse(
+            f"the command {_shown(command_name)}",
+            f"names the file {_shown('@' + named)}, which OpenCode reads into the turn without Trinity's "
+            "guardrail checks",
+            _FIX_TEMPLATE_FILE,
+        )
 
 
 # ---------------------------------------------------------------------------

@@ -728,16 +728,20 @@ _needs_binary = pytest.mark.skipif(
 
 class _Model(BaseHTTPRequestHandler):
     """An OpenAI-compatible model that answers each main request from a script
-    and records the tools it was offered and the tool results it was sent."""
+    and records the tools it was offered and the tool results it was sent, and
+    the raw text of every request it received (`bodies`)."""
 
     script: list = []
     calls: list = []
+    bodies: list = []
 
     def log_message(self, *a):
         pass
 
     def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        raw = self.rfile.read(int(self.headers["Content-Length"]))
+        type(self).bodies.append(raw.decode("utf-8", errors="replace"))
+        body = json.loads(raw)
         msgs = body.get("messages") or []
         system = " ".join(
             str(m.get("content")) for m in msgs if m.get("role") == "system"
@@ -792,7 +796,7 @@ class _Model(BaseHTTPRequestHandler):
 def real(monkeypatch, tmp_path):
     """The real `_execute_opencode` driving the pinned binary, with the real
     guard plugin (a copy whose paths name test files) and the real bridge."""
-    _Model.script, _Model.calls = [], []
+    _Model.script, _Model.calls, _Model.bodies = [], [], []
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Model)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     shared = tmp_path / "shared"
