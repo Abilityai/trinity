@@ -544,6 +544,41 @@ def agent_exists(name: str) -> bool:
     return owner is not None
 
 
+async def _preview_member_names(
+    agent_names: Dict[str, str],
+    manifest: SystemManifest,
+    current_user: User,
+    preview_failed: list,
+) -> List[str]:
+    """#4889: each member name as the real create will see it. A refused name
+    is appended to `preview_failed` with create's own sentence; a deleted
+    agent's name the caller will take back is returned as a warning."""
+    from services.agent_service import name_claims
+
+    warnings: List[str] = []
+    for short_name, final_name in agent_names.items():
+        try:
+            claim = await name_claims.probe_reuse(await asyncio.to_thread(
+                name_claims.classify_name, final_name, current_user))
+        except Exception as e:  # noqa: BLE001 — unknown is never "free"
+            logger.warning("[#4889] name check for %s failed: %s", final_name, e)
+            preview_failed.append(SystemDeployFailure(
+                name=final_name, short_name=short_name,
+                template=manifest.agents[short_name].template or "",
+                reason=("Could not check whether the name is free "
+                        f"({type(e).__name__} — details in backend logs). Retry."),
+                status_code=503))
+            continue
+        if claim.refused:
+            preview_failed.append(SystemDeployFailure(
+                name=final_name, short_name=short_name,
+                template=manifest.agents[short_name].template or "",
+                reason=claim.message, status_code=409))
+        elif claim.reusable:
+            warnings.append(f"{final_name}: {claim.message}")
+    return warnings
+
+
 def get_next_agent_name(base_name: str) -> str:
     """
     Find next available name with _N suffix if base name exists.
@@ -2477,6 +2512,12 @@ async def deploy_manifest(
             preview_failed = [
                 failure for failure, _schedules in preflights.values() if failure is not None
             ]
+            # #4889 ruling 3: the name, through the classifier create itself
+            # refuses on — a preview never says `valid` for a name the run
+            # refuses (a renamed agent's former name, a deleted agent the
+            # caller cannot manage), and says when it reuses a deleted one.
+            all_warnings.extend(await _preview_member_names(agent_names, manifest, current_user,
+                                                            preview_failed))
             # trinity-enterprise#591: exactly the members the write refuses.
             preview_failed.extend(
                 SystemDeployFailure(name=final, short_name=short, template=template or "",
@@ -3047,6 +3088,9 @@ class ApplyMemberState:
     # probed: `github:`).
     template_failure: Optional[SystemDeployFailure] = None
     template_schedules: Optional[List[dict]] = None
+    # #4889: the name is a deleted agent's that the caller takes back on create
+    # (`name_claims`); the sentence the plan's warnings carry. None otherwise.
+    name_notice: Optional[str] = None
 
 
 @dataclass
@@ -3266,9 +3310,32 @@ async def read_apply_snapshot(manifest: SystemManifest, current_user: User) -> A
                 or agent_name_is_taken(name)
                 or db.is_volume_base_reserved(name)
             )
+            # #4889: a taken name with no live agent behind it is a deleted
+            # agent's, a renamed agent's former name, or a bare container —
+            # classified by the predicate create refuses on, so this plan and
+            # the run agree (ruling 3) and the refusal says why (ruling 2).
+            claim = None
+            if taken and name not in states and not await asyncio.to_thread(
+                    db.get_agent_owner, name):
+                from services.agent_service import name_claims
+                claim = await name_claims.probe_reuse(await asyncio.to_thread(
+                    name_claims.classify_name, name, current_user))
         except Exception as e:  # noqa: BLE001
             blockers.append(_read_failed(name, f"whether '{name}' exists", e))
             state.blocked = True
+            continue
+        if claim is not None and claim.reusable:
+            # Created like a free name; create moves the deleted agent away.
+            taken = False
+            state.name_notice = f"{name}: {claim.message}"
+        elif claim is not None and claim.refused and manifest.agents[short].deploy:
+            state.status = "unavailable"
+            state.blocked = True
+            uniform = claim.code == "name_unavailable"  # ent#695: nothing about whose
+            blockers.append(_apply_blocker(
+                "member_name_unavailable", name,
+                _NAME_UNAVAILABLE_DETAIL.format(name=name) if uniform else claim.reason,
+                _NAME_UNAVAILABLE_REMEDY if uniform else claim.remedy))
             continue
         if not manifest.agents[short].deploy:  # trinity-enterprise#1030 CP5
             state.declared_only, state.live = True, bool(taken)
@@ -3294,9 +3361,11 @@ async def read_apply_snapshot(manifest: SystemManifest, current_user: User) -> A
                 continue
             # trinity-enterprise#984: create refuses a leftover volume (#1667)
             # through this same function, so the plan refuses it first instead
-            # of planning a `create` that fails with 409.
+            # of planning a `create` that fails with 409. #4889: a reused
+            # deleted name's volumes are the deleted agent's, moved to its
+            # archive name before create probes — never a leftover.
             try:
-                refusal = await crud.create_volume_refusal(name)
+                refusal = None if state.name_notice else await crud.create_volume_refusal(name)
             except Exception as e:  # noqa: BLE001 — never "free" (P-B)
                 blockers.append(_read_failed(name, f"whether '{name}' has a leftover data volume", e))
                 state.blocked = True
@@ -5091,6 +5160,9 @@ async def apply_manifest(
 
         snapshot = await read_apply_snapshot(manifest, current_user)
         plan = resolve_apply_plan(manifest, snapshot)
+        # #4889: a member that takes back a deleted agent's name says so.
+        warnings = [*warnings, *(m.name_notice for m in snapshot.members.values()
+                                 if m.name_notice)]
         if dry_run:
             return _apply_report(plan, warnings, dry_run=True,
                                  status="invalid" if plan.blockers else "valid")
