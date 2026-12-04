@@ -952,6 +952,7 @@ def check_github_pat_env_matches(
     """
     from routers.git import get_github_pat_for_agent
     from services.github_token_provider import BROKER_ENV, wants_broker
+    from services.agent_service.lifecycle import _app_working_branch
 
     env_list = container.attrs.get("Config", {}).get("Env", [])
     env_dict = {e.split("=", 1)[0]: e.split("=", 1)[1] for e in env_list if "=" in e}
@@ -969,6 +970,9 @@ def check_github_pat_env_matches(
             carried_flag=carried_flag,
             would_bake_pat=bool(container_pat),
             has_own_pat=bool(db.get_agent_github_pat(agent_name)),
+            # trinity-enterprise#1279: the same input the env writer passes.
+            no_pat_configured=not get_github_pat_for_agent(agent_name)
+            or _app_working_branch(db.get_git_config(agent_name)),
         )
         if want != carried_flag:
             return False

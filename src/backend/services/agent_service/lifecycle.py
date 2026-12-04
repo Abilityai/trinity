@@ -828,6 +828,17 @@ async def _git_token_coverage(agent_name: str) -> Optional[bool]:
     return await github_token_provider.coverage(repo)
 
 
+def _app_working_branch(git_config) -> bool:
+    """Is this row a working branch created through the repo-token provider
+    (trinity-enterprise#1279)? Such an agent never gets the platform PAT, so the
+    provider is its only credential. Shared with the recreate matcher."""
+    if git_config is None:
+        return False
+    get = git_config.get if isinstance(git_config, dict) else (
+        lambda k: getattr(git_config, k, None))
+    return bool(get("via_token_provider")) and not get("source_mode")
+
+
 def _apply_git_env_from_db(
     agent_name: str,
     env_vars: dict,
@@ -959,19 +970,52 @@ def _apply_git_env_from_db(
     # Decided on the CARRIED env, before the block below rewrites it. On the
     # rebuild-from-nothing path "would a PAT be baked" is "does one resolve".
     _broker = False
+    _has_own_pat = bool(db.get_agent_github_pat(agent_name))
     if carried_flag or coverage:
-        if pat_gate == "effective":
-            from routers.git import get_github_pat_for_agent as _effective_pat
+        from routers.git import get_github_pat_for_agent as _effective_pat
 
-            _would_bake = bool(_effective_pat(agent_name))
+        _resolved_pat = bool(_effective_pat(agent_name))
+        if pat_gate == "effective":
+            _would_bake = _resolved_pat
         else:
             _would_bake = bool(env_vars.get("GITHUB_PAT"))
         _broker = wants_broker(
             coverage=coverage,
             carried_flag=carried_flag,
             would_bake_pat=_would_bake,
-            has_own_pat=bool(db.get_agent_github_pat(agent_name)),
+            has_own_pat=_has_own_pat,
+            # trinity-enterprise#1279: no per-agent and no platform PAT, so the
+            # provider is the install's only credential. An app-created working
+            # branch never gets the platform PAT (below), so for it the provider
+            # is the only credential too, and a repo covered again puts it back
+            # in broker mode.
+            no_pat_configured=not _resolved_pat or _app_working_branch(git_config),
         )
+
+    # --- leaving broker mode (trinity-enterprise#1279) ----------------------
+    # A working-branch agent that leaves broker mode (its repo is no longer
+    # covered) does not fall back to the platform PAT: that is the
+    # install-wide credential the ent#162 rule keeps off working branches
+    # (`crud._apply_agent_kind_default`). It comes up with no credential and
+    # its sync fails visibly. A pull-only agent falls back as before (11.21
+    # FR-4); a per-agent PAT is a deliberate identity and is always used.
+    #
+    # Only an agent CREATED on the provider's credential (the row's
+    # `via_token_provider`) is held to this rule, on a recreate and on the
+    # rebuild-from-nothing path alike. Every other working-branch row (legacy,
+    # `/git/initialize`, an explicit working branch on the platform PAT) got
+    # the broker flag only because its repo was covered, and keeps its PAT
+    # when the repo stops being covered (11.21 FR-4). For a marked agent,
+    # unknown coverage keeps the broker (the token route answers at use time,
+    # and never with a PAT), and an uncovered repo gets no PAT.
+    _working_branch = not _gc("source_mode") and not _has_own_pat
+    _maybe_broker = _app_working_branch(git_config) and (
+        carried_flag or pat_gate == "effective")
+    if _working_branch and _maybe_broker and not carried_flag and coverage is None:
+        _broker = True
+    if _working_branch and _maybe_broker and not _broker:
+        _pat_allowed = False
+        env_vars.pop("GITHUB_PAT", None)
 
     # --- Correct what is carried; never INTRODUCE the block -----------------
     # Config-drift only. The repo half is gated on the REPO (ent#123) while the
@@ -996,8 +1040,12 @@ def _apply_git_env_from_db(
     # rebuild-from-nothing path is deliberately exempt: it has no old container
     # to carry anything, and NOT introducing the block there is the #843/#1439
     # silently-empty-agent bug.
+    # A broker answer passes too (trinity-enterprise#1279): broker mode bakes
+    # no credential, so there is no origin-URL token for the block to destroy,
+    # and returning here would leave the matcher asking for broker mode on
+    # every start.
     if pat_gate == "per_agent_only" and not (
-        env_vars.get("GITHUB_REPO") or _pat_allowed
+        env_vars.get("GITHUB_REPO") or _pat_allowed or _broker
     ):
         return
 
