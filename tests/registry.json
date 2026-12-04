@@ -10618,6 +10618,17 @@
         "monitoring"
       ],
       "description": "Work for a stopped agent is refused up front with one sentence naming the agent, its state and start_agent, on /chat, /task, the manual schedule trigger, loop start and fan-out, over HTTP on the real schema, with nothing recorded (no execution, loop row, idempotency claim or scheduler hop); a running agent and an unreadable Docker are not refused; a timed-out sync /task 504 names its execution; execution list rows carry a short first-line error; health reads an exited container under unless-stopped/always (or created) as `stopped`, not `critical`, and a crash stays critical; fleet summary counts stopped. Mutation: each of seven fixes reverted alone turns its named tests red."
+    },
+    {
+      "file": "unit/test_4890_create_agent_custom_instructions.py",
+      "feature": "#4890",
+      "added": "2026-12-03",
+      "categories": [
+        "backend",
+        "agent-runtime",
+        "unit"
+      ],
+      "description": "#4890: create_agent custom_instructions reach the agent's CLAUDE.md or the call is refused. Through the real _stage_config_files/_build_volume_mounts the text is mounted read-only at /config/custom-instructions.md (none, blank or a stale same-named staged file mounts nothing); through the real create_agent_internal a git-synced github: agent with instructions is refused with 422 CUSTOM_INSTRUCTIONS_NOT_APPLICABLE before any side effect; the real startup.sh block, run in bash, writes them into CLAUDE.md (appended as a section after a template's own), once per workspace, never over a later edit. Reverting the check, the mount or the write turns 6 red."
     }
   ]
 }

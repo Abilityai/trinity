@@ -660,7 +660,7 @@ def test_claude_md_lines_say_via_which_set():
         async def read_file(self, path):
             return {"success": True, "content": "# Agent\n"}
 
-        async def write_file(self, path, content):
+        async def write_file(self, path, content, **_kw):
             written["content"] = content
             return {"success": True}
 
