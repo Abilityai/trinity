@@ -383,3 +383,90 @@ class TestDryRuns:
         assert code == "member_name_unavailable"
         assert f"'{SYSTEM}-renamed'" in detail and "rename" in remedy
 
+
+# ===========================================================================
+# deploy-local over a deleted name: settled before the workspace is touched
+# ===========================================================================
+
+def _deploy_local(world, monkeypatch, tmp_path, username=W.ALICE, name=NAME):
+    """Drive the real `deploy_local_agent_logic` with the deleted name as the
+    next version. The workspace step does what the real one does to a volume
+    store (#2060: an unattached volume under the name is removed, then the
+    template is written); `create_agent_fn` reports what it found."""
+    import base64
+    import io
+    import tarfile
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    from models import AgentStatus
+    from services.agent_service import deploy as deploy_mod
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for arc, text in ((f"{name}/template.yaml", f"name: {name}\ntype: business-assistant\n"
+                           "resources:\n  cpu: '2'\n  memory: 4g\n"),
+                          (f"{name}/CLAUDE.md", "# agent\n")):
+            data = text.encode()
+            info = tarfile.TarInfo(arc)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    body = SimpleNamespace(archive=base64.b64encode(buf.getvalue()).decode(), name=name,
+                           credentials=None, require_manifest=False)
+
+    vols = world.volumes
+
+    def _prepopulate(version, _dir):
+        ws = f"agent-{version}-workspace"
+        if ws in vols.vols:
+            assert ws not in vols.attached
+            del vols.vols[ws]
+        vols.add(ws, files=("TEMPLATE.md",), base=version)
+
+    monkeypatch.setattr(deploy_mod, "DEPLOYED_TEMPLATES_DIR_IN_BACKEND", str(tmp_path / "dt"))
+    monkeypatch.setattr(deploy_mod, "get_agents_by_prefix", lambda *a: [])
+    monkeypatch.setattr(deploy_mod, "get_latest_version", lambda *a: None)
+    monkeypatch.setattr(deploy_mod, "get_next_version_name", lambda n: n)  # no container
+    monkeypatch.setattr(deploy_mod, "get_agent_quota_for_role", lambda r: 0)
+    monkeypatch.setattr(deploy_mod, "collect_mcp_credential_warnings", lambda p: [])
+    monkeypatch.setattr(deploy_mod, "_prepopulate_workspace_from_template", _prepopulate)
+
+    seen = {}
+
+    async def create_fn(config, user, *_a, **_k):
+        # The real create's own name gate, at the moment create runs.
+        seen["claim"] = name_claims.classify_name(config.name, user).kind
+        return AgentStatus(name=config.name, type="business-assistant", status="running",
+                           port=2222, created=datetime(2026, 12, 4, tzinfo=timezone.utc),
+                           resources={"cpu": "2", "memory": "4g"})
+
+    res = asyncio.run(deploy_mod.deploy_local_agent_logic(
+        body, world.user(username), SimpleNamespace(), create_fn))
+    return res, seen
+
+
+class TestDeployLocal:
+    def test_deploy_over_the_owners_deleted_name_keeps_the_old_workspace(
+            self, world, monkeypatch, tmp_path):
+        _deleted(world)
+        world.volumes.vols[f"agent-{NAME}-workspace"][1].add("old-work.md")
+        res, seen = _deploy_local(world, monkeypatch, tmp_path)
+
+        assert res.status == "success" and seen["claim"] == "free"
+        (archive,) = [r["agent_name"] for r in db.list_soft_deleted_agents()
+                      if r["agent_name"].startswith(f"{NAME}-deleted-")]
+        # The deleted agent's REAL data went to the archive, not the template...
+        assert world.volumes.vols[f"agent-{archive}-workspace"][1] == {"CLAUDE.md", "old-work.md"}
+        # ...and the new agent got the template, not an emptied volume.
+        assert world.volumes.vols[f"agent-{NAME}-workspace"][1] == {"TEMPLATE.md"}
+
+    def test_deploy_over_someone_elses_deleted_name_refuses_before_touching_the_volume(
+            self, world, monkeypatch, tmp_path):
+        _deleted(world, owner=W.BOB)
+        world.volumes.vols[f"agent-{NAME}-workspace"][1].add("bobs-work.md")
+        with pytest.raises(HTTPException) as exc:
+            _deploy_local(world, monkeypatch, tmp_path)
+        assert exc.value.status_code == 409
+        assert "reserved by an agent you cannot manage" in exc.value.detail
+        assert world.volumes.vols[f"agent-{NAME}-workspace"][1] == {"CLAUDE.md", "bobs-work.md"}
+        assert db.get_name_holder(NAME)["deleted_at"] is not None
