@@ -160,3 +160,70 @@ describe("ent#1424 ask_trinity_assistant", () => {
     assert.equal("name" in shape, false);
   });
 });
+
+describe("ent#1470 the owner's agent can branch on what came back", () => {
+  const WAITING = { code_sent_at: "2026-12-03T20:00:00Z", expires_at: "2026-12-03T20:15:00Z", conversation_id: "c1" };
+
+  it("passes a waiting change through as its own status, with when the code mail was sent", async () => {
+    const { t } = tools([
+      { status: "working", conversation_id: "c1", text: "Asking." },
+      { status: "waiting_for_code", conversation_id: "c1", text: "That waits for the person's code.",
+        waiting_for_code: WAITING },
+    ]);
+    const out = JSON.parse(await t.execute({ message: "create an agent scout" }, {}));
+    assert.equal(out.success, true);
+    assert.equal(out.status, "waiting_for_code");
+    assert.deepEqual(out.waiting_for_code, WAITING);
+  });
+
+  it("keeps the waiting field on a final answer of another conversation", async () => {
+    const { t } = tools([{ status: "final", conversation_id: "c2", text: "Two agents.", waiting_for_code: WAITING }]);
+    const out = JSON.parse(await t.execute({ message: "what agents?" }, {}));
+    assert.equal(out.status, "final");
+    assert.deepEqual(out.waiting_for_code, WAITING);
+  });
+
+  it("says nothing waits when nothing does", async () => {
+    const { t } = tools([{ status: "final", conversation_id: "c1", text: "ok" }]);
+    const out = JSON.parse(await t.execute({ message: "hi" }, {}));
+    assert.equal(out.waiting_for_code, null);
+  });
+
+  it("an unknown conversation is a named error, not an absent module", async () => {
+    for (const params of [{ message: "go on", conversation_id: "nope" }, { conversation_id: "nope" }]) {
+      const { t } = tools([new ApiError(404, JSON.stringify({ detail: { code: "conversation_not_found",
+        message: "There is no conversation with that conversation_id for your agent." } }))]);
+      const out = JSON.parse(await t.execute(params, {}));
+      assert.equal(out.success, false);
+      assert.equal(out.code, "conversation_not_found");
+      assert.equal("not_available" in out, false);
+    }
+  });
+
+  it("a named refusal of the owner's key passes its code through", async () => {
+    const { t } = tools([new ApiError(403, JSON.stringify({ detail: { code: "external_mcp_off",
+      message: "External MCP access is off in Settings." } }))]);
+    const out = JSON.parse(await t.execute({ message: "hi" }, {}));
+    assert.equal(out.code, "external_mcp_off");
+    assert.equal(out.not_allowed, true);
+  });
+
+  it("names its statuses and the big changes that wait for the code, schedules and instructions among them", () => {
+    const d = createAssistantTools({ getBaseUrl: () => "" } as unknown as TrinityClient, false)
+      .ask_trinity_assistant.description;
+    for (const words of ["waiting_for_code", "code_sent_at", "working", "conversation_not_found",
+      "switching one on or off", "instructions", "clearing a canvas"]) {
+      assert.ok(d.includes(words), words);
+    }
+    assert.ok(d.length <= 2048, String(d.length));
+  });
+
+  it("keeps no run-at-once list of its own: the instance's list is the one answer (validation KoCjxcdtDifxdt8yGQFLpw)", () => {
+    const d = createAssistantTools({ getBaseUrl: () => "" } as unknown as TrinityClient, false)
+      .ask_trinity_assistant.description;
+    // A small list in words said "canvases" and "skills" ran at once while clear_canvas and
+    // unassign_skill_set waited for the code. Only the instance names what runs at once.
+    assert.ok(!/run at once:/i.test(d) && !/small changes/i.test(d), d);
+    assert.ok(d.includes("instance's own") && d.includes("which changes need the code?"), d);
+  });
+});
