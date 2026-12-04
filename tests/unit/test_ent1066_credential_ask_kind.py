@@ -285,12 +285,16 @@ class TestReservedNamesMirrorTheAgentImage:
             agent_side |= set(names)
         for names in agent_env.RUNTIME_OPT_OUT_KEYS.values():
             agent_side |= set(names)
+        for names in agent_env.RUNTIME_PROTECTED_KEYS.values():
+            agent_side |= set(names)
         missing = agent_side - set(policy.RESERVED_ENV_NAMES)
         assert not missing, sorted(missing)
 
     def test_the_prefix_families_match(self, agent_env):
         from services import credential_ask_policy as policy
         assert tuple(policy.RESERVED_ENV_NAME_PREFIXES) == tuple(agent_env.PROTECTED_KEY_PREFIXES)
+        runtime_prefixes = {p for ps in agent_env.RUNTIME_PROTECTED_KEY_PREFIXES.values() for p in ps}
+        assert set(policy.RESERVED_ENV_NAME_RUNTIME_PREFIXES) == runtime_prefixes
 
     def test_the_platform_written_keys_are_reserved(self):
         from services import credential_ask_policy as policy

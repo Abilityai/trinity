@@ -29,6 +29,7 @@ protected set without being added here fails CI rather than a person.
 
 from __future__ import annotations
 
+import re
 from typing import Optional
 
 from services.credential_charset import is_credential_var_name
@@ -88,17 +89,50 @@ _AGENT_RUNTIME_ENDPOINT_KEYS = frozenset({
     "CODEX_EXEC_SERVER_NOISE_REGISTRY_URL", "CODEX_CA_CERTIFICATE",
     # gemini
     "GOOGLE_GEMINI_BASE_URL", "GOOGLE_VERTEX_BASE_URL", "CODE_ASSIST_ENDPOINT",
+    # opencode (ANTHROPIC_BASE_URL is listed above)
+    "OPENAI_BASE_URL", "OPENCODE_MODELS_URL", "OPENCODE_MODELS_PATH", "SSL_CERT_DIR",
+})
+
+#: Mirror of the union of the agent image's `execution_env.RUNTIME_PROTECTED_KEYS`
+#: values, reserved on every runtime for the same reason.
+_AGENT_RUNTIME_PROTECTED_KEYS = frozenset({
+    # opencode
+    "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
+    "AGENT_RUNTIME_MODEL",
 })
 
 #: Every name a credential ask may not carry.
 RESERVED_ENV_NAMES = frozenset(
     PLATFORM_WRITTEN_ENV_NAMES | _AGENT_PROTECTED_KEYS | _AGENT_ROUTING_KEYS
     | _AGENT_RUNTIME_ENDPOINT_KEYS | _AGENT_RUNTIME_OPT_OUT_KEYS
+    | _AGENT_RUNTIME_PROTECTED_KEYS
 )
 
 #: Mirror of the agent image's `execution_env.PROTECTED_KEY_PREFIXES` — an
 #: unbounded family, matched by prefix.
 RESERVED_ENV_NAME_PREFIXES = ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
+
+#: Mirror of the agent image's `execution_env.RUNTIME_PROTECTED_KEY_PREFIXES`
+#: values: families reserved except for the names below, which are the
+#: OpenCode settings an agent's `.env` may carry. A provider's key stays
+#: askable; its endpoint and driver (`_BASE_URL`, `_NPM`) are reserved here on
+#: every runtime, since an endpoint name is never a credential.
+RESERVED_ENV_NAME_RUNTIME_PREFIXES = ("OPENCODE_", "BUN_")
+_RUNTIME_PREFIX_ASKABLE_NAMES = frozenset({
+    "OPENCODE_OLLAMA_MODELS", "OPENCODE_STALL_TIMEOUT_SEC", "OPENCODE_STALL_RETRIES",
+})
+_RUNTIME_PREFIX_ASKABLE_PATTERNS = (
+    re.compile(r"OPENCODE_PROVIDER_[A-Za-z0-9][A-Za-z0-9._-]*_(?:API_KEY|MODELS|IMAGES|CONTEXT)"),
+)
+
+
+def _reserved_by_runtime_prefix(name: str) -> bool:
+    if not name.startswith(RESERVED_ENV_NAME_RUNTIME_PREFIXES):
+        return False
+    return not (
+        name in _RUNTIME_PREFIX_ASKABLE_NAMES
+        or any(p.fullmatch(name) for p in _RUNTIME_PREFIX_ASKABLE_PATTERNS)
+    )
 
 
 def credential_name_problem(name: object) -> Optional[str]:
@@ -109,7 +143,11 @@ def credential_name_problem(name: object) -> Optional[str]:
     assert isinstance(name, str)
     if len(name) > CREDENTIAL_NAME_MAX:
         return "too_long"
-    if name in RESERVED_ENV_NAMES or name.startswith(RESERVED_ENV_NAME_PREFIXES):
+    if (
+        name in RESERVED_ENV_NAMES
+        or name.startswith(RESERVED_ENV_NAME_PREFIXES)
+        or _reserved_by_runtime_prefix(name)
+    ):
         return "reserved"
     return None
 
