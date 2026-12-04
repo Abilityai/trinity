@@ -25,6 +25,7 @@ surface does. Three properties are load-bearing:
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from typing import Optional
@@ -67,6 +68,13 @@ async def purge_agent_now(
 
     if not db.is_agent_name_reserved(agent_name):
         return PurgeResult(purged=False)
+    # #4889: a deleted agent's name can be taken back by a new agent while
+    # this runs. Everything destructive below acts on THIS row's identity —
+    # the id never passes to another agent — so a purge can never remove a
+    # new agent that took the name.
+    agent_id = await asyncio.to_thread(db.get_agent_row_id, agent_name)
+    if agent_id is None:
+        return PurgeResult(purged=False)
     if db.is_system_agent(agent_name):
         raise HTTPException(status_code=403, detail="System agents cannot be purged")
     eph = db.get_agent_ephemeral_info(agent_name)
@@ -107,7 +115,8 @@ async def purge_agent_now(
         from services.docker_service import get_agent_container
         from services.docker_utils import container_remove, container_stop
 
-        container = get_agent_container(agent_name)
+        same_agent = await asyncio.to_thread(db.get_agent_row_id, agent_name) == agent_id
+        container = get_agent_container(agent_name) if same_agent else None
         if container:
             try:
                 await container_stop(container)
@@ -148,9 +157,11 @@ async def purge_agent_now(
     # Rows: `purge_agent_ownership` refuses a live row, so soft-delete first
     # (idempotent on an already soft-deleted one). The agent's MCP key is in the
     # cascade too; the explicit delete keeps "no key survives" independent of it.
-    db.delete_agent_ownership(agent_name)
+    if not db.delete_agent_ownership(agent_name, expected_id=agent_id):
+        logger.warning("[purge] %s now names another agent; nothing purged (#4889)", agent_name)
+        return PurgeResult(purged=False, audit_id=audit_id)
     db.delete_agent_mcp_api_key(agent_name)
-    purged = bool(db.purge_agent_ownership(agent_name))
+    purged = bool(db.purge_agent_ownership(agent_name, expected_id=agent_id))
 
     volumes_removed = 0
     if purged:
