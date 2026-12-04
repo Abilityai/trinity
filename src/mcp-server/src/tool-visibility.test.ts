@@ -700,6 +700,7 @@ describe("ent#719 human-only tools are listed exactly to the keys their backend 
     close_room: ["user"],
     revoke_agent_delegation: ["user"],
     respond_to_operator_queue: ["user"],
+    set_agent_autonomy: ["user"],
   };
   const KEYS: Record<string, KeyRow> = {
     user: { scope: "user" },
@@ -729,6 +730,7 @@ describe("ent#719 human-only tools are listed exactly to the keys their backend 
     close_room: { room_id: "r-ghost" },
     revoke_agent_delegation: { agent_name: "ghost" },
     respond_to_operator_queue: { item_id: "q-ghost", response: "approve" },
+    set_agent_autonomy: { agent_name: "ghost", enabled: true },
   };
 
   // A fresh install: no agents, rooms or queue items. The agent list is empty,
@@ -789,8 +791,8 @@ describe("ent#719 human-only tools are listed exactly to the keys their backend 
       });
       assert.deepEqual(srv.requests, [], `a ${key} key's refused calls reached the backend: ${srv.requests.join(", ")}`);
     }
-    // 3 interactive tools for the user key; 14 for the agent key; 13 for the system key.
-    assert.equal(refused, 3 + 14 + 13);
+    // 3 interactive tools for the user key; 15 for the agent key; 14 for the system key.
+    assert.equal(refused, 3 + 15 + 14);
   });
 
   it("every policy row that names a human-only rule is listed as that rule says", () => {
@@ -808,8 +810,9 @@ describe("ent#719 human-only tools are listed exactly to the keys their backend 
     // Every tool above but the key read and the three whose rows keep their own
     // kind (close_room `none`, respond_to_operator_queue `in-tool`,
     // revoke_agent_delegation `enforce`); the first test above pins those three.
-    // Plus the five person-only project tools (trinity-enterprise#1322).
-    assert.equal(rows, 15, "the rows naming a human-only rule are not the fifteen this guard expects");
+    // Plus the five person-only project tools (trinity-enterprise#1322), and
+    // set_agent_autonomy (#4902).
+    assert.equal(rows, 16, "the rows naming a human-only rule are not the sixteen this guard expects");
   });
 
   it("each description says who may call it and fits the 2,048-character cap, hidden tools included", async () => {
@@ -818,10 +821,11 @@ describe("ent#719 human-only tools are listed exactly to the keys their backend 
     const { createNeverminedTools } = await import("./tools/nevermined.js");
     const { createRoomTools } = await import("./tools/rooms.js");
     const { createOperatorQueueTools } = await import("./tools/operator_queue.js");
+    const { createScheduleTools } = await import("./tools/schedules.js");
     const base = { getBaseUrl: () => "http://x" } as any;
     const all = [
       createAgentTools(base, true), createSubscriptionTools(base, true), createNeverminedTools(base, true),
-      createRoomTools(base, true), createOperatorQueueTools(base, true),
+      createRoomTools(base, true), createOperatorQueueTools(base, true), createScheduleTools(base, true),
     ].flatMap((group) => Object.values(group) as Array<{ name: string; description: string }>);
     // A room's moderator and a queue item's reader are not "the agent's owner",
     // so those two carry their own caller sentence, and the shared keys sentence.
@@ -846,7 +850,7 @@ describe("ent#719 human-only tools are listed exactly to the keys their backend 
 
   it("fresh install: a user key on an instance with no agents lists its tools and gets a clean 404", async () => {
     const shown = Object.keys(EXPECTED).filter((tool) => EXPECTED[tool].includes("user") && tool !== "get_credential_encryption_key");
-    assert.equal(shown.length, 10);
+    assert.equal(shown.length, 11);
     // Three tools map the backend's 404 to their own answer instead of a tool
     // error; each answer still comes from the backend, never from the tool list.
     const OWN_404: Record<string, RegExp> = {
