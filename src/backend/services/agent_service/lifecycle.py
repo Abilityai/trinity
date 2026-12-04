@@ -828,6 +828,17 @@ async def _git_token_coverage(agent_name: str) -> Optional[bool]:
     return await github_token_provider.coverage(repo)
 
 
+def _app_working_branch(git_config) -> bool:
+    """Is this row a working branch created through the repo-token provider
+    (trinity-enterprise#1279)? Such an agent never gets the platform PAT, so the
+    provider is its only credential. Shared with the recreate matcher."""
+    if git_config is None:
+        return False
+    get = git_config.get if isinstance(git_config, dict) else (
+        lambda k: getattr(git_config, k, None))
+    return bool(get("via_token_provider")) and not get("source_mode")
+
+
 def _apply_git_env_from_db(
     agent_name: str,
     env_vars: dict,
@@ -974,8 +985,11 @@ def _apply_git_env_from_db(
             would_bake_pat=_would_bake,
             has_own_pat=_has_own_pat,
             # trinity-enterprise#1279: no per-agent and no platform PAT, so the
-            # provider is the install's only credential.
-            no_pat_configured=not _resolved_pat,
+            # provider is the install's only credential. An app-created working
+            # branch never gets the platform PAT (below), so for it the provider
+            # is the only credential too, and a repo covered again puts it back
+            # in broker mode.
+            no_pat_configured=not _resolved_pat or _app_working_branch(git_config),
         )
 
     # --- leaving broker mode (trinity-enterprise#1279) ----------------------
@@ -995,7 +1009,7 @@ def _apply_git_env_from_db(
     # unknown coverage keeps the broker (the token route answers at use time,
     # and never with a PAT), and an uncovered repo gets no PAT.
     _working_branch = not _gc("source_mode") and not _has_own_pat
-    _maybe_broker = bool(_gc("via_token_provider")) and (
+    _maybe_broker = _app_working_branch(git_config) and (
         carried_flag or pat_gate == "effective")
     if _working_branch and _maybe_broker and not carried_flag and coverage is None:
         _broker = True

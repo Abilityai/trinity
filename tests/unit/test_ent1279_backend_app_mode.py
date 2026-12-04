@@ -188,6 +188,30 @@ def test_a_working_branch_agent_the_app_did_not_create_keeps_its_pat_leaving_bro
         assert matches is True
 
 
+def test_an_app_created_agent_returns_to_broker_mode_when_its_repo_is_covered_again(no_pat_install):
+    """On an install with a platform PAT, an app-created working branch loses its
+    credential while its repo is uncovered. Once the repo is covered again it is
+    back in broker mode in one start, and the matcher agrees."""
+    no_pat_install["global"] = "ghp_platform"
+    no_pat_install["row"].update(source_mode=False, via_token_provider=True)
+    env = {"GITHUB_REPO": REPO, "GIT_SYNC_ENABLED": "true", FLAG: "1"}
+    env, _ = _start(env, False)
+    assert FLAG not in env and "GITHUB_PAT" not in env
+    assert helpers_mod.check_github_pat_env_matches(_container(**env), "a1", True) is False
+    env, matches = _start(env, True)
+    assert env[FLAG] == "1" and "GITHUB_PAT" not in env and matches is True
+
+
+def test_a_tokenless_agent_the_app_did_not_create_stays_tokenless_when_covered(no_pat_install):
+    """The re-entry rule is for app-created working branches only. A container
+    deliberately given no credential stays that way on a PAT install."""
+    no_pat_install["global"] = "ghp_platform"
+    no_pat_install["row"]["source_mode"] = False
+    env = {"GITHUB_REPO": REPO, "GIT_SYNC_ENABLED": "true"}
+    new, matches = _start(env, True)
+    assert FLAG not in new and "GITHUB_PAT" not in new and matches is True
+
+
 def test_a_per_agent_pat_survives_leaving_broker_mode(no_pat_install):
     no_pat_install["own"] = "ghp_own"
     no_pat_install["row"]["source_mode"] = False
@@ -320,17 +344,17 @@ def test_the_creators_own_token_is_not_subject_to_the_app_selection(monkeypatch)
     assert asyncio.run(crud._create_time_token(REPO, 7)) == ("ghp_mine", "per_user")
 
 
-def test_a_provider_that_reports_no_selection_is_refused(monkeypatch):
+@pytest.mark.parametrize("ladder", [("ghp_platform", "global"), ("", "none")])
+def test_a_provider_that_reports_no_selection_gives_the_pat_ladders_answer(monkeypatch, ladder):
     """Without the installation's repository selection the allowlist cannot be
-    checked, so the create is refused rather than let through."""
+    checked, so the app's token is not used for the create. The create gets the
+    answer the PAT ladder gives with no provider, so an install with a platform
+    PAT creates exactly as before."""
     gtp.register_provider(_Provider(selection=None))
     monkeypatch.setattr(ss, "resolve_github_pat",
-                        lambda agent_name=None, owner_id=None: ("ghp_platform", "global"))
-    with pytest.raises(HTTPException) as raised:
-        asyncio.run(crud._create_time_token(REPO, 7))
-    assert raised.value.status_code == 400
-    assert raised.value.detail["code"] == "GITHUB_APP_SELECTION_UNKNOWN"
-    assert "ghp_platform" not in str(raised.value.detail)
+                        lambda agent_name=None, owner_id=None: ladder)
+    monkeypatch.setattr(crud, "resolve_github_pat", lambda owner_id: ladder)
+    assert asyncio.run(crud._create_time_token(REPO, 7)) == ladder
 
 
 def test_an_app_switched_to_all_repositories_keeps_serving_existing_agents(monkeypatch):
