@@ -10608,6 +10608,49 @@
       "description": "Use-time git token for agent containers: wants_broker truth table; tri-state coverage including a slow provider; the recreate matcher asks for a recreate only when the mode changes; the token route serves the calling agent's own broker-mode container, refuses a person and another agent's key, and never returns a PAT; the real credential helper script against a local HTTP server uses the route first, continues on 204 only, and gives no credential on 503/403/500/unreachable; the gh wrapper fetches per call; startup.sh treats the flag as credentialed with no network call and ignores a stale .env PAT; PAT rotation skips broker containers; AST pin that coverage reaches both env writers and the matcher. Mutation: 12 mutations, each turns a named test red."
     },
     {
+      "file": "unit/test_4892_schedule_trigger_dedup.py",
+      "feature": "#4892",
+      "added": "2026-12-03",
+      "categories": [
+        "scheduler",
+        "unit",
+        "reliability"
+      ],
+      "description": "Scheduler trigger handler: a second trigger after the first run's dispatch (lock released, run still going) answers 409 already_running with that run's execution id and starts nothing; two concurrent triggers start one run; a cron run running/queued blocks; terminal rows and other schedules' runs do not; a held lock names the run holding it; locks released exactly once."
+    },
+    {
+      "file": "unit/test_4892_schedule_name_taken_and_trigger_relay.py",
+      "feature": "#4892",
+      "added": "2026-12-03",
+      "categories": [
+        "backend",
+        "unit",
+        "api"
+      ],
+      "description": "Duplicate schedule names on one agent are refused with 409 schedule_name_taken naming the existing schedule (create and rename; trimmed, case-insensitive; across creators; deleted names free; other agents unaffected; self-rename allowed). Run now relays the scheduler's in-flight execution id as X-Execution-Id with the #4281 detail string unchanged."
+    },
+    {
+      "file": "unit/test_4892_stuck_run_and_cron_overlap.py",
+      "feature": "#4892",
+      "added": "2026-12-03",
+      "categories": [
+        "scheduler",
+        "unit"
+      ],
+      "description": "A run that died without ending stops blocking manual triggers once the backend cleanup sweep has failed it, and the 409 names the run; a cron fire while a manual run of the schedule is in flight is recorded as skipped naming that run instead of starting a second run."
+    },
+    {
+      "file": "unit/test_4890_create_agent_custom_instructions.py",
+      "feature": "#4890",
+      "added": "2026-12-03",
+      "categories": [
+        "backend",
+        "agent-runtime",
+        "unit"
+      ],
+      "description": "#4890: create_agent custom_instructions reach the agent's CLAUDE.md or the call is refused. Through the real _stage_config_files/_build_volume_mounts the text is mounted read-only at /config/custom-instructions.md (none, blank or a stale same-named staged file mounts nothing); through the real create_agent_internal a git-synced github: agent with instructions is refused with 422 CUSTOM_INSTRUCTIONS_NOT_APPLICABLE before any side effect; the real startup.sh block, run in bash, writes them into CLAUDE.md (appended as a section after a template's own), once per workspace, never over a later edit. Reverting the check, the mount or the write turns 6 red."
+    },
+    {
       "file": "unit/test_4620_nightly_without_model.py",
       "feature": "#4620",
       "added": "2026-12-03",

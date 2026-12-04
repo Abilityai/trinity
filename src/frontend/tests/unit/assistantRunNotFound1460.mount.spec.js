@@ -254,7 +254,19 @@ describe('a message that got no answer says why (ent#1460)', () => {
   })
 
   it('only a request that got no answer at all is about the connection', async () => {
-    const said = await sendWith(() => { throw axiosError({ code: 'ERR_NETWORK' }) })
-    expect(said).toBe("Couldn't reach the assistant. Check your connection and try again.")
+    // ent#1463: such a send is tried again a few times first (same turn id); the sentence comes after.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      turnAnswer = () => { throw axiosError({ code: 'ERR_NETWORK' }) }
+      await wrapper.get('[data-testid="assistant-input"]').setValue('run it through the front door')
+      await wrapper.get('[data-testid="assistant-input"]').trigger('keydown', { key: 'Enter' })
+      for (let i = 0; i < 40; i++) {
+        await flushPromises()
+        await vi.advanceTimersByTimeAsync(1000)
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(useAssistantStore().sendError).toBe("Couldn't reach the assistant. Check your connection and try again.")
   })
 })

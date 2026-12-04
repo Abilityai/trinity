@@ -99,11 +99,48 @@ const words = (error, fallback) => {
   return (typeof d === 'string' ? d : d?.message) || fallback
 }
 
+// trinity-enterprise#1463: a first message seconds after setup met the gateway's handshake, was
+// answered in full, and the browser's request got no response at all. Each send now carries a
+// turn id; a send that got no answer is sent again with the same id, and the instance hands over
+// the answer it already gave (not asked again, so not counted again), or says it is still on it.
+const RECOVER_DELAYS_MS = [1000, 2000, 4000, 8000, 15000]
+const RUNNING_POLL_MS = 3000
+const lostOnTheWay = (error) => Boolean(error?.isAxiosError) && !error?.response
+  && !['ECONNABORTED', 'ETIMEDOUT', 'ERR_CANCELED'].includes(error?.code)
+const stillRunning = (error) => error?.response?.status === 409 && detail(error)?.code === 'turn_running'
+function newTurnId() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID()
+  return `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`
+}
+async function postTurn(body) {
+  const until = Date.now() + STEP_TIMEOUT_MS
+  let lost = 0
+  for (;;) {
+    try {
+      return await api.post(`${BASE}/turn`, body, { timeout: STEP_TIMEOUT_MS })
+    } catch (error) {
+      if (lostOnTheWay(error) && lost < RECOVER_DELAYS_MS.length) {
+        await wait(RECOVER_DELAYS_MS[lost++])
+      } else if (stillRunning(error) && Date.now() < until) {
+        await wait(RUNNING_POLL_MS)
+      } else {
+        throw error
+      }
+    }
+  }
+}
+
 // trinity-enterprise#1460: why a turn got no answer, when the answer carries no words of its own.
 // Only a request that got no answer at all is about the connection.
 const TIMED_OUT = new Set([408, 504, 522, 524])
 const STEP_MINUTES = Math.floor(STEP_TIMEOUT_MS / 60000)
 function turnWords(error) {
+  // trinity-enterprise#1463: postTurn only lets a `turn_running` through once it has stopped
+  // waiting, so the 409's own words ("the answer will show here") would be untrue by now.
+  if (stillRunning(error)) {
+    return 'Trinity is still working on that message, and this panel stopped waiting for it. '
+      + 'Wait a minute, then ask what it did. Sending it again counts as a new message.'
+  }
   const d = detail(error)
   const own = typeof d === 'string' ? d : d?.message
   if (own) return own
@@ -560,14 +597,15 @@ export const useAssistantStore = defineStore('assistant', {
         // ent#1409: the assistant knows where the company brain stands, from the instance.
         // Never more than a short wait: a slow brain leaves the turn without it.
         const brainState = brainContext(await this.brainForTurn())
-        let { data } = await api.post(`${BASE}/turn`, {
+        let { data } = await postTurn({
+          turn_id: newTurnId(),
           conversation_id: this.conversationId,
           message: clicked.length ? `${clicked.join('\n')}\n${message}` : message,
           context: { ...buildContext(route, fleet.filter((a) => !this.outOfSight(fleet).has(a.name))), ...(said ? { said } : {}), ...setupSteps(),
             // trinity-enterprise#1355: the assistant leads this session and follows its script for it.
             ...(firstSession ? { first_session: true } : {}), ...(brainState ? { brain: brainState } : {}) },
           counted,
-        }, { timeout: STEP_TIMEOUT_MS })
+        })
         reached = true
 
         for (let step = 0; data.status === 'working' && step < MAX_STEPS; step++) {
