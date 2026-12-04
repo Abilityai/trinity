@@ -622,7 +622,17 @@ class AgentOperations(
         with get_engine().connect() as conn:
             return [row[0] for row in conn.execute(stmt)]
 
-    def delete_agent_ownership(self, agent_name: str) -> bool:
+    def get_agent_row_id(self, agent_name: str) -> Optional[int]:
+        """The ownership row's own id for the row that holds ``agent_name``
+        (live or soft-deleted), or None. A name can pass to another agent
+        (#4889: a deleted agent's name is reused); the id never does, so an
+        action that must hit ONE agent captures this and passes it on."""
+        with get_engine().connect() as conn:
+            return conn.execute(
+                select(agent_ownership.c.id).where(agent_ownership.c.agent_name == agent_name)
+            ).scalar()
+
+    def delete_agent_ownership(self, agent_name: str, *, expected_id: Optional[int] = None) -> bool:
         """Soft-delete the agent ownership row (Issue #834 Phase 1a).
 
         Marks `deleted_at = NOW`. Child rows (sharing, access requests,
@@ -638,13 +648,12 @@ class AgentOperations(
         from utils.helpers import utc_now_iso
 
         with get_engine().begin() as conn:
+            where = [agent_ownership.c.agent_name == agent_name,
+                     agent_ownership.c.deleted_at.is_(None)]
+            if expected_id is not None:  # #4889: this agent, not whoever holds the name now
+                where.append(agent_ownership.c.id == expected_id)
             result = conn.execute(
-                update(agent_ownership)
-                .where(
-                    agent_ownership.c.agent_name == agent_name,
-                    agent_ownership.c.deleted_at.is_(None),
-                )
-                .values(deleted_at=utc_now_iso())
+                update(agent_ownership).where(*where).values(deleted_at=utc_now_iso())
             )
             if result.rowcount > 0:
                 # #1745: revoke the agent's credentials in the SAME transaction.
@@ -659,11 +668,11 @@ class AgentOperations(
                 self._deactivate_agent_keys_in_txn(conn, agent_name, active=False)
                 return True
             # rowcount==0 — either already soft-deleted or doesn't exist
-            row = conn.execute(
-                select(agent_ownership.c.agent_name).where(
-                    agent_ownership.c.agent_name == agent_name
-                )
-            ).first()
+            # (or, with `expected_id`, the name now belongs to another row)
+            where = [agent_ownership.c.agent_name == agent_name]
+            if expected_id is not None:
+                where.append(agent_ownership.c.id == expected_id)
+            row = conn.execute(select(agent_ownership.c.agent_name).where(*where)).first()
             return row is not None
 
     def find_soft_deleted_agents_past_retention(
@@ -766,7 +775,7 @@ class AgentOperations(
         with get_engine().connect() as conn:
             return [dict(row) for row in conn.execute(stmt).mappings()]
 
-    def purge_agent_ownership(self, agent_name: str) -> bool:
+    def purge_agent_ownership(self, agent_name: str, *, expected_id: Optional[int] = None) -> bool:
         """Hard-delete a soft-deleted agent (#834): runs #816 cascade_delete
         on child tables then removes the agent_ownership row itself.
 
@@ -777,10 +786,14 @@ class AgentOperations(
         from db.agent_cleanup import cascade_delete
 
         with get_engine().begin() as conn:
+            where = [agent_ownership.c.agent_name == agent_name]
+            if expected_id is not None:
+                # #4889: purge THIS agent; if its name now belongs to another
+                # row (a new agent took a deleted agent's name), purge nothing.
+                # Row-locked, so a move off the name cannot commit in between.
+                where.append(agent_ownership.c.id == expected_id)
             row = conn.execute(
-                select(agent_ownership.c.deleted_at).where(
-                    agent_ownership.c.agent_name == agent_name
-                )
+                select(agent_ownership.c.deleted_at).where(*where).with_for_update()
             ).mappings().first()
             if not row:
                 return False
@@ -791,11 +804,7 @@ class AgentOperations(
             # cascade_delete() runs SQLAlchemy Core deletes; hand it this
             # Connection so its deletes run inside this same transaction (#300).
             cascade_delete(conn, agent_name)
-            result = conn.execute(
-                delete(agent_ownership).where(
-                    agent_ownership.c.agent_name == agent_name
-                )
-            )
+            result = conn.execute(delete(agent_ownership).where(*where))
             return result.rowcount > 0
 
     def can_user_access_agent(self, username: str, agent_name: str) -> bool:

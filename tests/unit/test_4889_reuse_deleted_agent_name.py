@@ -654,3 +654,63 @@ class TestDeployLocal:
         assert "reserved by an agent you cannot manage" in exc.value.detail
         assert world.volumes.vols[f"agent-{NAME}-workspace"][1] == {"CLAUDE.md", "bobs-work.md"}
         assert db.get_name_holder(NAME)["deleted_at"] is not None
+
+
+# ===========================================================================
+# Purge acts on the agent's identity, never on whoever holds its name now
+# ===========================================================================
+
+class TestPurgeIdentity:
+    def _race(self, world, monkeypatch):
+        """Purge NAME; right after it captures the agent's identity (at its
+        audit write), the deleted agent is moved to an archive name and a NEW
+        agent takes NAME — the window a reused name opens."""
+        from services import docker_service, platform_audit_service as pas
+        from services.agent_service import purge as purge_mod
+
+        removed = []
+
+        async def _log(**_k):
+            assert db.move_deleted_agent_to(NAME, f"{NAME}-deleted-x")
+            world.seed_agent(NAME, owner=W.BOB)
+            return "audit-1"
+
+        async def _remove(container, force=False):
+            removed.append(container)
+
+        async def _noop(*_a, **_k):
+            return None
+
+        monkeypatch.setattr(pas.platform_audit_service, "log", _log)
+        monkeypatch.setattr(docker_service, "get_agent_container",
+                            lambda n: f"container:{n}")
+        monkeypatch.setattr(docker_utils, "container_remove", _remove)
+        monkeypatch.setattr(docker_utils, "container_stop", _noop)
+        monkeypatch.setattr(docker_utils, "remove_agent_volumes", _noop)
+        return asyncio.run(purge_mod.purge_agent_now(NAME, actor=None)), removed
+
+    def test_a_purge_never_removes_a_new_agent_that_took_the_name(self, world, monkeypatch):
+        _deleted(world)
+        res, removed = self._race(world, monkeypatch)
+        assert res.purged is False
+        holder = db.get_name_holder(NAME)
+        assert holder is not None and holder["deleted_at"] is None  # the new agent lives
+        assert holder["owner_username"] == W.BOB
+        assert removed == []  # its container was not touched
+        assert db.get_name_holder(f"{NAME}-deleted-x") is not None  # the archive is kept too
+
+    def test_a_purge_with_no_race_still_purges_the_agent(self, world, monkeypatch):
+        from services import platform_audit_service as pas
+        from services.agent_service import purge as purge_mod
+
+        async def _log(**_k):
+            return "audit-2"
+
+        async def _noop(*_a, **_k):
+            return 0
+
+        _deleted(world)
+        monkeypatch.setattr(pas.platform_audit_service, "log", _log)
+        monkeypatch.setattr(docker_utils, "remove_agent_volumes", _noop)
+        res = asyncio.run(purge_mod.purge_agent_now(NAME, actor=None))
+        assert res.purged is True and db.get_name_holder(NAME) is None

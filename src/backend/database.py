@@ -1233,8 +1233,11 @@ class DatabaseManager:
     def count_non_system_agents(self) -> int:
         return self._agent_ops.count_non_system_agents()
 
-    def delete_agent_ownership(self, agent_name: str):
-        return self._agent_ops.delete_agent_ownership(agent_name)
+    def delete_agent_ownership(self, agent_name: str, *, expected_id=None):
+        return self._agent_ops.delete_agent_ownership(agent_name, expected_id=expected_id)
+
+    def get_agent_row_id(self, agent_name: str):
+        return self._agent_ops.get_agent_row_id(agent_name)
 
     def deactivate_agent_mcp_keys(self, agent_name: str) -> int:
         """Deactivate an agent's agent/connector-scoped MCP keys (#1811)."""
@@ -1252,8 +1255,8 @@ class DatabaseManager:
         """ent#591: live agents another agent created (the bound's impact read)."""
         return self._agent_ops.list_agent_created_agent_names()
 
-    def purge_agent_ownership(self, agent_name: str):
-        return self._agent_ops.purge_agent_ownership(agent_name)
+    def purge_agent_ownership(self, agent_name: str, *, expected_id=None):
+        return self._agent_ops.purge_agent_ownership(agent_name, expected_id=expected_id)
 
     def find_soft_deleted_agents_past_retention(self, retention_days: int, limit: int = 5000):
         return self._agent_ops.find_soft_deleted_agents_past_retention(retention_days, limit)
