@@ -373,7 +373,53 @@ async def _remove_volume_named(vol_name: str) -> None:
     await volume_remove(vol, force=True)
 
 
-async def free_deleted_name(claim: NameClaim, user: User) -> str:
+# One lock per name across the whole copy / move / remove (trinity-pm ruling
+# on kSKnTBDudZa_uxGXDOMJ7Q): two creates of one deleted name never interleave,
+# so one request's copy container never mounts originals the other is
+# removing (Docker would recreate them empty and unlabelled). It fails CLOSED:
+# moving another agent's data without exclusion is the one thing this path
+# must never do, and Redis is mandatory on every install.
+_NAME_LOCK_TTL_S = 3600
+
+
+def _name_lock_client():
+    """The Redis client for the per-name lock (a module seam tests patch)."""
+    try:
+        from routers.auth import get_redis_client
+        return get_redis_client()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _acquire_name_lock(name: str):
+    from redis_breaker_util import SingleFlightLock
+
+    lock = SingleFlightLock(f"agent:name_free:{name}", _NAME_LOCK_TTL_S,
+                            client=_name_lock_client())
+    if not lock.acquire():
+        raise HTTPException(status_code=409, detail=(
+            f"The name '{name}' is being freed by another request. Retry in a moment."))
+    if not lock.held:
+        raise HTTPException(status_code=503, detail=(
+            f"The name '{name}' cannot be freed right now (the lock service is "
+            "unavailable); nothing was changed. Retry in a moment."))
+    return lock
+
+
+async def free_deleted_name(claim: NameClaim, user: User) -> Optional[str]:
+    """`_free_deleted_name_locked` under the per-name lock. Returns the
+    archive name, or None when the name was already free by the time the lock
+    was held (another request moved the deleted agent first)."""
+    if not claim.reusable:
+        raise claim.http_error()
+    lock = _acquire_name_lock(claim.name)
+    try:
+        return await _free_deleted_name_locked(claim, user)
+    finally:
+        lock.release_if_owned()
+
+
+async def _free_deleted_name_locked(claim: NameClaim, user: User) -> Optional[str]:
     """Move the deleted agent holding `claim.name` to an archive name, so the
     name can be used again (#4889 ruling 1). Returns the archive name.
 
@@ -389,6 +435,8 @@ async def free_deleted_name(claim: NameClaim, user: User) -> str:
     name = claim.name
     # Re-classify, with the volume probe: the plan's answer may be stale.
     fresh = await probe_reuse(await asyncio.to_thread(classify_name, name, user))
+    if fresh.kind == "free":
+        return None
     if not fresh.reusable:
         raise fresh.http_error()
     if await asyncio.to_thread(db.get_volume_base_holder, name) is not None:

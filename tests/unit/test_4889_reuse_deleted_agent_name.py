@@ -109,6 +109,10 @@ def world(db_backend, monkeypatch, tmp_path):
     w = W.make_world(monkeypatch, tmp_path)
     w.volumes = FakeVolumes()
     w.volumes.install(monkeypatch)
+    import fakeredis
+
+    w.redis = fakeredis.FakeRedis()
+    monkeypatch.setattr(name_claims, "_name_lock_client", lambda: w.redis, raising=False)
     return w
 
 
@@ -255,6 +259,47 @@ class TestFreeDeletedName:
         asyncio.run(name_claims.free_deleted_name(_claim(world, W.ALICE), world.user(W.ALICE)))
         assert world.volumes.images == [deploy_mod._PREPOP_IMAGE] * 2
         assert ":" in deploy_mod._PREPOP_IMAGE and not deploy_mod._PREPOP_IMAGE.endswith(":latest")
+
+    def test_a_second_request_for_the_same_name_waits_out_the_first(self, world):
+        """One lock per name: while another request holds it, nothing is
+        copied, moved or removed, and the refusal says retry."""
+        _deleted(world)
+        world.redis.set(f"agent:name_free:{NAME}", "other-request")
+        before = dict(world.volumes.vols)
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(name_claims.free_deleted_name(_claim(world, W.ALICE), world.user(W.ALICE)))
+        assert exc.value.status_code == 409 and "being freed by another request" in exc.value.detail
+        assert world.volumes.vols == before and world.volumes.images == []
+        assert db.get_name_holder(NAME)["deleted_at"] is not None
+
+    def test_no_lock_service_means_nothing_moves(self, world, monkeypatch):
+        _deleted(world)
+        monkeypatch.setattr(name_claims, "_name_lock_client", lambda: None)
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(name_claims.free_deleted_name(_claim(world, W.ALICE), world.user(W.ALICE)))
+        assert exc.value.status_code == 503 and "nothing was changed" in exc.value.detail
+        assert world.volumes.images == [] and db.get_name_holder(NAME)["deleted_at"] is not None
+
+    def test_the_later_of_two_requests_finds_the_name_already_free(self, world, monkeypatch):
+        """Serialized, the second request re-reads under the lock: the first
+        already moved the deleted agent, so there is nothing left to move and
+        exactly one archive exists. The lock is released after each."""
+        import redis_breaker_util
+
+        def _release(lock):  # the compare-and-delete script (fakeredis has no Lua here)
+            if lock.held and world.redis.get(lock._key) == lock.token.encode():
+                world.redis.delete(lock._key)
+
+        monkeypatch.setattr(redis_breaker_util.SingleFlightLock, "release_if_owned", _release)
+        _deleted(world)
+        stale = _claim(world, W.ALICE)
+        first = asyncio.run(name_claims.free_deleted_name(stale, world.user(W.ALICE)))
+        assert first and world.redis.get(f"agent:name_free:{NAME}") is None
+        copies = list(world.volumes.images)
+        assert asyncio.run(name_claims.free_deleted_name(stale, world.user(W.ALICE))) is None
+        assert world.volumes.images == copies
+        assert [r["agent_name"] for r in db.list_soft_deleted_agents()
+                if r["agent_name"].startswith(f"{NAME}-deleted-")] == [first]
 
     def test_a_failed_copy_changes_nothing(self, world):
         _deleted(world, volumes=("workspace", "public"))
