@@ -713,14 +713,17 @@ runs or reads with no tool call is refused by name on every turn, before
 OpenCode starts, with the owner's fix in the message: a command's shell line
 (``!`…` ``, looked for in the template, the arguments and the text OpenCode
 builds from both; written ``! `cmd` `` it is text), a file a command names
-with `@` (read by the read tool's code, so no output scanner), a command whose
+with `@` (read by the read tool's code, so no output scanner; the name is
+resolved as OpenCode resolves it: `~/` from the home folder, anything else
+from the worktree, which is the git repository's top folder or `/` outside
+one; a folder is listed by name, not read, and runs), a command whose
 name has a colon (an MCP server's prompt `<server>:<prompt>` replaces its text
 after the check), a workspace `instructions` entry other than `AGENTS.md`,
 `CLAUDE.md` and `CONTEXT.md` (each is read or fetched into the system prompt),
 and a `{file:…}` substitution in a workspace config (the file's text goes into
 a prompt or a description). The bridge refuses a `task` call whose prompt
 names a file with `@`, which OpenCode would read into the subagent the same
-way. The top layer pins the shell program (`/bin/bash`), so neither a
+way (resolved from the worktree the plugin passes). The top layer pins the shell program (`/bin/bash`), so neither a
 workspace `shell` nor `$SHELL` picks the program that runs a checked command.
 Stated limits: a workspace MCP server starts its own program (as on every
 runtime), and OpenCode exports traces to an endpoint the agent's `.env` sets.

@@ -99,7 +99,8 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
   or custom tool, front matter that is not YAML or JSON, a signed-in account, a
   resumed session that stores allow rules, and, on every turn, what OpenCode
   would run or read with no tool call and so no hook: a command's shell line,
-  a file it names with `@`, a colon in its name, a workspace `instructions`
+  a file it names with `@` (from the worktree: the git repository's top
+  folder, or `/` outside one; a folder is only listed and runs), a colon in its name, a workspace `instructions`
   entry other than `AGENTS.md` / `CLAUDE.md` / `CONTEXT.md`, a `{file:…}`
   substitution). The top layer also pins the shell program (`TURN_SHELL`,
   `/bin/bash`), so neither a workspace `shell` nor `$SHELL` picks the program
