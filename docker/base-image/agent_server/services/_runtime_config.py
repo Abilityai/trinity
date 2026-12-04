@@ -24,6 +24,15 @@ _DEFAULT_MAX_TURNS_CHAT = 200
 _DEFAULT_MAX_TURNS_TASK = 200
 _DEFAULT_EXECUTION_TIMEOUT_SEC = 1800  # GUARD-003 (#313): 30 min wall clock for chat
 
+# trinity-enterprise#1492: skill and command shell lines off on every Claude
+# turn. The root-owned drop-in `managed-settings.d/55-skill-shell.json` is the
+# main layer. Claude Code skips every managed file while it holds a
+# server-managed settings payload (trinity-enterprise#1176), so each spawn also
+# passes the key as command-line settings, which rank above the agent-writable
+# user, project and local settings files. Both were checked on 2.1.322 with no
+# network (tests/unit/test_ent1492_skill_shell_off.py).
+SKILL_SHELL_OFF_ARGS = ("--settings", json.dumps({"disableSkillShellExecution": True}))
+
 
 def _load_guardrails() -> dict:
     """Load guardrails config, falling back to baseline, then {}."""

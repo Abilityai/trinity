@@ -41,6 +41,7 @@ from ._runtime_config import (
     _DEFAULT_MAX_TURNS_TASK,
     _load_guardrails,
     merged_disallowed_tools,
+    SKILL_SHELL_OFF_ARGS,
 )
 from .execution_env import build_execution_env, auth_override_env_layers, auto_memory_env_layer
 from . import managed_hooks
@@ -786,6 +787,8 @@ def _setup_headless_command(
 
     # Build command - NO --continue flag (stateless) unless resuming
     cmd = ["claude", "--print", "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions"]
+    # ent#1492: skill shell lines off even when the managed files are skipped.
+    cmd.extend(SKILL_SHELL_OFF_ARGS)
 
     # Add --resume if resuming a previous session (EXEC-023)
     # #678: track the JSONL filename UUID so recovery can fall back to it

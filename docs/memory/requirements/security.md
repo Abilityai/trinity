@@ -958,6 +958,7 @@
   - `/opt/trinity/hooks/output-scanner.py` — Post-execution credential leak detection
   - `agent_server/guardrail_events.py` — the forwarder (28.2.2)
   - `/etc/claude-code/managed-settings.json` — Hook registration (baked into Dockerfile, root:root 0444 in a root-owned 0755 dir)
+  - `/etc/claude-code/managed-settings.d/55-skill-shell.json` + `--settings` on each spawn — skill and command shell lines off, since no hook sees them (28.2.3, trinity-enterprise#1492)
   - `/opt/trinity/hooks/skill-gate.py` + `_skill_gate.py` — the gated-skill check (§26.13, trinity-enterprise#752) on `Skill` and on `Agent`/`Task` skill preloads; registered by its own drop-in `/etc/claude-code/managed-settings.d/50-skill-gate.json` (root:root 0444, dir 0755, exec form). It fails closed only on an agent the platform marked as gated, the opposite direction from `read-only-guard.py`.
 
 #### 28.2.1 Registration is out of the agent's write reach (ent#345)
@@ -1059,6 +1060,15 @@
 - **Fails open everywhere**: a spool write failure is swallowed, as before; no forwarder error reaches a tool call, a turn or an execution.
 - **Loss window, stated**: records still in the spool at a stop or recreate are lost. There is no shutdown flush to rely on: PID 1 is `/bin/bash /app/startup.sh`, which has no SIGTERM handler, so `docker stop` waits out its timeout and kills the agent server without running its shutdown handlers. The window is the delivery bound above (about 2 s of appends), plus anything queued while the platform was unreachable.
 - **Authenticity, stated**: the spool (`/logs`) and the forwarder (`/app`) are both writable by the agent, so events are **agent-reported**. An agent acting deliberately can suppress or forge its own. This is observability for honest agents and misconfigurations, not a tamper-proof audit trail; Docker isolation and credential confinement stay the boundary (§28.4).
+
+#### 28.2.3 Skill and command shell lines are off (trinity-enterprise#1492)
+- **Status**: ✅ Implemented (2026-12-04). Claude Code only.
+- **The gap**: a skill or command body's `` !`cmd` `` lines and ```` ```! ```` blocks run while Claude Code loads it, before the model sees the text, for a typed `/name` and a model `Skill` call alike. They pass only the CLI's permission check (opened by `--dangerously-skip-permissions`) and fire no `PreToolUse`/`PostToolUse` hook, so 28.2's "hooks fire on every tool call" never covered them: the Bash deny-list (and `gated_bash_deny`), the turn-tier rule and the output scanner were all skipped, and the agent can write its own `.claude/skills/`.
+- **Requirement**: no shell line from a user, project, plugin or synced skill or command runs on a Claude Code agent, and nothing the agent can write turns them back on.
+- **Implementation**: `disableSkillShellExecution: true` in its own root-owned `0444` drop-in, `/etc/claude-code/managed-settings.d/55-skill-shell.json` (the CLI reads the policy value first and only `true` counts, so `false` in a user, project or local settings file changes nothing), and the same key passed as `--settings` on every chat and task spawn (`_runtime_config.SKILL_SHELL_OFF_ARGS`), which holds while a server-managed payload makes the CLI skip the managed files (trinity-enterprise#1176). Each line becomes `[shell command execution disabled by policy]` and the skill still loads.
+- **Verified**: on the pinned 2.1.322 with no network and `false` in all three agent-writable settings files: lines ran with no setting; none ran with the drop-in, or with `--settings` with or without a cached server-managed payload; with that payload the drop-in alone did not hold.
+- **Limits, stated**: Claude Code's bundled skills and built-in commands (`/commit`, `/pr`, `/security-review`) still run their fixed git commands at load with no hook; managed skills are exempt (Trinity ships none). `PreSkillShellCommand` (Claude Code 2.1.332+) is the later second layer for the built-ins; it is not on the pinned CLI.
+- **Tests**: `tests/unit/test_ent1492_skill_shell_off.py`.
 
 ### 28.3 CLI Budget & Scope Controls (GUARD-003)
 - **Status**: 🚧 Partially Implemented — `--max-turns` + `--disallowedTools` shipped in #140; chat-mode wall-clock timeout tracked in #313
