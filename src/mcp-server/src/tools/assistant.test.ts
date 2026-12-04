@@ -276,7 +276,8 @@ describe("ent#1489 a working answer says where the turn is", () => {
   it("a finished turn carries no activity", async () => {
     const { t } = tools([
       { status: "working", conversation_id: "c1", text: "", activity: STEP2 },
-      { status: "final", conversation_id: "c1", text: "Built Content desk." },
+      // The instance may still send its last activity line with the final answer: it is not handed back.
+      { status: "final", conversation_id: "c1", text: "Built Content desk.", activity: STEP2 },
     ]);
     const out = JSON.parse(await t.execute({ message: "build it" }, {}));
     assert.equal(out.status, "final");
