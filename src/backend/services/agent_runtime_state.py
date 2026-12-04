@@ -171,6 +171,13 @@ EXEMPT_KEYSPACES: Dict[str, str] = {
         "the rotation itself replaces the container, so a lifecycle clear on the "
         "start path could fire against its own in-flight operation."
     ),
+    "agent:name_free:": (
+        "Single-flight per-name lock (#4889) that expires on its own after one "
+        "hour and covers only the copy, move and remove steps that free a "
+        "deleted agent's name for reuse. Clearing it on a lifecycle event would "
+        "admit a second request to move the same data concurrently — the one "
+        "thing that path must never do."
+    ),
 }
 
 
