@@ -10672,6 +10672,17 @@
         "unit"
       ],
       "description": "#4890: create_agent custom_instructions reach the agent's CLAUDE.md or the call is refused. Through the real _stage_config_files/_build_volume_mounts the text is mounted read-only at /config/custom-instructions.md (none, blank or a stale same-named staged file mounts nothing); through the real create_agent_internal a git-synced github: agent with instructions is refused with 422 CUSTOM_INSTRUCTIONS_NOT_APPLICABLE before any side effect; the real startup.sh block, run in bash, writes them into CLAUDE.md (appended as a section after a template's own), once per workspace, never over a later edit. Reverting the check, the mount or the write turns 6 red."
+    },
+    {
+      "file": "unit/test_4620_nightly_without_model.py",
+      "feature": "#4620",
+      "added": "2026-12-03",
+      "categories": [
+        "ci",
+        "unit",
+        "reliability"
+      ],
+      "description": "#4620: dev-nightly's live job reports absolute failures, so it boots its stack with no provider credential and leaves out what cannot pass there. The job's -m expression is evaluated by pytest's own parser: a requires_model test is not run (alone or beside another marker), everything else and the slow-tier exclusion are unchanged, and the marker named is the one the provider preflight keys on. The .env the suite step boots from (.env.example plus the lines the step appends) carries no model credential by start.sh's own pattern, every line of the step that touches .env is one the reading understands, and no provider credential is named anywhere in the live job or the workflow's env under any spelling (export, GITHUB_ENV, an unquoted echo, a secrets reference, another step), so a keyed journey skips with its audited reason and does not run against a placeholder key."
     }
   ]
 }

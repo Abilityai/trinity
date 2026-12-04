@@ -33,6 +33,11 @@ VALID_TOKEN = "sk-ant-oat01-test-access-token-12345"
 
 INVALID_TOKEN = "invalid-token-no-prefix"
 
+# Query parameter of POST /api/subscriptions: register the subscription and
+# move no existing agent onto it. Without it, the first subscription an
+# instance with no Claude credential ever sees takes every waiting agent.
+REGISTER_ONLY = {"connect_agents": "false"}
+
 
 # =============================================================================
 # Subscription CRUD Tests (SMOKE)
@@ -410,11 +415,17 @@ class TestCredentialInjection:
         created_agent
     ):
         """Assigning subscription to running agent triggers injection."""
-        # Create subscription
+        # Create subscription. Register only: on an instance that holds no
+        # Claude credential yet, a plain registration is its first credential
+        # and the platform moves every agent still waiting for one onto it at
+        # once, this module's agent included. The assignment below would then
+        # be subscription to subscription (a token pushed in place) and no
+        # longer the first assignment this test is about.
         sub_name = f"test-sub-inject-{uuid.uuid4().hex[:8]}"
         response = api_client.post(
             "/api/subscriptions",
-            json={"name": sub_name, "token": VALID_TOKEN}
+            json={"name": sub_name, "token": VALID_TOKEN},
+            params=REGISTER_ONLY,
         )
         sub_id = response.json()["id"]
 
@@ -489,10 +500,17 @@ class TestSubscriptionAutoAssign:
     """#74: Auto-assign subscription to new agents via round-robin."""
 
     def _create_subscription(self, api_client, name, token=VALID_TOKEN):
-        """Helper to create a subscription and return its id."""
+        """Helper to create a subscription and return its id.
+
+        Register only. These tests are about where a NEW agent goes, and they
+        start from subscriptions that hold no agent. On an instance with no
+        Claude credential yet, a plain registration would hand the first
+        subscription every agent still waiting for one, and the others none.
+        """
         response = api_client.post(
             "/api/subscriptions",
-            json={"name": name, "token": token, "subscription_type": "max"}
+            json={"name": name, "token": token, "subscription_type": "max"},
+            params=REGISTER_ONLY,
         )
         assert_status(response, 200)
         return response.json()["id"]

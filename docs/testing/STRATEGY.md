@@ -79,7 +79,7 @@ dev-methodology plugin). Read it as a runbook, not as coverage: its
 | Lane | Trigger | What it runs | Tests live in |
 |---|---|---|---|
 | `backend-unit-test.yml` | every PR to `dev`/`main`; pushes to both | **Tier 1** (#2945): `cd tests && pytest unit/` under one pytest-randomly seed on the merge commit, diffed against the **cached** base JUnit that the base SHA's own push run uploaded (an inline base run only when that artifact is missing); the **regression diff** of failing ids is the signal, and a missing side fails closed. On a push the absolute run compares against the committed baseline and publishes the JUnit the PRs read | `tests/unit/` — the per-PR island (`pytest.ini` sets `norecursedirs = ..`) |
-| `dev-nightly.yml` | 05:00 UTC on `dev` itself (**Tier 3**, #2945; the cron registers at the next release cut) | the three-seed pytest-randomly matrix of `tests/unit/` against the committed baseline, and the live-instance suite (everything under `tests/` except `unit/`) against a stack booted from `dev`; a red night opens `dev-nightly red` and every night posts one Slack message | `tests/unit/`, `tests/` root and its sibling directories |
+| `dev-nightly.yml` | 05:00 UTC on `dev` itself (**Tier 3**, #2945; the cron registers at the next release cut) | the three-seed pytest-randomly matrix of `tests/unit/` against the committed baseline, and the live-instance suite (everything under `tests/` except `unit/`, without the `requires_model` tests) against a stack booted from `dev` that holds no provider credential (#4620); a red night opens `dev-nightly red` and every night posts one Slack message | `tests/unit/`, `tests/` root and its sibling directories |
 | `backend-unit-nightly.yml` | 06:00 UTC | the same three-seed diff over every open same-repo PR's merge commit (fork PRs skipped with a warning, #3103); a sticky comment on a PR that introduces failures | `tests/unit/` |
 | `journey-smoke.yml` | every PR to `dev` — deliberately no path filter, so a docs-only PR pays the boot too — and every push to `dev` (**Tier 2**, #2945, folded into the `dev-ci` status by `dev-ci-status.yml`) | boots the stack from the PR's own tree and runs the credential-free lifecycle journey; 30-minute budget, and a timeout is a failure, never a pass | `tests/journeys/` |
 | `journey-impact.yml` | every PR to `dev`/`main` (open, edit, sync, reopen) | validates the `Journey Impact:` line on the PR and on any epic it references; `new:` without a skeleton in the diff fails, and so does a bare `none` | PR and epic templates |
@@ -276,5 +276,9 @@ file does not name, or when a live file still points at a retired path.
   [tests/README.md](../../tests/README.md#where-does-a-new-test-go-1895).
 - Property-based coverage is partial (#1771); the chaos and load layers are
   unbuilt.
+- The tests that need a real model turn (`requires_model`, and the journeys
+  that need a provider key) have no nightly verdict on `dev`: the live job of
+  `dev-nightly.yml` holds no provider credential (#4620), and the keyed lane
+  that would run them is not built (#3373).
 - How many promises have a green harness is a report-time number: read
   [JOURNEYS.md](JOURNEYS.md), never this file.
