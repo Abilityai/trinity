@@ -165,13 +165,27 @@ def test_a_pull_only_agent_leaving_broker_mode_gets_the_platform_pat(no_pat_inst
 
 def test_a_working_branch_agent_leaving_broker_mode_gets_no_platform_pat(no_pat_install):
     """The platform PAT is the install-wide credential the ent#162 rule keeps
-    off working branches. The agent comes up without a credential."""
+    off working branches. An agent created through the app comes up without a
+    credential."""
     no_pat_install["global"] = "ghp_platform"
-    no_pat_install["row"]["source_mode"] = False
+    no_pat_install["row"].update(source_mode=False, via_token_provider=True)
     env = {"GITHUB_REPO": REPO, "GIT_SYNC_ENABLED": "true", FLAG: "1"}
     new, matches = _start(env, False)
     assert FLAG not in new and "GITHUB_PAT" not in new
     assert matches is True
+
+
+def test_a_working_branch_agent_the_app_did_not_create_keeps_its_pat_leaving_broker_mode(no_pat_install):
+    """Legacy, `/git/initialize` and platform-PAT working branches got the broker
+    flag only because their repo was covered. When it stops being covered they
+    go back to the platform PAT, on this start and every later one."""
+    no_pat_install["global"] = "ghp_platform"
+    no_pat_install["row"]["source_mode"] = False
+    env = {"GITHUB_REPO": REPO, "GIT_SYNC_ENABLED": "true", FLAG: "1"}
+    for _ in range(2):
+        env, matches = _start(env, False)
+        assert FLAG not in env and env["GITHUB_PAT"] == "ghp_platform"
+        assert matches is True
 
 
 def test_a_per_agent_pat_survives_leaving_broker_mode(no_pat_install):
@@ -306,10 +320,17 @@ def test_the_creators_own_token_is_not_subject_to_the_app_selection(monkeypatch)
     assert asyncio.run(crud._create_time_token(REPO, 7)) == ("ghp_mine", "per_user")
 
 
-def test_a_provider_that_reports_no_selection_is_accepted(monkeypatch):
+def test_a_provider_that_reports_no_selection_is_refused(monkeypatch):
+    """Without the installation's repository selection the allowlist cannot be
+    checked, so the create is refused rather than let through."""
     gtp.register_provider(_Provider(selection=None))
-    monkeypatch.setattr(ss, "resolve_github_pat", lambda agent_name=None, owner_id=None: ("", "none"))
-    assert asyncio.run(crud._create_time_token(REPO, 7)) == (APP_TOKEN, "app")
+    monkeypatch.setattr(ss, "resolve_github_pat",
+                        lambda agent_name=None, owner_id=None: ("ghp_platform", "global"))
+    with pytest.raises(HTTPException) as raised:
+        asyncio.run(crud._create_time_token(REPO, 7))
+    assert raised.value.status_code == 400
+    assert raised.value.detail["code"] == "GITHUB_APP_SELECTION_UNKNOWN"
+    assert "ghp_platform" not in str(raised.value.detail)
 
 
 def test_an_app_switched_to_all_repositories_keeps_serving_existing_agents(monkeypatch):
@@ -407,7 +428,8 @@ def test_a_failed_write_check_does_not_claim_the_app_is_read_only(monkeypatch, p
 def test_the_write_check_is_bounded(monkeypatch):
     class _Slow(_Provider):
         async def token_for_repo(self, repo, permissions=None):
-            await asyncio.sleep(5)
+            await asyncio.sleep(0.5)
+            return await super().token_for_repo(repo, permissions)
 
     gtp.register_provider(_Slow())
     monkeypatch.setattr(crud, "_APP_TOKEN_TIMEOUT", 0.05)

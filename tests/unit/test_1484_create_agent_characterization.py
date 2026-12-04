@@ -1686,6 +1686,9 @@ async def test_ent705_agent_default_on_the_creators_own_repo_gets_the_trio(crud_
     assert env["GIT_WORKING_BRANCH"] == "main"  # the harness's reserved branch
     assert env["GIT_SYNC_AUTO"] == "true"
     ctx["db"].set_git_auto_sync_enabled.assert_called_once_with("gc-agent", True)
+    # a PAT-tier create does not mark its row as created through the app
+    reserve = ctx["git_service"].reserve_and_generate_instance_id.call_args
+    assert "via_token_provider" not in reserve.kwargs
     ctx["db"].set_freeze_schedules_if_sync_failing.assert_called_once_with("gc-agent", True)
     # probed once — the default's probe stands in for validation's
     ctx["git_service"].probe_push_access.assert_awaited_once_with(_OWN_REPO, "user-pat")
@@ -2084,6 +2087,9 @@ async def test_ent1279_a_covered_private_repo_creates_with_no_pat(crud_env, monk
     assert result.git_mode["token_tier"] == "app"
     assert result.git_mode["source_mode"] is False
     assert env["GIT_SYNC_AUTO"] == "true"
+    # the row is marked as created on the provider's credential
+    reserve = ctx["git_service"].reserve_and_generate_instance_id.call_args
+    assert reserve.kwargs.get("via_token_provider") is True
 
 
 @pytest.mark.asyncio

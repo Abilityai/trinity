@@ -765,6 +765,21 @@ async def _create_time_token(repo: str, owner_id: Optional[int]) -> tuple:
                 "code": "GITHUB_APP_TOKEN_UNAVAILABLE",
             },
         ) from None
+    if grant is not None and grant.repository_selection is None:
+        # The selected-repositories list is the allowlist. A provider that does
+        # not report it cannot be checked, so nothing is created through it.
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": (
+                    "The GitHub App provider on this install does not report "
+                    "which repositories the app is installed on, so no agent "
+                    "can be created through it. Update Trinity, or give the "
+                    "agent a personal access token."
+                ),
+                "code": "GITHUB_APP_SELECTION_UNKNOWN",
+            },
+        )
     if grant is not None and grant.repository_selection == "all":
         raise HTTPException(
             status_code=400,
@@ -1912,7 +1927,8 @@ async def _reserve_git_instance(
                 "error": (
                     f"Another agent was created on {github_repo_for_agent} at "
                     f"the same time, so this one cannot have a working branch "
-                    f"there. Retry to create it in source mode (pull-only)."
+                    f"there. Retry. If the other agent now uses the repo, the new "
+                    f"agent is pull-only."
                 ),
                 "code": "GITHUB_APP_SHARED_REPO",
             },

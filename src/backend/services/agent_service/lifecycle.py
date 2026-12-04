@@ -986,15 +986,17 @@ def _apply_git_env_from_db(
     # its sync fails visibly. A pull-only agent falls back as before (11.21
     # FR-4); a per-agent PAT is a deliberate identity and is always used.
     #
-    # The rebuild-from-nothing path has no old container, so it reads the row:
-    # only an agent CREATED on the provider's credential is held to this rule.
-    # Every other working-branch row (legacy, `/git/initialize`, an explicit
-    # working branch on the platform PAT) keeps its PAT. For a marked agent,
+    # Only an agent CREATED on the provider's credential (the row's
+    # `via_token_provider`) is held to this rule, on a recreate and on the
+    # rebuild-from-nothing path alike. Every other working-branch row (legacy,
+    # `/git/initialize`, an explicit working branch on the platform PAT) got
+    # the broker flag only because its repo was covered, and keeps its PAT
+    # when the repo stops being covered (11.21 FR-4). For a marked agent,
     # unknown coverage keeps the broker (the token route answers at use time,
     # and never with a PAT), and an uncovered repo gets no PAT.
     _working_branch = not _gc("source_mode") and not _has_own_pat
-    _maybe_broker = carried_flag or (
-        pat_gate == "effective" and bool(_gc("via_token_provider")))
+    _maybe_broker = bool(_gc("via_token_provider")) and (
+        carried_flag or pat_gate == "effective")
     if _working_branch and _maybe_broker and not carried_flag and coverage is None:
         _broker = True
     if _working_branch and _maybe_broker and not _broker:

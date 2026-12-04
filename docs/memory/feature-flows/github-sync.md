@@ -34,7 +34,8 @@ copy snapshot) use `crud._create_time_token`: the PAT ladder, with the provider
 between the per-user and the platform tier. A covered repo whose token cannot
 be produced fails the create with 503 `GITHUB_APP_TOKEN_UNAVAILABLE` and never
 falls back to the platform PAT. An app installed on "All repositories" fails it
-with 400 `GITHUB_APP_ALL_REPOSITORIES`. Requirements: `requirements/github.md` §11.22.
+with 400 `GITHUB_APP_ALL_REPOSITORIES`, and a provider that does not report
+the selection fails it with 400 `GITHUB_APP_SELECTION_UNKNOWN`. Requirements: `requirements/github.md` §11.22.
 
 The decision is logged (`[ent#705] git mode for …`) and returned as
 `git_mode` on the create response only, never on the `/ws` broadcast (#918).
