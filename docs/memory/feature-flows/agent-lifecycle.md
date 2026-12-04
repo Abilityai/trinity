@@ -1013,7 +1013,8 @@ await log_audit_event(
 | Error Case | HTTP Status | Message |
 |------------|-------------|---------|
 | Invalid agent name | 400 | "Invalid agent name - must contain at least one alphanumeric character" |
-| Agent already exists | 409 | "Agent already exists" |
+| Name taken (#4889) | 409 | One sentence why + what to do, from `name_claims.classify_name`: a live agent the caller manages ("An agent named 'x' already exists. Pick a different name, or delete 'x' first."), a renamed agent's former name ("…former name of agent 'y'… rename 'y' back"), a deleted agent whose volume is still mounted, or — for anything the caller cannot manage — the uniform ent#695 sentence "The agent name 'x' is in use or reserved by an agent you cannot manage." |
+| Name of the caller's own deleted agent (#4889) | — | Not refused: the deleted agent moves to `<name>-deleted-<yyyymmdd>-<hex>` (volumes copied, record + every agent-keyed table re-keyed, originals removed), then the create proceeds. 503 when the copy or the original's removal fails (nothing lost) |
 | Disallowed base image | 403 | "Base image '{image}' is not in the allowed image list" (SEC-172) |
 | Agent not found | 404 | "Agent not found" |
 | Permission denied (delete) | 403 | "You don't have permission to delete this agent" |
