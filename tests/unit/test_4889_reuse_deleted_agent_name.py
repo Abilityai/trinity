@@ -643,6 +643,10 @@ def _deploy_local(world, monkeypatch, tmp_path, username=W.ALICE, name=NAME):
     monkeypatch.setattr(deploy_mod, "get_agent_quota_for_role", lambda r: 0)
     monkeypatch.setattr(deploy_mod, "collect_mcp_credential_warnings", lambda p: [])
     monkeypatch.setattr(deploy_mod, "_prepopulate_workspace_from_template", _prepopulate)
+    # The per-name deploy lock goes to this test's own Redis. The process-wide
+    # client is shared across the suite, so a lock left there by another test
+    # answers 409 DEPLOY_IN_PROGRESS here depending on run order.
+    monkeypatch.setattr(deploy_mod, "_deploy_lock_client", lambda: world.redis)
 
     seen = {}
 
