@@ -345,7 +345,7 @@ class _GateDB:
     def sync_freeze_reason(self, agent_name):
         return self._reason
 
-    def get_inflight_execution_for_schedule(self, schedule_id, triggered_by=None):
+    def get_inflight_execution_for_schedule(self, schedule_id, started_by=None):
         return None  # #4892: no manual run in flight
 
 

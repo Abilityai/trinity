@@ -920,7 +920,7 @@ class SchedulerService:
         # untouched (nothing ran).
         if triggered_by == "schedule" and execution is None:
             manual_run = self.db.get_inflight_execution_for_schedule(
-                schedule_id, triggered_by="manual"
+                schedule_id, started_by="manual"
             )
             if manual_run:
                 logger.warning(
