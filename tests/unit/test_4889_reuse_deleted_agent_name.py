@@ -75,8 +75,10 @@ class FakeVolumes:
         return self._vol(name)
 
     async def volume_create(self, name, labels=None):
-        assert name not in self.vols, f"{name} already exists"
-        self.vols[name] = (dict(labels or {}), set())
+        # As the real Docker does: creating a name that exists returns the
+        # existing volume, labels and contents unchanged, and never fails.
+        if name not in self.vols:
+            self.vols[name] = (dict(labels or {}), set())
         return self._vol(name)
 
     async def volume_remove(self, volume, force=False):
@@ -263,6 +265,61 @@ class TestFreeDeletedName:
                 _claim(world, W.ALICE), world.user(W.ALICE)))
         assert exc.value.status_code == 503
         assert "data is kept under the archive" in exc.value.detail
+
+    def test_an_existing_volume_under_the_archive_name_is_a_collision(self, world, monkeypatch):
+        """Docker returns an existing volume on create, so a volume under the
+        drawn archive name would be merged into, then deleted on cleanup. It
+        is skipped instead: another name is drawn and the volume is untouched."""
+        _deleted(world)
+        taken, fresh = f"{NAME}-deleted-20261204-aaaa", f"{NAME}-deleted-20261204-bbbb"
+        world.volumes.add(f"agent-{taken}-public", files=("someone-elses.md",), base=taken)
+        before = world.volumes.vols[f"agent-{taken}-public"]
+        draws = iter([taken, fresh])
+        monkeypatch.setattr(name_claims, "_archive_name", lambda n: next(draws))
+        archive = asyncio.run(name_claims.free_deleted_name(
+            _claim(world, W.ALICE), world.user(W.ALICE)))
+        assert archive == fresh
+        assert world.volumes.vols[f"agent-{taken}-public"] == before
+        assert f"agent-{taken}-workspace" not in world.volumes.vols
+
+    def test_when_every_drawn_archive_name_collides_nothing_is_touched(self, world, monkeypatch):
+        _deleted(world)
+        taken = f"{NAME}-deleted-20261204-aaaa"
+        world.volumes.add(f"agent-{taken}-workspace", files=("someone-elses.md",), base=taken)
+        before = {k: (dict(v[0]), set(v[1])) for k, v in world.volumes.vols.items()}
+        monkeypatch.setattr(name_claims, "_archive_name", lambda n: taken)
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(name_claims.free_deleted_name(
+                _claim(world, W.ALICE), world.user(W.ALICE)))
+        assert exc.value.status_code == 503
+        assert {k: (dict(v[0]), set(v[1])) for k, v in world.volumes.vols.items()} == before
+        assert db.get_name_holder(NAME)["deleted_at"] is not None
+
+    def test_a_copy_that_fails_never_removes_a_volume_it_did_not_create(self, world, monkeypatch):
+        """A volume that appears under the archive name after the draw (a
+        racing caller) is a collision at create time: the copy refuses, and
+        the cleanup leaves it alone."""
+        _deleted(world, volumes=("workspace", "public"))
+        archive = f"{NAME}-deleted-20261204-cccc"
+        monkeypatch.setattr(name_claims, "_archive_name", lambda n: archive)
+        real_get = world.volumes.volume_get
+        planted = {"done": False}
+
+        async def racing_get(vol_name):
+            if vol_name == f"agent-{archive}-public" and f"agent-{archive}-workspace" in world.volumes.vols \
+                    and not planted["done"]:
+                planted["done"] = True
+                world.volumes.add(vol_name, files=("racer.md",), base=archive)
+            return await real_get(vol_name)
+
+        monkeypatch.setattr(docker_utils, "volume_get", racing_get)
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(name_claims.free_deleted_name(
+                _claim(world, W.ALICE), world.user(W.ALICE)))
+        assert exc.value.status_code == 503 and "nothing was changed" in exc.value.detail
+        assert world.volumes.vols[f"agent-{archive}-public"][1] == {"racer.md"}  # untouched
+        assert f"agent-{archive}-workspace" not in world.volumes.vols  # ours, removed
+        assert db.get_name_holder(NAME)["deleted_at"] is not None
 
     def test_a_live_agent_is_never_moved(self, world):
         world.seed_agent(NAME, owner=W.ALICE)

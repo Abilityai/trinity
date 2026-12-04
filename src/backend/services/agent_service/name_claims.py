@@ -311,14 +311,45 @@ def _archive_name(name: str) -> str:
     return f"{name[: _MAX_NAME - len(tail)].rstrip('-_.')}{tail}"
 
 
-async def _copy_volume(src, dst_name: str, archive: str) -> None:
+async def _volume_exists(vol_name: str) -> bool:
+    """Raises on anything but found / not found (unknown is never "absent")."""
+    from services.docker_utils import volume_get
+
+    try:
+        await volume_get(vol_name)
+    except docker.errors.NotFound:
+        return False
+    return True
+
+
+async def _archive_volumes_exist(archive: str) -> bool:
+    try:
+        for suffix in _VOLUME_SUFFIXES:
+            if await _volume_exists(f"agent-{archive}-{suffix}"):
+                logger.warning("[#4889] archive name %s skipped: volume agent-%s-%s exists",
+                               archive, archive, suffix)
+                return True
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[#4889] probing archive volumes of %s failed: %s", archive, e)
+        raise HTTPException(status_code=503, detail=(
+            "Could not check the archive name's volumes; nothing was changed. Retry."))
+    return False
+
+
+async def _copy_volume(src, dst_name: str, archive: str, made: list) -> None:
     """Copy one volume's contents into a NEW volume `dst_name`, labelled as the
-    archive's. Raises on any failure (the caller removes what it made)."""
+    archive's, and record it in `made` once created. A volume already under
+    that name is a collision, never a target: Docker's create would return it
+    and the copy would merge into it. Raises on any failure (the caller removes
+    what is in `made`, and only that)."""
     from services.docker_utils import agent_volume_labels, containers_run, volume_create
 
     labels = getattr(src, "attrs", None) and (src.attrs.get("Labels") or {}) or {}
     platform = labels.get("trinity.platform") or "agent-workspace"
+    if await _volume_exists(dst_name):
+        raise RuntimeError(f"archive volume {dst_name} already exists")
     await volume_create(name=dst_name, labels=agent_volume_labels(archive, platform))
+    made.append(dst_name)
     await containers_run(
         "alpine",
         command=["sh", "-c", "cp -a /from/. /to/"],
@@ -365,12 +396,19 @@ async def free_deleted_name(claim: NameClaim, user: User) -> str:
 
     from services.docker_utils import volume_get
 
-    archive = _archive_name(name)
+    # An archive name is free only when no row holds it AND no Docker volume
+    # carries it: Docker's volume create returns an existing volume instead of
+    # failing, so a copy would merge into it and a cleanup would delete it.
+    archive = None
     for _ in range(4):
-        if not await asyncio.to_thread(_archive_name_held, archive):
-            break
-        archive = _archive_name(name)
-    else:
+        candidate = _archive_name(name)
+        if await asyncio.to_thread(_archive_name_held, candidate):
+            continue
+        if await _archive_volumes_exist(candidate):
+            continue
+        archive = candidate
+        break
+    if archive is None:
         raise HTTPException(status_code=503, detail="Could not allocate an archive name; retry.")
 
     originals = []
@@ -384,12 +422,11 @@ async def free_deleted_name(claim: NameClaim, user: User) -> str:
             raise HTTPException(status_code=503, detail=(
                 "Could not read the deleted agent's volumes; nothing was changed. Retry."))
 
-    made = []
+    made = []  # only volumes THIS call created; cleanup never touches another
     try:
         for suffix, vol in originals:
             dst = f"agent-{archive}-{suffix}"
-            made.append(dst)
-            await _copy_volume(vol, dst, archive)
+            await _copy_volume(vol, dst, archive, made)
     except Exception as e:  # noqa: BLE001
         for dst in made:
             try:
