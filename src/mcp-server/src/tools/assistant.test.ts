@@ -227,3 +227,23 @@ describe("ent#1470 the owner's agent can branch on what came back", () => {
     assert.ok(d.includes("instance's own") && d.includes("which changes need the code?"), d);
   });
 });
+
+describe("ent#1475 a resume with nothing working answers idle", () => {
+  it("passes an idle resume through as its own status, with the last answer as its text", async () => {
+    const { t, calls } = tools([{ status: "idle", conversation_id: "c5", cards: [],
+      text: "Nothing is working in this conversation, so there is nothing new. Its last answer was:\n\nBuilt Agency." }]);
+    const out = JSON.parse(await t.execute({ conversation_id: "c5" }, {}));
+    assert.equal(out.success, true);
+    assert.equal(out.status, "idle");
+    assert.ok(out.text.includes("Built Agency."), out.text);
+    assert.equal(calls.length, 1);          // idle is not working: it is not followed again
+  });
+
+  it("names `idle` among its statuses and says what its text is", () => {
+    const d = createAssistantTools({ getBaseUrl: () => "" } as unknown as TrinityClient, false)
+      .ask_trinity_assistant.description;
+    assert.ok(d.includes("`idle` (nothing is working in this conversation"), d);
+    assert.ok(/`idle`[^)]*last answer[^)]*nothing to pick up/.test(d), d);
+    assert.ok(d.length <= 2048, String(d.length));
+  });
+});
