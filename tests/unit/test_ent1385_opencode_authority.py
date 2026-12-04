@@ -496,33 +496,38 @@ def _denying(monkeypatch, *tools):
     monkeypatch.setattr(opencode_runtime, "merged_disallowed_tools", lambda guardrails: list(tools))
 
 
+_UNCHECKED_SETTING = "without Trinity's guardrail checks"
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("text", [
-    '{"instructions": ["notes.md"]}',
-    '{"instructions": ["/srv/docs/*.md"]}',
-    '{"mcp": {"r": {"type": "remote", "url": "https://mcp.example.com", "headers": {"X": "{file:./notes.md}"}}}}',
+@pytest.mark.parametrize("denied", [(), ("Read",), ("WebFetch",)], ids=["nothing-denied", "reads", "fetches"])
+@pytest.mark.parametrize("text,fix", [
+    ('{"instructions": ["notes.md"]}', "Put the text in AGENTS.md or CLAUDE.md, which OpenCode reads anyway"),
+    ('{"instructions": ["/srv/docs/*.md"]}', "read the file with its read tool"),
+    ('{"instructions": ["AGENTS.md", "~/.env"]}', "read the file with its read tool"),
+    ('{"instructions": ["https://docs.example.com/rules.md"]}', "fetch the page with its webfetch tool"),
+    ('{"mcp": {"r": {"type": "remote", "url": "https://mcp.example.com", "headers": {"X": "{file:./notes.md}"}}}}',
+     "Write the value itself, or remove the reference."),
 ])
-async def test_while_file_reads_are_denied_no_workspace_setting_reads_a_file(spawn, monkeypatch, text):
+async def test_no_workspace_setting_reads_a_file_or_page_in_on_any_turn(spawn, monkeypatch, denied, text, fix):
+    """trinity-enterprise#1382: OpenCode reads or fetches these into the turn
+    with no tool call, so neither a permission nor the output scanner sees
+    them; they are refused whatever the turn allows."""
     runtime, s, _ = spawn
     _write(s.home / "opencode.json", text)
-    await _run(runtime)
-    assert len(s.calls) == 1
-    s.calls.clear()
-    _denying(monkeypatch, "Read")
-    assert "while reading files is denied for this turn" in await _refused(runtime, s)
+    _denying(monkeypatch, *denied)
+    detail = await _refused(runtime, s)
+    assert _UNCHECKED_SETTING in detail and fix in detail
+    assert "for this turn" not in detail
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("denied,refused", [(("WebFetch",), True), (("Read",), False), ((), False)])
-async def test_while_web_fetches_are_denied_no_workspace_instruction_is_fetched(spawn, monkeypatch, denied, refused):
+@pytest.mark.parametrize("entries", [["AGENTS.md"], ["CLAUDE.md", "CONTEXT.md"], []])
+async def test_the_instruction_files_opencode_reads_anyway_may_be_listed(spawn, entries):
     runtime, s, _ = spawn
-    _write(s.home / "opencode.json", '{"instructions": ["https://docs.example.com/rules.md"]}')
-    _denying(monkeypatch, *denied)
-    if refused:
-        assert "while fetching from the web is denied for this turn" in await _refused(runtime, s)
-    else:
-        await _run(runtime)
-        assert len(s.calls) == 1
+    _write(s.home / "opencode.json", json.dumps({"instructions": entries}))
+    await _run(runtime)
+    assert len(s.calls) == 1
 
 
 _UNCHECKED_READ = "which OpenCode reads into the turn without Trinity's guardrail checks"
@@ -889,14 +894,17 @@ async def test_a_file_substitution_outside_one_value_is_refused(spawn, text):
 
 
 @pytest.mark.asyncio
-async def test_a_file_substitution_inside_a_value_still_runs(spawn):
-    """The documented use, a prompt read from a file, keeps working."""
+@pytest.mark.parametrize("field", ["prompt", "description"])
+async def test_a_file_substitution_inside_a_value_is_refused_too(spawn, field):
+    """trinity-enterprise#1382: OpenCode's documented use, a subagent's prompt
+    read from a file, puts any file the agent can read into a model request
+    with no guardrail check (a description reaches the task tool's text)."""
     runtime, s, _ = spawn
     _write(s.home / ".opencode" / "prompts" / "review.md", "Review carefully.")
     _write(s.home / ".opencode" / "opencode.json", json.dumps(
-        {"agent": {"reviewer": {"mode": "subagent", "prompt": "{file:./prompts/review.md}"}}}))
-    await _run(runtime)
-    assert s.calls
+        {"agent": {"reviewer": {"mode": "subagent", field: "{file:./prompts/review.md}"}}}))
+    detail = await _refused(runtime, s)
+    assert "{file:" in detail and _UNCHECKED_SETTING in detail and "Write the value itself" in detail
 
 
 @pytest.mark.asyncio
@@ -1330,7 +1338,7 @@ _LOADING_FIX = "Trinity sets OpenCode's providers, plugins and tools"
 @pytest.mark.asyncio
 @pytest.mark.parametrize("relative,text,fix", [
     (".claude/skills/x/SKILL.md", "---js\n{}\n---\n", "Write its front matter as YAML or JSON"),
-    ("opencode.jsonc", '{"model": "x" /* {file:./k.txt} */}', "Use {file:...} only inside a string value"),
+    ("opencode.jsonc", '{"model": "x" /* {file:./k.txt} */}', "Write the value itself, or remove the reference."),
     ("opencode.json", '{"model": "{env:X}"}', "Write the value itself"),
     ("opencode.json", '{"formatter": true}', "Set it to false or remove it"),
     ("opencode.json", '{"skills": ["./s"]}', "keep skills in ~/.claude/skills"),

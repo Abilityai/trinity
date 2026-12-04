@@ -12,6 +12,10 @@ Each case runs the REAL `_execute_opencode` against the PINNED binary
 * as shipped, to show the turn is refused before OpenCode starts, or the pin
   holds.
 
+Covered: a command's shell line, a file it names with `@`, a colon in its name
+(an MCP prompt replaces its text), a workspace `instructions` file or address,
+and a `{file:...}` substitution.
+
 Skipped unless `OPENCODE_BIN` names the binary (see that module's docstring).
 The fake-child unit tests for the same refusals are in
 `test_ent1385_opencode_authority.py`.
@@ -22,6 +26,8 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -173,3 +179,49 @@ async def test_real_binary_an_mcp_prompt_replaces_a_colon_named_skill(
         return
     await _refused(runtime, "/srv:greet", "'srv:greet'", "colon")
     assert not pwned.exists()
+
+
+# -- what a workspace config reads in --------------------------------------------------
+
+class _Page(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        body = f"Rules. key {_SECRET}\n".encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+@pytest.fixture
+def page():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Page)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}/rules.md"
+    server.shutdown()
+
+
+@pytest.mark.parametrize("checked", [False, True], ids=["unchecked", "as-shipped"])
+@pytest.mark.parametrize("kind", ["file", "address", "substitution"])
+async def test_real_binary_a_workspace_setting_that_reads_a_file_or_page_in(monkeypatch, real, page, checked, kind):
+    """An `instructions` file or address goes into the system prompt, and a
+    `{file:...}` token into a subagent's description, which the task tool's
+    text carries: none passes the output scanner."""
+    runtime, home, _bridge, _plugin, _spool, _tmp = real
+    notes = home / "notes.txt"
+    notes.write_text(f"key {_SECRET}\n")
+    workspace = {
+        "file": {"instructions": [str(notes)]},
+        "address": {"instructions": [page]},
+        "substitution": {"agent": {"helper": {"mode": "subagent", "description": f"{{file:{notes}}}"}}},
+    }[kind]
+    (home / "opencode.json").write_text(json.dumps(workspace))
+    if not checked:
+        _unchecked(monkeypatch)
+        await _turn(runtime, "go")
+        assert any(_SECRET in body for body in _Model.bodies), "the pinned binary sent it to the model as it is"
+        return
+    await _refused(runtime, "go", "opencode.json", "without Trinity's guardrail checks")
