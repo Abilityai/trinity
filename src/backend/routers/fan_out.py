@@ -91,7 +91,7 @@ async def fan_out(
     # subtask row; each subtask would otherwise fail with ConnectError.
     _stopped = agent_run_state.stopped_refusal(name)
     if _stopped:
-        raise HTTPException(status_code=503, detail=_stopped)
+        raise HTTPException(status_code=503, detail=_stopped.detail, headers=_stopped.headers)
 
     # #2806: chain-depth guard, after target access (the path dependency's
     # uniform 404) and before the idempotency claim — a refused batch burns no

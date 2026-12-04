@@ -884,7 +884,8 @@ async def trigger_schedule(
     # a run that would only fail with ConnectError.
     _stopped = agent_run_state.stopped_refusal(name)
     if _stopped:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=_stopped)
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=_stopped.detail,
+                            headers=_stopped.headers)
 
     # #2973: inherit the caller's chain depth; refuse past the max (named 403,
     # main.py) before the try below could turn it into a 500.

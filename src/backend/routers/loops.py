@@ -231,7 +231,7 @@ async def start_loop(
     # 1 would otherwise fail with ConnectError.
     _stopped = agent_run_state.stopped_refusal(name)
     if _stopped:
-        raise HTTPException(status_code=503, detail=_stopped)
+        raise HTTPException(status_code=503, detail=_stopped.detail, headers=_stopped.headers)
 
     # #2973: a loop started by an agent inherits the starter's chain depth
     # (#2806) and is refused past the max. Captured HERE and persisted on the

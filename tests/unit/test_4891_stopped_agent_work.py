@@ -52,7 +52,8 @@ import services.loop_service as _LOOPSVC  # noqa: E402
 from database import db  # noqa: E402
 from db.write_params import TaskExecutionFields  # noqa: E402
 from db_models import ScheduleCreate, UserCreate  # noqa: E402
-from services.agent_run_state import not_running_detail  # noqa: E402
+import services.agent_run_state as _RS  # noqa: E402
+from services.agent_run_state import not_running_detail, starting_detail  # noqa: E402
 from services.chat_signals import ChatDispatchError  # noqa: E402
 
 pytestmark = pytest.mark.unit
@@ -89,8 +90,44 @@ def test_a_paused_agent_is_named_paused_not_stopped():
 
 
 class _Container:
-    def __init__(self, status):
+    def __init__(self, status, state_error=""):
         self.status = status
+        self.attrs = {"State": {"Error": state_error}}
+
+
+class _FakeRedis:
+    """The three calls the "being started" marker makes, over a dict."""
+
+    def __init__(self):
+        self.data = {}
+        self.ttl = {}
+
+    def incr(self, key):
+        self.data[key] = int(self.data.get(key, 0)) + 1
+        return self.data[key]
+
+    def decr(self, key):
+        self.data[key] = int(self.data.get(key, 0)) - 1
+        return self.data[key]
+
+    def expire(self, key, seconds):
+        self.ttl[key] = seconds
+
+    def delete(self, key):
+        self.data.pop(key, None)
+
+    def get(self, key):
+        value = self.data.get(key)
+        return None if value is None else str(value)
+
+
+@pytest.fixture(autouse=True)
+def redis(monkeypatch):
+    import redis_breaker_util
+
+    fake = _FakeRedis()
+    monkeypatch.setattr(redis_breaker_util, "get_breaker_redis", lambda: fake)
+    return fake
 
 
 @pytest.fixture
@@ -108,8 +145,8 @@ def world(db_backend, monkeypatch):
     monkeypatch.setattr(_CE, "_dispatch_async", dispatch_async)
     monkeypatch.setattr(_CE, "_dispatch_sync", dispatch_sync)
 
-    state = SimpleNamespace(status="exited")
-    lookup = lambda _n: _Container(state.status)  # noqa: E731
+    state = SimpleNamespace(status="exited", error="", gone=False)
+    lookup = lambda _n: None if state.gone else _Container(state.status, state.error)  # noqa: E731
     # Chat reads the container itself; every other path goes through the
     # docker_service lookup the shared gate uses.
     monkeypatch.setattr(_CHAT, "get_agent_container", lookup)
@@ -405,3 +442,189 @@ def test_fleet_summary_counts_stopped_in_its_own_bucket():
 
     summary = _MON._count_statuses([AgentHealthSummary(name="x", status="stopped")])
     assert (summary.stopped, summary.critical, summary.unknown) == (1, 0, 0)
+
+
+# ---------------------------------------------------------------------------
+# validation run uxc89V_UODM_Da7wO9Xh_w (2): being started is not stopped
+# ---------------------------------------------------------------------------
+
+
+def _assert_starting(resp):
+    assert resp.status_code == 503, resp.text
+    detail = resp.json()["detail"]
+    assert detail == starting_detail(A)
+    assert "start_agent" not in detail and "stopped" not in detail
+    assert resp.headers.get("retry-after") == str(_RS.RETRY_AFTER_SECONDS)
+
+
+def _post_every_path(client, monkeypatch):
+    """One request per start path; returns {path: response}."""
+    service = MagicMock()
+    service.execute = AsyncMock()
+    service.execute_async = AsyncMock()
+    monkeypatch.setattr(_FANOUT, "get_fan_out_service", lambda: service)
+    sid = _schedule()
+    return {
+        "chat": client.post(f"/api/agents/{A}/chat", json={"message": "p"}, headers=_bearer()),
+        "task": client.post(f"/api/agents/{A}/task", json={"message": "p", "async_mode": True},
+                            headers=_bearer()),
+        "trigger": client.post(f"/api/agents/{A}/schedules/{sid}/trigger", headers=_bearer()),
+        "loop": client.post(f"/api/agents/{A}/loops", json={"message": "go", "max_runs": 3},
+                            headers=_bearer()),
+        "fan_out": client.post(
+            f"/api/agents/{A}/fan-out",
+            json={"agent": "self", "tasks": [{"id": "t1", "message": "m"}], "async_mode": True},
+            headers=_bearer()),
+    }
+
+
+def test_a_restarting_agent_is_told_to_retry_not_to_start_it(client, world, hop, monkeypatch):
+    world.state.status = "restarting"
+    for path, resp in _post_every_path(client, monkeypatch).items():
+        _assert_starting(resp)
+    assert hop.posts == []
+    assert _count("agent_loops") == 0
+    assert _count("schedule_executions") == 0
+
+
+def test_the_stop_then_remove_window_of_a_recreate_is_not_stopped(client, world, hop, redis,
+                                                                  monkeypatch):
+    """Mid-recreate the old container is `exited` — exactly what an owner's
+    stop looks like to Docker. The start path's marker is what tells them apart."""
+    world.state.status = "exited"
+    _RS.mark_starting(A)
+    for path, resp in _post_every_path(client, monkeypatch).items():
+        _assert_starting(resp)
+    _RS.clear_starting(A)
+    # The marker gone, the same container is a stop again.
+    _assert_refused(client.post(f"/api/agents/{A}/loops", json={"message": "go", "max_runs": 3},
+                                headers=_bearer()))
+
+
+def test_a_created_replacement_is_being_started(client, world, hop, monkeypatch):
+    world.state.status = "created"
+    for path, resp in _post_every_path(client, monkeypatch).items():
+        _assert_starting(resp)
+
+
+def test_a_created_container_whose_start_failed_is_stopped(client, world, hop):
+    world.state.status = "created"
+    world.state.error = "driver failed programming external connectivity: port is already allocated"
+    resp = client.post(f"/api/agents/{A}/loops", json={"message": "go", "max_runs": 3},
+                       headers=_bearer())
+    assert resp.status_code == 503
+    assert "start_agent" in resp.json()["detail"]
+
+
+def test_no_container_mid_recreate_is_being_started(client, world, hop, redis):
+    """The remove->create gap: no container at all, but a start is running."""
+    world.state.gone = True
+    _RS.mark_starting(A)
+    resp = client.post(f"/api/agents/{A}/schedules/{_schedule()}/trigger", headers=_bearer())
+    _assert_starting(resp)
+    assert hop.posts == []
+
+
+def test_no_container_and_no_start_keeps_its_old_behaviour(client, world, hop):
+    world.state.gone = True
+    resp = client.post(f"/api/agents/{A}/schedules/{_schedule()}/trigger", headers=_bearer())
+    assert resp.status_code == 200, resp.text
+
+
+@pytest.mark.parametrize(
+    "status,error,starting,expected",
+    [
+        ("running", "", False, _RS.RUNNING),
+        ("running", "", True, _RS.RUNNING),
+        ("restarting", "", False, _RS.STARTING),
+        ("exited", "", True, _RS.STARTING),
+        ("created", "", False, _RS.STARTING),
+        ("created", "OCI runtime create failed", False, _RS.STOPPED),
+        ("exited", "", False, _RS.STOPPED),
+        ("dead", "", False, _RS.STOPPED),
+        (None, "", True, _RS.STARTING),
+        (None, "", False, _RS.UNKNOWN),
+    ],
+)
+def test_run_state_classification(redis, monkeypatch, status, error, starting, expected):
+    container = None if status is None else _Container(status, error)
+    monkeypatch.setattr(_DOCKER, "get_agent_container", lambda _n: container)
+    if starting:
+        _RS.mark_starting("x")
+    assert _RS.run_state("x").state == expected
+
+
+def test_the_marker_survives_a_nested_start_and_clears_after_the_last(redis):
+    seen = []
+
+    @_RS.marks_starting
+    async def inner(agent_name):
+        seen.append(("inner", _RS.is_starting(agent_name)))
+
+    @_RS.marks_starting
+    async def outer(agent_name):
+        await inner(agent_name)
+        seen.append(("outer-after-inner", _RS.is_starting(agent_name)))
+
+    asyncio.run(outer("x"))
+    assert seen == [("inner", True), ("outer-after-inner", True)]
+    assert _RS.is_starting("x") is False
+    assert redis.ttl == {"agent_starting:x": _RS.STARTING_TTL_SECONDS}
+
+
+def test_the_marker_clears_when_the_start_raises(redis):
+    @_RS.marks_starting
+    async def boom(agent_name):
+        raise RuntimeError("no")
+
+    with pytest.raises(RuntimeError):
+        asyncio.run(boom(agent_name="x"))
+    assert _RS.is_starting("x") is False
+
+
+def test_redis_unreadable_reads_as_not_starting(monkeypatch):
+    import redis_breaker_util
+
+    monkeypatch.setattr(redis_breaker_util, "get_breaker_redis", lambda: None)
+    _RS.mark_starting("x")
+    assert _RS.is_starting("x") is False
+
+
+class _Seen(Exception):
+    pass
+
+
+def _record_marker_then_stop(seen, name):
+    def _probe(*_a, **_k):
+        seen.append(_RS.is_starting(name))
+        raise _Seen()
+    return _probe
+
+
+def test_start_restart_and_both_recreates_hold_the_marker(redis, monkeypatch):
+    """The production wiring: each lifecycle start path is decorated, so the
+    marker is set while its body runs and gone after."""
+    from services.agent_service import lifecycle
+
+    seen = []
+    monkeypatch.setattr(lifecycle, "get_agent_container", _record_marker_then_stop(seen, A))
+    with pytest.raises(_Seen):
+        asyncio.run(lifecycle.start_agent_internal(A))
+    with pytest.raises(_Seen):
+        asyncio.run(lifecycle.restart_agent_internal(A))
+
+    monkeypatch.setattr(lifecycle, "is_system_agent_name", _record_marker_then_stop(seen, A))
+    with pytest.raises(_Seen):
+        asyncio.run(lifecycle.recreate_missing_container(A))
+
+    class _Old:
+        @property
+        def status(self):
+            seen.append(_RS.is_starting(A))
+            raise _Seen()
+
+    with pytest.raises(_Seen):
+        asyncio.run(lifecycle.recreate_container_with_updated_config(A, _Old(), OWNER))
+
+    assert seen == [True, True, True, True]
+    assert _RS.is_starting(A) is False
