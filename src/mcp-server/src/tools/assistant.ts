@@ -113,7 +113,9 @@ export function createAssistantTools(
         "a schedule (creating one, switching one on or off, moving its time, running it now); clearing a canvas; " +
         "sending a message; and anything that cannot be undone. " +
         "`status` says where the turn is: `final` (answered), `working` (still running: call again with the " +
-        "`conversation_id` and no `message`; that uses no message), `waiting_for_code` (a change asked for in " +
+        "`conversation_id` and no `message`; that uses no message), `idle` (nothing is working in this " +
+        "conversation: the text repeats its last answer, or says there is nothing to pick up; send a new `message` " +
+        "to go on), `waiting_for_code` (a change asked for in " +
         "this conversation is held: nothing changed, and a code was emailed to the instance's admin with the " +
         "subject \"Approve big changes by your agent\"), or `limit` (the allowance is used up). While any change " +
         "of this key waits, `waiting_for_code` holds `code_sent_at`, `expires_at` and the `conversation_id` " +
