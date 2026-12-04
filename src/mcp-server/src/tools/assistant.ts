@@ -129,7 +129,7 @@ export function createAssistantTools(
         "it in `code` with the `conversation_id`; the waiting change then runs, and big changes by this key need " +
         "no code for 24 hours. Never ask for or pass a six-digit sign-in code. Pass `conversation_id` with a new " +
         "`message` to go on with the same conversation. A refusal has `success: false` and a `code`: " +
-        "`conversation_not_found` (an unknown conversation_id), or the condition the owner's key " +
+        "`conversation_not_found` (none under this key), or the condition the owner's key " +
         "is missing (`external_mcp_off`, `not_private`, `not_granted`, ...). Each new `message` uses the " +
         "panel's allowance. Pass `feedback` alone to send Trinity's makers a bug, idea or feedback (answers a " +
         "`reference`). Only the owner's own key, while the instance is private.",
