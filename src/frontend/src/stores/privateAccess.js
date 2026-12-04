@@ -30,7 +30,7 @@ export const usePrivateAccessStore = defineStore('privateAccess', {
     inUse: [],           // what here would stop answering, as counted on the last read
     loaded: false,       // a read has succeeded at least once
     failed: false,       // the last read failed
-    busy: '',            // the move in flight: ask | invitation | check | close | reopen
+    busy: '',            // the move in flight: ask | invitation | check | close | reopen | stay-public
     error: null,         // { code, message } of the last refused move, until the next one
     invitation: '',      // the link, after its one read; memory only
     following: false,
@@ -86,6 +86,13 @@ export const usePrivateAccessStore = defineStore('privateAccess', {
 
     async check() {
       return this._move('check', '/check')
+    },
+
+    /** trinity-enterprise#1505: back to the public address before the door closes; the host leaves the person's tailnet. */
+    async stayPublic() {
+      const out = await this._move('stay-public', '/stay-public')
+      if (out) this.invitation = ''
+      return out
     },
 
     async close() {

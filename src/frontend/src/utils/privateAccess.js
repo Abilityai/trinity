@@ -22,7 +22,8 @@ export function markPrivateOffer(answer) {
 export const OFFER_LABEL = 'Make this instance private'
 /** Under the card the assistant shows when the person asked to connect their own agent (ent#1505). */
 export const ASKED_NOTE = 'So your own agent can reach it. You can reopen it to the internet in Settings.'
-export const OFFER_NOTE = 'Recommended, unless you want your agents reachable from chat apps or webhooks today.'
+/** Settings' note while the instance is public (ent#1505: a choice for connecting your own agent, not a recommendation). */
+export const OFFER_NOTE = 'Makes this instance answer only on your own Tailscale network, so your own agent can reach it. Chat-app connections and webhooks stop while it is private.'
 export const MARK = 'Private: Tailscale only'
 
 /** What closing changes and what stops, in three lines, said before the person confirms. */
@@ -72,10 +73,51 @@ export function stillMoving(record) {
 }
 const ON_RECORD = ['not_asked', 'asked', 'invited', 'accepted', 'proven', 'closing', 'closed', 'reopening']
 
-/** Whether there is anything to show: offered, or a door already closed (reopen works with the switch off). */
+/**
+ * Whether there is anything to show: offered, or a record already under way. A door already closed
+ * reopens with the switch off; a join under way can always go back to the public address
+ * (trinity-enterprise#1505), so its panel never disappears under the person.
+ */
 export function shown(record) {
   if (!record || !ON_RECORD.includes(record.state)) return false
-  return record.available === true || ['closing', 'closed', 'reopening'].includes(record.state)
+  return record.available === true || record.state !== 'not_asked'
+}
+
+/**
+ * Why there is nothing to follow, and what to do, for a card the assistant showed where private access
+ * cannot be shown (trinity-enterprise#1505: never an empty card).
+ */
+export const REPORT_HINT = 'To ask the Trinity team about it, tell me "report a problem".'
+export function unavailableWords(record) {
+  if (record?.unreachable) return 'Couldn\'t reach Trinity to read where private access stands. Nothing changed. Try again in a moment.'
+  if (record?.switch_missing) {
+    return `This instance's server is not set up to join your own Tailscale network, so it cannot be made private here yet. Nothing changed: it stays public and works as before. ${REPORT_HINT}`
+  }
+  return `Private access is not offered on this instance right now, so your own agent cannot connect to it yet. Nothing changed: it stays public and works as before. ${REPORT_HINT}`
+}
+
+/** The own-tailnet join can still go back to the public address: asked, under way, or failed, never once the door closes. */
+export function canStayPublic(record) {
+  return ownTailnet(record) && ['asked', 'invited', 'accepted', 'proven'].includes(record?.state)
+}
+
+/** The one setting to change when Tailscale would not serve the instance (the host's `fix`). */
+export const HTTPS_FIX = 'Your Tailscale network does not allow HTTPS certificates yet, so Tailscale would not serve this instance there. In the Tailscale admin console, open DNS and turn on HTTPS Certificates, then ask for a new sign-in link.'
+
+/** The host's failed join, when it answered after the latest ask (an older failure is not this one). */
+export function hostFailure(record) {
+  const sw = ownTailnet(record) ? record?.switch : null
+  if (!sw || !['join_failed', 'error'].includes(sw.state)) return null
+  const at = Date.parse(sw.at || '')
+  const since = Date.parse(record?.updated_at || '')
+  if (Number.isFinite(at) && Number.isFinite(since) && at < since) return null
+  return sw
+}
+
+/** What Tailscale printed when it would not serve the instance, as the host kept it; '' when nothing. */
+export function tailscaleSaid(record) {
+  const sw = hostFailure(record)
+  return sw?.said ? String(sw.said).slice(0, 600).trim() : ''
 }
 
 /** Whether the "Make it private" offer stands: available and still public, not yet asked. */
@@ -133,9 +175,18 @@ function ownTailnetWords(record, invite, check) {
   if (proven || host === 'joined') {
     invite.status = 'done'
     invite.text = ''
-  } else if (state === 'asked' || (invited && !host)) {
+  } else if (hostFailure(record)) {
+    // trinity-enterprise#1505: never a "preparing" that does not end. The host said why; a new link can be asked for.
+    const failure = hostFailure(record)
+    invite.status = 'current'
+    invite.text = failure.fix === 'https_certificates' ? HTTPS_FIX
+      : `${failure.reason ? `The sign-in did not finish: ${String(failure.reason).slice(0, 200)}.` : 'The sign-in link was not used in time.'} You can ask for a new sign-in link.`
+  } else if (state === 'asked') {
     invite.status = 'waiting'
     invite.text = 'Trinity is preparing your Tailscale sign-in link. This takes a few seconds.'
+  } else if (invited && !host) {
+    invite.status = 'current'
+    invite.text = 'The sign-in link is no longer waiting. Ask for a new one.'
   } else if (host === 'waiting') {
     invite.status = 'current'
     invite.text = 'Open the link, sign in to your own Tailscale account and press Connect. It works for 30 minutes.'
