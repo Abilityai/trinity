@@ -97,9 +97,13 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
   turn, naming the file and the fix, when an agent-writable source holds what no
   later layer can take back (a workspace setting outside the kept set, a plugin
   or custom tool, front matter that is not YAML or JSON, a signed-in account, a
-  resumed session that stores allow rules, a command shell block while the shell
-  is denied, a file or web address read for the turn while reads or fetches are
-  denied). It reads the workspace, OpenCode's auth and database, never the
+  resumed session that stores allow rules, and, on every turn, what OpenCode
+  would run or read with no tool call and so no hook: a command's shell line,
+  a file it names with `@`, a colon in its name, a workspace `instructions`
+  entry other than `AGENTS.md` / `CLAUDE.md` / `CONTEXT.md`, a `{file:…}`
+  substitution). The top layer also pins the shell program (`TURN_SHELL`,
+  `/bin/bash`), so neither a workspace `shell` nor `$SHELL` picks the program
+  a checked command runs in. It reads the workspace, OpenCode's auth and database, never the
   per-turn config folder, so the guard's own `plugin:` entry there is not a
   refusal. On a turn that denies a tool, OpenCode takes no snapshots and
   installs no package from git, and while the shell is denied its git calls get
@@ -243,4 +247,4 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
 
 - The base image with the pinned binary is not yet built and published; agents need a base-image rebuild + recreate.
 - A UI for the OpenCode settings (they are API-only).
-- The guardrail hooks run on OpenCode (above), and the agent's own OpenCode settings can no longer offer a tool past the guard's gate or re-allow a read-only or denied tool. One path still runs with no hook: a Trinity skill's shell block (``!`…` ``), which OpenCode runs before the model, with no tool call, on a turn that allows the shell (refused while the shell is denied); measured on 1.18.32, with and without the guard. `/health` `guardrail_controls` therefore still reports the bridge-carried controls as `hook_overridable` (read-only and denied tools as `config`). A schedule's or skill's allowed tools and the chat-path turn cap read `not_enforced`.
+- The guardrail hooks run on OpenCode (above), and the agent's own OpenCode settings can no longer offer a tool past the guard's gate or re-allow a read-only or denied tool. What OpenCode runs or reads with no tool call is refused on every turn (a command's shell line, its `@` files, a colon-named command, workspace `instructions` and `{file:…}`; a `task` prompt's `@` file by the bridge) and the shell program is pinned; each is measured on 1.18.32 with the check off and as shipped (`tests/unit/test_ent1382_opencode_unhooked_paths.py`). `/health` `guardrail_controls` reports the bridge-carried controls as `hook` (read-only and denied tools as `config`). Stated limits: a workspace MCP server starts its own program, and the agent's `.env` sets where traces are exported. Not changed: the default instruction files and skill files are read as written, symbolic links included. A schedule's or skill's allowed tools and the chat-path turn cap read `not_enforced`.
