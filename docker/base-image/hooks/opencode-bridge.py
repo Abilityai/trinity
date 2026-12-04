@@ -85,6 +85,9 @@ OPENCODE_FACTS_TO_REAUDIT = (
     "with a plugin configured, the turn waits for @opencode-ai/plugin@<version> to be installed into every "
     "config directory unless it is declared and locked there",
     "the apply_patch grammar (packages/opencode/src/patch/index.ts parsePatch)",
+    "a task prompt's @ references (config/markdown.ts FILE_REGEX) that name an existing path, `~/` from the "
+    "home folder and anything else from the worktree (`/` outside a git repo), are read into the subagent "
+    "by the read tool's code directly (tool/task.ts resolvePromptParts, session/prompt.ts), with no hook",
 )
 
 # -- the route table ---------------------------------------------------------
@@ -105,7 +108,8 @@ NO_ROUTE_BEFORE = {
     "webfetch": "Claude Code runs no before-hook on WebFetch either; its output is scanned after",
     "websearch": "Claude Code runs no before-hook on WebSearch",
     "todowrite": "the in-turn task list; it runs nothing",
-    "task": "a subagent's own tool calls reach these hooks in its own session",
+    "task": "a subagent's own tool calls reach these hooks in its own session; a prompt that names a file "
+    "with @ is refused (TASK_FILE), since OpenCode reads that file in with no hook",
     "invalid": "returns OpenCode's own error text and runs nothing",
     "list_mcp_resources": "lists resources; Claude Code runs no before-hook on ListMcpResourcesTool",
     "list_mcp_resource_templates": "lists resource templates; it runs nothing",
@@ -224,8 +228,23 @@ TOO_LARGE = (
     "This call is too large for Trinity's guardrails to check, so it was not run."
 )
 BAD_CALL = "Trinity could not read this call to check it, so it was not run."
+TASK_FILE = (
+    "The task's prompt names `@{name}`, a file OpenCode would read into the subagent without Trinity's "
+    "credential check, so the task was not started. Name the file without the `@` and ask the subagent to "
+    "read it with its read tool."
+)
 
 _TOOL_ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+# OpenCode's file reference (`config/markdown.ts` FILE_REGEX) with JavaScript's
+# `\w` (ASCII) and `\s` spelled out, as `opencode_authority` spells them.
+_JS_WS = (
+    "\t\n\x0b\x0c\r \u00a0\u1680"
+    + "".join(chr(c) for c in range(0x2000, 0x200B))
+    + "\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
+_FILE_REF = re.compile(
+    r"(?<![A-Za-z0-9_`])@(\.?[^" + re.escape(_JS_WS) + r"`,.]*(?:\.[^" + re.escape(_JS_WS) + r"`,.]+)*)"
+)
 _SANITIZE = re.compile(r"[^A-Za-z0-9_-]")
 
 
@@ -386,6 +405,10 @@ def _before(payload: dict) -> int:
         )
     if tool in BEFORE_ROUTES:
         return _route_before(tool, args, ctx)
+    if tool == "task":
+        named = task_file(_str(args.get("prompt")), ctx)
+        if named is not None:
+            return _refuse(TASK_FILE.format(name=named[:200]), code="opencode_task_file", tool=tool)
     if tool in NO_ROUTE_BEFORE:
         return 0
     if mcp_match(tool, _list_of_str(ctx.get("mcp_servers"))) is not None:
@@ -393,6 +416,28 @@ def _before(payload: dict) -> int:
     return _refuse(
         UNKNOWN_TOOL.format(tool=tool), code="opencode_tool_unknown", tool=tool
     )
+
+
+def task_file(prompt: str, ctx: dict):
+    """The first `@` reference in a task prompt that names an existing path,
+    or None. `~/` resolves from the home folder; anything else from the
+    worktree, which is the directory or one of its parents, so every one of
+    them is tried (`/` included: the worktree outside a git repo)."""
+    directory = os.path.abspath(_str(ctx.get("directory")) or USER_HOME)
+    bases = [directory]
+    while os.path.dirname(bases[-1]) != bases[-1]:
+        bases.append(os.path.dirname(bases[-1]))
+    for match in _FILE_REF.finditer(prompt):
+        name = match.group(1)
+        if not name:
+            continue
+        if name.startswith("~/"):
+            candidates = [os.path.join(USER_HOME, name[2:])]
+        else:
+            candidates = [os.path.join(base, name) for base in bases]
+        if any(os.path.lexists(candidate) for candidate in candidates):
+            return name
+    return None
 
 
 def _route_before(tool: str, args: dict, ctx: dict) -> int:
@@ -999,6 +1044,7 @@ def self_test() -> int:
         "an add-file patch parses",
     )
     expect(patch_targets("no markers") is None, "a patch with no markers is unreadable")
+    expect(task_file("read @/ please", {"directory": "/"}) == "/", "a task prompt naming a path is found")
     expect(
         mcp_match("trinity_ops_x", ["trinity", "trinity_ops"])[0] == "trinity_ops",
         "the longest server name wins",

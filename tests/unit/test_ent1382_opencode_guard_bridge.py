@@ -524,6 +524,50 @@ def test_tools_that_need_no_route_pass(b, tool):
     assert _before(b, tool, {"filePath": "/etc/hosts"}).returncode == 0
 
 
+# -- a task prompt's @ file (OpenCode reads it into the subagent with no hook) ----
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Summarise @notes.md for me",
+        "Summarise @~/notes.md",
+        "List @docs",
+        "Read @docs/guide.md",
+        "café@notes.md",          # JavaScript's \w is ASCII: `é` does not stop OpenCode's match
+        "@notes.md\ufeffthen",   # JavaScript's \s holds U+FEFF: OpenCode's name ends there
+    ],
+)
+def test_a_task_prompt_naming_a_file_is_refused(b, prompt):
+    (b.home / "notes.md").write_text(SECRET)
+    (b.home / "docs").mkdir()
+    (b.home / "docs" / "guide.md").write_text("x")
+    r = _before(b, "task", {"description": "d", "prompt": prompt, "subagent_type": "general"})
+    assert r.returncode == 2, r.stderr
+    err = r.stderr.decode()
+    assert "credential check" in err and "read it with its read tool" in err
+    assert [e.get("code") for e in b.events() if e.get("kind") == "deny"] == ["opencode_task_file"]
+
+
+def test_a_task_prompt_naming_a_file_from_a_parent_folder_is_refused(b, tmp_path):
+    """Outside a git repo OpenCode resolves the name from `/`, inside one from
+    the repo's root: every parent of the directory is tried."""
+    (tmp_path / "up.md").write_text("x")
+    work = b.home / "sub"
+    work.mkdir()
+    r = _before(b, "task", {"prompt": "see @up.md"}, directory=str(work))
+    assert r.returncode == 2
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    ["Ask @someone about it", "mail a@notes.md", "the `@notes.md` file", "no references", ""],
+)
+def test_a_task_prompt_naming_no_file_runs(b, prompt):
+    (b.home / "notes.md").write_text("x")
+    assert _before(b, "task", {"prompt": prompt, "subagent_type": "general"}).returncode == 0
+
+
 def test_an_mcp_tool_passes_only_under_a_server_the_turn_declares(b):
     assert _before(b, "github_search", {}, mcp_servers=["github"]).returncode == 0
     assert _before(b, "github_search", {}, mcp_servers=["gitlab"]).returncode == 2
