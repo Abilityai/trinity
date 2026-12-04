@@ -27,7 +27,7 @@
 - **Description**: `opencode run --format json --auto`, CLI pinned to v1.18.32; one runtime reaches OpenRouter, a local Ollama, or any OpenAI-compatible endpoint by the `provider/` prefix of the model id. Detail: [RT-OPENCODE](#rt-opencode--opencode-as-a-fourth-runtime-abilityaililu257-steps-01) below, flow [opencode-runtime.md](../feature-flows/opencode-runtime.md)
 - **Model sources**: `OPENCODE_PROVIDER_<ID>_{BASE_URL,API_KEY,MODELS,NPM,IMAGES}` in the agent `.env`; platform settings `openrouter_api_key` (encrypted, injected as `OPENROUTER_API_KEY` into `runtime == opencode` agents only), `opencode_default_provider_base_url` (Ollama fallback), `platform_default_model_opencode` (the model a turn with none runs on — never the Claude fleet default). An `openrouter/…` turn with no key anywhere is refused with a named 400 before the subprocess starts
 - **Env-delivered controls (B1)**: the per-turn config is OpenCode's lowest-precedence layer, so a workspace `opencode.json` could override it. The share kill switch (`OPENCODE_DISABLE_SHARE=1`, every spawn) and the read-only deny set (`OPENCODE_PERMISSION`, read-only mode only) are therefore delivered through env, which OpenCode applies after every config file. Guardrail `disallowed_tools` reach the turn through the top layer below
-- **Turn authority (trinity-enterprise#1385)**: an agent's own files (its `.env`, a workspace `opencode.json` or `.opencode/`, its skill files, OpenCode's state under `.tmp/opencode/`) cannot add plugins or custom tools, turn sharing on, or allow a denied tool again through OpenCode's settings, and cannot change which providers a turn uses or where its model calls go, except a per-agent provider address in `.env`, which still applies. Every turn takes `OPENCODE_CONFIG_CONTENT` (sharing, providers, the built-in model catalog, the running command, and a per-turn primary agent carrying the turn's denies); a workspace source no later layer can take back refuses the turn with a named 400 before OpenCode starts. On a turn that denies a tool, OpenCode's own program starts are held only where checked (snapshots off, no package from git, no git transport while the shell is denied, the image's ripgrep); that list is not complete. Not held on any turn: a workspace MCP server, a process that outlives a turn, telemetry endpoints set in `.env`. Cost: a model id newer than the pinned release fails before any model call. User guide: `docs/user-docs/agents/agent-runtimes.md`
+- **Turn authority (trinity-enterprise#1385)**: an agent's own files (its `.env`, a workspace `opencode.json` or `.opencode/`, its skill files, OpenCode's state under `.tmp/opencode/`) cannot add plugins or custom tools, turn sharing on, or allow a denied tool again through OpenCode's settings, and cannot change which providers a turn uses or where its model calls go, except a per-agent provider address in `.env`, which still applies. Every turn takes `OPENCODE_CONFIG_CONTENT` (sharing, providers, the built-in model catalog, the running command, and a per-turn primary agent carrying the turn's denies); a workspace source no later layer can take back refuses the turn with a named 400 before OpenCode starts. On a turn that denies a tool, OpenCode's own program starts are held only where checked (snapshots off, no package from git, no git transport while the shell is denied, the image's ripgrep); that list is not complete. Not held on any turn: a workspace MCP server, a process that outlives a turn, telemetry endpoints set in `.env`. What a turn would run or read with no hook (a command's shell line or `@` file, a colon-named command, workspace `instructions` and `{file:…}`, a `task` prompt's `@` file) is refused on every turn and the shell program is pinned (trinity-enterprise#1382, RT-OPENCODE-GUARD FR-15). Cost: a model id newer than the pinned release fails before any model call. User guide: `docs/user-docs/agents/agent-runtimes.md`
 - **Guardrail signals (trinity-enterprise#1382)**: read-only is decided by the root-owned `/opt/trinity/read-only-config.json` while it exists and the agent-owned `~/.trinity/read-only-config.json` only while it is missing (the `read-only-guard.py` and Codex order), so an agent cannot leave read-only mode by rewriting its own copy. A denied MCP tool in Claude form maps to OpenCode's id: `mcp__<server>__<tool>` → `<server>_<tool>`, `mcp__<server>` or `mcp__<server>__*` → `<server>_*`, each half with characters outside `[a-zA-Z0-9_-]` turned into `_`; a name with `__` inside it denies every split; a server-wide deny (`<server>_*`) also hides a server whose name starts with `<server>_`, over-denial only, because OpenCode's own names cannot tell the two apart; a name with no OpenCode spelling stays logged by name
 - **Prompt on stdin (B2)**: the message is written to stdin and stdin closed, never an argv element (the #3838 class), so a >128 KiB message cannot fail `Popen` with `E2BIG`; a failed handoff ends and unregisters the child
 
@@ -689,10 +689,8 @@ names in `TRINITY_TURN_AGENT` (set after the `.env` is read), and only with its
 bridge's files intact. The plugin touches no config `permission`, so an
 owner's own `"*": "deny"` and the turn's other denies stay. A plugin that does
 not load, finds its bridge broken or does not find that agent with the gate
-leaves the gate in place. Not covered: a Trinity skill's shell block
-(``!`…` ``), which OpenCode runs before the model on a turn that allows the
-shell, with no tool call and so no hook and no gate; FR-14's
-`hook_overridable` states this. A turn
+leaves the gate in place. What OpenCode runs or reads with no tool call, and
+so with no hook and no gate, is FR-15's. A turn
 whose bridge is broken is refused before it starts; a turn that started (or
 exited cleanly) with no `loaded` guard marker for that attempt fails with
 `guardrails_not_loaded` (HTTP 500, code in `metadata`, never redelivered), one
@@ -703,10 +701,31 @@ or 422, and a missing marker is still recorded with the same event and status.
 
 **FR-14 — honest status.** On OpenCode `/health` reports the bridge in
 `guardrails_registration` and `skill_gate_hook`, and `guardrail_controls`
-names how each control is delivered (`hook_overridable`, `off`,
-`config`, `not_enforced`), the same for every agent on the image. Codex and
-Gemini report `unsupported_runtime`. The platform prompt and the guardrail-event
+names how each control is delivered (`hook`, `off`,
+`config`, `not_enforced`), the same for every agent on the image. The
+bridge-carried controls read `hook` because FR-13 and FR-15 together leave the
+agent no path around them but the two stated limits below. Codex and Gemini
+report `unsupported_runtime`. The platform prompt and the guardrail-event
 coverage count OpenCode as hooked.
+
+**FR-15 — nothing runs or is read in without a hook.** What OpenCode 1.18.32
+runs or reads with no tool call is refused by name on every turn, before
+OpenCode starts, with the owner's fix in the message: a command's shell line
+(``!`…` ``, looked for in the template, the arguments and the text OpenCode
+builds from both; written ``! `cmd` `` it is text), a file a command names
+with `@` (read by the read tool's code, so no output scanner), a command whose
+name has a colon (an MCP server's prompt `<server>:<prompt>` replaces its text
+after the check), a workspace `instructions` entry other than `AGENTS.md`,
+`CLAUDE.md` and `CONTEXT.md` (each is read or fetched into the system prompt),
+and a `{file:…}` substitution in a workspace config (the file's text goes into
+a prompt or a description). The bridge refuses a `task` call whose prompt
+names a file with `@`, which OpenCode would read into the subagent the same
+way. The top layer pins the shell program (`/bin/bash`), so neither a
+workspace `shell` nor `$SHELL` picks the program that runs a checked command.
+Stated limits: a workspace MCP server starts its own program (as on every
+runtime), and OpenCode exports traces to an endpoint the agent's `.env` sets.
+Not changed here: the default instruction files (`AGENTS.md`, `CLAUDE.md`)
+and skill files are read into the turn as written, symbolic links included.
 
 ### RT-SEAM — runtime seam hygiene (step 0)
 

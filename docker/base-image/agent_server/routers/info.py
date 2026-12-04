@@ -175,19 +175,23 @@ def _read_only_enforcement() -> dict:
 
 
 # trinity-enterprise#1382: how each guardrail control is delivered on OpenCode.
-# `hook_overridable`: the Claude hook runs through the guard bridge, and a turn
-# without the guard is offered no tool, whatever the agent's own OpenCode
-# settings say (the gate sits on the turn's own agent). One path still runs
-# without it: the shell block (!`...`) of a Trinity skill a turn runs as a
-# command, on a turn that allows the shell; OpenCode runs it before the model,
-# with no tool call and no hook. `config`: a deny rule on the turn's own agent,
+# `hook`: the Claude hook runs through the guard bridge, and a turn without the
+# guard is offered no tool, whatever the agent's own OpenCode settings say (the
+# gate sits on the turn's own agent). What OpenCode would run or read with no
+# tool call is refused before the turn starts (a command's shell line, a file
+# it names with `@`, a colon-named command, a workspace `instructions` file or
+# address, a `{file:...}` substitution) or by the bridge (a `task` prompt's
+# `@` file), and the shell program is pinned (`opencode_authority`). Two stated
+# limits remain, as on every runtime or outside the hooks' remit: a workspace
+# MCP server starts its own program, and traces go to an endpoint the agent's
+# `.env` sets. `config`: a deny rule on the turn's own agent,
 # which the agent's own OpenCode settings cannot re-allow. `off`: the bridge's
 # files are not intact. Mechanism only, fixed per runtime and image: never this agent's
 # policy (`/health` is unauthenticated), and never the last turn's outcome: after
-# a turn whose guard did not load these still read `hook_overridable`, and
+# a turn whose guard did not load these still read `hook`, and
 # `guardrails_registration` / `skill_gate_hook` are the fields that say
 # `not_loaded`.
-GUARDRAIL_CONTROL_STATES = ("hook_overridable", "off", "config", "not_enforced")
+GUARDRAIL_CONTROL_STATES = ("hook", "off", "config", "not_enforced")
 _BRIDGE_CONTROLS = ("bash_deny", "path_deny", "output_scanner", "skill_gate", "peer_skill_check")
 _FIXED_CONTROLS = {
     # Both are deny rules on the turn's own agent (trinity-enterprise#1385),
@@ -205,7 +209,7 @@ def _guardrail_controls() -> dict:
         return {}
     from ..services import opencode_runtime
 
-    carried = "hook_overridable" if opencode_runtime.guard_files_state() == "ok" else "off"
+    carried = "hook" if opencode_runtime.guard_files_state() == "ok" else "off"
     controls = {name: carried for name in _BRIDGE_CONTROLS}
     controls.update(_FIXED_CONTROLS)
     return {"guardrail_controls": controls}

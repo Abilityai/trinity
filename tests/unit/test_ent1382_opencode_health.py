@@ -53,7 +53,7 @@ CONTROLS = {
     "allowed_tools",
     "max_turns_chat",  # C5 C6 C7 C8
 }
-STATES = {"hook_overridable", "off", "config", "not_enforced"}
+STATES = {"hook", "off", "config", "not_enforced"}
 
 
 @pytest.fixture
@@ -121,10 +121,10 @@ def test_the_controls_map_names_every_control_with_enum_values_only(opencode):
     controls = _body()["guardrail_controls"]
     assert set(controls) == CONTROLS
     assert set(controls.values()) <= STATES
-    # Q3 interim: the agent's OpenCode settings no longer get around the
-    # bridge-carried controls (the gate sits on the turn agent), but a Trinity
-    # skill's shell block still runs with no hook on a turn that allows the
-    # shell, so they do not read `hook` yet.
+    # The agent's OpenCode settings do not get around the bridge-carried
+    # controls (the gate sits on the turn agent), and what OpenCode would run
+    # or read with no tool call is refused or pinned (opencode_authority), so
+    # they read `hook`, as the hooks do on Claude Code.
     for name in (
         "bash_deny",
         "path_deny",
@@ -132,7 +132,7 @@ def test_the_controls_map_names_every_control_with_enum_values_only(opencode):
         "skill_gate",
         "peer_skill_check",
     ):
-        assert controls[name] == "hook_overridable"
+        assert controls[name] == "hook"
     # Read-only's and the guardrail denies are deny rules on the turn's own
     # agent, which the agent's own OpenCode settings cannot re-allow.
     assert controls["read_only"] == controls["disallowed_tools"] == "config"

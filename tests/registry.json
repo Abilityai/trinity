@@ -10059,7 +10059,7 @@
         "docker",
         "security"
       ],
-      "description": "`/health` on OpenCode: `guardrails_registration` and `skill_gate_hook` check the guard bridge's files per state and read `not_loaded` after a turn whose guard did not load; `guardrail_controls` names every control with enum values only (bridge-carried ones `hook_overridable`, `off` when the bridge is broken; read-only and denied tools `config`), and the allowed words are the requirement's; Codex and Gemini read `unsupported_runtime` with every other key as on dev; Claude Code unchanged."
+      "description": "`/health` on OpenCode: `guardrails_registration` and `skill_gate_hook` check the guard bridge's files per state and read `not_loaded` after a turn whose guard did not load; `guardrail_controls` names every control with enum values only (bridge-carried ones `hook`, `off` when the bridge is broken; read-only and denied tools `config`), and the allowed words are the requirement's; Codex and Gemini read `unsupported_runtime` with every other key as on dev; Claude Code unchanged."
     },
     {
       "file": "unit/test_ent1382_opencode_seeded_plugin_dep.py",
