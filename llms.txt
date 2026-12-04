@@ -120,6 +120,7 @@ Your coding agent writes the agent; Trinity runs it in production with state, pe
 ## Optional
 
 - [Release highlights](docs/user-docs/whats-new/README.md): user-facing changes per release, newest first
+- [What's new in Trinity 1.0.6](docs/user-docs/whats-new/v1.0.6.md) and the [1.0.6 release notes](docs/releases/1.0.6.md): the security patch on 1.0.5
 - [What's new in Trinity 1.0.5](docs/user-docs/whats-new/v1.0.5.md) and the [1.0.5 release notes](docs/releases/1.0.5.md)
 - [Trinity 1.0 release notes](docs/releases/1.0.0.md)
 - [Video library](docs/user-docs/videos.md): the Trinity 1.0 complete course, architecture explained, workshops and demos
