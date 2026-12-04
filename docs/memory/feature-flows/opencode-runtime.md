@@ -183,8 +183,22 @@ default to yes. `OPENCODE_PROVIDER_<ID>_IMAGES=true|false` overrides either, and
 - `tests/unit/test_lilu652_opencode_platform_default.py` — `_default_model_for` and the settings resolution
 - `tests/unit/test_runtime_capabilities_matrix.py`, `test_2796_dispatch_model_validation.py`
 
+## Choosing OpenCode for a new agent (trinity-enterprise#1383)
+
+A template's `runtime:` block is no longer the only way in. `services/runtime_catalog.py` answers, for every create path, which runtime a create gets and whether this instance can run it.
+
+| Step | Where | What happens |
+|------|-------|--------------|
+| Request | `POST /api/agents` (`AgentConfig.runtime`, `runtime_model`), MCP `create_agent`, a system manifest member's `runtime` / `runtime_model` | The field is unset unless the caller chose |
+| Template | `crud._apply_template_runtime` | A declared `runtime.type` overrides the request and marks the config as template-declared |
+| Default | `crud._check_runtime` → `runtime_catalog.get_default_runtime()` | Still unset → the admin's `default_agent_runtime`, else `claude-code` |
+| Readiness | `runtime_catalog.require_ready` | OpenCode not declared by the template, and no platform key for the model's provider → `400 runtime_not_configured`, before anything is reserved |
+
+The catalog is read by `GET /api/agents/runtimes` (MCP `list_runtimes`) and by `GET /api/settings/opencode-provider` (`ready`, `reason`, `fix`, `effective_model`). The admin routes are `PUT /api/settings/agent-defaults/runtime`, `PUT /api/settings/opencode-provider/default-model` and `POST /api/settings/api-keys/openrouter/test`. `OPENCODE_IMAGE_DEFAULT_MODEL` copies the image's `DEFAULT_OPENCODE_MODEL`; a test holds the two equal.
+
 ## Out of scope / open
 
 - The base image with the pinned binary is not yet built and published; agents need a base-image rebuild + recreate.
-- A UI for the OpenCode settings (they are API-only).
+- A UI for the OpenCode settings and a runtime picker in the create dialog (the routes exist; the screens follow).
+- A system manifest export does not write a member's `runtime` back out.
 - Output and logs pass the in-container credential sanitizer, but Claude Code's guardrail hooks (Bash deny-list, credential-file protection) do not run on OpenCode.

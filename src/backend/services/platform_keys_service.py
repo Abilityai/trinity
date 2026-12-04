@@ -209,3 +209,33 @@ async def check_gemini_key(key: str) -> dict:
             "from aistudio.google.com/apikey — keys start with AIza or AQ."
         ),
     }
+
+
+async def check_openrouter_key(key: str) -> dict:
+    """Live check: ask OpenRouter about the key itself (no generation, no cost).
+
+    `/api/v1/key`, not the model list: OpenRouter answers the model list
+    without any key, so it cannot tell a working key from a wrong one.
+    """
+    try:
+        async with httpx.AsyncClient(timeout=CHECK_TIMEOUT_SECONDS) as client:
+            resp = await client.get(
+                "https://openrouter.ai/api/v1/key",
+                headers={"Authorization": f"Bearer {key}"},
+            )
+    except httpx.TimeoutException:
+        return {"valid": False, "error": "OpenRouter didn't answer in time — try again in a moment."}
+    except Exception:  # noqa: BLE001
+        return {"valid": False, "error": "Couldn't reach OpenRouter to check the key — try again in a moment."}
+
+    if resp.status_code in (200, 429):  # 429: a real key at its rate limit right now
+        return {"valid": True}
+    if resp.status_code in (401, 403):
+        return {
+            "valid": False,
+            "error": "OpenRouter rejected this key. Copy it again from openrouter.ai/keys.",
+        }
+    return {
+        "valid": False,
+        "error": f"OpenRouter could not check this key (HTTP {resp.status_code}) — try again in a moment.",
+    }

@@ -86,6 +86,7 @@ MANIFEST_KEY_RE = re.compile(r"^[a-z0-9]([a-z0-9_.-]*[a-z0-9_.])?\Z")
 _KNOWN_AGENT_KEYS = frozenset({
     "template", "resources", "folders", "schedules", "tags",
     "kind",  # trinity-enterprise#704
+    "runtime", "runtime_model",  # trinity-enterprise#1383
     "skills", "skill_sets", "grants", "gates",  # trinity-enterprise#1030
     "seat", "person_seats",  # trinity-enterprise#1030 CP4
     "deploy",  # trinity-enterprise#1030 CP5
@@ -97,7 +98,8 @@ _KNOWN_AGENT_KEYS = frozenset({
 # are:" text.
 _UNLISTED_AGENT_KEYS = frozenset({"skills", "skill_sets", "grants", "gates",
                                   "seat", "person_seats", "deploy",
-                                  "credentials"})  # trinity-enterprise#1109
+                                  "credentials",  # trinity-enterprise#1109
+                                  "runtime", "runtime_model"})  # trinity-enterprise#1383
 
 # trinity-enterprise#1030 CP5 (T6 = A): nothing platform-side records a
 # `deploy: false` member, so no export can carry one. Every export says so in
@@ -168,6 +170,31 @@ def _load_manifest_yaml(yaml_str: str):
         max_expanded_nodes=MANIFEST_MAX_EXPANDED_NODES,
         error_cls=ManifestError,
     )
+
+
+def _parse_member_text(agent_name, key: str, value) -> Optional[str]:
+    """A member key that is one short line of text, or absent."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip() or len(value) > 200:
+        raise ValueError(f"Agent '{agent_name}' {key} must be a non-empty text value")
+    return value.strip()
+
+
+def _parse_member_runtime(agent_name, value) -> Optional[str]:
+    """trinity-enterprise#1383: `runtime: opencode`. Refused by name here, so a
+    typo fails the manifest and not the third member of a half-built system."""
+    from services import runtime_catalog
+
+    text = _parse_member_text(agent_name, "runtime", value)
+    if text is None:
+        return None
+    runtime = runtime_catalog.canonical(text)
+    if runtime is None:
+        raise ValueError(
+            f"Agent '{agent_name}' runtime {text!r} is not a runtime this instance knows. "
+            f"Supported runtimes: {', '.join(runtime_catalog.RUNTIME_IDS)}.")
+    return runtime
 
 
 def _parse_gates(agent_name, value) -> Optional[Dict[str, Dict[str, Any]]]:
@@ -278,6 +305,8 @@ def parse_manifest(yaml_str: str) -> SystemManifest:
             schedules=agent_config.get("schedules"),
             tags=agent_config.get("tags"),  # ORG-001 Phase 4
             kind=agent_config.get("kind"),  # trinity-enterprise#704
+            runtime=_parse_member_runtime(agent_name, agent_config.get("runtime")),  # ent#1383
+            runtime_model=_parse_member_text(agent_name, "runtime_model", agent_config.get("runtime_model")),
             skills=agent_config.get("skills"),  # trinity-enterprise#1030
             skill_sets=agent_config.get("skill_sets"),
             grants=agent_config.get("grants"),  # trinity-enterprise#1030 CP2
@@ -2654,6 +2683,9 @@ async def deploy_manifest(
                     # trinity-enterprise#704: a composed fleet declares per member
                     # whether it is an agent or a deployment of a codebase.
                     kind=config.kind,
+                    # trinity-enterprise#1383: the member's runtime, when declared.
+                    runtime=config.runtime,
+                    runtime_model=config.runtime_model,
                 )
 
                 # Create agent using existing internal function
@@ -3741,6 +3773,9 @@ APPLY_FIELD_CLASSIFICATION: Dict[str, Tuple[str, str]] = {
     "SystemAgentConfig.schedules": ("reconciled", "matched by name; see schedule.*"),
     "SystemAgentConfig.tags": ("reconciled", "added, never replaced"),
     "SystemAgentConfig.kind": ("create-only", "nothing readable stores it"),
+    "SystemAgentConfig.runtime": ("create-only", "the container's runtime is fixed at create; "
+                                  "the template's own runtime block wins over it"),
+    "SystemAgentConfig.runtime_model": ("create-only", "the model the container is created with"),
     "SystemAgentConfig.skills": ("reconciled", "library skills assigned when missing; extras reported"),
     "SystemAgentConfig.skill_sets": ("reconciled", "skill sets assigned when missing; extras reported"),
     "SystemAgentConfig.grants": ("reconciled", "capabilities granted when missing, by an admin in a "
@@ -4747,6 +4782,8 @@ def _member_agent_config(name: str, cfg: SystemAgentConfig,
         template=cfg.template,
         resources=dict(cfg.resources) if cfg.resources else dict(default_resources),
         kind=cfg.kind,
+        runtime=cfg.runtime,
+        runtime_model=cfg.runtime_model,
     )
 
 

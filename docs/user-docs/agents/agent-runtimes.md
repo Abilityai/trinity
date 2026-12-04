@@ -18,6 +18,10 @@ runtime:
   model: gpt-5.6-sol   # optional model override
 ```
 
+A create request can also name the runtime (`runtime` and `runtime_model` on `POST /api/agents`, the MCP `create_agent` tool, or a system manifest member), and an admin can set the runtime new agents get when nothing names one (`PUT /api/settings/agent-defaults/runtime`). The order is: the template's own block, then the request, then the instance default, then Claude Code. `GET /api/agents/runtimes` (MCP `list_runtimes`) lists each runtime, what it needs, and whether this instance has it.
+
+An OpenCode agent chosen this way is refused when the instance has no key for the provider of the model it would run; the answer names what is missing and where an admin adds it. It is never created on Claude Code instead. A template that declares OpenCode itself is created as before, since it carries its own credentials.
+
 This applies to a template from GitHub (`github:owner/repo`) and to a bundled one alike. The runtime is fixed when the agent is created. To change it, recreate the agent from a template that declares a different runtime — there is no post-creation switch.
 
 On the Agent Detail page, a runtime badge shows which runtime the agent is using. Chat works on all three runtimes, and each continues its **own** chat session from turn to turn. Only Claude Code resumes a session in the [Workspace](../sharing-and-access/workspace.md): a Codex agent's Workspace turns replay the visible history as text instead, and Gemini's headless turns never resume (see Limitations).

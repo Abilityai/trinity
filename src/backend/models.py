@@ -231,8 +231,13 @@ class AgentConfig(BaseModel):
     # working branch and fork-to-own included) also gets freeze-on-failure.
     kind: Optional[Literal["agent", "deployment"]] = None
     # Multi-runtime support
-    runtime: Optional[str] = "claude-code"  # "claude-code" or "gemini-cli"
+    # Unset = the template's `runtime:` block, else the instance default, else
+    # Claude Code (`services/runtime_catalog.py`, trinity-enterprise#1383).
+    runtime: Optional[str] = None  # "claude-code" | "opencode" | "codex" | "gemini-cli"
     runtime_model: Optional[str] = None  # Model override (e.g., "sonnet-4.5", "gemini-2.5-pro")
+    # Set by the create path when the template itself declared the runtime; a
+    # private attribute, so no request can claim it.
+    _runtime_from_template: bool = PrivateAttr(default=False)
     # Security options
     full_capabilities: Optional[bool] = False  # True = Docker default caps (apt-get works), False = restricted (secure default)
     # Fork-to-own creation (trinity-enterprise#93): copy the github: template
@@ -1353,6 +1358,11 @@ class SystemAgentConfig(BaseModel):
     # the agent) or "deployment" (a deployment of a codebase). Omitted → the
     # platform default (AgentConfig.kind, ent#705).
     kind: Optional[Literal["agent", "deployment"]] = None
+    # trinity-enterprise#1383: the runtime this member is created on, and its
+    # model. Omitted → the same precedence as any create (the template's own
+    # `runtime:` block still wins).
+    runtime: Optional[str] = None
+    runtime_model: Optional[str] = None
     # trinity-enterprise#1030: library skills and skill sets (ent#530) this
     # member holds. Additive: what is missing is assigned, an extra is
     # reported, nothing is ever unassigned.
@@ -5119,6 +5129,16 @@ class SessionMessageRequest(BaseModel):
 class ApiKeyUpdate(BaseModel):
     """Request body for updating an API key."""
     api_key: str
+
+
+class DefaultAgentRuntimeUpdate(BaseModel):
+    """Request body for the instance default runtime (trinity-enterprise#1383)."""
+    runtime: str = Field(max_length=64)
+
+
+class OpenCodeDefaultModelUpdate(BaseModel):
+    """Request body for the OpenCode default model; empty clears it."""
+    model: str = Field(default="", max_length=200)
 
 
 class ApiKeyTest(BaseModel):
