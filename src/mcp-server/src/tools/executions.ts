@@ -261,6 +261,108 @@ export function createExecutionTools(
     },
 
     // ========================================================================
+    // cancel_execution - End one run; the agent keeps running (ent#1480)
+    // ========================================================================
+    cancelExecution: {
+      name: "cancel_execution",
+      description:
+        "End ONE run on an agent by its execution_id: a running run is stopped, a queued run that has not " +
+        "started is withdrawn. The run ends `cancelled`; the agent keeps running and its other runs are " +
+        "untouched — use this instead of stop_agent when one run is stuck. The answer says what was ended and " +
+        "reads the run back (`status`, `still_running`), or names why nothing was ended: `already_finished`, " +
+        "`not_found` (no such run, another agent's, or not one you may end), `agent_not_running`. " +
+        "Find the id with list_recent_executions(status=\"running\"). " +
+        "Access: a person who can manage the agent ends any of its runs; a person it is shared with ends only " +
+        "turns they started; an agent key only on itself or an agent it spawned.",
+      parameters: z.object({
+        agent_name: z.string().describe("Name of the agent the run is on"),
+        execution_id: z.string().describe("The run to end (from list_recent_executions or a chat_with_agent receipt)"),
+      }),
+      execute: async (
+        { agent_name, execution_id }: { agent_name: string; execution_id: string },
+        context?: { session?: McpAuthContext }
+      ) => {
+        const apiClient = getClient(context?.session);
+
+        // The row as it reads now; null when it is not readable (unknown, foreign or not yours).
+        const readBack = async (): Promise<{ status: string; completed_at?: string | null } | null> => {
+          try {
+            const row = await apiClient.getExecution(agent_name, execution_id);
+            return { status: row.status, completed_at: row.completed_at ?? null };
+          } catch (e) {
+            if (e instanceof ApiError && e.status === 404) return null;
+            throw e;
+          }
+        };
+        const LIVE = new Set(["running", "queued", "pending"]);
+
+        let outcome: string | undefined;
+        try {
+          const res = await apiClient.terminateExecution(agent_name, execution_id);
+          outcome = typeof res?.status === "string" ? res.status : undefined;
+        } catch (e) {
+          if (!(e instanceof ApiError)) throw e;
+          if (e.status === 404) {
+            // The agent no longer knows the run: either it already finished (readable,
+            // terminal) or it is not a run this caller may end. Read back to tell them apart.
+            const row = await readBack();
+            if (row && !LIVE.has(row.status)) {
+              return toolFailed(context, {
+                ended: false, reason: "already_finished", agent_name, execution_id,
+                status: row.status, completed_at: row.completed_at,
+                message: `Run ${execution_id} on '${agent_name}' had already finished (${row.status}); nothing was ended.`,
+              }, "already_finished");
+            }
+            return toolFailed(context, {
+              ended: false, reason: "not_found", agent_name, execution_id,
+              message:
+                `No run ${execution_id} on '${agent_name}' that you may end — it does not exist, belongs to ` +
+                `another agent, or is not yours. Nothing was ended.`,
+            }, "HTTP 404: not found");
+          }
+          if (e.status === 503) {
+            return toolFailed(context, {
+              ended: false, reason: "agent_not_running", agent_name, execution_id,
+              message: `'${agent_name}' is not running, so it has no run to end. Nothing was ended.`,
+            }, "HTTP 503: agent not running");
+          }
+          return toolFailed(context, {
+            ended: false, reason: "failed", agent_name, execution_id, http_status: e.status,
+            message: `Ending run ${execution_id} on '${agent_name}' failed: ${e.message}`,
+          }, `HTTP ${e.status}`);
+        }
+
+        const row = await readBack();
+        const status = row?.status ?? null;
+        if (outcome === "already_finished") {
+          return toolFailed(context, {
+            ended: false, reason: "already_finished", agent_name, execution_id, status,
+            message: `Run ${execution_id} on '${agent_name}' had already finished${status ? ` (${status})` : ""}; nothing was ended.`,
+          }, "already_finished");
+        }
+        const stillRunning = status !== null && LIVE.has(status);
+        const withdrawn = outcome === "cancelled_while_queued" || outcome === "cancelled_while_parked";
+        console.log(`[cancel_execution] ${agent_name}/${execution_id}: ${outcome} (read back: ${status})`);
+        return JSON.stringify({
+          ended: true,
+          outcome: outcome ?? null,
+          agent_name,
+          execution_id,
+          status,
+          still_running: stillRunning,
+          agent_keeps_running: true,
+          message:
+            (withdrawn
+              ? `Withdrew run ${execution_id} on '${agent_name}'; it had not started.`
+              : `Ended run ${execution_id} on '${agent_name}'.`) +
+            (stillRunning
+              ? ` It still reads ${status} — read it again with get_execution_result before saying it stopped.`
+              : ` It now reads ${status ?? "unreadable"}. The agent keeps running.`),
+        }, null, 2);
+      },
+    },
+
+    // ========================================================================
     // get_fan_out_result - Poll a fan-out batch (#2670)
     // ========================================================================
     getFanOutResult: {
