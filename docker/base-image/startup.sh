@@ -774,8 +774,9 @@ if [ "$_agent_runtime_lc" = "opencode" ]; then
     export OPENCODE_DISABLE_LSP_DOWNLOAD=1
     export OPENCODE_DISABLE_DEFAULT_PLUGINS=1
 
-    # Generated, not shipped, and written only if absent so an operator's own
-    # additions survive a restart.
+    # Generated, not shipped, and written only if absent. No turn reads what
+    # is added to it: each turn builds its own config, and names the keys this
+    # file adds in its execution log (trinity-enterprise#1385).
     #
     # The Ollama / OpenAI-compatible provider block is deliberately NOT written
     # here. It is computed per turn by
@@ -784,8 +785,8 @@ if [ "$_agent_runtime_lc" = "opencode" ]; then
     # re-read at every spawn (#1999): a block baked once at boot would be stale
     # from the operator's first change onward, and nothing inside the container
     # should ever need hand-editing to point an agent at a different DGX.
-    # An operator block placed in THIS file is still honoured — the per-turn
-    # merge treats it as authoritative for npm/options.
+    # A provider block placed in THIS file is ignored; providers are declared
+    # through the agent's environment.
     if [ ! -f "${OPENCODE_CONFIG_DIR}/opencode.json" ]; then
         cat > "${OPENCODE_CONFIG_DIR}/opencode.json" <<'OPENCODE_JSON'
 {
