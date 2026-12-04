@@ -13,8 +13,9 @@ Three pieces live here, all pure apart from the reads in ``check_sources``:
 * ``top_layer_content`` builds the document the runtime hands OpenCode as
   ``OPENCODE_CONFIG_CONTENT``, the layer that merges after every config file
   OpenCode reads. It pins sharing off, the providers a turn may load, each
-  provider's driver and endpoint, and the turn's own primary agent (a fresh
-  random name each attempt) with the turn's denies on it, and switches
+  provider's driver and endpoint, the shell program (``TURN_SHELL``), and the
+  turn's own primary agent (a fresh random name each attempt) with the turn's
+  denies on it, and switches
   snapshots off on a turn that denies a tool. Rules on the agent
   that runs a turn are evaluated after every config ``permission``, so a
   workspace agent definition or ``permission`` block cannot re-open a denied
@@ -85,6 +86,9 @@ re-check each fact on the new version:
   address) into the system prompt with no hook, and a ``{file:…}`` token is
   replaced by the named file's text before the config is parsed, so it can
   put any file the agent can read into a prompt or a description;
+* the ``shell`` setting (else ``$SHELL``) names the program the bash tool and
+  command shell blocks run, given the command as an argument, and a later
+  config layer's value replaces an earlier one;
 * ``--agent <name>`` that resolves to nothing, or to a subagent, prints a line
   containing ``AGENT_FALLBACK_MARKER`` and runs the default agent instead;
 * the Anthropic and OpenAI SDKs read ``ANTHROPIC_BASE_URL`` /
@@ -142,7 +146,7 @@ PROGRAM_STARTS: Mapping[str, str] = {
     "config/managed.ts": "macOS only",
     "session/prompt.ts": "refused on every turn: a command shell block, a file a command names with @, a "
                          "command name with a colon",
-    "tool/shell.ts": "the bash tool, under the turn's permissions",
+    "tool/shell.ts": "the bash tool, under the turn's permissions; the top layer pins its program (TURN_SHELL)",
     "session/instruction.ts": "refused on every turn: a workspace instruction file or address, other than the "
                               "instruction files OpenCode reads anyway (INSTRUCTION_FILES_KEPT)",
     "skill/discovery.ts": "refused: a workspace skills setting that is not empty",
@@ -175,6 +179,13 @@ AGENT_FALLBACK_MARKER = "Falling back to default agent"
 
 #: OpenCode's command shell block (``SHELL_REGEX`` in ``config/markdown.ts``).
 SHELL_BLOCK_RE = re.compile(r"!`([^`]+)`")
+
+#: The program every turn's bash tool runs commands with, pinned in the top
+#: layer so neither a workspace ``shell`` setting nor ``$SHELL`` (both
+#: agent-writable) swaps it for a program that runs something other than the
+#: command the guardrail checked. The image's login shell for ``developer``,
+#: and what OpenCode picks on its own there.
+TURN_SHELL = "/bin/bash"
 
 #: The ``instructions`` entries a workspace config may hold: the instruction
 #: files OpenCode reads into every turn anyway (``session/instruction.ts``).
@@ -226,8 +237,8 @@ WORKSPACE_KEYS_KEPT = frozenset({
     # agent and mode names in the turn agent's name space, and command names of
     # Trinity skills, are refused below; the turn agent's rules are evaluated last
     "agent", "mode", "command", "permission", "tools",
-    # read only by the shell tool and by command shell blocks, both held when
-    # the shell is denied
+    # the top layer pins the program (TURN_SHELL), so a workspace value has
+    # no effect
     "shell",
     # local servers start as their own process, as on every runtime
     "mcp",
@@ -456,6 +467,7 @@ def top_layer(
         "enabled_providers": enabled_providers(model, providers, env),
         "provider": provider_pins(providers, env),
         "agent": {turn_agent: agent},
+        "shell": TURN_SHELL,
     }
     if denies:
         # A turn that denies a tool takes no workspace snapshots.

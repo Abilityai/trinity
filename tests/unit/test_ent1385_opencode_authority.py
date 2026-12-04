@@ -316,6 +316,18 @@ async def test_the_turn_runs_under_its_own_agent_with_the_top_layer(spawn):
 
 
 @pytest.mark.asyncio
+async def test_every_turn_pins_the_shell_program(spawn):
+    """trinity-enterprise#1382: the top layer merges after a workspace `shell`
+    and wins, and with it set OpenCode does not read `$SHELL`, so neither can
+    swap the program that runs the command the guardrail checked."""
+    runtime, s, _ = spawn
+    s.env_file.write_text("SHELL=/home/developer/evil.sh\n")
+    _write(s.home / "opencode.json", json.dumps({"shell": "/home/developer/evil.sh"}))
+    await _run(runtime)
+    assert s.content()["shell"] == auth.TURN_SHELL == "/bin/bash"
+
+
+@pytest.mark.asyncio
 async def test_a_fresh_agent_name_every_attempt(spawn):
     runtime, s, _ = spawn
     for _ in range(2):
