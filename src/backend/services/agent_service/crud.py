@@ -71,6 +71,7 @@ from . import snapshot_import
 from . import custom_instructions  # #4890
 from .helpers import validate_base_image, is_claude_runtime, validate_runtime, validate_runtime_model
 from utils.template_runtime import template_runtime
+from services import runtime_catalog
 from .lifecycle import RESTRICTED_CAPABILITIES, FULL_CAPABILITIES
 from .capabilities import (
     AGENT_TMPFS_MOUNT,
@@ -1697,6 +1698,9 @@ def _apply_template_runtime(config: AgentConfig, template_data) -> None:
     declared_type, declared_model = template_runtime(template_data)
     if declared_type is not None:
         config.runtime = declared_type
+        # A template that names its runtime brings that runtime's credentials
+        # too, so the platform-provider check below is not applied to it.
+        config._runtime_from_template = True
     if declared_model is not None:
         config.runtime_model = declared_model
 
@@ -1715,10 +1719,19 @@ def _check_runtime(config: AgentConfig) -> None:
     `provider/model`; a bare id would otherwise fail inside the container long
     after creation reported success.
     """
+    # trinity-enterprise#1383: neither the template nor the request named a
+    # runtime, so the instance default decides (Claude Code until an admin
+    # changes it). Written onto the config, so every later reader sees one value.
+    if not config.runtime:
+        config.runtime = runtime_catalog.get_default_runtime()
     validate_runtime(config.runtime)
-    if config.runtime:
-        config.runtime = config.runtime.lower()
+    config.runtime = config.runtime.lower()
     validate_runtime_model(config.runtime, config.runtime_model)
+    # OpenCode chosen by the request or by the instance default runs on the
+    # platform's provider. With none configured the create is refused by name
+    # here, before any reservation, and is never created on Claude Code instead.
+    if not config._runtime_from_template:
+        runtime_catalog.require_ready(config.runtime, config.runtime_model)
 
 
 def _resolve_local_template_dir(raw_name: str) -> Path:

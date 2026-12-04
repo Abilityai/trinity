@@ -12,12 +12,14 @@ from urllib.parse import urlparse
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
-from models import ApiKeyTest, ApiKeyUpdate, ResendKeyRequest, User
+from models import ApiKeyTest, ApiKeyUpdate, OpenCodeDefaultModelUpdate, ResendKeyRequest, User
 from database import db
 from dependencies import get_current_user, assert_admin
 from services.platform_audit_service import platform_audit_service, AuditEventType
-from services import platform_keys_service
+from services import platform_keys_service, runtime_catalog
+from services.agent_service.helpers import validate_runtime_model
 from services.settings_service import (
+    PLATFORM_DEFAULT_MODEL_OPENCODE_KEY,
     clear_secret_setting,
     get_gemini_api_key,
     set_secret_setting,
@@ -192,6 +194,7 @@ async def get_opencode_provider_settings(current_user: User = Depends(get_curren
     """Status of the platform OpenCode provider tier. Admin-only; key masked."""
     assert_admin(current_user)
     key = settings_service.get_openrouter_api_key()
+    opencode = next(r for r in runtime_catalog.list_runtimes() if r["id"] == "opencode")
     return {
         "openrouter": {
             "configured": bool(key),
@@ -200,6 +203,13 @@ async def get_opencode_provider_settings(current_user: User = Depends(get_curren
                        else ("env" if key else None)),
         },
         "default_provider_base_url": settings_service.get_opencode_default_provider_base_url() or None,
+        # trinity-enterprise#1383: the model an OpenCode agent runs when nothing
+        # names one, and whether a new OpenCode agent could run it today.
+        "default_model": settings_service.get_platform_default_model("opencode"),
+        "effective_model": runtime_catalog.opencode_model(),
+        "ready": opencode["available"],
+        "reason": opencode["reason"],
+        "fix": opencode["fix"],
     }
 
 
@@ -242,6 +252,49 @@ async def delete_openrouter_key(
         "deleted": deleted,
         "fallback_configured": bool(os.getenv('OPENROUTER_API_KEY', '')),
     }
+
+
+@router.post("/api-keys/openrouter/test")
+async def test_openrouter_key(
+    body: ApiKeyTest,
+    request: Request,
+    current_user: User = Depends(get_current_user)
+):
+    """Check an OpenRouter key against OpenRouter (no generation). Admin-only.
+
+    An empty `api_key` checks the key already stored, so "is it working" can
+    be answered without the key ever being shown back.
+    """
+    assert_admin(current_user)
+    key = body.api_key.strip() or settings_service.get_openrouter_api_key()
+    if not key:
+        return {"valid": False, "error": "No OpenRouter key is stored. Paste one to check it."}
+    if any(ch.isspace() for ch in key):
+        return {"valid": False, "error": "An OpenRouter key has no spaces in it. Copy it again from openrouter.ai/keys."}
+    return await platform_keys_service.check_openrouter_key(key)
+
+
+@router.put("/opencode-provider/default-model")
+async def update_opencode_default_model(
+    body: OpenCodeDefaultModelUpdate,
+    request: Request,
+    current_user: User = Depends(get_current_user)
+):
+    """Set the model an OpenCode agent runs when nothing names one.
+
+    Admin-only. A `provider/model` id; an empty value clears it and the
+    image's own default applies. Read at the next turn, no restart.
+    """
+    assert_admin(current_user)
+    value = (body.model or '').strip()
+    if not value:
+        deleted = db.delete_setting(PLATFORM_DEFAULT_MODEL_OPENCODE_KEY)
+        await _audit_key_change(request, current_user, PLATFORM_DEFAULT_MODEL_OPENCODE_KEY, "delete")
+        return {"success": True, "deleted": bool(deleted), "default_model": None}
+    validate_runtime_model("opencode", value)
+    db.set_setting(PLATFORM_DEFAULT_MODEL_OPENCODE_KEY, value)
+    await _audit_key_change(request, current_user, PLATFORM_DEFAULT_MODEL_OPENCODE_KEY, "update")
+    return {"success": True, "default_model": value}
 
 
 @router.put("/opencode-provider/base-url")

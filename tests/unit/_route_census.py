@@ -1123,6 +1123,12 @@ AGENT_CALLABLE_ANY: Dict[str, Tuple[str, str, str]] = {
     "routers/skills.py::list_skill_sets": (
         "GET /api/skills/library/sets", "library set metadata (names, members, schedules), open like the skills listing",
         _SIB_NO_AGENT + " (the library listing)"),
+    "routers/agents.py::list_agent_runtimes": (
+        "GET /api/agents/runtimes",
+        "MCP list_runtimes: which runtimes a create may name, what each needs and whether this "
+        "instance has it, so an agent that creates agents can choose one that will run; a read "
+        "that returns no key and no agent (trinity-enterprise#1383)",
+        _SIB_NO_AGENT + " (the runtime listing)"),
     "routers/skills.py::get_agent_skill_sets": (
         "GET /api/agents/{agent_name}/skill-sets", "a read of this agent's sets; ?probe= honoured only under the ent#596 fence (#3052)",
         _SIB_READ),
