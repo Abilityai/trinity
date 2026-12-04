@@ -196,9 +196,10 @@ A template's `runtime:` block is no longer the only way in. `services/runtime_ca
 
 The catalog is read by `GET /api/agents/runtimes` (MCP `list_runtimes`) and by `GET /api/settings/opencode-provider` (`ready`, `reason`, `fix`, `effective_model`). The admin routes are `PUT /api/settings/agent-defaults/runtime`, `PUT /api/settings/opencode-provider/default-model` and `POST /api/settings/api-keys/openrouter/test`. `OPENCODE_IMAGE_DEFAULT_MODEL` copies the image's `DEFAULT_OPENCODE_MODEL`; a test holds the two equal.
 
+Frontend: `stores/runtimes.js` is the one reader of both routes. `components/settings/OpenCodeProviderPanel.vue` (Settings → Integrations) checks a key before it saves it and never shows a saved key back. `components/settings/DefaultRuntimePanel.vue` (Settings → Agents) sets the instance default. `CreateAgentModal.vue` offers the runtimes, names what the chosen one needs, and sends `runtime` only when the person picked one; the server's `runtime_not_configured` refusal is shown in the dialog.
+
 ## Out of scope / open
 
 - The base image with the pinned binary is not yet built and published; agents need a base-image rebuild + recreate.
-- A UI for the OpenCode settings and a runtime picker in the create dialog (the routes exist; the screens follow).
 - A system manifest export does not write a member's `runtime` back out.
 - Output and logs pass the in-container credential sanitizer, but Claude Code's guardrail hooks (Bash deny-list, credential-file protection) do not run on OpenCode.

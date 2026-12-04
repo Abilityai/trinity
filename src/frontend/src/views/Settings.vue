@@ -1327,6 +1327,9 @@
                paydown of #717/#1030; the section owns its own data loads). -->
           <SubscriptionsPanel v-if="activeTab === 'integrations'" />
 
+          <!-- The model provider behind OpenCode agents (trinity-enterprise#1383). -->
+          <OpenCodeProviderPanel v-if="activeTab === 'integrations'" />
+
           <!-- Calls between Trinity instances (abilityai/trinity-enterprise#862):
                the AAuth switch + issuer, and the outbound A2A endpoint registry. -->
           <AAuthPanel v-if="activeTab === 'integrations'" />
@@ -1983,6 +1986,9 @@ Example:
             </div>
           </div>
 
+          <!-- The runtime a new agent gets when nothing names one (trinity-enterprise#1383). -->
+          <DefaultRuntimePanel v-if="activeTab === 'agents'" />
+
           <!-- Template Registry (TMPL-002, trinity-enterprise#14). Its own file
                so this view's raw-color count cannot move; the tag adds none. -->
           <TemplateRegistryPanel v-if="activeTab === 'agents'" />
@@ -2375,6 +2381,8 @@ import { useEnterpriseStore } from '../stores/enterprise'
 import NavBar from '../components/NavBar.vue'
 import McpKeysTab from '../components/settings/McpKeysTab.vue'
 import SubscriptionsPanel from '../components/settings/SubscriptionsPanel.vue'
+import OpenCodeProviderPanel from '../components/settings/OpenCodeProviderPanel.vue'
+import DefaultRuntimePanel from '../components/settings/DefaultRuntimePanel.vue'
 import UserGitHubPatPanel from '../components/settings/UserGitHubPatPanel.vue'
 import ChangePasswordPanel from '../components/settings/ChangePasswordPanel.vue'
 import PrivateAccessPanel from '../components/privateAccess/PrivateAccessPanel.vue'

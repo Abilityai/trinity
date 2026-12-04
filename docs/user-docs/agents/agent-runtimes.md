@@ -18,7 +18,7 @@ runtime:
   model: gpt-5.6-sol   # optional model override
 ```
 
-A create request can also name the runtime (`runtime` and `runtime_model` on `POST /api/agents`, the MCP `create_agent` tool, or a system manifest member), and an admin can set the runtime new agents get when nothing names one (`PUT /api/settings/agent-defaults/runtime`). The order is: the template's own block, then the request, then the instance default, then Claude Code. `GET /api/agents/runtimes` (MCP `list_runtimes`) lists each runtime, what it needs, and whether this instance has it.
+You can also pick the runtime when you create an agent: the **Runtime** field in the New agent dialog lists each runtime and says what it needs. The same choice is available as `runtime` and `runtime_model` on `POST /api/agents`, on the MCP `create_agent` tool, and on a system manifest member. An admin sets the runtime new agents get when nothing names one under **Settings → Agents → Default runtime for new agents**, and sets the OpenCode provider (OpenRouter key, default model, Ollama address) under **Settings → Integrations → OpenCode provider**. A saved key is never shown again. The order is: the template's own block, then the request, then the instance default, then Claude Code. `GET /api/agents/runtimes` (MCP `list_runtimes`) lists each runtime, what it needs, and whether this instance has it.
 
 An OpenCode agent chosen this way is refused when the instance has no key for the provider of the model it would run; the answer names what is missing and where an admin adds it. It is never created on Claude Code instead. A template that declares OpenCode itself is created as before, since it carries its own credentials.
 
