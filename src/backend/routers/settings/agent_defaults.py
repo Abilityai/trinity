@@ -199,9 +199,9 @@ async def get_default_agent_runtime(current_user: User = Depends(get_current_use
     request names one (trinity-enterprise#1383). Admin-only."""
     assert_admin(current_user)
     return {
-        "runtime": runtime_catalog.get_default_runtime(),
+        "runtime": await asyncio.to_thread(runtime_catalog.get_default_runtime),
         "fallback": runtime_catalog.FALLBACK_RUNTIME,
-        "runtimes": runtime_catalog.list_runtimes(),
+        "runtimes": await asyncio.to_thread(runtime_catalog.list_runtimes),
     }
 
 
@@ -218,7 +218,7 @@ async def update_default_agent_runtime(
     """
     assert_admin(current_user)
     try:
-        runtime = runtime_catalog.set_default_runtime(body.runtime)
+        runtime = await asyncio.to_thread(runtime_catalog.set_default_runtime, body.runtime)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     await platform_audit_service.log(
@@ -231,7 +231,7 @@ async def update_default_agent_runtime(
         request_id=getattr(request.state, "request_id", None),
         details={"setting": runtime_catalog.DEFAULT_AGENT_RUNTIME_KEY, "action": "update", "value": runtime},
     )
-    return {"success": True, "runtime": runtime, "runtimes": runtime_catalog.list_runtimes()}
+    return {"success": True, "runtime": runtime, "runtimes": await asyncio.to_thread(runtime_catalog.list_runtimes)}
 
 
 @router.get("/agent-defaults/resources")

@@ -1730,7 +1730,8 @@ def _check_runtime(config: AgentConfig) -> None:
     # OpenCode chosen by the request or by the instance default runs on the
     # platform's provider. With none configured the create is refused by name
     # here, before any reservation, and is never created on Claude Code instead.
-    if not config._runtime_from_template:
+    # Absent reads as "not the template's", the stricter side: the check runs.
+    if not getattr(config, "_runtime_from_template", False):
         runtime_catalog.require_ready(config.runtime, config.runtime_model)
 
 
