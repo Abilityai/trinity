@@ -459,6 +459,40 @@ class TestCreateWiring:
         assert any(h.startswith(f"{NAME}-deleted-") for h in
                    [r["agent_name"] for r in db.list_soft_deleted_agents()])
 
+    def test_leftovers_of_a_failed_removal_block_the_name_for_everyone(self, world, monkeypatch):
+        """The record moved, but the originals could not be removed: until
+        they are gone, nobody — not the owner, not another user — creates an
+        agent that would mount them, even though no row holds the name."""
+        _deleted(world, volumes=("workspace", "public", "shared"))
+        world.volumes.remove_error = RuntimeError("in use")
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(name_claims.free_deleted_name(_claim(world, W.ALICE), world.user(W.ALICE)))
+        assert exc.value.status_code == 503
+        world.volumes.remove_error = None
+        assert _claim(world, W.BOB).kind == "free"  # no row holds it any more...
+        monkeypatch.setattr(crud, "docker_client", object())
+        monkeypatch.setattr(crud, "volume_get", world.volumes.volume_get)
+        for who in (W.BOB, W.ALICE):
+            with pytest.raises(HTTPException) as exc:
+                _create(world, monkeypatch, who)
+            assert exc.value.status_code == 409, who
+            assert f"agent-{NAME}-public" in exc.value.detail and f"agent-{NAME}-shared" in exc.value.detail
+        # ...and once the leftovers are gone (the sweep), the name is usable.
+        for s in ("workspace", "public", "shared"):
+            world.volumes.vols.pop(f"agent-{NAME}-{s}")
+        with pytest.raises(_Stop):
+            _create(world, monkeypatch, W.BOB)
+
+    def test_a_side_volume_probe_that_cannot_answer_refuses(self, world, monkeypatch):
+        async def broken(_name):
+            raise RuntimeError("daemon hiccup")
+
+        monkeypatch.setattr(crud, "docker_client", object())
+        monkeypatch.setattr(crud, "volume_get", broken)
+        with pytest.raises(HTTPException) as exc:
+            _create(world, monkeypatch, W.ALICE)
+        assert exc.value.status_code == 503 and "daemon hiccup" not in exc.value.detail
+
     def test_create_over_someone_elses_deleted_name_is_refused_unchanged(self, world, monkeypatch):
         _deleted(world, owner=W.BOB)
         with pytest.raises(HTTPException) as exc:

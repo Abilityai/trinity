@@ -963,15 +963,39 @@ async def test_case10_leftover_volume_refused(crud_env):
 @pytest.mark.asyncio
 async def test_case10_leftover_volume_adopted(crud_env):
     crud, ctx = crud_env
-    ctx["docker_utils"].volume_get.side_effect = None
-    ctx["docker_utils"].volume_get.return_value = MagicMock()
+    # Only the WORKSPACE pre-exists: adopt covers that one volume and nothing
+    # else (#4889 — a leftover public/shared volume is refused, case10b).
+    async def _workspace_only(name):
+        if name.endswith("-workspace"):
+            return MagicMock()
+        raise _NotFound(name)
+
+    ctx["docker_utils"].volume_get.side_effect = _workspace_only
     await crud.create_agent_internal(
         _local_config("adopt-vol"), _user(), None,
         adopt_existing_workspace=True)
     # Adopt proceeds to create the container; the pre-existing workspace volume
-    # is mounted, not re-created.
+    # is mounted, not re-created (public/shared are created fresh).
     ctx["docker_utils"].containers_run.assert_awaited()
-    ctx["docker_utils"].volume_create.assert_not_awaited()
+    created = [c.kwargs.get("name") or (c.args[0] if c.args else None)
+               for c in ctx["docker_utils"].volume_create.await_args_list]
+    assert "agent-adopt-vol-workspace" not in created
+
+
+@pytest.mark.asyncio
+async def test_case10b_adopt_never_covers_a_leftover_public_volume(crud_env):
+    """#4889: adopt names the workspace deploy-local just wrote; a leftover
+    public/shared volume of an earlier agent is refused for every caller."""
+    crud, ctx = crud_env
+    ctx["docker_utils"].volume_get.side_effect = None
+    ctx["docker_utils"].volume_get.return_value = MagicMock()
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as exc:
+        await crud.create_agent_internal(
+            _local_config("adopt-vol"), _user(), None,
+            adopt_existing_workspace=True)
+    assert exc.value.status_code == 409 and "agent-adopt-vol-public" in exc.value.detail
+    ctx["docker_utils"].containers_run.assert_not_awaited()
 
 
 # ===========================================================================

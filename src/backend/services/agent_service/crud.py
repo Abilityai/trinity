@@ -651,6 +651,40 @@ async def _guard_leftover_workspace_volume(
             raise HTTPException(status_code=409, detail=refusal.detail)
 
 
+async def _guard_leftover_side_volumes(config: AgentConfig) -> None:
+    """#4889 (trinity-pm ruling on kSKnTBDudZa_uxGXDOMJ7Q): refuse a name while
+    `agent-<name>-public` or `-shared` still exists — for EVERY caller and
+    whatever the adopt flag, which only ever covers the workspace deploy-local
+    just wrote. Create mounts both by name (get-then-create), so a leftover
+    would hand the new agent another agent's shared files; the classic case is
+    a deleted agent's originals that could not be removed after its record
+    moved to an archive name. The name is blocked until they are gone (the
+    orphan sweep reclaims a labelled one; an admin removes the rest). The
+    workspace keeps its own #1667 guard above. Fails CLOSED when Docker is
+    reachable but cannot answer; no Docker client at all builds nothing."""
+    if config.ephemeral or not docker_client:
+        return
+    present = []
+    for suffix in ("public", "shared"):
+        vol = f"agent-{config.name}-{suffix}"
+        try:
+            await volume_get(vol)
+        except docker.errors.NotFound:
+            continue
+        except Exception as e:  # noqa: BLE001 — unknown is never "absent"
+            logger.warning("[#4889] could not probe %s: %s", vol, e)
+            raise HTTPException(status_code=503, detail=(
+                f"Could not check whether the name '{config.name}' still has "
+                "another agent's data volumes; nothing was created. Retry."))
+        present.append(vol)
+    if present:
+        raise HTTPException(status_code=409, detail=(
+            f"Data volume(s) {', '.join(present)} still exist from an earlier agent "
+            f"named '{config.name}', so the new agent would mount them. Refusing until "
+            "they are removed: labelled volumes are reclaimed automatically after a grace "
+            "period, an admin can remove them now (docker volume rm), or pick a different name."))
+
+
 # ent#123: owner/repo charset guard. The repo path is interpolated into
 # startup.sh's `eval`-built clone command; the PAT-ful REST validation only
 # blocked garbage incidentally, and the tokenless path replaces REST with a
@@ -4402,6 +4436,7 @@ async def create_agent_internal(
         from . import name_claims
         await name_claims.free_deleted_name(name_claim, current_user)
         await _guard_leftover_workspace_volume(config, adopt_existing_workspace)
+    await _guard_leftover_side_volumes(config)
 
     # Resolve template (github incl. fork-to-own, or local). The whole github
     # phase — including the real fork-to-own GitHub write and its structured
