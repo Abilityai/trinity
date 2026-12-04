@@ -19,7 +19,12 @@
 #   join   log in to a new tailnet profile with no key. The state carries the login link for the
 #          owner (`waiting`). Once the owner connects, publish the instance on the new tailnet with
 #          `tailscale serve` (`joined`, with its https address). A link not used in time switches
-#          back to the profile the host started on (`join_failed`).
+#          back to the profile the host started on (`join_failed`). So does a tailnet that will not
+#          serve the instance over HTTPS (abilityai/trinity-enterprise#1505): `serve` prints why and
+#          a link to turn HTTPS certificates on, then exits or waits; what it printed is kept in the
+#          state (`said`, with `fix` naming the setting) and the host goes back to its starting
+#          profile, so the owner can ask for a new link once the setting is on. A `leave` asked
+#          while the join waits ends it at once: the host goes back and answers `left`.
 #   leave  stop serving, log out of the owner's tailnet, switch back to the starting profile (`left`).
 #
 # The profile the host was on before its first join is kept in /var/lib/trinity-tailnet-switch,
@@ -31,6 +36,10 @@ HOME_FILE=/var/lib/trinity-tailnet-switch/home-profile
 LOGIN_WAIT="${TAILNET_LOGIN_WAIT:-30m}"
 # Caddy's loopback site for `tailscale serve`, written by start.sh's Caddyfile render.
 SERVE_TARGET="http://127.0.0.1:${TAILNET_SERVE_PORT:-18090}"
+# How long `tailscale serve` may wait for the owner to allow HTTPS certificates on their tailnet.
+SERVE_WAIT_S="${TAILNET_SERVE_WAIT_S:-120}"
+SAID_MAX=600
+DATA_REAL=""   # the real data folder, set by main
 
 state() {   # state <name> [--arg key value]...  Written whole into the current folder (main enters
             # tailnet-state once), then moved into place.
@@ -46,6 +55,31 @@ current_profile() { tailscale switch --list | awk '$NF ~ /\*$/ {print $1}'; }
 self_dns()        { tailscale status --json | jq -r '.Self.DNSName // "" | rtrimstr(".")'; }
 running()         { [ "$(tailscale status --json 2>/dev/null | jq -r '.BackendState // ""')" = "Running" ]; }
 home_profile()    { cat "$HOME_FILE" 2>/dev/null || true; }
+serving()         { tailscale serve status --json 2>/dev/null | jq -e '.TCP["443"] // empty' >/dev/null 2>&1; }
+
+# What a tailscale command printed, as the owner may read it: control characters but newlines out,
+# at most SAID_MAX bytes.
+said_of() { tr -d '\000-\011\013-\037\177' < "$1" | head -c "$SAID_MAX"; }
+
+# Waits for child <pid>, taking any request the backend writes meanwhile. Answers 0 when the child
+# ended well, 1 when it failed, 2 when `leave` was asked (the child is stopped), 3 when <seconds>
+# passed first (the child is stopped; 0 seconds: no limit).
+await_child() {
+    local pid="$1" limit="$2" start=$SECONDS verb
+    while kill -0 "$pid" 2>/dev/null; do
+        verb="$(take_request "$DATA_REAL")"
+        if [ "$verb" = leave ]; then
+            kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+            return 2
+        fi
+        if [ "$limit" -gt 0 ] && [ $((SECONDS - start)) -ge "$limit" ]; then
+            kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+            return 3
+        fi
+        sleep 2
+    done
+    wait "$pid" && return 0 || return 1
+}
 
 go_home() {
     local home
@@ -92,15 +126,52 @@ join() {
     fi
     state waiting --arg login_url "$url" \
         --arg expires_at "$(date -u -d "+${LOGIN_WAIT%m} minutes" +%FT%TZ)"
-    if wait "$pid" && running && [ "$(current_profile)" != "$home" ]; then
-        tailscale serve --bg --https=443 "$SERVE_TARGET" >/dev/null
-        state joined --arg tailnet "$(tailscale status --json | jq -r '.CurrentTailnet.Name // ""')" \
-            --arg url "https://$(self_dns)"
-    else
+    local rc=0
+    await_child "$pid" 0 || rc=$?
+    if [ "$rc" = 2 ]; then
+        go_home || true
+        state left
+        rm -f "$out"
+        return 0
+    fi
+    if [ "$rc" != 0 ] || ! running || [ "$(current_profile)" = "$home" ]; then
         go_home || true
         state join_failed --arg reason "the login link was not used in time"
+        rm -f "$out"
+        return 0
     fi
+    serve_here "$out"
+}
+
+# On the owner's tailnet now: publish the instance there. Whatever serve prints is kept, never thrown
+# away: on a tailnet that does not allow HTTPS certificates it is the owner's only way to learn why.
+serve_here() {
+    local out="$1" pid rc=0 said
+    : > "$out"
+    tailscale serve --bg --https=443 "$SERVE_TARGET" > "$out" 2>&1 &
+    pid=$!
+    await_child "$pid" "$SERVE_WAIT_S" || rc=$?
+    if [ "$rc" = 2 ]; then
+        go_home || true
+        state left
+        rm -f "$out"
+        return 0
+    fi
+    if [ "$rc" = 0 ] && serving; then
+        state joined --arg tailnet "$(tailscale status --json | jq -r '.CurrentTailnet.Name // ""')" \
+            --arg url "https://$(self_dns)"
+        rm -f "$out"
+        return 0
+    fi
+    said="$(said_of "$out")"
     rm -f "$out"
+    go_home || true
+    if printf '%s' "$said" | grep -qiE 'https|serve is not enabled|/f/serve'; then
+        state join_failed --arg reason "this tailnet does not allow HTTPS certificates" \
+            --arg said "$said" --arg fix "https_certificates"
+    else
+        state join_failed --arg reason "tailscale could not serve this instance on the tailnet" --arg said "$said"
+    fi
 }
 
 leave() {
@@ -133,6 +204,7 @@ take_request() {   # Prints the request's verb (at most 8 bytes) and removes the
 main() {
     local data verb
     data="$(cd -P "$DATA" && pwd -P)"
+    DATA_REAL="$data"
     [ ! -L "$data/tailnet-state" ] || rm -f "$data/tailnet-state"
     install -d -o root -g root -m 0755 "$data/tailnet-state"
     cd -P "$data/tailnet-state"

@@ -124,14 +124,26 @@ case "$1" in
     st=Running; [ -f "$TS/loggedout-$cur" ] && st=NeedsLogin
     printf '{"BackendState":"%s","Self":{"DNSName":"trinity-ss-test.%s.ts.net."},"CurrentTailnet":{"Name":"%s"}}\n' "$st" "$net" "$net" ;;
   login)
-    echo "new owner" >> "$TS/profiles"; echo new > "$TS/current"
+    grep -q "^new " "$TS/profiles" || echo "new owner" >> "$TS/profiles"; echo new > "$TS/current"; rm -f "$TS/loggedout-new"
     # SWAP=<data dir>: the backend moves tailnet-state aside and links it elsewhere mid-join.
     if [ -n "${SWAP:-}" ]; then mv "$SWAP/tailnet-state" "$SWAP/moved"; mkdir -p "$SWAP/../other"
       ln -s "$SWAP/../other" "$SWAP/tailnet-state"; fi
     echo "To authenticate, visit:"; echo; echo "	https://login.tailscale.com/a/abc123"
+    # LEAVE_DURING=<request file>: the owner presses "stay public" while the link waits.
+    if [ -n "${LEAVE_DURING:-}" ]; then echo leave > "$LEAVE_DURING"; exec /bin/sleep 30; fi
     if [ "${LOGIN_UNUSED:-0}" = 1 ]; then touch "$TS/loggedout-new"; exit 1; fi ;;
   logout) touch "$TS/loggedout-$cur" ;;
-  serve) ;;
+  serve)
+    # ent#1505: `serve status --json` answers what is served; SERVE_HTTPS_OFF=1 is a tailnet that does not
+    # allow HTTPS certificates: serve prints why and the link, then exits (or waits, SERVE_BLOCKS=1).
+    if [ "$2" = status ]; then if [ -f "$TS/serving" ]; then echo '{"TCP":{"443":{"HTTPS":true}}}'; else echo '{}'; fi; exit 0; fi
+    if [ "$2" = --https=443 ] && [ "$3" = off ]; then rm -f "$TS/serving"; exit 0; fi
+    if [ "${SERVE_HTTPS_OFF:-0}" = 1 ]; then
+      printf '\nServe is not enabled on your tailnet.\nTo enable, visit:\n\n         https://login.tailscale.com/f/serve?node=nAbC123\n\n'
+      if [ "${SERVE_BLOCKS:-0}" = 1 ]; then exec /bin/sleep 30; fi
+      exit 0
+    fi
+    touch "$TS/serving" ;;
 esac
 '''
 
@@ -267,6 +279,46 @@ def test_a_host_without_tailscale_answers_and_drops_the_request(tmp_path):
     assert proc.returncode == 0, proc.stderr
     assert state["state"] == "error" and "not installed" in state["reason"]
     assert not (tmp_path / "data" / "tailnet-request" / "request").exists()
+
+
+# -- a person is never left stuck (abilityai/trinity-enterprise#1505) -------------------------------
+
+@needs_jq
+@pytest.mark.parametrize("blocks", ["0", "1"])
+def test_a_tailnet_without_https_certificates_says_what_tailscale_said_and_goes_back(tmp_path, blocks):
+    """`serve` prints why and a link to turn HTTPS certificates on, then exits or waits. Nothing it
+    printed is thrown away, nothing claims to be joined, and the host is back on its starting profile,
+    so the owner can ask for a new link once the setting is on."""
+    proc, state, ts = _switch_run(tmp_path, "join", env={"SERVE_HTTPS_OFF": "1", "SERVE_BLOCKS": blocks,
+                                                          "TAILNET_SERVE_WAIT_S": "2"})
+    assert proc.returncode == 0, proc.stderr
+    assert state["state"] == "join_failed", state
+    assert state["fix"] == "https_certificates"
+    assert state["reason"] == "this tailnet does not allow HTTPS certificates"
+    assert "Serve is not enabled on your tailnet." in state["said"]
+    assert "https://login.tailscale.com/f/serve?node=nAbC123" in state["said"]
+    assert (ts / "current").read_text().strip() == "ours"
+    # and a new link can be asked for: the next join is not refused as "already on another tailnet"
+    proc, state, ts = _switch_run(tmp_path, "join")
+    assert state["state"] == "joined", state
+
+
+@needs_jq
+def test_a_leave_asked_while_the_link_waits_goes_back_at_once(tmp_path):
+    req = tmp_path / "data" / "tailnet-request" / "request"
+    proc, state, ts = _switch_run(tmp_path, "join", env={"LEAVE_DURING": str(req)})
+    assert proc.returncode == 0, proc.stderr
+    assert state["state"] == "left"
+    assert (ts / "current").read_text().strip() == "ours"
+    assert "serve --bg" not in (ts / "calls").read_text()
+    assert not req.exists()
+
+
+@needs_jq
+def test_joined_only_once_serve_really_serves(tmp_path):
+    proc, state, ts = _switch_run(tmp_path, "join")
+    assert state["state"] == "joined"
+    assert "tailscale serve status --json" in (ts / "calls").read_text()
 
 
 # -- tailnet_switch_ask: the one question at provision time ------------------------------------
