@@ -10659,7 +10659,7 @@
         "unit",
         "reliability"
       ],
-      "description": "#4620: dev-nightly's live job reports absolute failures, so it boots its stack with no provider credential and leaves out what cannot pass there. The job's -m expression is evaluated by pytest's own parser: a requires_model test is not run (alone or beside another marker), everything else and the slow-tier exclusion are unchanged, and the marker named is the one the provider preflight keys on. The .env the suite step boots from (.env.example plus the lines the step appends) carries no model credential by start.sh's own pattern, and no provider credential is named in the workflow, job or step environment, so a keyed journey skips with its audited reason and does not run against a placeholder key."
+      "description": "#4620: dev-nightly's live job reports absolute failures, so it boots its stack with no provider credential and leaves out what cannot pass there. The job's -m expression is evaluated by pytest's own parser: a requires_model test is not run (alone or beside another marker), everything else and the slow-tier exclusion are unchanged, and the marker named is the one the provider preflight keys on. The .env the suite step boots from (.env.example plus the lines the step appends) carries no model credential by start.sh's own pattern, every line of the step that touches .env is one the reading understands, and no provider credential is named anywhere in the live job or the workflow's env under any spelling (export, GITHUB_ENV, an unquoted echo, a secrets reference, another step), so a keyed journey skips with its audited reason and does not run against a placeholder key."
     }
   ]
 }

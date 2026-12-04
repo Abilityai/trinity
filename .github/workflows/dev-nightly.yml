@@ -11,8 +11,9 @@ name: dev-nightly
 #   unit         the 3-seed pytest-randomly matrix the PR gate no longer runs
 #                (Tier 1 runs one seed; #2945's explicit trade), each seed
 #                compared against the committed failure baseline;
-#   integration  the live-stack suite (`tests/` minus unit/)
-#                against a stack booted from `dev`, absolute failures reported.
+#   integration  the live-stack suite (`tests/` minus unit/, minus the slow
+#                tier and the tests that need a model, #4620) against a stack
+#                booted from `dev`, absolute failures reported.
 #
 # A red night opens or updates ONE tracking issue (the frontend-e2e nightly
 # precedent, #1526) so it has an owner by morning, and every scheduled run —
@@ -147,10 +148,13 @@ jobs:
         #   - A keyed journey skips on such a stack with its audited reason. With
         #     a key that is present and invalid it runs and fails: its gate
         #     (#2812) asks the instance and cannot see a placeholder.
-        #   - A `requires_model` test fails at the provider preflight (#2889) on
-        #     any stack that cannot run a turn, so the selection leaves it out.
-        # Both groups belong to a job that holds a real credential. Pinned by
-        # tests/unit/test_4620_nightly_without_model.py.
+        #   - A `requires_model` test cannot pass here either way: with no
+        #     credential the provider preflight (#2889) fails it up front, and
+        #     with a placeholder key it fails as soon as its turn does. So the
+        #     selection leaves it out.
+        # Both groups need a job that holds a real credential. That job does
+        # not exist yet (#3373), so neither group has a nightly verdict on dev
+        # until it does. Pinned by tests/unit/test_4620_nightly_without_model.py.
         env:
           TRINITY_API_URL: http://localhost:8000
           TRINITY_TEST_CLEANUP_SWEEP: '1'

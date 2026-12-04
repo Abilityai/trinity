@@ -276,5 +276,9 @@ file does not name, or when a live file still points at a retired path.
   [tests/README.md](../../tests/README.md#where-does-a-new-test-go-1895).
 - Property-based coverage is partial (#1771); the chaos and load layers are
   unbuilt.
+- The tests that need a real model turn (`requires_model`, and the journeys
+  that need a provider key) have no nightly verdict on `dev`: the live job of
+  `dev-nightly.yml` holds no provider credential (#4620), and the keyed lane
+  that would run them is not built (#3373).
 - How many promises have a green harness is a report-time number: read
   [JOURNEYS.md](JOURNEYS.md), never this file.
