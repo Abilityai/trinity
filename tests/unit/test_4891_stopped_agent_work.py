@@ -375,12 +375,15 @@ def _load_monitoring_service():
 _MS = _load_monitoring_service()
 
 
-def _health_inputs(container_status, *, restart_policy="unless-stopped", oom=False):
+def _health_inputs(container_status, *, restart_policy="unless-stopped", oom=False,
+                   exit_code=143, state_error=None, starting=False):
     from db_models import BusinessHealthCheck, DockerHealthCheck, NetworkHealthCheck
 
     now = "2026-12-03T00:00:00Z"
     docker = DockerHealthCheck(agent_name="x", container_status=container_status,
-                               restart_policy=restart_policy, oom_killed=oom, checked_at=now)
+                               restart_policy=restart_policy, oom_killed=oom,
+                               exit_code=exit_code, state_error=state_error,
+                               starting=starting, checked_at=now)
     network = NetworkHealthCheck(agent_name="x", reachable=False, error="ConnectError",
                                  checked_at=now)
     business = BusinessHealthCheck(agent_name="x", status="healthy", checked_at=now)
@@ -426,7 +429,8 @@ def test_check_docker_health_reads_the_restart_policy():
         stats=MagicMock(side_effect=RuntimeError("stopped")),
     )
     client = SimpleNamespace(containers=SimpleNamespace(get=lambda _n: container))
-    with patch.object(_MS, "docker_client", client):
+    with patch.object(_MS, "docker_client", client), \
+            patch.object(_MS, "_is_starting", lambda _n: False):
         check = _MS.check_docker_health("x")
     assert check.restart_policy == "unless-stopped"
     status, _ = _MS.aggregate_health(*(check,) + _health_inputs("exited")[1:])
@@ -628,3 +632,66 @@ def test_start_restart_and_both_recreates_hold_the_marker(redis, monkeypatch):
 
     assert seen == [True, True, True, True]
     assert _RS.is_starting(A) is False
+
+
+# ---------------------------------------------------------------------------
+# validation run (3): health reads stopped only for a deliberate stop
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("exit_code", [0, 137, 143])
+def test_a_stop_exit_code_under_a_restarting_policy_is_stopped(exit_code):
+    status, _ = _MS.aggregate_health(*_health_inputs("exited", exit_code=exit_code))
+    assert status == "stopped"
+
+
+def test_a_failed_docker_restart_stays_critical():
+    """Docker's own restart attempt failed: it leaves the container `exited`,
+    stops retrying, and records why in State.Error."""
+    status, _ = _MS.aggregate_health(*_health_inputs(
+        "exited", exit_code=128,
+        state_error="driver failed programming external connectivity: port is already allocated"))
+    assert status == "critical"
+
+
+@pytest.mark.parametrize("exit_code", [1, 2, 126, 127, 139, None])
+def test_a_crash_exit_code_stays_critical(exit_code):
+    status, _ = _MS.aggregate_health(*_health_inputs("exited", exit_code=exit_code))
+    assert status == "critical"
+
+
+def test_a_created_container_whose_start_failed_stays_critical():
+    status, _ = _MS.aggregate_health(*_health_inputs(
+        "created", restart_policy=None, exit_code=0, state_error="OCI runtime create failed"))
+    assert status == "critical"
+
+
+@pytest.mark.parametrize("container_status", ["exited", "created", "not_found"])
+def test_mid_start_health_is_not_stopped_and_not_critical(container_status):
+    status, issues = _MS.aggregate_health(*_health_inputs(
+        container_status, exit_code=0, starting=True))
+    assert status == "unknown"
+    assert issues == ["Agent is being started"]
+
+
+def test_a_start_docker_refused_is_critical_even_mid_start():
+    status, _ = _MS.aggregate_health(*_health_inputs(
+        "created", starting=True, state_error="OCI runtime create failed"))
+    assert status == "critical"
+
+
+def test_check_docker_health_reads_state_error_and_the_marker():
+    container = SimpleNamespace(
+        status="exited",
+        attrs={"State": {"ExitCode": 128, "OOMKilled": False, "Error": "port is already allocated"},
+               "RestartCount": 3, "HostConfig": {"RestartPolicy": {"Name": "unless-stopped"}}},
+        stats=MagicMock(side_effect=RuntimeError("stopped")),
+    )
+    client = SimpleNamespace(containers=SimpleNamespace(get=lambda _n: container))
+    with patch.object(_MS, "docker_client", client), \
+            patch.object(_MS, "_is_starting", lambda _n: True):
+        check = _MS.check_docker_health("x")
+    assert check.state_error == "port is already allocated"
+    assert check.starting is True
+    status, _ = _MS.aggregate_health(*(check,) + _health_inputs("exited")[1:])
+    assert status == "critical"

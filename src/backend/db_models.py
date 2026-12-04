@@ -1187,6 +1187,12 @@ class DockerHealthCheck(BaseModel):
     oom_killed: bool = False
     # #4891: HostConfig.RestartPolicy.Name — tells a deliberate stop from a crash.
     restart_policy: Optional[str] = None
+    # #4891: State.Error — set when Docker could not start the container (a
+    # failed restart, a `created` container whose start failed). Never a stop.
+    state_error: Optional[str] = None
+    # #4891: a start/restart/recreate is in progress (agent_run_state marker),
+    # so a non-running container is on its way back, not stopped.
+    starting: bool = False
     cpu_percent: Optional[float] = None
     memory_percent: Optional[float] = None
     memory_mb: Optional[float] = None

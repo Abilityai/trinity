@@ -196,6 +196,7 @@ def check_docker_health(agent_name: str) -> DockerHealthCheck:
         return DockerHealthCheck(
             agent_name=agent_name,
             container_status="not_found",
+            starting=_is_starting(agent_name),  # #4891: the recreate's remove->create gap
             checked_at=now
         )
     except Exception as e:
@@ -239,6 +240,8 @@ def check_docker_health(agent_name: str) -> DockerHealthCheck:
         restart_count=container.attrs.get("RestartCount", 0),
         oom_killed=state.get("OOMKilled", False),
         restart_policy=((container.attrs.get("HostConfig") or {}).get("RestartPolicy") or {}).get("Name"),
+        state_error=state.get("Error") or None,
+        starting=container.status != "running" and _is_starting(agent_name),
         cpu_percent=round(cpu_percent, 2) if cpu_percent is not None else None,
         memory_percent=round(memory_percent, 2) if memory_percent is not None else None,
         memory_mb=round(memory_mb, 2) if memory_mb is not None else None,
@@ -587,6 +590,34 @@ async def check_business_health(
 
 # #4891: restart policies under which an exited container was stopped on purpose.
 _RESTARTING_POLICIES = frozenset({"unless-stopped", "always"})
+# #4891: exit codes a stop leaves: a clean exit on SIGTERM (0), SIGTERM (143),
+# SIGKILL after the stop timeout (137; an OOM kill is told apart by OOMKilled).
+_STOP_EXIT_CODES = frozenset({0, 137, 143})
+
+
+def _is_starting(agent_name: str) -> bool:
+    """The agent_run_state marker; False (the old reading) on any failure."""
+    try:
+        from services import agent_run_state
+        return agent_run_state.is_starting(agent_name)
+    except Exception:
+        return False
+
+
+def _is_deliberate_stop(docker: DockerHealthCheck) -> bool:
+    """Only an owner's stop reads `stopped`. Docker leaves State.Error set when
+    it could not start the container (its own restart attempt failed, or a
+    `docker run` whose start failed), and a crash leaves a non-stop exit code;
+    both stay critical."""
+    if docker.oom_killed or docker.state_error:
+        return False
+    if docker.container_status == "created":
+        return True  # never started, and no start failed
+    return (
+        docker.container_status == "exited"
+        and docker.restart_policy in _RESTARTING_POLICIES
+        and docker.exit_code in _STOP_EXIT_CODES
+    )
 
 
 def aggregate_health(
@@ -605,20 +636,22 @@ def aggregate_health(
     """
     issues = []
 
+    # #4891: mid start/recreate (stop-then-remove, the replacement not yet
+    # started, the gap with no container) the agent is on its way back: not
+    # stopped, not an incident. The marker's TTL bounds how long this holds,
+    # and a start Docker refused (State.Error) is not covered.
+    if (docker.starting and docker.container_status in ("exited", "created", "not_found")
+            and not docker.state_error):
+        issues.append("Agent is being started")
+        return AgentHealthStatus.UNKNOWN, issues
+
     # Critical: Docker layer failures
     if docker.container_status == "not_found":
         issues.append("Container not found")
         return AgentHealthStatus.CRITICAL, issues
 
-    # #4891: a deliberate stop is not an incident. Under `unless-stopped`
-    # (every agent since AGENT_RESTART_POLICY) or `always`, Docker restarts a
-    # container that crashes, so one that stays `exited` was stopped on
-    # purpose; `created` was never started. OOM is a crash whatever the policy.
-    if not docker.oom_killed and (
-        docker.container_status == "created"
-        or (docker.container_status == "exited"
-            and docker.restart_policy in _RESTARTING_POLICIES)
-    ):
+    # #4891: a deliberate stop is not an incident (see _is_deliberate_stop).
+    if _is_deliberate_stop(docker):
         issues.append("Agent is stopped; start it with start_agent")
         return AgentHealthStatus.STOPPED, issues
 
