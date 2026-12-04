@@ -532,7 +532,6 @@ def test_tools_that_need_no_route_pass(b, tool):
     [
         "Summarise @notes.md for me",
         "Summarise @~/notes.md",
-        "List @docs",
         "Read @docs/guide.md",
         "café@notes.md",          # JavaScript's \w is ASCII: `é` does not stop OpenCode's match
         "@notes.md\ufeffthen",   # JavaScript's \s holds U+FEFF: OpenCode's name ends there
@@ -549,22 +548,47 @@ def test_a_task_prompt_naming_a_file_is_refused(b, prompt):
     assert [e.get("code") for e in b.events() if e.get("kind") == "deny"] == ["opencode_task_file"]
 
 
-def test_a_task_prompt_naming_a_file_from_a_parent_folder_is_refused(b, tmp_path):
-    """Outside a git repo OpenCode resolves the name from `/`, inside one from
-    the repo's root: every parent of the directory is tried."""
+def test_a_task_prompt_name_resolves_from_the_worktree_opencode_passes(b, tmp_path):
+    """OpenCode resolves the name from the session's worktree (the repo's top
+    folder, or `/` outside a repo), not from the directory."""
     (tmp_path / "up.md").write_text("x")
     work = b.home / "sub"
     work.mkdir()
-    r = _before(b, "task", {"prompt": "see @up.md"}, directory=str(work))
-    assert r.returncode == 2
+    assert _before(b, "task", {"prompt": "see @up.md"}, directory=str(work), worktree=str(tmp_path)).returncode == 2
+    assert _before(b, "task", {"prompt": "see @up.md"}, directory=str(work), worktree=str(work)).returncode == 0
+
+
+@pytest.mark.parametrize("name", ["dev", "etc", "tmp", "home", "usr"])
+@pytest.mark.parametrize("worktree", ["/", "home"])
+def test_a_task_prompt_naming_a_system_folder_runs(b, name, worktree):
+    """`@dev` from `/` is a folder, which OpenCode lists by name and does not
+    read; from a repo's top folder it names nothing."""
+    tree = "/" if worktree == "/" else str(b.home)
+    assert _before(b, "task", {"prompt": f"deploy @{name} experimental"}, worktree=tree).returncode == 0
+
+
+def test_a_task_prompt_naming_a_system_file_is_refused_only_where_opencode_reads_it(b):
+    """`@etc/hosts` is `/etc/hosts` when the worktree is `/`, and a missing
+    file under a repo's top folder."""
+    assert _before(b, "task", {"prompt": "read @etc/hosts"}, worktree="/").returncode == 2
+    assert _before(b, "task", {"prompt": "read @etc/hosts"}).returncode == 0
+
+
+def test_with_no_worktree_passed_every_folder_above_is_tried(b, tmp_path):
+    (tmp_path / "up.md").write_text("x")
+    work = b.home / "sub"
+    work.mkdir()
+    assert _before(b, "task", {"prompt": "see @up.md"}, directory=str(work), worktree=None).returncode == 2
 
 
 @pytest.mark.parametrize(
     "prompt",
-    ["Ask @someone about it", "mail a@notes.md", "the `@notes.md` file", "no references", ""],
+    ["Ask @someone about it", "mail a@notes.md", "the `@notes.md` file", "no references", "", "List @docs"],
 )
 def test_a_task_prompt_naming_no_file_runs(b, prompt):
+    """A folder is listed by name, not read."""
     (b.home / "notes.md").write_text("x")
+    (b.home / "docs").mkdir()
     assert _before(b, "task", {"prompt": prompt, "subagent_type": "general"}).returncode == 0
 
 

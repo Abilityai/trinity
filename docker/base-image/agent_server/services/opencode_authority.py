@@ -102,6 +102,7 @@ import os
 import re
 import secrets
 import sqlite3
+import subprocess
 import urllib.parse
 from typing import Dict, Iterable, List, Mapping, Optional
 
@@ -323,6 +324,9 @@ _FIX_RETRY = "Try the turn again."
 _FIX_SHELL_BLOCK = ("If the text is an example, write it with a space (! `cmd`); otherwise have the skill tell "
                     "the agent to run the command with its shell tool.")
 _FIX_COLON = "Rename the skill without a colon."
+#: A `git rev-parse` that takes longer is treated as unknown (see `opencode_worktree`).
+_GIT_TIMEOUT_SECONDS = 20
+
 _FIX_TEMPLATE_FILE = ("Have the skill tell the agent to read the file with its read tool, or write the name "
                       "without the '@'.")
 
@@ -944,22 +948,82 @@ def _check_one_database(path: str, session_id: Optional[str]) -> None:
         conn.close()
 
 
-def _file_named_in(template: str, home: str) -> Optional[str]:
-    """The first ``@`` reference in a command's text that names an existing
-    path, resolved as OpenCode does: ``~/`` from the home folder, anything else
-    from the project root, which is the home folder or one of its parents."""
-    bases = [home]
-    while os.path.dirname(bases[-1]) not in bases:
-        bases.append(os.path.dirname(bases[-1]))
+def _git_output(cwd: str, env: Mapping[str, str], *args: str) -> Optional[str]:
+    """``git <args>`` run as OpenCode runs it (``packages/core/src/git.ts``
+    ``run``): stdout on exit 0, else None (a git that cannot start is exit 1
+    there too). Raises ``subprocess.TimeoutExpired`` on a hang."""
+    try:
+        done = subprocess.run(
+            ["git", *args], cwd=cwd, env=dict(env), stdin=subprocess.DEVNULL,
+            capture_output=True, timeout=_GIT_TIMEOUT_SECONDS, check=False,
+        )
+    except OSError:
+        return None
+    return done.stdout.decode("utf-8", "replace") if done.returncode == 0 else None
+
+
+def _js_resolve(base: str, value: str) -> str:
+    """Node's ``path.resolve(base, value)`` on POSIX: lexical, ``..`` folded
+    before any symlink is followed, one leading slash."""
+    return "/" + os.path.normpath(os.path.join(base, value)).lstrip("/")
+
+
+def opencode_worktree(directory: str, env: Mapping[str, str]) -> Optional[str]:
+    """The folder OpenCode 1.18.32 resolves a command's ``@name`` from, for a
+    turn started with ``--dir directory``. None when it cannot be known.
+
+    ``session/prompt.ts`` ``resolvePromptParts`` resolves ``@name`` with
+    ``path.resolve(ctx.worktree, name)``. ``ctx.worktree`` is the ``sandbox``
+    of ``project/project.ts`` ``fromDirectory`` (``instance-store.ts`` boot):
+    the repository's top folder when ``Git.repo.discover`` finds one, and
+    otherwise ``/`` (``project.ts`` ``resolve``: ``path.parse(input).root``).
+    ``discover`` (``packages/core/src/git.ts``) takes the nearest folder at or
+    above ``directory`` holding a ``.git``, then runs ``rev-parse
+    --show-toplevel``, ``--git-dir`` and ``--git-common-dir`` there; either of
+    the last two failing means no repository."""
+    current = os.path.abspath(directory)
+    while not os.path.exists(os.path.join(current, ".git")):
+        parent = os.path.dirname(current)
+        if parent == current:
+            return "/"
+        current = parent
+    try:
+        top = _git_output(current, env, "rev-parse", "--show-toplevel")
+        if (_git_output(current, env, "rev-parse", "--git-dir") is None
+                or _git_output(current, env, "rev-parse", "--git-common-dir") is None):
+            return "/"
+    except subprocess.TimeoutExpired:
+        return None
+    if top is None:
+        return current
+    top = top.rstrip("\r\n")
+    return _js_resolve(current, top) if top else current
+
+
+def _file_named_in(template: str, home: str, worktree: Optional[str]) -> Optional[str]:
+    """The first ``@`` reference in a command's text that OpenCode reads a
+    file's text in for, resolved as ``resolvePromptParts`` resolves it:
+    ``~/`` from the home folder, anything else (an absolute path too) from the
+    worktree. A folder is left alone: OpenCode lists its entries' names, one
+    level, not their contents (``tool/read.ts`` ``list``). A worktree that
+    could not be found (None) tries the home folder and every folder above
+    it, so the check stays on the safe side."""
+    if worktree is None:
+        bases = [os.path.abspath(home)]
+        while os.path.dirname(bases[-1]) != bases[-1]:
+            bases.append(os.path.dirname(bases[-1]))
+    else:
+        bases = [worktree]
     for match in _TEMPLATE_FILE_RE.finditer(template):
         name = match.group(1)
         if not name:
             continue
         if name.startswith("~/"):
-            candidates = [os.path.join(home, name[2:])]
+            candidates = [_js_resolve(home, name[2:])]
         else:
-            candidates = [os.path.join(base, name) for base in bases]
-        if any(os.path.lexists(candidate) for candidate in candidates):
+            candidates = [_js_resolve(base, name) for base in bases]
+        # `fsys.stat` follows a link; a path it cannot stat is not read.
+        if any(os.path.exists(c) and not os.path.isdir(c) for c in candidates):
             return name
     return None
 
@@ -1013,7 +1077,9 @@ def check_sources(
             "holds a shell line (!`...`), which OpenCode runs before the model starts, with no guardrail check",
             _FIX_SHELL_BLOCK,
         )
-    named = _file_named_in(expanded, home)
+    named = None
+    if _TEMPLATE_FILE_RE.search(expanded):
+        named = _file_named_in(expanded, home, opencode_worktree(home, env))
     if named:
         _refuse(
             f"the command {_shown(command_name)}",

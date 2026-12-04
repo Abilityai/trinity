@@ -419,25 +419,36 @@ def _before(payload: dict) -> int:
 
 
 def task_file(prompt: str, ctx: dict):
-    """The first `@` reference in a task prompt that names an existing path,
-    or None. `~/` resolves from the home folder; anything else from the
-    worktree, which is the directory or one of its parents, so every one of
-    them is tried (`/` included: the worktree outside a git repo)."""
-    directory = os.path.abspath(_str(ctx.get("directory")) or USER_HOME)
-    bases = [directory]
-    while os.path.dirname(bases[-1]) != bases[-1]:
-        bases.append(os.path.dirname(bases[-1]))
+    """The first `@` reference in a task prompt that OpenCode reads a file's
+    text in for, or None. OpenCode resolves it as for a command
+    (`session/prompt.ts` `resolvePromptParts`, called by `tool/task.ts`):
+    `~/` from the home folder, anything else from the session's worktree
+    (the repository's top folder, or `/` outside one), which the plugin
+    passes. A folder is listed by name, not read, so it is left alone. With
+    no worktree passed, the directory and every folder above it are tried."""
+    worktree = _str(ctx.get("worktree"))
+    if worktree:
+        bases = [worktree]
+    else:
+        bases = [os.path.abspath(_str(ctx.get("directory")) or USER_HOME)]
+        while os.path.dirname(bases[-1]) != bases[-1]:
+            bases.append(os.path.dirname(bases[-1]))
     for match in _FILE_REF.finditer(prompt):
         name = match.group(1)
         if not name:
             continue
         if name.startswith("~/"):
-            candidates = [os.path.join(USER_HOME, name[2:])]
+            candidates = [_js_resolve(USER_HOME, name[2:])]
         else:
-            candidates = [os.path.join(base, name) for base in bases]
-        if any(os.path.lexists(candidate) for candidate in candidates):
+            candidates = [_js_resolve(base, name) for base in bases]
+        if any(os.path.exists(c) and not os.path.isdir(c) for c in candidates):
             return name
     return None
+
+
+def _js_resolve(base: str, value: str) -> str:
+    """Node's `path.resolve(base, value)` on POSIX (lexical `..`)."""
+    return "/" + os.path.normpath(os.path.join(base, value)).lstrip("/")
 
 
 def _route_before(tool: str, args: dict, ctx: dict) -> int:
@@ -1044,7 +1055,11 @@ def self_test() -> int:
         "an add-file patch parses",
     )
     expect(patch_targets("no markers") is None, "a patch with no markers is unreadable")
-    expect(task_file("read @/ please", {"directory": "/"}) == "/", "a task prompt naming a path is found")
+    expect(
+        task_file("read @" + os.path.abspath(__file__) + " please", {"worktree": "/"}) is not None,
+        "a task prompt naming a file is found",
+    )
+    expect(task_file("list @/ please", {"worktree": "/"}) is None, "a task prompt naming a folder runs")
     expect(
         mcp_match("trinity_ops_x", ["trinity", "trinity_ops"])[0] == "trinity_ops",
         "the longest server name wins",

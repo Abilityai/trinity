@@ -23,6 +23,7 @@ import json
 import os
 import re
 import sqlite3
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -158,7 +159,12 @@ def spawn(monkeypatch, tmp_path):
     monkeypatch.setattr(opencode_runtime, "guard_files_state", lambda *a, **k: "ok")
     behaviour = {"stdout": _step(), "stderr": "", "rc": 0}
 
+    real_popen = opencode_runtime.subprocess.Popen
+
     def _popen(cmd, *a, **k):
+        if list(cmd)[:1] == ["git"]:
+            # The source check finds OpenCode's worktree with git (`opencode_worktree`).
+            return real_popen(cmd, *a, **k)
         env = dict(k.get("env") or {})
         path = os.path.join(env["XDG_CONFIG_HOME"], "opencode", "opencode.json")
         with open(path, encoding="utf-8") as fh:
@@ -550,30 +556,36 @@ _UNCHECKED_READ = "which OpenCode reads into the turn without Trinity's guardrai
 async def test_a_skill_that_names_a_file_is_refused_on_every_turn(spawn, monkeypatch, denied):
     """trinity-enterprise#1382: OpenCode reads an `@` file of a command with
     the read tool's code directly, so neither a permission nor the output
-    scanner sees it."""
+    scanner sees it. The home is a git repo here, so OpenCode resolves a
+    bare name from it."""
     runtime, s, _ = spawn
+    _git_init(s.home)
     _write(s.home / "notes.md", "x")
     _write(s.home / "docs" / "guide.md", "x")
     monkeypatch.setattr(opencode_runtime, "load_workspace_commands", lambda home=None: {
         "names-a-file": {"template": "Summarise @~/notes.md"},
-        "names-a-folder": {"template": "List @docs"},
+        "names-by-name": {"template": "Summarise @notes.md"},
         "names-by-path": {"template": "Read @docs/guide.md"},
+        "names-a-folder": {"template": "List @docs"},
         "names-nothing": {"template": "Ask @someone about it, or mail a@notes.md"},
     })
     _denying(monkeypatch, *denied)
-    for prompt in ("/names-a-file", "/names-a-folder", "/names-by-path"):
+    for prompt in ("/names-a-file", "/names-by-name", "/names-by-path"):
         with pytest.raises(HTTPException) as exc:
             await runtime.execute_headless(prompt, model=_MODEL)
         assert _UNCHECKED_READ in str(exc.value.detail)
     assert s.calls == []
+    # A folder is listed by name, not read (`tool/read.ts` `list`).
+    await runtime.execute_headless("/names-a-folder", model=_MODEL)
     await runtime.execute_headless("/names-nothing", model=_MODEL)
-    assert len(s.calls) == 1
+    assert len(s.calls) == 2
 
 
 @pytest.mark.asyncio
 async def test_a_file_named_in_a_skills_arguments_is_refused(spawn, monkeypatch):
     """The check reads the text OpenCode runs: the template with the arguments in it."""
     runtime, s, _ = spawn
+    _git_init(s.home)
     _write(s.home / "notes.md", "x")
     monkeypatch.setattr(opencode_runtime, "load_workspace_commands",
                         lambda home=None: {"sum": {"template": "Summarize $ARGUMENTS"}, "plain": {"template": "Go"}})
@@ -597,7 +609,85 @@ async def test_a_file_named_in_a_skills_arguments_is_refused(spawn, monkeypatch)
 ])
 def test_the_file_reference_pattern_is_opencodes(tmp_path, text, name):
     (tmp_path / "notes.md").write_text("x")
-    assert auth._file_named_in(text, str(tmp_path)) == name
+    assert auth._file_named_in(text, str(tmp_path), str(tmp_path)) == name
+
+
+def _git_init(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", str(path)], check=True, stdin=subprocess.DEVNULL)
+
+
+_SYSTEM_FOLDERS = ("dev", "etc", "tmp", "home", "usr")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("repo", [False, True], ids=["home-not-a-repo", "home-a-repo"])
+@pytest.mark.parametrize("where", ["template", "arguments"])
+async def test_a_system_folder_named_with_at_runs(spawn, monkeypatch, repo, where):
+    """`/sync deploy @dev experimental`: outside a repo OpenCode resolves
+    `@dev` from `/` to a folder, which it lists by name and does not read;
+    inside one it resolves from the repo's top folder, where it names nothing.
+    Either way no file's text goes in, so the turn runs."""
+    runtime, s, _ = spawn
+    if repo:
+        _git_init(s.home)
+    monkeypatch.setattr(opencode_runtime, "load_workspace_commands", lambda home=None: {
+        "sync": {"template": "Sync: $ARGUMENTS"},
+        **{f"to-{n}": {"template": f"deploy @{n} experimental"} for n in _SYSTEM_FOLDERS},
+    })
+    for n in _SYSTEM_FOLDERS:
+        prompt = f"/sync deploy @{n} experimental" if where == "arguments" else f"/to-{n}"
+        await runtime.execute_headless(prompt, model=_MODEL)
+    assert len(s.calls) == len(_SYSTEM_FOLDERS)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("where", ["template", "arguments"])
+async def test_a_system_file_named_with_at_is_refused_only_where_opencode_reads_it(spawn, monkeypatch, where):
+    """`@etc/hosts` is `/etc/hosts` when the home is not in a repo (OpenCode
+    reads it in), and a missing file under the repo's top folder when it is."""
+    runtime, s, _ = spawn
+    monkeypatch.setattr(opencode_runtime, "load_workspace_commands", lambda home=None: {
+        "sync": {"template": "Sync: $ARGUMENTS"}, "hosts": {"template": "read @etc/hosts"},
+    })
+    prompt = "/sync read @etc/hosts" if where == "arguments" else "/hosts"
+    with pytest.raises(HTTPException) as exc:
+        await runtime.execute_headless(prompt, model=_MODEL)
+    assert _UNCHECKED_READ in str(exc.value.detail)
+    assert s.calls == []
+    _git_init(s.home)
+    await runtime.execute_headless(prompt, model=_MODEL)
+    assert len(s.calls) == 1
+
+
+def test_the_worktree_is_found_as_opencode_finds_it(tmp_path):
+    env = dict(os.environ)
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert auth.opencode_worktree(str(plain), env) == "/"
+    repo = tmp_path / "repo"
+    _git_init(repo)
+    (repo / "a" / "b").mkdir(parents=True)
+    top = os.path.realpath(repo)
+    assert auth.opencode_worktree(str(repo), env) == top
+    assert auth.opencode_worktree(str(repo / "a" / "b"), env) == top, "the nearest .git above"
+    broken = tmp_path / "broken"
+    (broken / ".git").mkdir(parents=True)
+    assert auth.opencode_worktree(str(broken), env) == "/", "a .git git does not accept is no repo"
+    assert auth.opencode_worktree(str(repo), {**env, "PATH": str(tmp_path / "nowhere")}) == "/", (
+        "a git that cannot start reads as no repo, as in OpenCode"
+    )
+
+
+def test_a_worktree_that_cannot_be_found_tries_every_folder_above(tmp_path, monkeypatch):
+    def hang(*a, **k):
+        raise subprocess.TimeoutExpired("git", 1)
+
+    _git_init(tmp_path / "home")
+    monkeypatch.setattr(auth, "_git_output", hang)
+    assert auth.opencode_worktree(str(tmp_path / "home"), dict(os.environ)) is None
+    (tmp_path / "up.md").write_text("x")
+    assert auth._file_named_in("see @up.md", str(tmp_path / "home"), None) == "up.md"
 
 
 @pytest.mark.asyncio
@@ -1381,6 +1471,7 @@ async def test_each_refusal_says_what_to_do_about_it(spawn, relative, text, fix)
 ])
 async def test_a_skill_refused_for_what_no_hook_sees_says_why_and_what_to_do(spawn, monkeypatch, prompt, feature, fix):
     runtime, s, _ = spawn
+    _git_init(s.home)
     _write(s.home / "notes.md", "x")
     monkeypatch.setattr(opencode_runtime, "load_workspace_commands", lambda home=None: {
         "ns:x": {"template": "plain"}, "sh": {"template": "!`date`"}, "reads": {"template": "Sum @notes.md"}})

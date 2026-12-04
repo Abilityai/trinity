@@ -26,6 +26,7 @@ Related flow: docs/memory/feature-flows/opencode-runtime.md
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -109,6 +110,54 @@ async def test_real_binary_a_file_a_command_names(monkeypatch, real, checked):
         assert any(_SECRET in body for body in _Model.bodies)
         return
     await _refused(runtime, "/summarise", "'summarise'", "names the file")
+
+
+@pytest.mark.parametrize("repo", [False, True], ids=["home-not-a-repo", "home-a-repo"])
+@pytest.mark.parametrize("checked", [False, True], ids=["unchecked", "as-shipped"])
+async def test_real_binary_a_bare_name_resolves_from_the_worktree(monkeypatch, real, repo, checked):
+    """OpenCode resolves `@notes.txt` from the repo's top folder, or from `/`
+    when the home is in no repo: the home's file goes in only in a repo, and
+    only there is the skill refused."""
+    runtime, home, _bridge, _plugin, _spool, _tmp = real
+    if repo:
+        subprocess.run(["git", "init", "-q", str(home)], check=True, stdin=subprocess.DEVNULL)
+    (home / "notes.txt").write_text(f"key {_SECRET}\n")
+    _commands(monkeypatch, {"summarise": {"template": "Summarise @notes.txt"}})
+    if not checked:
+        _unchecked(monkeypatch)
+    if checked and repo:
+        await _refused(runtime, "/summarise", "'summarise'", "names the file '@notes.txt'")
+        return
+    await _turn(runtime, "/summarise")
+    assert any(_SECRET in body for body in _Model.bodies) == repo
+
+
+@pytest.mark.parametrize("where", ["template", "arguments"])
+async def test_real_binary_a_system_folder_a_skill_names_is_listed_not_read(monkeypatch, real, where):
+    """`/sync deploy @dev experimental` with the home in no repo: OpenCode
+    resolves `@dev` from `/` and lists the folder's names (`tool/read.ts`
+    `list`), reading no file, so the turn runs as shipped."""
+    runtime, _home, _bridge, _plugin, _spool, _tmp = real
+    _commands(monkeypatch, {
+        "sync": {"template": "Sync: $ARGUMENTS"},
+        "deploy": {"template": "deploy @dev experimental"},
+    })
+    await _turn(runtime, "/sync deploy @dev experimental" if where == "arguments" else "/deploy")
+    listed = [body for body in _Model.bodies if "<path>/dev</path>" in body]
+    assert listed and all("<type>directory</type>" in body for body in listed)
+
+
+@pytest.mark.parametrize("checked", [False, True], ids=["unchecked", "as-shipped"])
+async def test_real_binary_a_system_file_a_skill_names_from_root(monkeypatch, real, checked):
+    """`@etc/hosts` with the home in no repo is `/etc/hosts`, read in whole."""
+    runtime, _home, _bridge, _plugin, _spool, _tmp = real
+    _commands(monkeypatch, {"sync": {"template": "Sync: $ARGUMENTS"}})
+    if not checked:
+        _unchecked(monkeypatch)
+        await _turn(runtime, "/sync read @etc/hosts")
+        assert any("localhost" in body and "/etc/hosts" in body for body in _Model.bodies)
+        return
+    await _refused(runtime, "/sync read @etc/hosts", "'sync'", "names the file '@etc/hosts'")
 
 
 # -- a colon in a command's name ---------------------------------------------------------
