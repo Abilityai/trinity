@@ -44,6 +44,10 @@ from services.agent_service import crud, name_claims  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
+# The real public/shared probe, which the apply world replaces with its own
+# fake; this file's FakeVolumes stands behind the real one instead.
+_REAL_SIDE_VOLUMES_PRESENT = crud.side_volumes_present
+
 SYSTEM = W.SYSTEM
 NAME = f"{SYSTEM}-api"
 
@@ -109,6 +113,7 @@ def world(db_backend, monkeypatch, tmp_path):
     w = W.make_world(monkeypatch, tmp_path)
     w.volumes = FakeVolumes()
     w.volumes.install(monkeypatch)
+    monkeypatch.setattr(crud, "side_volumes_present", _REAL_SIDE_VOLUMES_PRESENT)
     import fakeredis
 
     w.redis = fakeredis.FakeRedis()
@@ -557,6 +562,30 @@ class TestDryRuns:
         ((code, member, detail, remedy),) = _blockers(snap)
         assert (code, member) == ("member_name_unavailable", NAME)
         assert "still mounted" in detail and "shared folder" in remedy
+
+    def test_apply_refuses_a_leftover_shared_volume_as_create_does(self, world, monkeypatch):
+        """A free name whose `agent-<name>-shared` is left over (a failed
+        removal after the move): create answers 409, so the plan is blocked
+        with the same text, never `create`."""
+        world.volumes.add(f"agent-{NAME}-shared", platform="agent-shared", base=NAME)
+        monkeypatch.setattr(crud, "docker_client", object())
+        monkeypatch.setattr(crud, "volume_get", world.volumes.volume_get)
+        snap = world.snapshot(_manifest("api"))
+        ((code, member, detail, remedy),) = _blockers(snap)
+        assert (code, member) == ("member_data_volume_leftover", NAME)
+        assert f"docker volume rm agent-{NAME}-shared" in remedy
+        with pytest.raises(HTTPException) as exc:
+            _create(world, monkeypatch, W.BOB)
+        assert (exc.value.status_code, exc.value.detail) == (409, detail)
+
+    def test_apply_never_reads_an_unanswered_side_probe_as_free(self, world, monkeypatch):
+        async def broken(_name):
+            raise RuntimeError("daemon hiccup")
+
+        monkeypatch.setattr(crud, "docker_client", object())
+        monkeypatch.setattr(crud, "volume_get", broken)
+        snap = world.snapshot(_manifest("api"))
+        assert [b[0] for b in _blockers(snap)] == ["member_reads_unavailable"]
 
     def test_apply_names_a_renamed_agent_the_caller_can_see(self, world):
         world.seed_agent(f"{SYSTEM}-renamed", owner=W.ALICE)

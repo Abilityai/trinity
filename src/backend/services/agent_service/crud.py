@@ -604,24 +604,60 @@ class CreateVolumeRefusal:
     detail: str  # create's 409 text, also apply's blocker detail
 
 
+async def side_volumes_present(name: str) -> list[str]:
+    """#4889: which of `agent-<name>-public` / `-shared` exist. Create mounts
+    both by name (get-then-create), so a leftover one would hand a new agent
+    another agent's files. RAISES when it cannot answer (no Docker client, or
+    Docker cannot say): unknown is never "absent"."""
+    if not docker_client:
+        raise RuntimeError("Docker is not available")
+    present = []
+    for suffix in ("public", "shared"):
+        vol = f"agent-{name}-{suffix}"
+        try:
+            await volume_get(vol)
+        except docker.errors.NotFound:
+            continue
+        present.append(vol)
+    return present
+
+
+def leftover_side_volumes_detail(name: str, present: list[str]) -> str:
+    """Create's 409 for leftover public/shared volumes (#4889)."""
+    return (
+        f"Data volume(s) {', '.join(present)} still exist from an earlier agent "
+        f"named '{name}', so the new agent would mount them. Refusing until "
+        "they are removed: labelled volumes are reclaimed automatically after a grace "
+        "period, an admin can remove them now (docker volume rm), or pick a different name.")
+
+
 async def create_volume_refusal(name: str) -> Optional[CreateVolumeRefusal]:
     """Does create refuse `name` over a leftover volume? None -> it proceeds.
 
     The one answer both callers use, so they agree by construction
-    (trinity-enterprise#984): create's guard raises it as a 409
-    (`_guard_leftover_workspace_volume`), and apply's snapshot
-    (`system_service.read_apply_snapshot`) refuses the member before its dry
-    run can say `create`. A new create-time volume refusal goes HERE.
+    (trinity-enterprise#984): create's guards raise it as a 409
+    (`_guard_leftover_workspace_volume`, `_guard_leftover_side_volumes`), and
+    apply's snapshot (`system_service.read_apply_snapshot`) refuses the member
+    before its dry run can say `create`. A new create-time volume refusal goes
+    HERE.
 
     RAISES when it cannot answer (including no Docker client); each caller
-    picks its own policy: create proceeds, apply refuses with a retryable
-    read failure.
+    picks its own policy: create proceeds on a workspace probe error and
+    refuses (503) on a public/shared one, apply refuses with a retryable read
+    failure.
     """
     if await workspace_volume_exists(name):
         return CreateVolumeRefusal(
             kind="workspace_volume_leftover",
             volume=f"agent-{name}-workspace",
             detail=leftover_workspace_volume_detail(name),
+        )
+    present = await side_volumes_present(name)
+    if present:
+        return CreateVolumeRefusal(
+            kind="data_volume_leftover",
+            volume=" ".join(present),
+            detail=leftover_side_volumes_detail(name, present),
         )
     return None
 
@@ -655,34 +691,25 @@ async def _guard_leftover_side_volumes(config: AgentConfig) -> None:
     """#4889 (trinity-pm ruling on kSKnTBDudZa_uxGXDOMJ7Q): refuse a name while
     `agent-<name>-public` or `-shared` still exists — for EVERY caller and
     whatever the adopt flag, which only ever covers the workspace deploy-local
-    just wrote. Create mounts both by name (get-then-create), so a leftover
-    would hand the new agent another agent's shared files; the classic case is
-    a deleted agent's originals that could not be removed after its record
-    moved to an archive name. The name is blocked until they are gone (the
-    orphan sweep reclaims a labelled one; an admin removes the rest). The
-    workspace keeps its own #1667 guard above. Fails CLOSED when Docker is
-    reachable but cannot answer; no Docker client at all builds nothing."""
+    just wrote. The classic case is a deleted agent's originals that could not
+    be removed after its record moved to an archive name. The name is blocked
+    until they are gone (the orphan sweep reclaims a labelled one; an admin
+    removes the rest). The probe and the 409 text are `create_volume_refusal`'s
+    (`side_volumes_present`), so apply's dry run refuses the same name. Fails
+    CLOSED when Docker is reachable but cannot answer; no Docker client at all
+    builds nothing."""
     if config.ephemeral or not docker_client:
         return
-    present = []
-    for suffix in ("public", "shared"):
-        vol = f"agent-{config.name}-{suffix}"
-        try:
-            await volume_get(vol)
-        except docker.errors.NotFound:
-            continue
-        except Exception as e:  # noqa: BLE001 — unknown is never "absent"
-            logger.warning("[#4889] could not probe %s: %s", vol, e)
-            raise HTTPException(status_code=503, detail=(
-                f"Could not check whether the name '{config.name}' still has "
-                "another agent's data volumes; nothing was created. Retry."))
-        present.append(vol)
+    try:
+        present = await side_volumes_present(config.name)
+    except Exception as e:  # noqa: BLE001 — unknown is never "absent"
+        logger.warning("[#4889] could not probe the data volumes of %s: %s", config.name, e)
+        raise HTTPException(status_code=503, detail=(
+            f"Could not check whether the name '{config.name}' still has "
+            "another agent's data volumes; nothing was created. Retry."))
     if present:
-        raise HTTPException(status_code=409, detail=(
-            f"Data volume(s) {', '.join(present)} still exist from an earlier agent "
-            f"named '{config.name}', so the new agent would mount them. Refusing until "
-            "they are removed: labelled volumes are reclaimed automatically after a grace "
-            "period, an admin can remove them now (docker volume rm), or pick a different name."))
+        raise HTTPException(
+            status_code=409, detail=leftover_side_volumes_detail(config.name, present))
 
 
 # ent#123: owner/repo charset guard. The repo path is interpolated into
