@@ -19,6 +19,11 @@
  * change that was held and opens 24 hours of big changes for this key. This
  * module never echoes the code and never decides anything about it.
  *
+ * trinity-enterprise#1490: the same key sends feedback, an idea or a bug report to the makers of
+ * Trinity in one call (`feedback`: kind, summary, details), posted to the assistant's
+ * `/agent/feedback` route behind the same gate. The backend scrubs, limits and answers with a
+ * reference; this module passes the answer through and never echoes the text.
+ *
  * Advertisement: user-scoped keys only (an allow-list, so an unknown or future
  * scope fails closed). An agent-scoped key never sees it.
  */
@@ -38,6 +43,7 @@ const MAX_STEPS = 40;
 const BASE = "/api/enterprise/assistant";
 
 type Ctx = { session?: McpAuthContext } & DenyCallContext;
+type Feedback = { kind: "bug" | "idea" | "feedback"; summary: string; details?: string };
 type Answer = {
   status?: string;
   conversation_id?: string | null;
@@ -119,13 +125,14 @@ export function createAssistantTools(
         "this conversation is held: nothing changed, and a code was emailed to the instance's admin with the " +
         "subject \"Approve big changes by your agent\"), or `limit` (the allowance is used up). While any change " +
         "of this key waits, `waiting_for_code` holds `code_sent_at`, `expires_at` and the `conversation_id` " +
-        "holding it; otherwise it is null. Ask the owner for that code (eight letters, like ABCD-EFGH) and pass " +
+        "holding it; else null. Ask the owner for that code (like ABCD-EFGH) and pass " +
         "it in `code` with the `conversation_id`; the waiting change then runs, and big changes by this key need " +
         "no code for 24 hours. Never ask for or pass a six-digit sign-in code. Pass `conversation_id` with a new " +
         "`message` to go on with the same conversation. A refusal has `success: false` and a `code`: " +
-        "`conversation_not_found` for a conversation_id this key has none by, or the condition the owner's key " +
-        "is missing (`external_mcp_off`, `not_private`, `not_granted`, ...). Each new `message` draws on the " +
-        "same allowance as the panel. Only the owner's own key, while the instance is private.",
+        "`conversation_not_found` (an unknown conversation_id), or the condition the owner's key " +
+        "is missing (`external_mcp_off`, `not_private`, `not_granted`, ...). Each new `message` uses the " +
+        "panel's allowance. Pass `feedback` alone to send Trinity's makers a bug, idea or feedback (answers a " +
+        "`reference`). Only the owner's own key, while the instance is private.",
       parameters: z.object({
         message: z
           .string()
@@ -146,11 +153,48 @@ export function createAssistantTools(
             "Only the code from the email \"Approve big changes by your agent\" (like ABCD-EFGH), with the " +
             "conversation_id and no message. Never a six-digit sign-in code.",
           ),
+        feedback: z
+          .object({
+            kind: z.enum(["bug", "idea", "feedback"]).describe("bug, idea or feedback."),
+            summary: z.string().min(1).max(20000).describe("One line: what is wrong, or what you want. At most 200 characters."),
+            details: z.string().max(100000).optional().describe("What happened, how to see it again, what you expected. At most 4000 characters."),
+          })
+          .optional()
+          .describe(
+            "A bug report, an idea or feedback for the makers of Trinity, sent alone (no message, no code; a " +
+            "conversation_id is recorded with it). A small change: nothing on the instance changes and no message " +
+            "is used. The answer says it was `received` and gives a `reference` (like FB-ABCD2345) the owner can " +
+            "quote; an identical report within a day is stored once (`duplicate: true`, the first reference). " +
+            "Secrets are removed before it leaves; the text is never echoed. Refusal codes: `feedback_too_long`, " +
+            "`feedback_daily_cap`, `do_not_track` (DO_NOT_TRACK is set: nothing leaves the instance).",
+          ),
       }),
       canAccess,
-      execute: async (params: { message?: string; conversation_id?: string; code?: string }, context?: Ctx) => {
+      execute: async (
+        params: { message?: string; conversation_id?: string; code?: string; feedback?: Feedback },
+        context?: Ctx,
+      ) => {
         const denied = deny(context);
         if (denied) return denied;
+        if (params.feedback !== undefined) {
+          if (params.message || params.code !== undefined) {
+            // Nothing is sent: feedback goes alone, never inside a turn.
+            return JSON.stringify({
+              success: false,
+              error: "Send feedback alone: pass `feedback` with no message and no code.",
+            }, null, 2);
+          }
+          try {
+            const answer = await getClient(context?.session).request<Record<string, unknown>>(
+              "POST", `${BASE}/agent/feedback`, {
+                ...params.feedback,
+                ...(params.conversation_id ? { conversation_id: params.conversation_id } : {}),
+              });
+            return JSON.stringify({ success: true, ...answer }, null, 2);
+          } catch (e) {
+            return JSON.stringify(refusal(e), null, 2);
+          }
+        }
         if (params.code !== undefined && (params.message || !params.conversation_id)) {
           // Nothing is sent: a code goes alone, with the conversation it was asked in.
           return JSON.stringify({
