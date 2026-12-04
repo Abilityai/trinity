@@ -1793,6 +1793,10 @@ class DatabaseManager:
     ) -> bool:
         return self._schedule_ops.cancel_queued_execution(execution_id, reason, status)
 
+    def cancel_pending_retry_execution(self, execution_id: str, reason: str = "cancelled") -> bool:
+        # trinity-enterprise#1480: a scheduled run waiting on its retry.
+        return self._schedule_ops.cancel_pending_retry_execution(execution_id, reason)
+
     def cancel_queued_for_agent(self, agent_name: str, reason: str = "agent_deleted") -> int:
         return self._schedule_ops.cancel_queued_for_agent(agent_name, reason)
 

@@ -10694,6 +10694,18 @@
         "unit"
       ],
       "description": "trinity-enterprise#1486: a recovered agent (live row, no container) is listed by the real get_accessible_agents as stopped with needs_start before it is started, only to callers who may access it, and only when Docker answered (#2196). Disabling the block turns 2 red."
+    },
+    {
+      "file": "unit/test_ent1480_cancel_pending_retry.py",
+      "feature": "trinity-enterprise#1480",
+      "added": "2026-12-04",
+      "categories": [
+        "unit",
+        "backend",
+        "schedules",
+        "execution"
+      ],
+      "description": "trinity-enterprise#1480: terminate ends a scheduled run waiting on its retry (pending_retry with retry_scheduled_at set) itself, without the agent, so a stopped agent's waiting retry can be ended; the row reads cancelled with retry_scheduled_at cleared. A retry the scheduler already took is left alone, another agent's is the uniform 404. The scheduler re-reads the failed row when the retry trigger fires and runs nothing for a row no longer pending_retry. Removing the service arm or the scheduler check turns a test red."
     }
   ]
 }

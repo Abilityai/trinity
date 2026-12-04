@@ -2525,6 +2525,20 @@ export class TrinityClient {
   }
 
   /**
+   * End one execution on an agent (trinity-enterprise#1480): a running turn is
+   * terminated, a queued or parked one withdrawn; the agent keeps running.
+   */
+  async terminateExecution(
+    agentName: string,
+    executionId: string
+  ): Promise<{ status?: string; execution_id?: string; [k: string]: unknown }> {
+    return this.request(
+      "POST",
+      `/api/agents/${encodeURIComponent(agentName)}/executions/${encodeURIComponent(executionId)}/terminate`
+    );
+  }
+
+  /**
    * Get the full execution log/transcript for an execution (MCP-007)
    */
   async getExecutionLog(

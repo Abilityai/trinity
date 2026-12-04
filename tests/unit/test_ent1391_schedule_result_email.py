@@ -558,6 +558,7 @@ class TestTheSchedulerSaysWhenARetryIsDropped:
             id="s1", name="Brief", agent_name="a1", enabled=enabled, message="m",
             deliver_to_workspace_email=None) if schedule else None
         svc.db.get_execution.return_value = SimpleNamespace(
+            status="pending_retry",  # ent#1480: the failed row is re-read at fire time
             triggered_by="schedule", source_user_id=None, source_user_email=None,
             source_agent_name=None, source_mcp_key_id=None, source_mcp_key_name=None, chain_depth=None)
         svc.db.get_autonomy_enabled.return_value = autonomy
