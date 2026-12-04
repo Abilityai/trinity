@@ -346,6 +346,8 @@ const ACT_AS =
   "self-acting (resolveActingAgent): an agent or system key acts as itself and an agent_name naming another agent is refused; a user key's agent_name rides X-Trinity-Act-As-Agent, which the backend admits only for an admin's user key and holds to that one agent (dependencies.admit_act_as / get_self_acting_agent / assert_own_agent, trinity-enterprise#1024)";
 const PROJECT_KEY =
   "routed by the key's scope (trinity-enterprise#1322): an agent key acts as itself on /api/enterprise/projects/agent/* and an agent_name naming another agent is refused; a person's user key acts as that person on the Workspace routes, with their Workspace permissions; listed to no other scope (projectToolAccess)";
+const TERMINATE_MANAGE_TIER =
+  "backend fence: chat.py terminate_agent_execution — get_authorized_agent plus agent_may_reach(manage=True): an agent key ends runs on itself or an agent it spawned, never through a permission edge; a shared person only their own turns (ent#875); uniform 404 (trinity-enterprise#1480). An `enforce` row would admit an edge peer the route refuses";
 const LOOP_RESOLVE =
   "resolves the loop's agent (GET /api/loops/{id}) then checkAgentEdge; compound uniform denial (ent#628)";
 
@@ -492,6 +494,7 @@ export const TOOL_ACCESS_POLICY: Readonly<Record<string, ToolAccessPolicy>> = {
   get_execution_result: { kind: "in-tool", how: EXECUTIONS_GATE },
   get_fan_out_result: { kind: "in-tool", how: EXECUTIONS_GATE },
   get_agent_activity_summary: { kind: "in-tool", how: EXECUTIONS_GATE },
+  cancel_execution: { kind: "baselined", owner: TERMINATE_MANAGE_TIER },
   search_executions: {
     kind: "baselined",
     owner:

@@ -1895,6 +1895,23 @@ class SchedulerService:
         # Clear the retry_scheduled_at from the failed execution
         self.db.clear_retry_scheduled(failed_execution_id)
 
+        # trinity-enterprise#1480: a person may have ended the waiting run
+        # (cancel_execution / terminate). Read AFTER the clear above: a cancel
+        # that lands later finds the retry already taken and leaves the row
+        # alone, one that landed earlier is seen here. Fail-open on a read
+        # error, as the origin read below is.
+        try:
+            failed_row = self.db.get_execution(failed_execution_id)
+        except Exception as exc:  # noqa: BLE001
+            failed_row = None
+            logger.warning(f"Could not re-read {failed_execution_id} before its retry: {exc}")
+        if failed_row is not None and failed_row.status != ExecutionStatus.PENDING_RETRY:
+            logger.info(
+                f"Retry for schedule {schedule_id} not run: execution {failed_execution_id} "
+                f"now reads {failed_row.status} (ended while waiting to retry)"
+            )
+            return
+
         # Check if agent still exists (in case it was deleted while retry was pending)
         schedule = self.db.get_schedule(schedule_id)
         if not schedule or not schedule.enabled:
