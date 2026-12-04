@@ -21,6 +21,7 @@ inside someone else's create. The refusal says so and names the remedies.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import secrets
 from dataclasses import dataclass
@@ -30,6 +31,7 @@ from typing import Optional
 import docker
 from fastapi import HTTPException
 
+from dependencies import agent_may_reach, is_fleet_admin, is_person_principal
 from models import User
 
 logger = logging.getLogger(__name__)
@@ -91,17 +93,13 @@ def _unavailable(name: str) -> "NameClaim":
                      remedy=UNAVAILABLE_REMEDY)
 
 
-def _is_person(user: User) -> bool:
-    """A person's credential — never an agent key, a connector or a portal
-    delegate. Moving another agent's record is a person's decision."""
-    return getattr(user, "agent_name", None) is None and getattr(
-        user, "mcp_scope", None) in (None, "user")
-
-
 def _may_manage_deleted(user: User, holder: dict) -> bool:
-    if not _is_person(user):
+    """A PERSON (never an agent key, a connector or a portal delegate — moving
+    another agent's record is a person's decision) who owns the deleted agent
+    or is a fleet admin."""
+    if not is_person_principal(user):
         return False
-    if getattr(user, "role", None) == "admin":
+    if is_fleet_admin(user):
         return True
     return holder.get("owner_id") is not None and holder.get("owner_id") == getattr(user, "id", None)
 
@@ -202,7 +200,10 @@ def classify_name(name: str, user: User, *, ephemeral: bool = False) -> NameClai
         holder = {"deleted_at": None}
     if holder is not None and holder.get("deleted_at") is None:
         try:
-            manage = bool(db.can_user_share_agent(user.username, name))
+            # ent#629: an agent key carries its owner's role; it may only
+            # hear about an agent inside its own reach.
+            manage = agent_may_reach(user, name, manage=True) and bool(
+                db.can_user_share_agent(user.username, name))
         except Exception:  # noqa: BLE001
             manage = False
         if not manage:
@@ -223,7 +224,9 @@ def classify_name(name: str, user: User, *, ephemeral: bool = False) -> NameClai
         return claim
 
     if container:
-        if getattr(user, "role", None) != "admin":
+        # ent#872: only a PERSON who is a fleet admin hears about a bare
+        # container; an agent key carrying an admin owner's role does not.
+        if not (is_person_principal(user) and is_fleet_admin(user)):
             return _unavailable(name)
         return NameClaim(
             name, "container_only", code="name_held_by_container",
@@ -245,7 +248,8 @@ def classify_name(name: str, user: User, *, ephemeral: bool = False) -> NameClai
                       if visible else "Pick a different name.")
         else:
             try:
-                visible = bool(current) and bool(db.can_user_access_agent(user.username, current))
+                visible = bool(current) and agent_may_reach(user, current) and bool(
+                    db.can_user_access_agent(user.username, current))
             except Exception:  # noqa: BLE001
                 visible = False
             who = f"agent '{current}'" if visible else "another agent"
@@ -297,6 +301,10 @@ async def probe_reuse(claim: NameClaim) -> NameClaim:
     return claim
 
 
+def _archive_name_held(archive: str) -> bool:
+    return bool(db.get_name_holder(archive) or db.is_volume_base_reserved(archive))
+
+
 def _archive_name(name: str) -> str:
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d")
     tail = f"{_ARCHIVE_INFIX}{stamp}-{secrets.token_hex(2)}"
@@ -345,10 +353,10 @@ async def free_deleted_name(claim: NameClaim, user: User) -> str:
         raise claim.http_error()
     name = claim.name
     # Re-classify, with the volume probe: the plan's answer may be stale.
-    fresh = await probe_reuse(classify_name(name, user))
+    fresh = await probe_reuse(await asyncio.to_thread(classify_name, name, user))
     if not fresh.reusable:
         raise fresh.http_error()
-    if db.get_volume_base_holder(name) is not None:
+    if await asyncio.to_thread(db.get_volume_base_holder, name) is not None:
         # Legacy state: another row ALSO pins this base. Its volumes may be
         # that agent's live home — never move or remove them here.
         raise HTTPException(status_code=409, detail=(
@@ -359,7 +367,7 @@ async def free_deleted_name(claim: NameClaim, user: User) -> str:
 
     archive = _archive_name(name)
     for _ in range(4):
-        if not db.get_name_holder(archive) and not db.is_volume_base_reserved(archive):
+        if not await asyncio.to_thread(_archive_name_held, archive):
             break
         archive = _archive_name(name)
     else:
@@ -372,8 +380,9 @@ async def free_deleted_name(claim: NameClaim, user: User) -> str:
         except docker.errors.NotFound:
             continue
         except Exception as e:  # noqa: BLE001
+            logger.warning("[#4889] reading %s's volume %s failed: %s", name, suffix, e)
             raise HTTPException(status_code=503, detail=(
-                f"Could not read the deleted agent's volumes ({e}); nothing was changed. Retry."))
+                "Could not read the deleted agent's volumes; nothing was changed. Retry."))
 
     made = []
     try:
@@ -389,10 +398,10 @@ async def free_deleted_name(claim: NameClaim, user: User) -> str:
                 logger.warning("[#4889] could not remove partial copy %s: %s", dst, rm_e)
         logger.warning("[#4889] copying %s's volumes to %s failed: %s", name, archive, e)
         raise HTTPException(status_code=503, detail=(
-            f"Could not copy the deleted agent's data volumes ({e}); nothing was "
+            "Could not copy the deleted agent's data volumes; nothing was "
             "changed. Retry, or pick a different name."))
 
-    if not db.move_deleted_agent_to(name, archive):
+    if not await asyncio.to_thread(db.move_deleted_agent_to, name, archive):
         for dst in made:
             try:
                 await _remove_volume_named(dst)

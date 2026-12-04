@@ -159,6 +159,24 @@ class TestClassifier:
         key = world.user(W.ALICE).model_copy(update={"agent_name": "some-agent", "mcp_scope": "agent"})
         assert name_claims.classify_name(NAME, key).refused
 
+    def test_an_agent_key_hears_nothing_about_a_sibling_outside_its_reach(self, world):
+        """ent#629: the key carries its owner's role, but a sibling it cannot
+        reach is never named: the uniform sentence, not 'already exists'."""
+        world.seed_agent(NAME, owner=W.ALICE)
+        key = world.user(W.ALICE).model_copy(update={"agent_name": "some-agent", "mcp_scope": "agent"})
+        claim = name_claims.classify_name(NAME, key)
+        assert claim.refused and claim.code == "name_unavailable"
+        assert "already exists" not in claim.message
+
+    def test_an_agent_key_of_an_admin_never_hears_about_a_bare_container(self, world, monkeypatch):
+        """ent#872: a container with no record is described to a PERSON who is
+        an admin only; an admin owner's agent key gets the uniform sentence."""
+        monkeypatch.setattr(crud, "get_agent_by_name", lambda n: object() if n == NAME else None)
+        assert _claim(world, W.ADMIN).code == "name_held_by_container"
+        key = world.user(W.ADMIN).model_copy(update={"agent_name": "some-agent", "mcp_scope": "agent"})
+        claim = name_claims.classify_name(NAME, key)
+        assert claim.code == "name_unavailable" and "container" not in claim.message
+
     def test_a_live_agent_the_caller_manages_says_so_and_names_the_remedy(self, world):
         world.seed_agent(NAME, owner=W.ALICE)
         claim = _claim(world, W.ALICE)
@@ -364,3 +382,4 @@ class TestDryRuns:
         ((code, _m, detail, remedy),) = _blockers(snap)
         assert code == "member_name_unavailable"
         assert f"'{SYSTEM}-renamed'" in detail and "rename" in remedy
+

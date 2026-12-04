@@ -558,15 +558,16 @@ async def _preview_member_names(
     warnings: List[str] = []
     for short_name, final_name in agent_names.items():
         try:
-            claim = await name_claims.probe_reuse(
-                name_claims.classify_name(final_name, current_user))
+            claim = await name_claims.probe_reuse(await asyncio.to_thread(
+                name_claims.classify_name, final_name, current_user))
         except Exception as e:  # noqa: BLE001 — unknown is never "free"
-            reason, status_code = _failure_reason(e)
+            logger.warning("[#4889] name check for %s failed: %s", final_name, e)
             preview_failed.append(SystemDeployFailure(
                 name=final_name, short_name=short_name,
                 template=manifest.agents[short_name].template or "",
-                reason=f"Could not check whether the name is free: {reason}",
-                status_code=status_code or 503))
+                reason=("Could not check whether the name is free "
+                        f"({type(e).__name__} — details in backend logs). Retry."),
+                status_code=503))
             continue
         if claim.refused:
             preview_failed.append(SystemDeployFailure(
@@ -3314,10 +3315,11 @@ async def read_apply_snapshot(manifest: SystemManifest, current_user: User) -> A
             # classified by the predicate create refuses on, so this plan and
             # the run agree (ruling 3) and the refusal says why (ruling 2).
             claim = None
-            if taken and name not in states and not db.get_agent_owner(name):
+            if taken and name not in states and not await asyncio.to_thread(
+                    db.get_agent_owner, name):
                 from services.agent_service import name_claims
-                claim = await name_claims.probe_reuse(
-                    name_claims.classify_name(name, current_user))
+                claim = await name_claims.probe_reuse(await asyncio.to_thread(
+                    name_claims.classify_name, name, current_user))
         except Exception as e:  # noqa: BLE001
             blockers.append(_read_failed(name, f"whether '{name}' exists", e))
             state.blocked = True
