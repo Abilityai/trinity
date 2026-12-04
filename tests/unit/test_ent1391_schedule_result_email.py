@@ -728,7 +728,7 @@ def test_an_admin_who_only_manages_the_agent_is_mailed_until_it_changes_hands(cl
 def test_an_ordinary_transfer_stops_mail_to_the_previous_owner(client, world, mails):
     sid = turned_on(client, world, mails, who="owner")
     _set_error(sid)
-    stopped = created(client, world)                            # mail stopped once, error left
+    stopped = created(client, world, name="Second digest")     # mail stopped once, error left (#4892: names are unique per agent)
     _set_error(stopped, sre.LOST_ACCESS)
     other = SimpleNamespace(**{**vars(world), "agent": f"t1391-{uuid.uuid4().hex[:8]}"})
     db.register_agent_owner(other.agent, world.owner.username)

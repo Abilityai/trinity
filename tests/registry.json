@@ -10620,6 +10620,38 @@
       "description": "Work for a stopped agent is refused up front with one sentence naming the agent, its state and start_agent, on /chat, /task, the manual schedule trigger, loop start and fan-out, over HTTP on the real schema, with nothing recorded (no execution, loop row, idempotency claim or scheduler hop); a running agent and an unreadable Docker are not refused; a timed-out sync /task 504 names its execution; execution list rows carry a short first-line error; health reads an exited container under unless-stopped/always (or created) as `stopped`, not `critical`, and a crash stays critical; fleet summary counts stopped. Mutation: each of seven fixes reverted alone turns its named tests red."
     },
     {
+      "file": "unit/test_4892_schedule_trigger_dedup.py",
+      "feature": "#4892",
+      "added": "2026-12-03",
+      "categories": [
+        "scheduler",
+        "unit",
+        "reliability"
+      ],
+      "description": "Scheduler trigger handler: a second trigger after the first run's dispatch (lock released, run still going) answers 409 already_running with that run's execution id and starts nothing; two concurrent triggers start one run; a cron run running/queued blocks; terminal rows and other schedules' runs do not; a held lock names the run holding it; locks released exactly once."
+    },
+    {
+      "file": "unit/test_4892_schedule_name_taken_and_trigger_relay.py",
+      "feature": "#4892",
+      "added": "2026-12-03",
+      "categories": [
+        "backend",
+        "unit",
+        "api"
+      ],
+      "description": "Duplicate schedule names on one agent are refused with 409 schedule_name_taken naming the existing schedule (create and rename; trimmed, case-insensitive; across creators; deleted names free; other agents unaffected; self-rename allowed). Run now relays the scheduler's in-flight execution id as X-Execution-Id with the #4281 detail string unchanged."
+    },
+    {
+      "file": "unit/test_4892_stuck_run_and_cron_overlap.py",
+      "feature": "#4892",
+      "added": "2026-12-03",
+      "categories": [
+        "scheduler",
+        "unit"
+      ],
+      "description": "A run that died without ending stops blocking manual triggers once the backend cleanup sweep has failed it, and the 409 names the run; a cron fire while a manual run of the schedule is in flight is recorded as skipped naming that run instead of starting a second run."
+    },
+    {
       "file": "unit/test_4890_create_agent_custom_instructions.py",
       "feature": "#4890",
       "added": "2026-12-03",
