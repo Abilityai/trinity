@@ -59,7 +59,7 @@ def _row(username: str, role: str, suspended_at) -> dict:
     }
 
 
-def _wire(monkeypatch, decoder, row: dict) -> tuple[_AccountRows, str]:
+def _wire(monkeypatch, decoder, row: dict, claims: dict | None = None) -> tuple[_AccountRows, str]:
     """Point the decoder's own module globals at a fake account store.
 
     Patched through `decoder.__globals__`, the namespace the function really
@@ -72,7 +72,7 @@ def _wire(monkeypatch, decoder, row: dict) -> tuple[_AccountRows, str]:
     monkeypatch.setitem(decoder.__globals__, "db", rows)
     monkeypatch.setitem(decoder.__globals__, "get_breaker_redis", lambda: None)
     token = decoder.__globals__["create_access_token"](
-        {"sub": row["username"]}, expires_delta=timedelta(hours=1)
+        {"sub": row["username"], **(claims or {})}, expires_delta=timedelta(hours=1)
     )
     return rows, token
 
@@ -132,11 +132,11 @@ class TestTheSocketDecoder:
 # T1.2 — the agent terminal door
 # --------------------------------------------------------------------------- #
 
-def _run_agent_terminal(monkeypatch, row: dict):
+def _run_agent_terminal(monkeypatch, row: dict, claims: dict | None = None):
     import services.agent_service.terminal as terminal
 
     decode = _decoder()
-    rows, token = _wire(monkeypatch, decode, row)
+    rows, token = _wire(monkeypatch, decode, row, claims)
     monkeypatch.setattr(terminal, "db", rows)
     reached: list[str] = []
     monkeypatch.setattr(
@@ -199,10 +199,10 @@ def test_the_agent_terminal_route_authenticates_through_the_shared_decoder(monke
 # T1.3 — the system-agent terminal door
 # --------------------------------------------------------------------------- #
 
-def _run_system_agent_terminal(monkeypatch, row: dict):
+def _run_system_agent_terminal(monkeypatch, row: dict, claims: dict | None = None):
     import routers.system_agent as sa
 
-    rows, token = _wire(monkeypatch, sa.decode_token, row)
+    rows, token = _wire(monkeypatch, sa.decode_token, row, claims)
     reached: list[str] = []
     monkeypatch.setattr(sa, "get_agent_container", lambda name: reached.append(name))
     sock = _FakeSocket(token)
@@ -229,4 +229,88 @@ class TestTheSystemAgentTerminal:
 
         assert reached == [sa.SYSTEM_AGENT_NAME]
         assert sock.closed is not None and sock.closed[0] == 4004
+        assert _EMAIL not in sa._active_terminal_sessions
+
+
+# --------------------------------------------------------------------------- #
+# T1.4 — a token of another kind opens neither door
+# (abilityai/trinity-enterprise#1459)
+# --------------------------------------------------------------------------- #
+
+# The three kinds the backend mints besides a session, by the name the decoder's
+# own module gives them, and one nobody mints: the doors refuse on the `scope`
+# claim's presence, not on a list. Each token is well signed and belongs to an
+# active account that owns the agent (or is an admin), so the kind is the only
+# thing left to refuse. The controls are the `..._reaches_the_container_lookup`
+# tests above and the route's own control below: an account of the same standing,
+# with a session, gets past every auth gate.
+_OTHER_KINDS = ["MFA_CHALLENGE_SCOPE", "PORTAL_SESSION_SCOPE", "EVENT_LOOPBACK_SCOPE", None]
+
+
+def _scope_claim(kind) -> dict:
+    return {"scope": _decoder().__globals__[kind] if kind else "a_kind_nobody_mints_yet"}
+
+
+def _run_agent_terminal_route(monkeypatch, row: dict, claims: dict | None = None):
+    """Through the WebSocket endpoint itself: it, not the session manager,
+    chooses the decoder the manager authenticates with."""
+    import routers.agents as agents
+    import services.agent_service.terminal as terminal
+
+    rows, token = _wire(monkeypatch, agents.decode_token, row, claims)
+    monkeypatch.setattr(terminal, "db", rows)
+    reached: list[str] = []
+    monkeypatch.setattr(terminal, "get_agent_container", lambda name: reached.append(name))
+    manager = terminal.TerminalSessionManager()
+    monkeypatch.setattr(agents, "_terminal_manager", manager)
+    sock = _FakeSocket(token)
+    asyncio.run(agents.agent_terminal(sock, "atlas-ent863", mode="bash", model=None))
+    return sock, reached, manager
+
+
+class TestATokenOfAnotherKind:
+    @pytest.mark.parametrize("role", ["creator", "admin"])
+    @pytest.mark.parametrize("kind", _OTHER_KINDS)
+    def test_it_opens_no_agent_terminal(self, monkeypatch, kind, role):
+        sock, reached, manager = _run_agent_terminal(
+            monkeypatch, _row(f"kind-agent-{role}", role, None), _scope_claim(kind)
+        )
+
+        assert sock.closed is not None and sock.closed[0] == 4001
+        assert sock.sent and sock.sent[-1].get("close") is True
+        assert reached == [], "refused before the container lookup"
+        assert manager._active_sessions == {}
+
+    @pytest.mark.parametrize("role", ["creator", "admin"])
+    @pytest.mark.parametrize("kind", _OTHER_KINDS)
+    def test_the_agent_terminal_route_refuses_it(self, monkeypatch, kind, role):
+        sock, reached, manager = _run_agent_terminal_route(
+            monkeypatch, _row(f"kind-route-{role}", role, None), _scope_claim(kind)
+        )
+
+        assert sock.closed is not None and sock.closed[0] == 4001
+        assert reached == [], "refused before the container lookup"
+        assert manager._active_sessions == {}
+
+    @pytest.mark.parametrize("role", ["creator", "admin"])
+    def test_a_session_gets_through_the_agent_terminal_route(self, monkeypatch, role):
+        """The control for the route rows: the same account with a session is
+        past every auth gate, and the next refusal is the missing container."""
+        sock, reached, manager = _run_agent_terminal_route(
+            monkeypatch, _row(f"kind-route-{role}", role, None)
+        )
+
+        assert reached == ["atlas-ent863"]
+        assert sock.closed is not None and sock.closed[0] == 4004
+        assert manager._active_sessions == {}
+
+    @pytest.mark.parametrize("kind", _OTHER_KINDS)
+    def test_it_opens_no_system_agent_terminal(self, monkeypatch, kind):
+        sock, reached, sa = _run_system_agent_terminal(
+            monkeypatch, _row("kind-sys", "admin", None), _scope_claim(kind)
+        )
+
+        assert sock.closed is not None and sock.closed[0] == 4001
+        assert sock.sent and sock.sent[-1].get("close") is True
+        assert reached == [], "refused before the container lookup"
         assert _EMAIL not in sa._active_terminal_sessions

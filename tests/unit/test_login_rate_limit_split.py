@@ -134,10 +134,9 @@ def auth_module(monkeypatch):
     # dependencies stub in sync or `from dependencies import (...)` fails at import.
     # None are exercised by the rate-limit paths — bare lambdas resolve the import.
     deps_mod.get_current_user = lambda *a, **k: None
-    deps_mod.is_token_revoked = lambda *a, **k: False
+    deps_mod.decode_token = lambda *a, **k: None  # the validate route answers through it
     deps_mod.oauth2_scheme = lambda *a, **k: None
     deps_mod.revoke_token_jti = lambda *a, **k: None
-    deps_mod.session_predates_user_revoke = lambda *a, **k: False  # #3825 session cutoff
     deps_mod.workspace_route = lambda reason: (lambda endpoint: endpoint)  # ent#837 marker
     deps_mod.terms_route = lambda reason: (lambda endpoint: endpoint)  # terms-gate exempt marker
     stubs["dependencies"] = deps_mod

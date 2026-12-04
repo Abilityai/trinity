@@ -265,39 +265,15 @@ if not db.can_user_access_agent(user_email, agent_name) and user_role != "admin"
 
 ### Token Decoding Helper
 
-- **File**: `src/backend/dependencies.py:71-101`
+- **File**: `src/backend/dependencies.py`
 - **Function**: `decode_token(token: str) -> Optional[dict]`
 
-```python
-def decode_token(token: str) -> Optional[dict]:
-    """
-    Decode a JWT token without FastAPI dependency.
-    Useful for WebSocket authentication where Depends() doesn't work.
-
-    Returns:
-        dict with keys: sub, email, role, exp, mode (if valid)
-        None if token is invalid or expired
-    """
-    try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        username = payload.get("sub")
-        if not username:
-            return None
-
-        user = db.get_user_by_username(username)
-        if not user:
-            return None
-
-        return {
-            "sub": username,
-            "email": user.get("email"),
-            "role": user.get("role"),
-            "exp": payload.get("exp"),
-            "mode": payload.get("mode")
-        }
-    except PyJWTError:
-        return None
-```
+The shared socket-door decoder; the function's own docstring is the reference. It returns the identity
+(`sub`, `email`, `role`, `exp`, `mode`) for a signed, unexpired platform session of an existing, active
+account, and `None` for everything else: a bad or expired token, a token that is not a session (it carries
+a `scope` claim; abilityai/trinity-enterprise#1459), a `jti` revoked by sign-out (#187), a session from
+before a password change (#3825), a missing account and a deactivated one (abilityai/trinity-enterprise#863).
+The terminal then applies its own authorization (above).
 
 ### Docker Exec Creation (lines 186-220)
 
@@ -465,7 +441,7 @@ The re-check runs at once on the worker that served a role change, and on every 
 |------------|----------------|---------|
 | Missing auth message | 4001 | "Expected auth message first" |
 | Missing token | 4001 | "Token required" |
-| Invalid token, or the account is missing or deactivated (`decode_token` returns `None`; abilityai/trinity-enterprise#863). Refused before any container lookup | 4001 | "Invalid token" |
+| Invalid token, a token that is not a session (it carries a `scope` claim; abilityai/trinity-enterprise#1459), or the account is missing or deactivated (`decode_token` returns `None`; abilityai/trinity-enterprise#863). Refused before any container lookup | 4001 | "Invalid token" |
 | Access denied | 4003 | "You don't have access to this agent" |
 | Admin required (System Agent) | 4003 | "Admin access required" |
 | Auth timeout (10s) | 4001 | "Authentication timeout" |
