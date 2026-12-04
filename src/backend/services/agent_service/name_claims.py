@@ -374,7 +374,7 @@ async def _remove_volume_named(vol_name: str) -> None:
 
 
 # One lock per name across the whole copy / move / remove (trinity-pm ruling
-# on kSKnTBDudZa_uxGXDOMJ7Q): two creates of one deleted name never interleave,
+# on #4889): two creates of one deleted name never interleave,
 # so one request's copy container never mounts originals the other is
 # removing (Docker would recreate them empty and unlabelled). It fails CLOSED:
 # moving another agent's data without exclusion is the one thing this path

@@ -688,7 +688,7 @@ async def _guard_leftover_workspace_volume(
 
 
 async def _guard_leftover_side_volumes(config: AgentConfig) -> None:
-    """#4889 (trinity-pm ruling on kSKnTBDudZa_uxGXDOMJ7Q): refuse a name while
+    """#4889 (trinity-pm ruling): refuse a name while
     `agent-<name>-public` or `-shared` still exists — for EVERY caller and
     whatever the adopt flag, which only ever covers the workspace deploy-local
     just wrote. The classic case is a deleted agent's originals that could not
