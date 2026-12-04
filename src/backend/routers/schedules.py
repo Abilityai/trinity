@@ -10,6 +10,7 @@ defined BEFORE dynamic routes like /{name}/schedules to avoid FastAPI matching
 """
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
+from fastapi.responses import JSONResponse
 from typing import List, Optional
 from datetime import datetime
 from types import SimpleNamespace
@@ -68,6 +69,7 @@ from services import (
 )
 from services import execution_attribution  # ent#1105
 from services import schedule_result_email  # ent#1391
+from services import agent_run_state  # #4891
 from services.platform_audit_service import platform_audit_service, AuditEventType
 from utils import request_memo
 from utils.public_url import public_base_url
@@ -130,6 +132,45 @@ async def get_scheduler_status(
 
 
 # Schedule CRUD Endpoints
+
+
+def _schedule_name_key(schedule_name: Optional[str]) -> str:
+    """#4892: two schedule names are the same name when they match trimmed and
+    case-folded."""
+    return (schedule_name or "").strip().casefold()
+
+
+def _refuse_taken_schedule_name(
+    agent_name: str, requested_name: Optional[str], exclude_id: Optional[str] = None
+) -> None:
+    """#4892: one live schedule per name on an agent.
+
+    Two schedules named "Weekly digest" on one agent could only be told apart
+    by their ids — in the UI, in a schedule list over MCP, in a notification.
+    Names are compared trimmed and case-insensitively, so "weekly digest " is
+    the same name; soft-deleted schedules do not count (`list_agent_schedules`
+    excludes them). `exclude_id` is the schedule being renamed, which never
+    clashes with itself. Check-then-write: two creates racing in the same
+    instant can still both land — there is no unique index, which existing
+    duplicates would block.
+    """
+    if not requested_name:
+        return
+    wanted = _schedule_name_key(requested_name)
+    for existing in db.list_agent_schedules(agent_name):
+        if existing.id == exclude_id:
+            continue
+        if _schedule_name_key(existing.name) == wanted:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "schedule_name_taken",
+                    "message": (
+                        f'This agent already has a schedule named "{existing.name}". '
+                        "Choose a different name, or change that schedule instead."
+                    ),
+                },
+            )
 
 
 def _enforce_timeout_below_agent_cap(agent_name: str, requested_seconds: int) -> None:
@@ -483,6 +524,9 @@ async def create_schedule(
     _enforce_delivery_target_authority(
         current_user, name, schedule_data.deliver_to_workspace_email)
 
+    # #4892: off the loop — it reads every schedule of the agent (#4674).
+    await asyncio.to_thread(_refuse_taken_schedule_name, name, schedule_data.name)
+
     view = _ScheduleView(name, current_user)
     if schedule_data.enabled:
         # The creator is the caller (`db.create_schedule` records them).
@@ -680,6 +724,20 @@ async def update_schedule(
         _refuse_agent_third_party(current_user, update_dict["deliver_to_workspace_email"])
         _enforce_delivery_target_authority(
             current_user, name, update_dict["deliver_to_workspace_email"])
+
+    # #4892: a rename onto a name another schedule of this agent has. Access is
+    # checked first, so the refusal says nothing to a caller who could not see
+    # the agent's schedules anyway. Only a real rename is checked: the
+    # Schedules panel PUTs the whole form, name included, on every save, and an
+    # agent may already hold same-named schedules (written before this rule, or
+    # by a template / `apply_system`, which bypass it) — each must stay savable.
+    if update_dict.get("name") is not None and (
+        _schedule_name_key(update_dict["name"]) != _schedule_name_key(schedule.name)
+    ):
+        assert_agent_access(current_user, name)
+        await asyncio.to_thread(
+            _refuse_taken_schedule_name, name, update_dict["name"], schedule_id
+        )
 
     view = _ScheduleView(name, current_user)
     if update_dict.get("enabled") is True and not schedule.enabled:
@@ -921,6 +979,13 @@ async def trigger_schedule(
     )
     _source_agent = current_user.agent_name or _resolved_source
 
+    # #4891: a stopped agent is refused here, before the scheduler hop records
+    # a run that would only fail with ConnectError.
+    _stopped = agent_run_state.stopped_refusal(name)
+    if _stopped:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=_stopped.detail,
+                            headers=_stopped.headers)
+
     # #2973: inherit the caller's chain depth; refuse past the max (named 403,
     # main.py) before the try below could turn it into a 500.
     chain_depth = await dispatch_admission_service.enforce_inter_agent_depth(
@@ -972,9 +1037,28 @@ async def trigger_schedule(
                 # goes out as a coded refusal instead.
                 body = _scheduler_conflict_body(response)
                 if body.get("status") == "already_running":
+                    # #4892: the scheduler names the run in flight. It rides a
+                    # header so `detail` stays the exact string the MCP tool
+                    # matches as the lock (#4281).
+                    # The body also names it, beside the unchanged `detail`,
+                    # so any caller reading the 409 sees which run holds it.
+                    inflight_id = body.get("execution_id")
+                    if isinstance(inflight_id, str) and inflight_id:
+                        return JSONResponse(
+                            status_code=status.HTTP_409_CONFLICT,
+                            content={
+                                "detail": "Schedule is already executing",
+                                "execution_id": inflight_id,
+                                "message": (
+                                    f"Run {inflight_id} of this schedule is still in "
+                                    "flight, so no new run was started. Follow that run."
+                                ),
+                            },
+                            headers={"X-Execution-Id": inflight_id},
+                        )
                     raise HTTPException(
                         status_code=status.HTTP_409_CONFLICT,
-                        detail="Schedule is already executing"
+                        detail="Schedule is already executing",
                     )
                 code = body.get("code")
                 message = body.get("message")

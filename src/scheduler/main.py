@@ -229,23 +229,60 @@ class SchedulerApp:
         # byte-identical to the caller. The MCP tool then interpolated the
         # missing key and told every agent `Execution started with ID
         # 'undefined'`.
-        lock = self.scheduler_service.lock_manager.try_acquire_schedule_lock(schedule_id)
-        if not lock:
+        def _already_running(inflight):
             logger.warning(
                 f"Trigger for {schedule_id} (triggered_by={triggered_by}): "
                 "schedule already executing"
+                + (f" (execution_id={inflight.id})" if inflight else "")
             )
-            return web.json_response({
+            body = {
                 "status": "already_running",
                 "schedule_id": schedule_id,
                 "schedule_name": schedule.name,
                 "agent_name": schedule.agent_name,
-                "message": "Schedule is already executing",
-            }, status=409)
+                "message": (
+                    f"Schedule is already executing: run {inflight.id} is in flight, "
+                    "so no new run was started"
+                    if inflight else "Schedule is already executing"
+                ),
+            }
+            # #4892: the run the caller should follow instead — never an id of
+            # its own, since nothing was started. Absent only while a cron fire
+            # holds the lock before its row exists.
+            if inflight:
+                body["execution_id"] = inflight.id
+            return web.json_response(body, status=409)
+
+        lock = self.scheduler_service.lock_manager.try_acquire_schedule_lock(schedule_id)
+        if not lock:
+            return _already_running(
+                self.scheduler_service.db.get_inflight_execution_for_schedule(schedule_id)
+            )
 
         # From here the lock is HELD. Every path below must either hand it to
         # the background task or release it — a leak would wedge the schedule
         # until the Redis TTL expires.
+        #
+        # #4892: the lock covers only the dispatch — it is released once the
+        # backend accepts the run, which then goes on for as long as the agent
+        # takes. So a free lock does not mean no run is in flight: two triggers
+        # half a second apart both got it and both ran. Read the schedule's
+        # non-terminal run under the lock; check and create happen with no
+        # await between them, so a concurrent trigger cannot slip in.
+        try:
+            inflight = self.scheduler_service.db.get_inflight_execution_for_schedule(
+                schedule_id
+            )
+        except Exception as exc:
+            lock.release()
+            logger.error(f"Trigger for {schedule_id}: could not read in-flight runs: {exc}")
+            return web.json_response(
+                {"error": "Failed to read the schedule's runs"}, status=500
+            )
+        if inflight:
+            lock.release()
+            return _already_running(inflight)
+
         try:
             execution = self.scheduler_service.db.create_execution(
                 schedule_id=schedule.id,

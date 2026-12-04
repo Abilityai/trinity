@@ -39,6 +39,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import importlib
+import inspect
 import json
 import os
 import sys
@@ -196,7 +197,9 @@ def _fake_docker_for_start(monkeypatch, container):
     `start_agent_internal`'s decision logic, `check_agent_mcp_key_matches` (a DB
     lookup of the container's key), `heal_agent_mcp_key_env` (mint, reconcile,
     prune, audit — DB), the read-only sync decision and the audit log."""
-    lc = _AGENTS.start_agent_internal
+    # #4891: start_agent_internal is wrapped (agent_run_state.marks_starting);
+    # its body's globals are lifecycle's, so patch through the unwrapped function.
+    lc = inspect.unwrap(_AGENTS.start_agent_internal)
     seen = {"recreate": [], "started": [], "breakers": [], "rebuilt": []}
 
     async def _reload(c):

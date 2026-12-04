@@ -910,6 +910,43 @@ class SchedulerService:
             )
             return
 
+        # #4891: a stopped agent. Without this the fire became a running row
+        # that failed with "HTTP error: ConnectError". Cron only — a manual
+        # trigger is refused up front by the backend router, with the same
+        # check. Recorded as skipped with the reason, never lost. An agent
+        # being started is let through (the dispatch retries carry it), and any
+        # doubt fires as before.
+        if not await self._apply_run_state_gate(schedule, triggered_by):
+            self._abandon_precreated_execution(execution, "Agent is stopped")
+            return
+
+        # #4892: a manual run of this schedule in flight. The schedule lock
+        # covers only the dispatch and is released once the backend accepts the
+        # run, so a cron tick landing during a manual run found it free and
+        # started a second run of the same schedule. Cron only, and only
+        # against a MANUAL run: an earlier cron run still in flight keeps
+        # today's overlap behaviour (#132). Recorded like the freeze gate: a
+        # skipped row naming the run, the projection advanced, last_run_at
+        # untouched (nothing ran).
+        if triggered_by == "schedule" and execution is None:
+            manual_run = self.db.get_inflight_execution_for_schedule(
+                schedule_id, started_by="manual"
+            )
+            if manual_run:
+                logger.warning(
+                    f"Schedule {schedule_id} skipped: manual run {manual_run.id} "
+                    "is still in flight"
+                )
+                self._record_skipped_agent_schedule(
+                    schedule_id,
+                    skip_reason=(
+                        f"A manual run of this schedule is still in flight "
+                        f"(execution {manual_run.id})"
+                    ),
+                )
+                self._advance_next_run_only(schedule)
+                return
+
         # Readiness gate (trinity-enterprise#689): a calibrating companion's cron
         # seat brief is held until its owner marks it ready. Same shape as the
         # pre-check: cron only, a skipped row with the reason, fail-open. Asked
@@ -1030,6 +1067,53 @@ class SchedulerService:
         self.db.update_schedule_run_times(
             schedule.id, last_run_at=now, next_run_at=next_run
         )
+
+    async def _apply_run_state_gate(self, schedule, triggered_by: str) -> bool:
+        """Skip a cron fire for a stopped agent (abilityai/trinity#4891).
+
+        Returns False — after recording the skip with the backend's sentence —
+        only when the backend says ``stopped``; everything else fires.
+        """
+        if triggered_by != "schedule":
+            return True
+        verdict = await self._run_state(schedule.agent_name)
+        if not verdict or verdict.get("state") != "stopped":
+            return True
+        reason = verdict.get("detail") or f"Agent '{schedule.agent_name}' is stopped"
+        await self._record_gate_skip(schedule, triggered_by, skip_reason=reason)
+        logger.info(f"Schedule {schedule.name} skipped: {reason}")
+        return False
+
+    async def _run_state(self, agent_name: str) -> Optional[dict]:
+        """The backend's run-state verdict for ``agent_name``, or None
+        (fail-open) on any error."""
+        headers = {}
+        if config.internal_api_secret:
+            headers["X-Internal-Secret"] = config.internal_api_secret
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.get(
+                    f"{config.backend_url}/api/internal/agents/{agent_name}/run-state",
+                    headers=headers,
+                    timeout=config.run_state_check_timeout,
+                )
+        except Exception as e:
+            logger.warning(
+                f"[run-state] backend call for {agent_name} failed "
+                f"({_describe_exception(e)}) — fail-open"
+            )
+            return None
+        if response.status_code != 200:
+            logger.warning(
+                f"[run-state] backend returned {response.status_code} for {agent_name} — fail-open"
+            )
+            return None
+        try:
+            data = response.json()
+        except Exception as e:
+            logger.warning(f"[run-state] malformed backend response for {agent_name} ({e}) — fail-open")
+            return None
+        return data if isinstance(data, dict) else None
 
     async def _apply_readiness_gate(self, schedule, triggered_by: str) -> bool:
         """Readiness gate on a companion's proactive brief (trinity-enterprise#689).

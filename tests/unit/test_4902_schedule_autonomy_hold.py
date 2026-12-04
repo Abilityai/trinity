@@ -362,3 +362,75 @@ def test_every_fire_state_read_runs_off_the_event_loop(client, world, monkeypatc
     sched(client, world, "POST", f"/{sid}/enable")
     assert len(where) >= 5 and all(where), where
     assert READS_OFF_LOOP and all(READS_OFF_LOOP), READS_OFF_LOOP
+
+
+# ---- agent_stopped agrees with #4891's cron skip (merge of #4908) ---------------------
+#
+# The scheduler skips a cron fire when the backend's run-state read
+# (`agent_run_state.run_state`) says `stopped`, recording the skip with that
+# read's sentence. The hold must name that same condition in the same words: a
+# container that is being started (restarting, a fresh `created`, the
+# `agent_starting:` marker) is fired by the scheduler, so it is not held.
+
+from services import agent_run_state  # noqa: E402
+
+
+def test_a_stopped_agent_is_held_in_the_words_the_skipped_fire_carries(client, world, container_state):
+    _autonomy_on(world)
+    container_state[world.agent] = "stopped"
+    reason = created(client, world)["will_fire_reason"]
+    # The exact sentence the scheduler writes as the skipped row's reason.
+    assert agent_run_state.not_running_detail(world.agent, "exited") in reason
+    assert "skipped" in reason
+
+
+def test_an_agent_being_started_is_not_held(client, world, container_state):
+    """The scheduler fires on `starting` (the dispatch retries carry it)."""
+    _autonomy_on(world)
+    container_state[world.agent] = "starting"
+    body = created(client, world)
+    assert (body["will_fire"], body["held_by"]) == (True, None)
+    assert body["next_run_at"] is not None
+
+
+def _container(status, error=""):
+    return SimpleNamespace(status=status, labels={"trinity.platform": "agent"},
+                           attrs={"State": {"Error": error}})
+
+
+@pytest.mark.parametrize("status,error,starting", [
+    ("running", "", False),
+    ("exited", "", False),
+    ("dead", "", False),
+    ("created", "start failed", False),
+    ("created", "", False),       # a replacement between create and start
+    ("restarting", "", False),
+    ("exited", "", True),         # mid-recreate: the start path holds the marker
+])
+def test_the_real_read_holds_exactly_when_the_run_state_gate_skips(monkeypatch, status, error, starting):
+    """The real `_read_container_state` against #4891's classifier, over every
+    container shape it distinguishes: `stopped` here iff the cron fire is skipped."""
+    from services import docker_service
+    container = _container(status, error)
+    monkeypatch.undo()   # drop the autouse stub of `_read_container_state`
+    monkeypatch.setattr(docker_service, "agent_container_state",
+                        lambda name: "running" if status == "running" else "stopped")
+    monkeypatch.setattr(docker_service, "get_agent_container", lambda name: container)
+    monkeypatch.setattr(agent_run_state, "is_starting", lambda name: starting)
+
+    state = schedule_fire_state._read_container_state("a4902")
+    skipped = agent_run_state.run_state("a4902", container).state == agent_run_state.STOPPED
+    assert (state == "stopped") is skipped
+    facts = schedule_fire_state.AgentFireFacts(
+        agent_name="a4902", autonomy_enabled=True, container_state=state, frozen=False)
+    assert (schedule_fire_state.fire_state(True, facts)["held_by"] == "agent_stopped") is skipped
+
+
+def test_the_real_read_of_a_missing_container_being_recreated_is_starting(monkeypatch):
+    from services import docker_service
+    monkeypatch.undo()
+    monkeypatch.setattr(docker_service, "agent_container_state", lambda name: "missing")
+    monkeypatch.setattr(agent_run_state, "is_starting", lambda name: True)
+    assert schedule_fire_state._read_container_state("a4902") == "starting"
+    monkeypatch.setattr(agent_run_state, "is_starting", lambda name: False)
+    assert schedule_fire_state._read_container_state("a4902") == "missing"

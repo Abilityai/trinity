@@ -101,6 +101,11 @@ export class ApiError extends Error {
    * breaks the day the message format changes, so it is kept as a field.
    */
   readonly body: string;
+  /**
+   * #4892: the run a refusal points at — the schedule trigger's
+   * `already_running` 409 names the run in flight in `X-Execution-Id`.
+   */
+  readonly executionId?: string;
 
   constructor(status: number, body: string, headers?: Headers) {
     super(`API error (${status}): ${body}`);
@@ -109,6 +114,7 @@ export class ApiError extends Error {
     this.body = body;
     this.conflictType = headers?.get("X-Conflict-Type") ?? undefined;
     this.conflictClass = headers?.get("X-Conflict-Class") ?? undefined;
+    this.executionId = headers?.get("X-Execution-Id") || undefined;
   }
 }
 

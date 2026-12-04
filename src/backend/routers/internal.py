@@ -357,6 +357,22 @@ async def internal_agent_brief_readiness(agent_name: str):
     return {"agent_name": agent_name, "fire": verdict.fire, "reason": verdict.reason, "basis": verdict.basis}
 
 
+@router.get("/agents/{agent_name}/run-state")
+async def internal_agent_run_state(agent_name: str):
+    """Whether new work can reach ``agent_name`` (abilityai/trinity#4891).
+
+    Asked by the scheduler before a cron fire creates an execution row: it
+    has no Docker client, and without this a fire for a stopped agent became a
+    running row that failed with ConnectError. Thin passthrough over `services/agent_run_state.py`, the check every other
+    start path uses. ``state`` is running | starting | stopped | unknown; the
+    scheduler acts only on ``stopped`` and fails open on everything else.
+    """
+    from services import agent_run_state
+
+    verdict = await asyncio.to_thread(agent_run_state.run_state, agent_name)
+    return {"agent_name": agent_name, "state": verdict.state, "detail": verdict.detail}
+
+
 # =============================================================================
 # Task Execution Endpoint (for dedicated scheduler)
 # =============================================================================

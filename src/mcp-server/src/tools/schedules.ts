@@ -696,7 +696,8 @@ export function createScheduleTools(
         "Manually trigger immediate execution of a schedule, regardless of its cron timing. " +
         "Creates an execution record with triggered_by='manual'. The execution goes through the standard queue. " +
         "Access control: agents can trigger schedules on self or permitted agents. " +
-        "Returns status 'already_running' when a run of this schedule is in flight, or " +
+        "Returns status 'already_running' with the in-flight run's execution_id when a run of this " +
+        "schedule is starting or in flight (no second run is started), or " +
         "'refused' with the backend's code and message on any other 409 conflict " +
         "(e.g. schedule_runs_as_shared_person: a key cannot run a shared person's schedule); no run was started.",
       parameters: z.object({
@@ -751,13 +752,19 @@ export function createScheduleTools(
             const conflict = triggerConflictDetail(error.body);
             if (conflict.lock) {
               console.log(`[trigger_agent_schedule] Schedule '${schedule_id}' is already executing`);
+              // #4892: the backend names the run in flight; hand it back so the
+              // caller follows that run instead of polling for it.
+              const inflight = error.executionId;
               return JSON.stringify({
                 status: "already_running",
                 schedule_id,
                 agent_name,
-                message:
-                  "This schedule is already executing, so no new run was started. " +
-                  "Poll list_recent_executions for the run in flight.",
+                ...(inflight ? { execution_id: inflight } : {}),
+                message: inflight
+                  ? `This schedule is already executing, so no new run was started. ` +
+                    `Follow the run in flight with get_execution_result (execution_id '${inflight}').`
+                  : "This schedule is already executing, so no new run was started. " +
+                    "Poll list_recent_executions for the run in flight.",
               }, null, 2);
             }
             console.log(`[trigger_agent_schedule] Refused for schedule '${schedule_id}': ${conflict.code ?? "uncoded 409"}`);

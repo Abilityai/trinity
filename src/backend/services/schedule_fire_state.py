@@ -17,8 +17,14 @@ them:
 4. `workspace_unreachable` — the schedule delivers to a Workspace address that
    can no longer reach the agent (each fire is refused at dispatch, a failed
    row). Read with `check_workspace_reachable`, which writes nothing;
-5. `agent_stopped` — the agent's container is not running (or is gone), and a
-   scheduled run does not start it, so each fire fails.
+5. `agent_stopped` — the agent is stopped: the condition the scheduler's
+   run-state gate (#4891) skips a cron fire on, read through the same
+   classifier (`agent_run_state.run_state`) and named in the same sentence the
+   skipped row carries. An agent being started (restarting, a replacement
+   container not yet started, the `agent_starting:` marker) is not held — the
+   scheduler fires it. A container Docker reports as gone is held too: the
+   run-state read cannot tell "gone" from "Docker unreadable" and fires, and
+   that fire fails.
 
 NOT predicted, because they are decided at each fire: the companion readiness
 gate (trinity-enterprise#689), the agent's own pre-check hook (#454), capacity,
@@ -65,11 +71,24 @@ AUTONOMY_OFF_REASON = (
     "set_agent_autonomy tool or the Autonomy switch on the agent's page; the schedule then "
     "fires at its next time."
 )
-AGENT_STOPPED_REASON = (
-    "This schedule will not fire: the agent is not running, and a scheduled run does not "
-    "start it, so each fire would fail. Start the agent with the start_agent tool or the "
-    "Start button on the agent's page; the schedule then fires at its next time."
+AGENT_MISSING_REASON = (
+    "This schedule will not fire: the agent is not running (it has no container), and a "
+    "scheduled run does not start it, so each fire would fail. Start the agent with the "
+    "start_agent tool or the Start button on the agent's page; the schedule then fires at "
+    "its next time."
 )
+
+
+def _agent_stopped_reason(agent_name: Optional[str]) -> str:
+    """The skip sentence the scheduler records for a stopped agent (#4891),
+    verbatim, inside the hold's reason."""
+    from services import agent_run_state
+    detail = agent_run_state.not_running_detail(agent_name or "this agent", "exited")
+    return (
+        f"This schedule will not fire: {detail} Each scheduled fire is skipped and recorded "
+        f"as skipped with that reason. Once the agent is started (the start_agent tool or the "
+        f"Start button on the agent's page) the schedule fires at its next time."
+    )
 
 
 def _sync_frozen_reason(freeze_reason: str) -> str:
@@ -103,8 +122,9 @@ class AgentFireFacts:
 
     Each field uses None for "could not be read".
     """
+    agent_name: Optional[str] = None
     autonomy_enabled: Optional[bool] = None
-    #: `running` | `stopped` | `missing` | None (Docker unreadable).
+    #: `running` | `starting` | `stopped` | `missing` | None (not readable).
     container_state: Optional[str] = None
     #: True / False, or None when the freeze could not be read.
     frozen: Optional[bool] = None
@@ -125,8 +145,27 @@ def _read_autonomy(agent_name: str) -> Optional[bool]:
 
 
 def _read_container_state(agent_name: str) -> Optional[str]:
-    from services import docker_service
-    return docker_service.agent_container_state(agent_name)
+    """`stopped` exactly when #4891's run-state gate skips a cron fire: the same
+    classifier (`agent_run_state.run_state`) over the same container. Docker's
+    tri-state read comes first so a container that is gone (`missing`) is told
+    apart from one Docker could not be asked about (None)."""
+    from services import agent_run_state, docker_service
+    coarse = docker_service.agent_container_state(agent_name)
+    if coarse is None:
+        return None
+    if coarse == "running":
+        return "running"
+    if coarse == "missing":
+        # Between remove and create in a recreate the start path holds the marker.
+        return "starting" if agent_run_state.is_starting(agent_name) else "missing"
+    container = docker_service.get_agent_container(agent_name)
+    if container is None:          # gone, or unreadable, since the first read
+        return None
+    return {
+        agent_run_state.RUNNING: "running",
+        agent_run_state.STARTING: "starting",
+        agent_run_state.STOPPED: "stopped",
+    }.get(agent_run_state.run_state(agent_name, container).state)
 
 
 def _read_freeze(agent_name: str) -> Tuple[Optional[bool], Optional[str]]:
@@ -172,6 +211,7 @@ def read_agent_facts(agent_name: str, delivery_emails: Iterable[str] = ()) -> Ag
     frozen, freeze_reason = _read_freeze(agent_name)
     emails = {(e or "").strip().lower() for e in delivery_emails if (e or "").strip()}
     return AgentFireFacts(
+        agent_name=agent_name,
         autonomy_enabled=_read_autonomy(agent_name),
         container_state=_read_container_state(agent_name),
         frozen=frozen,
@@ -221,8 +261,10 @@ def fire_state(enabled: bool, facts: Optional[AgentFireFacts],
 
     if facts.container_state is None:
         unread.append("whether the agent is running")
-    elif facts.container_state != "running":
-        return _held(AGENT_STOPPED, AGENT_STOPPED_REASON)
+    elif facts.container_state == "stopped":
+        return _held(AGENT_STOPPED, _agent_stopped_reason(facts.agent_name))
+    elif facts.container_state == "missing":
+        return _held(AGENT_STOPPED, AGENT_MISSING_REASON)
 
     if unread:
         return {"will_fire": None, "held_by": None, "will_fire_reason": _unknown_reason(unread)}

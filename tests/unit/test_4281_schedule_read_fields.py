@@ -76,7 +76,9 @@ def call(client, world, who, method, path="", **kw):
 
 
 def created(client, world, who, **extra):
-    resp = call(client, world, who, "POST", json={**BODY, **extra})
+    # #4892: one live schedule per name on an agent, so each create gets its own.
+    body = {**BODY, "name": f"brief-{uuid.uuid4().hex[:8]}", **extra}
+    resp = call(client, world, who, "POST", json=body)
     assert resp.status_code == 201, resp.text
     return resp.json()
 

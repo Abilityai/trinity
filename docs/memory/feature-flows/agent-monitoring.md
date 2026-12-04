@@ -21,7 +21,8 @@ As a Trinity platform admin, I want to monitor the health of all agents in real-
 | **healthy** | All checks passing | 4 (lowest) |
 | **degraded** | Performance issues (high CPU, memory, latency) | 3 |
 | **unhealthy** | Critical failures (network unreachable, runtime down) | 2 |
-| **critical** | Container failures (stopped, OOM killed) | 1 (highest) |
+| **critical** | Container failures (crashed exit, not found, OOM killed) | 1 (highest) |
+| **stopped** | Stopped on purpose (#4891): `exited` under the `unless-stopped`/`always` restart policy, or `created`; issue names `start_agent`. Not an alert-worthy degradation; counted in `summary.stopped` | — |
 | **unknown** | No health check data available | 3 |
 
 ### Three-Layer Health Checks
@@ -48,7 +49,8 @@ Layer 1: Docker          Layer 2: Network          Layer 3: Business
 ```
 Docker > Network > Business
 
-CRITICAL: Container not found / stopped / OOM killed
+STOPPED: exited (not OOM) under a restarting policy, or created — the owner stopped it (#4891)
+CRITICAL: Container not found / exited without a restarting policy / dead / OOM killed
 UNHEALTHY: Network unreachable / /health 5xx response / Runtime not available
 DEGRADED: High CPU/Memory / High latency / High context usage / Stuck executions
          (credential_status == "missing" no longer triggers DEGRADED — removed in SUB-002)
