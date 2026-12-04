@@ -914,11 +914,13 @@ async def test_case8_pat_fork_tier_persisted(crud_env, monkeypatch):
 async def test_case9_volume_base_reserved_409_before_1667_probe(crud_env):
     crud, ctx = crud_env
     ctx["db"].is_volume_base_reserved.return_value = True
+    ctx["db"].get_volume_base_holder.return_value = None  # #4889: holder not named
     from fastapi import HTTPException
     with pytest.raises(HTTPException) as exc:
         await crud.create_agent_internal(_local_config("renamed"), _user(), None)
     assert exc.value.status_code == 409
-    assert "belong to another agent" in exc.value.detail
+    # #4889: a holder the caller cannot see gets the uniform refusal.
+    assert "reserved by an agent you cannot manage" in exc.value.detail
     # The #1664 gate (line 298) precedes the #1667 volume probe (line 336).
     ctx["docker_utils"].volume_get.assert_not_awaited()
 
@@ -927,13 +929,14 @@ async def test_case9_volume_base_reserved_409_before_1667_probe(crud_env):
 async def test_case9_volume_base_reserved_409_even_with_adopt(crud_env):
     crud, ctx = crud_env
     ctx["db"].is_volume_base_reserved.return_value = True
+    ctx["db"].get_volume_base_holder.return_value = None  # #4889: holder not named
     from fastapi import HTTPException
     with pytest.raises(HTTPException) as exc:
         await crud.create_agent_internal(
             _local_config("renamed2"), _user(), None,
             adopt_existing_workspace=True)
     assert exc.value.status_code == 409
-    assert "belong to another agent" in exc.value.detail
+    assert "reserved by an agent you cannot manage" in exc.value.detail
 
 
 # ===========================================================================
@@ -960,15 +963,39 @@ async def test_case10_leftover_volume_refused(crud_env):
 @pytest.mark.asyncio
 async def test_case10_leftover_volume_adopted(crud_env):
     crud, ctx = crud_env
-    ctx["docker_utils"].volume_get.side_effect = None
-    ctx["docker_utils"].volume_get.return_value = MagicMock()
+    # Only the WORKSPACE pre-exists: adopt covers that one volume and nothing
+    # else (#4889 — a leftover public/shared volume is refused, case10b).
+    async def _workspace_only(name):
+        if name.endswith("-workspace"):
+            return MagicMock()
+        raise _NotFound(name)
+
+    ctx["docker_utils"].volume_get.side_effect = _workspace_only
     await crud.create_agent_internal(
         _local_config("adopt-vol"), _user(), None,
         adopt_existing_workspace=True)
     # Adopt proceeds to create the container; the pre-existing workspace volume
-    # is mounted, not re-created.
+    # is mounted, not re-created (public/shared are created fresh).
     ctx["docker_utils"].containers_run.assert_awaited()
-    ctx["docker_utils"].volume_create.assert_not_awaited()
+    created = [c.kwargs.get("name") or (c.args[0] if c.args else None)
+               for c in ctx["docker_utils"].volume_create.await_args_list]
+    assert "agent-adopt-vol-workspace" not in created
+
+
+@pytest.mark.asyncio
+async def test_case10b_adopt_never_covers_a_leftover_public_volume(crud_env):
+    """#4889: adopt names the workspace deploy-local just wrote; a leftover
+    public/shared volume of an earlier agent is refused for every caller."""
+    crud, ctx = crud_env
+    ctx["docker_utils"].volume_get.side_effect = None
+    ctx["docker_utils"].volume_get.return_value = MagicMock()
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as exc:
+        await crud.create_agent_internal(
+            _local_config("adopt-vol"), _user(), None,
+            adopt_existing_workspace=True)
+    assert exc.value.status_code == 409 and "agent-adopt-vol-public" in exc.value.detail
+    ctx["docker_utils"].containers_run.assert_not_awaited()
 
 
 # ===========================================================================
@@ -987,12 +1014,23 @@ async def test_case11_existence_guard_409(crud_env, monkeypatch, source):
     elif source == "get_agent_owner":
         ctx["db"].get_agent_owner.return_value = {"owner": "someone"}
     else:
+        # #4889: a reserved-only name is a soft-deleted agent's; one this
+        # caller cannot manage stays refused, and the refusal says so.
         ctx["db"].is_agent_name_reserved.return_value = True
+        ctx["db"].get_name_holder.return_value = {
+            "agent_name": "dupe", "owner_id": -1, "owner_username": "someone",
+            "deleted_at": "2026-12-01T10:00:00Z", "is_system": 0, "is_ephemeral": 0,
+            "volume_base_name": None}
     from fastapi import HTTPException
     with pytest.raises(HTTPException) as exc:
         await crud.create_agent_internal(_local_config("dupe"), _user(), None)
     assert exc.value.status_code == 409
-    assert "already exists" in exc.value.detail
+    if source == "get_agent_owner":
+        assert "already exists" in exc.value.detail  # the caller manages it
+    else:
+        # #4889: a container or deleted agent the caller cannot manage gets
+        # the uniform refusal (ent#695), which never says whose it is.
+        assert "reserved by an agent you cannot manage" in exc.value.detail
 
 
 # ===========================================================================

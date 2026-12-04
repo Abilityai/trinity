@@ -10674,6 +10674,18 @@
       "description": "#4890: create_agent custom_instructions reach the agent's CLAUDE.md or the call is refused. Through the real _stage_config_files/_build_volume_mounts the text is mounted read-only at /config/custom-instructions.md (none, blank or a stale same-named staged file mounts nothing); through the real create_agent_internal a git-synced github: agent with instructions is refused with 422 CUSTOM_INSTRUCTIONS_NOT_APPLICABLE before any side effect; the real startup.sh block, run in bash, writes them into CLAUDE.md (appended as a section after a template's own), once per workspace, never over a later edit. Reverting the check, the mount or the write turns 6 red."
     },
     {
+      "file": "unit/test_4889_reuse_deleted_agent_name.py",
+      "feature": "#4889",
+      "added": "2026-12-04",
+      "categories": [
+        "backend",
+        "agents",
+        "systems",
+        "unit"
+      ],
+      "description": "#4889: a deleted agent's owner or an admin can create/deploy/apply over its name. The real classifier (name_claims) and create_agent_internal move the deleted agent to an archive name (volumes copied, record + agent-keyed tables re-keyed, originals removed) before the new agent is created; a failed copy changes nothing; someone who cannot manage it gets the uniform refusal; a renamed agent's former name stays reserved and the refusal names the agent and the remedy; deploy_system and apply_system dry runs read the same classifier, so they never say valid where the run refuses. Skipping the move or the deploy preview's name check turns 1 and 3 red."
+    },
+    {
       "file": "unit/test_ent1486_recovered_agent_listed.py",
       "feature": "trinity-enterprise#1486",
       "added": "2026-12-04",

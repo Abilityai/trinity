@@ -44,6 +44,7 @@ from database import db, SystemSetting, SystemSettingUpdate
 from dependencies import get_current_user, assert_admin
 from services.platform_audit_service import platform_audit_service, AuditEventType
 from services import operator_intake_service, platform_keys_service, telemetry_sharing_service
+from services.email_service import email_service
 from services.secret_settings import SecretSettingValueError
 from utils.log_masking import masked_traceback
 
@@ -192,6 +193,9 @@ async def get_api_keys_status(
                 # Which provider actually sends: a key saved here selects Resend.
                 "provider": settings_service.get_email_provider(),
                 "from_address": settings_service.get_email_from_address(),
+                # Why the mail relay a module registered is not delivering for
+                # this install, in the relay's words, or None (trinity-enterprise#1320).
+                "relay_withheld": email_service.relay_withheld(),
             },
             "gemini": _status(get_gemini_api_key(), 'google_api_key'),
         }
