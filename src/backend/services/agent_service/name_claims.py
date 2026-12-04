@@ -1,0 +1,417 @@
+"""Who holds an agent name, and taking back a deleted agent's name (#4889).
+
+One classifier answers "can this caller create an agent called X?" for every
+path that creates one — `create_agent`, `deploy_system` (and its dry run) and
+`apply_system`'s plan — so a preview can never say `valid` where the real run
+refuses (ruling 3), and every refusal says why in one sentence and what to do
+(ruling 2).
+
+A soft-deleted agent (#834) keeps its name: its row, every agent-keyed child
+row and its Docker volumes `agent-<name>-{workspace,public,shared}` stay for
+the retention window so it can be recovered. A person who may manage it (its
+owner, or an admin) can take the name back (ruling 1): `free_deleted_name`
+moves the deleted agent to an archive name first — volumes copied, record and
+history re-keyed in one transaction, original volumes removed — so the new
+agent inherits none of it and the old one stays recoverable under the archive
+name. Every intermediate state keeps the data in at least one owned place.
+
+A renamed agent's FORMER name stays reserved (ruling 4): its home volume still
+carries that name and is mounted by a live agent, which cannot be moved safely
+inside someone else's create. The refusal says so and names the remedies.
+"""
+from __future__ import annotations
+
+import logging
+import secrets
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Optional
+
+import docker
+from fastapi import HTTPException
+
+from database import db
+from models import User
+
+logger = logging.getLogger(__name__)
+
+# The archive name is `<name>-deleted-<yyyymmdd>-<hex4>`, kept inside the
+# length the rest of the platform accepts for an agent name.
+_ARCHIVE_INFIX = "-deleted-"
+_MAX_NAME = 63
+_VOLUME_SUFFIXES = ("workspace", "public", "shared")
+
+
+@dataclass
+class NameClaim:
+    """What holds `name`, from this caller's point of view.
+
+    `kind`: free | live | container_only | deleted | renamed.
+    `reusable`: True only for a deleted agent this caller may move out of the
+    way (`free_deleted_name`). `reason` + `remedy` are the refusal (or, when
+    reusable, the notice) — one sentence each.
+    """
+
+    name: str
+    kind: str
+    code: str = ""
+    reason: str = ""
+    remedy: str = ""
+    reusable: bool = False
+
+    @property
+    def taken(self) -> bool:
+        return self.kind != "free"
+
+    @property
+    def refused(self) -> bool:
+        return self.taken and not self.reusable
+
+    @property
+    def message(self) -> str:
+        return f"{self.reason} {self.remedy}".strip()
+
+    def http_error(self) -> HTTPException:
+        # A string detail, as the create path's 409s have always been: every
+        # reader (the deploy report's `_failure_reason`, the MCP tools, the UI)
+        # shows it as is.
+        return HTTPException(status_code=409, detail=self.message)
+
+
+def _is_person(user: User) -> bool:
+    """A person's credential — never an agent key, a connector or a portal
+    delegate. Moving another agent's record is a person's decision."""
+    return getattr(user, "agent_name", None) is None and getattr(
+        user, "mcp_scope", None) in (None, "user")
+
+
+def _may_manage_deleted(user: User, holder: dict) -> bool:
+    if not _is_person(user):
+        return False
+    if getattr(user, "role", None) == "admin":
+        return True
+    return holder.get("owner_id") is not None and holder.get("owner_id") == getattr(user, "id", None)
+
+
+def _date(ts: Optional[str]) -> str:
+    return (ts or "")[:10] or "an unknown date"
+
+
+def _deleted_by(name: str) -> Optional[str]:
+    """Who ran the delete, from the audit log (best effort)."""
+    try:
+        for entry in db.get_audit_entries(
+            event_type="agent_lifecycle", target_type="agent", target_id=name, limit=20
+        ) or []:
+            if entry.get("event_action") == "delete":
+                return entry.get("actor_email") or entry.get("actor_id")
+    except Exception as e:  # noqa: BLE001 — the sentence degrades, the answer does not
+        logger.debug("[#4889] could not read delete audit for %s: %s", name, e)
+    return None
+
+
+def _container_exists(name: str) -> bool:
+    # Through the create module's own binding, so the classifier and the create
+    # path ask the one lookup (and a test that stubs it stubs both).
+    from services.agent_service import crud
+
+    return bool(crud.get_agent_by_name(name))
+
+
+async def _attached_volumes(name: str) -> Optional[set]:
+    """The `agent-<name>-*` volumes some container still mounts. None when
+    Docker cannot answer (the caller refuses: unknown is never "free")."""
+    from services.docker_utils import list_attached_volume_names
+
+    attached = await list_attached_volume_names()
+    if attached is None:
+        return None
+    return {f"agent-{name}-{s}" for s in _VOLUME_SUFFIXES} & set(attached)
+
+
+def _deleted_claim(name: str, holder: dict, user: User) -> NameClaim:
+    when = _date(holder.get("deleted_at"))
+    if not _may_manage_deleted(user, holder):
+        return NameClaim(
+            name, "deleted", code="name_held_by_deleted_agent",
+            reason=(f"The name '{name}' belongs to an agent deleted on {when} that "
+                    "you cannot manage; it is kept for recovery until it is purged."),
+            remedy="Pick a different name, or ask an admin to reuse it.",
+        )
+    who = _deleted_by(name) or holder.get("owner_username")
+    by = f" by {who}" if who else ""
+    if holder.get("is_system") or holder.get("is_ephemeral"):
+        kind = "a system agent" if holder.get("is_system") else "an ephemeral agent"
+        return NameClaim(
+            name, "deleted", code="name_held_by_deleted_agent",
+            reason=f"The name '{name}' belongs to {kind} deleted on {when}{by}, which is never moved.",
+            remedy="Pick a different name.",
+        )
+    return NameClaim(
+        name, "deleted", code="name_reused_from_deleted_agent", reusable=True,
+        reason=f"The name '{name}' belonged to an agent you deleted on {when}{by}.",
+        remedy=("That agent is kept, with its history and data, under an archive name "
+                "and the name is reused for the new agent."),
+    )
+
+
+def classify_name(name: str, user: User, *, ephemeral: bool = False) -> NameClaim:
+    """What holds `name` for this caller — THE predicate every create path
+    shares (#4889). Pure DB/container reads; `probe_reuse` adds the volume
+    probe a reusable answer still needs. `ephemeral`: a ghost name is
+    server-suffixed and volume-less — no volume-base read, never a reuse."""
+    # The cheap keyed predicates the create path has always asked (#834,
+    # #1664, #1790's `agent_name_is_taken`): when none matches, the name is
+    # free and nothing below runs.
+    container = _container_exists(name)
+    live_owner = db.get_agent_owner(name)
+    reserved = db.is_agent_name_reserved(name)
+    if ephemeral:
+        if container or live_owner or reserved:
+            return NameClaim(name, "live", code="name_in_use",
+                             reason=f"An agent named '{name}' already exists.",
+                             remedy="Pick a different name.")
+        return NameClaim(name, "free")
+    if not (container or live_owner or reserved or db.is_volume_base_reserved(name)):
+        return NameClaim(name, "free")
+
+    holder = db.get_name_holder(name) if (reserved or live_owner) else None
+    if live_owner and (holder is None or holder.get("deleted_at") is not None):
+        holder = {"deleted_at": None}
+    if holder is not None and holder.get("deleted_at") is None:
+        manage = False
+        try:
+            manage = bool(db.can_user_share_agent(user.username, name))
+        except Exception:  # noqa: BLE001
+            pass
+        return NameClaim(
+            name, "live", code="name_in_use",
+            reason=f"An agent named '{name}' already exists.",
+            remedy=(f"Pick a different name, or delete '{name}' first."
+                    if manage else "Pick a different name."),
+        )
+    if holder is not None:
+        claim = _deleted_claim(name, holder, user)
+        if claim.reusable and container:
+            return NameClaim(
+                name, "container_only", code="name_held_by_container",
+                reason=f"A container named '{name}' still exists beside the deleted agent's record.",
+                remedy="Pick a different name, or have an admin remove the container first.",
+            )
+        return claim
+
+    if container:
+        return NameClaim(
+            name, "container_only", code="name_held_by_container",
+            reason=f"A container named '{name}' already exists with no agent record.",
+            remedy="Pick a different name, or have an admin remove the container.",
+        )
+    renamed = db.get_volume_base_holder(name)
+    if renamed is None and not container and not reserved:
+        # The base is claimed (the keyed predicate said so) but the holder row
+        # could not be named: refuse, without naming anyone.
+        renamed = {"agent_name": None, "deleted_at": None}
+    if renamed is not None:
+        current = renamed["agent_name"]
+        if renamed.get("deleted_at") is not None:
+            visible = bool(current) and _may_manage_deleted(user, renamed)
+            who = f"agent '{current}' (deleted on {_date(renamed.get('deleted_at'))})" if visible else "another agent"
+            owner_of = f"'{current}'" if visible else "another agent"
+            remedy = (f"Pick a different name; '{name}' is freed when '{current}' is purged."
+                      if visible else "Pick a different name.")
+        else:
+            try:
+                visible = bool(current) and bool(db.can_user_access_agent(user.username, current))
+            except Exception:  # noqa: BLE001
+                visible = False
+            who = f"agent '{current}'" if visible else "another agent"
+            owner_of = f"'{current}'" if visible else "another agent"
+            remedy = (f"Pick a different name, or rename '{current}' back to '{name}'."
+                      if visible else "Pick a different name.")
+        return NameClaim(
+            name, "renamed", code="name_held_by_renamed_agent",
+            reason=(f"The name '{name}' is the former name of {who}, which was renamed: "
+                    f"its data volumes still carry the name and belong to {owner_of}."),
+            remedy=remedy,
+        )
+
+    return NameClaim(name, "free")
+
+
+async def probe_reuse(claim: NameClaim) -> NameClaim:
+    """A reusable claim, checked against Docker: refused when one of the
+    deleted agent's volumes is still mounted (a shared-folder consumer), or
+    when Docker cannot say — unknown is never "free". The deploy/apply
+    previews and `free_deleted_name` all ask this, so a plan never promises a
+    move the run would refuse (#4889 ruling 3). A non-reusable claim is
+    returned unchanged."""
+    if not claim.reusable:
+        return claim
+    name = claim.name
+    try:
+        mounted = await _attached_volumes(name)
+    except Exception:  # noqa: BLE001
+        mounted = None
+    if mounted is None:
+        return NameClaim(
+            name, "deleted", code="name_check_unavailable",
+            reason=(f"The name '{name}' belongs to an agent you deleted, and "
+                    "Docker could not say whether its volumes are still in use."),
+            remedy="Retry in a moment.",
+        )
+    if mounted:
+        return NameClaim(
+            name, "deleted", code="name_held_by_mounted_volume",
+            reason=(f"The name '{name}' belongs to an agent you deleted, and its "
+                    f"volume(s) {', '.join(sorted(mounted))} are still mounted by "
+                    "another container (a shared-folder consumer)."),
+            remedy=("Restart the agents that consume its shared folder so they no "
+                    "longer mount it, then retry, or pick a different name."),
+        )
+    return claim
+
+
+def _archive_name(name: str) -> str:
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d")
+    tail = f"{_ARCHIVE_INFIX}{stamp}-{secrets.token_hex(2)}"
+    return f"{name[: _MAX_NAME - len(tail)].rstrip('-_.')}{tail}"
+
+
+async def _copy_volume(src, dst_name: str, archive: str) -> None:
+    """Copy one volume's contents into a NEW volume `dst_name`, labelled as the
+    archive's. Raises on any failure (the caller removes what it made)."""
+    from services.docker_utils import agent_volume_labels, containers_run, volume_create
+
+    labels = getattr(src, "attrs", None) and (src.attrs.get("Labels") or {}) or {}
+    platform = labels.get("trinity.platform") or "agent-workspace"
+    await volume_create(name=dst_name, labels=agent_volume_labels(archive, platform))
+    await containers_run(
+        "alpine",
+        command=["sh", "-c", "cp -a /from/. /to/"],
+        volumes={src.name: {"bind": "/from", "mode": "ro"},
+                 dst_name: {"bind": "/to", "mode": "rw"}},
+        remove=True,
+    )
+
+
+async def _remove_volume_named(vol_name: str) -> None:
+    from services.docker_utils import volume_get, volume_remove
+
+    try:
+        vol = await volume_get(vol_name)
+    except docker.errors.NotFound:
+        return
+    await volume_remove(vol, force=True)
+
+
+async def free_deleted_name(claim: NameClaim, user: User) -> str:
+    """Move the deleted agent holding `claim.name` to an archive name, so the
+    name can be used again (#4889 ruling 1). Returns the archive name.
+
+    Order (each step leaves the data in at least one owned place):
+      1. copy every `agent-<name>-*` volume to `agent-<archive>-*`
+         (on failure: remove the copies, 503, nothing changed);
+      2. one transaction: the deleted row and every agent-keyed table move to
+         the archive name (`move_deleted_agent_to`);
+      3. remove the original volumes through the name+label+instance guard.
+    """
+    if not claim.reusable:
+        raise claim.http_error()
+    name = claim.name
+    # Re-classify, with the volume probe: the plan's answer may be stale.
+    fresh = await probe_reuse(classify_name(name, user))
+    if not fresh.reusable:
+        raise fresh.http_error()
+    if db.get_volume_base_holder(name) is not None:
+        # Legacy state: another row ALSO pins this base. Its volumes may be
+        # that agent's live home — never move or remove them here.
+        raise HTTPException(status_code=409, detail=(
+            f"The name '{name}' is also the former name of another agent that keeps "
+            "its data volumes under it. Pick a different name."))
+
+    from services.docker_utils import volume_get
+
+    archive = _archive_name(name)
+    for _ in range(4):
+        if not db.get_name_holder(archive) and not db.is_volume_base_reserved(archive):
+            break
+        archive = _archive_name(name)
+    else:
+        raise HTTPException(status_code=503, detail="Could not allocate an archive name; retry.")
+
+    originals = []
+    for suffix in _VOLUME_SUFFIXES:
+        try:
+            originals.append((suffix, await volume_get(f"agent-{name}-{suffix}")))
+        except docker.errors.NotFound:
+            continue
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(status_code=503, detail=(
+                f"Could not read the deleted agent's volumes ({e}); nothing was changed. Retry."))
+
+    made = []
+    try:
+        for suffix, vol in originals:
+            dst = f"agent-{archive}-{suffix}"
+            made.append(dst)
+            await _copy_volume(vol, dst, archive)
+    except Exception as e:  # noqa: BLE001
+        for dst in made:
+            try:
+                await _remove_volume_named(dst)
+            except Exception as rm_e:  # noqa: BLE001 — unclaimed; the orphan sweep reclaims it
+                logger.warning("[#4889] could not remove partial copy %s: %s", dst, rm_e)
+        logger.warning("[#4889] copying %s's volumes to %s failed: %s", name, archive, e)
+        raise HTTPException(status_code=503, detail=(
+            f"Could not copy the deleted agent's data volumes ({e}); nothing was "
+            "changed. Retry, or pick a different name."))
+
+    if not db.move_deleted_agent_to(name, archive):
+        for dst in made:
+            try:
+                await _remove_volume_named(dst)
+            except Exception as rm_e:  # noqa: BLE001
+                logger.warning("[#4889] could not remove copy %s: %s", dst, rm_e)
+        raise HTTPException(status_code=409, detail=(
+            f"The deleted agent '{name}' changed while its name was being freed; "
+            "nothing was changed. Retry."))
+
+    # The originals are exactly the volumes copied above: this row held base
+    # `name` until the move committed (no other row pins it — checked), and
+    # none is mounted (probed). Removed by name, so a pre-label volume is not
+    # left behind for the new agent to adopt.
+    removed, left = 0, []
+    for suffix, _vol in originals:
+        vol_name = f"agent-{name}-{suffix}"
+        try:
+            await _remove_volume_named(vol_name)
+            removed += 1
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[#4889] could not remove %s (copied to the archive): %s", vol_name, e)
+            left.append(vol_name)
+
+    try:
+        from services.platform_audit_service import AuditEventType, platform_audit_service
+
+        await platform_audit_service.log(
+            event_type=AuditEventType.AGENT_LIFECYCLE,
+            event_action="archive_deleted_name",
+            source="api",
+            actor_user=user,
+            target_type="agent",
+            target_id=archive,
+            details={"former_name": name, "volumes_copied": len(made),
+                     "volumes_removed": removed, "volumes_left": left},
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[#4889] audit of archiving %s failed: %s", name, e)
+
+    if left:
+        # The record moved and the data is safe under the archive, but a
+        # leftover would be adopted by the new agent — refuse the create.
+        raise HTTPException(status_code=503, detail=(
+            f"The deleted agent was kept as '{archive}', but its old volume(s) "
+            f"{', '.join(left)} could not be removed yet. Retry in a minute; if it "
+            "persists, an admin can remove them (the data is kept under the archive)."))
+    logger.info("[#4889] deleted agent %s kept as %s; name freed", name, archive)
+    return archive

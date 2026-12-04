@@ -914,6 +914,7 @@ async def test_case8_pat_fork_tier_persisted(crud_env, monkeypatch):
 async def test_case9_volume_base_reserved_409_before_1667_probe(crud_env):
     crud, ctx = crud_env
     ctx["db"].is_volume_base_reserved.return_value = True
+    ctx["db"].get_volume_base_holder.return_value = None  # #4889: holder not named
     from fastapi import HTTPException
     with pytest.raises(HTTPException) as exc:
         await crud.create_agent_internal(_local_config("renamed"), _user(), None)
@@ -927,6 +928,7 @@ async def test_case9_volume_base_reserved_409_before_1667_probe(crud_env):
 async def test_case9_volume_base_reserved_409_even_with_adopt(crud_env):
     crud, ctx = crud_env
     ctx["db"].is_volume_base_reserved.return_value = True
+    ctx["db"].get_volume_base_holder.return_value = None  # #4889: holder not named
     from fastapi import HTTPException
     with pytest.raises(HTTPException) as exc:
         await crud.create_agent_internal(
@@ -987,12 +989,21 @@ async def test_case11_existence_guard_409(crud_env, monkeypatch, source):
     elif source == "get_agent_owner":
         ctx["db"].get_agent_owner.return_value = {"owner": "someone"}
     else:
+        # #4889: a reserved-only name is a soft-deleted agent's; one this
+        # caller cannot manage stays refused, and the refusal says so.
         ctx["db"].is_agent_name_reserved.return_value = True
+        ctx["db"].get_name_holder.return_value = {
+            "agent_name": "dupe", "owner_id": -1, "owner_username": "someone",
+            "deleted_at": "2026-12-01T10:00:00Z", "is_system": 0, "is_ephemeral": 0,
+            "volume_base_name": None}
     from fastapi import HTTPException
     with pytest.raises(HTTPException) as exc:
         await crud.create_agent_internal(_local_config("dupe"), _user(), None)
     assert exc.value.status_code == 409
-    assert "already exists" in exc.value.detail
+    if source == "is_agent_name_reserved":
+        assert "deleted on 2026-12-01" in exc.value.detail
+    else:
+        assert "already exists" in exc.value.detail
 
 
 # ===========================================================================

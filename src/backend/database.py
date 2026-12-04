@@ -1292,6 +1292,16 @@ class DatabaseManager:
     def get_volume_base_name(self, agent_name: str):
         return self._agent_ops.get_volume_base_name(agent_name)
 
+    # #4889: who holds a name, and moving a deleted agent off it.
+    def get_name_holder(self, agent_name: str):
+        return self._agent_ops.get_name_holder(agent_name)
+
+    def get_volume_base_holder(self, volume_base: str):
+        return self._agent_ops.get_volume_base_holder(volume_base)
+
+    def move_deleted_agent_to(self, agent_name: str, archive_name: str):
+        return self._agent_ops.move_deleted_agent_to(agent_name, archive_name)
+
     def set_volume_base_name(self, agent_name: str, volume_base: str):
         return self._agent_ops.set_volume_base_name(agent_name, volume_base)
 

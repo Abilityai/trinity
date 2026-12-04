@@ -4181,41 +4181,34 @@ def agent_name_is_taken(name: str) -> bool:
     )
 
 
-def _check_name_availability(config: AgentConfig) -> None:
+def _check_name_availability(config: AgentConfig, current_user: User):
     """Refuse a name already taken (#834 existence guard, incl. soft-deleted) or
     whose data volumes another agent still owns after a rename (#1664). Both
-    raise 409 before any side effect."""
-    # #834: the name-reservation check must also catch soft-deleted agents.
-    # `get_agent_owner` filters them out (user-facing 404 transparency), so
-    # we use the unfiltered `is_agent_name_reserved` here. Without this the
-    # create flow walks past the existence guard, the container ends up
-    # created, and the agent_ownership INSERT hits a UNIQUE constraint
-    # IntegrityError leaving the system half-built.
-    if agent_name_is_taken(config.name):
-        raise HTTPException(status_code=409, detail="Agent already exists")
+    raise 409 before any side effect, with a sentence that says why and what
+    to do (#4889 ruling 2).
 
-    # #1664: the name being free does NOT mean its volumes are. Rename frees the
-    # NAME while the agent keeps its volumes under the old base (Docker can
-    # rename neither a volume nor its label), so `agent-{name}-workspace` can
-    # still be a live agent's `/home/developer`. The volume block below is
-    # get-then-create — an existing volume is REUSED, not rejected — so without
-    # this gate a new agent created under a freed name silently boots on the
-    # renamed agent's home volume: its `.env`, its `.credentials.enc`, its
-    # workspace, with both containers writing the same disk. The owners need not
-    # be the same person, which makes it a cross-tenant credential disclosure,
-    # not just corruption. Refuse instead: the volumes are somebody's live data
-    # until their owning row is purged.
-    # Ghosts are exempt: they are volume-less by construction (the volume block
-    # below is `if not config.ephemeral`), so there is nothing to collide with —
-    # and this would put a DB read on the burst-spawn path for no reason.
-    if not config.ephemeral and db.is_volume_base_reserved(config.name):
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                "Agent name unavailable: its data volumes still belong to "
-                "another agent (it was renamed). Pick a different name."
-            ),
-        )
+    #4889 ruling 1: a name held by a soft-deleted agent this caller may manage
+    (its owner, or an admin) is NOT refused — the returned claim is
+    `reusable`, and the create path moves that agent to an archive name
+    (`name_claims.free_deleted_name`) once its own pre-gates have passed.
+
+    The answer comes from `name_claims.classify_name`, the one predicate the
+    deploy/apply previews read too, so a dry run cannot say `valid` where this
+    refuses (ruling 3). It still covers every source the old check did: a live
+    or soft-deleted ownership row (#834 — without it the INSERT hits the UNIQUE
+    constraint after the container exists), another row's pinned volume base
+    (#1664 — a new agent would boot on the renamed agent's home volume, a
+    cross-tenant credential disclosure), and a container with no row.
+    """
+    from . import name_claims
+
+    # Ghosts are volume-less and server-suffixed: no volume-base read on the
+    # burst-spawn path, and never a reuse (a ghost name is never a person's).
+    claim = name_claims.classify_name(
+        config.name, current_user, ephemeral=bool(config.ephemeral))
+    if claim.refused:
+        raise claim.http_error()
+    return claim
 
 
 def _enforce_role_quota(config: AgentConfig, current_user: User) -> None:
@@ -4361,14 +4354,18 @@ async def create_agent_internal(
     ephemeral_expires_at = _apply_ephemeral_pregates(config, current_user)
 
     # #834 existence guard + #1664 volume-base guard (both 409, pre-side-effect).
-    _check_name_availability(config)
+    name_claim = _check_name_availability(config, current_user)
+    reuse_deleted_name = bool(name_claim is not None and name_claim.reusable)
 
     # #1667: the gate above covers a volume some ROW still claims (the rename
     # case). This covers the volume NOTHING claims — refuse a leftover workspace
     # volume unless the caller (deploy-local #950) explicitly declares an adopt.
     # Raised HERE, before the docker try-block, so the 409 isn't flattened to a
     # generic 500 (nothing is built yet, so nothing to roll back).
-    await _guard_leftover_workspace_volume(config, adopt_existing_workspace)
+    # #4889: a reusable deleted name still has the deleted agent's volumes, so
+    # its guard runs after they are moved to the archive (below).
+    if not reuse_deleted_name:
+        await _guard_leftover_workspace_volume(config, adopt_existing_workspace)
 
     # #1560: reaching here means the name is free — but `is_agent_name_reserved`
     # only stops matching once the retention purge hard-deletes the row, and the
@@ -4396,6 +4393,15 @@ async def create_agent_internal(
 
     # SEC-172: Validate base image against allowlist before any Docker operations
     validate_base_image(config.base_image)
+
+    # #4889 ruling 1: the name belongs to a soft-deleted agent this caller may
+    # manage. Every cheap pre-gate has passed, so move that agent (record,
+    # history and data volumes) to an archive name now; the new agent then
+    # inherits nothing of it. Raises (409/503, nothing lost) when it cannot.
+    if reuse_deleted_name:
+        from . import name_claims
+        await name_claims.free_deleted_name(name_claim, current_user)
+        await _guard_leftover_workspace_volume(config, adopt_existing_workspace)
 
     # Resolve template (github incl. fork-to-own, or local). The whole github
     # phase — including the real fork-to-own GitHub write and its structured

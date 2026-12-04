@@ -260,6 +260,101 @@ class AgentOperations(
             ).first()
             return row is not None
 
+    # ------------------------------------------------------------------
+    # #4889: who holds a name, and moving a deleted agent off its name
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _claim_select():
+        return select(
+            agent_ownership.c.agent_name,
+            agent_ownership.c.owner_id,
+            users.c.username.label("owner_username"),
+            agent_ownership.c.deleted_at,
+            func.coalesce(agent_ownership.c.is_system, 0).label("is_system"),
+            func.coalesce(agent_ownership.c.is_ephemeral, 0).label("is_ephemeral"),
+            agent_ownership.c.volume_base_name,
+        ).select_from(
+            agent_ownership.outerjoin(users, agent_ownership.c.owner_id == users.c.id)
+        )
+
+    def get_name_holder(self, agent_name: str) -> Optional[Dict]:
+        """The ownership row whose NAME is `agent_name`, live or soft-deleted
+        (#4889). LEFT JOIN on users, unlike `get_agent_owner`: a row whose owner
+        user is gone still holds the name, and must still be reported."""
+        with get_engine().connect() as conn:
+            row = conn.execute(
+                self._claim_select().where(agent_ownership.c.agent_name == agent_name)
+            ).mappings().first()
+            return dict(row) if row else None
+
+    def get_volume_base_holder(self, volume_base: str) -> Optional[Dict]:
+        """Another row whose pinned volume base is `volume_base` — the agent
+        that was renamed AWAY from that name and keeps its volumes under it
+        (#1664, #4889). None when no other row pins it."""
+        with get_engine().connect() as conn:
+            row = conn.execute(
+                self._claim_select().where(
+                    agent_ownership.c.volume_base_name == volume_base,
+                    agent_ownership.c.agent_name != volume_base,
+                )
+            ).mappings().first()
+            return dict(row) if row else None
+
+    def move_deleted_agent_to(self, agent_name: str, archive_name: str) -> bool:
+        """Move a SOFT-DELETED agent's record and history from `agent_name` to
+        `archive_name`, in one transaction (#4889).
+
+        The same re-key a rename does (`cascade_rename` over every agent-keyed
+        table + the `reports-to-` tag rewrite), so the deleted agent's history
+        stays its own and nothing of it is inherited by a new agent that takes
+        the name. The row stays soft-deleted: it can still be recovered or
+        purged, under the archive name.
+
+        The caller has already copied the volumes named after `agent_name` to
+        `archive_name`, so the pin is cleared when it pointed at the old name
+        (the volumes now carry the archive's name). A pin to an EARLIER name
+        (the agent was renamed before it was deleted) is kept: that workspace
+        never carried `agent_name` and was not copied.
+
+        Returns False (and changes nothing) when the row is not soft-deleted,
+        or the archive name or its volume base is already held.
+        """
+        from .agent_cleanup import cascade_rename
+        from .tags import rename_reports_to_refs
+
+        with get_engine().begin() as conn:
+            row = conn.execute(
+                select(
+                    agent_ownership.c.deleted_at,
+                    agent_ownership.c.volume_base_name,
+                ).where(agent_ownership.c.agent_name == agent_name)
+            ).first()
+            if row is None or row.deleted_at is None:
+                return False
+            held = conn.execute(
+                select(1).where(
+                    or_(
+                        agent_ownership.c.agent_name == archive_name,
+                        agent_ownership.c.volume_base_name == archive_name,
+                    )
+                )
+            ).first()
+            if held:
+                return False
+            pin = row.volume_base_name
+            conn.execute(
+                update(agent_ownership)
+                .where(agent_ownership.c.agent_name == agent_name)
+                .values(
+                    agent_name=archive_name,
+                    volume_base_name=None if pin in (None, agent_name) else pin,
+                )
+            )
+            cascade_rename(conn, agent_name, archive_name)
+            rename_reports_to_refs(conn, agent_name, archive_name)
+            return True
+
     def get_volume_base_name(self, agent_name: str) -> Optional[str]:
         """The base name of ``agent_name``'s Docker data volumes (#1664).
 
