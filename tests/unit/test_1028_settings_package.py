@@ -216,6 +216,13 @@ _ADDED_SINCE_SPLIT = {
     ("/api/settings/api-keys/openrouter", ("DELETE",), "delete_openrouter_key"),
     ("/api/settings/opencode-provider/base-url", ("PUT",),
      "update_opencode_default_base_url"),
+    # trinity-enterprise#1383: choosing a runtime — the OpenCode key check and
+    # default model, and the instance default runtime.
+    ("/api/settings/api-keys/openrouter/test", ("POST",), "test_openrouter_key"),
+    ("/api/settings/opencode-provider/default-model", ("PUT",),
+     "update_opencode_default_model"),
+    ("/api/settings/agent-defaults/runtime", ("GET",), "get_default_agent_runtime"),
+    ("/api/settings/agent-defaults/runtime", ("PUT",), "update_default_agent_runtime"),
 }
 
 
