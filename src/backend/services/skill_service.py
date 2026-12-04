@@ -3226,15 +3226,6 @@ print(json.dumps(out))
         Claude to invoke `/skill-name`.
         """
         try:
-            # Read current CLAUDE.md (path is relative to /home/developer)
-            result = await client.read_file("CLAUDE.md")
-
-            if not result.get("success"):
-                logger.warning(f"Could not read CLAUDE.md: {result.get('error')}")
-                return
-
-            content = result.get("content") or ""
-
             lines = []
             for skill in sorted(skill_names):
                 entry = f"- `/{skill}` - Use with /{skill} command"
@@ -3262,34 +3253,64 @@ This agent has the following skills installed in `~/.claude/skills/`:
 Use these skills by invoking their slash commands (e.g., `/{sorted(skill_names)[0] if skill_names else 'skill-name'}`).
 """
 
-            # Remove existing Platform Skills section if present — anchored on
-            # a line boundary so `### Platform Skills` never false-matches.
-            marker = re.search(r"(?m)^## Platform Skills\s*$", content)
-            if marker:
-                start_idx = marker.start()
-                rest = content[marker.end():]
-                next_section = re.search(r"(?m)^## ", rest)
-                if next_section:
-                    content = content[:start_idx].rstrip() + "\n\n" + rest[next_section.start():]
-                else:
-                    content = content[:start_idx].rstrip()
+            # #4890: the write is a compare-and-swap on what was read, so it
+            # can never erase what another writer (the instructions given at
+            # creation, a person's edit) put in CLAUDE.md after this read. On
+            # a 412 it re-reads once and rebuilds the section on the new text;
+            # a second 412 leaves CLAUDE.md as the other writer made it.
+            for _attempt in range(2):
+                # Read current CLAUDE.md (path is relative to /home/developer)
+                result = await client.read_file("CLAUDE.md")
+                if not result.get("success"):
+                    logger.warning(f"Could not read CLAUDE.md: {result.get('error')}")
+                    return
+                read_text = result.get("content") or ""
+                content = self._claude_md_with_skills_section(
+                    read_text, skill_names, skills_section)
 
-            # Append skills section — unless there is nothing left to advertise,
-            # in which case the strip above IS the whole update (ent#236).
-            if skill_names:
-                content = content.rstrip() + skills_section
-            else:
-                content = content.rstrip() + "\n"
-
-            # Write back (path is relative to /home/developer)
-            write_result = await client.write_file("CLAUDE.md", content)
-            if write_result.get("success"):
-                logger.info(f"Updated CLAUDE.md with {len(skill_names)} skills")
-            else:
-                logger.warning(f"Failed to update CLAUDE.md: {write_result.get('error')}")
+                # Write back (path is relative to /home/developer)
+                write_result = await client.write_file(
+                    "CLAUDE.md", content,
+                    if_match=hashlib.sha256(read_text.encode("utf-8")).hexdigest(),
+                )
+                if write_result.get("success"):
+                    logger.info(f"Updated CLAUDE.md with {len(skill_names)} skills")
+                    return
+                if write_result.get("status_code") != 412:
+                    logger.warning(f"Failed to update CLAUDE.md: {write_result.get('error')}")
+                    return
+            logger.warning(
+                "CLAUDE.md changed twice while its Platform Skills section was "
+                "being updated; left as it is")
 
         except Exception as e:
             logger.warning(f"Failed to update CLAUDE.md with skills: {e}")
+
+    @staticmethod
+    def _claude_md_with_skills_section(
+        content: str, skill_names: List[str], skills_section: str,
+    ) -> str:
+        """`content` with its Platform Skills section replaced by
+        `skills_section`, or removed when `skill_names` is empty (ent#236)."""
+        # Remove existing Platform Skills section if present — anchored on
+        # a line boundary so `### Platform Skills` never false-matches.
+        marker = re.search(r"(?m)^## Platform Skills\s*$", content)
+        if marker:
+            start_idx = marker.start()
+            rest = content[marker.end():]
+            next_section = re.search(r"(?m)^## ", rest)
+            if next_section:
+                content = content[:start_idx].rstrip() + "\n\n" + rest[next_section.start():]
+            else:
+                content = content[:start_idx].rstrip()
+
+        # Append skills section — unless there is nothing left to advertise,
+        # in which case the strip above IS the whole update (ent#236).
+        if skill_names:
+            content = content.rstrip() + skills_section
+        else:
+            content = content.rstrip() + "\n"
+        return content
 
 
 # Global service instance

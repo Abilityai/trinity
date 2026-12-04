@@ -10617,6 +10617,17 @@
         "scheduling"
       ],
       "description": "#4902: through the real schedules and agent_config routers, real get_current_user, real JWTs and an agent key on SQLite: with the agent's autonomy off, create/get/list/PUT/enable answer will_fire=false, held_by=autonomy_off, a will_fire_reason naming set_agent_autonomy, and next_run_at null; disable answers held_by=schedule_disabled; with autonomy on the schedule reads will_fire=true with its next_run_at; an agent registered by the create path (crud._register_agent) starts with autonomy off; the owner reads and sets autonomy (session and own user key) while an agent key and a shared person (session or user key) are refused 403. #4910 ruling: a stopped or missing container holds as agent_stopped, a git-sync freeze as sync_frozen, a delivery address off the roster as workspace_unreachable, each with its next step; Docker unreadable gives will_fire null, never true; every fire-state read runs off the event loop. MCP side: src/mcp-server/src/tools/schedules.autonomy-hold.test.ts (create/update/toggle carry the fields, get/set_agent_autonomy hit GET/PUT /autonomy, set is listed to user keys only)."
+    },
+    {
+      "file": "unit/test_4890_create_agent_custom_instructions.py",
+      "feature": "#4890",
+      "added": "2026-12-03",
+      "categories": [
+        "backend",
+        "agent-runtime",
+        "unit"
+      ],
+      "description": "#4890: create_agent custom_instructions reach the agent's CLAUDE.md or the call is refused. Through the real _stage_config_files/_build_volume_mounts the text is mounted read-only at /config/custom-instructions.md (none, blank or a stale same-named staged file mounts nothing); through the real create_agent_internal a git-synced github: agent with instructions is refused with 422 CUSTOM_INSTRUCTIONS_NOT_APPLICABLE before any side effect; the real startup.sh block, run in bash, writes them into CLAUDE.md (appended as a section after a template's own), once per workspace, never over a later edit. Reverting the check, the mount or the write turns 6 red."
     }
   ]
 }

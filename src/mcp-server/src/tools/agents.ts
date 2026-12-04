@@ -332,7 +332,16 @@ export function createAgentTools(
         custom_instructions: z
           .string()
           .optional()
-          .describe("Custom behavioral instructions for the agent"),
+          .describe(
+            "Instructions for the agent, written into its CLAUDE.md once the new agent answers " +
+            "(added as a section when the template ships its own CLAUDE.md); the create waits up to 120 s for it. " +
+            "The answer's custom_instructions_delivery says whether they were written: written=false means " +
+            "nothing was written, and its detail says why. " +
+            "Refused (422 CUSTOM_INSTRUCTIONS_NOT_APPLICABLE) for a 'github:' template that stays " +
+            "git-synced, whose CLAUDE.md belongs to the repository: edit it there, or use import_intent 'copy', " +
+            "which cuts the agent off from the repository for good. An agent key needs the " +
+            "instructions.manage permission to set them on a durable agent."
+          ),
         source_branch: z
           .string()
           .optional()
