@@ -33,6 +33,13 @@ const canAccess = (auth: any): boolean => ASSISTANT_SCOPES.has(auth?.scope ?? ""
 
 /** How long one call follows a working turn before handing back a conversation id. */
 export const FOLLOW_MS = 240_000;
+
+/** ent#1489: the instance's own line of where a working turn is ("Preparing the design: step 2 of 3"). */
+function activityOf(answer: Answer): string[] | null {
+  if (answer.status !== "working" || !Array.isArray(answer.activity)) return null;
+  const lines = answer.activity.filter((a): a is string => typeof a === "string" && a.length > 0);
+  return lines.length ? lines : null;
+}
 const MAX_STEPS = 40;
 
 const BASE = "/api/enterprise/assistant";
@@ -42,6 +49,7 @@ type Answer = {
   status?: string;
   conversation_id?: string | null;
   text?: string;
+  activity?: unknown;
   allowance?: unknown;
   waiting_for_code?: unknown;
 };
@@ -113,7 +121,7 @@ export function createAssistantTools(
         "a schedule (creating one, switching one on or off, moving its time, running it now); clearing a canvas; " +
         "sending a message; and anything that cannot be undone. " +
         "`status` says where the turn is: `final` (answered), `working` (still running: call again with the " +
-        "`conversation_id` and no `message`; that uses no message), `idle` (nothing is working in this " +
+        "`conversation_id` and no `message`; that uses no message; `activity` says where it is), `idle` (nothing is working in this " +
         "conversation: the text repeats its last answer, or says there is nothing to pick up; send a new `message` " +
         "to go on), `waiting_for_code` (a change asked for in " +
         "this conversation is held: nothing changed, and a code was emailed to the instance's admin with the " +
@@ -185,6 +193,7 @@ export function createAssistantTools(
                 status: "working",
                 conversation_id: answer.conversation_id,
                 text: said.join("\n\n"),
+                activity: activityOf(answer),
                 note: "Still working. Call again with this conversation_id and without a message to see where it got to; that uses no message.",
               }, null, 2);
             }
@@ -199,6 +208,7 @@ export function createAssistantTools(
             status: answer.status ?? "final",
             conversation_id: answer.conversation_id ?? null,
             text: said.join("\n\n"),
+            activity: activityOf(answer),
             waiting_for_code: answer.waiting_for_code ?? null,
             allowance: answer.allowance ?? null,
           }, null, 2);
