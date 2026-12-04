@@ -33,6 +33,7 @@ from dependencies import (
 )
 from services.agent_auth import agent_httpx_client
 from services.docker_service import get_agent_container, get_agent_runtime
+from services import agent_run_state  # #4891
 from services.agent_model_service import resolve_default_model
 from services import sync_waiter
 from services.pull_pilot import is_pull_pilot_agent, pull_queue_allowance
@@ -232,7 +233,12 @@ async def chat_with_agent(
         raise HTTPException(status_code=404, detail="Agent not found")
 
     if container.status != "running":
-        raise HTTPException(status_code=503, detail="Agent is not running")
+        # #4891: the one refusal every work-starting path answers — stopped,
+        # or being started (retry shortly), never one for the other.
+        _refusal = agent_run_state.run_state(name, container)
+        raise HTTPException(status_code=503,
+                            detail=_refusal.detail or agent_run_state.not_running_detail(name, container.status),
+                            headers=_refusal.headers or None)
 
     # #2796: shape-check the caller-supplied model BEFORE the admission gate —
     # `admit_chat_request` begins the idempotency claim, and a request refused
@@ -431,7 +437,12 @@ async def execute_parallel_task(
         raise HTTPException(status_code=404, detail="Agent not found")
 
     if container.status != "running":
-        raise HTTPException(status_code=503, detail="Agent is not running")
+        # #4891: the one refusal every work-starting path answers — stopped,
+        # or being started (retry shortly), never one for the other.
+        _refusal = agent_run_state.run_state(name, container)
+        raise HTTPException(status_code=503,
+                            detail=_refusal.detail or agent_run_state.not_running_detail(name, container.status),
+                            headers=_refusal.headers or None)
 
     # EXEC-023 (#1672): validate + authorize a resume target before it becomes
     # `claude --resume <id>` (or `codex resume <id>`) in the container.

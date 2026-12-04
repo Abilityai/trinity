@@ -1,4 +1,4 @@
-# mcp: permissions.ts (get_agent_capability_grants → GET /capability-grants, read-only, ent#991); everything else — the owner configuration surface (autonomy / timeout / resources / capabilities / tool access — trinity-enterprise#341: no tool reads or writes a profile, agent self-selection is a later grant) and the capability-grant PUT — is a grant, not a use; deliberately unexposed (Invariant #8)
+# mcp: permissions.ts (get_agent_capability_grants → GET /capability-grants, read-only, ent#991); schedules.ts (get_agent_autonomy / set_agent_autonomy → GET / PUT /autonomy, #4902 — the PUT stays require_person + owner-or-admin, and the tool is listed to a person's user key only); everything else — the owner configuration surface (timeout / resources / capabilities / tool access — trinity-enterprise#341: no tool reads or writes a profile, agent self-selection is a later grant) and the capability-grant PUT — is a grant, not a use; deliberately unexposed (Invariant #8)
 """Per-agent configuration endpoints: api-key, autonomy, read-only, tool access, resources, capabilities, capacity, timeout."""
 import logging
 
