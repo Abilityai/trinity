@@ -13,7 +13,8 @@ from pathlib import Path
 
 class StartupTest(unittest.TestCase):
     def run_startup(self, *, restart=False, enabled=True, resist=False):
-        startup = Path("docker/base-image/startup.sh").read_text()
+        repo_root = Path(__file__).resolve().parents[2]
+        startup = (repo_root / "docker/base-image/startup.sh").read_text()
         start = startup.index("# Start Agent Web Server (self-contained UI)")
         post_setup = startup.index("# === Encrypted credentials", start)
         supervise = startup.index(
