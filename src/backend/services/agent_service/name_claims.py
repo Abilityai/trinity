@@ -350,8 +350,12 @@ async def _copy_volume(src, dst_name: str, archive: str, made: list) -> None:
         raise RuntimeError(f"archive volume {dst_name} already exists")
     await volume_create(name=dst_name, labels=agent_volume_labels(archive, platform))
     made.append(dst_name)
+    # The helper image deploy-local already pulls and pins (#950), so an
+    # instance that can deploy can also free a name — never a floating tag.
+    from .deploy import _PREPOP_IMAGE
+
     await containers_run(
-        "alpine",
+        _PREPOP_IMAGE,
         command=["sh", "-c", "cp -a /from/. /to/"],
         volumes={src.name: {"bind": "/from", "mode": "ro"},
                  dst_name: {"bind": "/to", "mode": "rw"}},

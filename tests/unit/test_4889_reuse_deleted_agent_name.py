@@ -57,6 +57,7 @@ class FakeVolumes:
         self.attached_unknown = False
         self.copy_error: Exception | None = None
         self.remove_error: Exception | None = None
+        self.images: list = []
 
     def add(self, name: str, files=("CLAUDE.md",), platform="agent-workspace", base=None):
         base = base or name.split("-", 1)[1].rsplit("-", 1)[0]
@@ -87,6 +88,7 @@ class FakeVolumes:
         self.vols.pop(volume.name, None)
 
     async def containers_run(self, image, command=None, volumes=None, remove=False, **_k):
+        self.images.append(image)
         if self.copy_error is not None:
             raise self.copy_error
         src = next(v for v, m in volumes.items() if m["bind"] == "/from")
@@ -245,6 +247,14 @@ class TestFreeDeletedName:
             world.volumes.vols)
         # ...and it can still be recovered.
         assert db.recover_agent_ownership(archive)
+
+    def test_the_copy_uses_the_helper_image_deploy_local_pins(self, world):
+        from services.agent_service import deploy as deploy_mod
+
+        _deleted(world, volumes=("workspace", "public"))
+        asyncio.run(name_claims.free_deleted_name(_claim(world, W.ALICE), world.user(W.ALICE)))
+        assert world.volumes.images == [deploy_mod._PREPOP_IMAGE] * 2
+        assert ":" in deploy_mod._PREPOP_IMAGE and not deploy_mod._PREPOP_IMAGE.endswith(":latest")
 
     def test_a_failed_copy_changes_nothing(self, world):
         _deleted(world, volumes=("workspace", "public"))
