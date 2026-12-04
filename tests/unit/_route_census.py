@@ -1195,6 +1195,7 @@ _INLINE = "internal secret + inline-auth flag (#848)"
 OWN_AUTH: Dict[str, Tuple[str, str]] = {
     "routers/internal.py::execute_task_internal": ("POST /api/internal/execute-task", _SECRET),
     "routers/internal.py::internal_agent_brief_readiness": ("GET /api/internal/agents/{agent_name}/brief-readiness", _SECRET),
+    "routers/internal.py::internal_agent_run_state": ("GET /api/internal/agents/{agent_name}/run-state", _SECRET),
     "routers/internal.py::internal_agent_pre_check": ("POST /api/internal/agents/{agent_name}/pre-check", _SECRET),
     "routers/internal.py::internal_next_task": ("GET /api/internal/next-task", _PULL),
     "routers/internal.py::internal_task_result": ("POST /api/internal/tasks/{execution_id}/result", _PULL),

@@ -43,6 +43,7 @@ type Answer = {
   conversation_id?: string | null;
   text?: string;
   allowance?: unknown;
+  waiting_for_code?: unknown;
 };
 
 function detailOf(error: ApiError): unknown {
@@ -61,7 +62,12 @@ export function refusal(error: unknown): Record<string, unknown> {
   }
   const detail = detailOf(error);
   const flags: Record<string, unknown> = {};
-  if (error.status === 404) flags.not_available = true;
+  // ent#1470: a refusal the assistant named (`{code, message}`) passes its code through. A 404 that
+  // carries one (`conversation_not_found`) is the assistant answering, never an absent module.
+  const code = detail && typeof detail === "object" && typeof (detail as any).code === "string"
+    ? (detail as any).code : undefined;
+  if (code) flags.code = code;
+  if (error.status === 404 && !code) flags.not_available = true;
   else if (error.status === 403 && typeof detail === "string" && /entitle|licen/i.test(detail)) flags.not_entitled = true;
   else if (error.status === 403) flags.not_allowed = true;
   return { success: false, status: error.status, error: detail, ...flags };
@@ -100,15 +106,26 @@ export function createAssistantTools(
       name: "ask_trinity_assistant",
       description:
         "Ask this instance's built-in Trinity assistant to explain, build or change something, as its owner. " +
-        "Small changes run at once. A big change (creating, deleting or building agents, starting another " +
-        "agent's work, sending a message, anything that cannot be undone) waits until the owner approves big " +
-        "changes for the day: the reply says a code was emailed to the instance's admin with the subject " +
-        "\"Approve big changes by your agent\". Ask the owner for that code (eight letters, like ABCD-EFGH) and " +
-        "pass it in `code` with the `conversation_id`; the waiting change then runs, and big changes by this key " +
-        "need no code for 24 hours. Never ask for or pass a six-digit sign-in code. Pass `conversation_id` " +
-        "with a new `message` to go on with the same conversation, or with no `message` to pick up a turn that " +
-        "was still working (that uses no message). Each new `message` draws on the same message allowance as " +
-        "the panel. Available only to the owner's own key while the instance is private.",
+        "Some changes run at once and the rest wait for the owner's code; which is which is the instance's own " +
+        "list, by tool: ask the assistant \"which changes need the code?\" and it answers from that list. A big " +
+        "change waits until the owner approves big changes for the day, for example: creating, deleting or " +
+        "building agents; any message or task to an agent, including asking it to rewrite its own instructions; " +
+        "a schedule (creating one, switching one on or off, moving its time, running it now); clearing a canvas; " +
+        "sending a message; and anything that cannot be undone. " +
+        "`status` says where the turn is: `final` (answered), `working` (still running: call again with the " +
+        "`conversation_id` and no `message`; that uses no message), `idle` (nothing is working in this " +
+        "conversation: the text repeats its last answer, or says there is nothing to pick up; send a new `message` " +
+        "to go on), `waiting_for_code` (a change asked for in " +
+        "this conversation is held: nothing changed, and a code was emailed to the instance's admin with the " +
+        "subject \"Approve big changes by your agent\"), or `limit` (the allowance is used up). While any change " +
+        "of this key waits, `waiting_for_code` holds `code_sent_at`, `expires_at` and the `conversation_id` " +
+        "holding it; otherwise it is null. Ask the owner for that code (eight letters, like ABCD-EFGH) and pass " +
+        "it in `code` with the `conversation_id`; the waiting change then runs, and big changes by this key need " +
+        "no code for 24 hours. Never ask for or pass a six-digit sign-in code. Pass `conversation_id` with a new " +
+        "`message` to go on with the same conversation. A refusal has `success: false` and a `code`: " +
+        "`conversation_not_found` for a conversation_id this key has none by, or the condition the owner's key " +
+        "is missing (`external_mcp_off`, `not_private`, `not_granted`, ...). Each new `message` draws on the " +
+        "same allowance as the panel. Only the owner's own key, while the instance is private.",
       parameters: z.object({
         message: z
           .string()
@@ -182,6 +199,7 @@ export function createAssistantTools(
             status: answer.status ?? "final",
             conversation_id: answer.conversation_id ?? null,
             text: said.join("\n\n"),
+            waiting_for_code: answer.waiting_for_code ?? null,
             allowance: answer.allowance ?? null,
           }, null, 2);
         } catch (e) {

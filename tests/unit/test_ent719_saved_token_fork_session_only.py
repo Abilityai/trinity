@@ -80,7 +80,7 @@ def create(monkeypatch):
     async def stop(*_a, **_k):
         raise HTTPException(status_code=PAST_ARM, detail="past the fork arm")
 
-    monkeypatch.setattr(crud, "_check_name_availability", lambda config: None)
+    monkeypatch.setattr(crud, "_check_name_availability", lambda config, *_a: None)
     monkeypatch.setattr(crud, "_guard_leftover_workspace_volume", no_volume)
     monkeypatch.setattr(crud, "clear_agent_breakers", lambda name: None)
     monkeypatch.setattr(crud, "_enforce_role_quota", lambda config, user: None)

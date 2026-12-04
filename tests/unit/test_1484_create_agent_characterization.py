@@ -914,11 +914,13 @@ async def test_case8_pat_fork_tier_persisted(crud_env, monkeypatch):
 async def test_case9_volume_base_reserved_409_before_1667_probe(crud_env):
     crud, ctx = crud_env
     ctx["db"].is_volume_base_reserved.return_value = True
+    ctx["db"].get_volume_base_holder.return_value = None  # #4889: holder not named
     from fastapi import HTTPException
     with pytest.raises(HTTPException) as exc:
         await crud.create_agent_internal(_local_config("renamed"), _user(), None)
     assert exc.value.status_code == 409
-    assert "belong to another agent" in exc.value.detail
+    # #4889: a holder the caller cannot see gets the uniform refusal.
+    assert "reserved by an agent you cannot manage" in exc.value.detail
     # The #1664 gate (line 298) precedes the #1667 volume probe (line 336).
     ctx["docker_utils"].volume_get.assert_not_awaited()
 
@@ -927,13 +929,14 @@ async def test_case9_volume_base_reserved_409_before_1667_probe(crud_env):
 async def test_case9_volume_base_reserved_409_even_with_adopt(crud_env):
     crud, ctx = crud_env
     ctx["db"].is_volume_base_reserved.return_value = True
+    ctx["db"].get_volume_base_holder.return_value = None  # #4889: holder not named
     from fastapi import HTTPException
     with pytest.raises(HTTPException) as exc:
         await crud.create_agent_internal(
             _local_config("renamed2"), _user(), None,
             adopt_existing_workspace=True)
     assert exc.value.status_code == 409
-    assert "belong to another agent" in exc.value.detail
+    assert "reserved by an agent you cannot manage" in exc.value.detail
 
 
 # ===========================================================================
@@ -960,15 +963,39 @@ async def test_case10_leftover_volume_refused(crud_env):
 @pytest.mark.asyncio
 async def test_case10_leftover_volume_adopted(crud_env):
     crud, ctx = crud_env
-    ctx["docker_utils"].volume_get.side_effect = None
-    ctx["docker_utils"].volume_get.return_value = MagicMock()
+    # Only the WORKSPACE pre-exists: adopt covers that one volume and nothing
+    # else (#4889 — a leftover public/shared volume is refused, case10b).
+    async def _workspace_only(name):
+        if name.endswith("-workspace"):
+            return MagicMock()
+        raise _NotFound(name)
+
+    ctx["docker_utils"].volume_get.side_effect = _workspace_only
     await crud.create_agent_internal(
         _local_config("adopt-vol"), _user(), None,
         adopt_existing_workspace=True)
     # Adopt proceeds to create the container; the pre-existing workspace volume
-    # is mounted, not re-created.
+    # is mounted, not re-created (public/shared are created fresh).
     ctx["docker_utils"].containers_run.assert_awaited()
-    ctx["docker_utils"].volume_create.assert_not_awaited()
+    created = [c.kwargs.get("name") or (c.args[0] if c.args else None)
+               for c in ctx["docker_utils"].volume_create.await_args_list]
+    assert "agent-adopt-vol-workspace" not in created
+
+
+@pytest.mark.asyncio
+async def test_case10b_adopt_never_covers_a_leftover_public_volume(crud_env):
+    """#4889: adopt names the workspace deploy-local just wrote; a leftover
+    public/shared volume of an earlier agent is refused for every caller."""
+    crud, ctx = crud_env
+    ctx["docker_utils"].volume_get.side_effect = None
+    ctx["docker_utils"].volume_get.return_value = MagicMock()
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as exc:
+        await crud.create_agent_internal(
+            _local_config("adopt-vol"), _user(), None,
+            adopt_existing_workspace=True)
+    assert exc.value.status_code == 409 and "agent-adopt-vol-public" in exc.value.detail
+    ctx["docker_utils"].containers_run.assert_not_awaited()
 
 
 # ===========================================================================
@@ -987,12 +1014,23 @@ async def test_case11_existence_guard_409(crud_env, monkeypatch, source):
     elif source == "get_agent_owner":
         ctx["db"].get_agent_owner.return_value = {"owner": "someone"}
     else:
+        # #4889: a reserved-only name is a soft-deleted agent's; one this
+        # caller cannot manage stays refused, and the refusal says so.
         ctx["db"].is_agent_name_reserved.return_value = True
+        ctx["db"].get_name_holder.return_value = {
+            "agent_name": "dupe", "owner_id": -1, "owner_username": "someone",
+            "deleted_at": "2026-12-01T10:00:00Z", "is_system": 0, "is_ephemeral": 0,
+            "volume_base_name": None}
     from fastapi import HTTPException
     with pytest.raises(HTTPException) as exc:
         await crud.create_agent_internal(_local_config("dupe"), _user(), None)
     assert exc.value.status_code == 409
-    assert "already exists" in exc.value.detail
+    if source == "get_agent_owner":
+        assert "already exists" in exc.value.detail  # the caller manages it
+    else:
+        # #4889: a container or deleted agent the caller cannot manage gets
+        # the uniform refusal (ent#695), which never says whose it is.
+        assert "reserved by an agent you cannot manage" in exc.value.detail
 
 
 # ===========================================================================
@@ -2145,3 +2183,136 @@ async def test_4387_an_ephemeral_creation_never_runs_the_library_skills_fence(
         c.args[1] for c in ctx["db"].agent_has_capability.call_args_list
         if len(c.args) > 1
     ]
+
+
+# ===========================================================================
+# #4890 — instructions given at creation: delivered after the rollback fence,
+# and the verdict rides the create answer
+# ===========================================================================
+
+
+@pytest.fixture
+def instructions_delivery(crud_env, monkeypatch):
+    crud, ctx = crud_env
+    sent = []
+    verdict = {"written": False, "reason": "agent_not_ready", "detail": "NOT written"}
+
+    async def _deliver(name, text):
+        sent.append((name, text))
+        return verdict
+
+    monkeypatch.setattr(crud.custom_instructions, "deliver_custom_instructions", _deliver)
+    # A real AgentStatus, so the answer's shape is the one a caller receives.
+    from datetime import datetime, timezone
+    from models import AgentStatus
+    monkeypatch.setattr(crud, "get_agent_status_from_container", lambda c: AgentStatus(
+        name="briefed", status="running", port=2222,
+        created=datetime(2026, 12, 3, tzinfo=timezone.utc), resources={}))
+    return crud, ctx, sent, verdict
+
+
+@pytest.mark.asyncio
+async def test_4890_a_create_with_instructions_delivers_them_once_and_says_how_it_went(
+    instructions_delivery,
+):
+    crud, _ctx, sent, verdict = instructions_delivery
+    status = await crud.create_agent_internal(
+        AgentConfig(name="briefed", custom_instructions="Be brief."), _user(), None)
+
+    assert sent == [("briefed", "Be brief.")]
+    # Not delivered is an answer, never a rolled-back creation.
+    assert status is not None
+    assert status.custom_instructions_delivery == verdict
+
+
+@pytest.mark.asyncio
+async def test_4890_a_create_without_instructions_waits_for_nothing(instructions_delivery):
+    crud, _ctx, sent, _verdict = instructions_delivery
+    await crud.create_agent_internal(AgentConfig(name="plain"), _user(), None)
+
+    assert sent == []
+
+
+@pytest.fixture
+def ordered_delivery(instructions_delivery, monkeypatch):
+    """Records, in order, the instructions delivery and the library-skills
+    spawn. `_materialize_agent_files` is spied to report a delivery as owed
+    when it was asked to defer it, as the real one does."""
+    crud, ctx, sent, verdict = instructions_delivery
+    order, materialized = [], []
+
+    async def _materialize(*args, **kwargs):
+        materialized.append(kwargs)
+        if kwargs.get("defer_library_skill_delivery"):
+            return True
+        order.append("skills-spawned-inside-materialize")
+        return False
+
+    async def _deliver(name, text):
+        order.append("instructions")
+        return verdict
+
+    monkeypatch.setattr(crud, "_materialize_agent_files", _materialize)
+    monkeypatch.setattr(crud.custom_instructions, "deliver_custom_instructions", _deliver)
+    monkeypatch.setattr(crud, "_spawn_library_skill_delivery",
+                        lambda name: order.append(f"skills:{name}"))
+    return crud, order, materialized
+
+
+@pytest.mark.asyncio
+async def test_4890_the_instructions_are_written_before_the_skill_delivery_starts(ordered_delivery):
+    """validation z9dvuNP3tut: the library-skills delivery rewrites CLAUDE.md,
+    so it starts only once the instructions are in it."""
+    crud, order, materialized = ordered_delivery
+    await crud.create_agent_internal(
+        AgentConfig(name="briefed", custom_instructions="Be brief."), _user(), None)
+
+    (kw,) = materialized
+    assert kw["defer_library_skill_delivery"] is True
+    assert order == ["instructions", "skills:briefed"]
+
+
+@pytest.mark.asyncio
+async def test_4890_without_instructions_the_skill_delivery_is_not_held_back(ordered_delivery):
+    crud, order, materialized = ordered_delivery
+    await crud.create_agent_internal(AgentConfig(name="plain"), _user(), None)
+
+    (kw,) = materialized
+    assert kw["defer_library_skill_delivery"] is False
+    assert order == ["skills-spawned-inside-materialize"]
+
+
+@pytest.mark.asyncio
+async def test_4890_a_create_without_instructions_answers_in_the_old_shape(instructions_delivery):
+    """No new key, null or otherwise, on a create that carried no instructions
+    (nor on any other AgentStatus payload)."""
+    from fastapi.encoders import jsonable_encoder
+
+    crud, _ctx, _sent, verdict = instructions_delivery
+    plain = await crud.create_agent_internal(AgentConfig(name="plain"), _user(), None)
+    assert "custom_instructions_delivery" not in jsonable_encoder(plain)
+
+    briefed = await crud.create_agent_internal(
+        AgentConfig(name="briefed", custom_instructions="Be brief."), _user(), None)
+    assert jsonable_encoder(briefed)["custom_instructions_delivery"] == verdict
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("defer", [True, False])
+async def test_4890_materialize_defers_the_skill_delivery_only_when_asked(
+    crud_env, monkeypatch, defer,
+):
+    """The real `_materialize_agent_files`: asked to defer, it starts no
+    delivery and reports one owed; otherwise it starts it, as before."""
+    crud, _ctx = crud_env
+    spawned = []
+    monkeypatch.setattr(crud, "_assign_declared_library_skills", AsyncMock(return_value=["a"]))
+    monkeypatch.setattr(crud, "_spawn_library_skill_delivery", spawned.append)
+
+    owed = await crud._materialize_agent_files(
+        AgentConfig(name="lib-agent"), {}, None, None, None, None, "eugene", None, None,
+        declared_library_skills=["a"], defer_library_skill_delivery=defer,
+    )
+
+    assert owed is defer
+    assert spawned == ([] if defer else ["lib-agent"])

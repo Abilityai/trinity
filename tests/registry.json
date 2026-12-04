@@ -10672,6 +10672,84 @@
         "github"
       ],
       "description": "Use-time git token for agent containers: wants_broker truth table; tri-state coverage including a slow provider; the recreate matcher asks for a recreate only when the mode changes; the token route serves the calling agent's own broker-mode container, refuses a person and another agent's key, and never returns a PAT; the real credential helper script against a local HTTP server uses the route first, continues on 204 only, and gives no credential on 503/403/500/unreachable; the gh wrapper fetches per call; startup.sh treats the flag as credentialed with no network call and ignores a stale .env PAT; PAT rotation skips broker containers; AST pin that coverage reaches both env writers and the matcher. Mutation: 12 mutations, each turns a named test red."
+    },
+    {
+      "file": "unit/test_4891_stopped_agent_work.py",
+      "feature": "#4891",
+      "added": "2026-12-03",
+      "categories": [
+        "unit",
+        "backend",
+        "api",
+        "monitoring"
+      ],
+      "description": "Work for a stopped agent is refused up front with one sentence naming the agent, its state and start_agent, on /chat, /task, the manual schedule trigger, loop start and fan-out, over HTTP on the real schema, with nothing recorded (no execution, loop row, idempotency claim or scheduler hop); a running agent and an unreadable Docker are not refused; a timed-out sync /task 504 names its execution; execution list rows carry a short first-line error; health reads an exited container under unless-stopped/always (or created) as `stopped`, not `critical`, and a crash stays critical; fleet summary counts stopped. Mutation: each of seven fixes reverted alone turns its named tests red."
+    },
+    {
+      "file": "unit/test_4892_schedule_trigger_dedup.py",
+      "feature": "#4892",
+      "added": "2026-12-03",
+      "categories": [
+        "scheduler",
+        "unit",
+        "reliability"
+      ],
+      "description": "Scheduler trigger handler: a second trigger after the first run's dispatch (lock released, run still going) answers 409 already_running with that run's execution id and starts nothing; two concurrent triggers start one run; a cron run running/queued blocks; terminal rows and other schedules' runs do not; a held lock names the run holding it; locks released exactly once."
+    },
+    {
+      "file": "unit/test_4892_schedule_name_taken_and_trigger_relay.py",
+      "feature": "#4892",
+      "added": "2026-12-03",
+      "categories": [
+        "backend",
+        "unit",
+        "api"
+      ],
+      "description": "Duplicate schedule names on one agent are refused with 409 schedule_name_taken naming the existing schedule (create and rename; trimmed, case-insensitive; across creators; deleted names free; other agents unaffected; self-rename allowed). Run now relays the scheduler's in-flight execution id as X-Execution-Id with the #4281 detail string unchanged."
+    },
+    {
+      "file": "unit/test_4892_stuck_run_and_cron_overlap.py",
+      "feature": "#4892",
+      "added": "2026-12-03",
+      "categories": [
+        "scheduler",
+        "unit"
+      ],
+      "description": "A run that died without ending stops blocking manual triggers once the backend cleanup sweep has failed it, and the 409 names the run; a cron fire while a manual run of the schedule is in flight is recorded as skipped naming that run instead of starting a second run."
+    },
+    {
+      "file": "unit/test_4902_schedule_autonomy_hold.py",
+      "feature": "#4902",
+      "added": "2026-12-03",
+      "categories": [
+        "backend",
+        "unit",
+        "scheduling"
+      ],
+      "description": "#4902: through the real schedules and agent_config routers, real get_current_user, real JWTs and an agent key on SQLite: with the agent's autonomy off, create/get/list/PUT/enable answer will_fire=false, held_by=autonomy_off, a will_fire_reason naming set_agent_autonomy, and next_run_at null; disable answers held_by=schedule_disabled; with autonomy on the schedule reads will_fire=true with its next_run_at; an agent registered by the create path (crud._register_agent) starts with autonomy off; the owner reads and sets autonomy (session and own user key) while an agent key and a shared person (session or user key) are refused 403. #4910 ruling: a stopped or missing container holds as agent_stopped, a git-sync freeze as sync_frozen, a delivery address off the roster as workspace_unreachable, each with its next step; Docker unreadable gives will_fire null, never true; agent_stopped holds exactly when #4891's run-state gate skips a cron fire (same classifier over restarting/created/dead/exited/the starting marker) and quotes that skip sentence, an agent being started is not held; every fire-state read runs off the event loop. MCP side: src/mcp-server/src/tools/schedules.autonomy-hold.test.ts (create/update/toggle carry the fields, get/set_agent_autonomy hit GET/PUT /autonomy, set is listed to user keys only)."
+    },
+    {
+      "file": "unit/test_4890_create_agent_custom_instructions.py",
+      "feature": "#4890",
+      "added": "2026-12-03",
+      "categories": [
+        "backend",
+        "agent-runtime",
+        "unit"
+      ],
+      "description": "#4890: create_agent custom_instructions reach the agent's CLAUDE.md or the call is refused. Through the real _stage_config_files/_build_volume_mounts the text is mounted read-only at /config/custom-instructions.md (none, blank or a stale same-named staged file mounts nothing); through the real create_agent_internal a git-synced github: agent with instructions is refused with 422 CUSTOM_INSTRUCTIONS_NOT_APPLICABLE before any side effect; the real startup.sh block, run in bash, writes them into CLAUDE.md (appended as a section after a template's own), once per workspace, never over a later edit. Reverting the check, the mount or the write turns 6 red."
+    },
+    {
+      "file": "unit/test_4889_reuse_deleted_agent_name.py",
+      "feature": "#4889",
+      "added": "2026-12-04",
+      "categories": [
+        "backend",
+        "agents",
+        "systems",
+        "unit"
+      ],
+      "description": "#4889: a deleted agent's owner or an admin can create/deploy/apply over its name. The real classifier (name_claims) and create_agent_internal move the deleted agent to an archive name (volumes copied, record + agent-keyed tables re-keyed, originals removed) before the new agent is created; a failed copy changes nothing; someone who cannot manage it gets the uniform refusal; a renamed agent's former name stays reserved and the refusal names the agent and the remedy; deploy_system and apply_system dry runs read the same classifier, so they never say valid where the run refuses. Skipping the move or the deploy preview's name check turns 1 and 3 red."
     }
   ]
 }

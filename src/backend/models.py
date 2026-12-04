@@ -346,6 +346,15 @@ class AgentStatus(BaseModel):
         }
 
 
+class AgentCreateStatus(AgentStatus):
+    """#4890: the create answer of a call that carried `custom_instructions`.
+    A separate model so that no other AgentStatus payload (a create without
+    instructions, the agent list) gains the key, even as null."""
+    # Whether the instructions were written into CLAUDE.md — {written, reason,
+    # detail}. `written` false means nothing was written; `detail` says why.
+    custom_instructions_delivery: Dict[str, Any]
+
+
 class AgentSubscriptionPressure(BaseModel):
     """One agent's subscription-pressure row for the Dashboard batch endpoint
     (#471). `auth_mode` reuses the `AgentAuthStatus` vocabulary verbatim
@@ -4892,6 +4901,26 @@ class ScheduleResponse(BaseModel):
     # shared person's because of its creator. Defaults False, like
     # `can_manage_webhook`.
     can_take_over: bool = False
+    # #4902: whether this schedule will fire, and when it will not, why. Never
+    # true for a schedule held by a fixed, readable reason (the #4910 ruling);
+    # None = not computed (a read failed), never a guess. `next_run_at` is null
+    # whenever `will_fire` is not true (services/schedule_fire_state.py).
+    will_fire: Optional[bool] = Field(
+        default=None,
+        description=(
+            "Whether this schedule will fire. False when a fixed, readable condition holds it "
+            "(see held_by); null when that could not be worked out. "
+            "Conditions decided at each fire are not predicted: the companion readiness gate, "
+            "the agent's own pre-check, capacity, and the run itself failing."
+        ),
+    )
+    held_by: Optional[Literal["schedule_disabled", "autonomy_off", "sync_frozen",
+                              "workspace_unreachable", "agent_stopped"]] = Field(
+        default=None,
+        description="What holds the schedule, in the order a cron fire meets it; null when nothing does.",
+    )
+    will_fire_reason: Optional[str] = Field(
+        default=None, description="A plain sentence with the next step, when will_fire is not true.")
 
     class Config:
         from_attributes = True
@@ -4965,10 +4994,14 @@ class ExecutionSummary(BaseModel):
     # is that person. Booleans only — the email stays on the server.
     gate_self_approved: bool = False
     gate_self_approved_by_viewer: bool = False
+    # #4891: the short reason of a failed run — its error's first line, at
+    # most 200 characters — so a list of failures reads without one
+    # get_execution_result per row. The full text stays on /executions/{id}.
+    error: Optional[str] = None
 
     # EXCLUDED (large fields - fetch via /executions/{id}):
     # - response: Optional[str]      # Full response text
-    # - error: Optional[str]         # Full error text
+    # - error (full text): only its first line is on the row, above
     # - tool_calls: Optional[str]    # JSON array of tool calls
     # - execution_log: Optional[str] # Full Claude Code transcript
 

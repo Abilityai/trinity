@@ -855,12 +855,6 @@ if [ "${ENABLE_SSH}" = "true" ]; then
     sudo /usr/sbin/sshd -D &
 fi
 
-# Load agent configuration
-if [ -f "/config/agent-config.yaml" ]; then
-    echo "Loading agent configuration..."
-    python3 /app/configure_agent.py
-fi
-
 # Configure MCP servers
 if [ -d "/config/mcp-servers" ]; then
     for mcp in /config/mcp-servers/*.yaml; do
