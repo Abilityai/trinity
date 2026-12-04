@@ -30,7 +30,6 @@ from typing import Optional
 import docker
 from fastapi import HTTPException
 
-from database import db
 from models import User
 
 logger = logging.getLogger(__name__)
@@ -122,6 +121,20 @@ def _deleted_by(name: str) -> Optional[str]:
     except Exception as e:  # noqa: BLE001 — the sentence degrades, the answer does not
         logger.debug("[#4889] could not read delete audit for %s: %s", name, e)
     return None
+
+
+class _CrudDb:
+    """`db`, read through the create module's binding at each use — the same
+    object in production, and the one a test that stubs `crud.db` stubs, so the
+    classifier and the create path it gates can never read different stores."""
+
+    def __getattr__(self, attr):
+        from services.agent_service import crud
+
+        return getattr(crud.db, attr)
+
+
+db = _CrudDb()
 
 
 def _container_exists(name: str) -> bool:

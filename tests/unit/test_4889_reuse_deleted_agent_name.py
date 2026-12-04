@@ -1,0 +1,366 @@
+"""A deleted agent's name can be used again by whoever may manage it (#4889).
+
+Rulings by trinity-pm, pinned here:
+1. an owner or admin who deleted an agent can create / deploy / apply over its
+   name; the old agent's record and history stay under their own (archive)
+   identity, never merged into the new agent, and none of its volumes is
+   reused; a name deleted by someone the caller cannot manage stays refused;
+2. every refusal on a taken name says why and what to do;
+3. a dry run never says valid when the real run would refuse;
+4. a renamed agent's former name stays reserved (its volumes are a live
+   agent's), and the refusal names the agent and the remedy.
+
+The REAL `db` over a full schema (`db_harness`), the apply world of
+trinity-enterprise#695, and a fake Docker volume store at the `docker_utils`
+seams `name_claims` calls.
+Related flow: docs/memory/feature-flows/agent-lifecycle.md
+"""
+from __future__ import annotations
+
+import asyncio
+import sys
+from pathlib import Path
+
+import pytest
+
+_BACKEND = Path(__file__).resolve().parents[2] / "src" / "backend"
+_BACKEND_STR = str(_BACKEND)
+while _BACKEND_STR in sys.path:
+    sys.path.remove(_BACKEND_STR)
+sys.path.insert(0, _BACKEND_STR)
+
+from db_harness import db_backend, run as _hrun  # noqa: E402,F401
+
+docker = pytest.importorskip("docker", reason="backend venv required (system_service chain)")
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # `_ent695_world`
+
+import _ent695_world as W  # noqa: E402
+from database import db  # noqa: E402
+from fastapi import HTTPException  # noqa: E402
+from models import AgentConfig  # noqa: E402
+from services import docker_utils, system_service  # noqa: E402
+from services.agent_service import crud, name_claims  # noqa: E402
+
+pytestmark = pytest.mark.unit
+
+SYSTEM = W.SYSTEM
+NAME = f"{SYSTEM}-api"
+
+
+class FakeVolumes:
+    """Docker volumes at the `docker_utils` seams: name -> (labels, files)."""
+
+    def __init__(self) -> None:
+        self.vols: dict = {}
+        self.attached: set = set()
+        self.attached_unknown = False
+        self.copy_error: Exception | None = None
+        self.remove_error: Exception | None = None
+
+    def add(self, name: str, files=("CLAUDE.md",), platform="agent-workspace", base=None):
+        base = base or name.split("-", 1)[1].rsplit("-", 1)[0]
+        self.vols[name] = ({"trinity.platform": platform, "trinity.agent-name": base},
+                           set(files))
+
+    def _vol(self, name):
+        from types import SimpleNamespace
+
+        labels, _files = self.vols[name]
+        return SimpleNamespace(name=name, attrs={"Labels": dict(labels)})
+
+    async def volume_get(self, name):
+        if name not in self.vols:
+            raise docker.errors.NotFound(f"no volume {name}")
+        return self._vol(name)
+
+    async def volume_create(self, name, labels=None):
+        assert name not in self.vols, f"{name} already exists"
+        self.vols[name] = (dict(labels or {}), set())
+        return self._vol(name)
+
+    async def volume_remove(self, volume, force=False):
+        if self.remove_error is not None:
+            raise self.remove_error
+        self.vols.pop(volume.name, None)
+
+    async def containers_run(self, image, command=None, volumes=None, remove=False, **_k):
+        if self.copy_error is not None:
+            raise self.copy_error
+        src = next(v for v, m in volumes.items() if m["bind"] == "/from")
+        dst = next(v for v, m in volumes.items() if m["bind"] == "/to")
+        self.vols[dst][1].update(self.vols[src][1])
+
+    async def list_attached_volume_names(self):
+        return None if self.attached_unknown else set(self.attached)
+
+    def install(self, monkeypatch):
+        for fn in ("volume_get", "volume_create", "volume_remove", "containers_run",
+                   "list_attached_volume_names"):
+            monkeypatch.setattr(docker_utils, fn, getattr(self, fn))
+
+
+@pytest.fixture
+def world(db_backend, monkeypatch, tmp_path):
+    w = W.make_world(monkeypatch, tmp_path)
+    w.volumes = FakeVolumes()
+    w.volumes.install(monkeypatch)
+    return w
+
+
+def _manifest(*shorts: str) -> str:
+    agents = "\n".join(f"  {s}:\n    template: local:plain" for s in shorts)
+    return f"name: {SYSTEM}\nagents:\n{agents}\n"
+
+
+def _deleted(world, name=NAME, owner=W.ALICE, volumes=("workspace",)):
+    """An agent `owner` created and then deleted: the row soft-deleted, the
+    container gone, its volumes kept for recovery (#834)."""
+    world.seed_agent(name, owner=owner, container=False)
+    db.set_agent_tags(name, [SYSTEM, "keep-me"])
+    for suffix in volumes:
+        world.volumes.add(f"agent-{name}-{suffix}", platform=f"agent-{suffix}", base=name)
+    assert db.delete_agent_ownership(name)
+
+
+def _claim(world, username, name=NAME):
+    return name_claims.classify_name(name, world.user(username))
+
+
+def _blockers(snapshot):
+    return [(b.code, b.member, b.detail, b.remedy) for b in snapshot.blockers]
+
+
+# ===========================================================================
+# The classifier (rulings 1 + 2)
+# ===========================================================================
+
+class TestClassifier:
+    def test_the_owner_may_take_back_a_name_they_deleted(self, world):
+        _deleted(world)
+        claim = _claim(world, W.ALICE)
+        assert claim.reusable and not claim.refused
+        assert "you deleted on" in claim.reason
+
+    def test_an_admin_may_take_back_anyones_deleted_name(self, world):
+        _deleted(world, owner=W.BOB)
+        assert _claim(world, W.ADMIN).reusable
+
+    def test_someone_who_cannot_manage_it_gets_the_uniform_refusal(self, world):
+        _deleted(world, owner=W.BOB)
+        claim = _claim(world, W.ALICE)
+        assert claim.refused
+        assert claim.message.startswith(
+            f"The agent name '{NAME}' is in use or reserved by an agent you cannot manage.")
+        assert W.BOB not in claim.message  # never says whose
+
+    def test_an_agent_key_never_moves_a_deleted_agent(self, world):
+        _deleted(world)
+        key = world.user(W.ALICE).model_copy(update={"agent_name": "some-agent", "mcp_scope": "agent"})
+        assert name_claims.classify_name(NAME, key).refused
+
+    def test_a_live_agent_the_caller_manages_says_so_and_names_the_remedy(self, world):
+        world.seed_agent(NAME, owner=W.ALICE)
+        claim = _claim(world, W.ALICE)
+        assert claim.refused and claim.kind == "live"
+        assert claim.message == (f"An agent named '{NAME}' already exists. "
+                                 f"Pick a different name, or delete '{NAME}' first.")
+
+    def test_a_renamed_agents_former_name_stays_reserved_and_says_where_it_went(self, world):
+        world.seed_agent(f"{SYSTEM}-renamed", owner=W.ALICE)
+        _hrun(f"UPDATE agent_ownership SET volume_base_name = '{NAME}' "
+              f"WHERE agent_name = '{SYSTEM}-renamed'")
+        claim = _claim(world, W.ALICE)
+        assert claim.refused and claim.kind == "renamed"
+        assert f"former name of agent '{SYSTEM}-renamed'" in claim.reason
+        assert claim.remedy == (f"Pick a different name, or rename '{SYSTEM}-renamed' "
+                                f"back to '{NAME}'.")
+
+    def test_a_renamed_agent_the_caller_cannot_see_is_not_named(self, world):
+        world.seed_agent(f"{SYSTEM}-renamed", owner=W.BOB)
+        _hrun(f"UPDATE agent_ownership SET volume_base_name = '{NAME}' "
+              f"WHERE agent_name = '{SYSTEM}-renamed'")
+        claim = _claim(world, W.ALICE)
+        assert claim.refused and "renamed" not in claim.message
+
+    def test_a_mounted_volume_downgrades_the_reuse_to_a_refusal(self, world):
+        _deleted(world, volumes=("workspace", "shared"))
+        world.volumes.attached.add(f"agent-{NAME}-shared")
+        claim = asyncio.run(name_claims.probe_reuse(_claim(world, W.ALICE)))
+        assert claim.refused and f"agent-{NAME}-shared" in claim.reason
+        assert "shared folder" in claim.remedy
+
+    def test_docker_unreadable_is_never_free(self, world):
+        _deleted(world)
+        world.volumes.attached_unknown = True
+        claim = asyncio.run(name_claims.probe_reuse(_claim(world, W.ALICE)))
+        assert claim.refused and claim.remedy == "Retry in a moment."
+
+
+# ===========================================================================
+# Freeing the name (ruling 1): record kept apart, volumes not reused
+# ===========================================================================
+
+class TestFreeDeletedName:
+    def test_the_deleted_agent_moves_to_an_archive_name_with_its_history_and_data(self, world):
+        _deleted(world, volumes=("workspace", "public"))
+        archive = asyncio.run(name_claims.free_deleted_name(
+            _claim(world, W.ALICE), world.user(W.ALICE)))
+
+        assert archive.startswith(f"{NAME}-deleted-")
+        # The name is free again — every predicate create asks.
+        assert not db.is_agent_name_reserved(NAME)
+        assert not db.is_volume_base_reserved(NAME)
+        assert _claim(world, W.ALICE).kind == "free"
+        # The old agent is still a soft-deleted agent, under its own identity.
+        holder = db.get_name_holder(archive)
+        assert holder["deleted_at"] is not None and holder["volume_base_name"] is None
+        assert set(db.get_agent_tags(archive)) == {SYSTEM, "keep-me"}
+        assert not db.get_agent_tags(NAME)  # nothing left for a new agent to inherit
+        # Its data now lives under the archive name; the originals are gone.
+        assert world.volumes.vols[f"agent-{archive}-workspace"][1] == {"CLAUDE.md"}
+        assert world.volumes.vols[f"agent-{archive}-workspace"][0]["trinity.agent-name"] == archive
+        assert f"agent-{archive}-public" in world.volumes.vols
+        assert not {f"agent-{NAME}-{s}" for s in ("workspace", "public", "shared")} & set(
+            world.volumes.vols)
+        # ...and it can still be recovered.
+        assert db.recover_agent_ownership(archive)
+
+    def test_a_failed_copy_changes_nothing(self, world):
+        _deleted(world, volumes=("workspace", "public"))
+        before = dict(world.volumes.vols)
+        world.volumes.copy_error = RuntimeError("disk full")
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(name_claims.free_deleted_name(
+                _claim(world, W.ALICE), world.user(W.ALICE)))
+        assert exc.value.status_code == 503 and "nothing was changed" in exc.value.detail
+        assert world.volumes.vols.keys() == before.keys()  # partial copies removed
+        assert db.get_name_holder(NAME)["deleted_at"] is not None  # row unmoved
+
+    def test_an_original_that_cannot_be_removed_refuses_the_create(self, world):
+        _deleted(world)
+        world.volumes.remove_error = RuntimeError("in use")
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(name_claims.free_deleted_name(
+                _claim(world, W.ALICE), world.user(W.ALICE)))
+        assert exc.value.status_code == 503
+        assert "data is kept under the archive" in exc.value.detail
+
+    def test_a_live_agent_is_never_moved(self, world):
+        world.seed_agent(NAME, owner=W.ALICE)
+        assert db.move_deleted_agent_to(NAME, f"{NAME}-deleted-x") is False
+        assert db.get_name_holder(NAME)["deleted_at"] is None
+
+    def test_reports_to_tags_follow_the_deleted_agent(self, world):
+        _deleted(world)
+        world.seed_agent(f"{SYSTEM}-report", owner=W.ALICE, tags=(f"reports-to-{NAME}",))
+        archive = asyncio.run(name_claims.free_deleted_name(
+            _claim(world, W.ALICE), world.user(W.ALICE)))
+        assert db.get_agent_tags(f"{SYSTEM}-report") == [f"reports-to-{archive}"]
+
+
+# ===========================================================================
+# create_agent: the production wiring
+# ===========================================================================
+
+class _Stop(Exception):
+    pass
+
+
+def _create(world, monkeypatch, username, name=NAME):
+    """Drive the real `create_agent_internal` until template resolution, which
+    comes after the name gate and the move; stop there (no Docker build)."""
+    async def _enforce(*_a, **_k):
+        return None
+
+    async def _resolve(*_a, **_k):
+        raise _Stop()
+
+    monkeypatch.setattr(crud.template_source_policy, "enforce", _enforce)
+    monkeypatch.setattr(crud, "_resolve_template", _resolve)
+    return asyncio.run(crud.create_agent_internal(
+        AgentConfig(name=name, template="local:plain"), world.user(username), None))
+
+
+class TestCreateWiring:
+    def test_create_over_the_owners_deleted_name_moves_the_old_agent_first(self, world, monkeypatch):
+        _deleted(world)
+        with pytest.raises(_Stop):
+            _create(world, monkeypatch, W.ALICE)
+        assert not db.is_agent_name_reserved(NAME)
+        assert any(h.startswith(f"{NAME}-deleted-") for h in
+                   [r["agent_name"] for r in db.list_soft_deleted_agents()])
+
+    def test_create_over_someone_elses_deleted_name_is_refused_unchanged(self, world, monkeypatch):
+        _deleted(world, owner=W.BOB)
+        with pytest.raises(HTTPException) as exc:
+            _create(world, monkeypatch, W.ALICE)
+        assert exc.value.status_code == 409
+        assert "reserved by an agent you cannot manage" in exc.value.detail
+        assert db.get_name_holder(NAME)["deleted_at"] is not None
+        assert f"agent-{NAME}-workspace" in world.volumes.vols
+
+
+# ===========================================================================
+# Dry runs tell the truth (ruling 3)
+# ===========================================================================
+
+def _deploy_preview(world, username=W.ALICE):
+    return asyncio.run(system_service.deploy_manifest(
+        _manifest("api"), world.user(username), dry_run=True))
+
+
+class TestDryRuns:
+    def test_deploy_preview_of_a_torn_down_system_says_it_reuses_the_name(self, world):
+        _deleted(world)
+        res = _deploy_preview(world)
+        assert res.status == "valid", res.failed
+        assert any(NAME in w and "you deleted on" in w for w in res.warnings)
+
+    def test_deploy_preview_never_says_valid_for_a_name_the_run_refuses(self, world):
+        _deleted(world, owner=W.BOB)
+        res = _deploy_preview(world)
+        assert res.status == "invalid"
+        assert [f.name for f in res.failed] == [NAME]
+        assert res.failed[0].status_code == 409
+
+    def test_deploy_preview_refuses_a_renamed_agents_former_name(self, world):
+        world.seed_agent(f"{SYSTEM}-renamed", owner=W.ALICE)
+        _hrun(f"UPDATE agent_ownership SET volume_base_name = '{NAME}' "
+              f"WHERE agent_name = '{SYSTEM}-renamed'")
+        res = _deploy_preview(world)
+        assert res.status == "invalid"
+        assert "former name of agent" in res.failed[0].reason
+
+    def test_apply_plans_a_create_over_the_owners_deleted_name(self, world):
+        _deleted(world)
+        snap = world.snapshot(_manifest("api"))
+        assert _blockers(snap) == []
+        assert snap.members["api"].status == "absent"
+        assert snap.members["api"].name_notice and "you deleted on" in snap.members["api"].name_notice
+        # The deleted agent's own volume is not mistaken for a leftover (#1667).
+        assert NAME not in world.docker.volume_probes
+
+    def test_apply_dry_run_carries_the_notice_and_says_valid(self, world):
+        _deleted(world)
+        res = asyncio.run(system_service.apply_manifest(
+            _manifest("api"), world.user(W.ALICE), dry_run=True))
+        assert res.status == "valid", res.blockers
+        assert any("you deleted on" in w for w in res.warnings)
+
+    def test_apply_refuses_a_mounted_deleted_volume_with_the_reason(self, world):
+        _deleted(world, volumes=("workspace", "shared"))
+        world.volumes.attached.add(f"agent-{NAME}-shared")
+        snap = world.snapshot(_manifest("api"))
+        ((code, member, detail, remedy),) = _blockers(snap)
+        assert (code, member) == ("member_name_unavailable", NAME)
+        assert "still mounted" in detail and "shared folder" in remedy
+
+    def test_apply_names_a_renamed_agent_the_caller_can_see(self, world):
+        world.seed_agent(f"{SYSTEM}-renamed", owner=W.ALICE)
+        _hrun(f"UPDATE agent_ownership SET volume_base_name = '{NAME}' "
+              f"WHERE agent_name = '{SYSTEM}-renamed'")
+        snap = world.snapshot(_manifest("api"))
+        ((code, _m, detail, remedy),) = _blockers(snap)
+        assert code == "member_name_unavailable"
+        assert f"'{SYSTEM}-renamed'" in detail and "rename" in remedy
