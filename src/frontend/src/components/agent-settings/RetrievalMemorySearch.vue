@@ -5,8 +5,8 @@
     comes back as the facts most relevant to it, each with the (date, source)
     line the model sees and the relevance the gate saw.
 
-    One footprint, four faces (principle 4/15): idle before any search,
-    skeleton while a query has no data yet, the empty copy only after a fetch
+    The compact results region starts with an idle hint, shows a
+    skeleton while a query has no data yet, and shows the empty copy after a fetch
     that SUCCEEDED and returned nothing, the bounded list otherwise. A failed
     search is a failed verb: InlineError beside the box, earlier hits stay
     (principle 18, #1926). A re-search keeps the previous hits on screen
@@ -41,26 +41,20 @@
       </BaseButton>
     </form>
 
-    <InlineError
-      v-if="error"
-      class="mt-2"
-      :message="error"
-      retryable
-      retry-label="Try again"
-      data-testid="retrieval-memory-search-error"
-      @retry="run"
-      @dismiss="error = ''"
-    />
+    <!-- The hint, short responses and loading placeholder share a compact
+         minimum. Lists and wrapped messages can grow past it (#4877). -->
+    <div class="mt-3 min-h-16" data-testid="retrieval-memory-search-region">
+      <InlineError
+        v-if="error"
+        :class="{ 'mb-2': view.state !== 'failed' }"
+        :message="error"
+        retryable
+        retry-label="Try again"
+        data-testid="retrieval-memory-search-error"
+        @retry="run"
+        @dismiss="error = ''"
+      />
 
-    <!-- The results region reserves its height while a search is loading or
-         has landed, so the box above stays put when hits arrive (principle
-         4/29). Idle and empty are one line of copy with nothing coming, so the
-         row ends at that line (#4877). -->
-    <div
-      class="mt-3"
-      :class="{ 'min-h-[96px]': view.state !== 'idle' && view.state !== 'empty' }"
-      data-testid="retrieval-memory-search-region"
-    >
       <p
         v-if="view.state === 'idle'"
         class="text-[12.5px] text-gray-600 dark:text-gray-400"
@@ -72,9 +66,8 @@
       <SkeletonLoader
         v-else-if="view.state === 'loading'"
         variant="rows"
-        :count="3"
-        height="28px"
-        gap="8px"
+        :count="1"
+        height="64px"
       />
 
       <p
@@ -85,8 +78,8 @@
         Nothing matched. Try other words, or a name or date you expect to be remembered.
       </p>
 
-      <!-- A first search that failed: the InlineError above says what went
-           wrong; the region keeps its footprint and claims no count. -->
+      <!-- A first search that failed: the InlineError says what went wrong.
+           There is no result count until a search succeeds. -->
       <div v-else-if="view.state === 'failed'" data-testid="retrieval-memory-search-failed" aria-hidden="true" />
 
       <template v-else>

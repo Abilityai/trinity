@@ -6,7 +6,7 @@
     PersonMemoryModal. The owner's (and an admin's) view; the routes refuse
     everyone else, so this block only ever renders for them.
 
-    One footprint, four faces (principles 4/15): a skeleton until the first
+    The list shows a skeleton until the first
     read lands, LoadFailed for a failed first read, the empty copy only after
     a read that SUCCEEDED with nobody, the bounded list otherwise.
   -->
@@ -16,10 +16,10 @@
       What this agent remembers about each person it talks to, what changed it, and Undo.
     </p>
 
-    <!-- The list reserves its height while it loads and once people land;
-         the empty state is its two lines of copy, no more (#4877). -->
-    <div :class="{ 'min-h-[96px]': view.state !== 'empty' }" data-testid="person-memory-region">
-      <SkeletonLoader v-if="view.state === 'loading'" variant="rows" :count="3" height="40px" gap="8px" />
+    <!-- The skeleton fits the compact empty-state minimum. Messages and
+         populated lists can grow past it (#4877). -->
+    <div class="min-h-16" data-testid="person-memory-region">
+      <SkeletonLoader v-if="view.state === 'loading'" variant="rows" :count="1" height="64px" />
 
       <LoadFailed
         v-else-if="view.state === 'failed'"

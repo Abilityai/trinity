@@ -113,19 +113,21 @@ describe('PersonMemorySection — the people list', () => {
     expect(q('[data-testid="person-memory-total"]').textContent).toContain('2 people')
   })
 
-  it('reserves the list height while loading and for the list, not around the empty state (#4877)', async () => {
+  it('keeps the compact list minimum through loading, empty and ready (#4877)', async () => {
     serve({ people: { ...PEOPLE, total: 0, people: [] } })
     w = mount(PersonMemorySection, { props: { agentName: AGENT }, attachTo: document.body })
-    expect(q('[data-testid="person-memory-region"]').classList.contains('min-h-[96px]')).toBe(true)    // skeleton
+    expect(w.get('[data-testid="person-memory-region"]').classes()).toContain('min-h-16')
+    const bars = w.get('.skeleton-loader').findAll('[style*="height"]')
+    expect(bars.map((bar) => bar.element.style.height)).toEqual(['64px'])
     await flushPromises()
     expect(q('[data-testid="person-memory-empty"]')).not.toBeNull()
-    expect(q('[data-testid="person-memory-region"]').classList.contains('min-h-[96px]')).toBe(false)   // empty
+    expect(w.get('[data-testid="person-memory-region"]').classes()).toContain('min-h-16')
     w.unmount(); document.body.innerHTML = ''
 
     setActivePinia(createPinia())
     serve()
     await mountSection()
-    expect(q('[data-testid="person-memory-region"]').classList.contains('min-h-[96px]')).toBe(true)    // list
+    expect(w.get('[data-testid="person-memory-region"]').classes()).toContain('min-h-16')
   })
 
   it('an empty agent says so only after a read that succeeded; a failed read is a failed state', async () => {
@@ -138,7 +140,9 @@ describe('PersonMemorySection — the people list', () => {
     api.get.mockRejectedValue(new Error('network'))
     await mountSection()
     expect(q('[data-testid="person-memory-empty"]')).toBeNull()
-    expect(document.body.textContent).toContain("Couldn't load person memory")
+    const region = w.get('[data-testid="person-memory-region"]')
+    expect(region.classes()).toContain('min-h-16')
+    expect(region.get('[role="alert"]').text()).toContain("Couldn't load person memory")
   })
 })
 
@@ -248,6 +252,8 @@ describe('PersonMemoryModal — one person', () => {
     serve()
     await openAnn()
     const input = document.querySelector('[data-testid="person-memory-modal"] [data-testid="retrieval-memory-search-input"]')
+    const region = q('[data-testid="person-memory-modal"] [data-testid="retrieval-memory-search-region"]')
+    expect(region.classList.contains('min-h-16')).toBe(true)
     input.value = 'invoices'
     input.dispatchEvent(new Event('input'))
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
