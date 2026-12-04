@@ -3453,7 +3453,7 @@ async def _cancel_pending_retry(
     retry the scheduler has already taken is the retry's own row's to end."""
     eid = task_execution_id or execution_id
     try:
-        row = db.get_execution(eid)
+        row = await asyncio.to_thread(db.get_execution, eid)
     except Exception:
         row = None
     if (
@@ -3462,7 +3462,9 @@ async def _cancel_pending_retry(
         or getattr(row, "agent_name", None) != name
     ):
         return None
-    if not db.cancel_pending_retry_execution(eid, reason="Cancelled by user while waiting to retry"):
+    if not await asyncio.to_thread(
+        db.cancel_pending_retry_execution, eid, reason="Cancelled by user while waiting to retry",
+    ):
         return None
     await activity_service.close_execution_activity(
         eid, TaskExecutionStatus.CANCELLED, error="Cancelled by user while waiting to retry",
