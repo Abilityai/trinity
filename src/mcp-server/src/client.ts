@@ -1171,6 +1171,23 @@ export class TrinityClient {
   }
 
   /**
+   * Agents a delete put aside and the instance still holds, newest first, each with its purge date
+   * (admin route, #834; trinity-enterprise#1486).
+   */
+  async listDeletedAgents(): Promise<
+    Array<{ agent_name: string; owner_id: number | null; created_at: string | null; deleted_at: string; purge_eta: string | null }>
+  > {
+    return this.request("GET", "/api/admin/soft-deleted/agents");
+  }
+
+  /**
+   * Bring back a deleted agent the instance still holds (admin route, #834). The container is rebuilt by start.
+   */
+  async recoverAgent(name: string): Promise<{ message: string; agent_name: string }> {
+    return this.request("POST", `/api/admin/soft-deleted/agents/${encodeURIComponent(name)}/recover`);
+  }
+
+  /**
    * Start a stopped agent
    */
   async startAgent(name: string): Promise<StartAgentResult> {

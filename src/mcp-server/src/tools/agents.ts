@@ -576,6 +576,76 @@ export function createAgentTools(
     },
 
     // ========================================================================
+    // list_deleted_agents / recover_agent - bring back a deleted agent (trinity-enterprise#1486)
+    // ========================================================================
+    listDeletedAgents: {
+      name: "list_deleted_agents",
+      description:
+        "List the agents that were deleted but that this instance still holds, newest first: each with when it " +
+        "was deleted and the date it is purged for good (null: kept until purged by hand). Until that date " +
+        "recover_agent brings one back with its files, schedules and settings, so a deleted agent listed here can " +
+        "still be undone. WHO MAY CALL: an administrator, with a user-scoped or system-scoped key or a signed-in " +
+        "session; agent sessions are not shown it.",
+      parameters: z.object({}),
+      canAccess: humanOnlyToolAccess("admin"),
+      execute: async (_params: unknown, context?: { session?: McpAuthContext }) => {
+        const rows = await getClient(context?.session).listDeletedAgents();
+        return JSON.stringify(
+          rows.map((r) => ({ name: r.agent_name, deleted_at: r.deleted_at, purge_eta: r.purge_eta })),
+          null,
+          2
+        );
+      },
+    },
+
+    recoverAgent: {
+      name: "recover_agent",
+      description:
+        "Bring back an agent that was deleted, exactly as it was: its files, schedules, settings, sharing and " +
+        "history. It is recovered, started (the container is rebuilt from its kept workspace) and read back; " +
+        "the answer says whether it is in the agent list and running. Refused, with the reason, when the " +
+        "instance no longer holds it (never deleted, already back, or past its purge date — see " +
+        "list_deleted_agents). WHO MAY CALL: an administrator, with a user-scoped or system-scoped key or a " +
+        "signed-in session; agent sessions are not shown it.",
+      parameters: z.object({
+        name: z.string().describe("The name of the deleted agent to bring back"),
+      }),
+      canAccess: humanOnlyToolAccess("admin"),
+      execute: async ({ name }: { name: string }, context?: { session?: McpAuthContext }) => {
+        const apiClient = getClient(context?.session);
+        try {
+          await apiClient.recoverAgent(name);
+        } catch (error) {
+          if (error instanceof ApiError && error.status === 404) {
+            return (
+              `Not recovered: this instance does not hold a deleted agent named '${name}'. Either it was never ` +
+              "deleted, it is already back, or it was past its purge date and is gone for good. " +
+              "list_deleted_agents shows what can still be brought back."
+            );
+          }
+          throw error;
+        }
+        const lines = [`Recovered ${name}: its files, schedules and settings are back.`];
+        try {
+          const started = await apiClient.startAgent(name);
+          lines.push(started.message);
+        } catch (error) {
+          lines.push(
+            `It could not be started (${error instanceof Error ? error.message : String(error)}); ` +
+              `it is in the agent list, stopped: call start_agent to start it.`
+          );
+        }
+        try {
+          const agent = await apiClient.getAgent(name);
+          lines.push(`Read back: ${name} is in the agent list, status ${agent.status}.`);
+        } catch {
+          lines.push(`Read back: ${name} could not be read back from the agent list.`);
+        }
+        return lines.join("\n");
+      },
+    },
+
+    // ========================================================================
     // start_agent - Start a stopped agent
     // ========================================================================
     startAgent: {

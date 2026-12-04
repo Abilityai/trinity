@@ -363,6 +363,10 @@ export const TOOL_ACCESS_POLICY: Readonly<Record<string, ToolAccessPolicy>> = {
   create_agent: { kind: "none", why: "creates the agent; `name` is the new agent's name, not a target" },
   rename_agent: { kind: "baselined", owner: PERSON_ONLY },
   delete_agent: { kind: "enforce", param: "name" },
+  // trinity-enterprise#1486: a deleted agent is in no one's reach, so the agent check cannot apply; the admin
+  // recovery routes are require_admin, and both tools are hidden from agent sessions (canAccess).
+  list_deleted_agents: { kind: "none", why: "no agent target; " + KEY_ADMIN_ONLY },
+  recover_agent: { kind: "baselined", owner: KEY_ADMIN_ONLY },
   start_agent: { kind: "enforce", param: "name" },
   stop_agent: { kind: "enforce", param: "name" },
   list_templates: { kind: "none", why: "no agent target" },

@@ -10672,6 +10672,16 @@
         "unit"
       ],
       "description": "#4890: create_agent custom_instructions reach the agent's CLAUDE.md or the call is refused. Through the real _stage_config_files/_build_volume_mounts the text is mounted read-only at /config/custom-instructions.md (none, blank or a stale same-named staged file mounts nothing); through the real create_agent_internal a git-synced github: agent with instructions is refused with 422 CUSTOM_INSTRUCTIONS_NOT_APPLICABLE before any side effect; the real startup.sh block, run in bash, writes them into CLAUDE.md (appended as a section after a template's own), once per workspace, never over a later edit. Reverting the check, the mount or the write turns 6 red."
+    },
+    {
+      "file": "unit/test_ent1486_recovered_agent_listed.py",
+      "feature": "trinity-enterprise#1486",
+      "added": "2026-12-04",
+      "categories": [
+        "backend",
+        "unit"
+      ],
+      "description": "trinity-enterprise#1486: a recovered agent (live row, no container) is listed by the real get_accessible_agents as stopped with needs_start before it is started, only to callers who may access it, and only when Docker answered (#2196). Disabling the block turns 2 red."
     }
   ]
 }
