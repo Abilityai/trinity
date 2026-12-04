@@ -119,12 +119,20 @@ def test_orchestrator_workers_topology(env):
     }
 
 
-def test_orchestrator_workers_without_orchestrator_has_no_edges_but_warns(env):
-    body = _dry_run(env, _manifest(
-        agents=TWO_PLAIN, extra="permissions:\n  preset: orchestrator-workers\n"
-    ))
-    assert body["permission_edges"] == {}
-    assert any("orchestrator" in w for w in body["warnings"])
+def test_orchestrator_workers_without_orchestrator_is_refused(env):
+    """#4895: orchestrator-workers grants nothing without an `orchestrator` member,
+    so the manifest is refused with 400 instead of returning `status: "valid"`."""
+    r = env.post(
+        "/api/systems/deploy",
+        json={
+            "manifest": _manifest(
+                agents=TWO_PLAIN, extra="permissions:\n  preset: orchestrator-workers\n"
+            ),
+            "dry_run": True,
+        },
+    )
+    assert r.status_code == 400
+    assert "orchestrator" in r.json()["detail"]
 
 
 def test_preset_none_shows_every_agent_cleared(env):
@@ -357,16 +365,10 @@ def test_schedule_the_model_rejects_is_a_preview_blocker(env):
     assert body["schedules_preview"] == []
 
 
-def test_a_syntactically_invalid_cron_is_NOT_caught(env):
-    """Documents a real, deliberate gap rather than implying coverage.
-
-    `ScheduleCreate.cron_expression` is a bare `str` with no validator and
-    `validate_manifest` only checks presence, so nothing parses the expression.
-    A bad cron previews clean and deploys clean; it surfaces when the scheduler
-    tries to arm it. Validating it would change a shipped path (such manifests
-    deploy today), so this test pins the current contract — if cron validation is
-    ever added, this test is the one that must change, on purpose.
-    """
+def test_a_syntactically_invalid_cron_is_a_preview_blocker(env):
+    """#4895: `resolve_schedule_previews` validates cron expressions with the
+    scheduler's own parser (`validate_cron_expression`), so a bad cron makes
+    the dry run `invalid` and names the offending schedule."""
     body = _dry_run(env, _manifest(agents="""  a:
     template: local:default
     schedules:
@@ -374,10 +376,11 @@ def test_a_syntactically_invalid_cron_is_NOT_caught(env):
         cron: "not a cron at all"
         message: "/run"
 """))
-    assert body["status"] == "valid"
-    assert body["failed"] == []
-    (sched,) = body["schedules_preview"]
-    assert sched["cron"] == "not a cron at all"
+    assert body["status"] == "invalid"
+    assert body["schedules_preview"] == []
+    blocker = next(f for f in body["failed"] if f["short_name"] == "(schedules)")
+    assert "bad-cron" in blocker["reason"]
+    assert "not a cron at all" in blocker["reason"]
 
 
 # --------------------------------------------------- response contract + view
