@@ -7,23 +7,21 @@
  * Everything here turns that record into words. Nothing here keeps a state.
  */
 
-/** "Offered and answered" is kept in this browser: a "Not now" never comes back. */
+/**
+ * How the person answered the card, kept in this browser. Since trinity-enterprise#1505 the card is
+ * never offered unprompted: the assistant shows it when the person asks to connect their own agent.
+ */
 export const PRIVATE_OFFER_KEY = 'trinity-assistant-private-offer'
 
-export function privateOfferAnswered() {
-  try {
-    return Boolean(localStorage.getItem(PRIVATE_OFFER_KEY))
-  } catch {
-    return true      // storage refused: never offer again and again
-  }
-}
 export function markPrivateOffer(answer) {
   try {
     localStorage.setItem(PRIVATE_OFFER_KEY, answer)
   } catch { /* it may be offered once more; harmless */ }
 }
 
-export const OFFER_LABEL = 'Make this instance private. Recommended.'
+export const OFFER_LABEL = 'Make this instance private'
+/** Under the card the assistant shows when the person asked to connect their own agent (ent#1505). */
+export const ASKED_NOTE = 'So your own agent can reach it. You can reopen it to the internet in Settings.'
 export const OFFER_NOTE = 'Recommended, unless you want your agents reachable from chat apps or webhooks today.'
 export const MARK = 'Private: Tailscale only'
 

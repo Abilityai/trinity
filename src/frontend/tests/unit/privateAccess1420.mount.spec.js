@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
  * trinity-enterprise#1420 — the assistant offers to make a self-serve instance
- * private, walks the person through it with a live line per step, and after
+ * private (since #1505 only when the person asks to connect their own agent), walks the person through it with a live line per step, and after
  * closing the instance carries a quiet mark; Settings reopens it.
  *
  * Mounted through the real AssistantWidget, PrivateAccessFlow, PrivateAccessMark
@@ -21,6 +21,7 @@ let leads        // status.leads_setup: a self-serve instance
 let record       // what GET /private-access answers (null → 502)
 let inUse
 let refuse       // path → { status, code, message } the next POST to it is refused with
+let turnCards    // the cards the gateway's next answer carries (ent#1505: it sends the private-access card)
 
 const RECORD = (state, extra = {}) => ({ available: true, state, work: null, invitation: null, proof: null,
   agent_access: state === 'closed', reason: null, updated_at: '2026-11-28T10:00:00+00:00', ...extra })
@@ -53,7 +54,7 @@ vi.mock('@/api', () => {
     if (url === '/api/onboarding/first-run') return { first_run: false, seeded_agents: [], own_agent_count: 1, brain_agent: null, core_agents: [] }
     if (url === '/api/onboarding/brain') return { agent: null, state: 'absent' }
     if (url === '/api/enterprise/assistant/turn' || url === '/api/enterprise/assistant/turn/continue') {
-      return { status: 'final', conversation_id: 'c1', text: 'Thanks.', cards: [], allowance: ALLOWANCE }
+      return { status: 'final', conversation_id: 'c1', text: 'Thanks.', cards: turnCards, allowance: ALLOWANCE }
     }
     if (url === `/api/enterprise/assistant/runs/${OWN}/exec-own-1`) return { status: 'success', ended: true, ok: true }
     if (url === '/api/agents') return [{ name: 'trinity-system', status: 'running', is_system: true }, { name: OWN, status: 'running' }]
@@ -94,12 +95,13 @@ beforeEach(() => {
   record = RECORD('not_asked')
   inUse = []
   refuse = {}
+  turnCards = []
 })
 afterEach(() => {
   vi.useRealTimers()
 })
 
-describe('the offer in the assistant (after the first result, once)', () => {
+describe('the offer in the assistant (when the person asks to connect their own agent, ent#1505)', () => {
   let wrapper
   let store
   const firstResult = async () => {
@@ -110,6 +112,12 @@ describe('the offer in the assistant (after the first result, once)', () => {
     const following = store.followRun('m-run', 'c-run', { path: '/' })
     await vi.runAllTimersAsync()
     await following
+    await flushPromises()
+  }
+  // The person asks; the gateway's answer carries the card (Abilityai/trinity-gateway, offer_private_access).
+  const asksForIt = async (cards = [{ action: 'private-access' }]) => {
+    turnCards = cards
+    await store.send('I want to connect my own agent to this instance', { path: '/' })
     await flushPromises()
   }
   const offerCards = () => wrapper.findAll('[data-testid="assistant-card"]').filter((c) => c.text().includes('Make this instance private'))
@@ -124,55 +132,54 @@ describe('the offer in the assistant (after the first result, once)', () => {
   })
   afterEach(() => wrapper.unmount())
 
-  it('comes after the first result, never before it, with what closing stops', async () => {
+  it('is never offered after the first result: nothing shown, the record not even read', async () => {
+    await firstResult()
     expect(offerCards()).toHaveLength(0)
     expect(reads()).toBe(0)
-    await firstResult()
+    expect(localStorage.getItem(PRIVATE_OFFER_KEY)).toBeNull()
+  })
+
+  it('a person who asks gets the card at once, with what closing stops and no "Recommended"', async () => {
+    await asksForIt()
     expect(offerCards()).toHaveLength(1)
     const card = offerCards()[0]
     expect(card.findAll('[data-testid="private-access-costs"] li')).toHaveLength(3)
     expect(card.text()).toContain('Slack, Telegram and WhatsApp')
+    expect(card.text()).toContain('your own agent')
+    expect(card.text()).not.toContain('Recommended')
+  })
+
+  it('a card that carries anything the model wrote is dropped', async () => {
+    await asksForIt([{ action: 'private-access', url: 'https://elsewhere.example' }])
+    expect(offerCards()).toHaveLength(0)
   })
 
   it('warns first when a chat connection, webhook or public link is in use', async () => {
     inUse = [{ kind: 'chat', count: 1 }, { kind: 'webhooks', count: 2 }]
-    await firstResult()
+    await asksForIt()
     expect(offerCards()[0].get('[data-testid="private-access-in-use"]').text())
       .toBe('In use here now: 1 chat connection and 2 webhooks. They stop working when the public door closes.')
   })
 
-  it('a no is kept, changes nothing, and is not offered again', async () => {
-    await firstResult()
+  it('a no is kept and changes nothing', async () => {
+    await asksForIt()
     await button(offerCards()[0], 'private-access-decline').trigger('click')
     await flushPromises()
     expect(localStorage.getItem(PRIVATE_OFFER_KEY)).toBe('declined')
     expect(calls.filter((c) => c.method === 'post' && c.url.startsWith(BASE))).toEqual([])
     expect(offerCards()[0].find('[data-testid="private-access"]').exists()).toBe(false)
-    store.messages = []
-    await store.offerPrivate()
-    expect(store.messages).toHaveLength(0)
   })
 
-  it('is not offered on an instance that is not self-serve, and nothing is asked', async () => {
-    leads = false
-    await store.loadStatus()
-    await firstResult()
-    expect(offerCards()).toHaveLength(0)
-    expect(reads()).toBe(0)
-  })
-
-  it.each([
-    ['the gateway has no private access', () => { record = { ...RECORD('not_asked'), available: false } }],
-    ['the gateway cannot be read', () => { record = null }],
-    ['it is already on its way', () => { record = RECORD('invited') }],
-  ])('is not offered when %s', async (_, setUp) => {
-    setUp()
-    await firstResult()
-    expect(offerCards()).toHaveLength(0)
+  it('once the door is closed, the same card goes on to connecting their own agent', async () => {
+    await asksForIt()
+    record = RECORD('closed')
+    await usePrivateAccessStore().load()
+    await flushPromises()
+    expect(offerCards()[0].find('[data-testid="private-access-own-agent"]').exists()).toBe(true)
   })
 
   it('the invitation never enters the conversation or anything kept', async () => {
-    await firstResult()
+    await asksForIt()
     await button(offerCards()[0], 'private-access-ask').trigger('click')
     await flushPromises()
     record = RECORD('invited', { invitation: 'ready' })

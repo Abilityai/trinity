@@ -27,7 +27,7 @@ import { useNetworkStore } from './network'
 import { useAuthStore } from './auth'
 import { useFirstRunStore } from './firstRun'
 import { examplesOutOfSight, examplesShownOnRequest, examplesToHide, firstResultSeen, inFirstSession, markFirstResultSeen, resultPath } from '../utils/firstSession'
-import { OFFER_LABEL as PRIVATE_LABEL, OFFER_NOTE as PRIVATE_NOTE, markPrivateOffer, offerable as privateOfferable, privateLine, privateOfferAnswered } from '../utils/privateAccess'
+import { markPrivateOffer, privateLine } from '../utils/privateAccess'
 import { usePrivateAccessStore } from './privateAccess'
 import { BRAIN_SETUP_MESSAGE, brainButton, brainContext, brainLabel, brainLine, brainNote, brainOfferAnswered, chiefWords, markBrainOffer, offerable, readyWords } from '../utils/companyBrain'
 
@@ -869,8 +869,8 @@ export const useAssistantStore = defineStore('assistant', {
       await this.comeBack(line, route)
       // ent#1409: the company brain is offered after the first result, never before it.
       if (firstResult) await this.offerBrain()
-      // ent#1420: and, on a self-serve instance, making it private. Once.
-      if (firstResult) await this.offerPrivate()
+      // ent#1505: making the instance private is never offered here; the assistant shows it when the
+      // person asks to connect their own agent (the gateway's private-access card), and Settings keeps it.
     },
 
     /** ent#1460: the person asked to check again on a run the card could not follow. */
@@ -880,31 +880,6 @@ export const useAssistantStore = defineStore('assistant', {
       Object.assign(entry, { state: 'making', reason: '', progress: '', since: Date.now(), missingSince: 0 })
       this.keep()
       return this.followRun(messageId, cardId, route)
-    },
-
-    /**
-     * ent#1420: offer to make this instance private, once, after the first
-     * result. Only on a self-serve instance whose gateway says it is available
-     * and still public; a "Not now" is kept and it is not offered again here
-     * (Settings always has it). The card holds no state of its own: it shows
-     * the gateway's record, read live.
-     */
-    async offerPrivate() {
-      if (privateOfferAnswered() || !this.status?.leads_setup) return
-      const record = await usePrivateAccessStore().load()
-      if (!privateOfferable(record)) return
-      markPrivateOffer('offered')
-      this.messages.push({
-        id: newId(),
-        role: 'assistant',
-        content: '',
-        cards: [{
-          id: newId(), card: { action: 'private-access' }, label: PRIVATE_LABEL, note: PRIVATE_NOTE,
-          state: 'open', reason: '', progress: '', picked: '', since: Date.now(), fraction: null,
-        }],
-      })
-      if (!this.panelOpen) this.unread += 1
-      this.keep()
     },
 
     /** ent#1420: the person said no to the offer. Kept; the public instance carries on as it is. */
