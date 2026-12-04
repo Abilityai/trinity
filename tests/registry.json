@@ -10695,6 +10695,18 @@
         "unit"
       ],
       "description": "trinity-enterprise#1492: Claude Code skill and command shell lines (!`cmd` and ```! blocks, which run while a skill loads with no PreToolUse/PostToolUse hook) are off on every agent. The root-owned 0444 drop-in managed-settings.d/55-skill-shell.json holds exactly {disableSkillShellExecution: true}, installed by a top-level COPY and chmod; no other shipped managed file sets the key; its path is write-denied by the file policy and path_deny; nothing else in docker/, src/ or config/ names the key; both spawn sites (chat AST, headless executed) pass --settings with the same key once, which holds while a server-managed payload makes the CLI skip the managed files (ent#1176); the only `claude --print` spawns are those two; CLI-pin gate naming the offline re-check."
+    },
+    {
+      "file": "unit/test_ent1480_cancel_pending_retry.py",
+      "feature": "trinity-enterprise#1480",
+      "added": "2026-12-04",
+      "categories": [
+        "unit",
+        "backend",
+        "schedules",
+        "execution"
+      ],
+      "description": "trinity-enterprise#1480: terminate ends a scheduled run waiting on its retry (pending_retry with retry_scheduled_at set) itself, without the agent, so a stopped agent's waiting retry can be ended; the row reads cancelled with retry_scheduled_at cleared. A retry the scheduler already took is left alone, another agent's is the uniform 404. The scheduler re-reads the failed row when the retry trigger fires and runs nothing for a row no longer pending_retry. Removing the service arm or the scheduler check turns a test red."
     }
   ]
 }
