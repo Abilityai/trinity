@@ -68,6 +68,7 @@ from services import (
 )
 from services import execution_attribution  # ent#1105
 from services import schedule_result_email  # ent#1391
+from services import agent_run_state  # #4891
 from services.platform_audit_service import platform_audit_service, AuditEventType
 from utils import request_memo
 from utils.public_url import public_base_url
@@ -935,6 +936,13 @@ async def trigger_schedule(
         current_user, x_source_agent, endpoint=f"/api/agents/{name}/schedules/trigger"
     )
     _source_agent = current_user.agent_name or _resolved_source
+
+    # #4891: a stopped agent is refused here, before the scheduler hop records
+    # a run that would only fail with ConnectError.
+    _stopped = agent_run_state.stopped_refusal(name)
+    if _stopped:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=_stopped.detail,
+                            headers=_stopped.headers)
 
     # #2973: inherit the caller's chain depth; refuse past the max (named 403,
     # main.py) before the try below could turn it into a 500.

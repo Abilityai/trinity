@@ -2715,7 +2715,13 @@ def _map_task_failure(name, result, *, idem):
                 headers=code_headers or _error_code_headers(TaskExecutionErrorCode.CAPACITY),
             )
         elif "timed out" in (result.error or ""):
-            raise ChatDispatchError(504, result.error, headers=code_headers)
+            # #4891: the run exists (failed, transcript kept), so the answer
+            # names it; without the id the caller had no handle to read it by.
+            # Still a plain string with "timed out" in it, as readers expect.
+            _eid = getattr(result, "execution_id", None)
+            _detail = (f"{result.error} (execution {_eid})"
+                       if isinstance(_eid, str) and _eid else result.error)
+            raise ChatDispatchError(504, _detail, headers=code_headers)
         elif getattr(getattr(result, "error_code", None), "value", None) == (
             TaskExecutionErrorCode.MODEL_UNSUPPORTED.value
         ):

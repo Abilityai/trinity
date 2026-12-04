@@ -4973,10 +4973,14 @@ class ExecutionSummary(BaseModel):
     # is that person. Booleans only — the email stays on the server.
     gate_self_approved: bool = False
     gate_self_approved_by_viewer: bool = False
+    # #4891: the short reason of a failed run — its error's first line, at
+    # most 200 characters — so a list of failures reads without one
+    # get_execution_result per row. The full text stays on /executions/{id}.
+    error: Optional[str] = None
 
     # EXCLUDED (large fields - fetch via /executions/{id}):
     # - response: Optional[str]      # Full response text
-    # - error: Optional[str]         # Full error text
+    # - error (full text): only its first line is on the row, above
     # - tool_calls: Optional[str]    # JSON array of tool calls
     # - execution_log: Optional[str] # Full Claude Code transcript
 

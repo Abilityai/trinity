@@ -122,7 +122,7 @@ def _build_agent_summary(name: str, check: Optional[Dict[str, Any]]) -> AgentHea
 
 # #3950: the statuses a reading can assert. Anything else counts as unknown —
 # the same rule `_coerce_status` and `get_health_summary` apply.
-_BUCKETS = ("healthy", "degraded", "unhealthy", "critical")
+_BUCKETS = ("healthy", "degraded", "unhealthy", "critical", "stopped")  # #4891
 _DEFAULT_CHECK_INTERVAL_S = 30
 
 
