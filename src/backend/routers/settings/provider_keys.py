@@ -6,6 +6,7 @@ router right after `credentials` and, like every sibling, BEFORE `generic` —
 `/api-keys/resend` and `/api-keys/gemini` are specific paths the `/{key}`
 catch-all would otherwise swallow (Invariant #4).
 """
+import asyncio
 import logging
 import os
 from urllib.parse import urlparse
@@ -266,7 +267,7 @@ async def test_openrouter_key(
     be answered without the key ever being shown back.
     """
     assert_admin(current_user)
-    key = body.api_key.strip() or settings_service.get_openrouter_api_key()
+    key = body.api_key.strip() or await asyncio.to_thread(settings_service.get_openrouter_api_key)
     if not key:
         return {"valid": False, "error": "No OpenRouter key is stored. Paste one to check it."}
     if any(ch.isspace() for ch in key):
@@ -288,11 +289,11 @@ async def update_opencode_default_model(
     assert_admin(current_user)
     value = (body.model or '').strip()
     if not value:
-        deleted = db.delete_setting(PLATFORM_DEFAULT_MODEL_OPENCODE_KEY)
+        deleted = await asyncio.to_thread(db.delete_setting, PLATFORM_DEFAULT_MODEL_OPENCODE_KEY)
         await _audit_key_change(request, current_user, PLATFORM_DEFAULT_MODEL_OPENCODE_KEY, "delete")
         return {"success": True, "deleted": bool(deleted), "default_model": None}
     validate_runtime_model("opencode", value)
-    db.set_setting(PLATFORM_DEFAULT_MODEL_OPENCODE_KEY, value)
+    await asyncio.to_thread(db.set_setting, PLATFORM_DEFAULT_MODEL_OPENCODE_KEY, value)
     await _audit_key_change(request, current_user, PLATFORM_DEFAULT_MODEL_OPENCODE_KEY, "update")
     return {"success": True, "default_model": value}
 

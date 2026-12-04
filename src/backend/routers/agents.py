@@ -446,8 +446,8 @@ async def list_agent_runtimes(current_user: User = Depends(get_current_user)):
     this instance has it, and which one a create with none named gets
     (trinity-enterprise#1383). No key is returned, masked or otherwise."""
     return {
-        "default": runtime_catalog.get_default_runtime(),
-        "runtimes": runtime_catalog.list_runtimes(),
+        "default": await asyncio.to_thread(runtime_catalog.get_default_runtime),
+        "runtimes": await asyncio.to_thread(runtime_catalog.list_runtimes),
     }
 
 
