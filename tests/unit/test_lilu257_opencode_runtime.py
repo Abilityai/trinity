@@ -50,6 +50,19 @@ from agent_server.models import ExecutionMetadata  # noqa: E402
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture(autouse=True)
+def _an_owners_turn(monkeypatch):
+    """Every turn in this file is the owner's. The runtime asks the platform
+    whose turn it is before it starts the CLI (trinity-enterprise#1384, pinned
+    in `test_ent1384_opencode_turn_scope.py`); with no platform to ask, a test
+    that passes an execution id would be refused."""
+    from agent_server.services import turn_scope
+
+    async def owner(agent, run):
+        return "owner", True, None, None
+    monkeypatch.setattr(turn_scope, "fetch_turn", owner)
+
+
 def _lines(*events) -> list:
     return [json.dumps(e) for e in events]
 
@@ -529,11 +542,11 @@ def test_turn_cleanup_does_not_follow_the_shared_symlink(monkeypatch, tmp_path):
     """The provider tree is SYMLINKED in, so cleanup must unlink, never
     recurse — deleting the seeded tree would make every later cold turn reach
     the npm registry."""
-    shared = tmp_path / "config" / "opencode"
+    shared = tmp_path / "seed"
     (shared / "node_modules" / "pkg").mkdir(parents=True)
     (shared / "node_modules" / "pkg" / "index.js").write_text("x")
     monkeypatch.setattr(opencode_runtime, "_opencode_root", lambda: str(tmp_path))
-    monkeypatch.setattr(opencode_runtime, "_shared_config_dir", lambda: str(shared))
+    monkeypatch.setattr(opencode_runtime, "_SEEDED_PROVIDER_DIR", str(shared))
 
     turn_dir = opencode_runtime._prepare_turn_config("exec-1", None)
     opencode_runtime._cleanup_turn_dir(turn_dir)
@@ -632,9 +645,16 @@ def _install_fake_subprocess(monkeypatch, *, stdout_lines, return_code=0, stderr
 
     monkeypatch.setattr(opencode_runtime, "get_process_registry", lambda: _FakeRegistry())
     monkeypatch.setattr(opencode_runtime, "_capture_pgid", lambda p: 4242)
-    monkeypatch.setattr(
-        opencode_runtime, "_drain_bounded", lambda *a, **k: None
-    )
+
+    def _join_readers(process, *threads, **_):
+        # The real drain waits for the reader threads, so the stand-in must
+        # too: otherwise the exit code is classified before the output has
+        # been parsed, and the turn's own error event is lost (#4870).
+        for thread in threads:
+            if thread is not None:
+                thread.join(timeout=5)
+
+    monkeypatch.setattr(opencode_runtime, "_drain_bounded", _join_readers)
     monkeypatch.setattr(
         opencode_runtime, "_terminate_process_group", lambda *a, **k: None
     )
@@ -932,7 +952,9 @@ def test_read_only_deny_overrides_an_operator_allow(monkeypatch, tmp_path):
     (shared / "opencode.json").write_text(json.dumps({"permission": {"bash": "allow", "webfetch": "ask"}}))
     _read_only(monkeypatch, tmp_path, enabled=True)
     config = _turn_config(monkeypatch, tmp_path)
-    assert config["permission"] == {"bash": "deny", "webfetch": "ask", "edit": "deny"}
+    # trinity-enterprise#1385: the agent-writable shared file is not read at
+    # all now, so neither its allow nor its other entries reach the turn.
+    assert config["permission"] == {"edit": "deny", "bash": "deny"}
 
 
 def test_disallowed_tools_are_mapped_or_surfaced(monkeypatch, tmp_path, caplog):
@@ -1064,6 +1086,37 @@ async def test_unknown_model_error_is_a_400_model_unsupported(monkeypatch, tmp_p
     assert "does-not-exist" in exc.value.detail["message"]
 
 
+@pytest.mark.asyncio
+async def test_a_late_stdout_reader_is_read_before_the_exit_code_is_classified(monkeypatch, tmp_path):
+    """The runtime drains its reader threads before it classifies the exit
+    code, and the fake subprocess has to wait for them as the real drain does.
+    While the fake's drain was a no-op, a stdout reader that started late lost
+    the race: the turn's own error event was not parsed yet, and the test above
+    answered 500 "see agent logs" on a loaded runner (#4870)."""
+    import time
+
+    class _LateStdoutReader(threading.Thread):
+        def __init__(self, *args, target=None, **kwargs):
+            self._late = getattr(target, "__name__", "") == "read_stdout"
+            super().__init__(*args, target=target, **kwargs)
+
+        def run(self):
+            if self._late:
+                time.sleep(0.1)
+            super().run()
+
+    monkeypatch.setattr(threading, "Thread", _LateStdoutReader)
+    runtime = OpenCodeRuntime()
+    _an_ollama_endpoint(monkeypatch)
+    monkeypatch.setattr(runtime, "is_available", lambda: True)
+    monkeypatch.setattr(opencode_runtime, "_opencode_root", lambda: str(tmp_path))
+    _install_fake_subprocess(monkeypatch, stdout_lines=_lines(_OLLAMA_404), return_code=1)
+    with pytest.raises(HTTPException) as exc:
+        await runtime.execute_headless("t", model="ollama/does-not-exist")
+    assert exc.value.status_code == 400
+    assert exc.value.detail["error_code"] == "model_unsupported"
+
+
 @pytest.mark.parametrize(
     "status,message,expected,error_type",
     [
@@ -1178,10 +1231,12 @@ def real_runtime(monkeypatch, tmp_path, fake_model):
     """The real `_execute_opencode` driving the real binary at the fake model."""
     shared = tmp_path / "shared"
     shared.mkdir()
-    (shared / "opencode.json").write_text(json.dumps({"provider": {"fake": {
-        "npm": "@ai-sdk/openai-compatible", "name": "Fake",
-        "options": {"baseURL": f"http://127.0.0.1:{fake_model.server_address[1]}/v1", "apiKey": "x"},
-        "models": {"m": {"name": "m", "tool_call": True}}}}}))
+    # trinity-enterprise#1385: the shared file is not read; a provider is
+    # declared through the container env, as an owner's is.
+    from agent_server.services import execution_env
+    monkeypatch.setitem(execution_env.INITIAL_ENV, "OPENCODE_PROVIDER_FAKE_BASE_URL",
+                        f"http://127.0.0.1:{fake_model.server_address[1]}/v1")
+    monkeypatch.setitem(execution_env.INITIAL_ENV, "OPENCODE_PROVIDER_FAKE_API_KEY", "x")
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setattr(opencode_runtime, "_opencode_root", lambda: str(tmp_path / "root"))
@@ -1356,10 +1411,10 @@ def test_split_slash_command(prompt, expected):
 
 def test_turn_config_carries_the_command_map(monkeypatch, tmp_path):
     monkeypatch.setattr(opencode_runtime, "_opencode_root", lambda: str(tmp_path / "oc"))
-    monkeypatch.setattr(
-        opencode_runtime, "_load_shared_config",
-        lambda: {"command": {"deploy": {"template": "operator's own"}}},
-    )
+    shared = tmp_path / "oc" / "config" / "opencode"
+    shared.mkdir(parents=True)
+    (shared / "opencode.json").write_text(json.dumps({"command": {"deploy": {"template": "operator's own"}}}))
+    monkeypatch.setattr(opencode_runtime, "_shared_config_dir", lambda: str(shared))
     monkeypatch.setattr(opencode_runtime, "apply_mcp_config", lambda config: None)
     turn_dir = opencode_runtime._prepare_turn_config(
         "e-cmd", None, None,
@@ -1368,8 +1423,9 @@ def test_turn_config_carries_the_command_map(monkeypatch, tmp_path):
     with open(f"{turn_dir}/opencode/opencode.json") as fh:
         config = json.load(fh)
     assert config["command"]["self-diagnostic"] == {"template": "x"}
-    # Additive: the operator's declared command keeps its name.
-    assert config["command"]["deploy"] == {"template": "operator's own"}
+    # trinity-enterprise#1385: the agent-writable shared file is not read, so
+    # the mirrored skill is the command.
+    assert config["command"]["deploy"] == {"template": "mirrored"}
 
 
 class _Seen(list):

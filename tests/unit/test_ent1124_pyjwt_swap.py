@@ -368,11 +368,14 @@ def _bad_tokens() -> dict[str, object]:
         "alg_none": _b64u({"alg": "none", "typ": "JWT"}) + "." + _b64u({"sub": "alice", "exp": now + 300}) + ".",
         "other_hmac": pyjwt.encode({"sub": "alice", "exp": now + 300}, SECRET_KEY, algorithm="HS512"),
         "mcp_key_shaped": "trinity_mcp_" + "a" * 43,
+        # #4872: a string that does not encode as UTF-8 (a JSON message can
+        # carry one); the library raises UnicodeEncodeError, not a PyJWTError.
+        "lone_surrogate": "\ud800",
     }
 
 
 BAD_KINDS = ("expired", "wrong_key", "malformed", "two_segments", "empty", "none",
-             "alg_none", "other_hmac", "mcp_key_shaped")
+             "alg_none", "other_hmac", "mcp_key_shaped", "lone_surrogate")
 
 
 def test_the_bad_token_matrix_is_the_one_the_parametrize_reads():
@@ -682,7 +685,7 @@ def test_pyjwt_is_pinned_identically_in_the_image_and_in_ci_and_is_what_runs_her
     dependency — if payments-py ever drops it, that entry goes and this one is
     what keeps the auth library from floating."""
     import importlib.metadata as md
-    image = _pinned(REPO / "docker" / "backend" / "Dockerfile", "pyjwt")
+    image = _pinned(REPO / "src" / "backend" / "requirements.txt", "pyjwt")
     ci = _pinned(REPO / "tests" / "requirements-test.txt", "pyjwt")
     assert image == ci == md.version("pyjwt"), (image, ci, md.version("pyjwt"))
 

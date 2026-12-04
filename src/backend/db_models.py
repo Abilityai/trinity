@@ -1168,6 +1168,9 @@ class AgentHealthStatus(str, Enum):
     UNHEALTHY = "unhealthy"
     CRITICAL = "critical"
     UNKNOWN = "unknown"
+    # #4891: the container was stopped on purpose (exited under a restart
+    # policy that would have brought a crash back). Not an incident.
+    STOPPED = "stopped"
 
 
 class HealthCheckType(str, Enum):
@@ -1185,6 +1188,14 @@ class DockerHealthCheck(BaseModel):
     exit_code: Optional[int] = None
     restart_count: int = 0
     oom_killed: bool = False
+    # #4891: HostConfig.RestartPolicy.Name — tells a deliberate stop from a crash.
+    restart_policy: Optional[str] = None
+    # #4891: State.Error — set when Docker could not start the container (a
+    # failed restart, a `created` container whose start failed). Never a stop.
+    state_error: Optional[str] = None
+    # #4891: a start/restart/recreate is in progress (agent_run_state marker),
+    # so a non-running container is on its way back, not stopped.
+    starting: bool = False
     cpu_percent: Optional[float] = None
     memory_percent: Optional[float] = None
     memory_mb: Optional[float] = None
@@ -1310,6 +1321,7 @@ class FleetHealthSummary(BaseModel):
     unhealthy: int = 0
     critical: int = 0
     unknown: int = 0
+    stopped: int = 0  # #4891
 
 
 class FleetHealthStatus(BaseModel):

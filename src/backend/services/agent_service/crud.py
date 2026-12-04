@@ -19,7 +19,7 @@ from typing import Optional, Union
 import yaml
 from fastapi import HTTPException, Request
 
-from models import AgentConfig, AgentStatus, User
+from models import AgentConfig, AgentCreateStatus, AgentStatus, User
 from db_models import ScheduleCreate
 from database import db
 from services.docker_service import (
@@ -68,6 +68,7 @@ from .fork_to_own import (
     saved_token_needs_a_session,
 )
 from . import snapshot_import
+from . import custom_instructions  # #4890
 from .helpers import validate_base_image, is_claude_runtime, validate_runtime, validate_runtime_model
 from utils.template_runtime import template_runtime
 from .lifecycle import RESTRICTED_CAPABILITIES, FULL_CAPABILITIES
@@ -2544,6 +2545,46 @@ def _apply_memory_ceiling(config: AgentConfig, ceiling: str) -> None:
         config.resources = {**(config.resources or {}), "memory": cap}
 
 
+def _check_custom_instructions(config: AgentConfig) -> None:
+    """#4890: refuse instructions that cannot reach the agent's CLAUDE.md.
+
+    Blank text is treated as none. A `github:` agent that stays git-synced
+    (clone, fork) is refused with a named 422: its CLAUDE.md is a tracked file
+    of the repository, so writing into it would be pushed upstream by an
+    auto-syncing agent or collide with the next pull. A `copy` import has no
+    git tie and takes them like any other workspace; the refusal says that a
+    copy is cut off from the repository, and does not offer it to an
+    ephemeral agent, which cannot be a copy.
+    """
+    text = config.custom_instructions
+    if not isinstance(text, str):
+        return
+    if not text.strip():
+        config.custom_instructions = None
+        return
+    template = config.template
+    if isinstance(template, str) and template.startswith("github:") and config.import_intent != "copy":
+        reason = (
+            "custom_instructions cannot be applied to an agent that stays "
+            "git-synced with its repository: its CLAUDE.md belongs to the "
+            "repository. Put the instructions in the repository's CLAUDE.md"
+        )
+        if config.ephemeral:
+            # A copy import cannot be ephemeral, so offering it here would only
+            # lead to a second refusal.
+            remedy = ", or create the helper without them."
+        else:
+            remedy = (
+                ", or create with import_intent='copy'. A copy takes the "
+                "repository's files once and cuts the agent off from the "
+                "repository for good: it never pulls from it again."
+            )
+        raise HTTPException(
+            status_code=422,
+            detail={"error": reason + remedy, "code": "CUSTOM_INSTRUCTIONS_NOT_APPLICABLE"},
+        )
+
+
 def _stage_config_files(
     config: AgentConfig, template_data: dict,
     github_template_path: Optional[Union[Path, str]]
@@ -3763,12 +3804,19 @@ async def _materialize_agent_files(
     library_skills_assigned_by_agent: Optional[str] = None,
     current_user=None,
     request: Optional[Request] = None,
-) -> None:
+    defer_library_skill_delivery: bool = False,
+) -> bool:
     """Materialize the S4 persistent-state allowlist (#383), the declared
     data_paths (#1169), the declared `plugins:` (#1704) and the declared
     `schedules:` (trinity-enterprise#89) into the agent, reconcile the declared
     `metrics:` into the registry (ent#477), then opt non-source-mode GitHub
-    agents into the auto-sync heartbeat (#389). All are non-fatal."""
+    agents into the auto-sync heartbeat (#389). All are non-fatal.
+
+    #4890: with `defer_library_skill_delivery`, assigned library skills are
+    not delivered from here; the return value is True when a delivery is owed,
+    and the caller starts it (`_spawn_library_skill_delivery`) once the
+    instructions given at creation are in CLAUDE.md."""
+    library_skill_delivery_owed = False
     # S4 (#383): Materialize persistent-state allowlist into the agent.
     # Runtime sync/reset paths read `.trinity/persistent-state.yaml`;
     # template.yaml is only read at creation (10-min cache), so this
@@ -3842,7 +3890,10 @@ async def _materialize_agent_files(
                 current_user=current_user, request=request,
             )
             if assigned:
-                _spawn_library_skill_delivery(config.name)
+                if defer_library_skill_delivery:
+                    library_skill_delivery_owed = True
+                else:
+                    _spawn_library_skill_delivery(config.name)
         except Exception as e:  # noqa: BLE001
             logger.warning(
                 f"[§21.3.4] Failed to assign template library skills to "
@@ -3943,6 +3994,7 @@ async def _materialize_agent_files(
         config, github_repo_for_agent, github_pat_for_agent, fork_upstream_repo
     ):
         git_service.spawn_gitignore_merge_after_clone(config.name)
+    return library_skill_delivery_owed
 
 
 def _rollback_failed_creation(handles: _RollbackHandles) -> None:
@@ -4574,6 +4626,10 @@ async def create_agent_internal(
     if not config.name:
         raise HTTPException(status_code=400, detail="Invalid agent name - must contain at least one alphanumeric character")
 
+    # #4890: instructions given at creation reach CLAUDE.md or the call is
+    # refused here, before any side effect — never a success that drops them.
+    _check_custom_instructions(config)
+
     # trinity-enterprise#591: the template-source bound — the choke point every
     # creation path shares (fork, copy, clone, system-deploy members). Before the
     # ghost pre-gates, which spend a per-parent spawn-rate token.
@@ -4853,7 +4909,7 @@ async def create_agent_internal(
                     # Only after a successful install: a URL to a file that was
                     # never written breaks the image instead of showing initials.
                     _stamp_bundled_avatar(config.name, tr.bundled_avatar_prompt)
-            await _materialize_agent_files(
+            library_skill_delivery_owed = await _materialize_agent_files(
                 config,
                 tr.template_data,
                 tr.github_repo_for_agent,
@@ -4867,8 +4923,10 @@ async def create_agent_internal(
                 library_skills_assigned_by_agent=_library_skills_attribution(current_user),
                 current_user=current_user,
                 request=request,
+                # #4890: the library-skills delivery rewrites CLAUDE.md, so on
+                # a create that carries instructions it starts after them.
+                defer_library_skill_delivery=bool(config.custom_instructions),
             )
-            return agent_status
         except Exception as e:
             _rollback_failed_creation(handles)
             # ent#313: and the container + its name-keyed Redis state, which the
@@ -4884,6 +4942,23 @@ async def create_agent_internal(
                     and e.detail.get("code") == "GITHUB_APP_AGENT_KEY_MISSING"):
                 raise
             raise HTTPException(status_code=500, detail="Failed to create agent. Please try again.")
+        # #4890: after the rollback fence on purpose. The agent exists whatever
+        # happens here, and the answer says plainly whether the instructions
+        # reached CLAUDE.md. The delivery never raises.
+        if config.custom_instructions:
+            verdict = await custom_instructions.deliver_custom_instructions(
+                config.name, config.custom_instructions
+            )
+            # Only this answer carries the verdict: AgentStatus itself has no
+            # such key, so every other payload keeps its shape.
+            agent_status = AgentCreateStatus(
+                **agent_status.model_dump(), custom_instructions_delivery=verdict
+            )
+        # The skill delivery starts only once the instructions are in
+        # CLAUDE.md (validation z9dvuNP3tut); both writes also compare.
+        if library_skill_delivery_owed:
+            _spawn_library_skill_delivery(config.name)
+        return agent_status
     else:
         _release_ephemeral_on_no_docker(handles)
         raise HTTPException(

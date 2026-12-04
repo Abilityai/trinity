@@ -67,7 +67,7 @@ single shared config file would race across the parallel ``/api/task`` path, so
 each turn gets its own ``XDG_CONFIG_HOME`` (the one relocation mechanism that
 was actually measured to work) holding a generated ``opencode.json`` whose
 ``instructions`` names that turn's prompt file. The pre-seeded provider
-``node_modules`` tree is copied in from the shared root (a copy, not a link:
+``node_modules`` tree is copied in from the image's root-owned seed (a copy, not a link:
 ent#819, Abilityai/lilu#627),
 so a cold turn still never reaches the npm registry (finding 2).
 """
@@ -114,7 +114,17 @@ from ._runtime_config import (
 from .activity_tracking import complete_tool_execution, start_tool_execution
 from .agents_md_mirror import refresh_agents_md
 from .error_classifier import _model_rejection_detail
-from .execution_env import build_execution_env
+from .execution_env import build_execution_env, refused_env_names
+from .opencode_authority import (
+    AGENT_FALLBACK_MARKER,
+    check_sources,
+    dumps as _dumps_protected,
+    new_turn_agent_name,
+    shared_config_ignored_keys,
+    top_layer_content,
+    turn_deny_ids,
+    turn_notice,
+)
 from .opencode_mcp import apply_mcp_config
 from .opencode_provider import (
     OpenCodeProviderConfigError,
@@ -125,6 +135,7 @@ from .opencode_provider import (
     require_openrouter_key,
 )
 from .process_registry import get_process_registry
+from . import turn_scope
 from .runtime_adapter import (
     AgentRuntime,
     RuntimeCapabilities,
@@ -138,7 +149,12 @@ from .subprocess_lifecycle import (
 
 logger = logging.getLogger(__name__)
 
+# The name a person reads in a refusal (`turn_scope`).
+RUNTIME_LABEL = "OpenCode"
+
 _AGENT_HOME = "/home/developer"
+#: A root-owned program that does nothing, named where a tool must not start one.
+_NO_PROGRAM = "/bin/false"
 _READ_ONLY_CONFIG = Path(_AGENT_HOME) / ".trinity" / "read-only-config.json"
 # trinity-enterprise#787: root-owned and written by the backend as root. While
 # it exists it decides, whatever the agent-owned copy above says (the agent can
@@ -350,8 +366,9 @@ _BASE_CONFIG: Dict[str, object] = {
 def _load_shared_config() -> Dict[str, object]:
     """The image/startup-generated ``opencode.json``, or the baked defaults.
 
-    Read rather than assumed so an operator's custom-provider block (step 6's
-    Ollama path) survives into the per-turn config. Falls back to the defaults
+    No turn reads it (trinity-enterprise#1385: the file is agent-writable, so a
+    turn starts from ``_BASE_CONFIG`` and names what this file adds); the
+    models listing in ``routers/chat.py`` still does. Falls back to the defaults
     on any read/parse failure — a corrupt config must not take the agent down,
     and the fallback is the SAFE direction (privacy defaults on).
     """
@@ -375,7 +392,11 @@ def _load_shared_config() -> Dict[str, object]:
     return dict(_BASE_CONFIG)
 
 
-_COPY_FROM_SHARED = ("node_modules", "package.json", "package-lock.json", "auth.json")
+# Copied from the root-owned seed in the image, never from the agent-writable
+# shared config dir (trinity-enterprise#1385): the turn dir is one of
+# OpenCode's config directories, so what lands in it is loaded.
+_SEEDED_PROVIDER_DIR = "/opt/trinity/opencode"
+_COPY_FROM_SHARED = ("node_modules", "package.json", "package-lock.json")
 
 
 def _prepare_turn_config(
@@ -385,6 +406,7 @@ def _prepare_turn_config(
     env: Optional[Dict[str, str]] = None,
     disallowed_tools: Optional[List[str]] = None,
     commands: Optional[Dict[str, Dict[str, str]]] = None,
+    read_only: Optional[bool] = None,
 ) -> str:
     """Build this turn's private ``XDG_CONFIG_HOME`` and return its path.
 
@@ -407,11 +429,26 @@ def _prepare_turn_config(
     under the agent home (Abilityai/lilu#627; measured ~21 MB, ~0.5 s/turn).
     """
     turns_root = os.path.join(_opencode_root(), "turns")
-    turn_dir = _ensure_within(turns_root, os.path.join(turns_root, _safe_token(execution_id)))
+    os.makedirs(turns_root, exist_ok=True)
+    # Created fresh on every attempt (trinity-enterprise#1385): this dir is an
+    # OpenCode config directory, so anything already in it would be loaded. A
+    # link planted at this path is removed, never followed, so the path is
+    # checked as written here and resolved only once nothing is left at it.
+    root_real = os.path.realpath(turns_root)
+    planned = os.path.normpath(os.path.join(root_real, _safe_token(execution_id)))
+    if not planned.startswith(root_real + os.sep):
+        raise ValueError(f"turn dir escapes the OpenCode turns root: {planned!r}")
+    if os.path.islink(planned):
+        os.unlink(planned)
+    if os.path.isfile(planned):
+        os.unlink(planned)
+    elif os.path.isdir(planned):
+        shutil.rmtree(planned)
+    turn_dir = _ensure_within(turns_root, planned)
     config_dir = os.path.join(turn_dir, "opencode")
-    os.makedirs(config_dir, exist_ok=True)
+    os.makedirs(config_dir)
 
-    shared = _shared_config_dir()
+    shared = _SEEDED_PROVIDER_DIR
     for name in _COPY_FROM_SHARED:
         source = os.path.join(shared, name)
         target = os.path.join(config_dir, name)
@@ -425,7 +462,9 @@ def _prepare_turn_config(
         except OSError as exc:  # pragma: no cover — defensive
             logger.warning("[OpenCode] could not copy %s into turn config: %s", name, exc)
 
-    config = _load_shared_config()
+    # The baked defaults, never the agent-writable shared file
+    # (trinity-enterprise#1385); what that file adds is named to the owner.
+    config: Dict[str, object] = dict(_BASE_CONFIG)
     if system_prompt:
         prompt_file = os.path.join(config_dir, "trinity-instructions.md")
         with open(prompt_file, "w", encoding="utf-8") as fh:
@@ -466,11 +505,13 @@ def _prepare_turn_config(
     # platform list every Claude spawn passes as `--disallowedTools`.
     if disallowed_tools is None:
         disallowed_tools = merged_disallowed_tools(_load_guardrails())
-    apply_tool_policy(config, read_only=_is_read_only(), disallowed_tools=disallowed_tools)
+    if read_only is None:
+        read_only = _is_read_only()
+    apply_tool_policy(config, read_only=read_only, disallowed_tools=disallowed_tools)
 
     config_path = os.path.join(config_dir, "opencode.json")
     with open(config_path, "w", encoding="utf-8") as fh:
-        json.dump(config, fh, indent=2)
+        fh.write(_dumps_protected(config, indent=2))
     # The config now carries the Trinity MCP bearer token, so it gets the same
     # 0600 the agent's `.mcp.json` has. Best-effort: a chmod failure on an
     # exotic filesystem must not fail the turn, and the turn dir itself is
@@ -675,8 +716,10 @@ def images_deliverable(
 def _safe_token(execution_id: str) -> str:
     """Filesystem-safe token. ``execution_id`` is system-generated today, but a
     path is never built from it unguarded (the Codex ``_safe_result_token``
-    precedent): reduce to a basename and a conservative charset so a '/' or
-    '..' cannot escape the turn root."""
+    precedent): reduce to a basename and a conservative charset so a '/'
+    cannot reach past one path segment. The token can still be ``.`` or
+    ``..``, which name the turns root or its parent; the containment check in
+    ``_prepare_turn_config`` refuses those before anything is removed."""
     token = re.sub(r"[^A-Za-z0-9_.-]", "_", os.path.basename(execution_id or ""))
     return token or "opencode"
 
@@ -684,8 +727,9 @@ def _safe_token(execution_id: str) -> str:
 def _ensure_within(base: str, path: str) -> str:
     """Resolve ``path`` and confirm it stays strictly inside ``base``; raise
     otherwise. Defense-in-depth at the turn root, the Codex ``_ensure_within``
-    precedent (CSO #1187 finding 2): ``_safe_token`` already leaves nothing
-    that can traverse, so this never trips in practice, but anchoring a
+    precedent (CSO #1187 finding 2): ``_safe_token`` leaves only ``.`` and
+    ``..`` able to step out of one segment, and the check before any removal
+    refuses those, so this never trips in practice, but anchoring a
     realpath containment check where the per-turn tree is rooted keeps the
     property local to the code that derives a path from ``execution_id`` —
     and is the normalise-then-``startswith`` shape static analysis recognises."""
@@ -1283,8 +1327,11 @@ class OpenCodeRuntime(AgentRuntime):
         directory: Optional[str],
         command: Optional[str] = None,
         files: Optional[List[str]] = None,
+        agent: Optional[str] = None,
     ) -> List[str]:
         cmd = ["opencode", "run", "--format", "json", "--auto"]
+        if agent:
+            cmd += ["--agent", agent]
         if model:
             cmd += ["-m", model]
         if session_id:
@@ -1333,14 +1380,27 @@ class OpenCodeRuntime(AgentRuntime):
             "OPENCODE_DISABLE_AUTOUPDATE": "1",
             "OPENCODE_DISABLE_LSP_DOWNLOAD": "1",
             "OPENCODE_DISABLE_DEFAULT_PLUGINS": "1",
+            # trinity-enterprise#1385: every turn takes the model catalog built
+            # into the pinned OpenCode.
+            "OPENCODE_MODELS_PATH": os.devnull,
+            "OPENCODE_DISABLE_MODELS_FETCH": "1",
         })
-        shared_config = _load_shared_config()
-        require_ollama_base_url(model, env=env, config=shared_config)
+        # trinity-enterprise#1385: read once per attempt, so the per-turn file,
+        # the env and the top layer cannot disagree if it is toggled mid-turn.
+        read_only = _is_read_only()
+        disallowed_tools = merged_disallowed_tools(_load_guardrails())
+        ignored = turn_notice(
+            refused_env_names(),
+            shared_config_ignored_keys(os.path.join(_shared_config_dir(), "opencode.json")),
+        )
+        if ignored:
+            logger.warning("[OpenCode] %s execution_id=%s", ignored, execution_id)
+        require_ollama_base_url(model, env=env)
         # `openrouter/…` with no key anywhere is refused by name here — never
         # left for OpenCode to answer with an opaque ref, and never run on
         # another provider's credentials.
         require_openrouter_key(
-            model, env=env, config=shared_config,
+            model, env=env,
             auth_path=os.path.join(_shared_config_dir(), "auth.json"),
         )
 
@@ -1362,9 +1422,37 @@ class OpenCodeRuntime(AgentRuntime):
                 return f"Unknown command: /{slash[0]}", [], metadata, [], session_id
             command_name, prompt = slash
 
+        # trinity-enterprise#1385: refuse, before anything starts, a turn whose
+        # agent-writable sources hold what no later config layer can override.
+        deny_ids = turn_deny_ids(read_only, map_disallowed_to_opencode(disallowed_tools)[0])
+        if deny_ids:
+            # OpenCode installs packages into its config folders as it starts.
+            # On a turn that denies a tool, none of them comes from git.
+            for name in [key for key in env if key.lower() == "npm_config_git"]:
+                del env[name]
+            env["npm_config_git"] = _NO_PROGRAM
+        if "bash" in deny_ids:
+            # While the shell is denied, no git call OpenCode makes reaches a
+            # remote: these override every git config scope.
+            env["GIT_ALLOW_PROTOCOL"] = "none"
+            env["GIT_NO_LAZY_FETCH"] = "1"
+        check_sources(
+            env,
+            home=_AGENT_HOME,
+            session_id=session_id,
+            command_name=command_name,
+            command_template=(commands.get(command_name) or {}).get("template") if command_name else None,
+            command_args=prompt if command_name else None,
+            bash_denied="bash" in deny_ids,
+            read_denied="read" in deny_ids,
+            webfetch_denied="webfetch" in deny_ids,
+            platform_commands=commands,
+        )
+
         refresh_agents_md()  # Abilityai/lilu#627: identity tracks CLAUDE.md per turn
         turn_dir = _prepare_turn_config(
-            execution_id, system_prompt, model, env=env, commands=commands
+            execution_id, system_prompt, model, env=env, commands=commands,
+            disallowed_tools=disallowed_tools, read_only=read_only,
         )
         env["XDG_CONFIG_HOME"] = turn_dir
         # B1 (review of the first OpenCode PR): the per-turn global config is
@@ -1374,7 +1462,7 @@ class OpenCodeRuntime(AgentRuntime):
         # the share kill switch (no session upload, whatever any config says)
         # and, in read-only mode, the deny set as `OPENCODE_PERMISSION`.
         env["OPENCODE_DISABLE_SHARE"] = "1"
-        if _is_read_only():
+        if read_only:
             env["OPENCODE_PERMISSION"] = json.dumps(
                 {tool_id: "deny" for tool_id in _READ_ONLY_PERMISSION_DENIES}
             )
@@ -1387,6 +1475,19 @@ class OpenCodeRuntime(AgentRuntime):
                 turn_config = json.load(fh)
         except (OSError, json.JSONDecodeError):
             turn_config = None
+        # trinity-enterprise#1385: the layer every OpenCode config file loses
+        # to, set after `build_execution_env` so no `.env` value survives, and
+        # this attempt's own primary agent, which carries the turn's denies.
+        turn_agent = new_turn_agent_name()
+        env["OPENCODE_CONFIG_CONTENT"] = top_layer_content(
+            turn_agent=turn_agent,
+            model=model or self.get_default_model(),
+            provider_config=(turn_config or {}).get("provider"),
+            deny_ids=deny_ids,
+            commands=commands,
+            command_name=command_name,
+            env=env,
+        )
         # Abilityai/lilu#660: an image the provider cannot receive is NOT
         # passed and the turn is NOT silently text-only — the model is told,
         # and the caller gets a warning plus a prepended sentence.
@@ -1408,7 +1509,7 @@ class OpenCodeRuntime(AgentRuntime):
         image_paths = _write_image_attachments(turn_dir, images)
         cmd = self._build_command(
             model=model, session_id=session_id, directory=_AGENT_HOME,
-            command=command_name, files=image_paths,
+            command=command_name, files=image_paths, agent=turn_agent,
         )
         # The message goes on STDIN, never argv (#3838, the same fix dev made
         # for Claude, Gemini and Codex): Linux refuses one argv element over
@@ -1434,7 +1535,7 @@ class OpenCodeRuntime(AgentRuntime):
         registry = get_process_registry()
         logger.info(
             "[OpenCode] run model=%s session=%s read_only=%s execution_id=%s",
-            model or "(default)", bool(session_id), _is_read_only(), execution_id,
+            model or "(default)", bool(session_id), read_only, execution_id,
         )
 
         # stdin=PIPE: the message is written there and stdin is closed, so
@@ -1480,6 +1581,10 @@ class OpenCodeRuntime(AgentRuntime):
         # Set by the reader when a `step_start` beyond `max_turns` arrives;
         # acted on by the watchdog, which owns killing the group.
         turn_limit_hit = threading.Event()
+        # Set when OpenCode says `--agent` did not resolve and it would run its
+        # default agent, which carries none of this turn's denies
+        # (trinity-enterprise#1385). The group is ended at once.
+        agent_fallback = threading.Event()
 
         def read_stdout() -> None:
             try:
@@ -1521,6 +1626,12 @@ class OpenCodeRuntime(AgentRuntime):
                     if not line:
                         break
                     stderr_lines.append(line)
+                    if AGENT_FALLBACK_MARKER in line and not agent_fallback.is_set():
+                        agent_fallback.set()
+                        _terminate_process_group(
+                            process, graceful_timeout=0, pgid=process_pgid,
+                            execution_tag=execution_id,
+                        )
             except Exception as exc:  # noqa: BLE001
                 logger.error("[OpenCode] error reading stderr: %s", exc)
 
@@ -1662,6 +1773,16 @@ class OpenCodeRuntime(AgentRuntime):
                     detail=f"OpenCode execution timed out after {timeout_seconds} seconds",
                 )
 
+            if agent_fallback.is_set():
+                logger.error("[OpenCode] turn agent did not resolve; turn ended (execution_id=%s)", execution_id)
+                raise HTTPException(
+                    status_code=500,
+                    detail=(
+                        "OpenCode did not start this turn under Trinity's turn agent, "
+                        "which carries the turn's tool limits, so the turn was stopped."
+                    ),
+                )
+
             if return_code != 0:
                 status_code, detail = classify_opencode_failure(
                     return_code, stderr_output, metadata,
@@ -1691,6 +1812,18 @@ class OpenCodeRuntime(AgentRuntime):
                 metadata.warnings.append(images_note)
                 response_text = f"{images_note}\n\n{response_text}"
             metadata.status = "success"
+            if ignored:
+                # trinity-enterprise#1385: names only, first in the transcript
+                # the backend stores for this execution.
+                raw_messages.insert(0, {"type": "trinity_notice", "text": ignored})
+                state.execution_log.insert(0, ExecutionLogEntry(
+                    id=f"trinity-notice-{execution_id}",
+                    type="notice",
+                    tool="trinity",
+                    output=ignored,
+                    success=True,
+                    timestamp=datetime.now().isoformat(),
+                ))
             logger.info(
                 "[OpenCode] done execution_id=%s outcome=%s cost=$%s tokens=%s/%s "
                 "(input summed over steps=%s, reasoning=%s added to output, "
@@ -1815,6 +1948,11 @@ class OpenCodeRuntime(AgentRuntime):
                 status_code=503,
                 detail="OpenCode CLI is not available in this container",
             )
+        # ent#1384: nothing here holds a shared person's turn to that person's
+        # reach, so it is refused before the CLI starts, as on Gemini CLI and
+        # Codex (ent#926). The turn's tool policy (`apply_tool_policy`) is the
+        # agent's read-only mode and guardrails, not a per-person fence.
+        await turn_scope.require_owner_tier(RUNTIME_LABEL, execution_id)
 
         guardrails = _load_guardrails()
         timeout_seconds = int(
@@ -1929,9 +2067,6 @@ class OpenCodeRuntime(AgentRuntime):
             agent_state.opencode_chat_session_model = effective_model
             agent_state.session_started = True
 
-        if metadata.cost_usd:
-            agent_state.session_total_cost += metadata.cost_usd
-        agent_state.session_total_output_tokens += metadata.output_tokens
         if metadata.input_tokens > agent_state.session_context_tokens:
             agent_state.session_context_tokens = metadata.input_tokens
         agent_state.session_context_window = metadata.context_window
@@ -1970,6 +2105,11 @@ class OpenCodeRuntime(AgentRuntime):
                 status_code=503,
                 detail="OpenCode CLI is not available in this container",
             )
+        # ent#1384: nothing here holds a shared person's turn to that person's
+        # reach, so it is refused before the CLI starts, as on Gemini CLI and
+        # Codex (ent#926). The turn's tool policy (`apply_tool_policy`) is the
+        # agent's read-only mode and guardrails, not a per-person fence.
+        await turn_scope.require_owner_tier(RUNTIME_LABEL, execution_id)
         if allowed_tools:
             logger.info(
                 "[OpenCode] allowed_tools=%s requested; per-tool gating lands in "

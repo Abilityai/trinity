@@ -10,6 +10,7 @@
 - **Status**: ✅ Implemented (2025-11-28)
 - **Description**: Cron-based automation with APScheduler
 - **Key Features**: Schedule CRUD, timezone support, execution history, manual trigger
+- **One run at a time, one name per agent (#4892)**: a manual or webhook trigger while a run of the schedule is starting or in flight (`running`/`queued`) starts nothing and answers `already_running` with that run's `execution_id`; a schedule whose name (trimmed, case-insensitive) another live schedule of the same agent already has is refused on create and on a rename that changes the name with 409 `schedule_name_taken`, naming the existing one (saving a pre-existing duplicate with its name unchanged still works); a cron fire while a manual run of the schedule is in flight is recorded as skipped, naming that run
 - **Run tier**: what tier a schedule's runs get, and why, is shown on every schedule read: `requirements/auth.md` §2.12.1 (#4281)
 - **Flow**: `docs/memory/feature-flows/scheduling.md`
 

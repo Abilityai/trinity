@@ -138,6 +138,12 @@ class WorkspaceAsk(BaseModel):
     # The same field carries `{"kind": "operators", "reason": …}` on a
     # `WorkspaceAskNotice`; ent#1135's room line reads it in this shape.
     destination: Optional[Dict[str, str]] = None
+    # trinity-enterprise#1437: what THIS viewer's answer will do, for the
+    # agent's owner or an admin signed in with their platform account only —
+    # `{"code": "approver", "option", "source", "reply"}` (the option that runs
+    # the proposal with owner-level access), `{"code": "limited", "reason"}` or
+    # `{"code": "no_wake"}`; None for everyone else and every ended ask.
+    approval_run: Optional[Dict[str, Any]] = None
 
 
 class WorkspaceAskNotice(BaseModel):

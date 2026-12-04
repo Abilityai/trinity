@@ -11,6 +11,8 @@ agent: the hook identifies the turn by `TRINITY_EXECUTION_ID` in the claude
 process's launch environment, which the agent cannot change once it is running.
 The agent key's own reads start from the ledger instead (`running_share_people`,
 trinity-enterprise#875), so a header it omits or forges can only narrow them.
+One read is decided from the header, by id only: the acting turn's own row and
+the runs it started (`dependencies.acting_turn_reach`, #4173).
 
   owner    the person is the agent's owner or an admin, or the turn was started
            by something set up at owner tier (a schedule rates as its creator)
@@ -89,6 +91,14 @@ was pruned, or is another agent's) rates a shared person with nobody behind it:
 no shell, no reads. A row with no link is rated as before. A delegated callee
 row also records its caller's turn (the turn its wake continues), but only a
 continuation trigger follows the link: a callee is rated by the delegation rule.
+
+An approval is not a continuation (trinity-enterprise#1437). When the agent's
+owner or an admin approves an action the agent proposed in a turn that cannot run
+it, the platform dispatches `approved_action`: a new turn whose row names the
+approver (`source_user_id`) and no link, so it is rated by `_person_tier` as
+theirs, like a turn they start. Nothing here rates a continuation above its
+origin. `owner_tier_person` is the approver check; the rule lives in
+`services/approver_run_service.py`.
 
 What tier a schedule's runs get, and why, has one home: `schedule_run_tier`
 (#4281). `turn_actor` reads its tier half, so the turn's rating and every
@@ -735,6 +745,23 @@ def person_may_continue(db, agent_name: str, origin_execution_id: str,
         return mine == turn_actor(db, agent_name, origin_execution_id)
     except Exception:  # noqa: BLE001 - fail closed: an unreadable answer lifts nobody
         return False
+
+
+def owner_tier_person(db, agent_name: str, user_id) -> Optional[int]:
+    """`user_id` as an int when that person rates at owner tier on `agent_name`
+    now — the agent's owner or an admin, not a provider's `member` — and their
+    account is active; else None (trinity-enterprise#1437: whose approval may
+    run as their own turn). A deleted, suspended or unreadable account is None."""
+    person = _int_or_none(user_id)
+    if person is None:
+        return None
+    try:
+        user = db.get_user_by_id(person)
+        if not user or user.get("suspended_at"):
+            return None
+        return person if _person_tier(db, person, agent_name) == (OWNER, None, None) else None
+    except Exception:  # noqa: BLE001 - fail closed: an unreadable answer lifts nobody
+        return None
 
 
 def turn_actor(db, agent_name: str, execution_id: Optional[str] = None, *,

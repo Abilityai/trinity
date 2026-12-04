@@ -76,7 +76,9 @@ def call(client, world, who, method, path="", **kw):
 
 
 def created(client, world, who, **extra):
-    resp = call(client, world, who, "POST", json={**BODY, **extra})
+    # #4892: one live schedule per name on an agent, so each create gets its own.
+    body = {**BODY, "name": f"brief-{uuid.uuid4().hex[:8]}", **extra}
+    resp = call(client, world, who, "POST", json=body)
     assert resp.status_code == 201, resp.text
     return resp.json()
 
@@ -198,7 +200,7 @@ def test_update_enable_and_disable_answer_the_rating(client, world):
 
 # ---- a schedule that could never run is not switched on ----------------------------------
 
-@pytest.mark.parametrize("runtime", ["gemini-cli", "codex"])
+@pytest.mark.parametrize("runtime", ["gemini-cli", "codex", "opencode"])
 def test_a_share_holders_schedule_is_refused_on_a_runtime_that_cannot_run_it(client, world, monkeypatch, runtime):
     on_runtime(monkeypatch, runtime)
     before = len(db.list_agent_schedules(world.agent))
@@ -210,7 +212,7 @@ def test_a_share_holders_schedule_is_refused_on_a_runtime_that_cannot_run_it(cli
     assert len(db.list_agent_schedules(world.agent)) == before
 
 
-@pytest.mark.parametrize("runtime", ["gemini-cli", "codex"])
+@pytest.mark.parametrize("runtime", ["gemini-cli", "codex", "opencode"])
 def test_turning_one_on_is_refused_there_too(client, world, monkeypatch, runtime):
     sid = created(client, world, "mate", enabled=False)["id"]
     on_runtime(monkeypatch, runtime)

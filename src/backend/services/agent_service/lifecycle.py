@@ -31,6 +31,7 @@ from services.agent_service.helpers import validate_base_image
 from services.agent_runtime_state import clear_agent_breakers
 from services.agent_ssh_binding import agent_ssh_port_binding, raise_for_ssh_bind_failure
 from services.settings_service import apply_opencode_provider_env, get_anthropic_api_key, get_github_pat, get_agent_full_capabilities, get_agent_default_resources
+from services import agent_run_state  # #4891
 from services import skill_packaging
 from services.skill_service import skill_service
 from .helpers import check_shared_folder_mounts_match, check_api_key_env_matches, check_github_pat_env_matches, check_resource_limits_match, check_full_capabilities_match, check_guardrails_env_matches, check_agent_auth_token_env_matches, check_agent_name_env_matches, check_pull_mode_env_matches, check_agent_mcp_key_matches, check_base_image_matches, is_claude_runtime, is_system_agent_name
@@ -379,6 +380,7 @@ def _refuse_key_mint(reason: str) -> None:
     )
 
 
+@agent_run_state.marks_starting  # #4891: never read as stopped mid-start
 async def start_agent_internal(agent_name: str, *, allow_key_mint: bool = True) -> dict:
     """
     Internal function to start an agent.
@@ -757,6 +759,7 @@ async def start_agent_internal(agent_name: str, *, allow_key_mint: bool = True) 
     }
 
 
+@agent_run_state.marks_starting  # #4891: never read as stopped mid-start
 async def restart_agent_internal(agent_name: str, *, stop_timeout: int = 30) -> dict:
     """The canonical cold restart: explicit stop, then the full start path (#1860).
 
@@ -1089,6 +1092,7 @@ def _apply_git_env_from_db(
         env_vars.pop("TRINITY_GIT_BASE_URL", None)
 
 
+@agent_run_state.marks_starting  # #4891: never read as stopped mid-start
 async def recreate_container_with_updated_config(
     agent_name: str,
     old_container,
@@ -1783,6 +1787,7 @@ async def _read_template_yaml_from_volume(agent_name: str) -> dict:
         return {}
 
 
+@agent_run_state.marks_starting  # #4891: never read as stopped mid-start
 async def recreate_missing_container(agent_name: str):
     """Rebuild a container for an existing agent that has **no** container —
     the soft-delete recovery gap (#1559).

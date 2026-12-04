@@ -227,7 +227,10 @@ class TestTheMachineView:
         # and never PII; the agent reads it on its own readback, not this view.
         # trinity-enterprise#980: and `addressed`, who a platform-raised approval
         # waits on and whether this person may decide it (None on any other row).
-        assert set(row) == MACHINE_ROW_KEYS | WITHHELD | {"decided_by_options", "gate", "agent_ending", "addressed"}
+        # trinity-enterprise#1437: and `approval_run`, what THIS person's answer
+        # will do (None unless they are the agent's owner or an admin).
+        assert set(row) == MACHINE_ROW_KEYS | WITHHELD | {"decided_by_options", "gate", "agent_ending",
+                                                          "addressed", "approval_run"}
         assert row["gate"] is None
         assert row["agent_ending"] is None
         assert row["addressed"] is None
@@ -919,7 +922,16 @@ _PROMPT = "services/platform_prompt_service.py"
 _GATE = "services/skill_gate_service.py"
 _STALL = "services/queue_stall_service.py"
 _ORS = "services/operator_resume_service.py"
+_ARS = "services/approver_run_service.py"
 _ROW_READERS = {
+    (_ORS, "_carried_by"): (
+        "internal", "trinity-enterprise#1437: the answers a turn that LISTED them may mark woken; "
+                    "read to decide whether an approval still owes its own run — only request "
+                    "ids leave"),
+    (_ARS, "_report_plan"): (
+        "internal", "trinity-enterprise#1437: the ask an approval's run belongs to, read to check "
+                    "who approved it and where its reply goes; what is posted is the RUN's reply "
+                    "to the person who asked, never a field of the row"),
     (_ORS, "redispatch_pending_wakes"): (
         "agent", "abilityai/trinity-enterprise#1108 AC #4: the agent's own answered asks whose wake "
                  "is still owed, each handed to `maybe_dispatch_resume` — the ent#329 frame reaches "
@@ -1040,6 +1052,10 @@ _ROW_READERS = {
         "agent", "the agent's own pending asks for its prompt: reserved prefixes excluded in SQL"),
     ("services/seat_decision_service.py", "_request_belongs_to_agent"): (
         "internal", "a boolean: the request names a row of this agent"),
+    (_GATE, "_approver_of"): (
+        "internal", "trinity-enterprise#1437: the gate ask's answer, read to decide whether the "
+                    "approval runs as its approver's own turn (the response and the approver's "
+                    "account id); nothing of the row reaches the run or any reader"),
     (_GATE, "_decider_of"): (
         "internal", "who ended a gate ask, for the gate's own record; an agent's notice never names them"),
     (_GATE, "_pending_from_record"): ("internal", "a gate ask's deadline only"),

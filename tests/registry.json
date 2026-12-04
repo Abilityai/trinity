@@ -1,6 +1,49 @@
 {
   "test_files": [
     {
+      "file": "unit/test_ent1384_opencode_turn_scope.py",
+      "feature": "abilityai/trinity-enterprise#1384",
+      "added": "2026-11-26",
+      "categories": [
+        "agent",
+        "security"
+      ],
+      "description": "An OpenCode agent refuses a turn it cannot hold to a shared person's reach, before the CLI starts, as Gemini CLI and Codex do (ent#926). OpenCodeRuntime.execute and execute_headless call turn_scope.require_owner_tier: a shared person's turn, a turn the platform cannot place, a limited visitor and a schedule rated below the owner are refused with 403 turn_refused naming OpenCode (the schedule one by its name); no answer is a 502; the owner, a member, a delegated turn and an allowed visitor reach the spawn; a call with no execution id asks nobody. The isolated-session chat branch is covered. AST scans: every call of a runtime's execute / execute_headless in the agent server passes execution_id (four sites: sync chat, task push, pull claim, result callback); nothing outside opencode_runtime reaches its private spawn methods; every runtime module the factory imports calls the gate as a top-level statement of both entry points before anything is awaited, or is listed in HELD_ANOTHER_WAY (Claude Code, the hook). The scan is checked against a runtime that does not ask, one that asks late, one missing an entry point, and a factory with a fifth runtime."
+    },
+    {
+      "file": "unit/test_4408_shutdown_keeps_live_turn.py",
+      "feature": "#4408",
+      "added": "2026-11-27",
+      "categories": [
+        "backend",
+        "reliability",
+        "unit"
+      ],
+      "description": "#4408: settle_cancelled_dispatch leaves a row carrying a dispatch marker running and writes nothing, fails a row that never reached the agent and closes its activity only when the write won, never touches a terminal row and never raises; the real execute_task cancelled during the agent call writes no terminal, cancelled before the dispatch marker writes FAILED, and still releases the slot; the internal background wrapper follows the same rule; an AST scan keeps both cancellation handlers on the one writer."
+    },
+    {
+      "file": "unit/test_4408_scheduler_retry_of_shutdown_failure.py",
+      "feature": "#4408",
+      "added": "2026-11-27",
+      "categories": [
+        "scheduler",
+        "reliability",
+        "unit"
+      ],
+      "description": "#4408: with the scheduler's real retry decision and poll loop over SQLite, a run failed with the backend-shutdown error is retried (the suspected interaction, confirmed), and a run left running is not retried and is followed to its real terminal."
+    },
+    {
+      "file": "unit/test_4173_turn_reads_own_runs.py",
+      "feature": "#4173",
+      "added": "2026-11-27",
+      "categories": [
+        "backend",
+        "security",
+        "unit"
+      ],
+      "description": "#4173: through the real schedules, chat and fan-out routers, the real get_current_user, a real agent key and real execution rows on SQLite: an agent key acting in a running turn for a visitor, a shared person, a Workspace or a room participant reads by id that turn's own row and the runs it started (detail, log, the stream fence, the fan-out batch), also on an agent the person cannot open, and a wake reads the runs of the turn it continues; an owner turn's id, a finished, foreign or missing id, the link without the source agent, another running share turn's runs, a continuation with NO_SINGLE_ORIGIN or an unfollowable root, and a wake of the owner's turn that rates share only by failing closed, open nothing; lists and terminate keep their rule; a granted read keeps the narrowed-read marker and is logged; a hidden row, a near-miss and a missing id answer the same status, body, headers and query count; the fan-out SQL arm needs a scope and a link, through the database facade; an AST guard holds the callers to the four by-id readers. Gate 1 ruling (2026-11-30): the id opens something only while every running share turn on the agent is the same person's (turns with no person count as one group), so a turn that names another person's turn reads nothing and two people's overlapping turns read nothing by id; one person's two turns still read; a wake never reads the row of the turn it continues (own is the acting id, never the link). Reverting the person check turns 8 red."
+    },
+    {
       "file": "unit/test_4723_github_template_runtime.py",
       "feature": "#4723",
       "added": "2026-11-30",
@@ -6919,7 +6962,8 @@
         "dependencies",
         "payments"
       ],
-      "description": "payments-py pin parity + import smoke (ent#679 checkpoint A), the #1891 shape applied to a dependency: docker/backend/Dockerfile and tests/requirements-test.txt must pin payments-py EXACTLY and EQUALLY (a floor in the test requirements is how CI came to exercise 1.18.0 against a 1.2.1 image, trinity-enterprise#763), the pin must be >= 1.18 (below it the in-band A2A metadata rail does not exist), the installed version must equal the pin, every unconditional runtime requirement of payments-py must be constrained in the image (`requests` the one reasoned pre-existing exemption) and the 13 explicitly pinned transitives must equal what the venv resolved; plus the import smoke that is the real point — `payments_py.payments` imports the a2a package at module load, so one unimportable transitive flips NEVERMINED_AVAILABLE to False and both payment doors answer 501 with a green build and no error anywhere but a WARNING. Also pins the facilitator call signatures Trinity passes positionally. No Docker, no network."
+      "description": "payments-py pin parity + import smoke (ent#679 checkpoint A), the #1891 shape applied to a dependency: the backend image manifest (src/backend/requirements.txt, which docker/backend/Dockerfile installs; trinity-enterprise#1124) and tests/requirements-test.txt must pin payments-py EXACTLY and EQUALLY (a floor in the test requirements is how CI came to exercise 1.18.0 against a 1.2.1 image, trinity-enterprise#763), the pin must be >= 1.18 (below it the in-band A2A metadata rail does not exist), the installed version must equal the pin, every unconditional runtime requirement of payments-py must be constrained in the image (`requests` the one reasoned pre-existing exemption) and the 13 explicitly pinned transitives must equal what the venv resolved; plus the import smoke that is the real point — `payments_py.payments` imports the a2a package at module load, so one unimportable transitive flips NEVERMINED_AVAILABLE to False and both payment doors answer 501 with a green build and no error anywhere but a WARNING. Also pins the facilitator call signatures Trinity passes positionally. No Docker, no network.",
+      "updated": "2026-11-29"
     },
     {
       "file": "unit/test_ent679_payer_owns_execution.py",
@@ -9785,6 +9829,39 @@
       "description": "ent#1225: caller_wake, operator_response, operator_ending and skill_gate rows name the turn they continue (continues_execution_id) and are rated exactly as it: owner, shared person, visitor, delegated. Only a running turn of the same agent is recorded; an agent-written context key is stripped; a link that cannot be followed, or one ending over asks from different turns, fails closed to (share, person, None). An answer or ending wake follows the link only when the answerer or canceller is owner tier or the asking turn's own person; a shared person ending the owner's ask fails closed (real ask_service.answer/cancel and wake filer). The pull claim carries the link for auto-memory. Real /task and /chat admission, real maybe_wake_caller, maybe_dispatch_resume/maybe_dispatch_ending, raise_ask, the gate notice, the ledger and acting_turn_user_id on a real DB."
     },
     {
+      "file": "unit/test_ent1437_approver_run.py",
+      "feature": "trinity-enterprise#1437",
+      "added": "2026-11-30",
+      "categories": [
+        "unit",
+        "backend",
+        "security"
+      ],
+      "description": "ent#1437: the owner's or an admin's approval of an agent's ask raised in a turn whose wake has no shell (a shared person's Workspace turn, a visitor with the visitor shell off, any ask answered from the approver's discussion chat) runs as approved_action: a new turn ar-<ask id> recorded as the approver (source_user_id, no link, no stamp), rated owner with the shell, told only the proposal, the first option and the note; its reply is posted to the requester's Workspace thread or Chat tab thread and the discussion chat from the terminal fan-out (never to another person's thread, never to a requester who lost the agent). No lift for a shared answerer, a later option, Something else, no or non-plain proposal, a refusal or markup first option, a diverged card, an answer with no account id, a suspended or demoted approver, an owner-tier origin, an unreadable origin; once by primary key across re-offers, never retried, a lapse after 24 h; a share-tier carried wake keeps it owed. Receipt approval_run/approval_run_reason, the Operations and Workspace card notice, the answered_via and run_as audit fields, auto-memory off and the trigger wiring. Real raise_ask/answer/wake filer/maybe_dispatch_resume/redispatch, idempotency table and terminal side effects on a real DB."
+    },
+    {
+      "file": "unit/test_ent1437_gate_lift.py",
+      "feature": "trinity-enterprise#1437",
+      "added": "2026-11-30",
+      "categories": [
+        "unit",
+        "backend",
+        "security"
+      ],
+      "description": "ent#1437 G1: the owner's or an admin's APPROVE (recorded by account) of a gated request that, replayed as frozen, would run without the shell runs it as approved_action with source_user_id = the approver, keeping only the request text (no model, tools, timeout, turn cap, subscription, requester email or stamp) and the owner's public-channel prompt; its reply reaches the requester's Workspace chat; the outcome audit carries run_as/approved_by; the approver's card shows the whole input. No lift for an answer with no account, a requester-written system prompt, invisible text, the owner's own request, or a seated approver who is not owner or admin. Real enforce, ask sink, resolve, _approve and _dispatch_approved on a real DB."
+    },
+    {
+      "file": "unit/test_ent1437_gate_schedule_replay.py",
+      "feature": "trinity-enterprise#1437",
+      "added": "2026-11-30",
+      "categories": [
+        "unit",
+        "backend",
+        "security"
+      ],
+      "description": "ent#1437: a shared person's schedule held by a skill gate (the real execute_task backstop over the scheduler's own row) and approved by a seated approver who is not the owner (its creator) replays with the schedule (schedule_id) and is rated by its creator, share/person with no shell, never an owner-configured turn; the owner's approval of it still runs as the owner's own turn because the lift reads the same schedule."
+    },
+    {
       "file": "unit/test_4579_credential_primary_reach.py",
       "feature": "#4579",
       "added": "2026-11-14",
@@ -10438,6 +10515,18 @@
       "description": "trinity-enterprise#1421 backend: External MCP access follows the private-access record — on while closed where nobody chose (no row, no MCP_EXTERNAL_ACCESS value, no decline), an admin's setting never touched, a half-finished write healed on the next read, off before the gateway is asked to reopen, a background check (leased, ~1/min) turns it off after a console reopen, the feature's own writes audited, and no three-step sequence leaves the door open with access on because of this feature."
     },
     {
+      "file": "unit/test_ent1124_image_pin_manifest.py",
+      "feature": "abilityai/trinity-enterprise#1124",
+      "added": "2026-11-29",
+      "categories": [
+        "backend",
+        "dependencies",
+        "packaging",
+        "security"
+      ],
+      "description": "The backend image's Python pins live in a manifest Dependabot reads (trinity-enterprise#1124): inline pins in a Dockerfile RUN line never raised an advisory alert or a bump PR. Ten checks. (1) docker/backend/Dockerfile's only pip install is `-r` on the copied src/backend/requirements.txt, with no package named in a RUN line and no second pip/pip3/pipx/uv install. (2) Every manifest line is an exact pin with no trailing comment, no package is declared twice, and the two listed exceptions (pydantic's range, audioop-lts's marker) keep their shape. (3) Dependabot's pip entry for /src/backend reads the manifest; cryptography and grpcio share one group; the payments group carries payments-py's whole set; patch-and-minor excludes every coupled set, the capped single-package bumps and every package tests/requirements-test.txt pins exactly; ignore rules hold only the payments set. (4) Regression floors for the bumps that cleared advisories (python-multipart, aiohttp, cryptography, python-jose, Pillow, pyjwt). (5) cryptography, grpcio, python-multipart, python-jose, openpyxl and reportlab are exact and equal in both files and equal to what is installed. (6) Each advisory left open (python-jose GHSA-3qf3-8w2g-rqmx, python-socketio GHSA-5w7q-77mv-v69f) has its reason in the comment directly above its pin. (7) Behaviour of python-multipart >= 0.0.30: a raw `;` no longer splits a login form field (OAuth2PasswordRequestForm, the two login routes), and a part named only by `filename*=` is a plain field while a `filename=` part is still a file; red on 0.0.20. (8) Every image pin satisfies the test requirements' bounds. (9) The payments set stays inside payments-py's own Requires-Dist. (10) container-security.yml's PR change filter and push paths include the manifest, so a manifest-only change (every Dependabot bump) still runs the required verify-non-root image build and boot. Static except checks 5 (installed half), 7, 8 and 9, which skip without their packages. No Docker, no network."
+    },
+    {
       "file": "unit/test_4412_agent_server_is_container_lifetime.py",
       "feature": "#4412",
       "added": "2026-11-27",
@@ -10529,6 +10618,72 @@
         "github"
       ],
       "description": "GitHub App mode for backend GitHub call sites: wants_broker puts a covered repo in broker mode on an install with no PAT; env writer and recreate matcher converge in one start for a create-baked app agent, the /git/initialize row shape, and both decoverage cases (pull-only gets the platform PAT back, working branch does not); a create read through the app never walks the PAT ladder and a failed mint is a 503 with no PAT fallback; the app working-branch rule (Contents write, not shared, push probe ok, not catalog) with named pull-only reasons that never name other agents; an installation token is never baked; the token route mints read-only for a pull-only agent; fork/bind and /git/initialize name the PAT requirement when an app is configured; skills-library clones use a read-only app token for covered github.com repos only and fail the source on a failed mint; the blocking bridge refuses a running loop and is bounded. End-to-end create cases live in test_1484 (ent#1279 section). Rebuild-from-nothing keeps working-branch rows off the platform PAT where a provider is configured; an explicit working branch on a shared repo through the app is a named 400; a fork never consults the provider; an unconfigured provider is never named in messages. Mutation: 19 mutations, each turns a named test red."
+    },
+    {
+      "file": "unit/test_4891_stopped_agent_work.py",
+      "feature": "#4891",
+      "added": "2026-12-03",
+      "categories": [
+        "unit",
+        "backend",
+        "api",
+        "monitoring"
+      ],
+      "description": "Work for a stopped agent is refused up front with one sentence naming the agent, its state and start_agent, on /chat, /task, the manual schedule trigger, loop start and fan-out, over HTTP on the real schema, with nothing recorded (no execution, loop row, idempotency claim or scheduler hop); a running agent and an unreadable Docker are not refused; a timed-out sync /task 504 names its execution; execution list rows carry a short first-line error; health reads an exited container under unless-stopped/always (or created) as `stopped`, not `critical`, and a crash stays critical; fleet summary counts stopped. Mutation: each of seven fixes reverted alone turns its named tests red."
+    },
+    {
+      "file": "unit/test_4892_schedule_trigger_dedup.py",
+      "feature": "#4892",
+      "added": "2026-12-03",
+      "categories": [
+        "scheduler",
+        "unit",
+        "reliability"
+      ],
+      "description": "Scheduler trigger handler: a second trigger after the first run's dispatch (lock released, run still going) answers 409 already_running with that run's execution id and starts nothing; two concurrent triggers start one run; a cron run running/queued blocks; terminal rows and other schedules' runs do not; a held lock names the run holding it; locks released exactly once."
+    },
+    {
+      "file": "unit/test_4892_schedule_name_taken_and_trigger_relay.py",
+      "feature": "#4892",
+      "added": "2026-12-03",
+      "categories": [
+        "backend",
+        "unit",
+        "api"
+      ],
+      "description": "Duplicate schedule names on one agent are refused with 409 schedule_name_taken naming the existing schedule (create and rename; trimmed, case-insensitive; across creators; deleted names free; other agents unaffected; self-rename allowed). Run now relays the scheduler's in-flight execution id as X-Execution-Id with the #4281 detail string unchanged."
+    },
+    {
+      "file": "unit/test_4892_stuck_run_and_cron_overlap.py",
+      "feature": "#4892",
+      "added": "2026-12-03",
+      "categories": [
+        "scheduler",
+        "unit"
+      ],
+      "description": "A run that died without ending stops blocking manual triggers once the backend cleanup sweep has failed it, and the 409 names the run; a cron fire while a manual run of the schedule is in flight is recorded as skipped naming that run instead of starting a second run."
+    },
+    {
+      "file": "unit/test_4902_schedule_autonomy_hold.py",
+      "feature": "#4902",
+      "added": "2026-12-03",
+      "categories": [
+        "backend",
+        "unit",
+        "scheduling"
+      ],
+      "description": "#4902: through the real schedules and agent_config routers, real get_current_user, real JWTs and an agent key on SQLite: with the agent's autonomy off, create/get/list/PUT/enable answer will_fire=false, held_by=autonomy_off, a will_fire_reason naming set_agent_autonomy, and next_run_at null; disable answers held_by=schedule_disabled; with autonomy on the schedule reads will_fire=true with its next_run_at; an agent registered by the create path (crud._register_agent) starts with autonomy off; the owner reads and sets autonomy (session and own user key) while an agent key and a shared person (session or user key) are refused 403. #4910 ruling: a stopped or missing container holds as agent_stopped, a git-sync freeze as sync_frozen, a delivery address off the roster as workspace_unreachable, each with its next step; Docker unreadable gives will_fire null, never true; agent_stopped holds exactly when #4891's run-state gate skips a cron fire (same classifier over restarting/created/dead/exited/the starting marker) and quotes that skip sentence, an agent being started is not held; every fire-state read runs off the event loop. MCP side: src/mcp-server/src/tools/schedules.autonomy-hold.test.ts (create/update/toggle carry the fields, get/set_agent_autonomy hit GET/PUT /autonomy, set is listed to user keys only)."
+    },
+    {
+      "file": "unit/test_4890_create_agent_custom_instructions.py",
+      "feature": "#4890",
+      "added": "2026-12-03",
+      "categories": [
+        "backend",
+        "agent-runtime",
+        "unit"
+      ],
+      "description": "#4890: create_agent custom_instructions reach the agent's CLAUDE.md or the call is refused. Through the real _stage_config_files/_build_volume_mounts the text is mounted read-only at /config/custom-instructions.md (none, blank or a stale same-named staged file mounts nothing); through the real create_agent_internal a git-synced github: agent with instructions is refused with 422 CUSTOM_INSTRUCTIONS_NOT_APPLICABLE before any side effect; the real startup.sh block, run in bash, writes them into CLAUDE.md (appended as a section after a template's own), once per workspace, never over a later edit. Reverting the check, the mount or the write turns 6 red."
     }
   ]
 }

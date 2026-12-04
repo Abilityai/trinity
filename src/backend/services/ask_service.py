@@ -46,6 +46,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Set, 
 
 from database import db
 from db.operator_queue import OUTCOME_UNKNOWN
+from services import approver_run_service
 from services import operator_resume_service
 from services import wake_policy
 from services.operator_queue_choices import (
@@ -245,12 +246,18 @@ class Actor:
     `user` is the authenticated principal when there is one — the audit service
     derives the key id and scope from it (#2323); a Workspace client has no
     `users` row and is identified by `email` alone.
+
+    `via` (trinity-enterprise#1437) is the credential kind the answering door
+    saw — `platform_session`, `mcp_key:<scope>`, `portal_session:<minted_by>` —
+    recorded on the `answered` audit row, so an answer given through a key (no
+    card) reads as one. An audit fact only, never an authorization input.
     """
 
     email: str
     user: Any = None
     ip: Optional[str] = None
     endpoint: Optional[str] = None
+    via: Optional[str] = None
 
 
 def _user_id(actor: Actor) -> Optional[str]:
@@ -620,7 +627,8 @@ def answer(
     if updated.pop("_status_conflict", False):
         raise AskConflict(_conflict_code(updated, address_compared=expect is not None), updated)
     audit = [_audit_row("answered", updated, actor,
-                        {"divergence_acknowledged": bool(divergence_acknowledged)})]
+                        {"divergence_acknowledged": bool(divergence_acknowledged),
+                         **({"answered_via": actor.via} if actor.via else {})})]
     trigger = _broadcast_payload({"type": "operator_queue_responded",
                                   "data": {"id": updated["id"], "agent_name": updated["agent_name"]}})
     return _ended(EndingEvent(ANSWERED, (updated,), actor.email), audit, trigger)
@@ -2734,6 +2742,11 @@ def _receipt(
         # trinity-enterprise#1109: where a credential lands when that is not
         # this agent — the agent and the host, never the key's variable name.
         "credential_destination": _destination_view(row),
+        # trinity-enterprise#1437: whether an approval can run the proposal with
+        # owner-level access (`approver`), cannot (`limited`, with why), or the
+        # answer wake can run it itself (None) — so the agent never promises a
+        # run that cannot happen.
+        **approver_run_service.receipt_fields(row),
     }
     if differs is not None:
         receipt["differs"] = differs

@@ -43,6 +43,7 @@ from database import db
 from db.skill_gates import ORIGIN_CLEARED
 from models import TaskExecutionStatus
 from services import peer_skill_policy, rate_limiter, role_addressing
+from services import approver_run_service, turn_tier_service  # trinity-enterprise#1437
 from services import execution_attribution  # ent#1105
 from services.skill_gate_errors import (  # noqa: F401 — re-exported for entries and tests
     APPROVAL_PENDING_CODE,
@@ -1592,6 +1593,11 @@ def _requester_continues(requester) -> Dict[str, str]:
 # recorded as that explicit claim rather than as an inherited one.
 FROZEN_PROJECT = "project_id"
 FROZEN_PROJECT_REQUESTED = "project_requested"
+# trinity-enterprise#1437: the schedule a held request is a run of, kept beside
+# the frozen fields like the project. The replay is created with it, so it is
+# rated by the schedule's creator, as the run it replays would have been — never
+# as a personless owner-configured `schedule` turn.
+FROZEN_SCHEDULE = "schedule_id"
 
 
 def frozen_project(project_id: Optional[str] = None, *, agent_name: Optional[str] = None,
@@ -1861,11 +1867,82 @@ _PERSONLESS_REPLAY_TRIGGERS = frozenset({"operator_response", "operator_ending",
                                          "project_steward"})
 
 
+def _replay_actor(record: Mapping[str, Any], frozen: Mapping[str, Any]):
+    """The frozen request as the row its replay carries (`_dispatch_approved`),
+    for rating it before it runs (trinity-enterprise#1437)."""
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        id=f"replay:{record.get('request_id')}", agent_name=record.get("agent_name"),
+        source_user_id=frozen.get("source_user_id"), schedule_id=frozen.get(FROZEN_SCHEDULE),
+        triggered_by=frozen.get("triggered_by") or record.get("triggered_by") or "manual",
+        source_channel=frozen.get("source_channel"),
+        source_user_email=frozen.get("source_user_email"),
+        source_agent_name=frozen.get("source_agent_name"),
+        continues_execution_id=frozen.get("continues_execution_id"))
+
+
+def _replays_without_shell(record: Mapping[str, Any]) -> bool:
+    """Whether the request, replayed as it was frozen, runs without the shell —
+    the one case an approver's yes is lifted to their own turn (the rule of the
+    ask half, trinity-enterprise#1437), and only when the approver can have read
+    all of what runs: no system prompt the requester wrote, no invisible
+    character in the request text."""
+    frozen = record.get("dispatch") or {}
+    if frozen.get(REPLAY_SYSTEM_PROMPT):
+        return False
+    text = frozen.get(REPLAY_MESSAGE) if REPLAY_MESSAGE in frozen else record.get("request_text")
+    if not isinstance(text, str) or not approver_run_service.printable(text):
+        return False
+    agent = record.get("agent_name")
+    tier, kind, _ = turn_tier_service.turn_actor(db, agent, execution=_replay_actor(record, frozen))
+    return not turn_tier_service.shell_allowed(db, agent, tier, kind)
+
+
+def approver_lift(record: Mapping[str, Any], row: Optional[Mapping[str, Any]]) -> Optional[int]:
+    """The approver whose approval runs this held request as their own turn, or
+    None — the request replays as it was frozen (trinity-enterprise#1437).
+
+    The ask's APPROVE, recorded by an account that is the agent's owner or an
+    admin now (`turn_tier_service.owner_tier_person`: never an email), for a
+    request that would otherwise run without the shell (`_replays_without_shell`).
+    Never raises: anything unreadable replays as frozen."""
+    try:
+        if not row or row.get("response") != APPROVE:
+            return None
+        approver = turn_tier_service.owner_tier_person(db, record.get("agent_name"),
+                                                       row.get("responded_by_id"))
+        if approver is None or not _replays_without_shell(record):
+            return None
+        return approver
+    except Exception:  # noqa: BLE001 — the request still runs, as it was frozen
+        logger.warning("[ent#1437] lift of %s could not be checked", record.get("request_id"), exc_info=True)
+        return None
+
+
+# What a lifted run keeps of the frozen request: the text the approver read and
+# the project it was attributed to. Nothing else the requester chose (model,
+# tools, timeout, turn cap, subscription) and nothing that names the requester
+# (email, key, calling agent, chat, the continued turn).
+_LIFTED_KEEPS = (REPLAY_MESSAGE, FROZEN_PROJECT, FROZEN_PROJECT_REQUESTED)
+
+
+def _lifted(frozen: Mapping[str, Any], approver: int) -> Dict[str, Any]:
+    out = {key: frozen[key] for key in _LIFTED_KEEPS if key in frozen}
+    out["source_user_id"] = approver
+    out["triggered_by"] = approver_run_service.TRIGGER
+    return out
+
+
 async def _dispatch_approved(record: Dict[str, Any], execution_id: str) -> str:
     """Start the approved run the way an async `/task` starts: the row (under
     the id the claim wrote), the capacity slot with the PERSISTENT overflow —
     a busy executor queues it instead of losing it — then the run itself in the
-    background. Returns "admitted" or "queued"."""
+    background. Returns "admitted" or "queued".
+
+    trinity-enterprise#1437: when the approval lifts (`approver_lift`), the run
+    is the approver's own turn (`approved_action`, `source_user_id` = the
+    approver) carrying only the request text the card showed."""
     import asyncio
 
     from db.write_params import TaskExecutionFields
@@ -1878,6 +1955,13 @@ async def _dispatch_approved(record: Dict[str, Any], execution_id: str) -> str:
     agent = record["agent_name"]
     frozen = dict(record.get("dispatch") or {})
     triggered_by = frozen.get("triggered_by") or record.get("triggered_by") or "manual"
+    public_facing = triggered_by in _PUBLIC_FACING_TRIGGERS
+    # trinity-enterprise#1437: whether the approval runs as its approver's own
+    # turn — stored reads, so off the event loop (#4674).
+    approver = await asyncio.to_thread(_approver_of, record)
+    if approver is not None:
+        frozen = _lifted(frozen, approver)
+        triggered_by = approver_run_service.TRIGGER
     # trinity-enterprise#886: a resume or ending run carries no person. A request
     # frozen before that fix (or by a producer that reintroduces the field)
     # would otherwise re-stamp the responder on the approved run's prompt.
@@ -1892,10 +1976,27 @@ async def _dispatch_approved(record: Dict[str, Any], execution_id: str) -> str:
         message, system_prompt = record["request_text"], None
     # A request from a public-facing surface keeps its caller prompt (the
     # owner's public-channel instructions, #1205) — re-derived now rather than
-    # frozen, so no per-person memory is stored on the record.
-    if system_prompt is None and triggered_by in _PUBLIC_FACING_TRIGGERS:
+    # frozen, so no per-person memory is stored on the record. A lifted run
+    # keeps it too: it is the owner's own text, and it bounds the run.
+    if system_prompt is None and public_facing:
         from services.platform_prompt_service import build_public_channel_caller_prompt
         system_prompt = build_public_channel_caller_prompt(agent)
+    # trinity-enterprise#1437: and the platform tells a lifted run who reads its
+    # reply (the requester), beside the request, never inside it.
+    subscription_id = frozen.get("subscription_id")
+    overflow_policy = "queue_persistent"
+    if approver is not None:
+        system_prompt = "\n\n".join(
+            part for part in (system_prompt, approver_run_service.GATE_REPLY_LINE) if part)
+        # SUB-004: billed to the agent's own subscription, recorded as every
+        # turn's is; the requester's choice of one is not replayed.
+        subscription_id = await asyncio.to_thread(_agent_subscription, agent)
+        from services.pull_pilot import is_pull_pilot_agent
+        if await asyncio.to_thread(is_pull_pilot_agent, agent):
+            # At most once: a pilot's queue re-delivers a lease that expired
+            # (`PULL_UNPULLED_TRIGGERS`), so at capacity it is not run, and
+            # the requester and the approver are told (`not_run`).
+            overflow_policy = "reject"
     request = ParallelTaskRequest(
         message=message,
         model=frozen.get("model"),
@@ -1916,7 +2017,7 @@ async def _dispatch_approved(record: Dict[str, Any], execution_id: str) -> str:
             source_mcp_key_id=frozen.get("source_mcp_key_id"),
             source_mcp_key_name=frozen.get("source_mcp_key_name"),
             model_used=frozen.get("model"),
-            subscription_id=frozen.get("subscription_id"),
+            subscription_id=subscription_id,
             chain_depth=frozen.get("chain_depth"),
             source_channel=frozen.get("source_channel"),
             source_channel_chat_id=frozen.get("source_channel_chat_id"),
@@ -1925,6 +2026,7 @@ async def _dispatch_approved(record: Dict[str, Any], execution_id: str) -> str:
             continues_execution_id=frozen.get("continues_execution_id"),
         ),
         execution_id=execution_id,
+        schedule_id=frozen.get(FROZEN_SCHEDULE),
     )
     # ent#1105: an edition may attribute the replayed run. The project frozen at
     # hold time (`frozen_project`) is carried — as the request's own explicit
@@ -1946,7 +2048,7 @@ async def _dispatch_approved(record: Dict[str, Any], execution_id: str) -> str:
             max_concurrent=db.get_max_parallel_tasks(agent),
             message_preview=message[:100],
             timeout_seconds=timeout,
-            overflow_policy="queue_persistent",
+            overflow_policy=overflow_policy,
             breaker_enabled=dispatch_breaker_active(agent),
             overflow_payload=PersistentTaskPayload(
                 request=request,
@@ -1974,7 +2076,8 @@ async def _dispatch_approved(record: Dict[str, Any], execution_id: str) -> str:
             await activity_service.close_execution_activity(
                 execution_id, TaskExecutionStatus.FAILED, error=error)
         if isinstance(exc, CapacityFull):
-            raise RuntimeError(f"{agent} is at capacity and its queue is full") from exc
+            raise RuntimeError(f"{agent} is at capacity" + (
+                "" if overflow_policy == "reject" else " and its queue is full")) from exc
         raise
     if getattr(admitted, "state", None) != "admitted":
         return "queued"   # the backlog drain runs it (`run_async_task`, gate already checked)
@@ -2081,6 +2184,10 @@ async def report_completion_on_terminal(execution_id: Optional[str]) -> Optional
         detail, headline = _completion_parts(status, execution)
         await _notify_completion(record, outcome, execution_id=execution_id,
                                  detail=detail, headline=headline)
+        if getattr(execution, "triggered_by", None) == approver_run_service.TRIGGER:
+            # trinity-enterprise#1437: a run lifted to its approver carries no
+            # channel stamp, so its reply reaches the requester's chat here.
+            await approver_run_service.report_gate_run(record, execution)
         return outcome
     except Exception:  # noqa: BLE001 — never affect the terminal that called us
         logger.warning("[SkillGate] completion report failed for %s", execution_id, exc_info=True)
@@ -2321,6 +2428,8 @@ def card_view(item: Mapping[str, Any], *, viewer_email: Optional[str] = None,
     # the approvers and the run agents' access once for the whole page.
     described = _skill_descriptions(record["agent_name"])
     proposal = item.get("proposal") if isinstance(item.get("proposal"), Mapping) else {}
+    can_decide = (viewer_email or "").strip().casefold() in people
+    runs_as = _runs_as_viewer(item, record, can_decide, run_viewer)
     return {
         "skills": [{"name": name, "description": _one_line(
             sanitize_text(described.get(str(name).lower(), "")), SKILL_DESCRIPTION_MAX_CHARS)}
@@ -2336,8 +2445,14 @@ def card_view(item: Mapping[str, Any], *, viewer_email: Optional[str] = None,
                                 str(proposal.get("input") or ""), record.get("requester_kind")),
         # trinity#3527: the message typed this turn, when a chat surface sent
         # earlier turns with it — the card leads with it; the full input
-        # (what Approve runs) stays below. None when there was no history.
-        "request": _typed_request(str(proposal.get("input") or ""), record.get("requester_kind")),
+        # (what Approve runs) stays below. None when there was no history, and
+        # for a viewer whose Approve runs it with owner-level access: they read
+        # the whole input, never a lead the requester could shape (#1437).
+        "request": (None if runs_as else
+                    _typed_request(str(proposal.get("input") or ""), record.get("requester_kind"))),
+        # trinity-enterprise#1437: THIS viewer's Approve runs the request as
+        # their own turn, with owner-level access; the card shows its whole input.
+        "runs_as_approver": runs_as,
         "state": record.get("state"),
         "execution_id": _openable_run(run_viewer, record["agent_name"],
                                       record.get("dispatched_execution_id")),
@@ -2348,8 +2463,26 @@ def card_view(item: Mapping[str, Any], *, viewer_email: Optional[str] = None,
         "waiting_role": ({"value": item["to_role"],
                           "label": role_addressing.role_label(item["to_role"])}
                          if item.get("to_role") else None),
-        "can_decide": (viewer_email or "").strip().casefold() in people,
+        "can_decide": can_decide,
     }
+
+
+def _runs_as_viewer(item: Mapping[str, Any], record: Mapping[str, Any], can_decide: bool,
+                    run_viewer: Optional[str]) -> bool:
+    """Whether THIS viewer's Approve runs the request as their own turn
+    (`approver_lift`'s rule, for the person reading the card before they
+    decide). Cheapest checks first: a viewer who may not decide, or who is not
+    the agent's owner or an admin (memoised reads, primed for a page), costs no
+    further read. Never raises."""
+    if not can_decide or not run_viewer or item.get("status") != "pending":
+        return False
+    try:
+        if approver_run_service.owner_tier_viewer(record.get("agent_name"), run_viewer) is None:
+            return False
+        return _replays_without_shell(record)
+    except Exception:  # noqa: BLE001 — a card says less, never fails
+        logger.warning("[ent#1437] card lift of %s unreadable", record.get("request_id"), exc_info=True)
+        return False
 
 
 def _typed_request(clean_text: str, requester_kind: Optional[str]) -> Optional[str]:
@@ -2444,7 +2577,11 @@ async def _audit_outcome(record: Dict[str, Any], outcome: str, *, decider: Optio
     """One audit row per gated request's outcome — the run it started, or why
     nothing ran. The raise and the ending are audited by the ask sink. Ids and
     enums only (the request text stays on the record). Best effort."""
+    import asyncio
+
     from services.platform_audit_service import AuditEventType, platform_audit_service
+    # trinity-enterprise#1437: whose run it is, read off its row (off the loop).
+    run_as = await asyncio.to_thread(_run_as, execution_id)
     try:
         await platform_audit_service.log(
             event_type=AuditEventType.EXECUTION,
@@ -2462,10 +2599,41 @@ async def _audit_outcome(record: Dict[str, Any], outcome: str, *, decider: Optio
                 "execution_id": execution_id,
                 "origin_execution_id": record.get("origin_execution_id"),
                 "requester_kind": record.get("requester_kind"),
+                **run_as,
             },
         )
     except Exception:  # noqa: BLE001 — the outcome stands on the record either way
         logger.warning("[SkillGate] outcome audit failed for %s", record["request_id"], exc_info=True)
+
+
+def _approver_of(record: Mapping[str, Any]) -> Optional[int]:
+    """`approver_lift` over the gate ask's own row, or None (no ask, no lift)."""
+    request_id = record.get("request_id")
+    if not request_id:
+        return None
+    return approver_lift(
+        record, db.get_operator_queue_item_for_agent_by_request_id(record["agent_name"], request_id))
+
+
+def _agent_subscription(agent: str) -> Optional[str]:
+    try:
+        return db.get_agent_subscription_id(agent)
+    except Exception:  # noqa: BLE001 — usage tracking is best-effort
+        return None
+
+
+def _run_as(execution_id: Optional[str]) -> Dict[str, str]:
+    """trinity-enterprise#1437: a run lifted to its approver says so, read off
+    its own row (ids only). Empty for every other run, and on any failure."""
+    if not execution_id:
+        return {}
+    try:
+        run = db.get_execution(execution_id)
+    except Exception:  # noqa: BLE001
+        return {}
+    if run is None or getattr(run, "triggered_by", None) != approver_run_service.TRIGGER:
+        return {}
+    return {"run_as": "approver", "approved_by": f"user:{run.source_user_id}"}
 
 
 async def _wake_requester_agent(record: Dict[str, Any], text: str, *,

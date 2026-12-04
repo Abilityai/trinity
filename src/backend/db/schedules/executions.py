@@ -3,7 +3,7 @@
 import logging
 from dataclasses import asdict
 from datetime import datetime
-from typing import Optional, List, Dict
+from typing import Optional, List, Dict, Tuple
 
 from sqlalchemy import select, insert, update, and_, func, or_
 
@@ -26,6 +26,24 @@ from ._common import _norm_ts
 from utils import request_memo
 
 logger = logging.getLogger(__name__)
+
+# #4891: list rows carry a short reason, never the full error text.
+_ERROR_HEAD_CHARS = 1000
+_SHORT_ERROR_MAX = 200
+
+
+def _short_error(error: Optional[str]) -> Optional[str]:
+    """The first non-empty line of an execution's error, cut to
+    ``_SHORT_ERROR_MAX`` characters (ending in an ellipsis when cut); None
+    when the row carries no error."""
+    if not error:
+        return None
+    line = next((ln.strip() for ln in error.splitlines() if ln.strip()), "")
+    if not line:
+        return None
+    if len(line) > _SHORT_ERROR_MAX:
+        line = line[: _SHORT_ERROR_MAX - 1].rstrip() + "…"
+    return line
 
 # #378: Error-message marker written by cleanup_service._process_stale_slot_reclaims
 # when Phase 3 fails an execution. Used to scope the residual-race WARNING log
@@ -126,8 +144,13 @@ class ScheduleExecutionsMixin:
         fields: Optional[TaskExecutionFields] = None,
         *,
         execution_id: Optional[str] = None,
+        schedule_id: Optional[str] = None,
     ) -> Optional[ScheduleExecution]:
         """Create a new execution record for a manual/API-triggered task (no schedule).
+
+        `schedule_id` (trinity-enterprise#1437): the one exception — the replay
+        of a schedule's run that a skill gate held, so it is rated by the
+        schedule's creator as its run would have been. None is `__manual__`.
 
         Args:
             agent_name: Target agent name
@@ -168,7 +191,9 @@ class ScheduleExecutionsMixin:
             conn.execute(
                 insert(schedule_executions).values(
                     id=execution_id,
-                    schedule_id="__manual__",  # Special marker for manual/API-triggered tasks
+                    # Special marker for manual/API-triggered tasks; a gated
+                    # schedule replay keeps its schedule (trinity-enterprise#1437).
+                    schedule_id=schedule_id or "__manual__",
                     agent_name=agent_name,
                     status=TaskExecutionStatus.RUNNING,
                     started_at=now,
@@ -183,7 +208,7 @@ class ScheduleExecutionsMixin:
         f.pop("fan_out_task_id")
         return ScheduleExecution(
                 id=execution_id,
-                schedule_id="__manual__",
+                schedule_id=schedule_id or "__manual__",
                 agent_name=agent_name,
                 status=TaskExecutionStatus.RUNNING,
                 started_at=datetime.fromisoformat(now),
@@ -782,6 +807,9 @@ class ScheduleExecutionsMixin:
                 schedule_executions.c.business_status,
                 schedule_executions.c.validation_execution_id,
                 schedule_executions.c.turn_integrity,
+                # #4891: the head of the error only, so a list of failed runs
+                # reads as reasons without hauling a long trace per row.
+                func.substr(schedule_executions.c.error, 1, _ERROR_HEAD_CHARS).label("error"),
             )
             .where(schedule_executions.c.agent_name == agent_name)
             .order_by(schedule_executions.c.started_at.desc())
@@ -805,6 +833,7 @@ class ScheduleExecutionsMixin:
                 # reported TasksPanel relative-time shift).
                 d["started_at"] = _norm_ts(d.get("started_at"))
                 d["completed_at"] = _norm_ts(d.get("completed_at"))
+                d["error"] = _short_error(d.get("error"))
                 rows.append(d)
             return rows
 
@@ -826,6 +855,7 @@ class ScheduleExecutionsMixin:
     def get_fan_out_executions(
         self, agent_name: str, fan_out_id: str, limit: int = 200,
         *, source_user_id: Optional[int] = None,
+        started_by: Optional[Tuple[str, str]] = None,
     ) -> List[dict]:
         """Every execution row of one fan-out batch, oldest first (#2670).
 
@@ -869,7 +899,17 @@ class ScheduleExecutionsMixin:
         # trinity-enterprise#875: a share holder reads back only the rows they
         # dispatched (in the WHERE; the platform's own callers pass nothing).
         if source_user_id is not None:
-            stmt = stmt.where(schedule_executions.c.source_user_id == source_user_id)
+            mine = schedule_executions.c.source_user_id == source_user_id
+            # #4173: or the legs one turn started, `started_by` = (the
+            # dispatching agent, the link each leg records). It only widens a
+            # narrowed read, and a missing link never means "link IS NULL".
+            caller, link = started_by or (None, None)
+            if isinstance(caller, str) and caller and isinstance(link, str) and link:
+                mine = or_(mine, and_(
+                    schedule_executions.c.continues_execution_id == link,
+                    schedule_executions.c.source_agent_name == caller,
+                ))
+            stmt = stmt.where(mine)
         with get_engine().connect() as conn:
             rows = []
             for row in conn.execute(stmt).mappings():

@@ -46,7 +46,7 @@
     "src/backend/routers/files.py": 2,
     "src/backend/routers/fleet.py": 1,
     "src/backend/routers/git.py": 23,
-    "src/backend/routers/internal.py": 11,
+    "src/backend/routers/internal.py": 9,
     "src/backend/routers/loops.py": 3,
     "src/backend/routers/mcp_keys.py": 9,
     "src/backend/routers/messages.py": 2,
