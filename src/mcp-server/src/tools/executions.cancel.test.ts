@@ -101,6 +101,52 @@ describe("cancel_execution — ends one run and reads it back", () => {
     assert.equal(out.status, "failed");
   });
 
+  it("a scheduled run waiting on its retry is ended, and says its retry will not run", async () => {
+    const { fake } = makeFake({
+      terminate: { status: "cancelled_pending_retry", execution_id: "e-1" },
+      rows: [{ id: "e-1", agent_name: "studio-planner", status: "pending_retry" }],
+    });
+    const out = JSON.parse(await tool(fake).execute(ARGS, session("user")));
+    assert.equal(out.ended, true);
+    assert.equal(out.outcome, "cancelled_pending_retry");
+    assert.equal(out.status, "cancelled");
+    assert.equal(out.still_running, false);
+    assert.match(out.message, /retry will not run/);
+  });
+
+  it("a pending_retry row behind a 404 is never already_finished", async () => {
+    // The scheduler already took the retry: the row still reads pending_retry,
+    // the agent does not know the id, and the work is the retry's own run.
+    const { fake } = makeFake({
+      terminate: new ApiError(404, JSON.stringify({ detail: "Execution not found in agent" })),
+      rows: [{ id: "e-1", agent_name: "studio-planner", status: "pending_retry" }],
+    });
+    const ctx: any = session("user");
+    const out = JSON.parse(await tool(fake).execute(ARGS, ctx));
+    assert.equal(out.ended, false);
+    assert.equal(out.reason, "not_endable");
+    assert.equal(out.status, "pending_retry");
+    assert.doesNotMatch(out.message, /already finished/);
+    assert.equal(ctx.outcome?.kind, "failed");
+  });
+
+  it("an agent's already_finished over a pending_retry row is not_endable", async () => {
+    const { fake } = makeFake({ rows: [{ id: "e-1", agent_name: "studio-planner", status: "pending_retry" }] });
+    (fake as any).terminateExecution = async () => ({ status: "already_finished", execution_id: "e-1" });
+    const out = JSON.parse(await tool(fake).execute(ARGS, session("user")));
+    assert.equal(out.reason, "not_endable");
+    assert.doesNotMatch(out.message, /already finished/);
+  });
+
+  it("the live statuses are the real ones: no invented `pending`", async () => {
+    const { fake } = makeFake({
+      terminate: new ApiError(404, JSON.stringify({ detail: "Execution not found in agent" })),
+      rows: [{ id: "e-1", agent_name: "studio-planner", status: "pending" }],
+    });
+    const out = JSON.parse(await tool(fake).execute(ARGS, session("user")));
+    assert.equal(out.reason, "already_finished");
+  });
+
   it("an unknown, foreign or not-yours run is one answer: not_found", async () => {
     const { fake } = makeFake({ terminate: new ApiError(404, JSON.stringify({ detail: "Execution not found in agent" })) });
     const ctx: any = session("agent", "some-agent");

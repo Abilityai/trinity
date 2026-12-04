@@ -267,10 +267,11 @@ export function createExecutionTools(
       name: "cancel_execution",
       description:
         "End ONE run on an agent by its execution_id: a running run is stopped, a queued run that has not " +
-        "started is withdrawn. The run ends `cancelled`; the agent keeps running and its other runs are " +
+        "started, or a scheduled run waiting on its retry, is withdrawn (its retry will not run). The run ends `cancelled`; the agent keeps running and its other runs are " +
         "untouched — use this instead of stop_agent when one run is stuck. The answer says what was ended and " +
         "reads the run back (`status`, `still_running`), or names why nothing was ended: `already_finished`, " +
-        "`not_found` (no such run, another agent's, or not one you may end), `agent_not_running`. " +
+        "`not_endable` (it still reads live but there was nothing here to end — e.g. its retry already started as " +
+        "another run), `not_found` (no such run, another agent's, or not one you may end), `agent_not_running`. " +
         "Find the id with list_recent_executions(status=\"running\"). " +
         "Access: a person who can manage the agent ends any of its runs; a person it is shared with ends only " +
         "turns they started; an agent key only on itself or an agent it spawned.",
@@ -294,7 +295,9 @@ export function createExecutionTools(
             throw e;
           }
         };
-        const LIVE = new Set(["running", "queued", "pending"]);
+        // The real in-flight statuses (models.TaskExecutionStatus): a scheduled run
+        // waiting on its retry is `pending_retry` and will run again.
+        const LIVE = new Set(["running", "queued", "pending_retry"]);
 
         let outcome: string | undefined;
         try {
@@ -306,7 +309,19 @@ export function createExecutionTools(
             // The agent no longer knows the run: either it already finished (readable,
             // terminal) or it is not a run this caller may end. Read back to tell them apart.
             const row = await readBack();
-            if (row && !LIVE.has(row.status)) {
+            if (row && LIVE.has(row.status)) {
+              // Readable and still live, yet nothing here to end (e.g. its retry was
+              // already started as another run). Never "already finished".
+              return toolFailed(context, {
+                ended: false, reason: "not_endable", agent_name, execution_id, status: row.status,
+                message:
+                  `Run ${execution_id} on '${agent_name}' still reads ${row.status}, but there was nothing here to ` +
+                  `end` + (row.status === "pending_retry"
+                    ? ` — its retry has already started as another run; find it with list_recent_executions and end that one.`
+                    : `.`) + ` Nothing was ended.`,
+              }, "not_endable");
+            }
+            if (row) {
               return toolFailed(context, {
                 ended: false, reason: "already_finished", agent_name, execution_id,
                 status: row.status, completed_at: row.completed_at,
@@ -334,6 +349,14 @@ export function createExecutionTools(
 
         const row = await readBack();
         const status = row?.status ?? null;
+        if (outcome === "already_finished" && status === "pending_retry") {
+          return toolFailed(context, {
+            ended: false, reason: "not_endable", agent_name, execution_id, status,
+            message:
+              `Run ${execution_id} on '${agent_name}' still reads pending_retry — its retry has already started as ` +
+              `another run; find it with list_recent_executions and end that one. Nothing was ended.`,
+          }, "not_endable");
+        }
         if (outcome === "already_finished") {
           return toolFailed(context, {
             ended: false, reason: "already_finished", agent_name, execution_id, status,
@@ -342,6 +365,7 @@ export function createExecutionTools(
         }
         const stillRunning = status !== null && LIVE.has(status);
         const withdrawn = outcome === "cancelled_while_queued" || outcome === "cancelled_while_parked";
+        const retryWithdrawn = outcome === "cancelled_pending_retry";
         console.log(`[cancel_execution] ${agent_name}/${execution_id}: ${outcome} (read back: ${status})`);
         return JSON.stringify({
           ended: true,
@@ -352,7 +376,9 @@ export function createExecutionTools(
           still_running: stillRunning,
           agent_keeps_running: true,
           message:
-            (withdrawn
+            (retryWithdrawn
+              ? `Ended run ${execution_id} on '${agent_name}' while it waited to retry; its retry will not run.`
+              : withdrawn
               ? `Withdrew run ${execution_id} on '${agent_name}'; it had not started.`
               : `Ended run ${execution_id} on '${agent_name}'.`) +
             (stillRunning

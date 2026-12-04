@@ -3442,6 +3442,47 @@ async def _cancel_queued_if_queued(
     return None
 
 
+async def _cancel_pending_retry(
+    name, execution_id, task_execution_id, current_user, actor_kind="operator",
+    on_ended=None,
+):
+    """trinity-enterprise#1480: end a scheduled run that waits on its retry
+    (``pending_retry`` with ``retry_scheduled_at`` set). CANCELLED, the retry
+    time cleared; the scheduler runs nothing for the row when its trigger
+    fires. Returns None when the row is not a waiting retry of this agent — a
+    retry the scheduler has already taken is the retry's own row's to end."""
+    eid = task_execution_id or execution_id
+    try:
+        row = db.get_execution(eid)
+    except Exception:
+        row = None
+    if (
+        not row
+        or row.status != TaskExecutionStatus.PENDING_RETRY
+        or getattr(row, "agent_name", None) != name
+    ):
+        return None
+    if not db.cancel_pending_retry_execution(eid, reason="Cancelled by user while waiting to retry"):
+        return None
+    await activity_service.close_execution_activity(
+        eid, TaskExecutionStatus.CANCELLED, error="Cancelled by user while waiting to retry",
+    )
+    await _record_cancel_event(
+        name,
+        current_user,
+        eid,
+        details={
+            "execution_id": execution_id,
+            "task_execution_id": task_execution_id,
+            "status": "cancelled_pending_retry",
+            "actor_kind": actor_kind,
+        },
+    )
+    if on_ended is not None:
+        await on_ended("cancelled_pending_retry")
+    return {"status": "cancelled_pending_retry", "execution_id": execution_id}
+
+
 # #4475: one audit row per ended turn. The CANCELLED CAS cannot decide it:
 # the request that started the turn sees the agent stop and usually writes the
 # terminal first, so the terminate that ended the work loses the CAS. The row
@@ -3750,6 +3791,17 @@ async def terminate_execution(
     )
     if queued is not None:
         return queued
+
+    # ent#1480: a scheduled run waiting on its retry is ended here — the agent
+    # does not know it (it would 404), and the scheduler's trigger would still
+    # run the retry. Before the container gate: a stopped agent's waiting retry
+    # can be ended too.
+    waiting = await _cancel_pending_retry(
+        name, execution_id, task_execution_id, current_user, actor_kind=actor_kind,
+        on_ended=on_ended,
+    )
+    if waiting is not None:
+        return waiting
 
     # #2433: parked in the backend agent-call queue? The agent has never heard
     # of it (it would 404), so cancel it HERE: flag the dispatcher (this worker
