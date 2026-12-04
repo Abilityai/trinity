@@ -50,6 +50,9 @@ type Answer = {
   text?: string;
   allowance?: unknown;
   waiting_for_code?: unknown;
+  // ent#1486: the turn's own id, handed out with a working step on the owner's agent's path. Sent back on the
+  // next continue, so a later step reads the message of this turn; a continue without it deletes nothing.
+  turn?: string;
 };
 
 function detailOf(error: ApiError): unknown {
@@ -235,6 +238,7 @@ export function createAssistantTools(
             steps += 1;
             answer = await api.request<Answer>("POST", `${BASE}/turn/continue`, {
               conversation_id: answer.conversation_id,
+              ...(answer.turn ? { turn: answer.turn } : {}),
             });
             if (answer.text) said.push(answer.text);
           }

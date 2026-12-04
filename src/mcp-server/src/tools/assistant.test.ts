@@ -48,6 +48,21 @@ describe("ent#1424 ask_trinity_assistant", () => {
     assert.deepEqual(out.allowance, { messages_left: 9 });
   });
 
+  it("ent#1486: sends each step's turn id back on the next continue, and none it was not given", async () => {
+    const { t, calls } = tools([
+      { status: "working", conversation_id: "c1", text: "", turn: "Tk1-abcdefgh" } as never,
+      { status: "working", conversation_id: "c1", text: "", turn: "Tk1-abcdefgh" } as never,
+      { status: "working", conversation_id: "c1", text: "" },
+      { status: "final", conversation_id: "c1", text: "Done." },
+    ]);
+    await t.execute({ message: "delete scout", conversation_id: "c1" }, {});
+    assert.deepEqual(calls.slice(1).map((c) => c.body), [
+      { conversation_id: "c1", turn: "Tk1-abcdefgh" },
+      { conversation_id: "c1", turn: "Tk1-abcdefgh" },
+      { conversation_id: "c1" },
+    ]);
+  });
+
   it("hands back the conversation when the follow runs past its bound", async () => {
     let clock = 0;
     const { t, calls } = tools(
