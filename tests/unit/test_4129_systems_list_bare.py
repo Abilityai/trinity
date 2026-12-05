@@ -5,8 +5,10 @@ call the left part a system. A `naming: bare` member (`writer`) was dropped,
 `content-writer` invented a `content` system, and `acme-api-worker` landed in
 `acme-api`. The deploy and apply paths record membership as the system TAG;
 the list now reads it (one batched read over the caller's roster) and lists a
-tag only when there is evidence it is a system: an auto-created system view
-for it, a `system_apply` audit row naming it, or a carrier named `<tag>-*`.
+tag only when there is evidence it is a system: the deploy/apply record
+(`system_registry`), an auto-created system view for it, a `system_apply`
+audit row naming it, or two or more carriers named `<tag>-*` (one is not
+evidence; see test_systems_recorded_membership.py).
 A plain tag (`prod`, a manifest's `default_tags`) is not a system.
 
 Every case runs the REAL route over the REAL `db` facade on a full schema
@@ -193,6 +195,11 @@ class TestSystemsListByTag:
         for n, tag in (("old-a", "old"), ("old-b", "old"), ("new-a", "new"),
                        ("tie-a", "tie"), ("same-a", "same")):
             world.seed_agent(n, tags=(tag,))
+        # One prefixed carrier is not evidence on its own (a role tag can equal
+        # a name prefix), so the single-member systems carry their deploy record.
+        for tag in ("new", "tie", "same"):
+            db.record_system(tag, naming="prefixed", recorded_by=W.ALICE,
+                             recorded_at="2026-10-01T09:00:00Z")
         late = T0.replace(month=11)
         rows = [_row("old-a", T0.replace(day=5)), _row("old-b", T0), _row("new-a", late),
                 _row("tie-a", T0.replace(day=2)), _row("same-a", T0.replace(day=2))]

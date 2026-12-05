@@ -10772,6 +10772,16 @@
         "execution"
       ],
       "description": "trinity-enterprise#1480: terminate ends a scheduled run waiting on its retry (pending_retry with retry_scheduled_at set) itself, without the agent, so a stopped agent's waiting retry can be ended; the row reads cancelled with retry_scheduled_at cleared. A retry the scheduler already took is left alone, another agent's is the uniform 404. The scheduler re-reads the failed row when the retry trigger fires and runs nothing for a row no longer pending_retry. Removing the service arm or the scheduler check turns a test red."
+    },
+    {
+      "file": "unit/test_systems_recorded_membership.py",
+      "feature": "#4129",
+      "added": "2026-12-05",
+      "categories": [
+        "backend",
+        "systems"
+      ],
+      "description": "GET /api/systems lists a tag as a system on recorded evidence: an agent warehouse-ops carrying the role tag warehouse is not a system, a deployed one-member system of the same shape is; deploy and apply write system_registry (dry runs do not, the first record is kept, a failed write is a warning not a failed run); a bare deploy with no view is listed and outlives audit retention; legacy evidence is the auto view or two or more <tag>-* carriers, never one; an unreadable registry is a named 503."
     }
   ]
 }
