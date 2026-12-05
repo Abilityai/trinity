@@ -199,6 +199,22 @@ def test_the_window_is_hours_back_from_now(mon):
     assert body["checks"] == 1
 
 
+@pytest.mark.requires_postgres
+def test_a_now_exactly_on_the_hour_keeps_its_last_bucket(mon):
+    on_the_hour = datetime(2026, 11, 20, 12, 0, 0, tzinfo=timezone.utc)
+    _insert([_net("a6", on_the_hour), _net("a6", on_the_hour - timedelta(hours=24))])
+
+    body = mon.get_agent_reachability_buckets("a6", 24, now=on_the_hour)
+
+    # Both edges are whole hours: still hours + 1 buckets, the last one zero-width
+    # but holding the check written at exactly `now`.
+    assert len(body["buckets"]) == 25
+    assert body["buckets"][0]["bucket_start"] == _iso(on_the_hour - timedelta(hours=24))
+    assert body["buckets"][-1]["bucket_start"] == _iso(on_the_hour)
+    assert (body["buckets"][0]["checks"], body["buckets"][-1]["checks"]) == (1, 1)
+    assert body["checks"] == 2
+
+
 # ---------------------------------------------------------------------------
 # The routes, over HTTP
 # ---------------------------------------------------------------------------
@@ -266,10 +282,15 @@ def test_the_row_read_says_when_it_was_cut(client):
 # The 24 h figures read the whole window
 # ---------------------------------------------------------------------------
 
-def _day_of_rows(agent, check_type, **fields_for_age):
-    """2820 rows at 30 s, aged 5 s .. 23.5 h — inside the 24 h window with margin."""
+def _day_of_rows(agent, check_type, extra=(), **fields_for_age):
+    """2820 rows at 30 s, aged 5 s .. 23.5 h — inside the 24 h window with margin.
+
+    `extra` is `(age_hours, fields)` pairs seeded beside them.
+    """
     now = datetime.now(timezone.utc)
-    rows = []
+    rows = [{"agent_name": agent, "check_type": check_type,
+             "checked_at": _iso(now - timedelta(hours=age, seconds=7)), **fields}
+            for age, fields in extra]
     for i in range(2820):
         age = i * 30 + 5
         recent = age <= 9 * 3600
@@ -283,17 +304,22 @@ def _day_of_rows(agent, check_type, **fields_for_age):
 
 @pytest.mark.requires_postgres
 def test_uptime_counts_every_check_in_the_24h_window(mon):
-    recent = _day_of_rows("u1", "aggregate", status=("healthy", "unhealthy"))
+    # One degraded check inside the window counts as up; one unhealthy check
+    # 30 h old is outside it and must not count at all.
+    recent = _day_of_rows("u1", "aggregate", status=("healthy", "unhealthy"),
+                          extra=[(1, {"status": "degraded"}), (30, {"status": "unhealthy"})])
     assert recent == 1080
 
-    assert mon.calculate_uptime_percent("u1", 24) == pytest.approx(1080 / 2820 * 100)
+    assert mon.calculate_uptime_percent("u1", 24) == pytest.approx(1081 / 2821 * 100, rel=1e-9)
 
 
 @pytest.mark.requires_postgres
 def test_average_latency_counts_every_check_in_the_24h_window(mon):
-    _day_of_rows("l1", "network", reachable=(1, 1), latency_ms=(10.0, 100.0))
+    # A 30 h old check of 1000 ms is outside the window and must not count.
+    _day_of_rows("l1", "network", reachable=(1, 1), latency_ms=(10.0, 100.0),
+                 extra=[(30, {"reachable": 1, "latency_ms": 1000.0})])
 
-    assert mon.calculate_avg_latency("l1", 24) == pytest.approx((1080 * 10.0 + 1740 * 100.0) / 2820)
+    assert mon.calculate_avg_latency("l1", 24) == pytest.approx((1080 * 10.0 + 1740 * 100.0) / 2820, rel=1e-9)
 
 
 @pytest.mark.requires_postgres

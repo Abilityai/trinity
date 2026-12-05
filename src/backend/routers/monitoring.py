@@ -530,7 +530,9 @@ async def get_agent_health_history(
     Returns the newest `limit` checks in the window, newest first. #4686:
     `has_more` is true when older checks in the window were cut, and
     `covered_since` is the oldest returned check's time — a capped read cannot
-    pass for the whole window. For a whole window use `/history/buckets`.
+    pass for the whole window. When `has_more` is false the read covers the
+    whole window and `covered_since` is only the oldest check in it. For a
+    whole window use `/history/buckets`.
     """
     history, has_more = db.get_agent_health_history_page(agent_name, check_type, hours, limit)
 

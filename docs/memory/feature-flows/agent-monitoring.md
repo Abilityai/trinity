@@ -403,8 +403,8 @@ app.include_router(monitoring_router)  # Agent Monitoring (MON-001)
 |----------|------|--------|------|-------------|
 | `GET /api/monitoring/status` | 87-160 | `get_fleet_status()` | User | Fleet health summary; `_merge_sync_health()` adds the per-agent git `sync` block + `sync_summary` (ent#707, see below) |
 | `GET /api/monitoring/agents/{name}` | 167-249 | `get_agent_health()` | Owner | Agent health detail |
-| `GET /api/monitoring/agents/{name}/history` | 252-273 | `get_agent_health_history()` | Owner | Newest `limit` checks; `has_more` + `covered_since` when the window was cut (#4686) |
-| `GET /api/monitoring/agents/{name}/history/buckets` | — | `get_agent_health_buckets()` | Owner | Hourly reachability + latency over the last `hours` (≤168), dense, off the event loop (#4686) |
+| `GET /api/monitoring/agents/{name}/history` | 252-273 | `get_agent_health_history()` | Access | Newest `limit` checks; `has_more` + `covered_since` when the window was cut (#4686) |
+| `GET /api/monitoring/agents/{name}/history/buckets` | — | `get_agent_health_buckets()` | Access | Hourly reachability + latency over the last `hours` (≤168), dense, off the event loop (#4686) |
 | `POST /api/monitoring/agents/{name}/check` | 276-303 | `trigger_health_check()` | Admin | Force health check |
 | `GET /api/monitoring/alerts` | 310-331 | `get_active_alerts()` | Admin | List health alerts |
 | `GET /api/monitoring/config` | 338-358 | `get_monitoring_config()` | Admin | Get config |
