@@ -564,7 +564,12 @@ COMMUNITY_RETENTION_FLOOR_DAYS = 5
 # the project-management category; #3123 to v0.3.0, the release that added
 # `update-dashboard`, which the metrics tiles point users at; #3430 to v0.5.0,
 # the release whose `project-status` and `add-pipeline` match the platform's
-# ask and escalation contracts; `.env.example` and
+# ask and escalation contracts; abilityai/trinity-enterprise#1492 to v0.5.5,
+# the release with no OpenCode shell line (an exclamation mark against a
+# backtick, which OpenCode runs before any guardrail hook) and no file named
+# with a bare at sign (which OpenCode reads in unchecked) in any skill, and
+# whose project skills match the Projects task contract;
+# `.env.example` and
 # `docs/user-docs/automation/skills-and-playbooks.md` state the same value and
 # `tests/unit/test_2545_skill_source_pin.py` keeps the three in step). The env
 # var is the escape hatch for an instance that wants an older or newer catalog.
@@ -577,7 +582,7 @@ BUNDLED_SKILL_SOURCE_URL = "github.com/abilityai/trinity-skills"
 DEFAULT_SKILL_SOURCE_URL = os.getenv(
     "TRINITY_DEFAULT_SKILL_SOURCE", BUNDLED_SKILL_SOURCE_URL
 )
-DEFAULT_SKILL_SOURCE_REF = os.getenv("TRINITY_DEFAULT_SKILL_SOURCE_REF", "v0.5.0")
+DEFAULT_SKILL_SOURCE_REF = os.getenv("TRINITY_DEFAULT_SKILL_SOURCE_REF", "v0.5.5")
 DEFAULT_SKILL_SOURCE_NAME = "Trinity Community Skills"
 
 # ============================================================================
