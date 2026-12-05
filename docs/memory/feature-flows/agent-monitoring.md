@@ -432,7 +432,7 @@ async def get_fleet_status(current_user: User = Depends(get_current_user)):
     # 4. Build agent summaries (no row -> "unknown", "No health check data"),
     #    then expire any reading older than stale_after_seconds (#3950)
     agents = [_build_agent_summary(name, latest_checks.get(name)) for ...]
-    _expire_stale_summaries(agents, stale_after=_stale_after_seconds(), ...)
+    _expire_stale_summaries(agents, stale_after=_stale_after_seconds(interval), ...)
 
     # 5. Sort by severity (critical first), then count the buckets FROM the list
     agents.sort(key=_status_sort_key)
@@ -448,16 +448,35 @@ buckets are counted from the per-agent list, so they always total
 the summary. (They used to come from `db.get_health_summary`, which aggregates
 only the rows that exist — a 45-agent fleet with 33 unmeasured agents read
 `healthy: 12, unknown: 0`.) A stored reading older than `stale_after_seconds` —
-3x `docker_check_interval`, the monitoring loop's leader-lease rule, 90s at the
-default — reads `unknown` and leads its `issues` with its age and what it last
-said, e.g. `Last health check 6d ago (reported healthy) — not a current
-reading; monitoring is off` (the suffix appears whenever the loop is stopped).
-`last_check_at` and the older issues are kept. A fresh reading, including a
-fresh fault, is untouched, so a manual check while monitoring is off still
-reads as current for three cycles. `GET /api/monitoring/agents/{name}` applies
-the same rule to `aggregate_status`, and both payloads carry
-`stale_after_seconds`; MCP `get_fleet_health` / `get_agent_health` pass it
-through. Pinned by `tests/unit/test_3950_fleet_health_current.py`.
+3x the saved `docker_check_interval`, the monitoring loop's leader-lease rule,
+90s at the default — reads `unknown` while monitoring is on and leads its
+`issues` with its age and what it last said, e.g. `Last health check 6d ago
+(reported healthy) — not a current reading`. `last_check_at` and the older
+issues are kept. A fresh reading, including a fresh fault, is untouched.
+`GET /api/monitoring/agents/{name}` applies the same rule to
+`aggregate_status`, and both payloads carry `stale_after_seconds`; MCP
+`get_fleet_health` / `get_agent_health` pass it through. Pinned by
+`tests/unit/test_3950_fleet_health_current.py`.
+
+**While monitoring is off, it is said, and a reading keeps its status
+(#4893).** "On" is the saved `monitoring_config.enabled` (`enabled` on the fleet
+payload, `monitoring_enabled` on the agent payload), read once per request
+through `monitoring_service.read_saved_config` — never this worker's loop
+object, which said "off" on the second uvicorn worker and in the boot window.
+While it is off: the fleet payload, the agent payload and the manual
+`POST /agents/{name}/check` result carry `monitoring_notice` ("Monitoring is
+off (new installs start with it off), so agents are not checked on a
+schedule. An admin can turn it on in Operations › Health.") on every build
+path, including the empty-fleet, aggregation-failed and fresh-check returns;
+`stale_after_seconds` is null; and a stored reading keeps its status, led by
+`Last checked {age} ago (reported {status}). Monitoring is off, so this
+reading is not refreshed.` until retention deletes the row. An unreadable
+timestamp still reads `unknown`. The Agent Detail Overview shows the age next
+to the verdict and names who can turn monitoring on. Every worker's
+supervisor follows the saved setting each cycle (see
+[background-services.md](../architecture/background-services.md)). MCP passes
+`monitoring_notice` / `monitoring_enabled` through. Pinned by
+`tests/unit/test_4893_monitoring_off_is_said.py`.
 
 ### Monitoring Service (`src/backend/services/monitoring_service.py`)
 
