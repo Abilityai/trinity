@@ -27,6 +27,8 @@ import asyncio
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 
+from sqlalchemy.exc import DBAPIError, OperationalError
+
 from database import db
 from services import metric_declaration_editor as editor
 from services import metric_references, metric_registry, template_metrics
@@ -97,6 +99,39 @@ _UNAVAILABLE_COPY = {
 }
 
 
+def _stored_types(agent_name: str) -> Dict[str, str]:
+    """Every name the registry holds for this agent, retired rows included, and
+    the type stored for it (#4585).
+
+    A registry that cannot be read is a named 503, never an empty map: an empty
+    map would read as "no conflict" and let the form write a type the platform
+    will refuse. Called before any write, so "nothing was changed" is true.
+    """
+    try:
+        rows = metric_registry.list_metric_definitions(agent_name, include_retired=True)
+    except (OperationalError, DBAPIError) as e:
+        logger.error("metric declarations: registry read failed for %s: %s", agent_name, e)
+        raise DeclarationRefused(
+            "metric_store_unavailable",
+            "The metric list could not be read. Nothing was changed. Try again in a moment.",
+            503) from e
+    return {row["name"]: row["type"] for row in rows}
+
+
+def _with_stored_type(form: Dict[str, Any], stored: Dict[str, str]) -> Dict[str, Any]:
+    """The file's entry plus the type the registry keeps for its name.
+
+    `type` stays the file's value: the edit form's immutability check compares
+    against the file, so replacing it would make Save a dead end. The flag is
+    compared live, not read from the `type_conflict` column, so it is right
+    before the next reconcile in both directions.
+    """
+    name = form.get("name")
+    stored_type = stored.get(name) if isinstance(name, str) else None
+    return {**form, "stored_type": stored_type,
+            "type_change_refused": stored_type is not None and stored_type != form.get("type")}
+
+
 async def read_editor(agent_name: str) -> Dict[str, Any]:
     """The form's read: entries as written, the CAS hash, and editability."""
     raw = await _read(agent_name)
@@ -104,6 +139,7 @@ async def read_editor(agent_name: str) -> Dict[str, Any]:
         state = editor.read_declarations(raw)
     except editor.TemplateUnreadable as e:
         raise DeclarationRefused("template_unreadable", e.message, 503) from e
+    stored = _stored_types(agent_name)
     return {
         "agent_name": agent_name,
         "template_hash": state["template_hash"],
@@ -111,7 +147,7 @@ async def read_editor(agent_name: str) -> Dict[str, Any]:
         "reason": state["reason"],
         "declared_count": len(state["entries"]),
         "cap": template_metrics.MAX_DECLARED_METRICS,
-        "declarations": [to_form(e) for e in state["entries"]],
+        "declarations": [_with_stored_type(to_form(e), stored) for e in state["entries"]],
     }
 
 
@@ -155,6 +191,8 @@ async def _write(agent_name: str, op: str, name: str, base_hash: str, *,
             except editor.DeclarationInvalid as e:
                 raise DeclarationRefused("metric_invalid", "Some fields need a fix.", 422,
                                          errors=e.errors) from e
+            if op == "add":
+                _refuse_a_type_the_registry_will_refuse(agent_name, entry)
         else:
             if editor._find(entries, name) is None:
                 raise DeclarationRefused("metric_not_found",
@@ -186,6 +224,29 @@ async def _write(agent_name: str, op: str, name: str, base_hash: str, *,
     return await _after_write(agent_name, op, name, new_raw)
 
 
+def _refuse_a_type_the_registry_will_refuse(agent_name: str, entry: Dict[str, Any]) -> None:
+    """A declaration whose name the registry already holds under another type (#4585).
+
+    Typically a retired metric brought back as a different kind. The registry
+    would revive the row and keep its stored type, so writing the new type would
+    leave template.yaml — and the repo it syncs to, and any agent created from
+    that repo — disagreeing with the platform. Refused before anything is
+    written, like the edit form's type rule. Retired or active row alike: an
+    active row can exist for a name the file lacks while the registry is stale.
+    """
+    name, declared = entry.get("name"), entry.get("type")
+    stored = _stored_types(agent_name).get(name)
+    if stored is None or stored == declared:
+        return
+    raise DeclarationRefused("metric_invalid", "Some fields need a fix.", 422, errors=[{
+        "field": "type",
+        "code": "metric_type_immutable",
+        "message": (f"{name} was declared as {stored} before it was retired, and a metric's "
+                    f"type can't change. Choose {stored} to bring it back, or use a new name "
+                    f"for a {declared} metric. Nothing was written to template.yaml."),
+    }])
+
+
 async def _after_write(agent_name: str, op: str, name: str, new_raw: str) -> Dict[str, Any]:
     """Refresh the registry from the file just written; report what it did."""
     result: Dict[str, Any] = {
@@ -200,6 +261,11 @@ async def _after_write(agent_name: str, op: str, name: str, new_raw: str) -> Dic
     try:
         summary = await metric_registry.refresh_from_running_agent(agent_name, source="ui")
         result["registry"] = summary.to_dict()
+        # Says what the returned summary reports. It is not a claim that the
+        # reconcile read exactly the bytes this write put there (#4585).
+        refused = metric_registry.type_refusal_message(summary.type_change_refused)
+        if refused:
+            result["message"] = f"Saved to template.yaml. {refused}"
     except metric_registry.RefreshUnavailable as e:
         # The file is written, so the change is real; the registry catches up
         # on the next start, pull or refresh. Said, not hidden.
