@@ -1195,3 +1195,56 @@ async def test_a_row_another_worker_filed_is_found_within_six_hours(
     clock.now = remembered_at + timedelta(hours=6, minutes=1)
     await _poll(worker_b, _OK)
     assert _ended_by_platform(db, row["id"])
+
+
+@pytest.mark.asyncio
+async def test_a_row_filed_in_the_same_cycle_as_the_falling_edge_ends_on_the_next_poll(
+        service, seed_agent, db, clock):
+    """Two fail-open leaders. A's poll takes the counter to 3; before A files the
+    row, B reads a `success`, sees the counter fall from 3, looks the row up and
+    finds none yet; then A files it and stops polling. A falling-edge lookup
+    that found nothing is not remembered, so B's next poll looks again and ends
+    the row, instead of trusting "no row" for 6 hours."""
+    seed_agent()
+    worker_b, worker_a = service, type(service)(poll_interval=0)
+    for _ in range(2):
+        await _poll(worker_a, _FAIL)
+        clock.advance(**_MIN)
+    deferred = []
+    file_now = worker_a._observe_sync_failing
+    worker_a._observe_sync_failing = lambda *args: deferred.append(args)
+    await _poll(worker_a, _FAIL)  # the crossing: counter 3, row not filed yet
+    assert db.get_sync_state("alpha")["consecutive_failures"] == 3 and len(deferred) == 1
+    await _poll(worker_b, _OK)  # B: falling edge 3 -> 0, no row yet
+    assert _rows(db, "sync-failing-") == []
+    file_now(*deferred[0])  # A files the row, then A stops polling
+    (row,) = _pending(db, "sync-failing-")
+
+    clock.advance(**_MIN)
+    await _poll(worker_b, _OK)
+    assert _ended_by_platform(db, row["id"])
+
+
+@pytest.mark.asyncio
+async def test_a_failed_falling_edge_lookup_does_not_keep_an_older_memo(
+        service, seed_agent, db, clock, monkeypatch):
+    """B remembers "no row"; A (a second fail-open leader) files the row; B's
+    falling-edge poll has its lookup fail, and A stops polling. B must not keep
+    trusting the "no row" it remembered before the edge: its next poll looks
+    again and ends the row."""
+    seed_agent()
+    worker_b, worker_a = service, type(service)(poll_interval=0)
+    fail = {"on": False}
+    _count_lookups(db, monkeypatch, fail)
+    await _poll(worker_b, _OK)  # looked up, nothing there: remembered
+    await _raise(worker_a, clock, SCENARIOS["sync_failing"])
+    (row,) = _pending(db, "sync-failing-")
+    fail["on"] = True
+    clock.advance(**_MIN)
+    await _poll(worker_b, _OK)  # B's falling edge; its lookup fails
+    fail["on"] = False
+    assert db.get_operator_queue_item(row["id"])["status"] == "pending"
+
+    clock.advance(**_MIN)
+    await _poll(worker_b, _OK)
+    assert _ended_by_platform(db, row["id"])

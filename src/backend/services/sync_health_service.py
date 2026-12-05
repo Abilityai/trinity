@@ -869,7 +869,9 @@ class SyncHealthService:
         on the falling edge of the stored value, which always looks. Only a
         lookup that returned no row is remembered, never a fault and never a
         found row (its ending write may fail), so both are retried on the next
-        poll. The caller ends the row with its own `clear` call, whose kind the
+        poll. Nor is a falling-edge lookup that found none: a second fail-open
+        leader may be filing the row in this same cycle, so the next poll looks
+        again. The caller ends the row with its own `clear` call, whose kind the
         platform-alert registry guard reads at the call site.
         """
         key = (kind, agent_name)
@@ -885,7 +887,8 @@ class SyncHealthService:
             logger.warning("could not look up %s's %s alert", agent_name, kind, exc_info=True)
             return False  # looked up again on the next poll
         if not row:
-            self._no_row_seen_at[key] = time.monotonic()
+            if not edge:
+                self._no_row_seen_at[key] = time.monotonic()
             return False
         return True
 
