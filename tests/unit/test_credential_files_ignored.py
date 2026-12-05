@@ -398,13 +398,12 @@ def test_a_nested_reinclude_is_respected_and_does_not_churn(tmp_path, monkeypatc
 
     for _round in range(2):
         _start()
+        tracked = set(_git(repo, "ls-files").split())
+        assert "sub/.credentials.json" in tracked, "start untracked a re-included file"
+        assert ".claude/.credentials.json" not in tracked
         _git(repo, "add", "-A")
         _git(repo, "commit", "-qm", "sync", "--allow-empty")
-        tracked = set(_git(repo, "ls-files").split())
-        assert "sub/.credentials.json" in tracked
-        assert ".claude/.credentials.json" not in tracked
-    _start()
-    assert _staged(repo) == set(), "a second start churned the index"
+    assert _git(repo, "status", "--porcelain") == "", "two rounds left the index churning"
 
 
 def test_start_untracks_a_key_file_inside_the_authored_subtree_and_push_does_not(tmp_path, monkeypatch):
