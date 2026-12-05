@@ -23,6 +23,7 @@ from services.docker_service import (
     list_all_agents,
     list_all_agents_fast,
     get_agent_container,
+    agent_container_states,
 )
 from services.docker_utils import volume_get, image_get
 from services.agent_auth import derive_agent_token, merge_auth_headers
@@ -383,6 +384,40 @@ def get_accessible_agents(current_user: User) -> list:
         )
 
         accessible_agents.append(agent_dict)
+
+    # trinity-enterprise#1486: an agent with a live row and no container (just recovered: #834 recovery is
+    # metadata-only, the container comes back at start; or a container pruned, #1747) is listed as stopped
+    # with `needs_start`, the shape `GET /api/agents/{name}` already answers, so it can be seen and started.
+    # Only when Docker answered (#2196): with Docker unreadable nothing is made up.
+    listed = {a.get("name") for a in accessible_agents} | {
+        (a.dict() if hasattr(a, "dict") else dict(a)).get("name") for a in all_agents}
+    missing = [n for n in all_metadata if n not in listed and (reach is None or n in reach)]
+    if missing:
+        states = agent_container_states()
+        for agent_name in (missing if states is not None else []):
+            if agent_name in states:
+                continue
+            metadata = all_metadata[agent_name]
+            owner_username = metadata.get("owner_username")
+            is_owner = owner_username == current_user.username
+            is_shared = bool(metadata.get("is_shared_with_user"))
+            if not (is_admin or is_owner or is_shared):
+                continue
+            accessible_agents.append({
+                "name": agent_name, "status": "stopped", "port": 0, "created": metadata.get("created_at"),
+                "resources": {}, "container_id": None, "template": None, "runtime": "claude-code",
+                "base_image_version": None, "kind": None, "needs_start": True,
+                "owner": owner_username, "is_owner": is_owner,
+                "is_shared": is_shared and not is_owner and not is_admin,
+                "is_system": metadata.get("is_system", False),
+                "autonomy_enabled": metadata.get("autonomy_enabled", False),
+                "read_only_enabled": metadata.get("read_only_enabled", False),
+                "tool_access_profile": tool_access_profiles.resolve(
+                    metadata.get("guardrails_config"), metadata.get("read_only_enabled", False))["profile"],
+                "github_repo": metadata.get("github_repo"), "memory_limit": metadata.get("memory_limit"),
+                "cpu_limit": metadata.get("cpu_limit"), "mcp_exposed": metadata.get("mcp_exposed", False),
+                "a2a_exposed": metadata.get("a2a_exposed", False), "avatar_url": None,
+            })
 
     return accessible_agents
 

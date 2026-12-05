@@ -117,7 +117,7 @@ If one of your skills relies on a shell line for live output (for example `` !`g
 
 Each hook runs as a fixed command, not through a shell. It starts with an empty environment under an isolated Python interpreter that ignores user site-packages. A shell prefix or a startup file the agent sets therefore cannot run code ahead of the hook. The image build runs every registered hook exactly as it is registered, so a broken hook fails the build instead of every tool call.
 
-The hooks are Claude Code hooks. Codex enforces read-only mode through its own sandbox, and Gemini CLI turns do not pass through these hooks — see [Agent Runtimes](agent-runtimes.md).
+The hooks are Claude Code hooks. OpenCode agents run the same hooks through a Trinity plugin, so the Bash deny-list, protected files, credential hiding and skill approval apply there too, and an OpenCode agent cannot switch them off through its own OpenCode settings. Anything OpenCode would run or read before these checks see it is refused, naming the file and what to change: a skill with a shell line written as ``!`…` `` (write ``! `…` `` with a space for an example), a skill that names a file with `@` or has a colon in its name, a workspace `instructions` file or web address, a `{file:...}` reference, and a subagent task whose prompt names a file with `@`. Trinity also picks the shell program. Two limits remain: an MCP server set in the agent's workspace starts its own program, and the agent's `.env` can set where OpenCode sends its telemetry traces. An OpenCode turn whose plugin does not load is offered no tools and fails with "Trinity's guardrails did not load for this OpenCode turn, so its answer was not used." Codex enforces read-only mode through its own sandbox, and Gemini CLI turns do not pass through these hooks — see [Agent Runtimes](agent-runtimes.md).
 
 ## Tool Access
 
@@ -222,7 +222,7 @@ An empty list is not taken as good news. Both places say which kind of silence i
 | This agent isn't reporting guardrail events (older image) | No report has ever arrived. Recreate the agent on a current image. |
 | The system agent doesn't report guardrail events | Shown for the built-in system agent, which runs without a connection back to the platform's event store by design. Nothing to fix. |
 | Not reporting since *time* | The agent reported before and has been silent for more than 15 minutes. Events it sent earlier are still listed. |
-| Guardrail hooks run on the Claude Code runtime only | A Codex or Gemini agent. These hooks don't run on those runtimes, so they produce no events. |
+| Guardrail hooks run on the Claude Code and OpenCode runtimes only | A Codex or Gemini agent. These hooks don't run on those runtimes, so they produce no events. |
 
 The agent itself reports its events, so this is a view for honest agents and misconfigured ones. It is not a tamper-proof audit trail: an agent acting deliberately can hide its own events. Events not yet sent when a container stops are lost.
 
