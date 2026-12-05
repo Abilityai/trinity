@@ -6,9 +6,9 @@
     PersonMemoryModal. The owner's (and an admin's) view; the routes refuse
     everyone else, so this block only ever renders for them.
 
-    One footprint, four faces (principles 4/15): a skeleton until the first
-    read lands, LoadFailed for a failed first read, the empty copy only after
-    a read that SUCCEEDED with nobody, the bounded list otherwise.
+    The list shows a skeleton until the first
+    read lands, a compact error alert for a failed first read, the empty copy
+    only after a read that SUCCEEDED with nobody, the bounded list otherwise.
   -->
   <div data-testid="person-memory-section">
     <p class="text-sm font-medium text-gray-900 dark:text-gray-100">Person memory</p>
@@ -16,17 +16,37 @@
       What this agent remembers about each person it talks to, what changed it, and Undo.
     </p>
 
-    <div class="min-h-[96px]">
-      <SkeletonLoader v-if="view.state === 'loading'" variant="rows" :count="3" height="40px" gap="8px" />
+    <!-- The skeleton and compact error fit the 64px empty-state minimum.
+         Populated lists can grow past it (#4877). -->
+    <div class="min-h-16" data-testid="person-memory-region">
+      <SkeletonLoader v-if="view.state === 'loading'" variant="rows" :count="1" height="64px" />
 
-      <LoadFailed
+      <div
         v-else-if="view.state === 'failed'"
-        dense
-        title="Couldn't load person memory"
-        :message="store.peopleError"
+        class="flex items-start gap-2.5 rounded-md border border-status-danger-200 dark:border-status-danger-500/30 bg-status-danger-50 dark:bg-status-danger-500/10 px-3 py-2 text-status-danger-700 dark:text-status-danger-300"
+        role="alert"
         data-testid="person-memory-failed"
-        @retry="load"
-      />
+      >
+        <svg class="w-4 h-4 mt-0.5 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+          <path
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            stroke-width="2"
+            d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
+          />
+        </svg>
+        <div class="min-w-0 flex-1">
+          <p class="text-sm font-medium leading-5">Couldn't load person memory</p>
+          <p class="mt-0.5 text-[12.5px] leading-[18px] break-words opacity-90">{{ store.peopleError }}</p>
+        </div>
+        <button
+          type="button"
+          class="flex-shrink-0 self-center text-xs font-medium underline hover:no-underline focus:outline-none focus:ring-2 focus:ring-status-danger-500/40 rounded px-1.5 py-1"
+          @click="load"
+        >
+          Try again
+        </button>
+      </div>
 
       <div v-else-if="view.state === 'empty'" data-testid="person-memory-empty">
         <p class="text-sm text-gray-900 dark:text-gray-100">No one has memory with this agent yet.</p>
@@ -97,7 +117,6 @@ import { viewState } from '../../utils/loadingState'
 import { formatLocalDateTime, formatRelativeTime } from '../../utils/timestamps'
 import BaseButton from '../base/BaseButton.vue'
 import InlineError from '../InlineError.vue'
-import LoadFailed from '../LoadFailed.vue'
 import SkeletonLoader from '../SkeletonLoader.vue'
 import PersonMemoryModal from './PersonMemoryModal.vue'
 
