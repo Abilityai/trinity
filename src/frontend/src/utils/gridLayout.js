@@ -211,6 +211,58 @@ export function layoutBBox(layout) {
   }
 }
 
+/**
+ * World-space box of everything fit-view must show: the tiles, the half-out
+ * avatar overhang on the left edge (AVATAR_OVERHANG), and any extra rects the
+ * caller draws around them — the org overlay's department frames, whose
+ * header band rises above the top row. Without the frames a fit could clip a
+ * zone header; without the overhang it clips the leftmost avatar.
+ */
+export const AVATAR_OVERHANG = 28
+
+export function contentBBox(layout, rects = []) {
+  const b = layoutBBox(layout)
+  let x0 = b.x - AVATAR_OVERHANG
+  let y0 = b.y
+  let x1 = b.x + b.w
+  let y1 = b.y + b.h
+  for (const z of rects || []) {
+    if (!z || !(z.w > 0) || !(z.h > 0)) continue
+    x0 = Math.min(x0, z.x)
+    y0 = Math.min(y0, z.y)
+    x1 = Math.max(x1, z.x + z.w)
+    y1 = Math.max(y1, z.y + z.h)
+  }
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+}
+
+/**
+ * The view transform that centres `box` in a `vw` × `vh` viewport on BOTH
+ * axes, at the largest zoom that fits it inside `pad` px of margin (capped at
+ * `zMax`, so a two-tile fleet is not blown up past reading size, and floored
+ * at `zMin`). Returns null for an unmeasured viewport — the caller fits again
+ * once it has a size, rather than centring on 0 × 0.
+ */
+export function fitTransform(box, vw, vh, { pad = 56, zMin = 0.15, zMax = 1.1 } = {}) {
+  if (!vw || !vh || !box || !(box.w > 0) || !(box.h > 0)) return null
+  const z = Math.max(zMin, Math.min((vw - pad) / box.w, (vh - pad) / box.h, zMax))
+  return {
+    z,
+    tx: (vw - box.w * z) / 2 - box.x * z,
+    ty: (vh - box.h * z) / 2 - box.y * z,
+  }
+}
+
+/**
+ * First column of a run of `n` cells centred on column `centre` (a half
+ * column allowed). An exact tie goes left, the org chart's rule for an even
+ * span, so every centring on the lattice rounds the same way.
+ */
+export function centredStart(centre, n) {
+  const s = Math.ceil(centre - (n - 1) / 2 - 0.5)
+  return s === 0 ? 0 : s // never -0
+}
+
 /** Name of the agent occupying `(c, r)`, or null. */
 export function occupantAt(layout, c, r, exceptName = null) {
   for (const [name, p] of Object.entries(layout)) {
