@@ -187,6 +187,21 @@
 - **Requirement ID**: AVATAR-001
 - **Description**: Avatar files cleaned up on agent delete, renamed on agent rename
 
+### 25.5 Owner-Uploaded Avatar
+- **Status**: ✅ Implemented (2026-12-05)
+- **Requirement ID**: AVATAR-004
+- **Description**: An agent's owner sets its avatar from an image file (a logo, a photo) instead of a prompt — the only way to show a real logo, and the only way to set a face on an install with no image-generation key.
+- **Acceptance criteria**:
+  - `PUT /api/agents/{name}/avatar`, multipart, one part named `file`; owner or admin (uniform 404 otherwise), and a person only — agent-, system- and connector-scoped keys are refused (403)
+  - PNG, JPEG or WebP; at most 2 MB (413) and 4096×4096 (413, read from the header before any decode); anything else 400
+  - Always decoded and re-encoded to a ≤512px WebP — never stored or served as uploaded
+  - A refused upload leaves the previous avatar, reference and emotions untouched
+  - Stored as a kept avatar (`is_default_avatar = 0`): Generate Default Avatars leaves it alone
+  - The identity prompt is kept (seeded when absent, so `avatar_url` resolves); the Gemini reference and emotion variants are removed with the replaced face
+  - UI: **Upload image** in the avatar modal opened from the agent header and Settings › General › Identity › Avatar; type and size pre-checked client-side
+  - No MCP tool (UI and owner REST surface)
+- **Flow**: [agent-avatars.md](../feature-flows/agent-avatars.md#owner-upload-avatar-004)
+
 ---
 
 ## 41. Agent Runtime Data — `data_paths` + Snapshot/Export (#1169)
