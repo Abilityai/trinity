@@ -572,7 +572,7 @@ async def upload_avatar(
     try:
         # Re-encode before touching the store: a failure must leave the
         # previous avatar in place, never a 0-byte file.
-        encoded = optimize_avatar(data)
+        encoded = await asyncio.to_thread(optimize_avatar, data)
     except Exception as e:
         logger.info(f"[AVATAR-004] Upload for {agent_name} could not be decoded: {e.__class__.__name__}")
         raise HTTPException(status_code=400, detail="The image could not be decoded")
@@ -583,10 +583,11 @@ async def upload_avatar(
         if p.exists():
             p.unlink()
 
-    existing = db.get_avatar_identity(agent_name)
+    # Hop to a thread: a blocking db call here would stall the worker (#4674).
+    existing = await asyncio.to_thread(db.get_avatar_identity, agent_name)
     identity_prompt = (existing or {}).get("identity_prompt") or f"an AI agent named {agent_name}"
     now = datetime.now(timezone.utc).isoformat()
-    db.set_avatar_identity(agent_name, identity_prompt, now)
+    await asyncio.to_thread(db.set_avatar_identity, agent_name, identity_prompt, now)
 
     logger.info(f"[AVATAR-004] Uploaded avatar for agent {agent_name}: {len(data)} bytes in, {len(encoded)} stored")
 
