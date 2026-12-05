@@ -649,15 +649,25 @@
   - **A credential file committed before its rule is untracked without a Push.** An
     ignore rule never untracks a tracked file, so an auto-sync agent that was never
     Pushed re-committed every refresh of such a file, a rotated value included. Agent
-    start (auto-sync on), agent creation, turning auto-sync on
-    (`PUT /api/agents/{name}/git/auto-sync`, running container only) and repository
-    initialization (both branches, before `git add .`) untrack exactly the tracked
-    files git's effective rules ignore AND a credential pattern matches (git's own
-    matcher both times, so a subfolder re-include is respected); index only, the
-    working tree untouched; credentials win over the authored-`.trinity/` exemption
-    there, while the Push sweep keeps it. Start, creation and auto-sync-on fail open (a
-    failed untrack reports nothing and is retried at the next start or Push);
-    initialization fails closed (no commit, no push, an error). One `gitignore_untracked`
+    start (auto-sync on), the creation of an agent that auto-syncs from birth (the
+    `_git_auto_sync_baked` population; any other agent gets it at its first start with
+    auto-sync on, or when auto-sync is turned on), turning auto-sync on
+    (`PUT /api/agents/{name}/git/auto-sync`, running container only, state read off the
+    event loop) and repository initialization (both branches, before `git add .`)
+    untrack exactly the tracked files git's effective rules ignore AND a catalogued
+    credential pattern matches — the protected rules plus the overridable and broader
+    catalogued classes (`*.env`, `.npmrc`, shell histories, runtime transcripts, the
+    platform's own `.trinity/git-credential` and `.trinity/backup/`) — git's own
+    matcher both times, so an agent's re-include or a subfolder one is respected;
+    index only (`git rm --cached -f`), the working tree untouched; credentials win
+    over the authored-`.trinity/` exemption there, while the Push sweep keeps it.
+    Start, creation and auto-sync-on fail open (a failed or raising untrack reports
+    nothing, does not stop the documents untrack, and is retried at the next start or
+    Push); initialization fails closed (no commit, no push, an error) when the
+    `.gitignore` merge fails, when the untrack fails, and — connecting to an EMPTY
+    remote, which receives the whole local history — when any local commit holds a
+    credential file: the agent's history is left as it is and an operator alert says
+    to remove the files from the history or start fresh. One `gitignore_untracked`
     alert per call names the files, says they remain in any pushed history and should
     be rotated, and never advises re-adding them; the Push alert words its credential
     files the same way. Known residual: reset-to-main and pulls can re-track such a file
