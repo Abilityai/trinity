@@ -105,6 +105,14 @@ Every Claude Code invocation enforces a maximum turn count via `--max-turns`. Ge
 
 This prevents runaway loops that burn through API credits.
 
+### 6. Shell Lines in Skills and Commands Are Off
+
+A Claude Code skill or custom command can contain a shell line: `` !`command` `` at the start of a line or after a space, or a fenced block that opens with ```` ```! ````. Claude Code would run these while it loads the skill, before the model sees the text, and no hook sees them, so the Bash deny-list, the shared-person rule and the output scanner would all be skipped. On Trinity agents they are turned off: each line is replaced with `[shell command execution disabled by policy]` and the rest of the skill loads as usual. This covers skills and commands in the agent's workspace, its home folder and its plugins, whether a person types `/name` or the model loads the skill.
+
+The setting lives in a root-owned file outside the agent's workspace, and Trinity also passes it on every turn, so a value in the agent's own `.claude/settings.json`, `.claude/settings.local.json` or `~/.claude/settings.json` cannot turn the lines back on.
+
+If one of your skills relies on a shell line for live output (for example `` !`git status` ``), move that command into a step the skill asks the agent to run. It then goes through the Bash tool and its guardrails. Claude Code's own built-in commands (such as `/commit` and `/security-review`) and its bundled skills are not affected; they run their fixed commands as before.
+
 ### How the Hooks Run
 
 Each hook runs as a fixed command, not through a shell. It starts with an empty environment under an isolated Python interpreter that ignores user site-packages. A shell prefix or a startup file the agent sets therefore cannot run code ahead of the hook. The image build runs every registered hook exactly as it is registered, so a broken hook fails the build instead of every tool call.
@@ -261,6 +269,7 @@ See [Backend API Docs](http://localhost:8000/docs) for full request/response sch
 - **Baseline cannot be relaxed** -- Per-agent overrides only add restrictions, never remove them.
 - **Restart required** -- Guardrail changes require stopping and starting the agent; the bar at the top of Settings lists the pending save and restarts the agent for you. The rule for gated skills is the exception: it follows the agent's gates with no restart.
 - **Pattern matching** -- Bash deny-list uses regex patterns; creative command reformulation may evade detection. The patterns do not parse quotes, so text inside a quoted string or heredoc that reads like a command can be refused too.
+- **Built-in commands keep their shell lines** -- Claude Code's built-in commands and bundled skills still run their own fixed commands as they load, with no hook. Shell lines in your own and installed skills are off (see above).
 - **Claude Code only** -- The hooks and the turn limit apply to Claude Code. Codex honours read-only mode through its sandbox; Gemini CLI turns are not covered.
 - **Partial UI coverage** -- Settings › Guardrails manages tool access, turn limits and the visitor switch, and Settings › General the execution timeout; the extra deny lists are configured via the API.
 

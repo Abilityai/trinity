@@ -10752,6 +10752,17 @@
       "description": "#4889: a deleted agent's owner or an admin can create/deploy/apply over its name. The real classifier (name_claims) and create_agent_internal move the deleted agent to an archive name (volumes copied, record + agent-keyed tables re-keyed, originals removed) before the new agent is created; a failed copy changes nothing; someone who cannot manage it gets the uniform refusal; a renamed agent's former name stays reserved and the refusal names the agent and the remedy; deploy_system and apply_system dry runs read the same classifier, so they never say valid where the run refuses. Skipping the move or the deploy preview's name check turns 1 and 3 red."
     },
     {
+      "file": "unit/test_ent1492_skill_shell_off.py",
+      "feature": "trinity-enterprise#1492",
+      "added": "2026-12-04",
+      "categories": [
+        "agent-server",
+        "security",
+        "unit"
+      ],
+      "description": "trinity-enterprise#1492: Claude Code skill and command shell lines (!`cmd` and ```! blocks, which run while a skill loads with no PreToolUse/PostToolUse hook) are off on every agent. The root-owned 0444 drop-in managed-settings.d/55-skill-shell.json holds exactly {disableSkillShellExecution: true}, installed by a top-level COPY and chmod; no other shipped managed file sets the key; its path is write-denied by the file policy and path_deny; nothing else in docker/, src/ or config/ names the key; both spawn sites (chat AST, headless executed) pass --settings with the same key once, which holds while a server-managed payload makes the CLI skip the managed files (ent#1176); the only `claude --print` spawns are those two; CLI-pin gate naming the offline re-check."
+    },
+    {
       "file": "unit/test_ent1486_recovered_agent_listed.py",
       "feature": "trinity-enterprise#1486",
       "added": "2026-12-04",

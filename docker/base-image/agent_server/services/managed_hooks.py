@@ -10,6 +10,10 @@ server-managed payload with any policy key, none of those hooks run; only `env`
 still merges per key. With `managedSourcesBehavior: "merge"` in that payload the
 sources compose and the hooks run again, unless the payload also switches
 `disableAllHooks` on (a `disable*` switch takes the strictest value under merge).
+The same skip drops the `disableSkillShellExecution` drop-in
+(`managed-settings.d/55-skill-shell.json`, trinity-enterprise#1492), so every
+spawn also passes that key with `--settings` (`_runtime_config.SKILL_SHELL_OFF_ARGS`),
+which holds in the skipped state too.
 
 Claude Code caches that payload as `<config dir>/remote-settings.json`, the
 settings object itself, and rewrites it at each fetch. This module reads that
