@@ -122,7 +122,9 @@ case "$1" in
   status)
     net=$(awk -v c="$cur" '$1==c {print $2}' "$TS/profiles")
     st=Running; [ -f "$TS/loggedout-$cur" ] && st=NeedsLogin
-    printf '{"BackendState":"%s","Self":{"DNSName":"trinity-ss-test.%s.ts.net."},"CurrentTailnet":{"Name":"%s"}}\n' "$st" "$net" "$net" ;;
+    # KEY_EXPIRY=<iso>: the node key expires then (ent#1537); unset, it does not expire (no field).
+    ke=""; [ -n "${KEY_EXPIRY:-}" ] && ke=",\"KeyExpiry\":\"$KEY_EXPIRY\""
+    printf '{"BackendState":"%s","Self":{"DNSName":"trinity-ss-test.%s.ts.net."%s},"CurrentTailnet":{"Name":"%s"}}\n' "$st" "$net" "$ke" "$net" ;;
   login)
     grep -q "^new " "$TS/profiles" || echo "new owner" >> "$TS/profiles"; echo new > "$TS/current"; rm -f "$TS/loggedout-new"
     # SWAP=<data dir>: the backend moves tailnet-state aside and links it elsewhere mid-join.

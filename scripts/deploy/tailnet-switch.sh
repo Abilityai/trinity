@@ -35,6 +35,8 @@
 #          ends with tailscaled no longer offering a link, the reason says so, with what the CLI printed
 #          (`said`). Every step, and every change in tailscaled's state, goes to the journal (stderr).
 #   leave  stop serving, log out of the owner's tailnet, switch back to the starting profile (`left`).
+#   check  write the `joined` answer again with what Tailscale says now (its key expiry, ent#1537);
+#          nothing changes on the host, and nothing is written off the owner's tailnet.
 #
 # The profile the host was on before its first join is kept in /var/lib/trinity-tailnet-switch,
 # outside anything the backend can write.
@@ -244,8 +246,7 @@ serve_here() {
         return 0
     fi
     if [ "$rc" = 0 ] && serving; then
-        state joined --arg tailnet "$(tailscale status --json | jq -r '.CurrentTailnet.Name // ""')" \
-            --arg url "https://$(self_dns)"
+        joined_state
         rm -f "$out"
         return 0
     fi
@@ -260,6 +261,30 @@ serve_here() {
             --arg said "$said" --arg fix "https_certificates"
     else
         state join_failed --arg reason "tailscale could not serve this instance on the tailnet" --arg said "$said"
+    fi
+}
+
+# The `joined` answer, with the node key's expiry (abilityai/trinity-enterprise#1537): the host signed
+# in interactively, so its key expires on the owner's tailnet's schedule unless they turn expiry off
+# for this machine in their admin console. `key_expiry` is Tailscale's Self.KeyExpiry, "" when the key
+# does not expire (Tailscale leaves the field out then).
+joined_state() {
+    local st
+    st="$(tailscale status --json)"
+    state joined --arg tailnet "$(printf '%s' "$st" | jq -r '.CurrentTailnet.Name // ""')" \
+        --arg url "https://$(printf '%s' "$st" | jq -r '.Self.DNSName // "" | rtrimstr(".")')" \
+        --arg key_expiry "$(printf '%s' "$st" | jq -r '.Self.KeyExpiry // ""')"
+}
+
+# `check`: the `joined` answer again, with what Tailscale says now. Changes nothing on the host, and
+# writes nothing unless the host is still on the owner's tailnet, running and serving: any other
+# answer (left, a failure, an expired key that needs a login) stays as it was.
+check() {
+    local home cur
+    home="$(home_profile)"
+    cur="$(current_profile)"
+    if [ -n "$home" ] && [ -n "$cur" ] && [ "$cur" != "$home" ] && running && serving; then
+        joined_state
     fi
 }
 
@@ -307,6 +332,7 @@ main() {
     case "$verb" in
         join)   join ;;
         leave)  leave ;;
+        check)  check ;;
         linked) state error --arg reason "the request was a link: refused" ;;
         *)      state error --arg reason "unknown request" ;;
     esac

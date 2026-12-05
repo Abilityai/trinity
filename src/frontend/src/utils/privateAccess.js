@@ -143,6 +143,32 @@ export function failureWords(failure) {
   return `Connecting did not work: ${reason}. ${again}`
 }
 
+/**
+ * The host's Tailscale key on the person's tailnet (trinity-enterprise#1537). The host signs in
+ * interactively, so its key expires on that tailnet's schedule: 180 days unless the tailnet sets a
+ * shorter time. Only the tailnet's admin can turn that off for one machine, in the admin console.
+ * Said once at the join; the panel warns ahead of the expiry the host reports (`switch.key_expiry`,
+ * '' when the key does not expire).
+ */
+export const KEY_EXPIRY_NOTE = 'Tailscale will ask you to renew this machine\'s key, by default every 180 days; to switch that off, open Machines in your Tailscale admin console, open this instance\'s menu and choose Disable key expiry.'
+export const KEY_WARN_DAYS = 30
+const DAY_MS = 24 * 60 * 60 * 1000
+
+/** The warning about the host's key, or '' when it is far off, not known, or does not expire. */
+export function keyExpiryWarning(record, now = Date.now()) {
+  if (switchState(record) !== 'joined') return ''
+  const at = Date.parse(String(record.switch.key_expiry || ''))
+  if (!Number.isFinite(at)) return ''
+  const date = new Date(at).toISOString().slice(0, 10)
+  const fix = 'Open Machines in your Tailscale admin console, open this instance\'s menu and choose Disable key expiry.'
+  const shut = ['closing', 'closed', 'reopening'].includes(record.state)
+  const after = shut ? ' Its public door is closed, so nobody can open it until the Trinity team reopens it.' : ''
+  if (at <= now) return `This instance's Tailscale key expired on ${date}, so it has dropped off your Tailscale network.${after}`
+  const days = Math.ceil((at - now) / DAY_MS)
+  if (days > KEY_WARN_DAYS) return ''
+  return `This instance's Tailscale key expires on ${date}, in ${days} ${days === 1 ? 'day' : 'days'}. Then it drops off your Tailscale network.${after} ${fix}`
+}
+
 /** Whether the "Make it private" offer stands: available and still public, not yet asked. */
 export function offerable(record) {
   return record?.available === true && record.state === 'not_asked'
@@ -211,7 +237,7 @@ function ownTailnetWords(record, invite, check) {
     invite.text = 'The sign-in link is no longer waiting. Ask for a new one.'
   } else if (host === 'waiting') {
     invite.status = 'current'
-    invite.text = 'Open the link, sign in to your own Tailscale account and press Connect. It works for 30 minutes.'
+    invite.text = `Open the link, sign in to your own Tailscale account and press Connect. It works for 30 minutes. ${KEY_EXPIRY_NOTE}`
   } else if (invited) {
     invite.status = 'current'
     invite.text = 'The sign-in link was not used in time.'
