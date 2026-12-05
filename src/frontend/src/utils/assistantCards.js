@@ -47,7 +47,7 @@ export const CARD_ACTIONS = Object.freeze({
   'email-results': {
     fields: ['agent', 'schedule_id'],
     label: (c, f) => `Email each result of "${scheduleName(c, f)}" to you`,
-    note: 'Sent to your own email address, starting with its latest result now. To stop, choose "Stop emailing" on the schedule in the Schedules tab.',
+    note: 'Sent to your own email address. Its latest result goes now, or a confirmation if it has not finished a run yet. To stop, choose "Stop emailing" on the schedule in the Schedules tab.',
     call: (c) => ['post', `${agentPath(c.agent)}/schedules/${enc(c.schedule_id)}/email-me`, { enabled: true }],
     held: async (http, c) => (await schedule(http, c))?.email_results_to_me === true,
   },

@@ -265,23 +265,38 @@ class _ScheduleView:
         # read once, in `load_fire_facts`'s thread. False until read.
         self._user = current_user
         self.can_email_results = False
+        # #4969: this instance answered that it cannot deliver, so an emailed
+        # schedule's mail does not go. From the same single check. False until
+        # read, and when the check could not answer.
+        self.cannot_deliver = False
 
     async def load_fire_facts(self, agent_name: str, schedules=()) -> None:
         """Read autonomy, the container, the sync freeze and each delivery
         address once, in a worker thread: db and Docker reads never run on
         the event loop (#4902, #4674)."""
         emails = [getattr(s, "deliver_to_workspace_email", None) for s in schedules]
-        self.fire_facts, self.can_email_results = await asyncio.to_thread(
-            self._read_facts, agent_name, emails)
+        emailed = any(getattr(s, "email_results_user_id", None) is not None for s in schedules)
+        self.fire_facts, (self.can_email_results, self.cannot_deliver) = await asyncio.to_thread(
+            self._read_facts, agent_name, emails, emailed)
 
-    def _read_facts(self, agent_name: str, emails: list):
-        return schedule_fire_state.read_agent_facts(agent_name, emails), self.email_offer()
+    def _read_facts(self, agent_name: str, emails: list, emailed: bool):
+        return schedule_fire_state.read_agent_facts(agent_name, emails), self.email_facts(emailed)
 
-    def email_offer(self) -> bool:
-        """A person at the owner tier (the email-me route's own gates), with an
-        address, on an instance that can deliver: `schedule_result_email.can_start`,
-        the rule `enable` refuses by. Reads settings: call it off the event loop."""
-        return self.owner_tier_person and schedule_result_email.can_start(self._user)
+    def email_facts(self, emailed: bool) -> tuple[bool, bool]:
+        """(`can_email_results`, `cannot_deliver`) from ONE delivery check,
+        asked only when an answer needs it: an emailed schedule in the
+        response, or a person who could be offered a start.
+
+        The offer is a person at the owner tier (the email-me route's own
+        gates), with an address, on an instance that can deliver:
+        `schedule_result_email.can_start`'s rule, failing closed. "Cannot
+        deliver" needs a real no (#4969). Reads settings: call it off the
+        event loop."""
+        may_offer = self.owner_tier_person and schedule_result_email.has_own_address(self._user)
+        if not (may_offer or emailed):
+            return False, False
+        answer = schedule_result_email.delivery_answer()
+        return (may_offer and schedule_result_email.may_start(self._user, answer)), answer is False
 
     def fire_fields(self, enabled: bool, next_run_at, deliver_to: Optional[str] = None) -> dict:
         """`will_fire`, `held_by`, `will_fire_reason`, and the `next_run_at`
@@ -318,7 +333,8 @@ def _schedule_response(schedule, agent_name: str, current_user: User,
         view = _ScheduleView(agent_name, current_user)
         view.fire_facts = schedule_fire_state.read_agent_facts(
             agent_name, [getattr(schedule, "deliver_to_workspace_email", None)])
-        view.can_email_results = view.email_offer()
+        view.can_email_results, view.cannot_deliver = view.email_facts(
+            getattr(schedule, "email_results_user_id", None) is not None)
     run_tier = view.run_tier_fields(schedule, agent_name)
     row = schedule.model_dump()
     return ScheduleResponse(
@@ -340,6 +356,9 @@ def _schedule_response(schedule, agent_name: str, current_user: User,
                              and schedule.email_results_user_id == view.viewer_id),
         # ent#1401: whether this caller may try to turn it on for themselves.
         can_email_results=view.can_email_results,
+        # #4969: emailed, on an instance that cannot deliver: no mail goes.
+        email_results_undeliverable=(getattr(schedule, "email_results_user_id", None) is not None
+                                     and view.cannot_deliver),
         **run_tier,
     )
 

@@ -519,7 +519,10 @@
                  trinity-enterprise#1401: a schedule that is not emailed offers
                  to start when the server says this viewer may try
                  (`can_email_results`: owner tier, a person, an address, an
-                 instance that can deliver); otherwise nothing is shown. -->
+                 instance that can deliver); otherwise nothing is shown.
+                 #4969: an emailed schedule on an instance that cannot deliver
+                 (`email_results_undeliverable`) says no mail goes and never
+                 promises one; Stop and a stored note are unchanged. -->
             <div
               v-if="schedule.email_results || schedule.email_results_error || offersEmailStart(schedule)"
               class="mt-2 flex flex-col items-start gap-1.5 text-xs sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-3"
@@ -529,7 +532,8 @@
                 <svg class="w-3.5 h-3.5 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
                 </svg>
-                {{ schedule.email_results_to_me ? "Each run's result is emailed to you" : "Each run's result is emailed to the person who turned it on" }}
+                <template v-if="schedule.email_results_undeliverable">{{ schedule.email_results_to_me ? 'Result emails are on for you' : 'Result emails are on for the person who turned them on' }}</template>
+                <template v-else>{{ schedule.email_results_to_me ? "Each run's result is emailed to you" : "Each run's result is emailed to the person who turned it on" }}</template>
               </span>
               <BaseButton
                 v-if="schedule.email_results && ownerTier"
@@ -564,6 +568,12 @@
                   data-testid="schedule-email-receipt"
                 >{{ emailReceipts[schedule.id] }}</p>
               </div>
+              <p
+                v-if="schedule.email_results && schedule.email_results_undeliverable"
+                class="w-full text-status-warning-700 dark:text-status-warning-400 [overflow-wrap:anywhere]"
+                role="status"
+                data-testid="schedule-email-undeliverable"
+              >No mail goes: this instance has no way to send email yet. An admin can set up an email provider in Settings.</p>
               <p
                 v-if="schedule.email_results_error"
                 class="w-full text-status-warning-700 dark:text-status-warning-400 [overflow-wrap:anywhere]"

@@ -4885,6 +4885,11 @@ class ScheduleResponse(BaseModel):
     # everything again. Never an address. Defaults False, like the other
     # `can_*` fields: a response built without it offers nothing.
     can_email_results: bool = False
+    # #4969: emailed, on an instance that cannot deliver right now (the console
+    # provider and no available relay), so no mail goes until a provider is set
+    # up; the setting is kept. Instance-level, the same for every viewer, and
+    # never an address. False when the check could not answer: it claims nothing.
+    email_results_undeliverable: bool = False
     # ent#875: whether THIS caller may mint, rotate, revoke or read the schedule's
     # webhook (its creator, the agent owner, an admin). Computed server-side by
     # both checks the webhook routes enforce — the principal rule (a person, or an
