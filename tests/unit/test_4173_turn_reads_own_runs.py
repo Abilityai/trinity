@@ -512,11 +512,14 @@ def _key(w, turn):
 
 
 def test_the_reach_is_the_agent_the_turn_and_its_link(world):
+    """#4818 added a fourth field, the person whose own conversation the turn
+    is: None for a visitor's turn and its wake (pinned with its producers in
+    `test_4818_later_turn_reads_result.py`)."""
     turn = _row(world.a, done=True)
     wake = _row(world.a, "caller_wake", continues_execution_id=turn)
     live = _row(world.a)
-    assert tuple(dep.acting_turn_reach(_key(world, live), dep.NO_ROWS_USER_ID)) == (world.a, live, live)
-    assert tuple(dep.acting_turn_reach(_key(world, wake), dep.NO_ROWS_USER_ID)) == (world.a, wake, turn)
+    assert tuple(dep.acting_turn_reach(_key(world, live), dep.NO_ROWS_USER_ID)) == (world.a, live, live, None)
+    assert tuple(dep.acting_turn_reach(_key(world, wake), dep.NO_ROWS_USER_ID)) == (world.a, wake, turn, None)
 
 
 def test_the_full_view_asks_nothing(world, monkeypatch):

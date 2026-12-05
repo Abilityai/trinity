@@ -689,6 +689,41 @@ def rated_turn(db, agent_name: str, execution):
     return None
 
 
+# The triggers of a person's own conversation with the agent, the turns whose
+# next message that person writes (#4818, decision D2(i)): agent chat (`chat`
+# from `/chat`, `manual` from the Chat tab's `/task`) and the Session tab
+# (`session`). The Workspace is `public` with the portal stamp
+# (`persons_conversation_turn`).
+PERSON_CONVERSATION_TRIGGERS = frozenset({"chat", "manual", "session"})
+
+
+def persons_conversation_turn(execution) -> bool:
+    """Whether `execution`, the row a turn is rated as (`rated_turn`: the turn
+    itself, or the turn a continuation stands as), is a turn of a person's own
+    conversation with the agent: their agent chat, their Session tab, their
+    Workspace (#4818, decision D2(i)).
+
+    Read from the row's columns, with no lookup. Everything else the platform
+    may rate as a person is outside: a room (every participant reads its
+    replies), a channel thread, a schedule-backed run (`manual` is also the
+    run-now of a schedule), a reminder, a loop, voice and phone turns, the
+    person's own MCP call (`mcp`), a turn an agent dispatched (`agent`,
+    `self_task`, `fan_out`), a continuation that is not followed to its root,
+    and a Workspace turn without the portal stamp (the feedback filing)."""
+    if execution is None:
+        return False
+    trigger = (_field(execution, "triggered_by") or "").lower()
+    channel = _field(execution, "source_channel")
+    if trigger == "public":
+        return channel == PORTAL_SOURCE_CHANNEL
+    if trigger not in PERSON_CONVERSATION_TRIGGERS or channel:
+        return False
+    sid = _field(execution, "schedule_id")
+    if sid is not None and not (isinstance(sid, str) and sid in _NO_SCHEDULE_IDS):
+        return False
+    return True
+
+
 def continuation_origin(db, agent_name: str, execution_id: Optional[str]) -> Optional[str]:
     """The id a platform producer records as `continues_execution_id`: the turn
     `execution_id` names when it is RUNNING on `agent_name` (the ent#734 rule
