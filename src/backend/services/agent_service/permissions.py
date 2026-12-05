@@ -3,6 +3,7 @@ Agent Service Permissions - Agent-to-agent permission management.
 
 Handles permission operations for agent collaboration.
 """
+import asyncio
 import logging
 
 from fastapi import HTTPException, Request
@@ -14,6 +15,65 @@ from services.docker_service import agent_container_states, get_agent_container
 from .helpers import get_accessible_agents
 
 logger = logging.getLogger(__name__)
+
+#: trinity#4577 — a NEW grant the source's owner could not use. Reached only
+#: after the caller's own access check passed, so it names nothing the caller
+#: cannot already open.
+_OWNER_CANNOT_USE = (
+    "Agent '{target}' can't be permitted: the owner of '{source}' has no access to it, "
+    "so the permission would have no effect. Share '{target}' with them first."
+)
+
+
+def _may_manage(current_user: User, agent_name: str) -> bool:
+    """The permissions write gate: the agent's owner or an admin, and for an
+    agent key only itself or an agent it spawned (trinity-enterprise#629)."""
+    return bool(db.can_user_share_agent(current_user.username, agent_name)
+                and agent_may_reach(current_user, agent_name, manage=True))
+
+
+def _owner_access(agent_name: str, names, current_user: User):
+    """`{name: owner_has_access}` for a caller who may manage `agent_name`,
+    else None (trinity#4577). A shared viewer is not told what the owner can
+    open. Recorded owner, one batch read."""
+    if not _may_manage(current_user, agent_name):
+        return None
+    usable = db.owner_usable_targets(agent_name, list(names))
+    return {name: name in usable for name in names}
+
+
+def _refuse_unusable_new_targets(agent_name: str, permitted_agents: list) -> None:
+    """trinity#4577: a NEW target must exist and be one the agent's owner can
+    open, or the edge would do nothing. Targets already stored are kept as
+    they are — PUT is a full replacement, and a Save that changes something
+    else must not fail on an edge that became unusable later (the tab flags
+    those). Called after the caller check, so a caller who cannot see a
+    target still gets the one uniform answer there."""
+    stored = set(db.get_permitted_agents(agent_name) or [])
+    new = [t for t in dict.fromkeys(permitted_agents) if t not in stored and t != agent_name]
+    usable = db.owner_usable_targets(agent_name, new)
+    for target in new:
+        if target in usable:
+            continue
+        if db.get_agent_owner(target) is None:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Agent '{target}' does not exist or is not accessible"
+            )
+        raise HTTPException(
+            status_code=400,
+            detail=_OWNER_CANNOT_USE.format(target=target, source=agent_name),
+        )
+
+
+def _refuse_unusable_target(agent_name: str, target_agent: str) -> None:
+    """trinity#4577: the POST form — the target must exist and the agent's
+    owner must be able to open it, whether or not the edge is already stored,
+    since an explicit grant that cannot work should say so."""
+    if not db.owner_can_use_edge(agent_name, target_agent):
+        if db.get_agent_owner(target_agent) is None:
+            raise HTTPException(status_code=400, detail=f"Target agent '{target_agent}' does not exist or is not accessible")
+        raise HTTPException(status_code=400, detail=_OWNER_CANNOT_USE.format(target=target_agent, source=agent_name))
 
 
 async def get_agent_permissions_logic(
@@ -52,6 +112,9 @@ async def get_agent_permissions_logic(
     # Build available agents list with permission status
     available_agents = []
     permitted_agents = []
+    owner_access = await asyncio.to_thread(
+        _owner_access, agent_name,
+        [a["name"] for a in accessible_agents if a["name"] != agent_name], current_user)
 
     for agent in accessible_agents:
         if agent["name"] == agent_name:
@@ -62,6 +125,8 @@ async def get_agent_permissions_logic(
             "status": agent["status"],
             "permitted": agent["name"] in permitted_list
         }
+        if owner_access is not None:
+            agent_info["owner_has_access"] = owner_access[agent["name"]]
 
         if agent_info["permitted"]:
             permitted_agents.append(agent_info)
@@ -88,9 +153,19 @@ def agent_reach_logic(agent_name: str, target: str, current_user: User) -> dict:
 
     The caller must be able to see `agent_name` (same rule as the permissions
     read); the target's existence is not disclosed beyond the boolean.
+
+    trinity#4577: the answer is also bounded by the owner, like the gate it
+    predicts — an edge to an agent the owner cannot open is not reach. For the
+    agent's OWN key the bound is the key's user (what `get_authorized_agent`
+    checks for that key); for a manager asking about it, the recorded owner.
+    Only those two may ask: a shared viewer would otherwise learn through the
+    boolean what the owner can open, which the permissions read withholds.
     """
-    from dependencies import _spawned_by_caller
+    from dependencies import _spawned_by_caller, agent_principal_name
     if not (db.can_user_access_agent(current_user.username, agent_name) and agent_may_reach(current_user, agent_name)):
+        raise HTTPException(status_code=403, detail="You don't have permission to access this agent")
+    own_key = agent_principal_name(current_user) == agent_name
+    if not (own_key or _may_manage(current_user, agent_name)):
         raise HTTPException(status_code=403, detail="You don't have permission to access this agent")
     if target == agent_name:
         return {"source_agent": agent_name, "target_agent": target, "reachable": True}
@@ -98,6 +173,9 @@ def agent_reach_logic(agent_name: str, target: str, current_user: User) -> dict:
         reachable = (db.get_agent_owner(target) is not None
                      and (bool(db.is_agent_permitted(agent_name, target))
                           or _spawned_by_caller(agent_name, target)))
+        if reachable and not db.owner_can_use_edge(
+                agent_name, target, owner_username=current_user.username if own_key else None):
+            reachable = False
     except Exception:  # noqa: BLE001 — fail closed, like the edge read elsewhere
         logger.warning("[ent#629] reach lookup %s -> %s failed; treating as unreachable",
                        agent_name, target)
@@ -152,9 +230,15 @@ def _strict_permissions(agent_name: str, current_user: User) -> dict:
         if not visible:
             continue
         agent_info = {"name": name, "status": states[name], "permitted": name in permitted_list}
+        available_agents.append(agent_info)
+
+    # trinity#4577: after the row filtering above, so the batch covers only listed rows.
+    owner_access = _owner_access(agent_name, [a["name"] for a in available_agents], current_user)
+    for agent_info in available_agents:
+        if owner_access is not None:
+            agent_info["owner_has_access"] = owner_access[agent_info["name"]]
         if agent_info["permitted"]:
             permitted_agents.append(agent_info)
-        available_agents.append(agent_info)
 
     return {
         "source_agent": agent_name,
@@ -193,6 +277,9 @@ async def set_agent_permissions_logic(
                 detail=f"Agent '{target}' does not exist or is not accessible"
             )
 
+    # trinity#4577: new targets the agent's owner cannot use are refused.
+    await asyncio.to_thread(_refuse_unusable_new_targets, agent_name, permitted_agents)
+
     # Set permissions
     db.set_agent_permissions(agent_name, permitted_agents, current_user.username)
 
@@ -228,6 +315,9 @@ async def add_agent_permission_logic(
     # Can't permit self
     if agent_name == target_agent:
         raise HTTPException(status_code=400, detail="Agent cannot be permitted to call itself")
+
+    # trinity#4577: a target the agent's owner cannot use is refused.
+    await asyncio.to_thread(_refuse_unusable_target, agent_name, target_agent)
 
     # Add permission
     result = db.add_agent_permission(agent_name, target_agent, current_user.username)

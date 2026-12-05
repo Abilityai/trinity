@@ -406,18 +406,24 @@ Shared folders respect the Agent Permissions system (Req 9.10):
    - Agent A has `expose_enabled=True`
    - Agent B has `consume_enabled=True`
    - Agent B has permission to call Agent A (via `agent_permissions` table)
+   - Agent B's owner can open Agent A (trinity#4577 — an edge the owner cannot use mounts nothing)
 
-2. Permission check in `get_available_shared_folders()` (src/backend/db/shared_folders.py:173):
+2. Permission check in `get_available_shared_folders()` (src/backend/db/shared_folders.py):
    ```python
-   if self._permission_ops.is_permitted(requesting_agent, exposing_agent):
-       available.append(exposing_agent)
-   ```
-
-3. Consumer discovery in `get_consuming_agents()` (src/backend/db/shared_folders.py:200):
-   ```python
-   if self._permission_ops.is_permitted(agent, source_agent):
+   if (self._permission_ops.is_permitted(requesting_agent, agent)
+           and self._permission_ops.owner_can_use_edge(requesting_agent, agent)):
        available.append(agent)
    ```
+   Every consumer reads eligibility here — container create, recreate, the drift check (`check_shared_folder_mounts_match`) and the folder listings — so a share revoked from the owner makes the live mount drift and the next start recreates the container without it.
+
+3. Consumer discovery in `get_consuming_agents()` (src/backend/db/shared_folders.py):
+   ```python
+   if (self._permission_ops.is_permitted(agent, source_agent)
+           and self._permission_ops.owner_can_use_edge(agent, source_agent)):
+       available.append(agent)
+   ```
+
+4. Status (`GET /api/agents/{name}/folders`): `restart_required` is also true while a `shared-in` mount is on the container but no longer expected (its edge removed or unusable, or consume turned off), so the tab never says "no restart needed" while a revoked mount is live (trinity#4577).
 
 ---
 

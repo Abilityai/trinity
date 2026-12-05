@@ -2906,6 +2906,14 @@ class DatabaseManager:
     def get_all_permission_edges(self, accessible_agents: set = None):
         return self._permission_ops.get_all_permission_edges(accessible_agents)
 
+    def owner_can_use_edge(self, source_agent: str, target_agent: str, owner_username: str = None):
+        # trinity#4577: an edge has an effect only while the source's owner can open the target.
+        return self._permission_ops.owner_can_use_edge(source_agent, target_agent, owner_username)
+
+    def owner_usable_targets(self, source_agent: str, target_agents, owner_username: str = None):
+        # trinity#4577: the batch form of `owner_can_use_edge`.
+        return self._permission_ops.owner_usable_targets(source_agent, target_agents, owner_username)
+
     # =========================================================================
     # Shared Folder Configuration (delegated to db/shared_folders.py) - Phase 9.11
     # =========================================================================

@@ -451,6 +451,11 @@ def history(world, monkeypatch):
     monkeypatch.setattr(world.db, "recent_peer_messages",
                         lambda caller, target, since, limit=500: [
                             r for r in rows if r["caller"] == caller and r["target"] == target])
+    # trinity#4577: the report counts only edges the caller's owner can use.
+    # One owner holds all three agents here (no ownership rows are seeded).
+    owners = {CALLER: "finance-owner", CALLEE: "finance-owner", OTHER: "finance-owner"}
+    monkeypatch.setattr(world.db, "owner_can_use_edge",
+                        lambda source, target, owner_username=None: owners.get(source) == owners.get(target))
     world.db.assign_skill(CALLEE, "pay-invoice", "owner")
     world.db.assign_skill(CALLEE, "refund", "system")
     world.db.assign_skill(CALLEE, "never-called", "owner")

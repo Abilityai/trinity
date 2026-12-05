@@ -162,15 +162,21 @@ async def create_event_subscription(
     # source_agent can't be used as an existence oracle (#186). Self-subscription
     # is always allowed — the subscribing agent {name} is owner-validated by the
     # OwnedAgent dependency, so it necessarily exists.
+    # trinity#4577: the edge must also be usable — the subscriber's owner must
+    # be able to open the source — and that refusal is the same uniform 403.
     if name != data.source_agent:
         source_exists = db.get_agent_owner(data.source_agent) is not None
         is_permitted = db.is_agent_permitted(name, data.source_agent)
-        if not (source_exists and is_permitted):
+        allowed = source_exists and is_permitted
+        if allowed and not await asyncio.to_thread(db.owner_can_use_edge, name, data.source_agent):
+            allowed = False
+        if not allowed:
             raise HTTPException(
                 status_code=403,
                 detail=(
-                    f"Agent '{name}' does not have permission to communicate with "
-                    f"'{data.source_agent}'. Grant permission in the Permissions tab first."
+                    f"Agent '{name}' can't subscribe to '{data.source_agent}': it needs "
+                    f"permission to call it, and its owner needs access to it. "
+                    f"Check the Permissions tab."
                 ),
             )
 

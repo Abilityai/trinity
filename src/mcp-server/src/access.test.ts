@@ -157,6 +157,16 @@ describe("ent#628 withAgentAccess gates before execute", () => {
     assert.equal(out.success, false);
     assert.equal(out.error, "Access denied");
     assert.match(out.reason, /Permission denied: Agent 'a' is not permitted to communicate with 'b'/);
+    // trinity#4577: the edge alone is not reach — the agent's owner must also be
+    // able to open the target, and a missing target reads the same.
+    assert.ok(
+      out.reason.endsWith(
+        "Ask an operator to check this agent's permission to call 'b' and its owner's access to 'b'. " +
+          "A missing agent and one you cannot reach get the same answer.",
+      ),
+      out.reason,
+    );
+    assert.doesNotMatch(out.reason, /Configure permissions in the Trinity UI/);
     assert.equal(out.caller, "a");
     assert.equal(out.target, "b");
     assert.deepEqual(calls, ["perm:a->b"]);
