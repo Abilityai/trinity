@@ -72,7 +72,7 @@ Health aggregates three layers — Docker (container status, resource usage, OOM
 
 ## Why does the Health tab show some agents as unknown?
 
-Either Trinity has no health reading for the agent, or its reading is too old to trust. While monitoring is on, a reading older than three check intervals (90 seconds by default) reads `unknown`, and its issues say how old it is and what it last said. While monitoring is off, a reading keeps its status and leads with its age, because nothing refreshes it; an agent with no reading at all is still `unknown`. The summary cards always add up to the total number of agents. Turn on monitoring, or run **Check All**, to get fresh readings. See [Monitoring](../operations/monitoring.md#health-tab-operations-page).
+Either Trinity has no health reading for the agent, or its reading is too old to trust. While monitoring is on, a reading older than three check intervals (90 seconds by default) reads `unknown`, and its issues say how old it is and what it last said. While monitoring is off, a reading keeps its status and a note gives its age (not counted as an issue), because nothing refreshes it; an agent with no reading at all is still `unknown`. The summary cards always add up to the total number of agents. Turn on monitoring, or run **Check All**, to get fresh readings. See [Monitoring](../operations/monitoring.md#health-tab-operations-page).
 
 ## Why is my new GitHub-template agent unhealthy even though its container is running?
 
