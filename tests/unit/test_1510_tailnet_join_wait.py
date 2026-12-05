@@ -363,3 +363,22 @@ def test_the_whole_join_still_fits_under_the_units_timeout():
     assert 0 < grace
     worst = link_s + default("TAILNET_LOGIN_WAIT_S") + grace + default("TAILNET_SERVE_WAIT_S")
     assert worst + 60 < timeout_s, (worst, timeout_s)
+
+
+# --- the journal line (validation -z0AX56ddQk1BewQvVcUzw, finding 2) ---
+
+def test_the_journal_says_a_link_pending_without_printing_the_link_again(host_of):
+    """Each change in tailscaled's state is one readable journal line: "a link pending," then the CLI, never the
+    link glued on after it (it is in state.json for the panel, and the journal need not repeat it)."""
+    h = host_of(TAILNET_LOGIN_WAIT_S=60)
+    _walk_to_link(h)
+    time.sleep(0.6)
+    h.sign_in()
+    s = h.poll_until(lambda s: s["state"] != "waiting", 15)
+    err = h.finish()
+    assert s["state"] == "joined", (s, err)
+    lines = [l for l in err.splitlines() if "join: tailscaled " in l]
+    pending = [l for l in lines if "NeedsLogin" in l]
+    assert pending and all(", a link pending, login CLI running," in l for l in pending), lines
+    assert any(", no link pending, login CLI" in l for l in lines), lines
+    assert all(LINK not in l and "login.tailscale.com" not in l for l in lines), lines

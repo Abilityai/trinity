@@ -199,7 +199,7 @@ await_login() {
         url="$(auth_url)"
         now="$st|${prof:-<new>}|${url:+link}"
         if [ "$now" != "$seen" ]; then
-            log "join: tailscaled ${st:-<no answer>}, profile ${prof:-<new, unsaved>}, ${url:+a link pending}${url:-no link pending}, login CLI $cli, $((deadline - SECONDS))s left"
+            log "join: tailscaled ${st:-<no answer>}, profile ${prof:-<new, unsaved>}, $([ -n "$url" ] && echo "a link pending" || echo "no link pending"), login CLI $cli, $((deadline - SECONDS))s left"
             seen="$now"
         fi
         if [ "$st" = Running ] && [ -n "$prof" ] && [ "$prof" != "$home" ]; then
