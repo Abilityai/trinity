@@ -701,7 +701,12 @@ describe("ent#719 human-only tools are listed exactly to the keys their backend 
     revoke_agent_delegation: ["user"],
     respond_to_operator_queue: ["user"],
     set_agent_autonomy: ["user"],
+    list_deleted_agents: ["user", "system"],
+    recover_agent: ["user", "system"],
   };
+  /** The `admin` rule's tools: an admin's read or recovery, shown to user and system keys. They carry their
+   * own WHO MAY CALL sentence, and the fresh-install walk below is about the person's tools. */
+  const ADMIN_RULE = new Set(["get_credential_encryption_key", "list_deleted_agents", "recover_agent"]);
   const KEYS: Record<string, KeyRow> = {
     user: { scope: "user" },
     agent: { scope: "agent", agent_name: "alpha" },
@@ -731,6 +736,8 @@ describe("ent#719 human-only tools are listed exactly to the keys their backend 
     revoke_agent_delegation: { agent_name: "ghost" },
     respond_to_operator_queue: { item_id: "q-ghost", response: "approve" },
     set_agent_autonomy: { agent_name: "ghost", enabled: true },
+    list_deleted_agents: {},
+    recover_agent: { name: "ghost" },
   };
 
   // A fresh install: no agents, rooms or queue items. The agent list is empty,
@@ -791,8 +798,9 @@ describe("ent#719 human-only tools are listed exactly to the keys their backend 
       });
       assert.deepEqual(srv.requests, [], `a ${key} key's refused calls reached the backend: ${srv.requests.join(", ")}`);
     }
-    // 3 interactive tools for the user key; 15 for the agent key; 14 for the system key.
-    assert.equal(refused, 3 + 15 + 14);
+    // 3 interactive tools for the user key; 17 for the agent key (with trinity-enterprise#1486's two admin
+    // recovery tools); 14 for the system key.
+    assert.equal(refused, 3 + 17 + 14);
   });
 
   it("every policy row that names a human-only rule is listed as that rule says", () => {
@@ -837,7 +845,7 @@ describe("ent#719 human-only tools are listed exactly to the keys their backend 
       const found = all.find((t) => t.name === tool);
       assert.ok(found, `${tool} is not registered`);
       assert.ok(found.description.length <= 2048, `${tool}: ${found.description.length} characters`);
-      if (tool === "get_credential_encryption_key") continue;
+      if (ADMIN_RULE.has(tool)) continue;
       const rule = scopes.length === 0 ? "interactive" : "person";
       assert.ok(found.description.includes(HUMAN_ONLY_KEYS_NOT_SHOWN[rule]), `${tool}: the description does not say which keys are not shown it`);
       if (OWN_CALLER[tool]) {
@@ -849,7 +857,7 @@ describe("ent#719 human-only tools are listed exactly to the keys their backend 
   });
 
   it("fresh install: a user key on an instance with no agents lists its tools and gets a clean 404", async () => {
-    const shown = Object.keys(EXPECTED).filter((tool) => EXPECTED[tool].includes("user") && tool !== "get_credential_encryption_key");
+    const shown = Object.keys(EXPECTED).filter((tool) => EXPECTED[tool].includes("user") && !ADMIN_RULE.has(tool));
     assert.equal(shown.length, 11);
     // Three tools map the backend's 404 to their own answer instead of a tool
     // error; each answer still comes from the backend, never from the tool list.

@@ -10686,6 +10686,16 @@
       "description": "#4889: a deleted agent's owner or an admin can create/deploy/apply over its name. The real classifier (name_claims) and create_agent_internal move the deleted agent to an archive name (volumes copied, record + agent-keyed tables re-keyed, originals removed) before the new agent is created; a failed copy changes nothing; someone who cannot manage it gets the uniform refusal; a renamed agent's former name stays reserved and the refusal names the agent and the remedy; deploy_system and apply_system dry runs read the same classifier, so they never say valid where the run refuses. Skipping the move or the deploy preview's name check turns 1 and 3 red."
     },
     {
+      "file": "unit/test_ent1486_recovered_agent_listed.py",
+      "feature": "trinity-enterprise#1486",
+      "added": "2026-12-04",
+      "categories": [
+        "backend",
+        "unit"
+      ],
+      "description": "trinity-enterprise#1486: a recovered agent (live row, no container) is listed by the real get_accessible_agents as stopped with needs_start before it is started, only to callers who may access it, and only when Docker answered (#2196). Disabling the block turns 2 red."
+    },
+    {
       "file": "unit/test_ent1480_cancel_pending_retry.py",
       "feature": "trinity-enterprise#1480",
       "added": "2026-12-04",
