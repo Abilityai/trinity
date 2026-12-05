@@ -2664,6 +2664,7 @@ async def deploy_manifest(
                     # trinity-enterprise#704: a composed fleet declares per member
                     # whether it is an agent or a deployment of a codebase.
                     kind=config.kind,
+                    run_limits=config.run_limits,  # trinity-enterprise#1512
                 )
 
                 # Create agent using existing internal function
@@ -4757,6 +4758,7 @@ def _member_agent_config(name: str, cfg: SystemAgentConfig,
         template=cfg.template,
         resources=dict(cfg.resources) if cfg.resources else dict(default_resources),
         kind=cfg.kind,
+        run_limits=cfg.run_limits,  # trinity-enterprise#1512
     )
 
 

@@ -246,11 +246,21 @@ class AgentConfig(BaseModel):
     # Ephemeral "ghost" agent (trinity-enterprise#69): budgeted, volume-less,
     # hard-discarded at budget. Entitlement-gated at the creation path.
     ephemeral: Optional[EphemeralConfig] = None
+    # trinity-enterprise#1512: run limits to create the agent with (a manifest
+    # member's `run_limits:`, or the caller's). Field by field over the
+    # template's own `run_limits:`; None → the template's, else the default.
+    run_limits: Optional[Dict[str, int]] = None
 
     @field_validator("display_label")
     @classmethod
     def _normalize_display_label(cls, v: Optional[str]) -> Optional[str]:
         return normalize_display_label(v)
+
+    @field_validator("run_limits", mode="before")
+    @classmethod
+    def _validate_run_limits(cls, v):
+        from services import run_limits
+        return run_limits.parse(v, "Agent")
 
 
 # ent#181/#1640 — the human-facing display label. Shared normalization + a

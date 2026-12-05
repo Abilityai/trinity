@@ -67,3 +67,27 @@ def parse(value: Any, where: str) -> Optional[Dict[str, int]]:
                 f"{where} run_limits.{field} is {v}; it must be between {lo} and {hi}")
         out[field] = v
     return out
+
+
+# The record of what a template or manifest wrote, kept beside the limits in
+# `guardrails_config`. `apply_system` rewrites a limit only while it still
+# holds this value (or is unset): a person's Settings save or `PUT /guardrails`
+# drops the record, so a limit set by hand is never silently overwritten.
+DECLARED_KEY = "run_limits_declared"
+
+
+def merge_declared(template: Optional[Dict[str, int]],
+                   caller: Optional[Dict[str, int]]) -> Dict[str, int]:
+    """The caller's (manifest member's) limits over the template's, field by field."""
+    return {**(template or {}), **(caller or {})}
+
+
+def stored_with_declared(stored: Optional[dict], limits: Dict[str, int]) -> dict:
+    """`guardrails_config` after writing declared `limits` over `stored`:
+    the limits themselves plus the record of what was declared."""
+    out = dict(stored) if isinstance(stored, dict) else {}
+    out.update(limits)
+    record = dict(out.get(DECLARED_KEY) or {}) if isinstance(out.get(DECLARED_KEY), dict) else {}
+    record.update(limits)
+    out[DECLARED_KEY] = record
+    return out

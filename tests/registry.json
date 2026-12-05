@@ -10783,7 +10783,7 @@
         "systems",
         "guardrails"
       ],
-      "description": "trinity-enterprise#1512: a manifest member's run_limits (max_turns_task, max_turns_chat, execution_timeout_sec) are parsed onto the member; a value outside the guardrails route's bounds, a wrong shape or an unknown field refuses the manifest with a named code (run_limits_out_of_range / run_limits_invalid / run_limits_unknown_field) naming member, field and range. The route, the manifest and the agent image's clamp share one set of bounds (services/run_limits.py). Removing the parser wiring turns a test red."
+      "description": "trinity-enterprise#1512: a manifest member's run_limits (max_turns_task, max_turns_chat, execution_timeout_sec) are parsed onto the member; a value outside the guardrails route's bounds, a wrong shape or an unknown field refuses the manifest with a named code (run_limits_out_of_range / run_limits_invalid / run_limits_unknown_field) naming member, field and range. The route, the manifest and the agent image's clamp share one set of bounds (services/run_limits.py). Removing the parser wiring turns a test red. Create path (cases in unit/test_1484_create_agent_characterization.py, ent1512_*): a template's run_limits are baked into AGENT_GUARDRAILS and stored with the run_limits_declared record; the caller's (manifest member's) win field by field; an out-of-range template refuses with a named 400 before any container; an agent key without agents.manage gets the defaults."
     }
   ]
 }

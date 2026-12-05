@@ -1255,4 +1255,4 @@
   - Declared limits are written at create, and by `apply_system` on an existing agent, by whoever may set them today (the guardrails route's gate). A limit a person set by hand is never silently overwritten: apply reports it and leaves it.
   - A person's key can read an agent's run limits over MCP. Runtimes with no turn cap (Gemini, Codex) are named as such and never shown as enforced.
   - A run that stops at its turn limit is told in plain words, with the one step that helps.
-- **Done so far**: the bounds module, and the manifest member field with its named refusals.
+- **Done so far**: the bounds module; the manifest member field with its named refusals; create-time application from `template.yaml` and the manifest member (caller over template, field by field; baked into the first start; held back for an agent key without `agents.manage`).
