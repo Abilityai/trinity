@@ -542,7 +542,7 @@ def test_c3_c12_a_manager_gets_the_key_on_every_route(fleet):
     for row in rows.values():
         assert set(row) == MANAGED_SUB_KEYS
     assert rows[w["dead"].id]["permission_block_reason"] == "owner_has_no_access"
-    assert rows[w["self"].id]["permission_block_reason"] is None  # C3: present, null
+    assert rows[w["self"].id]["permission_block_reason"] is None  # present, and null
 
     got = c.get(f"/api/event-subscriptions/{w['dead'].id}")
     assert got.status_code == 200, got.text
