@@ -823,9 +823,15 @@ async def get_agent_guardrails(
     # trinity-enterprise#341: the profile id only — Custom's remembered list is
     # owner-tier (GET /tool-access); this read is access-tier.
     from services.tool_access_profiles import public_guardrails_view
+    from services import run_limits
+    stored = db.get_guardrails_config(agent_name)
+    labels = (getattr(container, "attrs", None) or {}).get("Config", {}).get("Labels") or {}
     return {
         "agent_name": agent_name,
-        "guardrails": public_guardrails_view(db.get_guardrails_config(agent_name)),
+        "guardrails": public_guardrails_view(stored),
+        # trinity-enterprise#1512: value + source per limit, and whether this
+        # agent's runtime enforces the turn limits at all.
+        "run_limits": run_limits.view(stored, labels.get("trinity.agent-runtime")),
     }
 
 

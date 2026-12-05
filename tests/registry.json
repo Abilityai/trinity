@@ -10796,6 +10796,18 @@
         "guardrails"
       ],
       "description": "trinity-enterprise#1512: apply_system reconciles a member's run_limits. A field is written only when unset or still the value in the run_limits_declared record (compare-and-set at write time, so a hand edit after the plan wins); a limit set by hand is reported as run_limit_set_by_hand and never overwritten; a caller the guardrails route refuses gets run_limits_held_back, summary.run_limits.held_back and one warning line; a created member starts with its limits; restart_required stays true until the container runs them; create-mode deploy warns in the preview and after. Removing the executor dispatch or the deploy warning turns a test red."
+    },
+    {
+      "file": "unit/test_ent1512_run_limits_read.py",
+      "feature": "trinity-enterprise#1512",
+      "added": "2026-12-05",
+      "categories": [
+        "unit",
+        "backend",
+        "api",
+        "guardrails"
+      ],
+      "description": "trinity-enterprise#1512: GET /api/agents/{name}/guardrails carries run_limits: per field the value (the agent image's baseline when unset, parity-pinned against guardrails-baseline.json) and its source (default / declared / set_by_hand; a PUT /guardrails save makes a declared limit set_by_hand), the runtime from the container label, and turn_limit_enforced false with a note naming Gemini or Codex (true for Claude Code and OpenCode). Real router over the real DB."
     }
   ]
 }

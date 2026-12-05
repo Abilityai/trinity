@@ -91,3 +91,51 @@ def stored_with_declared(stored: Optional[dict], limits: Dict[str, int]) -> dict
     record.update(limits)
     out[DECLARED_KEY] = record
     return out
+
+
+# The agent image's baseline (`docker/base-image/hooks/guardrails-baseline.json`),
+# what an agent runs with when nothing is stored; pinned by
+# `tests/unit/test_ent1512_run_limits_read.py`.
+DEFAULTS: Dict[str, int] = {
+    "max_turns_task": 200,
+    "max_turns_chat": 200,
+    "execution_timeout_sec": 1800,
+}
+# Runtimes that stop a run at its turn limit. Gemini CLI and Codex exec have
+# no turn cap, so their turn limits are stored but never enforced; the time
+# limit is enforced on every runtime.
+TURN_LIMIT_RUNTIMES = frozenset({"claude-code", "claude", "opencode"})
+_RUNTIME_NAMES = {"gemini": "Gemini", "codex": "Codex"}
+
+
+def source_of(stored: Optional[dict], field: str) -> str:
+    """`default` (unset), `declared` (still the value a template or manifest
+    wrote) or `set_by_hand` (anything else: a Settings save or PUT /guardrails)."""
+    stored = stored if isinstance(stored, dict) else {}
+    have = stored.get(field)
+    if have is None:
+        return "default"
+    record = stored.get(DECLARED_KEY)
+    if isinstance(record, dict) and field in record and record[field] == have:
+        return "declared"
+    return "set_by_hand"
+
+
+def view(stored: Optional[dict], runtime: Optional[str]) -> dict:
+    """An agent's run limits as a person reads them: each value and where it
+    came from, and whether this runtime enforces the turn limits."""
+    stored = stored if isinstance(stored, dict) else {}
+    runtime = runtime or "claude-code"
+    enforced = runtime in TURN_LIMIT_RUNTIMES
+    note = None
+    if not enforced:
+        name = _RUNTIME_NAMES.get(runtime, runtime)
+        note = (f"This agent runs on {name}, which has no turn limit: turns for a task and "
+                f"turns for a chat are stored but not enforced. The time limit applies.")
+    return {
+        "limits": {f: {"value": stored.get(f) if stored.get(f) is not None else DEFAULTS[f],
+                       "source": source_of(stored, f)} for f in FIELDS},
+        "runtime": runtime,
+        "turn_limit_enforced": enforced,
+        "note": note,
+    }
