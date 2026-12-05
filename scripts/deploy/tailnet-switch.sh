@@ -166,7 +166,10 @@ serve_here() {
     said="$(said_of "$out")"
     rm -f "$out"
     go_home || true
-    if printf '%s' "$said" | grep -qiE 'https|serve is not enabled|/f/serve'; then
+    # Matched on Tailscale's own wording only, never on the bare word https (any error carrying a URL has
+    # it): the control server's "Serve is not enabled on your tailnet" with its login.tailscale.com/f/serve
+    # link, and the cert path's "your Tailscale account does not support getting TLS certs".
+    if printf '%s' "$said" | grep -qiE 'serve is not enabled on your tailnet|login\.tailscale\.com/f/serve|does not support getting TLS certs'; then
         state join_failed --arg reason "this tailnet does not allow HTTPS certificates" \
             --arg said "$said" --arg fix "https_certificates"
     else

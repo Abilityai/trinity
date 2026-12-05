@@ -120,6 +120,21 @@ export function tailscaleSaid(record) {
   return sw?.said ? String(sw.said).slice(0, 600).trim() : ''
 }
 
+/* The reasons the host's switch (scripts/deploy/tailnet-switch.sh) writes, where the words depend on them. */
+export const LINK_NOT_USED = 'the login link was not used in time'
+export const NO_LOGIN_LINK = 'tailscale gave no login link'
+export const NOT_SERVED = 'tailscale could not serve this instance on the tailnet'
+
+/** A failed join in words that say which part failed: the sign-in, the serving after it, or the host. */
+export function failureWords(failure) {
+  const reason = String(failure?.reason || '').slice(0, 200)
+  const again = 'You can ask for a new sign-in link.'
+  if (!reason || reason === LINK_NOT_USED) return `The sign-in link was not used in time. ${again}`
+  if (reason === NO_LOGIN_LINK) return `The sign-in did not finish: ${reason}. ${again}`
+  if (reason === NOT_SERVED || failure?.said) return `You signed in, but Tailscale could not serve this instance on your tailnet. ${again}`
+  return `Connecting did not work: ${reason}. ${again}`
+}
+
 /** Whether the "Make it private" offer stands: available and still public, not yet asked. */
 export function offerable(record) {
   return record?.available === true && record.state === 'not_asked'
@@ -179,8 +194,7 @@ function ownTailnetWords(record, invite, check) {
     // trinity-enterprise#1505: never a "preparing" that does not end. The host said why; a new link can be asked for.
     const failure = hostFailure(record)
     invite.status = 'current'
-    invite.text = failure.fix === 'https_certificates' ? HTTPS_FIX
-      : `${failure.reason ? `The sign-in did not finish: ${String(failure.reason).slice(0, 200)}.` : 'The sign-in link was not used in time.'} You can ask for a new sign-in link.`
+    invite.text = failure.fix === 'https_certificates' ? HTTPS_FIX : failureWords(failure)
   } else if (state === 'asked') {
     invite.status = 'waiting'
     invite.text = 'Trinity is preparing your Tailscale sign-in link. This takes a few seconds.'

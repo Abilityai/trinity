@@ -143,6 +143,8 @@ case "$1" in
       if [ "${SERVE_BLOCKS:-0}" = 1 ]; then exec /bin/sleep 30; fi
       exit 0
     fi
+    # SERVE_SAYS=<text>: serve prints <text> and fails (validation FBfb8ZVj765B: any wording, with or without a URL).
+    if [ -n "${SERVE_SAYS:-}" ]; then printf '%s\n' "$SERVE_SAYS"; exit 1; fi
     touch "$TS/serving" ;;
 esac
 '''
@@ -301,6 +303,38 @@ def test_a_tailnet_without_https_certificates_says_what_tailscale_said_and_goes_
     # and a new link can be asked for: the next join is not refused as "already on another tailnet"
     proc, state, ts = _switch_run(tmp_path, "join")
     assert state["state"] == "joined", state
+
+
+@needs_jq
+@pytest.mark.parametrize("said, https", [
+    # Tailscale's own wording (its CLI prints the control server's text and the /f/serve link; the cert
+    # path errors "your Tailscale account does not support getting TLS certs").
+    ("Serve is not enabled on your tailnet.\nTo enable, visit:\n\n  https://login.tailscale.com/f/serve?node=n1", True),
+    ("To enable, visit:\n  https://login.tailscale.com/f/serve?node=n1", True),
+    ("error: your Tailscale account does not support getting TLS certs", True),
+    # Anything else that merely carries a URL, or says https, is not the HTTPS-certificates setting.
+    ("error: listener failed; see https://tailscale.com/kb/1242/tailscale-serve", False),
+    ("error: failed to set https handler: connection refused", False),
+])
+def test_the_https_fix_is_matched_on_tailscales_own_wording_not_on_the_word_https(tmp_path, said, https):
+    proc, state, ts = _switch_run(tmp_path, "join", env={"SERVE_SAYS": said, "TAILNET_SERVE_WAIT_S": "2"})
+    assert proc.returncode == 0, proc.stderr
+    assert state["state"] == "join_failed", state
+    assert ("fix" in state) is https, state
+    assert state["reason"] == ("this tailnet does not allow HTTPS certificates" if https
+                               else "tailscale could not serve this instance on the tailnet")
+    assert (ts / "current").read_text().strip() == "ours"
+
+
+def test_the_panel_reads_the_reasons_this_script_writes():
+    """Source-text pin across two languages: the panel's words (src/frontend/src/utils/privateAccess.js,
+    driven by privateAccess1420.mount.spec.js) depend on these exact reasons, and nothing else joins them."""
+    script = (_DEPLOY / "tailnet-switch.sh").read_text()
+    panel = (_DEPLOY.parents[1] / "src/frontend/src/utils/privateAccess.js").read_text()
+    for reason in ("the login link was not used in time", "tailscale gave no login link",
+                   "tailscale could not serve this instance on the tailnet"):
+        assert f'--arg reason "{reason}"' in script
+        assert f"'{reason}'" in panel
 
 
 @needs_jq

@@ -9,7 +9,7 @@
  */
 import { defineStore } from 'pinia'
 import api from '../api'
-import { stillMoving, switchState } from '../utils/privateAccess'
+import { hostFailure, stillMoving, switchState } from '../utils/privateAccess'
 
 const BASE = '/api/enterprise/assistant/private-access'
 export const FOLLOW_MS = 5000
@@ -43,6 +43,9 @@ export const usePrivateAccessStore = defineStore('privateAccess', {
         const { data } = await api.get(BASE)
         this.record = data && typeof data === 'object' ? data : null
         this.inUse = Array.isArray(data?.in_use) ? data.in_use : []
+        // trinity-enterprise#1505: the host's join failed, so the link read earlier is dead. Forget it, or the
+        // panel keeps showing it where "Ask for a new sign-in link" belongs (validation FBfb8ZVj765B).
+        if (hostFailure(this.record)) this.invitation = ''
         this.loaded = true
         this.failed = false
       } catch {

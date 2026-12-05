@@ -530,3 +530,78 @@ describe('closed: the mark and reopen in Settings', () => {
     panel.unmount()
   })
 })
+
+// Validation FBfb8ZVj765B-jt4nfa1Hw (blocking): the usual path is that the person reads the sign-in link,
+// uses it, and then serving fails. The panel must then drop the dead link and offer a new one.
+describe('after a failed join the old link is gone and a new one can be asked for (own tailnet)', () => {
+  const SAID = 'Serve is not enabled on your tailnet.\nTo enable, visit:\n\n         https://login.tailscale.com/f/serve?node=nAbC123'
+  const own = (state, sw, extra = {}) => RECORD(state, { method: 'own_tailnet', switch: sw, ...extra })
+  const flow = async () => {
+    const w = mount(PrivateAccessFlow, { attachTo: document.body })
+    await flushPromises()
+    return w
+  }
+  const readTheLinkThenTheHostFails = async (sw) => {
+    record = own('invited', { state: 'waiting', expires_at: '2999-01-01T00:00:00Z' }, { invitation: 'ready' })
+    const w = await flow()
+    await button(w, 'private-access-show-invitation').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid="private-access-invitation"]').exists()).toBe(true)   // the link, read
+    record = own('invited', { at: '2026-11-28T10:05:00Z', ...sw })
+    await usePrivateAccessStore().load()
+    await flushPromises()
+    return w
+  }
+
+  it('the link was read, then Tailscale would not serve: no dead link, the Ask button, the setting', async () => {
+    const w = await readTheLinkThenTheHostFails({ state: 'join_failed', reason: 'this tailnet does not allow HTTPS certificates',
+      said: SAID, fix: 'https_certificates' })
+    const step = w.get('[data-testid="private-access-step-invitation"]')
+    expect(step.text()).toContain('turn on HTTPS Certificates')
+    expect(w.find('[data-testid="private-access-tailscale-said"]').exists()).toBe(true)
+    expect(w.find('[data-testid="private-access-invitation"]').exists()).toBe(false)
+    expect(step.text()).not.toContain('It works for 30 minutes')
+    expect(usePrivateAccessStore().invitation).toBe('')
+    await button(w, 'private-access-ask-again').trigger('click')
+    await flushPromises()
+    expect(posted('ask')).toHaveLength(1)
+    w.unmount()
+  })
+
+  it('the link was read, then serving failed for another reason: the Ask button, never the old link', async () => {
+    const w = await readTheLinkThenTheHostFails({ state: 'join_failed', reason: 'tailscale could not serve this instance on the tailnet',
+      said: 'serve: listener failed' })
+    expect(w.find('[data-testid="private-access-invitation"]').exists()).toBe(false)
+    expect(button(w, 'private-access-ask-again').exists()).toBe(true)
+    w.unmount()
+  })
+
+  it('signed in but not served: it never says the sign-in did not finish', async () => {
+    record = own('invited', { state: 'join_failed', reason: 'tailscale could not serve this instance on the tailnet', at: '2026-11-28T10:05:00Z' })
+    const w = await flow()
+    const text = w.get('[data-testid="private-access-step-invitation"]').text()
+    expect(text).not.toContain('The sign-in did not finish')
+    expect(text).toContain('You signed in, but Tailscale could not serve this instance on your tailnet.')
+    expect(text).toContain('ask for a new sign-in link')
+    w.unmount()
+  })
+
+  it('a link not used in time says so, once', async () => {
+    record = own('invited', { state: 'join_failed', reason: 'the login link was not used in time', at: '2026-11-28T10:05:00Z' })
+    const w = await flow()
+    const text = w.get('[data-testid="private-access-step-invitation"]').text()
+    expect(text).toContain('The sign-in link was not used in time. You can ask for a new sign-in link.')
+    expect(text).not.toContain('did not finish')
+    w.unmount()
+  })
+
+  it('a host-side error is not called a sign-in', async () => {
+    record = own('invited', { state: 'error', reason: 'could not switch back to the starting tailnet', at: '2026-11-28T10:05:00Z' })
+    const w = await flow()
+    const text = w.get('[data-testid="private-access-step-invitation"]').text()
+    expect(text).not.toContain('sign-in did not finish')
+    expect(text).toContain('Connecting did not work: could not switch back to the starting tailnet.')
+    expect(button(w, 'private-access-ask-again').exists()).toBe(true)
+    w.unmount()
+  })
+})
