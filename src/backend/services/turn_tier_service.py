@@ -726,7 +726,9 @@ def persons_conversation_turn(execution) -> bool:
     trigger = (_field(execution, "triggered_by") or "").lower()
     channel = _field(execution, "source_channel")
     if trigger == "public":
-        return channel == PORTAL_SOURCE_CHANNEL
+        if channel != PORTAL_SOURCE_CHANNEL:
+            return False
+        return True
     if trigger not in PERSON_CONVERSATION_TRIGGERS or channel:
         return False
     sid = _field(execution, "schedule_id")
