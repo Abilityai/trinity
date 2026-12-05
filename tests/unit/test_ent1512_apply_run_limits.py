@@ -151,7 +151,7 @@ class TestPlan:
     def test_fields_are_judged_one_by_one(self, world):
         world.seed_agent(LEAD)
         db.set_guardrails_config(LEAD, {"max_turns_chat": 40})
-        res = _apply(world, _manifest({"max_turns_task": 300, "max_turns_chat": 80}),
+        res = _apply(world, _manifest({"max_turns_task": 300, "max_turns_chat": 250}),
                      world.user(W.ALICE), dry_run=True)
         assert sorted(c[1] for c in _limit_changes(_member(res))) == [
             "run_limit_differs", "run_limit_set_by_hand"]
@@ -196,9 +196,9 @@ class TestExecute:
     def test_other_guardrails_survive_the_write(self, world):
         world.seed_agent(LEAD)
         db.set_guardrails_config(LEAD, {"extra_bash_deny": ["rm -rf"], "visitor_shell": False})
-        _apply(world, _manifest({"max_turns_chat": 90}), world.user(W.ALICE), dry_run=False)
+        _apply(world, _manifest({"max_turns_chat": 250}), world.user(W.ALICE), dry_run=False)
         assert _stored() == {"extra_bash_deny": ["rm -rf"], "visitor_shell": False,
-                             "max_turns_chat": 90, DECLARED: {"max_turns_chat": 90}}
+                             "max_turns_chat": 250, DECLARED: {"max_turns_chat": 250}}
 
     def test_a_limit_set_by_hand_survives_a_real_run(self, world):
         world.seed_agent(LEAD)
@@ -264,3 +264,63 @@ class TestDeploy:
         text = _manifest({"max_turns_task": 300})
         assert not [w for w in _deploy(world, text, world.user(W.ALICE), dry_run=True).warnings
                     if "run_limits" in w]
+
+
+class TestTheFloor:
+    """Operator ruling 2026-12-05: a manifest never sets a turn limit below
+    the platform default (200). A declared value below it is raised to it,
+    and the plan, the summary and the warnings say so."""
+
+    def test_apply_writes_the_default_not_the_lower_value_and_says_so(self, world):
+        world.seed_agent(LEAD)
+        res = _apply(world, _manifest({"max_turns_task": 120}), world.user(W.ALICE), dry_run=True)
+        lead = _member(res)
+        changes = _limit_changes(lead)
+        assert ("write", "run_limit_differs", {"max_turns_task": None},
+                {"max_turns_task": 200}) in changes
+        assert ("report", "run_limit_raised_to_default", None, {"max_turns_task": 200}) in changes
+        assert res.summary["run_limits"]["raised"] == [
+            {"name": LEAD, "field": "max_turns_task", "declared": 120, "applied": 200}]
+        assert [w for w in res.warnings if "run_limit_raised_to_default" in w and "120" in w]
+
+    def test_a_real_apply_stores_the_default(self, world):
+        world.seed_agent(LEAD)
+        res = _apply(world, _manifest({"max_turns_chat": 10}), world.user(W.ALICE), dry_run=False)
+        assert res.status == "applied", res.failed
+        assert _stored()["max_turns_chat"] == 200
+        assert _stored()[DECLARED] == {"max_turns_chat": 200}
+
+    def test_a_re_apply_writes_nothing_but_still_says_it(self, world):
+        world.seed_agent(LEAD)
+        _apply(world, _manifest({"max_turns_chat": 10}), world.user(W.ALICE), dry_run=False)
+        res = _apply(world, _manifest({"max_turns_chat": 10}), world.user(W.ALICE), dry_run=True)
+        lead = _member(res)
+        assert [c for c in _limit_changes(lead) if c[0] == "write"] == []
+        assert lead.verdict == "unchanged"
+        assert res.summary["run_limits"]["raised"]
+
+    def test_a_created_member_starts_with_the_default(self, world):
+        res = _apply(world, _manifest({"max_turns_task": 1}), world.user(W.ALICE), dry_run=False)
+        assert res.status == "applied", res.failed
+        assert world.calls[0][2]["max_turns_task"] == 200
+
+    def test_a_hand_set_lower_limit_is_still_never_touched(self, world):
+        """The floor governs what #1512 writes; a person's own PUT /guardrails
+        value (1–500) stays theirs."""
+        world.seed_agent(LEAD)
+        db.set_guardrails_config(LEAD, {"max_turns_task": 50})
+        res = _apply(world, _manifest({"max_turns_task": 300}), world.user(W.ALICE), dry_run=False)
+        assert _stored()["max_turns_task"] == 50
+        assert res.summary["run_limits"]["raised"] == []
+
+    def test_deploy_says_it_in_the_preview_and_after(self, world, monkeypatch):
+        async def started(names):
+            return {n: "started" for n in names}
+        monkeypatch.setattr(system_service, "start_all_agents", started)
+        text = _manifest({"max_turns_task": 120})
+        preview = _deploy(world, text, world.user(W.ALICE), dry_run=True)
+        assert [w for w in preview.warnings
+                if "run_limit_raised_to_default" in w and "max_turns_task 120 → 200" in w]
+        res = _deploy(world, text, world.user(W.ALICE))
+        lines = [w for w in res.warnings if "run_limit_raised_to_default" in w]
+        assert len(lines) == 1 and LEAD in lines[0]

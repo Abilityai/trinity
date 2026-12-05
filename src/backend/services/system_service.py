@@ -2604,6 +2604,9 @@ async def deploy_manifest(
                 agent_names, manifest.agents, current_user)
             if limits_held_back:
                 all_warnings.append(limits_held_back)
+            limits_raised = apply_run_limits.deploy_raised_warning(agent_names, manifest.agents)
+            if limits_raised:
+                all_warnings.append(limits_raised)
 
             return SystemDeployResponse(
                 # "valid" keeps its meaning — a manifest that will deploy. A
@@ -2891,6 +2894,9 @@ async def deploy_manifest(
                 created_map, manifest.agents, current_user)
             if limits_held_back:
                 all_warnings.append(limits_held_back)
+            limits_raised = apply_run_limits.deploy_raised_warning(created_map, manifest.agents)
+            if limits_raised:
+                all_warnings.append(limits_raised)
 
         # 10d. The seat each created member holds (trinity-enterprise#1030
         # CP4), through the assignment module's optional writer only, and —
@@ -4646,6 +4652,9 @@ def resolve_apply_plan(manifest: SystemManifest, snapshot: ApplySnapshot) -> App
     limits_held_back, limits_warning = apply_run_limits.summarize(members)
     if limits_warning:
         warnings.append(limits_warning)
+    limits_raised, raised_warning = apply_run_limits.summarize_raised(members)
+    if raised_warning:
+        warnings.append(raised_warning)
     # trinity-enterprise#1030 CP6: one summary per config group, each
     # {write, report, unobserved}; and each member's unobserved groups.
     from services.system_apply import summary as apply_summary
@@ -4655,7 +4664,8 @@ def resolve_apply_plan(manifest: SystemManifest, snapshot: ApplySnapshot) -> App
     summary = apply_summary.build(
         members, extras={"grants": {"held_back": grants_summary["held_back"]},
                          "roles": {"held_back": seats_held_back},
-                         "run_limits": {"held_back": limits_held_back}})
+                         "run_limits": {"held_back": limits_held_back,
+                                        "raised": limits_raised}})
 
     return ApplyPlan(
         system_name=system, agent_names=agent_names, members=members, drift=drift,

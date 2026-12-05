@@ -20,6 +20,10 @@ warning line. Never a blocker: the rest of the plan still applies.
 * `run` — the executor's write: re-read and compare-and-set, so a hand edit
   that lands after the snapshot wins.
 * `deploy_hold_back_warning` — create mode's preview and post-deploy line.
+* `summarize_raised` / `deploy_raised_warning` — the floor (operator ruling
+  2026-12-05): a declared turn limit below the platform default is planned and
+  written as the default, reported per field (`run_limit_raised_to_default`),
+  in `summary.run_limits.raised` and one warning line. Never a blocker.
 """
 from __future__ import annotations
 
@@ -74,9 +78,14 @@ def _eligible(stored: dict, field: str) -> bool:
 def plan(mp, *, stored: Optional[dict], writer: bool, apply_change, make_op) -> None:
     """Changes and the op for one member. `stored` is None for a member apply
     will create (it holds no limits yet)."""
-    declared = mp.config.run_limits
-    if not declared:
+    raw = mp.config.run_limits
+    if not raw:
         return
+    declared = policy.floored(raw)
+    for r in policy.raised(raw):
+        mp.changes.append(apply_change(STEP, "report", policy.RAISED_CODE,
+                                       desired={r["field"]: r["applied"]},
+                                       note=_raised_note(r)))
     stored = stored or {}
     writes: Dict[str, int] = {}
     for field, want in declared.items():
@@ -99,6 +108,39 @@ def plan(mp, *, stored: Optional[dict], writer: bool, apply_change, make_op) -> 
                                        desired={field: want}, note=WRITE_NOTE))
     mp.ops.append(make_op(OP_KIND, mp.name, mp.short_name, {"limits": writes}))
     mp.restart_required = True
+
+
+def _raised_note(r: Dict) -> str:
+    return (f"declared {r['declared']}; raised to the platform default of {r['applied']} "
+            "(a declared turn limit never sets an agent below it)")
+
+
+def _raised_line(entries: List[Dict]) -> Optional[str]:
+    if not entries:
+        return None
+    by_name: Dict[str, List[Dict]] = {}
+    for e in entries:
+        by_name.setdefault(e["name"], []).append(e)
+    listing = "; ".join(f"{n}: {policy.raised_listing(rs)}" for n, rs in by_name.items())
+    return (f"Turn limits raised to the platform default ({policy.RAISED_CODE}): {listing}. "
+            f"A declared turn limit never sets an agent below "
+            f"{min(policy.FLOOR.values())}.")
+
+
+def summarize_raised(members: Dict) -> Tuple[List[Dict], Optional[str]]:
+    """`summary.run_limits.raised` and its warning line. Blocked members are
+    not counted: nothing about them runs."""
+    entries = [{"name": mp.name, **r} for mp in members.values()
+               if mp.verdict != "blocked" for r in policy.raised(mp.config.run_limits)]
+    return entries, _raised_line(entries)
+
+
+def deploy_raised_warning(agent_names: Dict[str, str], agents_config: Dict) -> Optional[str]:
+    """Create mode: the members whose declared turn limits are raised to the
+    default (`create_agent_internal` raises them and says so per agent)."""
+    return _raised_line([{"name": agent_names[short], **r}
+                         for short, cfg in agents_config.items() if short in agent_names
+                         for r in policy.raised(cfg.run_limits)])
 
 
 def _listing(limits: Dict[str, int]) -> str:
