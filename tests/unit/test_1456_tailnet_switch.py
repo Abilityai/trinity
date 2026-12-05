@@ -205,7 +205,7 @@ def test_join_shows_the_link_then_serves_on_the_owners_tailnet(tmp_path):
     assert state["state"] == "joined" and state["tailnet"] == "owner"
     assert state["url"] == "https://trinity-ss-test.owner.ts.net"
     calls = (ts / "calls").read_text()
-    assert "tailscale login --hostname=trinity-ss-test --accept-dns=false --timeout=30m" in calls
+    assert "tailscale login --hostname=trinity-ss-test --accept-dns=false --timeout=1800s" in calls
     assert "tailscale serve --bg --https=443 http://127.0.0.1:18090" in calls
     assert (tmp_path / "varlib" / "home-profile").read_text().strip() == "ours"
     assert not (tmp_path / "data" / "tailnet-request" / "request").exists()
@@ -213,7 +213,8 @@ def test_join_shows_the_link_then_serves_on_the_owners_tailnet(tmp_path):
 
 @needs_jq
 def test_an_unused_link_switches_back_to_our_tailnet(tmp_path):
-    proc, state, ts = _switch_run(tmp_path, "join", env={"LOGIN_UNUSED": "1"})
+    # The host follows tailscaled to the end of the window, whatever the login CLI does (trinity-enterprise#1510).
+    proc, state, ts = _switch_run(tmp_path, "join", env={"LOGIN_UNUSED": "1", "TAILNET_LOGIN_WAIT_S": "2"})
     assert state["state"] == "join_failed"
     assert (ts / "current").read_text().strip() == "ours"
     assert "serve --bg" not in (ts / "calls").read_text()

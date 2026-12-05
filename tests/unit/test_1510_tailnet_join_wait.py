@@ -1,0 +1,295 @@
+"""abilityai/trinity-enterprise#1510 — a sign-in link the panel says works for 30 minutes is waited on for 30 minutes.
+
+On a pool host the join ended one to two minutes after the link was issued, within seconds of the person
+using it, as "the login link was not used in time". The script waited on the `tailscale login` process; the
+only writer of that reason runs after that process ended. But the CLI only watches a login tailscaled runs:
+it can end while tailscaled still waits on the link, and the link still works.
+
+Driven here with the real script, started the way the path unit starts it (when a request appears, never a
+second time while it runs), against a fake `tailscale` that WAITS like the real one: `login` switches to an
+empty profile (absent from `switch --list` until the login finishes), prints the link, and finishes only when
+the person signs in; `status --json` says NeedsLogin with the link meanwhile. The backend's side is what it
+writes and reads: a `join` request written whole and moved into place, then reads of state.json while the
+panel shows the link and polls every few seconds. Timings are the walk's, scaled down: the link out, shown,
+the CLI ending at the moment it ended on the host, the person signing in after that.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from pathlib import Path
+
+import pytest
+
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_ent873_caddy_upgrade import _BASH, _DEPLOY
+
+_JQ = shutil.which("jq")
+pytestmark = [pytest.mark.unit, pytest.mark.skipif(_BASH is None or _JQ is None, reason="bash and jq required")]
+
+LINK = "https://login.tailscale.com/a/abc123"
+
+# A tailscale that waits. State in $TS: `current` (the profile id, empty while on login's new empty profile),
+# `profiles` ("id tailnet" per line, saved profiles only), `authurl` (tailscaled's pending link), `signed-in`
+# (the person used the link), `backend` (a BackendState tailscaled reports, without a link, after the CLI ended
+# with AFTER_CLI_STATE set; the link itself still works). CLI_ENDS_S: the login CLI ends that many seconds after printing the link, with
+# an error, as it ended on the pool host; tailscaled keeps waiting unless LINK_DIES=1.
+_FAKE = r'''#!/bin/bash
+echo "$(date +%s.%N) tailscale $*" >> "$TS/calls"
+# tailscaled finishes a login when the person uses the link, whether or not a CLI still watches it.
+if [ -f "$TS/signed-in" ] && [ -z "$(cat "$TS/current")" ] && [ -f "$TS/authurl" ]; then
+  echo "new owner" >> "$TS/profiles"; echo new > "$TS/current"; rm -f "$TS/authurl" "$TS/backend"
+fi
+cur=$(cat "$TS/current")
+case "$1" in
+  switch)
+    if [ "$2" = --list ]; then
+      echo "ID    Tailnet     Account"
+      while read -r id net; do [ "$id" = "$cur" ] && s='*' || s=''; echo "$id  $net  host.$net$s"; done < "$TS/profiles"
+    else echo "$2" > "$TS/current"; fi ;;
+  status)
+    if [ -z "$cur" ] && [ -f "$TS/backend" ]; then
+      printf '{"BackendState":"%s","AuthURL":"","Self":{"DNSName":""}}\n' "$(cat "$TS/backend")"
+    elif [ -z "$cur" ]; then
+      printf '{"BackendState":"NeedsLogin","AuthURL":"%s","Self":{"DNSName":""}}\n' "$(cat "$TS/authurl" 2>/dev/null)"
+    else
+      net=$(awk -v c="$cur" '$1==c {print $2}' "$TS/profiles")
+      printf '{"BackendState":"Running","Self":{"DNSName":"trinity-ss-test.%s.ts.net."},"CurrentTailnet":{"Name":"%s"}}\n' "$net" "$net"
+    fi ;;
+  login)
+    : > "$TS/current"                       # SwitchToEmptyProfile
+    echo "https://login.tailscale.com/a/abc123" > "$TS/authurl"
+    printf '\nTo authenticate, visit:\n\n\thttps://login.tailscale.com/a/abc123\n\n' >&2
+    start=$(date +%s.%N)
+    while :; do
+      if [ -f "$TS/signed-in" ]; then
+        if [ -f "$TS/authurl" ]; then echo "new owner" >> "$TS/profiles"; echo new > "$TS/current"; rm -f "$TS/authurl"; fi
+        echo "Success." >&2; exit 0
+      fi
+      if [ -n "${CLI_ENDS_S:-}" ] && awk -v s="$start" -v n="$(date +%s.%N)" -v l="$CLI_ENDS_S" 'BEGIN{exit !(n-s>=l)}'; then
+        [ "${LINK_DIES:-0}" = 1 ] && rm -f "$TS/authurl"
+        [ -n "${AFTER_CLI_STATE:-}" ] && echo "$AFTER_CLI_STATE" > "$TS/backend"
+        echo "backend error: the IPN bus closed" >&2; exit 1
+      fi
+      /bin/sleep 0.1
+    done ;;
+  logout) sed -i "/^$cur /d" "$TS/profiles"; : > "$TS/current" ;;
+  serve)
+    if [ "$2" = status ]; then if [ -f "$TS/serving" ]; then echo '{"TCP":{"443":{"HTTPS":true}}}'; else echo '{}'; fi; exit 0; fi
+    if [ "$2" = --https=443 ] && [ "$3" = off ]; then rm -f "$TS/serving"; exit 0; fi
+    touch "$TS/serving" ;;
+esac
+'''
+
+
+class Host:
+    """The host: the switch script as the path unit runs it, over a fake tailscale that waits."""
+
+    def __init__(self, tmp_path: Path, env: dict):
+        self.tmp = tmp_path
+        self.ts = tmp_path / "ts"
+        self.ts.mkdir()
+        (self.ts / "profiles").write_text("ours ability.ai\n")
+        (self.ts / "current").write_text("ours\n")
+        bindir = tmp_path / "bin"
+        bindir.mkdir()
+        (bindir / "tailscale").write_text(_FAKE)
+        (bindir / "install").write_text('#!/bin/bash\nfor a; do last="$a"; done; mkdir -p "$last"\n')
+        for f in bindir.iterdir():
+            f.chmod(0o755)
+        self.script = tmp_path / "tailnet-switch.sh"
+        self.script.write_text((_DEPLOY / "tailnet-switch.sh").read_text().replace(
+            "/var/lib/trinity-tailnet-switch", str(tmp_path / "varlib")))
+        self.data = tmp_path / "data"
+        (self.data / "tailnet-request").mkdir(parents=True)
+        self.env = {"PATH": f"{bindir}:{os.environ['PATH']}", "TS": str(self.ts), "TAILNET_POLL_S": "0.2", **env}
+        self.runs: list[subprocess.Popen] = []
+        self._stop = threading.Event()
+        self._unit = threading.Thread(target=self._path_unit, daemon=True)
+        self._unit.start()
+
+    def _path_unit(self):
+        """PathExists=<data>/tailnet-request/request: start the service when the request is there and the
+        service is not already running (a oneshot that is activating takes no second start)."""
+        req = self.data / "tailnet-request" / "request"
+        while not self._stop.is_set():
+            busy = self.runs and self.runs[-1].poll() is None
+            if req.exists() and not busy:
+                self.runs.append(subprocess.Popen([_BASH, str(self.script), str(self.data)], env=self.env,
+                                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
+            time.sleep(0.05)
+
+    # The backend's side: what private_access.switch_request writes and switch_state reads.
+    def ask(self, verb="join"):
+        folder = self.data / "tailnet-request"
+        tmp = folder / f".request.{uuid.uuid4().hex}"
+        tmp.write_text(verb + "\n")
+        os.replace(tmp, folder / "request")
+
+    def state(self) -> dict | None:
+        p = self.data / "tailnet-state" / "state.json"
+        try:
+            return json.loads(p.read_text())
+        except (OSError, ValueError):
+            return None
+
+    def poll_until(self, pred, limit: float) -> dict | None:
+        end = time.monotonic() + limit
+        while time.monotonic() < end:
+            s = self.state()
+            if s and pred(s):
+                return s
+            time.sleep(0.1)
+        return self.state()
+
+    def sign_in(self):
+        (self.ts / "signed-in").touch()
+
+    def finish(self, limit=20) -> str:
+        """Wait for the service to end; answers what it wrote to the journal."""
+        run = self.runs[-1]
+        try:
+            _, err = run.communicate(timeout=limit)
+        finally:
+            self._stop.set()
+        return err
+
+    def stop(self):
+        self._stop.set()
+        for r in self.runs:
+            if r.poll() is None:
+                r.kill()
+
+
+@pytest.fixture()
+def host_of(tmp_path):
+    made = []
+
+    def make(**env):
+        h = Host(tmp_path, {k: str(v) for k, v in env.items()})
+        made.append(h)
+        return h
+
+    yield make
+    for h in made:
+        h.stop()
+
+
+def _walk_to_link(h: Host) -> dict:
+    """Ask, then poll as the panel does until the link is out; then the person reads it (show link)."""
+    h.ask("join")
+    s = h.poll_until(lambda s: s["state"] == "waiting", 10)
+    assert s and s["state"] == "waiting", s
+    assert s["login_url"] == LINK
+    return s
+
+
+def test_the_login_cli_ending_early_does_not_end_the_wait_and_a_later_sign_in_joins(host_of):
+    """Try 2 of the walk, scaled: the CLI ends a little after the link is shown; the person signs in after that."""
+    h = host_of(TAILNET_LOGIN_WAIT_S=60, CLI_ENDS_S=1.5)
+    _walk_to_link(h)
+    time.sleep(1.0)            # the panel shows the link and polls
+    time.sleep(1.5)            # the CLI has ended by now
+    s = h.state()
+    assert s["state"] == "waiting", s   # before the fix: join_failed, "the login link was not used in time"
+    h.sign_in()
+    s = h.poll_until(lambda s: s["state"] != "waiting", 15)
+    err = h.finish()
+    assert s["state"] == "joined", (s, err)
+    assert s["url"] == "https://trinity-ss-test.owner.ts.net"
+    assert "login exited 1" in err and "the IPN bus closed" in err   # the journal says what ended
+
+
+def test_the_link_is_waited_on_for_the_whole_window_it_was_announced_for(host_of):
+    h = host_of(TAILNET_LOGIN_WAIT_S=6, CLI_ENDS_S=1)
+    t0 = time.monotonic()
+    s = _walk_to_link(h)
+    assert s["expires_at"]
+    time.sleep(4)
+    assert h.state()["state"] == "waiting"            # long after the CLI ended, still waiting
+    s = h.poll_until(lambda s: s["state"] != "waiting", 15)
+    h.finish()
+    assert s["state"] == "join_failed" and s["reason"] == "the login link was not used in time"
+    assert time.monotonic() - t0 >= 6
+    assert (h.ts / "current").read_text().strip() == "ours"
+
+
+def test_a_sign_in_while_the_cli_still_watches_joins(host_of):
+    """Try 1 of the walk, scaled: shown, opened, signed in by a person, with the CLI still running."""
+    h = host_of(TAILNET_LOGIN_WAIT_S=60)
+    _walk_to_link(h)
+    time.sleep(1)
+    h.sign_in()
+    s = h.poll_until(lambda s: s["state"] != "waiting", 15)
+    h.finish()
+    assert s["state"] == "joined", s
+
+
+@pytest.mark.parametrize("after", ["Starting", "NeedsMachineAuth", "NeedsLogin", "Stopped"])
+def test_whatever_tailscaled_says_after_the_cli_ends_the_host_follows_it_to_a_sign_in(host_of, after):
+    """The cause of the early end is not known yet (the pool host's journal was not readable), so the wait must
+    not depend on it: whatever state tailscaled shows once the CLI is gone, with or without a link, the host
+    keeps following tailscaled until the window ends, and a sign-in within it joins."""
+    h = host_of(TAILNET_LOGIN_WAIT_S=60, CLI_ENDS_S=1, AFTER_CLI_STATE=after)
+    _walk_to_link(h)
+    time.sleep(2.5)            # the CLI has ended; tailscaled shows `after` with no link for a while
+    s = h.state()
+    assert s["state"] == "waiting", s
+    h.sign_in()
+    s = h.poll_until(lambda s: s["state"] != "waiting", 15)
+    err = h.finish()
+    assert s["state"] == "joined", (s, err)
+    # The journal records each step, so the next walk names the cause from the host's own log.
+    assert "login exited 1" in err
+    assert f"tailscaled {after}" in err, err
+    assert "tailscaled Running" in err, err
+
+
+def test_when_tailscaled_stops_waiting_the_reason_is_the_true_one(host_of):
+    """A link that really died is still followed to the end of its window (the host cannot tell a dead link
+    from a slow one), and the reason then says tailscale stopped waiting, with what the CLI printed."""
+    h = host_of(TAILNET_LOGIN_WAIT_S=4, CLI_ENDS_S=1, LINK_DIES=1)
+    t0 = time.monotonic()
+    _walk_to_link(h)
+    s = h.poll_until(lambda s: s["state"] != "waiting", 15)
+    h.finish()
+    assert time.monotonic() - t0 >= 4
+    assert s["state"] == "join_failed"
+    assert s["reason"] == "tailscale stopped waiting for the sign-in"
+    assert "the IPN bus closed" in s["said"]
+    assert (h.ts / "current").read_text().strip() == "ours"
+
+
+def test_a_second_join_and_the_panels_reads_while_the_link_waits_do_not_end_it(host_of):
+    """The panel's reads write nothing; a second ask while the link waits is taken and answered by this wait."""
+    h = host_of(TAILNET_LOGIN_WAIT_S=60)
+    _walk_to_link(h)
+    for _ in range(5):
+        h.state()
+        time.sleep(0.2)
+    h.ask("join")
+    time.sleep(1)
+    assert h.state()["state"] == "waiting"
+    assert len(h.runs) == 1
+    h.sign_in()
+    s = h.poll_until(lambda s: s["state"] != "waiting", 15)
+    h.finish()
+    assert s["state"] == "joined", s
+
+
+def test_leave_while_the_link_waits_still_ends_it(host_of):
+    h = host_of(TAILNET_LOGIN_WAIT_S=60, CLI_ENDS_S=1)
+    _walk_to_link(h)
+    time.sleep(1.5)
+    h.ask("leave")
+    s = h.poll_until(lambda s: s["state"] != "waiting", 10)
+    h.finish()
+    assert s["state"] == "left"
+    assert (h.ts / "current").read_text().strip() == "ours"

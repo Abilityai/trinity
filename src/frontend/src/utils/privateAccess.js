@@ -124,6 +124,9 @@ export function tailscaleSaid(record) {
 export const LINK_NOT_USED = 'the login link was not used in time'
 export const NO_LOGIN_LINK = 'tailscale gave no login link'
 export const NOT_SERVED = 'tailscale could not serve this instance on the tailnet'
+// trinity-enterprise#1510: the login ended before the person signed in, and the two ways it can.
+export const LOGIN_STOPPED = 'tailscale stopped waiting for the sign-in'
+export const WENT_HOME = 'the host went back to its starting tailnet while the link waited'
 
 /** A failed join in words that say which part failed: the sign-in, the serving after it, or the host. */
 export function failureWords(failure) {
@@ -131,6 +134,8 @@ export function failureWords(failure) {
   const again = 'You can ask for a new sign-in link.'
   if (!reason || reason === LINK_NOT_USED) return `The sign-in link was not used in time. ${again}`
   if (reason === NO_LOGIN_LINK) return `The sign-in did not finish: ${reason}. ${again}`
+  if (reason === LOGIN_STOPPED) return `The sign-in did not finish: Tailscale on this instance stopped waiting for it. ${again}`
+  if (reason === WENT_HOME) return `The sign-in did not finish: this instance went back to its own network while the link waited. ${again}`
   if (reason === NOT_SERVED || failure?.said) return `You signed in, but Tailscale could not serve this instance on your tailnet. ${again}`
   return `Connecting did not work: ${reason}. ${again}`
 }
