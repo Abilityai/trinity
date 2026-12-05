@@ -191,7 +191,9 @@
               </div>
             </div>
 
-            <button class="cta" type="submit" :disabled="!isValid || loading">
+            <!-- trinity-enterprise#1510: the tick sits under the terms, out of sight on a small screen; say what the button waits for. -->
+            <p v-if="waitsForTick" id="setup-submit-waits-for" class="terms-notice" data-testid="setup-submit-waits-for">To continue, tick “I have read and accept the {{ terms.title || 'terms' }}.” under the terms above.</p>
+            <button class="cta" type="submit" :disabled="!isValid || loading" :aria-describedby="waitsForTick ? 'setup-submit-waits-for' : undefined">
               <svg v-if="loading" class="spin" fill="none" viewBox="0 0 24 24"><circle class="o25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="o75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>
               {{ loading ? 'Creating account…' : 'Create admin account & continue →' }}
             </button>
@@ -336,6 +338,8 @@ const termsLink = computed(() => {
   const u = terms.value?.url
   return typeof u === 'string' && /^https?:\/\//i.test(u.trim()) ? u.trim() : null
 })
+// trinity-enterprise#1510: the terms are shown and not ticked, so the submit waits on the tick.
+const waitsForTick = computed(() => termsState.value === 'ready' && !termsAccepted.value && !loading.value)
 const termsOk = computed(() =>
   termsState.value === 'none' || (termsState.value === 'ready' && termsAccepted.value))
 
