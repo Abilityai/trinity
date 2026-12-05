@@ -365,3 +365,82 @@ describe('form helpers', () => {
     expect(readRefusal(refusal(500, 'boom')).message).toBe('boom')
   })
 })
+
+// ---------------------------------------------------------------------------
+// A refused type change (#4585)
+// ---------------------------------------------------------------------------
+
+const REFUSED_MESSAGE = 'Saved to template.yaml. Type change refused for close_rate: it stays percentage, '
+  + 'because points are stored under its name (template.yaml declares gauge). Change template.yaml back '
+  + 'to percentage, or use a new metric name for gauge.'
+
+describe('a refused type change is visible', () => {
+  it('a viewer without owner rights still sees the tile marker', async () => {
+    const { wrapper } = await mountTiles({ canManage: false, metrics: [tile({ type_conflict: 'gauge' })] })
+    expect(wrapper.find('[data-testid="metric-type-conflict"]').text()).toBe('Type change refused')
+    expect(wrapper.find('[data-testid="metric-tile-actions"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('a save whose reconcile refused a type change says so, in the warning tone', async () => {
+    const { wrapper } = await mountTiles({ canManage: true, metrics: [tile()] })
+    wrapper.findComponent(MetricDeclarationModal).vm.$emit('saved', {
+      success: true, op: 'replace', label: 'Close rate', registry_refreshed: true, message: REFUSED_MESSAGE,
+      registry: { type_change_refused: [{ name: 'close_rate', from: 'percentage', to: 'gauge' }] },
+    })
+    await flush()
+    const note = wrapper.find('[data-testid="declared-metrics-saved"]')
+    expect(note.text()).toContain(`Updated Close rate. ${REFUSED_MESSAGE}`)
+    expect(note.text()).not.toContain('carried to the repo')
+    expect(note.attributes('data-tone')).toBe('warning')
+    wrapper.unmount()
+  })
+
+  it('a clean save keeps the success note', async () => {
+    const { wrapper } = await mountTiles({ canManage: true, metrics: [tile()] })
+    wrapper.findComponent(MetricDeclarationModal).vm.$emit('saved', {
+      success: true, op: 'add', label: 'Proposals sent', registry_refreshed: true, message: null,
+      registry: { type_change_refused: [] },
+    })
+    await flush()
+    const note = wrapper.find('[data-testid="declared-metrics-saved"]')
+    expect(note.text()).toContain('Declared Proposals sent. Saved to template.yaml and carried to the repo')
+    expect(note.attributes('data-tone')).toBe('success')
+    wrapper.unmount()
+  })
+
+  it('edit shows the kept type and the refusal, and Save still sends the file\'s type', async () => {
+    const decl = { name: 'close_rate', type: 'gauge', stored_type: 'percentage', type_change_refused: true,
+      label: 'Close rate', cadence: '1w', direction: 'up_good', unit: '%', recorded_by: null, dimensions: [],
+      values: null, warning_threshold: null, critical_threshold: null, aggregation: null, description: null }
+    const { wrapper, store } = await mountForm({ metric: tile({ type_conflict: 'gauge' }), editor: editorPayload([decl]) })
+    const locked = body().querySelector('[data-testid="metric-type-locked"]')
+    expect(locked.textContent.trim().startsWith('Percentage')).toBe(true)
+    expect(locked.textContent).not.toContain('fixed once declared')
+    expect(body().querySelector('[data-testid="metric-type-refused-note"]').textContent)
+      .toContain('template.yaml says Level; that change was refused')
+    await type('metric-label', 'Win rate')
+    await click('metric-declaration-submit')
+    expect(store.updateMetricDeclaration).toHaveBeenCalledWith(AGENT, 'close_rate',
+      expect.objectContaining({ name: 'close_rate', type: 'gauge', label: 'Win rate' }), HASH)
+    wrapper.unmount()
+  })
+
+  it('a revive under another type puts the refusal under the type picker and keeps the form open', async () => {
+    const message = 'close_rate was declared as percentage before it was retired, and a metric\'s type can\'t change.'
+    const { wrapper, store } = await mountForm()
+    store.declareMetric.mockRejectedValueOnce(refusal(422, {
+      code: 'metric_invalid',
+      message: 'Some fields need a fix.',
+      errors: [{ field: 'type', code: 'metric_type_immutable', message }],
+    }))
+    await type('metric-label', 'Close rate')
+    await click('metric-type-gauge')
+    await click('metric-declaration-submit')
+    const picker = body().querySelector('[data-testid="metric-type-gauge"]').closest('fieldset')
+    expect(picker.textContent).toContain(message)
+    expect(wrapper.emitted('saved')).toBeUndefined()
+    expect(body().querySelector('[data-testid="metric-declaration-form"]')).not.toBeNull()
+    wrapper.unmount()
+  })
+})
