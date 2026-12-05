@@ -31,6 +31,19 @@
 - **Guardrail signals (trinity-enterprise#1382)**: read-only is decided by the root-owned `/opt/trinity/read-only-config.json` while it exists and the agent-owned `~/.trinity/read-only-config.json` only while it is missing (the `read-only-guard.py` and Codex order), so an agent cannot leave read-only mode by rewriting its own copy. A denied MCP tool in Claude form maps to OpenCode's id: `mcp__<server>__<tool>` → `<server>_<tool>`, `mcp__<server>` or `mcp__<server>__*` → `<server>_*`, each half with characters outside `[a-zA-Z0-9_-]` turned into `_`; a name with `__` inside it denies every split; a server-wide deny (`<server>_*`) also hides a server whose name starts with `<server>_`, over-denial only, because OpenCode's own names cannot tell the two apart; a name with no OpenCode spelling stays logged by name
 - **Prompt on stdin (B2)**: the message is written to stdin and stdin closed, never an argv element (the #3838 class), so a >128 KiB message cannot fail `Popen` with `E2BIG`; a failed handoff ends and unregisters the child
 
+### RT-BEDROCK — Amazon Bedrock as the platform model provider for Claude Code agents
+- **Status**: ✅ Implemented
+- **Description**: An operator can route every Claude Code agent through Amazon Bedrock instead of the Anthropic API, from the backend env. Flow: [bedrock-model-provider.md](../feature-flows/bedrock-model-provider.md); operator guide: `docs/user-docs/credentials/amazon-bedrock.md`.
+- **Configuration**: `TRINITY_MODEL_PROVIDER=bedrock`, `TRINITY_BEDROCK_REGION` (required), optional `TRINITY_BEDROCK_BASE_URL` + `TRINITY_BEDROCK_SKIP_AUTH` (a gateway that holds the AWS credentials and signs; the recommended mode) or `TRINITY_BEDROCK_BEARER_TOKEN` (a Bedrock API key placed in every Claude agent container). Read at create and recreate; existing agents move on their next start.
+- **Acceptance**:
+  - A Claude Code agent's container carries `CLAUDE_CODE_USE_BEDROCK=1`, `AWS_REGION`, and the mode's names; never `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`. Identical on creation, system-agent creation, drift recreate and rebuild-from-nothing; the start-path drift check accepts exactly that env (no recreate loop) and recreates a container that differs, including one left with Bedrock names after switching back.
+  - No subscription is auto-assigned, adopted (#2572) or connected (ent#582) to a Claude agent while Bedrock is on; DB rows are kept.
+  - Auth mode reads `bedrock` on `AgentAuthStatus`, the subscription-pressure batch and the ops auth report; the agent header and Settings › General show Bedrock and offer no funding switch.
+  - Gemini, Codex and OpenCode agents are untouched.
+  - A config that cannot work (unknown provider, no or malformed region, a non-http(s) base URL, skip-auth without a base URL, skip-auth with a bearer token) stops the backend at boot and refuses agent creation with 503 naming the variable; never a fall back to the API key.
+  - An agent's `.env` cannot set `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_SKIP_BEDROCK_AUTH` or `AWS_BEARER_TOKEN_BEDROCK` on the Claude runtime; a credential ask cannot name them.
+- **Out of scope**: the platform's own model calls (`services/model_gateway.py`, e.g. Workspace thread titles) stay on the Anthropic key or a subscription; Mantle, Vertex and Foundry; per-agent provider choice.
+
 ---
 
 ## 29. Voice Chat (VOICE-001)

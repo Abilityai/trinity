@@ -66,6 +66,7 @@ Trinity is the operating system for the AI-native company — open source, self-
 - [Credential Management](credentials/credential-management.md) — Adding, editing, hot-reload, encrypted backup
 - [OAuth Credentials](credentials/oauth-credentials.md) — OAuth2 flows for Google, Slack, GitHub, Notion
 - [Subscription Credentials](credentials/subscription-credentials.md) — Shared Claude subscriptions, auto-assign, auto-switch
+- [Amazon Bedrock](credentials/amazon-bedrock.md) — Run every Claude Code agent through Amazon Bedrock (operator setting)
 
 ## Collaboration
 
