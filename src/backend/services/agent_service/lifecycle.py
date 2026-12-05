@@ -40,6 +40,7 @@ from utils.helpers import utc_now_iso
 from utils.template_runtime import template_runtime
 from .file_sharing import check_public_folder_mount_matches
 from .read_only import inject_read_only_hooks, remove_read_only_hooks
+from . import read_only_paths  # #4983
 
 logger = logging.getLogger(__name__)
 
@@ -1595,6 +1596,13 @@ async def _provision_folders_and_run_agent_container(
 
         volumes[public_volume_name] = {'bind': db.get_public_mount_path(), 'mode': 'rw'}
 
+    # #4983: re-apply the template-declared read-only paths recorded on the
+    # label (carried from the old container, or set by the recovery rebuild).
+    # A failed probe raises: the agent does not start without them.
+    ro_mounts = await read_only_paths.resolve_mounts(
+        volumes, read_only_paths.from_labels(labels)
+    )
+
     # Create new container with security settings
     # Security principle: ALWAYS apply baseline security, even in full_capabilities mode
     # - Always drop ALL caps, then add back only what's needed
@@ -1611,6 +1619,7 @@ async def _provision_folders_and_run_agent_container(
             # first time it passes through here (both recreate paths).
             ports=agent_ssh_port_binding(ssh_port),
             volumes=volumes,
+            mounts=ro_mounts or None,  # #4983
             environment=env_vars,
             labels=labels,
             # Always apply AppArmor for additional sandboxing
@@ -1933,6 +1942,16 @@ async def recreate_missing_container(agent_name: str):
         "trinity.agent-runtime": runtime,
         "trinity.full-capabilities": str(full_capabilities).lower(),
     }
+    # #4983: the declaration lived on the vanished container's label; the
+    # workspace template.yaml is what survives. (It is agent-writable: a template
+    # that wants its declaration pinned lists template.yaml in read_only_paths.)
+    try:
+        recovered_ro = read_only_paths.parse(tmpl.get("read_only_paths"))
+    except ValueError as e:
+        logger.warning("[#4983] %s: ignoring invalid read_only_paths on recovery: %s", agent_name, e)
+        recovered_ro = []
+    if recovered_ro:
+        labels[read_only_paths.LABEL] = read_only_paths.label_value(recovered_ro)
 
     # #1664/#1665: resolve the workspace volume through the ownership row, NOT
     # f"agent-{agent_name}-workspace". Rename keeps the agent's volumes under

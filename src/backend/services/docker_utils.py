@@ -647,12 +647,36 @@ async def containers_run(
         Container object (if detach=True) or logs
     """
     loop = asyncio.get_event_loop()
+    return await loop.run_in_executor(
+        _docker_executor, _run_container_sync, image, command, kwargs)
 
-    def _run():
-        _cap_nano_cpus_to_host(kwargs)
-        return docker_client.containers.run(image, command=command, **kwargs)
 
-    return await loop.run_in_executor(_docker_executor, _run)
+# #4983: a volume-subpath mount (template-declared read-only paths) needs Docker
+# Engine API 1.45; the shared client speaks docker-py's default (1.44), at which
+# the daemon refuses `VolumeOptions.Subpath`. Only those runs use a client
+# pinned to 1.45, so an older engine fails that create loudly ("client version
+# 1.45 is too new") instead of starting the agent without its protection, and
+# every other call keeps the shared client.
+SUBPATH_API_VERSION = "1.45"
+_subpath_client_instance = None
+
+
+def _subpath_client():
+    global _subpath_client_instance
+    if _subpath_client_instance is None:
+        _subpath_client_instance = docker.from_env(version=SUBPATH_API_VERSION)
+    return _subpath_client_instance
+
+
+def _uses_subpath(kwargs: Dict[str, Any]) -> bool:
+    return any(((m or {}).get("VolumeOptions") or {}).get("Subpath")
+               for m in (kwargs.get("mounts") or []))
+
+
+def _run_container_sync(image: str, command: Optional[str], kwargs: Dict[str, Any]) -> Any:
+    _cap_nano_cpus_to_host(kwargs)
+    client = _subpath_client() if _uses_subpath(kwargs) else docker_client
+    return client.containers.run(image, command=command, **kwargs)
 
 
 def _cap_nano_cpus_to_host(kwargs: Dict[str, Any]) -> None:

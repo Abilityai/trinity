@@ -69,6 +69,7 @@ from .fork_to_own import (
 )
 from . import snapshot_import
 from . import custom_instructions  # #4890
+from . import read_only_paths  # #4983
 from .helpers import validate_base_image, is_claude_runtime, validate_runtime, validate_runtime_model
 from utils.template_runtime import template_runtime
 from .lifecycle import RESTRICTED_CAPABILITIES, FULL_CAPABILITIES
@@ -2987,6 +2988,16 @@ async def _create_agent_container(
         # (durable or ephemeral), pairing with the DB columns.
         container_labels['trinity.spawned-by'] = current_user.agent_name
 
+    # #4983: template-declared read-only paths. Recorded on the label so every
+    # recreate re-applies them; mounted read-only (volume subpath of the
+    # workspace) for each one already in the volume. A failed probe raises: the
+    # agent does not start without the protection it declared.
+    ro_paths = config.read_only_paths or []
+    ro_mounts = []
+    if ro_paths:
+        container_labels[read_only_paths.LABEL] = read_only_paths.label_value(ro_paths)
+        ro_mounts = await read_only_paths.resolve_mounts(volumes, ro_paths)
+
     try:
         return await containers_run(
             config.base_image,
@@ -2996,6 +3007,7 @@ async def _create_agent_container(
             # (loopback by default), never a bare int (= every interface).
             ports=agent_ssh_port_binding(config.port),
             volumes=volumes,
+            mounts=ro_mounts or None,  # #4983
             environment=env_vars,
             labels=container_labels,
             # Always apply AppArmor for additional sandboxing
@@ -4477,6 +4489,16 @@ async def create_agent_internal(
     # The `github:` branches already checked a template's declaration before
     # reserving anything; this covers `local:` and a request with no template.
     _check_runtime(config)
+
+    # #4983: the template's `read_only_paths:` — validated now, a 400 naming the
+    # entry before any side effect. The template is the only source: a value sent
+    # in the request is overwritten.
+    try:
+        config.read_only_paths = read_only_paths.parse(
+            (tr.template_data or {}).get("read_only_paths")
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=f"template.yaml read_only_paths: {e}")
 
     # #2215: the SSH-port allocation moved INTO the docker try-block below (just
     # before the container run) — see the comment there. `config.port` is
