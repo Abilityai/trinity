@@ -181,6 +181,9 @@ class BindAgentRepoResponse(BaseModel):
     recreated: bool
     repo_url: str
     message: str
+    # Which host ``repo_url`` is on (``github`` | ``gitlab``), for the UI's
+    # host mark and "Open on ..." wording.
+    provider: str = "github"
 
 
 class EphemeralConfig(BaseModel):

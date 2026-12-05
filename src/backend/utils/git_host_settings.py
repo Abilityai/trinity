@@ -129,6 +129,29 @@ def agent_git_base_url(stored: Optional[str]) -> str:
     return normalize_base_url(stored) or template_base_url()
 
 
+def provider_for_base(base_url: Optional[str]) -> str:
+    """The provider a repository on ``base_url`` is served by: GitLab only when
+    that is the GitLab platform's own host (blank means the platform host);
+    anything else (github.com on a GitLab platform, every host on a GitHub
+    one) is GitHub. ``git_providers.get_provider_for_base`` and the UI's
+    host mark both read this one rule."""
+    base = normalize_base_url(base_url)
+    if is_gitlab() and (not base or base == platform_base_url()):
+        return PROVIDER_GITLAB
+    return PROVIDER_GITHUB
+
+
+def agent_provider(stored: Optional[str]) -> str:
+    """The provider of an agent's repository, from its stored
+    ``agent_git_config.git_base_url`` (NULL = the template host)."""
+    return provider_for_base(agent_git_base_url(stored))
+
+
+def agent_repo_web_url(repo_path: str, stored: Optional[str]) -> str:
+    """The browser URL of an agent's repository (no ``.git``, no credentials)."""
+    return f"{agent_git_base_url(stored)}/{repo_path}"
+
+
 def stored_git_base_url(base_url: Optional[str]) -> Optional[str]:
     """What to persist for an agent bound to ``base_url``: NULL when it is
     the default NULL already resolves to, so a GitHub install writes nothing."""

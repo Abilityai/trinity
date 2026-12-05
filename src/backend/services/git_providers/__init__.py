@@ -49,10 +49,7 @@ def get_provider_for_base(token: str, base_url: Optional[str]):
     """The provider for a repository on ``base_url``: GitLab only when that is
     the GitLab platform's own host; anything else (github.com on a GitLab
     platform, every host on a GitHub one) is GitHub, as before."""
-    base = git_host_settings.normalize_base_url(base_url)
-    if git_host_settings.is_gitlab() and (
-        not base or base == git_host_settings.platform_base_url()
-    ):
+    if git_host_settings.provider_for_base(base_url) == git_host_settings.PROVIDER_GITLAB:
         return get_provider(token, provider=git_host_settings.PROVIDER_GITLAB)
     return GitHubProvider(token)
 

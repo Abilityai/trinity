@@ -1,6 +1,17 @@
 {
   "test_files": [
     {
+      "file": "unit/test_git_provider_field.py",
+      "feature": "GitLab git provider: provider field for the UI host mark",
+      "added": "2026-12-05",
+      "categories": [
+        "git",
+        "gitlab",
+        "frontend"
+      ],
+      "description": "requirements/github.md §11.22. git status (every branch), git config, bind response and bind-status carry provider (github | gitlab) and the fleet list carries git_provider, decided by git_host_settings.provider_for_base, the same rule git_providers.get_provider_for_base routes API calls by; an unbound agent reads the platform provider; a GitHub install reads github everywhere; the bind response repo_url is on the platform host."
+    },
+    {
       "file": "unit/test_gitlab_provider.py",
       "feature": "GitLab git provider: settings leaf and REST client",
       "added": "2026-12-05",

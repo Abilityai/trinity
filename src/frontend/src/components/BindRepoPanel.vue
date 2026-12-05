@@ -59,7 +59,7 @@
         rel="noopener noreferrer"
         class="mt-2 inline-block text-sm font-medium text-action-primary-600 dark:text-action-primary-400 hover:underline"
       >
-        Open {{ result.github_repo }} on GitHub →
+        Open {{ result.github_repo }} on {{ resultHostLabel }} →
       </a>
     </div>
 
@@ -203,6 +203,7 @@ import { ref, computed } from 'vue'
 import { useAgentsStore } from '../stores/agents'
 import { useAuthStore } from '../stores/auth'
 import SavedGithubTokenField from './SavedGithubTokenField.vue'
+import { gitProviderLabel, resolveGitProvider } from '../utils/gitProvider'
 
 const props = defineProps({
   agentName: { type: String, required: true },
@@ -232,6 +233,12 @@ const hasSavedGithubPat = ref(false)
 const patOverriding = ref(false)
 
 const isRunning = computed(() => props.agentStatus === 'running')
+
+// The host the bound repository is on, for the "Open on …" link.
+const resultHostLabel = computed(() => gitProviderLabel(resolveGitProvider({
+  provider: result.value?.provider,
+  remoteUrl: result.value?.repo_url,
+})))
 
 // Mirrors the backend's `_FORK_DESTINATION_RE` so an obvious typo is named
 // before a PAT is sent over the wire (principle 17: pre-validate client-side
@@ -264,7 +271,8 @@ const resolveTimeout = async () => {
     if (st.bound && st.origin_in_sync) {
       result.value = {
         github_repo: st.github_repo,
-        repo_url: `https://github.com/${st.github_repo}`,
+        repo_url: st.repo_url || `https://github.com/${st.github_repo}`,
+        provider: st.provider,
         message:
           'The request timed out, but the binding completed: this agent now ' +
           `points at ${st.github_repo} on branch ${st.branch || 'its default branch'}.`,

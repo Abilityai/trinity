@@ -43,6 +43,7 @@ from dependencies import (
     OwnedAgentByName,
 )
 from services import git_service
+from utils import git_host_settings
 from services.platform_audit_service import platform_audit_service, AuditEventType
 from utils.log_masking import masked_traceback
 
@@ -104,6 +105,20 @@ async def _audit_git(
     )
 
 
+def _stored_base_url(git_config) -> Optional[str]:
+    value = getattr(git_config, "git_base_url", None)
+    return value if isinstance(value, str) else None
+
+
+def _agent_provider(git_config) -> str:
+    """Which host the agent's repository is on, for the UI's host mark and
+    wording: ``github`` | ``gitlab``. No binding yet = the platform host,
+    where Initialize would put it (the rule ``get_provider_for_agent`` uses)."""
+    if git_config is None:
+        return git_host_settings.provider()
+    return git_host_settings.agent_provider(_stored_base_url(git_config))
+
+
 @router.get("/{agent_name}/git/status")
 async def get_git_status(
     agent_name: AuthorizedAgentByName,
@@ -122,6 +137,7 @@ async def get_git_status(
     """
     # Get database config
     git_config = git_service.get_agent_git_config(agent_name)
+    provider = _agent_provider(git_config)
 
     # Get live status from agent
     status = await git_service.get_git_status(agent_name)
@@ -132,6 +148,7 @@ async def get_git_status(
             return {
                 "git_enabled": True,
                 "agent_running": False,
+                "provider": provider,
                 "message": "Agent must be running to get git status",
                 "config": {
                     "github_repo": git_config.github_repo,
@@ -142,8 +159,12 @@ async def get_git_status(
             }
         return {
             "git_enabled": False,
+            # Where Initialize would put the repository: the platform host.
+            "provider": provider,
             "message": "Git sync not enabled for this agent"
         }
+
+    status["provider"] = provider
 
     # Merge with database info
     if git_config:
@@ -474,6 +495,7 @@ async def get_git_config(
         "working_branch": config.working_branch,
         "source_branch": config.source_branch,
         "source_mode": config.source_mode,
+        "provider": _agent_provider(config),
         "instance_id": config.instance_id,
         "created_at": config.created_at.isoformat(),
         "last_sync_at": config.last_sync_at.isoformat() if config.last_sync_at else None,
@@ -1266,7 +1288,9 @@ async def bind_agent_to_own_repo(
         created_repo=outcome.created_repo,
         reused_existing=outcome.reused_existing,
         recreated=outcome.recreated,
-        repo_url=f"https://github.com/{outcome.github_repo}",
+        # A bind always lands on the platform host (GitLab binds record it).
+        repo_url=f"{git_host_settings.platform_base_url()}/{outcome.github_repo}",
+        provider=git_host_settings.provider(),
         message=(
             f"This agent is now bound to {outcome.github_repo}. Its workspace "
             f"history was pushed to the '{outcome.default_branch}' branch, and "
@@ -1308,6 +1332,9 @@ async def get_bind_to_own_repo_status(agent_name: AuthorizedAgentByName):
         "agent_name": agent_name,
         "bound": True,
         "github_repo": configured,
+        "provider": _agent_provider(config),
+        "repo_url": git_host_settings.agent_repo_web_url(
+            configured, _stored_base_url(config)) if configured else None,
         "container_origin": observed,
         "branch": state.branch,
         "has_agent_pat": db.has_agent_github_pat(agent_name),
