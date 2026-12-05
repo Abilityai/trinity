@@ -186,7 +186,7 @@ def test_a_wake_of_a_public_root_that_delegates_again_has_no_return_path_either(
 
 @pytest.mark.parametrize("trigger", ["paid", "a2a"])
 def test_paid_and_inbound_a2a_turns_have_no_return_path(world, calls, trigger):
-    """D5: an x402 caller and an outside agent get the turn's own answer and
+    """A paid (x402) caller and an outside agent get the turn's own answer and
     nothing after it."""
     _child, answer, woken = _delegate_and_end(calls, _turn(trigger))
     assert answer["wake_on_ending"] == NO_RETURN
