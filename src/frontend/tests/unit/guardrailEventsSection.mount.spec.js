@@ -11,7 +11,7 @@
  *   reporting, zero events  → "No guardrail events in the last 24 h"
  *   never reported          → "This agent isn't reporting guardrail events (older image)"
  *   stopped reporting       → "Not reporting since <time>" (distinct from never)
- *   Codex / Gemini agent    → "Guardrail hooks run on the Claude Code runtime only"
+ *   Codex / Gemini agent    → "Guardrail hooks run on the Claude Code and OpenCode runtimes only"
  *   failed fetch            → LoadFailed, never any of the empty copies (#1926)
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
