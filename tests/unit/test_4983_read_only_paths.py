@@ -285,8 +285,10 @@ def test_every_resolver_branch_records_the_declaration():
     # validated before the fork / git-config reservation, like the runtime
     assert i_decl < gh_body.index("await _apply_fork_to_own(")
     assert "tr.declared_read_only_paths = _declared_read_only_paths(tr.template_data)" in local_body
-    if "_snapshot_template" in gh_body:   # the copy-intent snapshot of a github: source
-        assert "tr.declared_read_only_paths = _declared_read_only_paths(_snapshot_template)" in gh_body
+    # the copy-intent snapshot of a github: source returns early
+    i_stage = gh_body.index("stage_github_snapshot(")
+    copy_branch = gh_body[i_stage:gh_body.index("return tr", i_stage)]
+    assert "tr.declared_read_only_paths = _declared_read_only_paths" in copy_branch
 
 
 def test_create_takes_the_declaration_from_the_resolver_before_side_effects():
