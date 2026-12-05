@@ -10772,6 +10772,18 @@
         "execution"
       ],
       "description": "trinity-enterprise#1480: terminate ends a scheduled run waiting on its retry (pending_retry with retry_scheduled_at set) itself, without the agent, so a stopped agent's waiting retry can be ended; the row reads cancelled with retry_scheduled_at cleared. A retry the scheduler already took is left alone, another agent's is the uniform 404. The scheduler re-reads the failed row when the retry trigger fires and runs nothing for a row no longer pending_retry. Removing the service arm or the scheduler check turns a test red."
+    },
+    {
+      "file": "unit/test_credential_files_ignored.py",
+      "feature": "#2529",
+      "added": "2026-12-05",
+      "categories": [
+        "unit",
+        "backend",
+        "git",
+        "security"
+      ],
+      "description": "Credential files stay out of an agent's repository. The managed ignore rules ignore every home-relative credential and secret file class in services/file_path_policy.py and services/credential_paths.py, read at test time (committed-by-design exemptions named with reasons), plus browser profiles, MCP-config backups, a .credentials/ folder and credentials.env; credential stores survive an agent's negations of the path, its basename and every parent; committed-by-design files, a project fixture shaped like a home store and a re-included .codex/config.toml stay committable. Agent start, creation and turning auto-sync on untrack an already-committed credential file through the real merge_gitignore_after_clone with every exec run in a temp repo (the upgraded-agent shape: a rotated value stages D, not M), leave other ignored files to the Push, respect a nested re-include without churn, take a key file inside the authored .trinity/ subtree that the Push sweep exempts, and handle a space, a * and a non-ASCII name; a failed untrack reports nothing and the documents untrack still runs. The alert names the credential files, says rotate and never advises git add -f (start, Push, and past the path cap); auto-sync on spawns the merge only for a running container. initialize_git_in_container, run against a local bare remote, pushes no credential file the remote main or the local index tracks, and refuses to commit when the untrack fails. Strict xfail: reset-to-main re-tracks such a file from a remote main that still tracks it."
     }
   ]
 }

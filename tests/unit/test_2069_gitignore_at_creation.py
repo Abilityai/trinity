@@ -412,7 +412,9 @@ class TestReadinessGating:
     def test_ready_and_git_present_runs_merge_only(self, gs, monkeypatch):
         """(b): once /health responds ∧ .git present, run
         `_build_gitignore_merge_command` against the toplevel and NEVER the
-        untrack sweep (`_build_rm_cached_ignored_command`) — creation is PREVENT."""
+        Push's untrack sweep (`_build_rm_cached_ignored_command`) — creation is
+        PREVENT. The one untrack it does run is the narrow credential-file one
+        (a committed credential file would otherwise be re-committed)."""
         self._fast(monkeypatch, gs)
         monkeypatch.setattr(
             gs.gitignore_clone, "_probe_agent_server_ready", AsyncMock(return_value=True)
@@ -435,9 +437,14 @@ class TestReadinessGating:
 
         merge_spy.assert_called_once_with("/home/developer")
         rm_cached.assert_not_called()
-        exec_mock.assert_awaited_once()
-        # The merge command built for the toplevel is exactly what was exec'd.
-        assert exec_mock.await_args.kwargs["command"] == real_builder("/home/developer")
+        # The merge command built for the toplevel is exactly what was exec'd,
+        # then the credential-file untrack and nothing else.
+        assert [c.kwargs["command"] for c in exec_mock.await_args_list] == [
+            real_builder("/home/developer"),
+            gs.gitignore.gitignore_credentials.build_untrack_credential_files_command(
+                "/home/developer", gs.gitignore._GITIGNORE_CREDENTIAL_PATTERNS
+            ),
+        ]
 
     def test_ready_but_no_git_skips(self, gs, monkeypatch):
         """(e): server up but `.git` absent (failed clone) → skip; the toplevel
@@ -547,10 +554,11 @@ class TestReadinessGating:
 
         _run(_body())
 
-        # Exactly the fast agent's merge ran; the slow one never became ready.
-        assert exec_mock.await_count == 1
+        # Exactly the fast agent's merge (and its credential untrack) ran; the
+        # slow one never became ready.
+        assert exec_mock.await_count == 2
         expected = gs.gitignore._build_gitignore_merge_command("/home/developer")
-        assert exec_mock.await_args.kwargs["command"] == expected
+        assert exec_mock.await_args_list[0].kwargs["command"] == expected
 
 
 # ---------------------------------------------------------------------------

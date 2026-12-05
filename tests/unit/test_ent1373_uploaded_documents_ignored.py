@@ -320,6 +320,7 @@ def test_start_merge_untracks_and_alerts(monkeypatch):
     )
     exec_mock = AsyncMock(side_effect=[
         {"exit_code": 0, "output": ""},
+        {"exit_code": 0, "output": ""},
         {"exit_code": 0, "output": sweep_out},
     ])
     alert = _ready(gc, gs, monkeypatch, exec_mock)
@@ -329,6 +330,9 @@ def test_start_merge_untracks_and_alerts(monkeypatch):
     commands = [c.kwargs["command"] for c in exec_mock.await_args_list]
     assert commands == [
         gs._build_gitignore_merge_command("/home/developer"),
+        gs.gitignore_credentials.build_untrack_credential_files_command(
+            "/home/developer", gs._GITIGNORE_CREDENTIAL_PATTERNS
+        ),
         gc._build_untrack_dropped_documents_command("/home/developer"),
     ]
     alert.assert_awaited_once()
@@ -344,6 +348,7 @@ def test_start_merge_does_not_alert_on_a_failed_untrack(monkeypatch):
     tag = gs.gitignore_sweep
     exec_mock = AsyncMock(side_effect=[
         {"exit_code": 0, "output": ""},
+        {"exit_code": 0, "output": ""},
         {"exit_code": 1, "output": f"{tag._SWEEP_TAG_REMOVED}{PERSON_DOC}\n"},
     ])
     alert = _ready(gc, gs, monkeypatch, exec_mock)
@@ -351,14 +356,18 @@ def test_start_merge_does_not_alert_on_a_failed_untrack(monkeypatch):
     alert.assert_not_awaited()
 
 
-def test_creation_merge_never_untracks(monkeypatch):
+def test_creation_merge_never_untracks_documents(monkeypatch):
+    """Creation runs the merge and the credential-file untrack, never the
+    documents untrack."""
     from unittest.mock import AsyncMock
     import asyncio
     gs, gc = _load_clone(monkeypatch)
     exec_mock = AsyncMock(return_value={"exit_code": 0, "output": ""})
     alert = _ready(gc, gs, monkeypatch, exec_mock)
     asyncio.run(gc.merge_gitignore_after_clone("a1"))
-    assert exec_mock.await_count == 1
+    commands = [c.kwargs["command"] for c in exec_mock.await_args_list]
+    assert gc._build_untrack_dropped_documents_command("/home/developer") not in commands
+    assert len(commands) == 2
     alert.assert_not_awaited()
 
 
@@ -374,7 +383,7 @@ def test_spawn_forwards_the_flag(monkeypatch):
         await asyncio.gather(*list(gc._inflight_gitignore_merge_tasks))
 
     asyncio.run(go())
-    merge.assert_awaited_once_with("a1", untrack_dropped_documents=True)
+    merge.assert_awaited_once_with("a1", untrack_dropped_documents=True, trigger=None)
 
 
 def _spawn_calls(path: Path, fn_name: str):

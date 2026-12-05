@@ -34,12 +34,7 @@ from utils.safe_yaml import (  # ent#314
 logger = logging.getLogger(__name__)
 
 
-# ----------------------------------------------------------------------------
-# Conflict classification (S5 — operator-readable diagnosis, issue #386)
-# ----------------------------------------------------------------------------
-
-
-from . import gitignore, remotes, token_scrub
+from . import gitignore, gitignore_clone, remotes, token_scrub
 
 
 MAX_INSTANCE_ID_RETRIES = 5
@@ -518,12 +513,9 @@ async def initialize_git_in_container(
     else:
         logger.info(f"Using home directory: {git_dir}")
 
-    # Step 2: Append any missing `_GITIGNORE_PATTERNS` entries to the
-    # agent's `.gitignore`. Runs for BOTH `/home/developer` and the legacy
-    # `/home/developer/workspace` path — previously the legacy branch was
-    # skipped entirely, and the home path used `cat > .gitignore` which
-    # clobbered any workspace-supplied rules (including `.env` / `.mcp.json`
-    # added by `/trinity:onboard`). The merge is idempotent.
+    # Step 2: merge `_GITIGNORE_PATTERNS` into the agent's `.gitignore` (the
+    # #2529 regions; idempotent), for the home and the legacy workspace path
+    # alike, keeping the agent's own rules (`/trinity:onboard` adds `.env`).
     await execute_command_in_container(
         container_name=container_name,
         command=gitignore._build_gitignore_merge_command(git_dir),
@@ -615,6 +607,7 @@ async def initialize_git_in_container(
         # the current workspace on top of it and fast-forward push.
         commit_commands = [
             'git reset origin/main',
+            gitignore_clone.UNTRACK_CREDENTIALS,
             'git add .',
             gitignore.CONTAINER_ONLY_SETTINGS_GUARD,  # ent#708
             'git commit -m "Initial commit from Trinity Agent" || echo "Nothing to commit"',
@@ -624,6 +617,7 @@ async def initialize_git_in_container(
     else:
         # Empty repo: force push creates the initial history.
         commit_commands = [
+            gitignore_clone.UNTRACK_CREDENTIALS,  # `git init` keeps an existing index
             'git add .',
             gitignore.CONTAINER_ONLY_SETTINGS_GUARD,  # ent#708
             'git commit -m "Initial commit from Trinity Agent" || echo "Nothing to commit"',
@@ -631,6 +625,11 @@ async def initialize_git_in_container(
         ]
 
     for cmd in commit_commands:
+        if cmd is gitignore_clone.UNTRACK_CREDENTIALS:
+            if error := await gitignore_clone.untrack_credentials_before_commit(
+                    agent_name, git_dir, execute_command_in_container, GIT_INIT_STEP_TIMEOUT_S):
+                return GitInitResult(success=False, git_dir=git_dir, error=error)
+            continue
         result = await execute_command_in_container(
             container_name=container_name,
             command=f'bash -c "cd {git_dir} && {cmd}"',

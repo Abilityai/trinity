@@ -173,18 +173,43 @@ Must exclude secrets, instance-specific files, and large content.
 .bashrc
 .profile
 .bash_history
+.*_history
 .sudo_as_admin_successful
 
 # Credentials - NEVER COMMIT
 .env
 .env.*
 .mcp.json
+.mcp.json.*
 .gemini/settings.json
 .gemini/oauth_creds.json
 .gemini/installation_id
 credentials.json
+.credentials.json
+credentials.env
+/.credentials/
 *.pem
 *.key
+*.p12
+*.pfx
+.git-credentials
+.netrc
+.pypirc
+/.aws/
+/.gcp/
+/.kube/
+.docker/config.json
+.config/gh/
+.config/gcloud/
+.config/rclone/
+.config/google-chrome/
+.config/chromium/
+.terraform.d/credentials.tfrc.json
+.codex/auth.json
+.tmp/codex/
+# Usually secrets, but a project may commit one on purpose: negate it if so
+*.env
+.npmrc
 
 # Instance-specific directories - DO NOT COMMIT
 .cache/
@@ -234,6 +259,7 @@ __pycache__/
 .claude.json
 .claude.json.backup
 .claude/projects/
+.claude/history.jsonl
 .claude/statsig/
 .claude/todos/
 .claude/debug/
@@ -251,6 +277,10 @@ __pycache__/
 .claude/backups/
 .claude/.last-cleanup
 # Keep: .claude/commands/, .claude/skills/, .claude/agents/
+
+# Other runtimes - .codex/* is contents-only, so !.codex/config.toml works
+.codex/*
+.gemini/tmp/
 
 # Temporary files
 *.log
@@ -310,10 +340,17 @@ Write, for example:
 **What you cannot override.** The protected floor sits *below* your rules, so
 these win no matter what you write:
 
-- the credential patterns (`.env`, `.env.*`, `.mcp.json`, `credentials.json`,
-  `*.pem`, `*.key`, `.ssh/`) — an inert `!.env` or `!.ssh` that suddenly went live
-  on an unattended 15-minute auto-sync would push a live secret (or an SSH private
-  key) into your own repo, so the platform refuses;
+- the credential patterns — every line under "Credentials" above except `*.env`
+  and `.npmrc`, plus `.claude.json`, `.claude.json.backup` and `.ssh/`: dotenv
+  and MCP config files and their backups, the Claude Code, Codex and Gemini
+  login files, CLI and cloud token stores (`gh`, `gcloud`, `rclone`, AWS, GCP,
+  Kubernetes, Docker, `.netrc`, `.git-credentials`, `.pypirc`, Terraform),
+  browser profiles, keys and keystores. An inert `!.env` or `!.ssh` that
+  suddenly went live on an unattended 15-minute auto-sync would push a live
+  secret (or an SSH private key) into your own repo, so the platform refuses.
+  The list covers every credential file class the platform's own file and
+  credential policies name, and a test keeps it that way. A `.gitignore` in a
+  subfolder can still re-include a file there, as git always allows;
 - `.trinity/*` and the `!` re-includes for the paths the platform itself authors
   and reads back (`pre-check`, `post-check`, `pre-snapshot`, `setup.sh`,
   `persistent-processes.allow`, `brain-orb/`, `pipelines/`, `plugins.yaml`) — a
@@ -322,6 +359,14 @@ these win no matter what you write:
 
 `!.env.example` and `!.mcp.json.template` are *in* the floor, so those two files
 are always committable — which is what compatibility check **F-004** requires.
+
+**A credential file committed before a rule covered it.** An ignore rule never
+untracks a file git already tracks, so the platform does: an agent start (with
+auto-sync on), agent creation, turning auto-sync on and repository
+initialization remove from the index any committed file a credential pattern
+matches. The working copy is untouched, the next sync commits the removal, and
+an alert names the files. Earlier commits still hold them: rotate any credential
+that was ever pushed.
 
 **One honest git limitation.** A negation cannot re-include a file whose
 **parent directory** is excluded: git never descends into an excluded directory,

@@ -1326,11 +1326,17 @@ async def set_auto_sync_config(
     agent_name: OwnedAgentByName,
     body: AutoSyncToggle,
 ):
-    """Toggle the 15-min auto-sync heartbeat for this agent (#389)."""
+    """Toggle the 15-min auto-sync heartbeat for this agent (#389).
+
+    Turning it on also runs the start-time `.gitignore` merge and credential
+    untrack on a running agent, which an agent started with it off never got.
+    """
     config = db.get_git_config(agent_name)
     if not config:
         raise HTTPException(status_code=404, detail="Git not configured")
     db.set_git_auto_sync_enabled(agent_name, body.enabled)
+    if body.enabled:
+        git_service.spawn_gitignore_merge_on_auto_sync_enabled(agent_name)
     return {"agent_name": agent_name, "auto_sync_enabled": body.enabled}
 
 

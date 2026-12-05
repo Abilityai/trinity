@@ -32,6 +32,7 @@ from .gitignore_clone import (  # noqa: F401
     _git_auto_sync_baked,
     merge_gitignore_after_clone,
     spawn_gitignore_merge_after_clone,
+    spawn_gitignore_merge_on_auto_sync_enabled,
 )
 from .gitignore import (  # noqa: F401
     _GITIGNORE_PATTERNS,

@@ -19,9 +19,13 @@ from typing import Optional, Dict, Any
 
 from database import db
 from services.agent_auth import agent_httpx_client
-from services.docker_service import get_agent_container, execute_command_in_container
+from services.docker_service import (
+    agent_container_state,
+    execute_command_in_container,
+    get_agent_container,
+)
 
-from . import gitignore
+from . import gitignore, gitignore_credentials
 
 logger = logging.getLogger(__name__)
 
@@ -144,8 +148,38 @@ def _build_untrack_dropped_documents_command(git_dir: str) -> str:
     return f"bash -c {shlex.quote(script)}"
 
 
+async def _untrack(container_name: str, command: str):
+    """Run one untrack exec; its sweep record, or ``None`` when the exec failed.
+
+    A failed exec reports nothing: never alert on paths that may still be
+    tracked. A raising exec (a timeout) is a failure too, so one untrack cannot
+    stop the next."""
+    try:
+        result = await asyncio.wait_for(
+            execute_command_in_container(
+                container_name=container_name,
+                command=command,
+                timeout=_MERGE_EXEC_TIMEOUT_SECONDS,
+            ),
+            timeout=_MERGE_EXEC_TIMEOUT_SECONDS,
+        )
+    except Exception as exc:  # noqa: BLE001
+        result = {"exit_code": None, "output": repr(exc)}
+    if isinstance(result, dict) and result.get("exit_code") == 0:
+        return gitignore.gitignore_sweep._parse_gitignore_sweep("", result.get("output"))
+    output = result.get("output") if isinstance(result, dict) else result
+    logger.warning(
+        "untrack exec failed in %s; retried at the next start or Push: %s",
+        container_name, str(output)[:200],
+    )
+    return None
+
+
 async def merge_gitignore_after_clone(
-    agent_name: str, *, untrack_dropped_documents: bool = False
+    agent_name: str,
+    *,
+    untrack_dropped_documents: bool = False,
+    trigger: Optional[str] = None,
 ) -> None:
     """Readiness-gated fire-and-forget merge of `gitignore._GITIGNORE_PATTERNS` into a
     fresh `github:` agent's `.gitignore`, so the first in-container auto-sync
@@ -157,11 +191,18 @@ async def merge_gitignore_after_clone(
         UNTRACKED files, so a merge-installed `.gitignore` stops `git add -A`
         from ever staging them (the common case). Untracking the template's own
         committed content just because it matches a broad pattern would be
-        surprising; a template that COMMITTED a credential file (unusual
-        subclass) is remediated on the first Push (`gitignore._migrate_workspace_gitignore`)
-        + retired by #1703.
+        surprising; a repository that COMMITTED a credential file is the one
+        exception, below.
       * **Push = REMEDIATE** — `gitignore._migrate_workspace_gitignore` still does
         merge + untrack, unchanged (AC#5: no behaviour change on `sync_to_github`).
+      * **Every call, credential files** — after the merge, a committed file
+        that git's rules ignore and a credential rule matches is untracked
+        (`gitignore_credentials.build_untrack_credential_files_command`), at
+        creation too: an auto-sync agent created from a repository that already
+        tracks one would otherwise re-commit every refresh of it. Index only;
+        a failure leaves today's behaviour and is retried at the next start or
+        Push. ``trigger`` names the call in the alert (``"creation"``,
+        ``"start"``, ``"auto_sync"``; derived from the flag when omitted).
       * **Start, uploaded documents only** — ``untrack_dropped_documents=True``
         (passed by the start/recreate path, never by creation) adds the ONE
         exception to "start = prevent": after the merge it untracks committed
@@ -205,6 +246,7 @@ async def merge_gitignore_after_clone(
     #1703 is the structural fix.
     """
     container_name = f"agent-{agent_name}"
+    trigger = trigger or ("start" if untrack_dropped_documents else "creation")
     sweep = None
     loop = asyncio.get_running_loop()
     deadline = loop.time() + _MERGE_READY_TIMEOUT_SECONDS
@@ -294,26 +336,23 @@ async def merge_gitignore_after_clone(
                 git_dir,
             )
 
+            credentials = await _untrack(
+                container_name,
+                gitignore_credentials.build_untrack_credential_files_command(
+                    git_dir, gitignore._GITIGNORE_CREDENTIAL_PATTERNS
+                ),
+            )
+            documents = None
             if untrack_dropped_documents:
-                result = await asyncio.wait_for(
-                    execute_command_in_container(
-                        container_name=container_name,
-                        command=_build_untrack_dropped_documents_command(git_dir),
-                        timeout=_MERGE_EXEC_TIMEOUT_SECONDS,
-                    ),
-                    timeout=_MERGE_EXEC_TIMEOUT_SECONDS,
+                documents = await _untrack(
+                    container_name, _build_untrack_dropped_documents_command(git_dir)
                 )
-                # A failed exec reports nothing: never alert on paths that
-                # may still be tracked.
-                if isinstance(result, dict) and result.get("exit_code") == 0:
-                    sweep = gitignore.gitignore_sweep._parse_gitignore_sweep(
-                        "", result.get("output")
-                    )
+            sweep = gitignore.gitignore_sweep._combine_sweeps(credentials, documents)
 
         # Outside the Docker-pool cap: the alert touches no container.
-        if sweep is not None:
+        if sweep is not None and sweep.changed_tracking:
             await gitignore.gitignore_sweep._emit_gitignore_untracked_alert(
-                agent_name, sweep, trigger="start"
+                agent_name, sweep, trigger=trigger
             )
     except Exception as exc:
         logger.warning(
@@ -325,7 +364,10 @@ async def merge_gitignore_after_clone(
 
 
 def spawn_gitignore_merge_after_clone(
-    agent_name: str, *, untrack_dropped_documents: bool = False
+    agent_name: str,
+    *,
+    untrack_dropped_documents: bool = False,
+    trigger: Optional[str] = None,
 ) -> None:
     """Fire ``merge_gitignore_after_clone`` fire-and-forget (mirrors
     `activity_service.spawn_close_execution_activity`): zero creation latency;
@@ -341,7 +383,7 @@ def spawn_gitignore_merge_after_clone(
     backstop.
     """
     coro = merge_gitignore_after_clone(
-        agent_name, untrack_dropped_documents=untrack_dropped_documents
+        agent_name, untrack_dropped_documents=untrack_dropped_documents, trigger=trigger
     )
     try:
         task = asyncio.create_task(coro)
@@ -352,3 +394,61 @@ def spawn_gitignore_merge_after_clone(
         logger.debug(
             "[#2069] spawn_gitignore_merge_after_clone skipped (no loop): %s", e
         )
+
+
+# Marks, in `provisioning.initialize_git_in_container`'s command list, where the
+# credential untrack runs: after the reset that adopts origin/main's index and
+# before `git add .`, as its own exec (the command is a complete `bash -c '…'`,
+# never spliced into that loop's double-quoted wrapper).
+UNTRACK_CREDENTIALS = object()
+
+
+async def untrack_credentials_before_commit(
+    agent_name: str, git_dir: str, run_exec, timeout: int
+) -> Optional[str]:
+    """Untrack committed credential files before repository initialization
+    stages anything; an error message when that could not be done.
+
+    Fails CLOSED, unlike the start and creation paths: a person is waiting on
+    the call, and committing and pushing a known credential file is the outcome
+    the untrack exists to prevent. ``run_exec`` is the caller's own exec, so
+    initialization keeps one exec seam (and one per-step timeout).
+    """
+    result = await run_exec(
+        container_name=f"agent-{agent_name}",
+        command=gitignore_credentials.build_untrack_credential_files_command(
+            git_dir, gitignore._GITIGNORE_CREDENTIAL_PATTERNS
+        ),
+        timeout=timeout,
+    )
+    if result.get("exit_code") != 0 or result.get("timed_out"):
+        return (
+            "Could not untrack committed credential files before the initial "
+            "commit, so nothing was committed or pushed. Output: "
+            f"{result.get('output', '')}"
+        )
+    sweep = gitignore.gitignore_sweep._parse_gitignore_sweep("", result.get("output"))
+    await gitignore.gitignore_sweep._emit_gitignore_untracked_alert(
+        agent_name, sweep, trigger="initialize"
+    )
+    return None
+
+
+def spawn_gitignore_merge_on_auto_sync_enabled(agent_name: str) -> bool:
+    """Turning auto-sync on starts unattended commits, so run what an agent
+    start with auto-sync on runs: the merge and the credential untrack. The
+    start path is gated on the flag, so an agent started with auto-sync off and
+    switched on later would otherwise begin committing with neither.
+
+    Only for a RUNNING container (the merge waits for agent-server readiness
+    and would otherwise poll a stopped one until its deadline); a stopped agent
+    gets both at its next start. Returns whether it spawned.
+    """
+    try:
+        if agent_container_state(agent_name) != "running":
+            return False
+        spawn_gitignore_merge_after_clone(agent_name, trigger="auto_sync")
+        return True
+    except Exception as exc:  # the toggle itself has already been saved
+        logger.warning("auto-sync merge spawn failed for %s: %s", agent_name, exc)
+        return False

@@ -39,6 +39,10 @@ _SWEEP_TAG_AFTER = f"{_SWEEP_TAG}-untracked-after: "
 _SWEEP_TAG_REMOVED = f"{_SWEEP_TAG}-removed: "
 _SWEEP_TAG_REMOVED_COUNT = f"{_SWEEP_TAG}-removed-count: "
 _SWEEP_TAG_SHADOW = f"{_SWEEP_TAG}-shadow: "
+# The subset of `removed` a credential rule matches, with its own exact count:
+# the alert words those paths differently, and the count must survive the cap.
+_SWEEP_TAG_CREDENTIAL = f"{_SWEEP_TAG}-credential: "
+_SWEEP_TAG_CREDENTIAL_COUNT = f"{_SWEEP_TAG}-credential-count: "
 
 
 # Every probe list is line-capped in-container. `container_exec_run` reads the
@@ -98,11 +102,20 @@ class GitignoreSweep:
     #: file(s)" would be a false claim on the #1596 population, where N is
     #: routinely five figures.
     removed_total: int = 0
+    #: The part of `removed` a credential rule matches (listed and counted
+    #: separately, so neither depends on where the general cap fell).
+    credentials: Tuple[str, ...] = ()
+    credentials_total: int = 0
 
     @property
     def removed_count(self) -> int:
         """Exact number untracked — the list may be a `_SWEEP_PROBE_LINE_CAP` prefix."""
         return max(self.removed_total, len(self.removed))
+
+    @property
+    def credential_count(self) -> int:
+        """Exact number of untracked credential files."""
+        return max(self.credentials_total, len(self.credentials))
 
     @property
     def changed_tracking(self) -> bool:
@@ -192,6 +205,20 @@ def _shadowed_negations(check_ignore_lines: List[str]) -> Tuple[str, ...]:
     return tuple(out)
 
 
+def _exact_count(output: Any, tag: str, listed: int) -> int:
+    """The exact count is emitted separately (`wc -l` on the full list), so a
+    capped list never becomes an undercounted claim about how many files this
+    Push untracked. Fall back to the list length when the count line is
+    missing or unparseable — a wrong count is worse than a conservative one."""
+    total = listed
+    for raw in _tagged_output_lines(output, tag):
+        try:
+            total = max(total, int(raw.strip()))
+        except ValueError:
+            logger.warning("unparseable sweep count %r — using the list length", raw)
+    return total
+
+
 def _parse_gitignore_sweep(merge_output: Any, sweep_output: Any) -> GitignoreSweep:
     """Assemble a :class:`GitignoreSweep` from the two execs' interleaved blobs."""
     before = _tagged_output_lines(merge_output, _SWEEP_TAG_BEFORE)
@@ -199,17 +226,10 @@ def _parse_gitignore_sweep(merge_output: Any, sweep_output: Any) -> GitignoreSwe
     removed = tuple(
         dict.fromkeys(_tagged_output_lines(sweep_output, _SWEEP_TAG_REMOVED))
     )
-
-    # The exact count is emitted separately (`wc -l` on the full list), so a
-    # capped list never becomes an undercounted claim about how many files this
-    # Push untracked. Fall back to the list length when the count line is
-    # missing or unparseable — a wrong count is worse than a conservative one.
-    total = len(removed)
-    for raw in _tagged_output_lines(sweep_output, _SWEEP_TAG_REMOVED_COUNT):
-        try:
-            total = max(total, int(raw.strip()))
-        except ValueError:
-            logger.warning("unparseable sweep removed-count %r — using the list length", raw)
+    total = _exact_count(sweep_output, _SWEEP_TAG_REMOVED_COUNT, len(removed))
+    credentials = tuple(
+        dict.fromkeys(_tagged_output_lines(sweep_output, _SWEEP_TAG_CREDENTIAL))
+    )
 
     # `unignored` is a SET DIFFERENCE, so a truncated operand would manufacture
     # entries that are only "new" because the other side was cut off. Both
@@ -233,6 +253,29 @@ def _parse_gitignore_sweep(merge_output: Any, sweep_output: Any) -> GitignoreSwe
         shadowed=_shadowed_negations(
             _tagged_output_lines(sweep_output, _SWEEP_TAG_SHADOW)
         ),
+        credentials=credentials,
+        credentials_total=_exact_count(
+            sweep_output, _SWEEP_TAG_CREDENTIAL_COUNT, len(credentials)
+        ),
+    )
+
+
+def _combine_sweeps(*sweeps: Optional[GitignoreSweep]) -> Optional[GitignoreSweep]:
+    """One record for several untracks run by one call (the start path untracks
+    credential files, then documents), so the call files one alert. The inputs
+    untrack disjoint sets: a file the first one untracked is no longer tracked
+    when the next one asks. ``None`` entries are untracks that did not run or
+    failed; all ``None`` is ``None``."""
+    present = [s for s in sweeps if s is not None]
+    if not present:
+        return None
+    return GitignoreSweep(
+        removed=tuple(dict.fromkeys(p for s in present for p in s.removed)),
+        removed_total=sum(s.removed_count for s in present),
+        unignored=tuple(dict.fromkeys(p for s in present for p in s.unignored)),
+        shadowed=tuple(dict.fromkeys(p for s in present for p in s.shadowed)),
+        credentials=tuple(dict.fromkeys(p for s in present for p in s.credentials)),
+        credentials_total=sum(s.credential_count for s in present),
     )
 
 
@@ -247,6 +290,14 @@ def _coerce_sweep(value: Any) -> GitignoreSweep:
     return value if isinstance(value, GitignoreSweep) else GitignoreSweep()
 
 
+# Where an untracked credential file's deletion is committed, per trigger. The
+# start-like triggers only stage it; the next auto-sync commits it.
+_CREDENTIAL_REMOVAL_LANDS = {
+    "Push": "this Push commits the removal",
+    "initialize": "this initialization commits and pushes the removal",
+}
+
+
 async def _emit_gitignore_untracked_alert(
     agent_name: str, sweep: GitignoreSweep, *, trigger: str = "Push"
 ) -> None:
@@ -254,8 +305,16 @@ async def _emit_gitignore_untracked_alert(
 
     ``trigger="start"`` is the agent-start untrack (abilityai/trinity-enterprise#1373):
     there the removal is only staged, and the next auto-sync commits and pushes
-    it, so that alert names the start and never claims a Push. The Push wording
-    is unchanged.
+    it, so that alert names the start and never claims a Push. ``"creation"``
+    and ``"auto_sync"`` (auto-sync turned on) are worded like the start, and
+    ``"initialize"`` says the initialization commits the removal. The Push
+    wording for files that are not credential files is unchanged.
+
+    Credential files (``sweep.credentials``) get their own sentence: they match
+    a credential rule, are no longer tracked, and if any was ever pushed the
+    remote's history still holds it, so rotate it. They are never given the
+    "negate it and re-add it with `git add -f`" advice: a protected rule cannot
+    be negated, and re-adding a credential file is the thing to avoid.
 
     THE surface that outlives the session. Every other one — the API response,
     the MCP result, the toast, the commit message — is read by whoever ran the
@@ -303,11 +362,30 @@ async def _emit_gitignore_untracked_alert(
         key = hashlib.sha256(change.encode("utf-8")).hexdigest()[:32]
         shown = list(sweep.removed[:20])
         gained = list(sweep.unignored[:20])
+        creds = list(sweep.credentials[:20])
+        n_cred = sweep.credential_count
+        other = sweep.removed_count - n_cred
+
+        credential_text = ""
+        if n_cred:
+            listed = ", ".join(creds) + (
+                f", and {n_cred - len(creds)} more" if n_cred > len(creds) else ""
+            )
+            removal = _CREDENTIAL_REMOVAL_LANDS.get(
+                trigger, "the next sync commits and pushes the removal"
+            )
+            credential_text = (
+                f"{n_cred} tracked file(s) match a credential rule ({listed}). "
+                f"They are no longer tracked; {removal}, and the working copy is "
+                "untouched. If any of them was ever pushed, the remote's history "
+                "still holds it: rotate that credential, then decide whether to "
+                "rewrite the history."
+            )
 
         # Both directions, named separately, because the operator response
         # differs: a removal is recoverable from disk, an addition is already
         # in the remote's history and may need a credential rotated.
-        at_start = trigger == "start"
+        at_start = trigger != "Push"
         landed = (
             "the working tree is untouched; the next auto-sync commits and "
             "pushes the removal"
@@ -316,10 +394,10 @@ async def _emit_gitignore_untracked_alert(
             "pushed"
         )
         parts = []
-        if sweep.removed:
+        if other > 0:
             parts.append(
-                f"removed {sweep.removed_count} file(s) from the index because "
-                f"they match an ignore rule ({landed}) — if one was meant to "
+                f"removed {other} {'other ' if n_cred else ''}file(s) from the "
+                f"index because they match an ignore rule ({landed}) — if one was meant to "
                 "stay, negate it in the agent's own `.gitignore`, below the "
                 "managed defaults block, and re-add it with `git add -f`"
             )
@@ -330,7 +408,12 @@ async def _emit_gitignore_untracked_alert(
                 "that previously hid them; if any is a secret, ROTATE it and "
                 "remove the rule, because it is already in the remote's history"
             )
-        if at_start:
+        if n_cred:
+            title = (
+                "Push stopped tracking credential files" if trigger == "Push"
+                else "Credential files were tracked in this agent's repository"
+            )
+        elif at_start:
             title = "Agent start untracked uploaded documents that match .gitignore"
         elif sweep.removed and sweep.unignored:
             title = "Push changed which files are tracked (.gitignore sweep)"
@@ -347,20 +430,26 @@ async def _emit_gitignore_untracked_alert(
         # an addition is "look at this" and can be a false positive, and a band
         # that cries wolf stops being read. Volume is bounded either way by the
         # #1677 budget seam.
-        priority = "high" if sweep.removed else "medium"
+        priority = "high" if sweep.removed or n_cred else "medium"
 
         outcome = platform_alerts.observe(
             agent_name, "gitignore_untracked", key,
             title=title,
-            question=(
-                f"{agent_name}: "
-                + ("starting the agent " if at_start else "this Push ")
-                + "; and it ".join(parts) + "."
+            question=f"{agent_name}: " + " ".join(
+                text for text in (
+                    credential_text,
+                    (
+                        ("starting the agent " if at_start else "this Push ")
+                        + "; and it ".join(parts) + "."
+                    ) if parts else "",
+                ) if text
             ),
             priority=priority,
             context={
                 "removed_paths": shown,
                 "removed_count": sweep.removed_count,
+                "credential_paths": creds,
+                "credential_count": n_cred,
                 "shadowed_negations": list(sweep.shadowed[:20]),
                 "unignored_paths": gained,
                 "unignored_count": len(sweep.unignored),

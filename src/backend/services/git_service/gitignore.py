@@ -32,8 +32,9 @@ from utils.safe_yaml import (  # ent#314
 )
 
 # #1028/#2529: the sweep REPORT lives next door; reached through the module
-# object so a test patching it reaches every caller here.
-from . import gitignore_sweep
+# object so a test patching it reaches every caller here. The credential file
+# classes and their untrack live next door too.
+from . import gitignore_credentials, gitignore_sweep
 
 logger = logging.getLogger(__name__)
 
@@ -139,21 +140,13 @@ _GITIGNORE_PATTERNS: Tuple[str, ...] = (
     ".bashrc",
     ".profile",
     ".bash_history",
+    ".*_history",  # other shells' and REPLs' histories
     ".sudo_as_admin_successful",
-    # Credentials — NEVER COMMIT
-    ".env",
-    ".env.*",
-    ".mcp.json",
-    # trinity-enterprise#986: the Gemini equivalents. settings.json carries the
-    # Trinity MCP bearer token (as .mcp.json does), oauth_creds.json the Google
-    # login, installation_id the CLI's persistent usage-statistics id. Targeted,
-    # not `.gemini/`: GEMINI.md and commands/ are authored content.
-    ".gemini/settings.json",
-    ".gemini/oauth_creds.json",
-    ".gemini/installation_id",
-    "credentials.json",
-    "*.pem",
-    "*.key",
+    # Credentials — NEVER COMMIT. Every credential file class the platform's
+    # file-path and credential-injection policies name (see
+    # `gitignore_credentials`), then the overridable secret-shaped defaults.
+    *gitignore_credentials.CREDENTIAL_FILE_PATTERNS,
+    *gitignore_credentials.OVERRIDABLE_SECRET_PATTERNS,
     # Instance-specific directories
     ".cache/",
     ".local/",
@@ -200,6 +193,7 @@ _GITIGNORE_PATTERNS: Tuple[str, ...] = (
     ".claude.json",
     ".claude.json.backup",
     ".claude/projects/",
+    ".claude/history.jsonl",  # the prompt history, same class as projects/
     ".claude/statsig/",
     ".claude/todos/",
     ".claude/debug/",
@@ -247,6 +241,10 @@ _GITIGNORE_PATTERNS: Tuple[str, ...] = (
     ".claude/policy-limits.json.stamp.json",
     ".claude/backups/",
     ".claude/.last-cleanup",
+    # Other runtimes' state. Contents-form, so a project may re-include its own
+    # `.codex/config.toml`; the Codex login stays in the protected rules.
+    ".codex/*",
+    ".gemini/tmp/",
     # Temporary files
     "*.log",
     "*.tmp",
@@ -396,15 +394,11 @@ _GITIGNORE_MARKERS: Tuple[str, ...] = (
 # by `credential_requirements_service`, so it must be un-ignorable by the agent
 # AND un-ignorable by the platform's own `.env.*`.
 _GITIGNORE_CREDENTIAL_PATTERNS: Tuple[str, ...] = (
-    ".env",
-    ".env.*",
-    ".mcp.json",
-    ".gemini/settings.json",  # trinity-enterprise#986 (see _GITIGNORE_PATTERNS)
-    ".gemini/oauth_creds.json",
-    ".gemini/installation_id",
-    "credentials.json",
-    "*.pem",
-    "*.key",
+    *gitignore_credentials.CREDENTIAL_FILE_PATTERNS,
+    # Claude Code's user config (the login account and user-scope MCP servers)
+    # and its backup copy: in the runtime section of the list, protected here.
+    ".claude.json",
+    ".claude.json.backup",
     # `.ssh/` is here for the SAME reason `.env` is, and it is here because
     # review caught it MISSING. The hoist above is only safe for a default the
     # agent may genuinely override; `credential_paths.py` classifies
@@ -462,10 +456,6 @@ for _managed_line in (*_GITIGNORE_MANAGED_LINES, *_GITIGNORE_GUARD_GATED_SUPERSE
             f"{_managed_line!r}"
         )
 del _managed_line
-
-
-
-
 
 
 def _build_gitignore_merge_command(git_dir: str) -> str:
@@ -618,6 +608,13 @@ def _build_rm_cached_ignored_command(git_dir: str) -> str:
     script = (
         f"cd {q(git_dir)} && "
         f"ignored=$(git ls-files -ci --exclude-standard -- . {exempt}) && "
+        # Which of those a credential rule matches, asked BEFORE the `git rm`
+        # (afterwards nothing is tracked to ask about), so the alert can say
+        # "rotate" for them instead of "re-add it". Cannot fail the sweep.
+        + gitignore_credentials.credential_paths_probe(
+            _GITIGNORE_CREDENTIAL_PATTERNS, f". {exempt}"
+        )
+        + " && "
         'if [ -n "$ignored" ]; then '
         f"git ls-files -ci -z --exclude-standard -- . {exempt} | "
         "xargs -0 git rm --cached --quiet -r --; "
@@ -633,6 +630,10 @@ def _build_rm_cached_ignored_command(git_dir: str) -> str:
         'printf \'%s\\n\' "$ignored" | '
         f"head -n {gitignore_sweep._SWEEP_PROBE_LINE_CAP} | "
         f"sed 's#^#{gitignore_sweep._SWEEP_TAG_REMOVED}#'; }}; }} && "
+        '{ [ -z "$cred" ] || { printf \'%s\\n\' "$cred" | wc -l | tr -d " " | '
+        f"sed 's#^#{gitignore_sweep._SWEEP_TAG_CREDENTIAL_COUNT}#'; "
+        f"printf '%s\\n' \"$cred\" | head -n {gitignore_sweep._SWEEP_PROBE_LINE_CAP} | "
+        f"sed 's#^#{gitignore_sweep._SWEEP_TAG_CREDENTIAL}#'; }}; }} && "
         "{ git ls-files --others --exclude-standard | "
         f"head -n {gitignore_sweep._SWEEP_PROBE_LINE_CAP + 1} | "
         f"sed 's#^#{gitignore_sweep._SWEEP_TAG_AFTER}#'; :; }} && "
@@ -646,14 +647,6 @@ def _build_rm_cached_ignored_command(git_dir: str) -> str:
         f"sed 's#^#{gitignore_sweep._SWEEP_TAG_SHADOW}#'; :; }}"
     )
     return f"bash -c {shlex.quote(script)}"
-
-
-
-
-
-
-
-
 
 
 async def _git_toplevel(container_name: str) -> Optional[str]:

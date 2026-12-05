@@ -293,23 +293,77 @@ def test_a_user_negation_cannot_un_ignore_ssh_key_material(tmp_path):
     )
 
 
-def test_credential_bearing_defaults_are_all_in_the_floor():
-    """A membership assertion, so adding a credential-bearing pattern to the
+# Catalogued credential paths an agent MAY override, each with its reason. Every
+# other home-relative entry of the two catalogs must survive the agent's own
+# negations; the catalogs' committed-by-design entries are exempted (with
+# reasons) in `test_credential_files_ignored.py`.
+_OVERRIDABLE_CATALOG_ENTRIES = {
+    ".mcp.json.template": "committed by design",
+    ".credentials.enc": "committed by design (encrypted export)",
+    ".claude/settings.json": "project settings; a content guard keeps credentials out",
+    ".claude/settings.local.json": "ignored by `*.local.json`; the guide lets an agent commit it",
+    ".git/config": "git never tracks its own directory",
+    "*.crt": "public certificate material",
+    "*.cert": "public certificate material",
+    ".npmrc": "a project `.npmrc` without a token is ordinary committed config",
+    ".bash_history": "shell history: ignored by default, an agent may opt in",
+    ".zsh_history": "shell history: ignored by default, an agent may opt in",
+    ".claude/projects/*.jsonl": "transcripts, with the rest of the runtime state",
+    ".claude/history.jsonl": "transcripts, with the rest of the runtime state",
+    ".codex/sessions/*": "transcripts, with the rest of the runtime state",
+    ".gemini/tmp/*/chats/*": "transcripts, with the rest of the runtime state",
+}
+
+
+def test_credential_bearing_defaults_are_all_in_the_floor(tmp_path):
+    """Every credential class the platform's own catalogs name survives an
+    agent's negations, so adding a credential-bearing pattern to the
     OVERRIDABLE region is a decision someone has to make on purpose.
 
-    The list is anchored on `services/credential_paths.py` — the platform's own
-    answer to "is this secret material" — rather than on the source file's
-    comment headings, which is exactly how `.ssh/` was missed: it sits under
-    "Instance-specific directories", not under "Credentials".
+    Derived from `services/file_path_policy.py` and `services/credential_paths.py`
+    at test time, never from a hand-written list: the hand-written list this
+    test used to carry is how a dozen catalogued classes went unprotected, and
+    before that how `.ssh/` was missed (it sits under "Instance-specific
+    directories", not under "Credentials"). Behavioural: the agent's region
+    negates each path, its basename at any depth and every parent directory,
+    and the auto-sync's `git add -A` must still stage none of them.
     """
-    gs = _gs()
-    for pattern in (".env", ".env.*", ".mcp.json", "credentials.json",
-                    "*.pem", "*.key", ".ssh/"):
-        assert pattern in gs._GITIGNORE_PROTECTED, (
-            f"{pattern} is credential-bearing but sits in the overridable "
-            "defaults block — an agent negation would un-ignore it and the "
-            "next `git add -A` would commit it"
+    from services import credential_paths as cp
+    from services import file_path_policy as fpp
+
+    catalog = dict.fromkeys(
+        p for p in (
+            *fpp.CREDENTIAL_PATH_PATTERNS, *fpp.RUNTIME_CONFIG_PATTERNS,
+            *fpp.SECRET_FILE_CLASS_PATTERNS, *fpp.TRINITY_CREDENTIAL_COPY_PATTERNS,
+            *sorted(cp.ALLOW_EXACT), *cp.ALLOW_GLOBS,
         )
+        if not p.startswith("/") and p not in _OVERRIDABLE_CATALOG_ENTRIES
+    )
+    paths = {}
+    for pattern in catalog:
+        concrete = pattern.replace("**", "a/b").replace("*", "x")
+        for rel in ([concrete, f"deep/{concrete}"] if pattern.startswith("*") else [concrete]):
+            paths[rel] = pattern
+    negations = []
+    for rel in paths:
+        parts = rel.split("/")
+        negations += [f"!{rel}", f"!/{rel}", f"!**/{parts[-1]}"]
+        negations += [f"!{'/'.join(parts[:i])}/" for i in range(1, len(parts))]
+    home = _make_repo(tmp_path, {"CLAUDE.md": "a\n"}, "\n".join(dict.fromkeys(negations)) + "\n")
+    for rel in paths:
+        target = home / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("placeholder\n")
+
+    _push(home)
+    _git(home, "add", "-A")
+    staged = set(_git(home, "diff", "--cached", "--name-only").split("\n"))
+    leaked = sorted(f"{rel} (catalog: {paths[rel]})" for rel in paths if rel in staged)
+    assert not leaked, (
+        "credential-bearing paths an agent negation un-ignores — the next "
+        f"unattended `git add -A` would commit them: {leaked}"
+    )
+    assert len(paths) >= 20, "the catalogs were not read"
 
 
 def test_authored_trinity_hook_survives_a_user_wildcard(tmp_path):
