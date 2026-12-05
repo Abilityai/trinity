@@ -666,8 +666,13 @@
     Push); initialization fails closed (no commit, no push, an error) when the
     `.gitignore` merge fails, when the untrack fails, and — connecting to an EMPTY
     remote, which receives the whole local history — when any local commit holds a
-    credential file: the agent's history is left as it is and an operator alert says
-    to remove the files from the history or start fresh. One `gitignore_untracked`
+    credential file (the local `HEAD` and `main`, checked by git's matcher against the
+    credential rules alone, then the repository's own rules, so a re-include is
+    respected and an `info/exclude` entry is not mistaken for a credential rule; also
+    when that check cannot run): the agent's history is left as it is and an operator
+    alert, like the error, lists each path once (at most 20, then "and N more") and
+    says to remove the files from the history or start fresh, or to keep a harmless
+    file under an overridable rule with the agent's own `!` line. One `gitignore_untracked`
     alert per call names the files, says they remain in any pushed history and should
     be rotated, and never advises re-adding them; the Push alert words its credential
     files the same way. Known residual: reset-to-main and pulls can re-track such a file
