@@ -10772,6 +10772,18 @@
         "execution"
       ],
       "description": "trinity-enterprise#1480: terminate ends a scheduled run waiting on its retry (pending_retry with retry_scheduled_at set) itself, without the agent, so a stopped agent's waiting retry can be ended; the row reads cancelled with retry_scheduled_at cleared. A retry the scheduler already took is left alone, another agent's is the uniform 404. The scheduler re-reads the failed row when the retry trigger fires and runs nothing for a row no longer pending_retry. Removing the service arm or the scheduler check turns a test red."
+    },
+    {
+      "file": "unit/test_4549_room_gate_outcome.py",
+      "feature": "trinity#4549",
+      "added": "2026-12-05",
+      "categories": [
+        "unit",
+        "backend",
+        "skill-gate",
+        "rooms"
+      ],
+      "description": "trinity#4549: a gated request held in a room is answered in that room through the real room engine, gate, ask sink, dispatch and terminal fan-out: each decision is one line naming the decider only when seated (never the reason, the email or an internal error), the approved run is framed for the room at approval (also when queued, also when lifted to the owner), and its reply lands once as the agent's own message with its mentions held to the moderator's reach, or one person-safe line for any other ending, a departed agent or a closed room. Dropping the room rule in outcome_delivery turns 36 red."
     }
   ]
 }
