@@ -142,7 +142,16 @@ describe('PersonMemorySection — the people list', () => {
     expect(q('[data-testid="person-memory-empty"]')).toBeNull()
     const region = w.get('[data-testid="person-memory-region"]')
     expect(region.classes()).toContain('min-h-16')
-    expect(region.get('[role="alert"]').text()).toContain("Couldn't load person memory")
+    const failed = region.get('[data-testid="person-memory-failed"]')
+    expect(failed.attributes('role')).toBe('alert')
+    expect(failed.text()).toContain("Couldn't load person memory")
+
+    api.get.mockClear()
+    serve({ people: { ...PEOPLE, total: 0, people: [] } })
+    await failed.get('button').trigger('click')
+    await flushPromises()
+    expect(api.get).toHaveBeenCalledWith(`${BASE}/person-memory`, { params: { offset: 0, limit: 50 } })
+    expect(q('[data-testid="person-memory-empty"]')).not.toBeNull()
   })
 })
 
@@ -253,7 +262,7 @@ describe('PersonMemoryModal — one person', () => {
     await openAnn()
     const input = document.querySelector('[data-testid="person-memory-modal"] [data-testid="retrieval-memory-search-input"]')
     const region = q('[data-testid="person-memory-modal"] [data-testid="retrieval-memory-search-region"]')
-    expect(region.classList.contains('min-h-16')).toBe(true)
+    expect(region.classList.contains('min-h-10')).toBe(true)
     input.value = 'invoices'
     input.dispatchEvent(new Event('input'))
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))

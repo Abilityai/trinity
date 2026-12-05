@@ -41,9 +41,9 @@
       </BaseButton>
     </form>
 
-    <!-- The hint, short responses and loading placeholder share a compact
+    <!-- The hint, short responses and loading placeholder share a compact 40px
          minimum. Lists and wrapped messages can grow past it (#4877). -->
-    <div class="mt-3 min-h-16" data-testid="retrieval-memory-search-region">
+    <div class="mt-3 min-h-10" data-testid="retrieval-memory-search-region">
       <InlineError
         v-if="error"
         :class="{ 'mb-2': view.state !== 'failed' }"
@@ -67,7 +67,7 @@
         v-else-if="view.state === 'loading'"
         variant="rows"
         :count="1"
-        height="64px"
+        height="40px"
       />
 
       <p
