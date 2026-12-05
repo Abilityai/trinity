@@ -143,6 +143,34 @@ export function failureWords(failure) {
   return `Connecting did not work: ${reason}. ${again}`
 }
 
+/**
+ * The host's Tailscale key on the person's tailnet (trinity-enterprise#1537). The host signs in
+ * interactively, so its key expires on that tailnet's schedule: 180 days unless the tailnet sets a
+ * shorter time. When it expires Tailscale disconnects the machine. Nobody is prompted, and only a
+ * new sign-in on the host brings it back, which the person cannot do from here. Only the tailnet's
+ * admin can turn expiry off for one machine, in the admin console. Said once at the join; the panel
+ * warns ahead of the expiry the host reports (`switch.key_expiry`, '' when the key does not expire).
+ */
+const KEY_EXPIRY_FIX = 'switch off key expiry for it in your Tailscale admin console (Machines, this machine\'s menu, Disable key expiry)'
+export const KEY_EXPIRY_NOTE = `Tailscale disconnects this machine when its key expires, by default after 180 days; to stop that, ${KEY_EXPIRY_FIX}.`
+export const KEY_WARN_DAYS = 30
+const DAY_MS = 24 * 60 * 60 * 1000
+
+/** The warning about the host's key, or '' when it is far off, not known, or does not expire. */
+export function keyExpiryWarning(record, now = Date.now()) {
+  if (switchState(record) !== 'joined') return ''
+  const at = Date.parse(String(record.switch.key_expiry || ''))
+  if (!Number.isFinite(at)) return ''
+  const date = new Date(at).toISOString().slice(0, 10)
+  const back = 'Only a new sign-in on the server itself brings it back, and that cannot be done from here.'
+  const shut = ['closing', 'closed', 'reopening'].includes(record.state)
+  const after = shut ? ' Its public door is closed, so nobody can open it until the Trinity team reopens it.' : ''
+  if (at <= now) return `This instance's Tailscale key expired on ${date}, so Tailscale disconnected it from your Tailscale network. ${back}${after}`
+  const days = Math.ceil((at - now) / DAY_MS)
+  if (days > KEY_WARN_DAYS) return ''
+  return `This instance's Tailscale key expires on ${date}, in ${days} ${days === 1 ? 'day' : 'days'}. Then Tailscale disconnects it from your Tailscale network. ${back}${after} To stop that, ${KEY_EXPIRY_FIX}.`
+}
+
 /** Whether the "Make it private" offer stands: available and still public, not yet asked. */
 export function offerable(record) {
   return record?.available === true && record.state === 'not_asked'
@@ -211,7 +239,7 @@ function ownTailnetWords(record, invite, check) {
     invite.text = 'The sign-in link is no longer waiting. Ask for a new one.'
   } else if (host === 'waiting') {
     invite.status = 'current'
-    invite.text = 'Open the link, sign in to your own Tailscale account and press Connect. It works for 30 minutes.'
+    invite.text = `Open the link, sign in to your own Tailscale account and press Connect. It works for 30 minutes. ${KEY_EXPIRY_NOTE}`
   } else if (invited) {
     invite.status = 'current'
     invite.text = 'The sign-in link was not used in time.'

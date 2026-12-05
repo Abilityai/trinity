@@ -780,6 +780,18 @@ class SettingsService:
         Everything is inside the guard, imports included: this feeds
         `/api/settings/feature-flags`, where a raise zeroes every flag.
         """
+        # trinity-enterprise#1537: an instance that answers somewhere else now (a
+        # private one, only on its owner's tailnet) is described by that address,
+        # so the guide never advises about an address that is closed. What the
+        # registered resolver last knew, without asking; never raises.
+        try:
+            from services import instance_address
+
+            answering = instance_address.known_address()
+        except Exception:
+            answering = None
+        if answering:
+            return classify_advertised_url(answering)
         configured = ""
         try:
             configured = (self.get_public_chat_url() or "").strip()
