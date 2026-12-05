@@ -10784,6 +10784,18 @@
         "guardrails"
       ],
       "description": "trinity-enterprise#1512: a manifest member's run_limits (max_turns_task, max_turns_chat, execution_timeout_sec) are parsed onto the member; a value outside the guardrails route's bounds, a wrong shape or an unknown field refuses the manifest with a named code (run_limits_out_of_range / run_limits_invalid / run_limits_unknown_field) naming member, field and range. The route, the manifest and the agent image's clamp share one set of bounds (services/run_limits.py). Removing the parser wiring turns a test red. Create path (cases in unit/test_1484_create_agent_characterization.py, ent1512_*): a template's run_limits are baked into AGENT_GUARDRAILS and stored with the run_limits_declared record; the caller's (manifest member's) win field by field; an out-of-range template refuses with a named 400 before any container; an agent key without agents.manage gets the defaults."
+    },
+    {
+      "file": "unit/test_ent1512_apply_run_limits.py",
+      "feature": "trinity-enterprise#1512",
+      "added": "2026-12-05",
+      "categories": [
+        "unit",
+        "backend",
+        "systems",
+        "guardrails"
+      ],
+      "description": "trinity-enterprise#1512: apply_system reconciles a member's run_limits. A field is written only when unset or still the value in the run_limits_declared record (compare-and-set at write time, so a hand edit after the plan wins); a limit set by hand is reported as run_limit_set_by_hand and never overwritten; a caller the guardrails route refuses gets run_limits_held_back, summary.run_limits.held_back and one warning line; a created member starts with its limits; restart_required stays true until the container runs them; create-mode deploy warns in the preview and after. Removing the executor dispatch or the deploy warning turns a test red."
     }
   ]
 }

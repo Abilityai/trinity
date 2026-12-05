@@ -2251,8 +2251,9 @@ def _platform_worded() -> Tuple[type, ...]:
     from services.assignment_provider import SeatWriterUnavailable
     from services.git_service.provisioning import GitInstanceReservationError
     from services.skill_assignment_service import SkillSetUnresolved
-    from services.system_apply import gates, grants, seats
-    return (gates._Refused, grants._Refused, seats._Refused, AgentAuthSecretMissing,
+    from services.system_apply import gates, grants, run_limits, seats
+    return (gates._Refused, grants._Refused, seats._Refused, run_limits._Refused,
+            AgentAuthSecretMissing,
             GitInstanceReservationError, SeatWriterUnavailable, SkillSetUnresolved)
 
 
@@ -2596,6 +2597,13 @@ async def deploy_manifest(
                 agent_names, manifest.agents, current_user)
             if seats_held_back:
                 all_warnings.append(seats_held_back)
+            # trinity-enterprise#1512: declared run limits this caller's create
+            # will not write.
+            from services.system_apply import run_limits as apply_run_limits
+            limits_held_back = apply_run_limits.deploy_hold_back_warning(
+                agent_names, manifest.agents, current_user)
+            if limits_held_back:
+                all_warnings.append(limits_held_back)
 
             return SystemDeployResponse(
                 # "valid" keeps its meaning — a manifest that will deploy. A
@@ -2875,6 +2883,15 @@ async def deploy_manifest(
                 logger.exception(f"Grant phase failed for system '{manifest.name}'")
                 all_warnings.append(f"Failed to write grants: {reason}")
 
+        # 10c'. trinity-enterprise#1512: run limits the create held back for
+        # this caller (`create_agent_internal` logs it; the deploy says it).
+        if any(cfg.run_limits for cfg in manifest.agents.values()):
+            from services.system_apply import run_limits as apply_run_limits
+            limits_held_back = apply_run_limits.deploy_hold_back_warning(
+                created_map, manifest.agents, current_user)
+            if limits_held_back:
+                all_warnings.append(limits_held_back)
+
         # 10d. The seat each created member holds (trinity-enterprise#1030
         # CP4), through the assignment module's optional writer only, and —
         # like 10c — only for an admin in a signed-in session; otherwise every
@@ -3102,6 +3119,9 @@ class ApplyMemberState:
     # #4889: the name is a deleted agent's that the caller takes back on create
     # (`name_claims`); the sentence the plan's warnings carry. None otherwise.
     name_notice: Optional[str] = None
+    # trinity-enterprise#1512: the stored guardrails (limits + the record of
+    # what was declared), read only when the member declares `run_limits:`.
+    run_limits_stored: Optional[dict] = None
 
 
 @dataclass
@@ -3138,6 +3158,9 @@ class ApplySnapshot:
     # trinity-enterprise#1068: `apply_unassign_on_failed_gate`, read once here
     # so the dry run and the run decide the same consequence.
     unassign_on_failed_gate: bool = True
+    # trinity-enterprise#1512: per member name declaring `run_limits:`, does the
+    # caller pass the guardrails route's gate on it? Write vs. held-back report.
+    run_limits_writers: Dict[str, bool] = field(default_factory=dict)
 
 
 def _member_container(name: str):
@@ -3170,6 +3193,7 @@ async def _restart_pending(name: str, container) -> bool:
     so an override stored by an earlier apply keeps reporting until a restart.
     """
     from services.agent_service.helpers import (
+        check_guardrails_env_matches,
         check_resource_limits_match,
         check_shared_folder_mounts_match,
     )
@@ -3177,7 +3201,10 @@ async def _restart_pending(name: str, container) -> bool:
     # strict: a failed source-volume inspect raises (a read failure, P-B)
     # instead of reading as "mounts match".
     folders_match = await check_shared_folder_mounts_match(container, name, strict=True)
-    return not (resources_match and folders_match)
+    # trinity-enterprise#1512: stored run limits the container does not run
+    # yet (the start path's own GUARD-001 predicate).
+    guardrails_match = check_guardrails_env_matches(container, name)
+    return not (resources_match and folders_match and guardrails_match)
 
 
 def _evidence_remedy(name: str, system_name: str, declared: bool) -> str:
@@ -3500,6 +3527,9 @@ async def read_apply_snapshot(manifest: SystemManifest, current_user: User) -> A
                     name, manifest.agents[state.short_name])
                 state.member_seat = apply_seats.read_member_seat(  # trinity-enterprise#1174
                     name, manifest.agents[state.short_name])
+            if manifest.agents[state.short_name].run_limits:  # trinity-enterprise#1512
+                from services.system_apply import run_limits as apply_run_limits
+                state.run_limits_stored = apply_run_limits.read_member(name)
         except Exception as e:  # noqa: BLE001
             blockers.append(_read_failed(name, f"the configuration of '{name}'", e))
             state.blocked = True
@@ -3555,6 +3585,15 @@ async def read_apply_snapshot(manifest: SystemManifest, current_user: User) -> A
             snapshot.default_resources = dict(_manifest_default_resources())
         except Exception as e:  # noqa: BLE001
             blockers.append(_read_failed(None, "the default agent resources", e))
+
+    # trinity-enterprise#1512: the guardrails route's gate, per member that
+    # declares run limits (a member to create is the caller's own).
+    if any(cfg.run_limits for cfg in manifest.agents.values()):
+        from services.system_apply import run_limits as apply_run_limits
+        for st in snapshot.members.values():
+            if manifest.agents[st.short_name].run_limits and not st.blocked:
+                snapshot.run_limits_writers[st.name] = apply_run_limits.may_write(
+                    current_user, st.name, creating=st.status == "absent")
 
     # trinity-enterprise#1068: the per-install switch, once per apply.
     if any(cfg.gates for cfg in manifest.agents.values()):
@@ -3767,6 +3806,10 @@ APPLY_FIELD_CLASSIFICATION: Dict[str, Tuple[str, str]] = {
                                  "(declared_only): template_in_catalog / template_not_in_catalog / "
                                  "declared_only_member_live reported; never created, reconciled "
                                  "or deleted"),
+    "SystemAgentConfig.run_limits": ("reconciled", "written when unset or still the value a "
+                                     "template or manifest declared; a limit set by hand is "
+                                     "reported (run_limit_set_by_hand), never overwritten; "
+                                     "the guardrails route's gate, else run_limits_held_back"),
     "SystemAgentConfig.person_seats": ("report-only", "seats a person must fill, by role and kind, "
                                        "never a person; reported filled / vacant / unobserved, "
                                        "never filled"),
@@ -3784,7 +3827,11 @@ APPLY_FIELD_CLASSIFICATION: Dict[str, Tuple[str, str]] = {
 # skipped write and an attempted one never use two names for one writer.
 _APPLY_OP_STEP = {
     "tag": "tag", "edge": "permissions", "folders": "folders", "resources": "resources",
-    "created_resources": "resources", "schedule_create": "schedules",
+    "created_resources": "resources",
+    # trinity-enterprise#1512: before any start, so a created member's first
+    # start already runs with its declared limits.
+    "run_limits": "run_limits",
+    "schedule_create": "schedules",
     "schedule_update": "schedules", "created_schedules": "schedules",
     # trinity-enterprise#1030 CP3: the approval map BEFORE the skill phases,
     # so a skill is gated before it is delivered (ent#753).
@@ -4415,6 +4462,17 @@ def _plan_grants(mp: ApplyMemberPlan, state: Optional[ApplyMemberState],
         make_op=ApplyOp)
 
 
+def _plan_run_limits(mp: ApplyMemberPlan, state: Optional[ApplyMemberState],
+                     snapshot: ApplySnapshot) -> None:
+    """trinity-enterprise#1512: `run_limits:`. Written when unset or still
+    the declared value, by a caller the guardrails route admits."""
+    from services.system_apply import run_limits as apply_run_limits
+    apply_run_limits.plan(
+        mp, stored=None if state is None else state.run_limits_stored,
+        writer=snapshot.run_limits_writers.get(mp.name, False),
+        apply_change=_apply_change, make_op=ApplyOp)
+
+
 def resolve_apply_plan(manifest: SystemManifest, snapshot: ApplySnapshot) -> ApplyPlan:
     """The per-member verdicts, the drift, every blocker, and the write-set.
 
@@ -4460,6 +4518,7 @@ def resolve_apply_plan(manifest: SystemManifest, snapshot: ApplySnapshot) -> App
             _plan_skills(mp, None, snapshot, blockers)
             _plan_grants(mp, None, snapshot, blockers)
             _plan_seats(mp, None, snapshot)
+            _plan_run_limits(mp, None, snapshot)
             mp.verdict = "create"
         elif state.status == "managed" and not state.blocked:
             _plan_existing_member(mp, state, manifest, snapshot, desired_edges,
@@ -4468,6 +4527,7 @@ def resolve_apply_plan(manifest: SystemManifest, snapshot: ApplySnapshot) -> App
             _plan_skills(mp, state, snapshot, blockers)
             _plan_grants(mp, state, snapshot, blockers)
             _plan_seats(mp, state, snapshot)
+            _plan_run_limits(mp, state, snapshot)
             mp.verdict = "update" if mp.ops else "unchanged"
         else:
             mp.verdict = "blocked"
@@ -4581,6 +4641,11 @@ def resolve_apply_plan(manifest: SystemManifest, snapshot: ApplySnapshot) -> App
     seats_held_back, seats_warning = apply_seats.summarize(members)
     if seats_warning:
         warnings.append(seats_warning)
+    # trinity-enterprise#1512: run limits the caller may not set, the same shape.
+    from services.system_apply import run_limits as apply_run_limits
+    limits_held_back, limits_warning = apply_run_limits.summarize(members)
+    if limits_warning:
+        warnings.append(limits_warning)
     # trinity-enterprise#1030 CP6: one summary per config group, each
     # {write, report, unobserved}; and each member's unobserved groups.
     from services.system_apply import summary as apply_summary
@@ -4589,7 +4654,8 @@ def resolve_apply_plan(manifest: SystemManifest, snapshot: ApplySnapshot) -> App
             mp.unobserved = apply_summary.member_unobserved(mp)
     summary = apply_summary.build(
         members, extras={"grants": {"held_back": grants_summary["held_back"]},
-                         "roles": {"held_back": seats_held_back}})
+                         "roles": {"held_back": seats_held_back},
+                         "run_limits": {"held_back": limits_held_back}})
 
     return ApplyPlan(
         system_name=system, agent_names=agent_names, members=members, drift=drift,
@@ -4962,6 +5028,9 @@ async def _run_op(op: ApplyOp, current_user: User, out: ApplyOutcome, attempt,
         from services.system_apply import skills as apply_skills
         await apply_skills.run(op, current_user, out, attempt, apply_change=_apply_change,
                                acting_agent=acting_agent_name(current_user))
+    elif op.kind == "run_limits":  # trinity-enterprise#1512
+        from services.system_apply import run_limits as apply_run_limits
+        await apply_run_limits.run(op, out, attempt)
     elif op.kind == "grant":  # trinity-enterprise#1030 CP2
         from services.system_apply import grants as apply_grants
         await apply_grants.run(op, current_user, out, attempt, request=request)
