@@ -205,7 +205,7 @@ def test_join_shows_the_link_then_serves_on_the_owners_tailnet(tmp_path):
     assert state["state"] == "joined" and state["tailnet"] == "owner"
     assert state["url"] == "https://trinity-ss-test.owner.ts.net"
     calls = (ts / "calls").read_text()
-    assert "tailscale login --hostname=trinity-ss-test --accept-dns=false --timeout=30m" in calls
+    assert "tailscale login --hostname=trinity-ss-test --accept-dns=false --timeout=1800s" in calls
     assert "tailscale serve --bg --https=443 http://127.0.0.1:18090" in calls
     assert (tmp_path / "varlib" / "home-profile").read_text().strip() == "ours"
     assert not (tmp_path / "data" / "tailnet-request" / "request").exists()

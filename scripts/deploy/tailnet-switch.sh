@@ -25,6 +25,12 @@
 #          state (`said`, with `fix` naming the setting) and the host goes back to its starting
 #          profile, so the owner can ask for a new link once the setting is on. A `leave` asked
 #          while the join waits ends it at once: the host goes back and answers `left`.
+#          The wait follows tailscaled, not the `tailscale login` process (abilityai/trinity-enterprise#1510):
+#          the CLI only watches a login tailscaled runs, and it can end early (on a pool host it ended within
+#          seconds of the person using the link, one to two minutes in). While tailscaled still waits on the
+#          link (NeedsLogin with a login URL) the host keeps waiting, up to TAILNET_LOGIN_WAIT_S; once it runs
+#          on the new profile the join goes on to serve. When the login really ended, the reason says which
+#          way, with what the CLI printed (`said`). Every step goes to the journal (stderr).
 #   leave  stop serving, log out of the owner's tailnet, switch back to the starting profile (`left`).
 #
 # The profile the host was on before its first join is kept in /var/lib/trinity-tailnet-switch,
@@ -33,7 +39,10 @@ set -euo pipefail
 
 DATA="${1:?usage: tailnet-switch.sh <data-dir>}"
 HOME_FILE=/var/lib/trinity-tailnet-switch/home-profile
-LOGIN_WAIT="${TAILNET_LOGIN_WAIT:-30m}"
+# How long a login link is waited on, in seconds: what the panel tells the person (expires_at).
+LOGIN_WAIT_S="${TAILNET_LOGIN_WAIT_S:-1800}"
+# How often the wait reads tailscaled and the request folder.
+POLL_S="${TAILNET_POLL_S:-2}"
 # Caddy's loopback site for `tailscale serve`, written by start.sh's Caddyfile render.
 SERVE_TARGET="http://127.0.0.1:${TAILNET_SERVE_PORT:-18090}"
 # How long `tailscale serve` may wait for the owner to allow HTTPS certificates on their tailnet.
@@ -53,7 +62,10 @@ state() {   # state <name> [--arg key value]...  Written whole into the current 
 
 current_profile() { tailscale switch --list | awk '$NF ~ /\*$/ {print $1}'; }
 self_dns()        { tailscale status --json | jq -r '.Self.DNSName // "" | rtrimstr(".")'; }
-running()         { [ "$(tailscale status --json 2>/dev/null | jq -r '.BackendState // ""')" = "Running" ]; }
+backend_state()   { tailscale status --json 2>/dev/null | jq -r '.BackendState // ""' 2>/dev/null || true; }
+auth_url()        { tailscale status --json 2>/dev/null | jq -r '.AuthURL // ""' 2>/dev/null || true; }
+running()         { [ "$(backend_state)" = "Running" ]; }
+log()             { echo "tailnet-switch: $*" >&2; }   # the journal: what the host saw, for the next walk
 home_profile()    { cat "$HOME_FILE" 2>/dev/null || true; }
 serving()         { tailscale serve status --json 2>/dev/null | jq -e '.TCP["443"] // empty' >/dev/null 2>&1; }
 
@@ -76,7 +88,7 @@ await_child() {
             kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
             return 3
         fi
-        sleep 2
+        sleep "$POLL_S"
     done
     wait "$pid" && return 0 || return 1
 }
@@ -110,37 +122,86 @@ join() {
 
     out="$(mktemp)"
     # No DNS from the owner's tailnet: the host keeps resolving the internet as it always has.
-    tailscale login --hostname="$name" --accept-dns=false --timeout="$LOGIN_WAIT" > "$out" 2>&1 &
+    tailscale login --hostname="$name" --accept-dns=false --timeout="${LOGIN_WAIT_S}s" > "$out" 2>&1 &
     pid=$!
+    log "join: login started (pid $pid), home profile $home"
     for _ in $(seq 1 30); do
         url="$(grep -o 'https://login\.tailscale\.com/a/[A-Za-z0-9]*' "$out" | head -1 || true)"
         [ -n "$url" ] && break
         sleep 1
     done
     if [ -z "$url" ]; then
+        log "join: no login link; login said: $(said_of "$out" | tr '\n' ' ')"
         kill "$pid" 2>/dev/null || true
         go_home || true
-        state join_failed --arg reason "tailscale gave no login link"
+        state join_failed --arg reason "tailscale gave no login link" --arg said "$(said_of "$out")"
         rm -f "$out"
         return 1
     fi
+    local deadline=$((SECONDS + LOGIN_WAIT_S))
     state waiting --arg login_url "$url" \
-        --arg expires_at "$(date -u -d "+${LOGIN_WAIT%m} minutes" +%FT%TZ)"
+        --arg expires_at "$(date -u -d "@$(( $(date +%s) + LOGIN_WAIT_S ))" +%FT%TZ)"
+    log "join: waiting on the login link for ${LOGIN_WAIT_S}s"
     local rc=0
-    await_child "$pid" 0 || rc=$?
-    if [ "$rc" = 2 ]; then
-        go_home || true
-        state left
-        rm -f "$out"
-        return 0
-    fi
-    if [ "$rc" != 0 ] || ! running || [ "$(current_profile)" = "$home" ]; then
-        go_home || true
-        state join_failed --arg reason "the login link was not used in time"
-        rm -f "$out"
-        return 0
-    fi
-    serve_here "$out"
+    await_login "$pid" "$home" "$deadline" "$out" || rc=$?
+    case "$rc" in
+        0) log "join: signed in on profile $(current_profile)"
+           kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true   # tailscaled runs on without it
+           serve_here "$out"; return 0 ;;
+        2) log "join: leave asked while the link waited"; go_home || true; state left ;;
+        3) log "join: the link was not used in ${LOGIN_WAIT_S}s"; go_home || true
+           state join_failed --arg reason "the login link was not used in time" ;;
+        4) log "join: the host went back to its starting profile while the link waited"; go_home || true
+           state join_failed --arg reason "the host went back to its starting tailnet while the link waited" \
+               --arg said "$(said_of "$out")" ;;
+        *) log "join: tailscale stopped waiting for the sign-in (state $(backend_state))"; go_home || true
+           state join_failed --arg reason "tailscale stopped waiting for the sign-in" --arg said "$(said_of "$out")" ;;
+    esac
+    rm -f "$out"
+    return 0
+}
+
+# Waits for the owner to use the login link: on tailscaled's own state, never on the login CLI's lifetime
+# (abilityai/trinity-enterprise#1510). Answers 0 once tailscaled runs on a profile other than <home>, 2 when
+# `leave` was asked, 3 when <deadline> (in $SECONDS) passed, 4 when the host is back on <home>, 1 when the
+# CLI ended and tailscaled no longer waits on a link. The login CLI is stopped on every answer but 0.
+await_login() {
+    local pid="$1" home="$2" deadline="$3" out="$4" verb st cli=running prof
+    while :; do
+        verb="$(take_request "$DATA_REAL")"
+        [ -z "$verb" ] || log "join: request '$verb' taken while the link waits"
+        if [ "$verb" = leave ]; then
+            kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+            return 2
+        fi
+        if [ "$cli" = running ] && ! kill -0 "$pid" 2>/dev/null; then
+            local crc=0
+            wait "$pid" 2>/dev/null || crc=$?
+            cli=ended
+            log "join: login exited $crc after $((LOGIN_WAIT_S - (deadline - SECONDS)))s; it said: $(said_of "$out" | tr '\n' ' ')"
+        fi
+        st="$(backend_state)"
+        prof="$(current_profile)"
+        if [ "$st" = Running ] && [ -n "$prof" ] && [ "$prof" != "$home" ]; then
+            return 0
+        fi
+        if [ -n "$prof" ] && [ "$prof" = "$home" ]; then
+            kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+            return 4
+        fi
+        if [ "$SECONDS" -ge "$deadline" ]; then
+            kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+            return 3
+        fi
+        # The CLI is gone: wait on as long as tailscaled itself still waits on the link.
+        if [ "$cli" = ended ] && { [ "$st" != NeedsLogin ] || [ -z "$(auth_url)" ]; }; then
+            # One more read: a login that just finished may still be starting.
+            sleep "$POLL_S"
+            [ "$(backend_state)" = Running ] && [ "$(current_profile)" != "$home" ] && return 0
+            return 1
+        fi
+        sleep "$POLL_S"
+    done
 }
 
 # On the owner's tailnet now: publish the instance there. Whatever serve prints is kept, never thrown
