@@ -1244,6 +1244,9 @@ class AgentHealthDetail(BaseModel):
     # set them (the scheduled probe's own result).
     monitoring_enabled: Optional[bool] = None
     monitoring_notice: Optional[str] = None
+    # #4893: while monitoring is off, the stored reading's age (information,
+    # not an issue). None while monitoring is on and on a fresh check.
+    reading_note: Optional[str] = None
     docker: Optional[DockerHealthCheck] = None
     network: Optional[NetworkHealthCheck] = None
     business: Optional[BusinessHealthCheck] = None
@@ -1301,6 +1304,10 @@ class AgentHealthSummary(BaseModel):
     runtime_available: Optional[bool] = None
     last_check_at: Optional[str] = None
     issues: List[str] = []
+    # #4893: while monitoring is off, how old this reading is and that nothing
+    # refreshes it. Information, never an issue: it is not counted with
+    # `issues`. None while monitoring is on.
+    reading_note: Optional[str] = None
     # RELIABILITY-004 / #307: heartbeat liveness layer (additive — all default
     # None so old payloads and old-image agents stay non-breaking).
     # heartbeat_state ∈ {"alive","stale","unsupported"}; heartbeat_alive is
@@ -1348,12 +1355,14 @@ class FleetHealthStatus(BaseModel):
 class MonitoringConfig(BaseModel):
     """Monitoring service configuration.
 
-    #1121: ``enabled`` is the single source of truth for whether the
-    fleet-monitoring loop runs, and it defaults to **OFF**. The backend
-    lifespan reads the persisted ``monitoring_config`` on boot and only
-    starts the loop when this flag is set, so the choice survives
-    restarts (previously the loop was never wired to lifespan and died
-    on every restart). ``enable``/``disable`` endpoints persist this flag.
+    #1121: ``enabled`` is the single source of truth for whether fleet
+    monitoring probes, and it defaults to **OFF** (new installs; an update
+    keeps the saved row). #4893: every uvicorn worker starts a monitoring
+    supervisor at boot whatever this flag says; each cycle the supervisor
+    reads the saved ``monitoring_config`` and probes only while ``enabled``
+    is set (and only the leader-lease holder does), so a change saved by
+    any worker reaches every worker within one cycle and survives restarts.
+    ``enable``/``disable``/``PUT /config`` save this flag.
     """
     enabled: bool = False
 

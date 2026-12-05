@@ -123,25 +123,28 @@ def _monitoring_state() -> Tuple[bool, int]:
     """#4893: one read of the saved setting per request — whether monitoring is
     on, and the check interval the staleness bound uses.
 
-    The saved setting, never this worker's loop object: with two uvicorn
-    workers, or in the boot window, that object says nothing about whether
-    monitoring is on. If the read raises, answer from this worker (is it
-    probing?) with the default interval; a health read never fails on this.
+    The saved setting, never whether this worker's loop runs or holds the
+    lease: with two uvicorn workers, or in the boot window, that says nothing
+    about whether monitoring is on. If the read raises, answer from the last
+    setting this worker's supervisor read (every worker adopts it each cycle,
+    leader or not); a worker that has read nothing yet holds the default,
+    off. A health read never fails on this.
     """
     try:
         saved = monitoring_service.read_saved_config()
-        interval = saved.docker_check_interval
-        if not isinstance(interval, int) or isinstance(interval, bool):
-            interval = _DEFAULT_CHECK_INTERVAL_S
-        return saved.enabled is True, interval
     except Exception:
-        logger.warning("Could not read the saved monitoring setting; answering from this worker",
-                       exc_info=True)
-    try:
-        probing = get_monitoring_service().is_probing is True
-    except Exception:
-        probing = False
-    return probing, _DEFAULT_CHECK_INTERVAL_S
+        logger.warning("Could not read the saved monitoring setting; answering from the "
+                       "last setting this worker read", exc_info=True)
+        try:
+            saved = get_monitoring_service().config
+        except Exception:
+            saved = None
+        if not isinstance(saved, MonitoringConfig):
+            return False, _DEFAULT_CHECK_INTERVAL_S
+    interval = saved.docker_check_interval
+    if not isinstance(interval, int) or isinstance(interval, bool):
+        interval = _DEFAULT_CHECK_INTERVAL_S
+    return saved.enabled is True, interval
 
 
 def _stale_after_seconds(interval: int) -> int:
@@ -175,8 +178,10 @@ def _format_age(seconds: float) -> str:
 
 
 def _judge_reading(status: str, checked_at: Optional[str], *, stale_after: int,
-                   monitoring_enabled: bool, now: datetime) -> Tuple[str, Optional[str]]:
-    """The status to show for a stored reading, and the issue to lead with.
+                   monitoring_enabled: bool,
+                   now: datetime) -> Tuple[str, Optional[str], Optional[str]]:
+    """The status to show for a stored reading, the issue to lead with, and a
+    note (information, never an issue).
 
     #3950, monitoring on: a row's status is a verdict about the moment it was
     taken; past `stale_after` it says nothing about now, so it reads `unknown`
@@ -184,22 +189,23 @@ def _judge_reading(status: str, checked_at: Optional[str], *, stale_after: int,
     days-old `healthy` in the present tense. A fresh reading is untouched.
 
     #4893, monitoring off: nothing refreshes a reading, so expiring it would
-    throw away the check a person just ran. It keeps its status and leads with
-    its age, until retention deletes the row.
+    throw away the check a person just ran. It keeps its status, and its age
+    goes in the note, until retention deletes the row. The note is not an
+    issue: a healthy agent is not shown as having one.
 
     An unreadable timestamp fails closed either way.
     """
     try:
         age = (now - parse_iso_timestamp(checked_at)).total_seconds()
     except Exception:
-        return "unknown", "Last health check time unreadable — not a current reading"
+        return "unknown", "Last health check time unreadable — not a current reading", None
     if not monitoring_enabled:
-        return status, (f"Last checked {_format_age(age)} ago (reported {status})."
-                        " Monitoring is off, so this reading is not refreshed.")
+        return status, None, (f"Last checked {_format_age(age)} ago (reported {status})."
+                              " Monitoring is off, so this reading is not refreshed.")
     if age <= stale_after:
-        return status, None
+        return status, None, None
     return "unknown", (f"Last health check {_format_age(age)} ago (reported {status})"
-                       " — not a current reading")
+                       " — not a current reading"), None
 
 
 def _expire_stale_summaries(agents: List[AgentHealthSummary], *, stale_after: int,
@@ -208,10 +214,11 @@ def _expire_stale_summaries(agents: List[AgentHealthSummary], *, stale_after: in
     for agent in agents:
         if agent.last_check_at is None:
             continue  # no row at all: already `unknown`, "No health check data"
-        status, issue = _judge_reading(agent.status, agent.last_check_at,
-                                       stale_after=stale_after,
-                                       monitoring_enabled=monitoring_enabled, now=now)
+        status, issue, note = _judge_reading(agent.status, agent.last_check_at,
+                                             stale_after=stale_after,
+                                             monitoring_enabled=monitoring_enabled, now=now)
         agent.status = status
+        agent.reading_note = note
         if issue:
             agent.issues = [issue, *agent.issues]
 
@@ -526,8 +533,8 @@ async def get_agent_health(
     circuit_breaker = build_circuit_breaker_block(agent_name)
 
     # #3950: a stored verdict expires like the fleet view's does; #4893: while
-    # monitoring is off it keeps its status and leads with its age.
-    aggregate_status, lead = _judge_reading(
+    # monitoring is off it keeps its status and its age is a note.
+    aggregate_status, lead, note = _judge_reading(
         _coerce_status(aggregate_check.get("status")), aggregate_check.get("checked_at"),
         stale_after=stale_after, monitoring_enabled=monitoring_on,
         now=datetime.now(timezone.utc))
@@ -538,6 +545,7 @@ async def get_agent_health(
         agent_name=agent_name,
         aggregate_status=aggregate_status,
         stale_after_seconds=stale_after if monitoring_on else None,
+        reading_note=note,
         last_check_at=aggregate_check.get("checked_at"),
         docker=docker,
         network=network,

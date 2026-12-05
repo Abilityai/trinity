@@ -13,7 +13,7 @@ Fixed shape, pinned here against a real DB:
     check interval, the monitoring leader-lease rule) reads `unknown`, says how
     old it is and what it last said; the per-agent route agrees;
   * a fresh reading — including a fresh fault — is untouched;
-  * #4893: while monitoring is off a reading keeps its status behind its age
+  * #4893: while monitoring is off a reading keeps its status, its age a note
     (the off-mode rule is pinned in test_4893_monitoring_off_is_said.py).
 
 The handlers are called directly; Docker, Redis and accessibility lookups are
@@ -191,7 +191,7 @@ def test_the_bound_follows_the_configured_check_interval(db, monkeypatch):
 
 def test_a_stopped_monitor_keeps_the_reading_behind_its_age(db, monkeypatch):
     """#4893 (decision D1): while monitoring is off nothing refreshes a reading,
-    so it keeps its status and leads with its age instead of expiring."""
+    so it keeps its status, with its age as a note, instead of expiring."""
     _reading(db, "o-old", "healthy", age=timedelta(days=1, hours=2))
     body = _fleet(monkeypatch, db, ["o-old"], monitoring=False)
 
@@ -199,10 +199,11 @@ def test_a_stopped_monitor_keeps_the_reading_behind_its_age(db, monkeypatch):
     assert body.stale_after_seconds is None
     agent = _by_name(body)["o-old"]
     assert agent.status == "healthy"
-    assert agent.issues[0] == (
+    assert agent.reading_note == (
         "Last checked 26h ago (reported healthy). Monitoring is off, so this"
         " reading is not refreshed."
     )
+    assert agent.issues == []
 
 
 def test_an_unreadable_timestamp_fails_closed():
@@ -211,7 +212,7 @@ def test_an_unreadable_timestamp_fails_closed():
         assert mon._judge_reading(
             "healthy", "not-a-time", stale_after=90, monitoring_enabled=enabled,
             now=datetime.now(timezone.utc),
-        ) == ("unknown", "Last health check time unreadable — not a current reading")
+        ) == ("unknown", "Last health check time unreadable — not a current reading", None)
 
 
 # ── The per-agent route agrees ─────────────────────────────────────────────

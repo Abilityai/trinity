@@ -32,6 +32,7 @@ import asyncio
 import importlib
 import json
 import logging
+import re
 import typing
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -47,6 +48,15 @@ NOTICE = (
     " on a schedule. An admin can turn it on in Operations › Health."
 )
 _KEY = "monitoring_config"
+
+
+def _age_pattern(age_re, status):
+    """#4893: the age line, with the age as a regex so a slow run (a second
+    between writing the row and reading it) cannot change the verdict."""
+    return re.compile(
+        rf"Last checked {age_re} ago \(reported {status}\)\. "
+        r"Monitoring is off, so this reading is not refreshed\.$"
+    )
 
 
 def _age_line(age, status):
@@ -260,6 +270,10 @@ def test_the_new_fields_survive_http_serialization(db, mon, monkeypatch):
     assert fleet["monitoring_notice"] == NOTICE and fleet["enabled"] is False
     assert agent["monitoring_notice"] == NOTICE and agent["monitoring_enabled"] is False
     assert agent["aggregate_status"] == "healthy"
+    # The reading's age is a note, not an issue (it survives response_model too).
+    assert _age_pattern(r"1\d\ds", "healthy").match(fleet["agents"][0]["reading_note"])
+    assert _age_pattern(r"1\d\ds", "healthy").match(agent["reading_note"])
+    assert fleet["agents"][0]["issues"] == [] and agent["issues"] == []
 
 
 # ── T4: off, a reading keeps its status and leads with its age ─────────────
@@ -267,16 +281,19 @@ def test_the_new_fields_survive_http_serialization(db, mon, monkeypatch):
 
 def test_off_a_101s_manual_check_keeps_its_status(db, mon, monkeypatch):
     _reading(db, "agent-a", "healthy", age=timedelta(seconds=101))
+    age = _age_pattern(r"1\d\ds", "healthy")  # 101 s, give or take a slow run
 
     detail = asyncio.run(mon.get_agent_health("agent-a"))
     assert detail.aggregate_status == "healthy"
-    assert detail.issues[0] == _age_line("101s", "healthy")
+    assert age.match(detail.reading_note)
+    assert detail.issues == []  # information, not an issue (#4893 N3)
     assert detail.stale_after_seconds is None
 
     body = _fleet(monkeypatch, mon, ["agent-a"])
     agent = _by_name(body)["agent-a"]
     assert agent.status == "healthy"
-    assert agent.issues[0] == _age_line("101s", "healthy")
+    assert age.match(agent.reading_note)
+    assert agent.issues == []
     assert body.summary.healthy == 1 and body.summary.unknown == 0
     assert body.stale_after_seconds is None
 
@@ -295,11 +312,12 @@ def test_off_a_six_day_old_reading_keeps_its_status_behind_its_age(
     agent = _by_name(_fleet(monkeypatch, mon, ["agent-a"]))["agent-a"]
 
     assert agent.status == "unhealthy"
-    assert agent.issues == [_age_line("6d", "unhealthy"), "unreachable"]
+    assert agent.reading_note == _age_line("6d", "unhealthy")
+    assert agent.issues == ["unreachable"]  # the check's own findings stay issues
 
 
 def test_off_an_unreadable_time_still_fails_closed(mon):
-    status, issue = mon._judge_reading(
+    status, issue, note = mon._judge_reading(
         "healthy",
         "not-a-time",
         stale_after=90,
@@ -308,6 +326,17 @@ def test_off_an_unreadable_time_still_fails_closed(mon):
     )
     assert status == "unknown"
     assert issue == "Last health check time unreadable — not a current reading"
+    assert note is None
+
+
+def test_on_a_current_reading_carries_no_note(db, mon, monkeypatch):
+    _save(db, True)
+    _reading(db, "agent-a", "healthy", age=timedelta(seconds=10))
+
+    detail = asyncio.run(mon.get_agent_health("agent-a"))
+    agent = _by_name(_fleet(monkeypatch, mon, ["agent-a"]))["agent-a"]
+
+    assert detail.reading_note is None and agent.reading_note is None
 
 
 # ── T5: on, #3950's expiry is unchanged and never says "off" ───────────────
@@ -320,10 +349,13 @@ def test_on_a_101s_reading_expires_without_an_off_suffix(db, mon, monkeypatch):
     detail = asyncio.run(mon.get_agent_health("agent-a"))
 
     assert detail.aggregate_status == "unknown"
-    assert detail.issues[0] == (
-        "Last health check 101s ago (reported healthy) — not a current reading"
+    # 101 s, give or take a slow run; never with an "off" suffix.
+    assert re.fullmatch(
+        r"Last health check 1\d\ds ago \(reported healthy\) — not a current reading",
+        detail.issues[0],
     )
     assert detail.monitoring_notice is None
+    assert detail.reading_note is None
 
 
 # ── T6: the bound follows the saved interval ───────────────────────────────
@@ -561,6 +593,28 @@ def test_the_answering_worker_acts_at_once(db, ms, mon, monkeypatch):
     _run(scenario, ms, monkeypatch)
 
 
+def test_an_enable_starts_a_supervisor_that_is_not_running(db, ms, mon, monkeypatch):
+    """The boot window (or a boot whose start failed): the answering worker has
+    no supervisor yet, and the enable starts one rather than only waking it."""
+
+    async def scenario(w):
+        a = w.ms.MonitoringService(w.ms.MonitoringConfig())
+        w.services.append(a)
+        w.answered_by(a)
+        assert a.is_running is False
+
+        await mon.enable_monitoring(current_user=SimpleNamespace(role="admin"))
+        for _ in range(100):
+            if w.probes_by(a):
+                break
+            await asyncio.sleep(0.01)
+
+        assert a.is_running is True
+        assert len(w.probes_by(a)) == 1
+
+    _run(scenario, ms, monkeypatch)
+
+
 def test_an_unreadable_setting_keeps_the_last_good_one(db, ms, monkeypatch, caplog):
     _save(db, True)
     real_get = db.get_setting
@@ -722,16 +776,45 @@ def test_a_fresh_install_reads_off_and_the_notice_says_so(db, ms, mon, monkeypat
 # ── T13: a status read that cannot reach the setting still answers ─────────
 
 
-def test_the_status_read_falls_back_to_this_workers_probing_state(
-    db, ms, mon, monkeypatch
-):
+def _unreadable_setting(monkeypatch, db):
     def boom(key):
         raise RuntimeError("database is locked")
 
     monkeypatch.setattr(db, "get_setting", boom)
-    service = ms.get_monitoring_service()
 
-    service._probing = True
-    assert _fleet(monkeypatch, mon, ["agent-a"]).enabled is True
-    service._probing = False
-    assert _fleet(monkeypatch, mon, ["agent-a"]).enabled is False
+
+def test_a_failed_read_on_a_non_leader_answers_from_the_last_read_setting(
+    db, ms, mon, monkeypatch
+):
+    """Monitoring is on and this worker's supervisor last read it as on, but
+    another worker holds the lease. A failed read must not make this worker
+    say "Monitoring is off" or keep a days-old reading's status."""
+    service = ms.get_monitoring_service()
+    service.config = ms.MonitoringConfig(enabled=True)
+    assert service.is_probing is False  # not the lease holder
+    _reading(db, "agent-a", "healthy", age=timedelta(days=6))
+    _unreadable_setting(monkeypatch, db)
+
+    body = _fleet(monkeypatch, mon, ["agent-a"])
+
+    assert body.enabled is True
+    assert body.monitoring_notice is None
+    assert _by_name(body)["agent-a"].status == "unknown"  # #3950 expiry applies
+    assert body.stale_after_seconds == 90
+
+
+def test_a_failed_read_follows_the_last_read_setting_and_its_interval(
+    db, ms, mon, monkeypatch
+):
+    service = ms.get_monitoring_service()
+    _reading(db, "agent-a", "healthy", age=timedelta(minutes=10))
+    _unreadable_setting(monkeypatch, db)
+
+    service.config = ms.MonitoringConfig(enabled=True, docker_check_interval=600)
+    on = _fleet(monkeypatch, mon, ["agent-a"])
+    assert (on.enabled, on.stale_after_seconds) == (True, 1800)
+    assert _by_name(on)["agent-a"].status == "healthy"
+
+    service.config = ms.MonitoringConfig(enabled=False)
+    off = _fleet(monkeypatch, mon, ["agent-a"])
+    assert (off.enabled, off.monitoring_notice) == (False, NOTICE)
