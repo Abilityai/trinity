@@ -893,8 +893,12 @@ export const useAssistantStore = defineStore('assistant', {
     /** ent#1420: the person asked for private access; the assistant hears it, never the invitation. */
     async askedPrivate(route) {
       markPrivateOffer('accepted')
-      await this.comeBack(privateLine(usePrivateAccessStore().record,
-        'The person asked to make this instance private; the card walks them through installing Tailscale, opening the invitation, checking the connection and closing the public door.'), route)
+      const record = usePrivateAccessStore().record
+      // ent#1510: the first sentence is the note the person sees; the rest is for the assistant. On the
+      // own-tailnet method the person opens a Tailscale sign-in link, never an invitation.
+      const opens = record?.method === 'own_tailnet' ? 'opening the Tailscale sign-in link' : 'opening the invitation'
+      await this.comeBack(privateLine(record,
+        `Asked: make this instance private. The person asked for it; the card walks them through installing Tailscale, ${opens}, checking the connection and closing the public door.`), route)
     },
 
     /** ent#1409: where the company brain stands, as the instance says it; null when it cannot be asked. */
