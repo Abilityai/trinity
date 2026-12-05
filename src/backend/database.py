@@ -171,6 +171,7 @@ from db.metric_points import MetricPointOperations
 from db.guardrail_events import GuardrailEventOperations
 from db.sync_state import SyncStateOperations
 from db.terms import TermsOperations  # trinity-enterprise#1107 terms acceptances
+from db.system_registry import SystemRegistryOperations  # GET /api/systems evidence
 from db.idempotency import IdempotencyOperations
 from db.loops import LoopOperations
 
@@ -1107,6 +1108,7 @@ class DatabaseManager:
         self._idempotency_ops = IdempotencyOperations()  # RELIABILITY-006, #525
         self._loop_ops = LoopOperations()  # #740 sequential agent loops
         self._terms_ops = TermsOperations()  # trinity-enterprise#1107 terms acceptances
+        self._system_registry_ops = SystemRegistryOperations()  # GET /api/systems evidence
 
     # =========================================================================
     # User Management (delegated to db/users.py)
@@ -5022,6 +5024,24 @@ class DatabaseManager:
     def list_due_loops(self, now: str, *, limit: int = 100):
         return self._loop_ops.list_due_loops(now, limit=limit)
 
+
+    # =========================================================================
+    # System registry (delegated to db/system_registry.py): the systems a
+    # deploy or apply wrote, the evidence GET /api/systems lists by.
+    # =========================================================================
+
+    def record_system(self, name: str, *, naming: str, recorded_by=None, recorded_at: str):
+        return self._system_registry_ops.record_system(
+            name, naming=naming, recorded_by=recorded_by, recorded_at=recorded_at)
+
+    def get_recorded_systems(self, names):
+        return self._system_registry_ops.get_recorded_systems(names)
+
+    def get_system_record(self, name: str):
+        return self._system_registry_ops.get_system_record(name)
+
+    def delete_system_record(self, name: str):
+        return self._system_registry_ops.delete_system_record(name)
 
     # =========================================================================
     # Terms acceptances (trinity-enterprise#1107 — delegated to db/terms.py)
