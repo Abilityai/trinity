@@ -364,6 +364,10 @@ describe("#4538 wake opt-out leaves the MCP server (real transport)", () => {
       const props = off.tools.get(tool)?.inputSchema?.properties ?? {};
       assert.ok("wake" in props, `${tool} does not declare wake`);
       assert.match(String(props.wake.description), /caller_declined/);
+      // #4818: a Slack/Telegram DM turn carries the public-link header too and
+      // has a report-back; the parameter must not tell it to decline its wake.
+      assert.doesNotMatch(String(props.wake.description), /Public Link/);
+      assert.doesNotMatch(String(off.tools.get(tool)?.description), /Public Link/);
     }
   });
 

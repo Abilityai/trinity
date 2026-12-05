@@ -331,8 +331,8 @@ DELEGATION_CONTRACT = """\
 - Confirmed `failed` or `cancelled`: re-send word for word to retry; same `execution_id` back: `set_reminder`, end your turn.
 - An error without an `execution_id` does not prove nothing ran: find your exact message in `list_recent_executions(agent_name)`; one match is your receipt, else re-send word for word, same options. On `agent_busy` nothing ran: re-send after `retry_after_seconds`.
 - `pending_approval`: nothing ran. Do not retry or route it through another agent; its `message` says whether you will hear the outcome. On `retryable: false`, do what it says.
-- For long work use `parallel=true, async=true`: the receipt comes back at once; the run's end fires `agent.task.completed` / `agent.task.failed` to `subscribe_to_event` subscribers.
-- The receipt's `wake` field says who brings you the ending. `on_ending`: a turn starts on you when the run ends; end your turn, set no reminder. `none`: nobody will (`wake_reason` says why); `set_reminder` to finish later. On `no_return_path`, or in a Public Link Access Mode turn, read the result before your turn ends."""
+- For long work use `parallel=true, async=true`: the receipt comes back at once; the run's end fires the target's `agent.task.completed` / `agent.task.failed` to any `subscribe_to_event` subscription.
+- The receipt's `wake` field says who brings you the ending. `on_ending`: a turn starts on you when the run ends; end your turn, set no reminder for it. `none`: nobody will (`wake_reason` says why); `set_reminder` to finish later, but never on `no_return_path`: read the result before your turn ends instead."""
 PLATFORM_INSTRUCTIONS = PLATFORM_INSTRUCTIONS.replace("__DELEGATION_CONTRACT__", DELEGATION_CONTRACT)
 
 # The canvas ceilings the same way (ent#536): four numbers the platform already

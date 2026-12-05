@@ -144,9 +144,7 @@ export const WAKE_PARAM_DESCRIPTION =
   "Set `false` when you will read the answer in this turn (a sync call, or an async call you poll " +
   "before you end the turn). No turn is started on you when the run ends, and the receipt says " +
   '`wake: "none"`, `wake_reason: "caller_declined"`; read the result with `get_execution_result` ' +
-  "and set no reminder for it. A sync call that answers inline never wakes you. Omit it to keep the default. " +
-  "In a Public Link Access Mode turn nothing after your turn reaches the visitor: set it `false` and read the " +
-  "result before you end the turn.";
+  "and set no reminder for it. A sync call that answers inline never wakes you. Omit it to keep the default.";
 
 /**
  * #2806: the tool result for a chain-depth refusal — the backend's refusal

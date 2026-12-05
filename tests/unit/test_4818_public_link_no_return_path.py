@@ -227,8 +227,12 @@ def test_with_the_wake_switched_off_a_public_turn_still_reads_in_the_turn(world,
 @pytest.mark.parametrize("trigger, channel", [
     ("public", "portal"),   # a Workspace turn: report-back reaches the person, and its wake
     ("chat", None),         # an agent chat thread: the wake's reply is posted there (#4537)
-    ("room", "room"),       # a room has its own Work tab
+    ("room", "room"),       # a room has its own Work tab (stops at the trigger check)
     ("schedule", None),
+    # A Slack or Telegram DM turn's message starts with the same public-link
+    # header, and its delegated runs report back into the channel themselves.
+    ("slack", "slack"),
+    ("telegram", "telegram"),
 ])
 def test_a_turn_with_a_way_back_keeps_its_wake(world, calls, trigger, channel):
     child, answer, woken = _delegate_and_end(
@@ -449,20 +453,22 @@ class TestThePulledChat:
 
 
 # ---------------------------------------------------------------------------
-# (c) the contract says what a visitor's turn does, on both copies
+# (c) the contract says what a visitor's turn does, keyed on the receipt
 # ---------------------------------------------------------------------------
 
-def test_the_contract_names_the_reason_and_the_header_a_visitors_turn_carries():
-    """Keyed on what the agent can see in its own turn — the public-link
-    header every such turn's message starts with — so a receipt that carries no
-    backend verdict (one the MCP server wrote itself) cannot steer it wrong."""
+def test_the_contract_keys_the_rule_on_the_receipt_not_on_the_public_link_header(world):
+    """A Slack, Telegram or WhatsApp DM turn's message starts with the same
+    Public Link Access Mode header (`build_public_chat_context`), and Slack and
+    Telegram have a working report-back. A rule keyed on the header would tell
+    those turns to hold their turn and read the result; keyed on the receipt,
+    it reaches exactly the turns the backend found have no return path."""
     from db.public_chat import PUBLIC_LINK_MODE_HEADER
     from services.platform_prompt_service import DELEGATION_CONTRACT
 
-    mode = PUBLIC_LINK_MODE_HEADER.split("Trinity: ", 1)[1]
-    assert mode == "Public Link Access Mode"
+    dm = db.build_public_chat_context("zq4818-slack-dm-session", "hi")
+    assert dm.startswith(PUBLIC_LINK_MODE_HEADER), "the premise: a channel DM shares the header"
+    assert "Public Link Access Mode" not in DELEGATION_CONTRACT
     (bullet,) = [b for b in DELEGATION_CONTRACT.split("\n") if "`wake`" in b]
-    assert "`no_return_path`" in bullet
-    assert mode in bullet
-    rule = bullet.split("`no_return_path`", 1)[1]
-    assert "read the result before your turn ends" in rule
+    rule = bullet.split("`none`", 1)[1]
+    assert "never on `no_return_path`" in rule
+    assert "read the result before your turn ends" in rule.split("`no_return_path`", 1)[1]
