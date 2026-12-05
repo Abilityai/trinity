@@ -162,7 +162,10 @@ class SharedFolderOperations:
         This returns agents that:
         1. Have expose_enabled=True
         2. Are different from the requesting agent
-        3. The requesting agent has permission to communicate with
+        3. The requesting agent has permission to communicate with, and its
+           owner can open (trinity#4577: an edge the owner cannot use mounts
+           nothing — every consumer of this list, create, recreate, the drift
+           check and the folder listings, reads it here)
 
         Returns list of agent names.
         """
@@ -174,7 +177,8 @@ class SharedFolderOperations:
         for agent in exposing_agents:
             if agent != requesting_agent:
                 # Check if requesting agent has permission to access this agent
-                if self._permission_ops.is_permitted(requesting_agent, agent):
+                if (self._permission_ops.is_permitted(requesting_agent, agent)
+                        and self._permission_ops.owner_can_use_edge(requesting_agent, agent)):
                     available.append(agent)
 
         return available
@@ -200,10 +204,12 @@ class SharedFolderOperations:
         with get_engine().connect() as conn:
             consuming_agents = [row["agent_name"] for row in conn.execute(stmt).mappings()]
 
-        # Filter by permission (target agent must have permission to call source)
+        # Filter by permission (target agent must have permission to call source,
+        # and its owner must be able to open the source — trinity#4577)
         available = []
         for agent in consuming_agents:
-            if self._permission_ops.is_permitted(agent, source_agent):
+            if (self._permission_ops.is_permitted(agent, source_agent)
+                    and self._permission_ops.owner_can_use_edge(agent, source_agent)):
                 available.append(agent)
 
         return available

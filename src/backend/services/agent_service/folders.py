@@ -85,6 +85,17 @@ async def get_agent_folders_logic(
                 restart_required = True
                 break
 
+    # A consume mount still on the container but no longer expected — its edge
+    # was removed or became unusable (trinity#4577), or consume was turned
+    # off — goes at the next start (the drift check sees it the same way), so
+    # until then a restart is required.
+    expected_paths = {folder["mount_path"] for folder in consumed_folders}
+    for m in mounts:
+        dest = m.get("Destination") or ""
+        if dest.startswith("/home/developer/shared-in/") and dest not in expected_paths:
+            restart_required = True
+            break
+
     return {
         "agent_name": agent_name,
         "expose_enabled": expose_enabled,

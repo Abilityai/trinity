@@ -36,16 +36,19 @@ def can_read_agent_metrics(reader_agent: str, target_agent: str) -> bool:
     """True when `reader_agent` may read `target_agent`'s declared metrics.
 
     Self is always readable. Otherwise the `agent_permissions` edge — the same
-    row `chat_with_agent` is gated on. A grant is written only by the source's
-    owner, onto a target that owner can access, and is cascaded away with
-    either agent (`db/agent_cleanup.py`).
+    row `chat_with_agent` is gated on — while the reader's owner can open the
+    target (trinity#4577). A new grant is refused unless that owner can access
+    the target, but access can be withdrawn after the grant (an unshare), so
+    the bound is read here rather than trusted from the write. The grant is
+    cascaded away with either agent (`db/agent_cleanup.py`).
     """
     if not reader_agent or not target_agent:
         return False
     if reader_agent == target_agent:
         return True
     from database import db  # call time, so a test's store stub is honoured
-    return bool(db.is_agent_permitted(reader_agent, target_agent))
+    return (bool(db.is_agent_permitted(reader_agent, target_agent))
+            and bool(db.owner_can_use_edge(reader_agent, target_agent)))
 
 
 async def audit_cross_agent_read(
