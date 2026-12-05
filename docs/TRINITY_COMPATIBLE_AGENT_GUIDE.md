@@ -192,9 +192,9 @@ credentials.env
 *.key
 *.p12
 *.pfx
-.git-credentials
-.netrc
-.pypirc
+/.git-credentials
+/.netrc
+/.pypirc
 /.aws/
 /.gcp/
 /.kube/
@@ -292,6 +292,7 @@ __pycache__/
 *.local.json
 !.env.example
 !.mcp.json.template
+!.mcp.json.example
 ```
 
 **What to commit from `.claude/`:**
@@ -357,16 +358,21 @@ these win no matter what you write:
   broad rule of yours (`*.sh`, `*.yaml`, `*.json`) must not silently stop your
   own hooks from being committed.
 
-`!.env.example` and `!.mcp.json.template` are *in* the floor, so those two files
-are always committable — which is what compatibility check **F-004** requires.
+`!.env.example`, `!.mcp.json.template` and `!.mcp.json.example` are *in* the
+floor, so those files are always committable — which is what compatibility check **F-004** requires.
 
 **A credential file committed before a rule covered it.** An ignore rule never
 untracks a file git already tracks, so the platform does: an agent start (with
-auto-sync on), agent creation, turning auto-sync on and repository
-initialization remove from the index any committed file a credential pattern
-matches. The working copy is untouched, the next sync commits the removal, and
+auto-sync on), the creation of an agent that auto-syncs from birth, turning
+auto-sync on and repository initialization remove from the index any committed
+file a credential pattern matches (including histories, transcripts and the
+platform's own credential-helper file, unless you re-include one in your own
+rules). The working copy is untouched, the next sync commits the removal, and
 an alert names the files. Earlier commits still hold them: rotate any credential
-that was ever pushed.
+that was ever pushed. Connecting to an **empty** repository pushes your whole
+local history, so if any earlier commit holds a credential file the connection
+is refused and nothing is pushed: remove the file from the history (or start
+the repository fresh) and connect again.
 
 **One honest git limitation.** A negation cannot re-include a file whose
 **parent directory** is excluded: git never descends into an excluded directory,

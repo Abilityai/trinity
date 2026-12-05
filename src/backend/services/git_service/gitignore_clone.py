@@ -19,11 +19,7 @@ from typing import Optional, Dict, Any
 
 from database import db
 from services.agent_auth import agent_httpx_client
-from services.docker_service import (
-    agent_container_state,
-    execute_command_in_container,
-    get_agent_container,
-)
+from services.docker_service import get_agent_container, execute_command_in_container
 
 from . import gitignore, gitignore_credentials
 
@@ -339,7 +335,7 @@ async def merge_gitignore_after_clone(
             credentials = await _untrack(
                 container_name,
                 gitignore_credentials.build_untrack_credential_files_command(
-                    git_dir, gitignore._GITIGNORE_CREDENTIAL_PATTERNS
+                    git_dir, gitignore._GITIGNORE_UNTRACK_PATTERNS
                 ),
             )
             documents = None
@@ -396,15 +392,34 @@ def spawn_gitignore_merge_after_clone(
         )
 
 
-# Marks, in `provisioning.initialize_git_in_container`'s command list, where the
+# Mark, in `provisioning.initialize_git_in_container`'s command list, where the
 # credential untrack runs: after the reset that adopts origin/main's index and
 # before `git add .`, as its own exec (the command is a complete `bash -c '…'`,
-# never spliced into that loop's double-quoted wrapper).
+# never spliced into that loop's double-quoted wrapper). The empty-remote branch
+# uses the second one: there the whole local history is pushed, so a credential
+# file anywhere in it refuses the connection first.
 UNTRACK_CREDENTIALS = object()
+UNTRACK_CREDENTIALS_AND_CHECK_HISTORY = object()
+UNTRACK_STEPS = (UNTRACK_CREDENTIALS, UNTRACK_CREDENTIALS_AND_CHECK_HISTORY)
+
+
+def init_merge_error(result: Any) -> Optional[str]:
+    """Initialization's `.gitignore` merge result as an error message, or None.
+
+    Fails closed: the credential untrack asks git which files its rules ignore,
+    so with no rules in place it finds nothing and `git add .` would stage
+    every credential file in the home directory."""
+    if isinstance(result, dict) and result.get("exit_code") == 0 and not result.get("timed_out"):
+        return None
+    output = result.get("output", "") if isinstance(result, dict) else result
+    return (
+        "Could not write the managed .gitignore before the initial commit, so "
+        f"nothing was committed or pushed. Output: {output}"
+    )
 
 
 async def untrack_credentials_before_commit(
-    agent_name: str, git_dir: str, run_exec, timeout: int
+    agent_name: str, git_dir: str, run_exec, timeout: int, step: object = UNTRACK_CREDENTIALS
 ) -> Optional[str]:
     """Untrack committed credential files before repository initialization
     stages anything; an error message when that could not be done.
@@ -413,11 +428,41 @@ async def untrack_credentials_before_commit(
     the call, and committing and pushing a known credential file is the outcome
     the untrack exists to prevent. ``run_exec`` is the caller's own exec, so
     initialization keeps one exec seam (and one per-step timeout).
+
+    With ``UNTRACK_CREDENTIALS_AND_CHECK_HISTORY`` (an empty remote, which
+    receives the whole local history) a credential file in any local commit
+    refuses the connection: nothing is pushed, the agent's history is left as
+    it is, and the operator alert says how to proceed.
     """
+    container_name = f"agent-{agent_name}"
+    sweep_module = gitignore.gitignore_sweep
+    if step is UNTRACK_CREDENTIALS_AND_CHECK_HISTORY:
+        checked = await run_exec(
+            container_name=container_name,
+            command=gitignore_credentials.build_history_credential_check_command(
+                git_dir, gitignore._GITIGNORE_UNTRACK_PATTERNS
+            ),
+            timeout=timeout,
+        )
+        if checked.get("exit_code") != 0 or checked.get("timed_out"):
+            return (
+                "Could not check the local history for credential files, so "
+                f"nothing was committed or pushed. Output: {checked.get('output', '')}"
+            )
+        found = list(dict.fromkeys(sweep_module._tagged_output_lines(
+            checked.get("output"), sweep_module._SWEEP_TAG_HISTORY_CREDENTIAL
+        )))
+        if found:
+            await sweep_module._emit_credential_history_alert(agent_name, found)
+            return (
+                "Refused: the local history this would push contains credential "
+                f"files ({', '.join(found[:20])}). Nothing was pushed. "
+                + sweep_module.CREDENTIAL_HISTORY_REMEDY
+            )
     result = await run_exec(
-        container_name=f"agent-{agent_name}",
+        container_name=container_name,
         command=gitignore_credentials.build_untrack_credential_files_command(
-            git_dir, gitignore._GITIGNORE_CREDENTIAL_PATTERNS
+            git_dir, gitignore._GITIGNORE_UNTRACK_PATTERNS
         ),
         timeout=timeout,
     )
@@ -427,14 +472,14 @@ async def untrack_credentials_before_commit(
             "commit, so nothing was committed or pushed. Output: "
             f"{result.get('output', '')}"
         )
-    sweep = gitignore.gitignore_sweep._parse_gitignore_sweep("", result.get("output"))
-    await gitignore.gitignore_sweep._emit_gitignore_untracked_alert(
+    sweep = sweep_module._parse_gitignore_sweep("", result.get("output"))
+    await sweep_module._emit_gitignore_untracked_alert(
         agent_name, sweep, trigger="initialize"
     )
     return None
 
 
-def spawn_gitignore_merge_on_auto_sync_enabled(agent_name: str) -> bool:
+async def spawn_gitignore_merge_on_auto_sync_enabled(agent_name: str) -> bool:
     """Turning auto-sync on starts unattended commits, so run what an agent
     start with auto-sync on runs: the merge and the credential untrack. The
     start path is gated on the flag, so an agent started with auto-sync off and
@@ -442,10 +487,13 @@ def spawn_gitignore_merge_on_auto_sync_enabled(agent_name: str) -> bool:
 
     Only for a RUNNING container (the merge waits for agent-server readiness
     and would otherwise poll a stopped one until its deadline); a stopped agent
-    gets both at its next start. Returns whether it spawned.
+    gets both at its next start. The state read runs off the event loop.
+    Returns whether it spawned.
     """
     try:
-        if agent_container_state(agent_name) != "running":
+        from services import docker_utils
+
+        if await docker_utils.agent_container_state_async(agent_name) != "running":
             return False
         spawn_gitignore_merge_after_clone(agent_name, trigger="auto_sync")
         return True

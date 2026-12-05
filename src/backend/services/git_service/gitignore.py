@@ -265,6 +265,7 @@ _GITIGNORE_PATTERNS: Tuple[str, ...] = (
     # a no-op today. It is here because the guide promises it and because a
     # future `.mcp.json*` would silently take the template with it.
     "!.mcp.json.template",
+    "!.mcp.json.example",  # a committed example, like the template
 )
 
 _GITIGNORE_SUPERSEDED_LINES: Tuple[str, ...] = (
@@ -413,6 +414,15 @@ _GITIGNORE_CREDENTIAL_PATTERNS: Tuple[str, ...] = (
     ".ssh/",
     "!.env.example",
     "!.mcp.json.template",
+    "!.mcp.json.example",
+)
+
+# What the untrack without a Push matches (start, creation, auto-sync on,
+# initialization, and the Push alert's credential wording): the protected
+# credential rules plus every other catalogued secret class.
+_GITIGNORE_UNTRACK_PATTERNS: Tuple[str, ...] = (
+    *_GITIGNORE_CREDENTIAL_PATTERNS,
+    *gitignore_credentials.CATALOGUED_SECRET_PATTERNS,
 )
 
 # NOTE `.trinity/operator-queue.json` is deliberately NOT here and deliberately
@@ -612,7 +622,7 @@ def _build_rm_cached_ignored_command(git_dir: str) -> str:
         # (afterwards nothing is tracked to ask about), so the alert can say
         # "rotate" for them instead of "re-add it". Cannot fail the sweep.
         + gitignore_credentials.credential_paths_probe(
-            _GITIGNORE_CREDENTIAL_PATTERNS, f". {exempt}"
+            _GITIGNORE_UNTRACK_PATTERNS, f". {exempt}"
         )
         + " && "
         'if [ -n "$ignored" ]; then '

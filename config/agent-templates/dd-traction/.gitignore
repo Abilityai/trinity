@@ -89,9 +89,9 @@ credentials.env
 *.key
 *.p12
 *.pfx
-.git-credentials
-.netrc
-.pypirc
+/.git-credentials
+/.netrc
+/.pypirc
 /.aws/
 /.gcp/
 /.kube/
@@ -118,4 +118,5 @@ credentials.env
 .claude.json.backup
 !.env.example
 !.mcp.json.template
+!.mcp.json.example
 # <<< Trinity protected rules <<<

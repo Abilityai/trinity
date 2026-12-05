@@ -1336,7 +1336,7 @@ async def set_auto_sync_config(
         raise HTTPException(status_code=404, detail="Git not configured")
     db.set_git_auto_sync_enabled(agent_name, body.enabled)
     if body.enabled:
-        git_service.spawn_gitignore_merge_on_auto_sync_enabled(agent_name)
+        await git_service.spawn_gitignore_merge_on_auto_sync_enabled(agent_name)
     return {"agent_name": agent_name, "auto_sync_enabled": body.enabled}
 
 

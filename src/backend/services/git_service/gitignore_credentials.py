@@ -56,9 +56,9 @@ CREDENTIAL_FILE_PATTERNS: Tuple[str, ...] = (
     "*.key",
     "*.p12",
     "*.pfx",
-    ".git-credentials",
-    ".netrc",
-    ".pypirc",
+    "/.git-credentials",  # home-directory stores: root-anchored, so a nested
+    "/.netrc",  # fixture of the same name is not taken for one
+    "/.pypirc",
     "/.aws/",
     "/.gcp/",
     "/.kube/",
@@ -79,6 +79,24 @@ CREDENTIAL_FILE_PATTERNS: Tuple[str, ...] = (
 OVERRIDABLE_SECRET_PATTERNS: Tuple[str, ...] = (
     "*.env",
     ".npmrc",
+)
+
+# The rest of the catalogued credential and secret classes that other, broader
+# managed rules ignore (shell histories, runtime transcripts, the platform's own
+# credential-helper file and its backups). Not rules of their own: the untrack
+# adds them to the protected credential rules, so a committed one is untracked
+# without a Push too. The untrack still asks git, so an agent's `!` re-include
+# of an overridable one keeps it tracked.
+CATALOGUED_SECRET_PATTERNS: Tuple[str, ...] = (
+    *OVERRIDABLE_SECRET_PATTERNS,
+    ".bash_history",
+    ".*_history",
+    ".claude/history.jsonl",
+    ".claude/projects/**/*.jsonl",
+    ".codex/sessions/",
+    ".gemini/tmp/*/chats/",
+    ".trinity/git-credential",
+    ".trinity/backup/",
 )
 
 
@@ -157,7 +175,9 @@ def build_untrack_credential_files_command(git_dir: str, patterns: Iterable[str]
         + f" && cred=$({candidates} | {effective} --) && "
         'if [ -n "$cred" ]; then '
         f"{candidates} | {effective} -z -- | "
-        "GIT_LITERAL_PATHSPECS=1 xargs -0 -r git rm --cached --quiet -r --; "
+        # `-f`: a file staged differently from both HEAD and the working tree
+        # would otherwise abort the whole batch. `--cached` never touches disk.
+        "GIT_LITERAL_PATHSPECS=1 xargs -0 -r git rm --cached -f --quiet -r --; "
         # The report below truncates with `head`; under pipefail the writer's
         # SIGPIPE would fail a command whose untrack already succeeded.
         "fi && set +o pipefail && "
@@ -168,5 +188,39 @@ def build_untrack_credential_files_command(git_dir: str, patterns: Iterable[str]
         f"echo \"{sw._SWEEP_TAG_CREDENTIAL_COUNT}$n\" && "
         f"printf '%s\\n' \"$shown\" | sed 's#^#{sw._SWEEP_TAG_REMOVED}#' && "
         f"printf '%s\\n' \"$shown\" | sed 's#^#{sw._SWEEP_TAG_CREDENTIAL}#'; }}; }}"
+    )
+    return f"bash -c {shlex.quote(script)}"
+
+
+def build_history_credential_check_command(git_dir: str, patterns: Iterable[str]) -> str:
+    """List the paths in the local history (``HEAD`` and ``main``) that a
+    credential rule matches and the repository's own rules still ignore, one
+    per line under the sweep's history tag; nothing when there is no history.
+
+    For first connection to an EMPTY remote, which pushes that whole history:
+    untracking a file only commits its deletion on top, and every earlier
+    commit that holds it would be published. The caller refuses instead.
+
+    Git's matcher twice, as in the untrack: ``check-ignore --no-index`` against
+    the credential rules alone (an empty work tree, so no ``.gitignore`` is
+    read), then against the repository's own rules, so a subfolder re-include
+    is respected. Exit 1 from ``check-ignore`` means "none matched".
+    """
+    q = shlex.quote
+    tag = gitignore_sweep._SWEEP_TAG_HISTORY_CREDENTIAL
+    none_is_fine = "r=$?; [ $r -le 1 ]"
+    script = (
+        f"set -o pipefail && cd {q(git_dir)} && "
+        + _rules_file(patterns)
+        + ' && E=$(mktemp -d "$(git rev-parse --absolute-git-dir)/trinity-empty.XXXXXX") && '
+        "trap 'rm -rf \"$F\" \"$E\"' EXIT && "
+        "if git rev-parse -q --verify HEAD >/dev/null; then "
+        "revs=HEAD; git rev-parse -q --verify refs/heads/main >/dev/null && revs='HEAD refs/heads/main'; "
+        "hist=$(git log --format= --name-only -z $revs -- | "
+        '{ GIT_WORK_TREE="$E" git -c core.excludesFile="$F" check-ignore --no-index -z --stdin; '
+        f"{none_is_fine}; }} | "
+        f"{{ git check-ignore --no-index -z --stdin; {none_is_fine}; }} | tr '\\0' '\\n') && "
+        f"{{ [ -z \"$hist\" ] || printf '%s\\n' \"$hist\" | sed 's#^#{tag}#'; }}; "
+        "fi"
     )
     return f"bash -c {shlex.quote(script)}"

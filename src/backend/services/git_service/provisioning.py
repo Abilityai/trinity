@@ -516,11 +516,12 @@ async def initialize_git_in_container(
     # Step 2: merge `_GITIGNORE_PATTERNS` into the agent's `.gitignore` (the
     # #2529 regions; idempotent), for the home and the legacy workspace path
     # alike, keeping the agent's own rules (`/trinity:onboard` adds `.env`).
-    await execute_command_in_container(
+    if error := gitignore_clone.init_merge_error(await execute_command_in_container(
         container_name=container_name,
         command=gitignore._build_gitignore_merge_command(git_dir),
-        timeout=5,
-    )
+        timeout=GIT_INIT_STEP_TIMEOUT_S,  # fails closed now, so not 5 s
+    )):
+        return GitInitResult(success=False, git_dir=git_dir, error=error)
 
     # Step 2b (ent#615): install the credential helper and make `github_pat`
     # resolvable through it, BEFORE anything writes a remote or fetches.
@@ -617,7 +618,7 @@ async def initialize_git_in_container(
     else:
         # Empty repo: force push creates the initial history.
         commit_commands = [
-            gitignore_clone.UNTRACK_CREDENTIALS,  # `git init` keeps an existing index
+            gitignore_clone.UNTRACK_CREDENTIALS_AND_CHECK_HISTORY,  # all of it is pushed
             'git add .',
             gitignore.CONTAINER_ONLY_SETTINGS_GUARD,  # ent#708
             'git commit -m "Initial commit from Trinity Agent" || echo "Nothing to commit"',
@@ -625,9 +626,9 @@ async def initialize_git_in_container(
         ]
 
     for cmd in commit_commands:
-        if cmd is gitignore_clone.UNTRACK_CREDENTIALS:
+        if cmd in gitignore_clone.UNTRACK_STEPS:
             if error := await gitignore_clone.untrack_credentials_before_commit(
-                    agent_name, git_dir, execute_command_in_container, GIT_INIT_STEP_TIMEOUT_S):
+                    agent_name, git_dir, execute_command_in_container, GIT_INIT_STEP_TIMEOUT_S, cmd):
                 return GitInitResult(success=False, git_dir=git_dir, error=error)
             continue
         result = await execute_command_in_container(

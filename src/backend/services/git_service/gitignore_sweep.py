@@ -43,6 +43,8 @@ _SWEEP_TAG_SHADOW = f"{_SWEEP_TAG}-shadow: "
 # the alert words those paths differently, and the count must survive the cap.
 _SWEEP_TAG_CREDENTIAL = f"{_SWEEP_TAG}-credential: "
 _SWEEP_TAG_CREDENTIAL_COUNT = f"{_SWEEP_TAG}-credential-count: "
+# A credential path in the local history first connection would push.
+_SWEEP_TAG_HISTORY_CREDENTIAL = f"{_SWEEP_TAG}-history-credential: "
 
 
 # Every probe list is line-capped in-container. `container_exec_run` reads the
@@ -464,6 +466,48 @@ async def _emit_gitignore_untracked_alert(
         )
     except Exception:
         logger.exception("failed to emit gitignore_untracked alert")
+
+
+# What to do when first connection refuses because the local history holds a
+# credential file. Shared by the operator alert and the API error.
+CREDENTIAL_HISTORY_REMEDY = (
+    "Remove those files from the repository's history, or start the repository "
+    "fresh, then connect it again; rotate any credential that was ever copied "
+    "off this agent."
+)
+
+
+async def _emit_credential_history_alert(agent_name: str, paths: List[str]) -> None:
+    """File the operator alert for a first connection refused because the local
+    history it would push holds credential files. Must-act, keyed by the set of
+    paths; best-effort like the untrack alert."""
+    try:
+        from services import platform_alerts
+
+        shown = list(paths[:20])
+        listed = ", ".join(shown) + (
+            f", and {len(paths) - len(shown)} more" if len(paths) > len(shown) else ""
+        )
+        key = hashlib.sha256(
+            json.dumps({"history": sorted(paths)}, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()[:32]
+        platform_alerts.observe(
+            agent_name, "gitignore_untracked", key,
+            title="Repository connection refused: credential files in the history",
+            question=(
+                f"{agent_name}: {len(paths)} file(s) in the local history the "
+                f"connection would push match a credential rule ({listed}). "
+                f"Nothing was pushed. {CREDENTIAL_HISTORY_REMEDY}"
+            ),
+            priority="high",
+            context={
+                "history_credential_paths": shown,
+                "history_credential_count": len(paths),
+                "push_id": uuid.uuid4().hex,
+            },
+        )
+    except Exception:
+        logger.exception("failed to emit the credential history alert")
 
 
 def _augment_commit_message(message: Optional[str], sweep: GitignoreSweep) -> Optional[str]:
