@@ -168,7 +168,7 @@ async def create_event_subscription(
         source_exists = db.get_agent_owner(data.source_agent) is not None
         is_permitted = db.is_agent_permitted(name, data.source_agent)
         allowed = source_exists and is_permitted
-        if allowed and not db.owner_can_use_edge(name, data.source_agent):
+        if allowed and not await asyncio.to_thread(db.owner_can_use_edge, name, data.source_agent):
             allowed = False
         if not allowed:
             raise HTTPException(

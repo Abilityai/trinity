@@ -3,6 +3,7 @@ Agent Service Permissions - Agent-to-agent permission management.
 
 Handles permission operations for agent collaboration.
 """
+import asyncio
 import logging
 
 from fastapi import HTTPException, Request
@@ -41,6 +42,40 @@ def _owner_access(agent_name: str, names, current_user: User):
     return {name: name in usable for name in names}
 
 
+def _refuse_unusable_new_targets(agent_name: str, permitted_agents: list) -> None:
+    """trinity#4577: a NEW target must exist and be one the agent's owner can
+    open, or the edge would do nothing. Targets already stored are kept as
+    they are — PUT is a full replacement, and a Save that changes something
+    else must not fail on an edge that became unusable later (the tab flags
+    those). Called after the caller check, so a caller who cannot see a
+    target still gets the one uniform answer there."""
+    stored = set(db.get_permitted_agents(agent_name) or [])
+    new = [t for t in dict.fromkeys(permitted_agents) if t not in stored and t != agent_name]
+    usable = db.owner_usable_targets(agent_name, new)
+    for target in new:
+        if target in usable:
+            continue
+        if db.get_agent_owner(target) is None:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Agent '{target}' does not exist or is not accessible"
+            )
+        raise HTTPException(
+            status_code=400,
+            detail=_OWNER_CANNOT_USE.format(target=target, source=agent_name),
+        )
+
+
+def _refuse_unusable_target(agent_name: str, target_agent: str) -> None:
+    """trinity#4577: the POST form — the target must exist and the agent's
+    owner must be able to open it, whether or not the edge is already stored,
+    since an explicit grant that cannot work should say so."""
+    if not db.owner_can_use_edge(agent_name, target_agent):
+        if db.get_agent_owner(target_agent) is None:
+            raise HTTPException(status_code=400, detail=f"Target agent '{target_agent}' does not exist or is not accessible")
+        raise HTTPException(status_code=400, detail=_OWNER_CANNOT_USE.format(target=target_agent, source=agent_name))
+
+
 async def get_agent_permissions_logic(
     agent_name: str,
     current_user: User,
@@ -77,8 +112,9 @@ async def get_agent_permissions_logic(
     # Build available agents list with permission status
     available_agents = []
     permitted_agents = []
-    owner_access = _owner_access(
-        agent_name, [a["name"] for a in accessible_agents if a["name"] != agent_name], current_user)
+    owner_access = await asyncio.to_thread(
+        _owner_access, agent_name,
+        [a["name"] for a in accessible_agents if a["name"] != agent_name], current_user)
 
     for agent in accessible_agents:
         if agent["name"] == agent_name:
@@ -241,27 +277,8 @@ async def set_agent_permissions_logic(
                 detail=f"Agent '{target}' does not exist or is not accessible"
             )
 
-    # trinity#4577: a NEW target must exist and be one the agent's owner can
-    # open, or the edge would do nothing. Targets already stored are kept
-    # as they are — this is a full replacement, and a Save that changes
-    # something else must not fail on an edge that became unusable later
-    # (the tab flags those). Runs after the caller check, so a caller who
-    # cannot see a target still gets the one uniform answer above.
-    stored = set(db.get_permitted_agents(agent_name) or [])
-    new = [t for t in dict.fromkeys(permitted_agents) if t not in stored and t != agent_name]
-    usable = db.owner_usable_targets(agent_name, new)
-    for target in new:
-        if target in usable:
-            continue
-        if db.get_agent_owner(target) is None:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Agent '{target}' does not exist or is not accessible"
-            )
-        raise HTTPException(
-            status_code=400,
-            detail=_OWNER_CANNOT_USE.format(target=target, source=agent_name),
-        )
+    # trinity#4577: new targets the agent's owner cannot use are refused.
+    await asyncio.to_thread(_refuse_unusable_new_targets, agent_name, permitted_agents)
 
     # Set permissions
     db.set_agent_permissions(agent_name, permitted_agents, current_user.username)
@@ -299,13 +316,8 @@ async def add_agent_permission_logic(
     if agent_name == target_agent:
         raise HTTPException(status_code=400, detail="Agent cannot be permitted to call itself")
 
-    # trinity#4577: the target must exist and the agent's owner must be able
-    # to open it — whether or not the edge is already stored, since an
-    # explicit grant that cannot work should say so.
-    if not db.owner_can_use_edge(agent_name, target_agent):
-        if db.get_agent_owner(target_agent) is None:
-            raise HTTPException(status_code=400, detail=f"Target agent '{target_agent}' does not exist or is not accessible")
-        raise HTTPException(status_code=400, detail=_OWNER_CANNOT_USE.format(target=target_agent, source=agent_name))
+    # trinity#4577: a target the agent's owner cannot use is refused.
+    await asyncio.to_thread(_refuse_unusable_target, agent_name, target_agent)
 
     # Add permission
     result = db.add_agent_permission(agent_name, target_agent, current_user.username)
