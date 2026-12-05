@@ -10,8 +10,11 @@ one row per crossing, filed directly and never ended. On the seam
 * a person's ending stands, and a re-reading inside the snooze files nothing;
   a new divergence episode is material and files (`diverged_since`);
 * a condition that persists is re-read at most every 6 hours (R9), so its
-  deadline moves while it holds, and only a condition nobody re-read (a clear
-  lost to a fault) ends on its 30-day lifetime;
+  deadline moves while it holds, and only a row nobody reads again (an agent
+  that never reports back) ends on its 30-day lifetime;
+* #4509: recovery ends the row on the first poll that proves it, not only on
+  the falling edge this process saw, so a row from before an upgrade and a
+  clear lost to a fault both end once the agent reports a recovery;
 * git bloat is two conditions, two subjects (AC 5);
 * the divergence row ends only when the `diverged_since` episode ends, never
   when sync failing takes precedence as the freeze cause;
@@ -448,11 +451,13 @@ async def test_a_push_denied_failure_that_lasts_30_days_keeps_one_row(
 
 
 @pytest.mark.asyncio
-async def test_a_row_whose_recovery_edge_was_lost_expires_30_days_after_its_last_reading(
-        service, seed_agent, db, clock, monkeypatch):
-    """The lifetime is the net under a lost clear: the recovery poll's clear
-    fails (a DB fault), nothing re-reads a condition that ended, and the row
-    expires exactly 30 days after the last reading, not before."""
+async def test_a_row_nobody_reads_again_expires_30_days_after_its_last_reading(
+        service, seed_agent, db, clock):
+    """The lifetime is the net for a row nobody reads again: the agent stops
+    answering after its last failing reading, so no poll proves a recovery and
+    none re-reads the condition, and the row expires exactly 30 days after the
+    last reading, not before. (A clear lost to a fault is retried instead,
+    #4509: `test_a_lost_clear_is_retried_on_the_next_recovering_poll`.)"""
     seed_agent()
     await _raise(service, clock, SCENARIOS["sync_failing"])
     clock.advance(hours=6, minutes=1)
@@ -461,24 +466,9 @@ async def test_a_row_whose_recovery_edge_was_lost_expires_30_days_after_its_last
     last = _ts(row["last_seen_at"])
     assert _about(_ts(row["expires_at"]), last + timedelta(days=30))
 
-    real_lookup = db.find_pending_operator_queue_by_subject
-    lost = {"on": True}
-
-    def lookup(*args, **kwargs):
-        if lost["on"]:
-            raise RuntimeError("the database went away mid-clear")
-        return real_lookup(*args, **kwargs)
-
-    monkeypatch.setattr(db, "find_pending_operator_queue_by_subject", lookup)
-    clock.advance(**_MIN)
-    await _poll(service, _OK)  # recovery seen; its clear is lost
-    lost["on"] = False
-    assert db.get_sync_state("alpha")["consecutive_failures"] == 0
-    assert _pending(db, "sync-failing-")[0]["id"] == row["id"]
-
     while clock.now < last + timedelta(days=30) - timedelta(hours=6):
         clock.advance(hours=6)
-        await _poll(service, _OK)
+        await _poll(service, None)  # the agent is unreachable
         db.mark_operator_queue_expired()
     clock.now = last + timedelta(days=30) - timedelta(minutes=1)
     db.mark_operator_queue_expired()
@@ -641,8 +631,10 @@ async def test_the_process_memos_follow_the_live_git_enabled_fleet(
     service._alert_read_at[("sync_failing", "ghost")] = (None, 0.0)
     service._divergence_looked_up["ghost"] = ("2026-01-01T00:00:00Z", 0.0)
     service._maintenance_drop_unconfirmed.update({"ghost", "alpha"})
+    service._no_row_seen_at[("sync_failing", "ghost")] = 0.0
     await _poll(service, _OK)
     assert all(agent != "ghost" for _kind, agent in service._alert_read_at)
+    assert all(agent != "ghost" for _kind, agent in service._no_row_seen_at)
     assert "ghost" not in service._divergence_looked_up
     assert service._maintenance_drop_unconfirmed == {"alpha"}
 
@@ -650,6 +642,7 @@ async def test_the_process_memos_follow_the_live_git_enabled_fleet(
     await _poll(service, _OK)
     assert service._maintenance_drop_unconfirmed == set()
     assert service._alert_read_at == {} and service._divergence_looked_up == {}
+    assert service._no_row_seen_at == {}
 
 
 @pytest.mark.asyncio
@@ -879,3 +872,326 @@ async def test_a_worker_that_found_no_divergence_row_looks_again_after_a_hand_of
     again = db.get_operator_queue_item(row["id"])
     assert again["status"] == "pending"
     assert _ts(again["expires_at"]) > clock.now + timedelta(days=29)
+
+
+# --------------------------------------------------------------------------
+# #4509: a recovery ends the row on the first poll that proves it
+# --------------------------------------------------------------------------
+
+_SIGKILL = "Command '['git', 'add', '-A']' died with <Signals.SIGKILL: 9>."
+
+# The three kinds whose recovery is a level the poll reads, with the reading
+# that proves it: a `success` cycle, an in-step tuple, a measured size under
+# the ceiling. (Maintenance is ended by the agent's own `repacked` outcome.)
+_RECOVERS = {
+    "sync_failing": _OK,
+    "sync_diverged": _OK,
+    "git_bloat_size": _payload(git_dir_bytes=_SMALL),
+}
+
+
+def _legacy_row(db, kind, ts, agent="alpha"):
+    """A row exactly as 1.0.0 filed it: `create_operator_queue_item`, a request
+    id carrying its creation time, no subject. Returns the row id."""
+    if kind == "sync_failing":
+        prefix = "sync-failing-"
+        context = {"last_error_summary": _SIGKILL, "last_sync_at": ts, "consecutive_failures": 3}
+    else:
+        prefix = "sync-diverged-"
+        context = {"diverged_since": ts, "ahead": 7, "behind": 0}
+    return db.create_operator_queue_item(agent, {
+        "id": f"{prefix}{agent}-{ts}", "agent_name": agent, "type": kind,
+        "status": "pending", "priority": "high", "title": "t", "question": "q",
+        "context": context, "created_at": ts,
+    })
+
+
+def _resweep(clock):
+    """The second upgrade sweep (SQLite `platform_alert_subjects_resweep`,
+    Alembic 0111), run as the upgrade's boot runs it."""
+    from sqlalchemy import text
+    from db.engine import get_engine
+    from db.migrations import run_platform_alert_sweep
+
+    def run(sql, params, fetch=False):
+        with get_engine().begin() as conn:
+            res = conn.execute(text(sql), params)
+            return res.fetchall() if fetch else None
+    return run_platform_alert_sweep(run, now=clock.read())
+
+
+def _count_lookups(db, monkeypatch, fail=None):
+    """Record each seam lookup by subject; `fail["on"]` makes it raise."""
+    real, seen = db.find_pending_operator_queue_by_subject, []
+
+    def lookup(agent_name, subject):
+        seen.append(subject)
+        if fail is not None and fail["on"]:
+            raise RuntimeError("the database went away mid-clear")
+        return real(agent_name, subject)
+    monkeypatch.setattr(db, "find_pending_operator_queue_by_subject", lookup)
+    return seen
+
+
+def _ended_by_platform(db, row_id):
+    ended = db.get_operator_queue_item(row_id)
+    return (ended["status"], ended["disposed_by"], ended["disposition_reason"]) == (
+        "cancelled", "platform", "condition_cleared")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["sync_failing", "sync_diverged"])
+async def test_an_upgraded_row_ends_on_the_first_recovery_after_the_upgrade(
+        kind, service, seed_agent, db, clock):
+    """The other shape: an install upgraded from 1.0.0, whose emitter filed a
+    row per crossing and never ended one (two per agent here, the reported
+    shape). The agent recovered before the upgrade, so no falling edge is left
+    to see. The second sweep keeps one survivor and gives it the subject; the
+    upgrade restarts the backend, and the first poll that proves the recovery
+    ends the survivor."""
+    seed_agent()
+    await _poll(service, _OK)  # recovered on the old version
+    state = db.get_sync_state("alpha")
+    assert state["consecutive_failures"] == 0 and state["diverged_since"] is None
+    ids = {_legacy_row(db, kind, "2026-10-21T12:51:00.000000Z"),
+           _legacy_row(db, kind, "2026-10-21T22:10:00.000000Z")}
+    _resweep(clock)
+    (survivor,) = _pending(db, SCENARIOS[kind]["prefix"])
+    assert survivor["subject"] == f"{kind}:alpha"
+    (superseded,) = ids - {survivor["id"]}
+    assert db.get_operator_queue_item(superseded)["disposition_reason"] == "superseded"
+
+    restarted = type(service)(poll_interval=0)
+    clock.advance(**_MIN)
+    await _poll(restarted, _OK)
+    assert _ended_by_platform(db, survivor["id"])
+    assert _pending(db, SCENARIOS[kind]["prefix"]) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", sorted(_RECOVERS))
+async def test_a_row_left_pending_after_its_recovery_ends_on_the_next_recovering_poll(
+        kind, service, seed_agent, db, clock, pa):
+    """A row that already carries its subject (filed by the seam, or stamped by
+    the sweep on an earlier upgrade) and outlived its recovery: the stored
+    state is already recovered, the process is fresh, and the first reading
+    that proves the recovery ends it."""
+    seed_agent()
+    await _poll(service, _RECOVERS[kind])
+    assert pa.observe("alpha", kind, "alpha", title="t", question="q") == pa.OBSERVED_CREATED
+    (row,) = _pending(db, SCENARIOS[kind]["prefix"])
+
+    restarted = type(service)(poll_interval=0)
+    clock.advance(**_MIN)
+    await _poll(restarted, _RECOVERS[kind])
+    assert _ended_by_platform(db, row["id"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", sorted(_RECOVERS))
+async def test_a_lost_clear_is_retried_on_the_next_recovering_poll(
+        kind, service, seed_agent, db, clock, monkeypatch):
+    """The recovery poll's lookup fails (a database fault); the row stays and
+    nothing is remembered, so the next recovering poll ends it, not the 30-day
+    lifetime."""
+    sc = SCENARIOS[kind]
+    seed_agent()
+    await _raise(service, clock, sc)
+    (row,) = _pending(db, sc["prefix"])
+    fail = {"on": True}
+    _count_lookups(db, monkeypatch, fail)
+    clock.advance(**_MIN)
+    await _poll(service, _RECOVERS[kind])
+    assert db.get_operator_queue_item(row["id"])["status"] == "pending"
+
+    fail["on"] = False
+    clock.advance(**_MIN)
+    await _poll(service, _RECOVERS[kind])
+    assert _ended_by_platform(db, row["id"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", sorted(_RECOVERS))
+async def test_a_failed_ending_write_is_retried(kind, service, seed_agent, db, clock, monkeypatch):
+    """The lookup finds the row and the ending write fails: no "no row here" is
+    remembered, so the next recovering poll ends it."""
+    from services import ask_service
+    sc = SCENARIOS[kind]
+    seed_agent()
+    await _raise(service, clock, sc)
+    (row,) = _pending(db, sc["prefix"])
+    real, fail = ask_service.clear_platform, {"on": True}
+
+    def clear_platform(*args, **kwargs):
+        if fail["on"]:
+            raise RuntimeError("the database went away mid-write")
+        return real(*args, **kwargs)
+    monkeypatch.setattr(ask_service, "clear_platform", clear_platform)
+    clock.advance(**_MIN)
+    await _poll(service, _RECOVERS[kind])
+    assert db.get_operator_queue_item(row["id"])["status"] == "pending"
+
+    fail["on"] = False
+    clock.advance(**_MIN)
+    await _poll(service, _RECOVERS[kind])
+    assert _ended_by_platform(db, row["id"])
+
+
+_NO_EVIDENCE = [
+    # The agent server's default for an unreadable sync-state.json, and the
+    # first failure of a new streak: neither is a success.
+    ("sync_failing", "never_cycle", _payload(status="never")),
+    ("sync_failing", "new_streak", _payload(status="failed", error="boom")),
+    # An uncomputable tuple keeps the episode clock and proves nothing.
+    ("sync_diverged", "unknown_tuple", _payload(ahead=None, behind=None)),
+    ("sync_diverged", "garbage_tuple", _payload(ahead="lots", behind=None)),
+    # No measurement, or one the boundary rejects, keeps the stored size.
+    ("git_bloat_size", "size_absent", _payload()),
+    ("git_bloat_size", "size_garbage", _payload(git_dir_bytes="44 gigabytes")),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind, shape, payload", _NO_EVIDENCE,
+                         ids=[f"{k}-{s}" for k, s, _p in _NO_EVIDENCE])
+async def test_a_row_is_not_ended_without_evidence_of_recovery(
+        kind, shape, payload, service, seed_agent, db, clock, pa):
+    """A low stored value is not a recovery: with no stored state at all (a
+    counter of 0, no episode, no size) and a pending row, a reading that proves
+    nothing leaves the row. Control: the reading that proves it ends it."""
+    seed_agent()
+    assert pa.observe("alpha", kind, "alpha", title="t", question="q") == pa.OBSERVED_CREATED
+    (row,) = _pending(db, SCENARIOS[kind]["prefix"])
+    for _ in range(2):
+        clock.advance(**_MIN)
+        await _poll(service, payload)
+    assert db.get_operator_queue_item(row["id"])["status"] == "pending"
+
+    clock.advance(**_MIN)
+    await _poll(service, _RECOVERS[kind])
+    assert _ended_by_platform(db, row["id"])
+
+
+@pytest.mark.asyncio
+async def test_a_quiet_fleet_costs_one_lookup_per_kind_every_six_hours(
+        service, seed_agent, db, clock, monkeypatch, pa):
+    """The fresh-install shape: an agent that syncs cleanly and has no row.
+    Each kind is looked up once, then trusted for ALERT_REFRESH_SECONDS: no
+    lookup on the polls in between, one more each once 6 hours have passed,
+    and nothing is ever filed."""
+    seed_agent()
+    lookups = _count_lookups(db, monkeypatch)
+    healthy = _payload(git_dir_bytes=_SMALL)
+    subjects = sorted(f"{k}:alpha" for k in _RECOVERS)
+    await _poll(service, healthy)
+    assert sorted(lookups) == subjects
+    for _ in range(11):  # every 30 minutes, to 5.5 hours
+        clock.advance(minutes=30)
+        await _poll(service, healthy)
+    assert sorted(lookups) == subjects
+    clock.advance(minutes=31)  # past 6 hours since the lookup
+    await _poll(service, healthy)
+    assert sorted(lookups) == sorted(subjects * 2)
+    assert db.list_operator_queue_items(agent_name="alpha", limit=1000) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["sync_failing", "git_bloat_size"])
+async def test_the_no_row_memo_is_dropped_when_the_condition_returns(
+        kind, service, seed_agent, db, clock, monkeypatch):
+    """Worker B remembers "no row" after a recovering lookup, then reads the
+    condition true itself and files the row. Worker A (a fail-open second
+    leader) reads the recovery and its clear is lost. B's next recovering poll
+    sees no falling edge, since A's poll already stored the recovery, so B
+    looks at once only because it dropped "no row" when the condition
+    returned. (A divergence row needs a 24-hour episode, longer than the memo
+    is trusted, so the 6-hour expiry already covers that kind.)"""
+    sc = SCENARIOS[kind]
+    seed_agent()
+    worker_b, worker_a = service, type(service)(poll_interval=0)
+    fail = {"on": False}
+    _count_lookups(db, monkeypatch, fail)
+    await _poll(worker_b, _RECOVERS[kind])  # looked up, nothing there: remembered
+    clock.advance(**_MIN)
+    await _raise(worker_b, clock, sc)
+    (row,) = _pending(db, sc["prefix"])
+    fail["on"] = True
+    clock.advance(**_MIN)
+    await _poll(worker_a, _RECOVERS[kind])  # A reads the recovery; its clear is lost
+    fail["on"] = False
+    clock.advance(**_MIN)
+    await _poll(worker_b, _RECOVERS[kind])
+    assert _ended_by_platform(db, row["id"])
+
+
+@pytest.mark.asyncio
+async def test_a_crossing_another_worker_saw_ends_at_once(service, seed_agent, db, clock):
+    """Worker B remembers "no row"; worker A (a fail-open second leader) sees
+    the failures and files the row. B's next poll reads the stored counter
+    fall from 3, so it looks the row up whatever it remembered."""
+    seed_agent()
+    worker_b, worker_a = service, type(service)(poll_interval=0)
+    await _poll(worker_b, _OK)
+    await _raise(worker_a, clock, SCENARIOS["sync_failing"])
+    (row,) = _pending(db, "sync-failing-")
+    clock.advance(**_MIN)
+    await _poll(worker_b, _OK)
+    assert _ended_by_platform(db, row["id"])
+
+
+async def _a_files_and_loses_its_clear(worker_a, db, clock, fail):
+    """Worker A raises sync_failing, and its recovery poll's clear is lost."""
+    await _raise(worker_a, clock, SCENARIOS["sync_failing"])
+    (row,) = _pending(db, "sync-failing-")
+    fail["on"] = True
+    clock.advance(**_MIN)
+    await _poll(worker_a, _OK)
+    fail["on"] = False
+    assert db.get_sync_state("alpha")["consecutive_failures"] == 0
+    return row
+
+
+@pytest.mark.asyncio
+async def test_a_leader_hand_off_does_not_trust_a_stale_no_row_memo(
+        service, seed_agent, db, clock, monkeypatch):
+    """B remembers "no row" and loses the lease; A files the row and its clear
+    is lost; B takes the lease back. What B remembered from before the hand-off
+    is not trusted, so B's first recovering poll looks and ends the row."""
+    seed_agent()
+    worker_b, worker_a = service, type(service)(poll_interval=0)
+    fail = {"on": False}
+    _count_lookups(db, monkeypatch, fail)
+    await _poll(worker_b, _OK)
+    monkeypatch.setattr(worker_b, "_try_acquire_leadership", lambda: False)
+    await _poll(worker_b, _OK)  # not the leader: polls nothing
+    row = await _a_files_and_loses_its_clear(worker_a, db, clock, fail)
+
+    monkeypatch.setattr(worker_b, "_try_acquire_leadership", lambda: True)
+    clock.advance(**_MIN)
+    await _poll(worker_b, _OK)
+    assert _ended_by_platform(db, row["id"])
+
+
+@pytest.mark.asyncio
+async def test_a_row_another_worker_filed_is_found_within_six_hours(
+        service, seed_agent, db, clock, monkeypatch):
+    """Two fail-open leaders: B remembers "no row"; A files the row, its clear
+    is lost, and A stops. B saw neither the condition nor a hand-off, so it
+    trusts its memo until ALERT_REFRESH_SECONDS have passed, then looks again
+    and ends the row, hours after the recovery rather than 30 days."""
+    seed_agent()
+    worker_b, worker_a = service, type(service)(poll_interval=0)
+    fail = {"on": False}
+    _count_lookups(db, monkeypatch, fail)
+    await _poll(worker_b, _OK)
+    remembered_at = clock.now
+    row = await _a_files_and_loses_its_clear(worker_a, db, clock, fail)
+
+    while clock.now + timedelta(minutes=30) < remembered_at + timedelta(hours=5, minutes=55):
+        clock.advance(minutes=30)
+        await _poll(worker_b, _OK)  # inside the 6 hours: the memo stands
+        assert db.get_operator_queue_item(row["id"])["status"] == "pending"
+    assert clock.now > remembered_at + timedelta(hours=5)
+    clock.now = remembered_at + timedelta(hours=6, minutes=1)
+    await _poll(worker_b, _OK)
+    assert _ended_by_platform(db, row["id"])
