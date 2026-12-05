@@ -35,7 +35,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import _ent695_world as W  # noqa: E402
 from database import db  # noqa: E402
-from services import run_limits, system_service  # noqa: E402
+from services import system_service  # noqa: E402
+from utils import run_limits  # noqa: E402
 
 pytestmark = pytest.mark.unit
 

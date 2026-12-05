@@ -61,7 +61,7 @@ from services.github_service import GitHubService, GitHubError, github_error_wor
 from services.agent_auth import derive_agent_token
 from utils.helpers import parse_iso_timestamp, sanitize_agent_name, to_utc_iso, utc_now_iso
 from utils.safe_yaml import HardenedYamlError, load_template_yaml
-from services import run_limits as run_limits_policy  # trinity-enterprise#1512
+from utils import run_limits as run_limits_policy  # trinity-enterprise#1512
 from utils import avatar_paths
 from utils.log_masking import masked_traceback
 from .fork_to_own import (
@@ -3207,7 +3207,7 @@ def _template_run_limits(metadata) -> Optional[dict]:
     the guardrails route's bounds. A bad one refuses the create with its
     named code: an agent built without the limits its template declares
     would run with the wrong ones and nobody would know."""
-    from services import run_limits
+    from utils import run_limits
     if not isinstance(metadata, dict):
         return None
     try:
@@ -4724,7 +4724,7 @@ async def create_agent_internal(
                 declared_model=tr.declared_model,
             )
             if config.run_limits:
-                _store_declared_run_limits(config.name, config.run_limits)
+                await asyncio.to_thread(_store_declared_run_limits, config.name, config.run_limits)
             # Nothing is assigned to an ephemeral agent, so the fence is not
             # run for one: it would leave a capability audit row for a
             # capability that was neither used nor refused.

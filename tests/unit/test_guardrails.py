@@ -129,10 +129,10 @@ def validator():
     start = src.index("_GUARDRAILS_NUMBER_BOUNDS")
     end = src.index('@router.get("/{agent_name}/guardrails")')
     snippet = src[start:end]
-    # trinity-enterprise#1512: the bounds live in services/run_limits.py (pure,
+    # trinity-enterprise#1512: the bounds live in utils/run_limits.py (pure,
     # no imports), loaded by file path like the snippet itself.
     spec = importlib.util.spec_from_file_location(
-        "_run_limits_for_test", REPO_ROOT / "src" / "backend" / "services" / "run_limits.py")
+        "_run_limits_for_test", REPO_ROOT / "src" / "backend" / "utils" / "run_limits.py")
     run_limits = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(run_limits)
     ns: dict = {"HTTPException": _StubHTTPException, "_RUN_LIMIT_BOUNDS": run_limits.BOUNDS}

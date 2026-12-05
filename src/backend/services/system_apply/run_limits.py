@@ -3,7 +3,7 @@ time limit (trinity-enterprise#1512).
 
 A declared limit is written only while the stored one is unset or still holds
 the value a template or manifest wrote — the `run_limits_declared` record kept
-beside the limits (`services/run_limits.py`). A person's Settings save or
+beside the limits (`utils/run_limits.py`). A person's Settings save or
 `PUT /guardrails` drops that record, so a limit set by hand is reported
 (`run_limit_set_by_hand`) and never overwritten.
 
@@ -30,7 +30,7 @@ from __future__ import annotations
 from typing import Dict, List, Optional, Tuple
 
 from database import db
-from services import run_limits as policy
+from utils import run_limits as policy
 
 STEP = "run_limits"
 OP_KIND = "run_limits"

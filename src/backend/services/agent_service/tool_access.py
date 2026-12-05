@@ -270,7 +270,7 @@ def apply_run_limits_put(agent_name: str, limits: dict) -> dict:
     """`PUT /run-limits` (trinity-enterprise#1512) — write the validated run
     limits over the stored row, keeping every other guardrail and the
     tool-access profile. Returns what was stored."""
-    from services import run_limits
+    from utils import run_limits
     row = _row_or_404(agent_name)
     merged = run_limits.stored_with_set(row["guardrails"], limits)
     ok = db.write_tool_access_row(

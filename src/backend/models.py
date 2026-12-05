@@ -259,7 +259,7 @@ class AgentConfig(BaseModel):
     @field_validator("run_limits", mode="before")
     @classmethod
     def _validate_run_limits(cls, v):
-        from services import run_limits
+        from utils import run_limits
         return run_limits.parse(v, "Agent")
 
 
@@ -1396,7 +1396,7 @@ class SystemAgentConfig(BaseModel):
     # for nothing — the agent reading the manifest asks for each missing one.
     credentials: Optional[List[str]] = None
     # trinity-enterprise#1512: turns for a task, turns for a chat, time limit
-    # (`services/run_limits.py` bounds). None → the platform default.
+    # (`utils/run_limits.py` bounds). None → the platform default.
     run_limits: Optional[Dict[str, int]] = None
 
 

@@ -276,7 +276,7 @@ def parse_manifest(yaml_str: str) -> SystemManifest:
 
         # trinity-enterprise#1512: refused by name (field and bounds), the
         # same bounds the guardrails route enforces.
-        from services import run_limits as _run_limits
+        from utils import run_limits as _run_limits
         member_run_limits = _run_limits.parse(
             agent_config.get("run_limits"), f"Agent '{agent_name}'")
 

@@ -2,7 +2,7 @@
 
 A `run_limits:` block (`max_turns_task`, `max_turns_chat`,
 `execution_timeout_sec`) may be declared on a manifest member. One validator
-(`services.run_limits`) holds the bounds the guardrails route enforces, so the
+(`utils.run_limits`) holds the bounds the guardrails route enforces, so the
 route and the manifest can never disagree. A value outside the bounds refuses
 the build with a reason that names the member, the field and the range.
 """
@@ -21,7 +21,8 @@ sys.path.insert(0, _BACKEND_STR)
 
 pytest.importorskip("docker", reason="backend venv required (system_service chain)")
 
-from services import run_limits, system_service  # noqa: E402
+from services import system_service  # noqa: E402
+from utils import run_limits  # noqa: E402
 
 
 def _manifest(block: str) -> str:

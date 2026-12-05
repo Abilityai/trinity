@@ -45,7 +45,7 @@ import dependencies  # noqa: E402
 import routers.agent_config as _CFG  # noqa: E402
 from database import db  # noqa: E402
 from db_models import UserCreate  # noqa: E402
-from services import run_limits  # noqa: E402
+from utils import run_limits  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
