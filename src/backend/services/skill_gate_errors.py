@@ -14,11 +14,13 @@ APPROVAL_PENDING_CODE = "approval_pending"
 
 # How the requester will learn the outcome (trinity#3233): a platform task to a
 # requesting agent, an Inbox notice to a person, lines in the room it was asked
-# in (trinity#4549), or nothing at all. Decided by
+# in (trinity#4549), posts in the Slack/Telegram chat it was asked in that
+# accepts them (trinity#4977), or nothing at all. Decided by
 # `skill_gate_service.outcome_delivery`, the one rule `_notify` also follows.
 OUTCOME_DELIVERY_AGENT_TASK = "agent_task"
 OUTCOME_DELIVERY_INBOX = "inbox"
 OUTCOME_DELIVERY_ROOM = "room"
+OUTCOME_DELIVERY_CHANNEL = "channel"
 OUTCOME_DELIVERY_NONE = "none"
 
 
@@ -41,7 +43,8 @@ class SkillApprovalRequired(SkillGateError):
     def __init__(self, *, request_id: str, agent_name: str, skills: List[str],
                  approver_role: str, expires_at: Optional[str],
                  outcome_delivery: str = OUTCOME_DELIVERY_NONE,
-                 approver_label: Optional[str] = None):
+                 approver_label: Optional[str] = None,
+                 chat_unreachable: bool = False):
         self.request_id = request_id
         self.agent_name = agent_name
         self.skills = list(skills)
@@ -53,6 +56,9 @@ class SkillApprovalRequired(SkillGateError):
         self.expires_at = expires_at
         # Defaults to "none": an answer that does not know never promises.
         self.outcome_delivery = outcome_delivery
+        # trinity#4977: asked in a Slack/Telegram chat that does not accept the
+        # agent's posts now — "none", said as why.
+        self.chat_unreachable = chat_unreachable
         # trinity#3526: the chat session a Chat-tab sender's held request was
         # saved to, set by the entry that saved it. Left out of the body when unset.
         self.chat_session_id: Optional[str] = None
@@ -70,9 +76,21 @@ class SkillApprovalRequired(SkillGateError):
         # has none is told so, and where the outcome will show (trinity#3233).
         text = (f"Not run: {names} on {self.agent_name} needs approval before it "
                 f"can run. Request {self.request_id} is waiting for a decision.")
-        if self.outcome_delivery == OUTCOME_DELIVERY_NONE:
+        if self.outcome_delivery == OUTCOME_DELIVERY_NONE and self.chat_unreachable:
+            # trinity#4977: the chat's consent is read again later, and a run's
+            # reply follows it, so this says what is true now and why.
+            text += (" Nothing will be posted here when it is decided, because this chat "
+                     f"does not accept messages from {self.agent_name} now: if it is "
+                     f"approved, it runs as a new execution on {self.agent_name}; if not, "
+                     "nothing runs.")
+        elif self.outcome_delivery == OUTCOME_DELIVERY_NONE:
             text += (" Nothing will be sent back when it is decided: if it is approved, "
                      f"it runs as a new execution on {self.agent_name}; if not, nothing runs.")
+        elif self.outcome_delivery == OUTCOME_DELIVERY_CHANNEL:
+            # trinity#4977: both are posted only while the chat still accepts them.
+            text += (" The decision will be posted here, and if it is approved, "
+                     f"{self.agent_name}'s reply will be posted here when it finishes, as "
+                     f"long as this chat still accepts messages from {self.agent_name}.")
         elif self.outcome_delivery == OUTCOME_DELIVERY_ROOM:
             # trinity#4549: read by everyone in the room, where both arrive.
             text += (" The decision will be posted here, and if it is approved, "
