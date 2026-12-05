@@ -10772,6 +10772,30 @@
         "execution"
       ],
       "description": "trinity-enterprise#1480: terminate ends a scheduled run waiting on its retry (pending_retry with retry_scheduled_at set) itself, without the agent, so a stopped agent's waiting retry can be ended; the row reads cancelled with retry_scheduled_at cleared. A retry the scheduler already took is left alone, another agent's is the uniform 404. The scheduler re-reads the failed row when the retry trigger fires and runs nothing for a row no longer pending_retry. Removing the service arm or the scheduler check turns a test red."
+    },
+    {
+      "file": "unit/test_ent1401_schedule_email_offer.py",
+      "feature": "trinity-enterprise#1401",
+      "added": "2026-12-05",
+      "categories": [
+        "unit",
+        "backend",
+        "schedules",
+        "email"
+      ],
+      "description": "trinity-enterprise#1401: every schedule read carries can_email_results, true for a person at the owner tier (a JWT or the person's own user key) with an address on an instance that can deliver, false for a shared person, the agent key, an account with no address and an instance that cannot deliver (the real can_deliver on the console provider included), on list, get, create and a response built outside a handler; turning result mail on where nothing can be delivered is a 422 email_unavailable that sends, stores and audits nothing; the read is true exactly when the turn-on is accepted; a schedule already emailed still reads emailed and can always be stopped; a stopped one can be turned on again and that clears why it stopped; a delivery check that raises reads false and is the same email_unavailable refusal, never a 500; neither the read nor the turn-on asks can_deliver on the event loop. Dropping the refusal or the response field turns tests red."
+    },
+    {
+      "file": "../src/frontend/tests/unit/schedulesPanelEmailStart1401.mount.spec.js",
+      "feature": "trinity-enterprise#1401",
+      "added": "2026-12-05",
+      "categories": [
+        "frontend",
+        "unit",
+        "schedules",
+        "email"
+      ],
+      "description": "The Schedules tab, mounted: a schedule that is not emailed offers 'Email each result to me' exactly when the server says can_email_results, naming the viewer's own address before it is pressed; it posts { enabled: true } to the email-me route and the row says it is on only after the list is read again (never by a local flip, even while that read is held); a refusal shows its own sentence and changes nothing; the control is busy while sending and a second press posts nothing; the server's own sentence shows after a switch; a failed re-read keeps the last read; a switch still sending when the agent changes leaves nothing on the next agent; after Stop emailing the start control is back and the switch's sentence is gone; a schedule emailed to someone else keeps Stop only."
     }
   ]
 }

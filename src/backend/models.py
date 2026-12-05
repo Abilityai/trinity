@@ -4877,6 +4877,14 @@ class ScheduleResponse(BaseModel):
     # schedule card: a dropped mail is never silent.
     email_results_error: Optional[str] = None
     email_results_error_at: Optional[str] = None
+    # abilityai/trinity-enterprise#1401: whether THIS caller may try to turn
+    # result mail on for themselves here: a person at the owner tier, with an
+    # address, on an instance that can deliver (`schedule_result_email.can_start`,
+    # the rule the email-me route refuses by). An affordance, never authorization,
+    # and not a promise: the send can still be refused, and the route checks
+    # everything again. Never an address. Defaults False, like the other
+    # `can_*` fields: a response built without it offers nothing.
+    can_email_results: bool = False
     # ent#875: whether THIS caller may mint, rotate, revoke or read the schedule's
     # webhook (its creator, the agent owner, an admin). Computed server-side by
     # both checks the webhook routes enforce — the principal rule (a person, or an
