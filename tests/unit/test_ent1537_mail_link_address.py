@@ -110,3 +110,34 @@ class TestKnownAddress:
 
         instance_address.register_address_resolver(resolve, boom)
         assert instance_address.known_address() is None
+
+
+class TestHardeningStatus:
+    """#1537 item 3: the hardening status describes the address that answers, never a closed one."""
+
+    def _svc(self, monkeypatch, rows):
+        from services import settings_service as m
+
+        svc = m.SettingsService()
+        monkeypatch.setattr(svc, "get_setting", lambda key, default=None: rows.get(key, default))
+        return svc
+
+    def test_an_open_instance_is_described_by_its_public_address(self, sent, monkeypatch):
+        svc = self._svc(monkeypatch, {"public_chat_url": "http://203.0.113.5"})
+        assert svc.get_install_tls_posture() == "http"
+
+    def test_a_private_instance_is_described_by_the_address_that_answers(self, sent, monkeypatch):
+        svc = self._svc(monkeypatch, {"public_chat_url": "http://203.0.113.5"})
+        _register(TAILNET)
+        assert svc.get_install_tls_posture() == "https-domain"
+
+    def test_a_raising_reader_falls_back_to_the_configured_address(self, sent, monkeypatch):
+        def boom():
+            raise RuntimeError("x")
+
+        async def resolve():
+            return None
+
+        instance_address.register_address_resolver(resolve, boom)
+        svc = self._svc(monkeypatch, {"public_chat_url": "http://203.0.113.5"})
+        assert svc.get_install_tls_posture() == "http"
