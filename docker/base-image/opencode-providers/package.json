@@ -6,6 +6,7 @@
   "dependencies": {
     "@ai-sdk/anthropic": "3.0.143",
     "@ai-sdk/openai": "3.0.144",
-    "@ai-sdk/openai-compatible": "2.0.94"
+    "@ai-sdk/openai-compatible": "2.0.94",
+    "@opencode-ai/plugin": "1.18.32"
   }
 }
