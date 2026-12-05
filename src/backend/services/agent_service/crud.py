@@ -4579,7 +4579,15 @@ async def create_agent_internal(
             "declared ones need the guardrails route's gate (a person, or an agent "
             "holding agents.manage)", config.name)
         _declared_limits = {}
-    config.run_limits = _declared_limits or None
+    # Operator ruling 2026-12-05: a declared turn limit below the platform
+    # default is raised to it (never refused: a refused build blocks the
+    # client), and the create answer says so. Every create — a template, a
+    # manifest member, a caller's body — passes this one funnel.
+    _limits_raised = run_limits_policy.raised(_declared_limits)
+    if _limits_raised:
+        logger.info("run_limit_raised_to_default: %s — %s", config.name,
+                    run_limits_policy.raised_listing(_limits_raised))
+    config.run_limits = run_limits_policy.floored(_declared_limits) or None
 
     env_vars, auto_assigned_subscription_id = _build_env_vars(
         config, agent_mcp_key, trinity_mcp_url, tr
@@ -4706,6 +4714,7 @@ async def create_agent_internal(
             # Set after the broadcast on purpose: /ws is unfiltered (#918) and the
             # reason names the repo, so it rides the create response only.
             agent_status.git_mode = tr.git_mode_decision
+            agent_status.run_limits_raised = _limits_raised or None  # ent#1512
             _register_agent(
                 config,
                 current_user,

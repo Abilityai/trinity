@@ -13,7 +13,7 @@ refusal (a manifest's parse error, a route's 400).
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 BOUNDS: Dict[str, tuple] = {
     "max_turns_task": (1, 500),
@@ -26,7 +26,8 @@ FIELDS = tuple(BOUNDS)
 class RunLimitsError(ValueError):
     """A declared `run_limits:` block the platform cannot apply. `code` is
     one of `run_limits_invalid`, `run_limits_unknown_field`,
-    `run_limits_out_of_range`."""
+    `run_limits_out_of_range`. A turn limit below the default is not an
+    error: it is raised (`floored`)."""
 
     def __init__(self, code: str, message: str):
         super().__init__(f"{code}: {message}")
@@ -101,6 +102,36 @@ DEFAULTS: Dict[str, int] = {
     "max_turns_chat": 200,
     "execution_timeout_sec": 1800,
 }
+# The floor (operator ruling 2026-12-05): nothing #1512 adds — a template's
+# or manifest's `run_limits:`, `apply_system`, `PUT /run-limits` (the MCP tool
+# and the assistant) — ever sets a turn limit below the platform default. A
+# declared value below it is RAISED to it, never refused: a refused build
+# blocks the client, the pain the ruling names. Each path reports the raise.
+# `PUT /guardrails`, a person's own hand-set route, keeps `BOUNDS` (1–500).
+TURN_FIELDS = ("max_turns_task", "max_turns_chat")
+FLOOR: Dict[str, int] = {f: DEFAULTS[f] for f in TURN_FIELDS}
+RAISED_CODE = "run_limit_raised_to_default"
+
+
+def raised(limits: Optional[Dict[str, int]]) -> List[Dict[str, Any]]:
+    """Each turn limit in `limits` below the floor: field, declared, applied."""
+    return [{"field": f, "declared": limits[f], "applied": FLOOR[f]}
+            for f in TURN_FIELDS
+            if limits and limits.get(f) is not None and limits[f] < FLOOR[f]]
+
+
+def floored(limits: Optional[Dict[str, int]]) -> Optional[Dict[str, int]]:
+    """`limits` with every turn limit raised to at least the floor."""
+    if limits is None:
+        return None
+    return {k: (max(v, FLOOR[k]) if k in FLOOR else v) for k, v in limits.items()}
+
+
+def raised_listing(items: List[Dict[str, Any]]) -> str:
+    """`max_turns_task 120 → 200, …` for a warning or a reply."""
+    return ", ".join(f"{r['field']} {r['declared']} → {r['applied']}" for r in items)
+
+
 # Runtimes that stop a run at its turn limit. Gemini CLI and Codex exec have
 # no turn cap, so their turn limits are stored but never enforced; the time
 # limit is enforced on every runtime.
@@ -139,3 +170,37 @@ def view(stored: Optional[dict], runtime: Optional[str]) -> dict:
         "turn_limit_enforced": enforced,
         "note": note,
     }
+
+
+# ---------------------------------------------------------------------------
+# Setting the limits alone (`PUT /api/agents/{name}/run-limits`, the MCP
+# `set_agent_run_limits` tool). `PUT /guardrails` replaces the whole override
+# set; this path writes the three limit fields and nothing else.
+# ---------------------------------------------------------------------------
+
+def parse_set(body: Any, where: str) -> Dict[str, int]:
+    """A set request: at least one limit, each in `BOUNDS`. The caller then
+    applies `floored` (a turn limit below the default is raised, and said);
+    the time limit may be shortened."""
+    limits = parse(body, where)
+    if not limits:
+        raise RunLimitsError(
+            "run_limits_invalid",
+            f"{where}: name at least one of {', '.join(FIELDS)}")
+    return limits
+
+
+def stored_with_set(stored: Optional[dict], limits: Dict[str, int]) -> dict:
+    """`guardrails_config` after a person (or a granted agent) sets `limits`:
+    every other key kept, and the declared record dropped for the fields
+    written, so they read `set_by_hand` and `apply_system` leaves them alone."""
+    out = dict(stored) if isinstance(stored, dict) else {}
+    out.update(limits)
+    record = out.get(DECLARED_KEY)
+    if isinstance(record, dict):
+        record = {k: v for k, v in record.items() if k not in limits}
+        if record:
+            out[DECLARED_KEY] = record
+        else:
+            out.pop(DECLARED_KEY)
+    return out

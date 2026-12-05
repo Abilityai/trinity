@@ -2374,8 +2374,34 @@ async def test_ent1512_caller_limits_win_field_by_field(crud_env, monkeypatch):
     crud, ctx = crud_env
     _template_root_with(monkeypatch, crud, _TEMPLATE_LIMITS)
     await crud.create_agent_internal(
-        _local_config("rl-over", run_limits={"max_turns_task": 50}), _person(), None)
-    assert _baked_guardrails(ctx) == {"max_turns_task": 50, "execution_timeout_sec": 7200}
+        _local_config("rl-over", run_limits={"max_turns_task": 300}), _person(), None)
+    assert _baked_guardrails(ctx) == {"max_turns_task": 300, "execution_timeout_sec": 7200}
+
+
+@pytest.mark.asyncio
+async def test_ent1512_caller_turn_limit_below_the_default_is_raised_and_said(crud_env):
+    """Operator ruling 2026-12-05: a create never sets a turn limit below 200."""
+    crud, ctx = crud_env
+    status = await crud.create_agent_internal(
+        _local_config("rl-low", run_limits={"max_turns_task": 50}), _person(), None)
+    assert _baked_guardrails(ctx) == {"max_turns_task": 200}
+    stored = _stored_guardrails(ctx)
+    assert stored["max_turns_task"] == 200
+    assert stored["run_limits_declared"] == {"max_turns_task": 200}
+    assert status.run_limits_raised == [
+        {"field": "max_turns_task", "declared": 50, "applied": 200}]
+
+
+@pytest.mark.asyncio
+async def test_ent1512_template_turn_limit_below_the_default_is_raised_and_said(
+        crud_env, monkeypatch):
+    crud, ctx = crud_env
+    _template_root_with(monkeypatch, crud, "run_limits:\n  max_turns_chat: 40\n")
+    status = await crud.create_agent_internal(_local_config("rl-tlow"), _person(), None)
+    assert _baked_guardrails(ctx) == {"max_turns_chat": 200}
+    assert _stored_guardrails(ctx)["max_turns_chat"] == 200
+    assert status.run_limits_raised == [
+        {"field": "max_turns_chat", "declared": 40, "applied": 200}]
 
 
 @pytest.mark.asyncio

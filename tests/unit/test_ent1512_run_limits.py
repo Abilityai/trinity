@@ -100,3 +100,41 @@ class TestOneSetOfBounds:
         for field, (lo, hi) in run_limits.BOUNDS.items():
             assert re.search(
                 rf'_sanitise_number\(\s*override\["{field}"\],\s*{lo},\s*{hi}\s*\)', src), field
+
+
+class TestTheFloor:
+    """Operator ruling 2026-12-05: nothing #1512 adds ever sets a turn limit
+    below the platform default. A declared value below it is RAISED to it
+    (and the raise is reported by each path), never refused: a refused build
+    blocks the client, which is the pain the ruling names."""
+
+    def test_a_turn_limit_below_the_default_is_raised_to_it(self):
+        got = run_limits.floored({"max_turns_task": 120, "max_turns_chat": 1,
+                                  "execution_timeout_sec": 600})
+        assert got == {"max_turns_task": 200, "max_turns_chat": 200,
+                       "execution_timeout_sec": 600}
+
+    def test_the_raise_is_named_field_by_field(self):
+        assert run_limits.raised({"max_turns_task": 120, "max_turns_chat": 250}) == [
+            {"field": "max_turns_task", "declared": 120, "applied": 200}]
+
+    @pytest.mark.parametrize("v", [200, 201, 500])
+    def test_the_default_and_above_are_kept(self, v):
+        assert run_limits.floored({"max_turns_task": v}) == {"max_turns_task": v}
+        assert run_limits.raised({"max_turns_task": v}) == []
+
+    def test_a_shorter_time_limit_is_not_a_turn_limit(self):
+        assert run_limits.floored({"execution_timeout_sec": 60}) == {"execution_timeout_sec": 60}
+
+    def test_nothing_declared_stays_nothing(self):
+        assert run_limits.floored(None) is None
+        assert run_limits.raised(None) == []
+
+    def test_the_floor_is_the_agent_images_default(self):
+        for field in ("max_turns_task", "max_turns_chat"):
+            assert run_limits.FLOOR[field] == run_limits.DEFAULTS[field] == 200
+
+    def test_the_hand_set_route_keeps_its_own_range(self):
+        """PUT /guardrails is outside the ruling: it still takes 1–500."""
+        assert run_limits.BOUNDS["max_turns_task"] == (1, 500)
+        assert run_limits.BOUNDS["max_turns_chat"] == (1, 500)
