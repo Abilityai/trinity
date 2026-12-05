@@ -553,7 +553,7 @@ async def _preview_member_names(
     """#4889: each member name as the real create will see it. A refused name
     is appended to `preview_failed` with create's own sentence; a deleted
     agent's name the caller will take back is returned as a warning."""
-    from services.agent_service import name_claims
+    from services.agent_service import crud, name_claims
 
     warnings: List[str] = []
     for short_name, final_name in agent_names.items():
@@ -576,6 +576,27 @@ async def _preview_member_names(
                 reason=claim.message, status_code=409))
         elif claim.reusable:
             warnings.append(f"{final_name}: {claim.message}")
+        else:
+            # #4918: create refuses a leftover volume through this function
+            # (#1667, #4889), as apply's snapshot already asks. A reused
+            # deleted name is not probed: its volumes move to the archive
+            # name before create looks.
+            try:
+                refusal = await crud.create_volume_refusal(final_name)
+            except Exception as e:  # noqa: BLE001 — unknown is never "free"
+                logger.warning("[#4918] volume check for %s failed: %s", final_name, e)
+                preview_failed.append(SystemDeployFailure(
+                    name=final_name, short_name=short_name,
+                    template=manifest.agents[short_name].template or "",
+                    reason=("Could not check whether the name has a leftover data volume "
+                            f"({type(e).__name__} — details in backend logs). Retry."),
+                    status_code=503))
+                continue
+            if refusal is not None:
+                preview_failed.append(SystemDeployFailure(
+                    name=final_name, short_name=short_name,
+                    template=manifest.agents[short_name].template or "",
+                    reason=refusal.detail, status_code=409))
     return warnings
 
 

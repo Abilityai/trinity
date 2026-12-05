@@ -539,6 +539,47 @@ class TestDryRuns:
         assert res.status == "invalid"
         assert "former name of agent" in res.failed[0].reason
 
+    def test_4918_deploy_preview_refuses_a_leftover_workspace_volume(self, world):
+        """#4918: a free name with a leftover `agent-<name>-workspace` (#1667):
+        create answers 409, so the preview is `invalid` with the same text."""
+        world.docker.volumes.add(f"agent-{NAME}-workspace")
+        res = _deploy_preview(world)
+        assert res.status == "invalid"
+        (failed,) = res.failed
+        assert (failed.name, failed.status_code) == (NAME, 409)
+        assert failed.reason == crud.leftover_workspace_volume_detail(NAME)
+
+    def test_4918_deploy_preview_refuses_a_leftover_shared_volume_as_create_does(
+            self, world, monkeypatch):
+        world.volumes.add(f"agent-{NAME}-shared", platform="agent-shared", base=NAME)
+        monkeypatch.setattr(crud, "docker_client", object())
+        monkeypatch.setattr(crud, "volume_get", world.volumes.volume_get)
+        res = _deploy_preview(world)
+        assert res.status == "invalid"
+        (failed,) = res.failed
+        assert (failed.name, failed.status_code) == (NAME, 409)
+        with pytest.raises(HTTPException) as exc:
+            _create(world, monkeypatch, W.ALICE)
+        assert (exc.value.status_code, exc.value.detail) == (409, failed.reason)
+
+    def test_4918_deploy_preview_never_reads_an_unanswered_probe_as_free(self, world, monkeypatch):
+        async def broken(_name):
+            raise RuntimeError("daemon hiccup")
+
+        monkeypatch.setattr(crud, "docker_client", object())
+        monkeypatch.setattr(crud, "volume_get", broken)
+        res = _deploy_preview(world)
+        assert res.status == "invalid"
+        assert [(f.name, f.status_code) for f in res.failed] == [(NAME, 503)]
+
+    def test_4918_deploy_preview_does_not_probe_a_reused_deleted_name(self, world):
+        """A reused deleted name's volumes are the deleted agent's, moved to
+        its archive name before create probes — never a leftover."""
+        _deleted(world)
+        res = _deploy_preview(world)
+        assert res.status == "valid", res.failed
+        assert NAME not in world.docker.volume_probes
+
     def test_apply_plans_a_create_over_the_owners_deleted_name(self, world):
         _deleted(world)
         snap = world.snapshot(_manifest("api"))
