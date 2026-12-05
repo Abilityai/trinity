@@ -1061,6 +1061,38 @@ def _apply_git_env_from_db(
         env_vars.pop("TRINITY_GIT_BASE_URL", None)
 
 
+def _carried_forward_volumes(attrs: dict, public_mount_path: str) -> dict:
+    """The old container's mounts to keep on a recreate, as a `volumes` map.
+
+    Shared-folder and public mounts are skipped (re-added from current
+    settings). #4983's read-only subpath mounts are skipped too: they share the
+    workspace volume's name, so carrying one forward would overwrite the home
+    mount's entry and leave the agent without its workspace at /home/developer.
+    The tail re-adds them from the label.
+    """
+    skip = read_only_paths.subpath_targets(attrs)
+    volumes = {}
+    for m in (attrs or {}).get("Mounts", []) or []:
+        dest = m.get("Destination", "")
+        # Skip shared folder mounts - we'll add the correct ones
+        if dest == "/home/developer/shared-out" or dest.startswith("/home/developer/shared-in/"):
+            continue
+        # Skip public mount — re-added below based on current file_sharing_enabled flag.
+        if dest == public_mount_path:
+            continue
+        # #4983: a read-only subpath mount, re-applied from the label.
+        if dest in skip:
+            continue
+        # Keep other mounts
+        if m.get("Type") == "bind":
+            volumes[m.get("Source")] = {"bind": dest, "mode": "rw" if m.get("RW", True) else "ro"}
+        elif m.get("Type") == "volume":
+            vol_name = m.get("Name")
+            if vol_name:
+                volumes[vol_name] = {"bind": dest, "mode": "rw" if m.get("RW", True) else "ro"}
+    return volumes
+
+
 @agent_run_state.marks_starting  # #4891: never read as stopped mid-start
 async def recreate_container_with_updated_config(
     agent_name: str,
@@ -1397,24 +1429,7 @@ async def recreate_container_with_updated_config(
     # `_workspace_volume_name` (ownership row), never the current name.
 
     # Start with base volumes - get existing bind mounts
-    old_mounts = old_container.attrs.get("Mounts", [])
-    volumes = {}
-
-    for m in old_mounts:
-        dest = m.get("Destination", "")
-        # Skip shared folder mounts - we'll add the correct ones
-        if dest == "/home/developer/shared-out" or dest.startswith("/home/developer/shared-in/"):
-            continue
-        # Skip public mount — re-added below based on current file_sharing_enabled flag.
-        if dest == db.get_public_mount_path():
-            continue
-        # Keep other mounts
-        if m.get("Type") == "bind":
-            volumes[m.get("Source")] = {"bind": dest, "mode": "rw" if m.get("RW", True) else "ro"}
-        elif m.get("Type") == "volume":
-            vol_name = m.get("Name")
-            if vol_name:
-                volumes[vol_name] = {"bind": dest, "mode": "rw" if m.get("RW", True) else "ro"}
+    volumes = _carried_forward_volumes(old_container.attrs, db.get_public_mount_path())
 
     # #1854: caller-forced env, applied LAST so it wins over every derived rule
     # above (see the `env_overrides` note in this function's docstring). Keys are

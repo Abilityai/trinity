@@ -261,12 +261,80 @@ def _func(path: Path, name: str) -> str:
     raise AssertionError(name)
 
 
-def test_create_validates_the_template_declaration_before_side_effects():
-    # The create flow is not runnable without Docker; this pins that the parse
-    # sits next to _check_runtime, before the MCP key, volumes and container.
+def test_declared_read_only_paths_helper_parses_or_answers_400():
+    from fastapi import HTTPException
+    from services.agent_service import crud
+
+    assert crud._declared_read_only_paths({"read_only_paths": ["rules.yaml", "bin/"]}) == ["rules.yaml", "bin"]
+    assert crud._declared_read_only_paths({}) == []
+    assert crud._declared_read_only_paths(None) == []
+    with pytest.raises(HTTPException) as e:
+        crud._declared_read_only_paths({"read_only_paths": [".env"]})
+    assert e.value.status_code == 400 and "read_only_paths" in e.value.detail
+
+
+def test_every_resolver_branch_records_the_declaration():
+    # A `github:` create keeps its template.yaml in `source_metadata`, never in
+    # `template_data`; reading only `template_data` left github: agents with no
+    # label, so no recreate ever mounted anything.
+    body = _func(_CRUD, "_resolve_template")
+    gh = body.index('if config.template.startswith("github:")')
+    local = body.index('elif config.template.startswith("local:")')
+    gh_body, local_body = body[gh:local], body[local:]
+    i_decl = gh_body.index("tr.declared_read_only_paths = _declared_read_only_paths(source_metadata)")
+    # validated before the fork / git-config reservation, like the runtime
+    assert i_decl < gh_body.index("await _apply_fork_to_own(")
+    assert "tr.declared_read_only_paths = _declared_read_only_paths(tr.template_data)" in local_body
+    if "_snapshot_template" in gh_body:   # the copy-intent snapshot of a github: source
+        assert "tr.declared_read_only_paths = _declared_read_only_paths(_snapshot_template)" in gh_body
+
+
+def test_create_takes_the_declaration_from_the_resolver_before_side_effects():
     body = _func(_CRUD, "create_agent_internal") if "async def create_agent_internal" in _CRUD.read_text() else _CRUD.read_text()
-    i_parse = body.index("read_only_paths.parse(")
-    assert body.index("_check_runtime(config)") < i_parse < body.index("_mint_agent_mcp_key(")
+    i_set = body.index("config.read_only_paths = list(tr.declared_read_only_paths)")
+    assert i_set < body.index("_mint_agent_mcp_key(")
+    assert '(tr.template_data or {}).get("read_only_paths")' not in body
+
+
+def test_recreate_does_not_carry_subpath_mounts_forward():
+    from services.agent_service import lifecycle
+
+    ws = "agent-keeper-workspace"
+    attrs = {
+        "Mounts": [
+            {"Type": "volume", "Name": ws, "Destination": HOME, "RW": True},
+            # the read-only subpath mounts a previous create/recreate added
+            {"Type": "volume", "Name": ws, "Destination": HOME + "/rules.yaml", "RW": False},
+            {"Type": "volume", "Name": ws, "Destination": HOME + "/bin", "RW": False},
+            {"Type": "volume", "Name": "agent-keeper-public", "Destination": "/home/developer/public", "RW": True},
+            {"Type": "bind", "Source": "/srv/x", "Destination": "/opt/x", "RW": False},
+        ],
+        "HostConfig": {"Mounts": [
+            {"Type": "volume", "Source": ws, "Target": HOME + "/rules.yaml", "ReadOnly": True,
+             "VolumeOptions": {"NoCopy": True, "Subpath": "rules.yaml"}},
+            {"Type": "volume", "Source": ws, "Target": HOME + "/bin", "ReadOnly": True,
+             "VolumeOptions": {"NoCopy": True, "Subpath": "bin"}},
+        ]},
+        "Config": {"Labels": {rop.LABEL: rop.label_value(["rules.yaml", "bin"])}},
+    }
+    vols = lifecycle._carried_forward_volumes(attrs, "/home/developer/public")
+    assert vols == {ws: {"bind": HOME, "mode": "rw"}, "/srv/x": {"bind": "/opt/x", "mode": "ro"}}
+    assert rop.workspace_volume(vols) == ws
+
+
+def test_subpath_targets_reads_host_config_and_the_label():
+    attrs = {"HostConfig": {"Mounts": [
+        {"Target": HOME + "/a", "VolumeOptions": {"Subpath": "a"}},
+        {"Target": "/plain", "VolumeOptions": {}},
+        {"Target": "/none"},
+    ]}, "Config": {"Labels": {rop.LABEL: rop.label_value(["b"])}}}
+    assert rop.subpath_targets(attrs) == {HOME + "/a", HOME + "/b"}
+    assert rop.subpath_targets({}) == set()
+
+
+def test_recreate_builds_volumes_through_the_subpath_aware_helper():
+    body = _func(_LIFECYCLE, "recreate_container_with_updated_config")
+    assert "_carried_forward_volumes(old_container.attrs" in body
 
 
 def test_recovery_rebuild_reads_the_declaration_from_the_workspace_template():

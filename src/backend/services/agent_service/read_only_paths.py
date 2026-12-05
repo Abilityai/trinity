@@ -191,3 +191,20 @@ async def resolve_mounts(volumes: Mapping[str, Mapping[str, str]], paths: List[s
     if not volume:
         return []
     return build_mounts(volume, await existing_paths(volume, paths))
+
+
+def subpath_targets(attrs: Optional[Mapping]) -> set:
+    """The mount targets on an existing container that are read-only subpath
+    mounts added here. A recreate carries mounts forward from the old
+    container's `Mounts`, where a subpath mount looks like a second mount of
+    the workspace volume; carrying it forward would re-key the volume map onto
+    the protected path and drop the home mount. Read from `HostConfig.Mounts`
+    (`VolumeOptions.Subpath`) and, for safety, from the declaration label."""
+    attrs = attrs or {}
+    out = set()
+    for m in (attrs.get("HostConfig") or {}).get("Mounts") or []:
+        if ((m or {}).get("VolumeOptions") or {}).get("Subpath") and m.get("Target"):
+            out.add(m["Target"])
+    labels = (attrs.get("Config") or {}).get("Labels")
+    out.update(posixpath.join(HOME, p) for p in from_labels(labels))
+    return out

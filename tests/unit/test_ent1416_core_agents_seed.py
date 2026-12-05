@@ -400,7 +400,8 @@ class TestMemoryCeiling:
 
         async def resolve(config, user, allow_unforked_pull_only=False):
             config.resources = {"cpu": "2", "memory": "4g"}
-            return types.SimpleNamespace(template_data={}, github_template_path=None)
+            return types.SimpleNamespace(template_data={}, github_template_path=None,
+                                         declared_read_only_paths=[])
 
         async def no_leftover(config, adopt):
             return None
