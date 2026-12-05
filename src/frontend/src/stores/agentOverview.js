@@ -42,8 +42,10 @@ export const OVERVIEW_SOURCES = [
 const LIVE_SOURCES = ['live', 'recent', 'notifications', 'asks']
 
 // The week of hourly health buckets is read on open, not every tick: it is
-// re-read on a live tick only once its window ends this long ago, so an open
+// re-read on a live tick only once it was received this long ago, so an open
 // panel's "Now" stays current without a week-long scan every 30 s (#4686).
+// Aged by the browser's own clock at receipt, never against the server's
+// `window_end`: a browser clock minutes ahead would re-read on every tick.
 const HISTORY_STALE_MS = 10 * 60000
 
 const blank = () => ({ data: null, hasLoaded: false, error: null, window: null })
@@ -54,9 +56,13 @@ export const useAgentOverviewStore = defineStore('agentOverview', () => {
   const window = ref('7d')
   const sources = reactive(Object.fromEntries(OVERVIEW_SOURCES.map((k) => [k, blank()])))
 
+  // When the shown health week arrived, by this browser's clock.
+  let historyReceivedAt = 0
+
   function reset(name) {
     agent.value = name
     for (const key of OVERVIEW_SOURCES) sources[key] = blank()
+    historyReceivedAt = 0
   }
 
   const path = (name, rest) => `/api/agents/${encodeURIComponent(name)}${rest}`
@@ -86,6 +92,7 @@ export const useAgentOverviewStore = defineStore('agentOverview', () => {
   function commit(name, key, seq, data, win = null) {
     if (!current(name, key, seq)) return
     sources[key] = { data, hasLoaded: true, error: null, window: win }
+    if (key === 'history') historyReceivedAt = Date.now()
   }
 
   function fail(name, key, seq, error) {
@@ -153,8 +160,7 @@ export const useAgentOverviewStore = defineStore('agentOverview', () => {
   }
 
   function historyAged() {
-    const end = Date.parse(sources.history.data?.window_end || '')
-    return Number.isFinite(end) && Date.now() - end > HISTORY_STALE_MS
+    return !!sources.history.data && Date.now() - historyReceivedAt > HISTORY_STALE_MS
   }
 
   /** The cheap, frequent refresh while the tab is on screen. */

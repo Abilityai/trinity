@@ -482,9 +482,9 @@ describe('the week-long health strip (#4686)', () => {
   it('re-reads an aged week on a live tick and keeps the strip up while it does', async () => {
     vi.useFakeTimers()
     routes = activeAgent()
-    routes['/history/buckets'] = week({ end: Date.now() - 11 * 60000, fill: () => UP })
     const wrapper = await mountPanel()
     expect(drawn(wrapper)).toBe(28)
+    await vi.advanceTimersByTimeAsync(10 * 60000) // received 10 min ago: not yet aged
     expect(bucketReads()).toHaveLength(1)
 
     let land
@@ -499,6 +499,19 @@ describe('the week-long health strip (#4686)', () => {
       land?.()
       await flushPromises()
     }
+    expect(drawn(wrapper)).toBe(28)
+  })
+
+  it('a browser clock ahead of the server does not re-read the week on every tick', async () => {
+    vi.useFakeTimers()
+    routes = activeAgent()
+    // The server's clock is 15 minutes behind this browser's.
+    routes['/history/buckets'] = week({ end: Date.now() - 15 * 60000, fill: () => UP })
+    const wrapper = await mountPanel()
+    await vi.advanceTimersByTimeAsync(5 * 30000)
+    expect(bucketReads()).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(8 * 60000) // 10.5 min since it arrived
+    expect(bucketReads()).toHaveLength(2)
     expect(drawn(wrapper)).toBe(28)
   })
 

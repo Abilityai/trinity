@@ -341,6 +341,29 @@ describe('health blocks', () => {
     expect(out.blocks[27].title).toMatch(/100% reachable \(720 checks\)/)
   })
 
+  it('a window 28 does not divide gets blocks within an hour of each other', () => {
+    for (const hours of [167, 100, 30]) {
+      const out = healthBlocks(week({ hours, fill: () => UP }), { blocks: 28 })
+      expect(out.blocks).toHaveLength(28)
+      const sizes = out.blocks.map((b) => Number(b.title.match(/\((\d+) checks\)/)[1]) / 120)
+      expect(sizes.reduce((a, b) => a + b, 0)).toBe(hours + 1)
+      const inner = sizes.slice(1)
+      expect(Math.max(...inner) - Math.min(...inner)).toBeLessThanOrEqual(1)
+      expect(sizes[0]).toBeLessThanOrEqual(Math.max(...inner) + 1)
+    }
+  })
+
+  it('a block that missed one check says 99%, never 100%, and one that found one says 1%', () => {
+    const out = healthBlocks(week({
+      fill: (i) => (i >= 163 ? { ...UP, reachable: i === 168 ? 119 : 120 }
+        : i >= 157 ? { ...UP, reachable: i === 162 ? 1 : 0, latency_samples: i === 162 ? 1 : 0 } : null),
+    }), { blocks: 28 })
+    expect(out.blocks[27].state).toBe('degraded')
+    expect(out.blocks[27].title).toMatch(/ 99% reachable \(720 checks\)/)
+    expect(out.blocks[26].state).toBe('degraded')
+    expect(out.blocks[26].title).toMatch(/ 1% reachable \(720 checks\)/)
+  })
+
   it('checks from only the last 30 hours leave the older blocks empty, not down', () => {
     const out = healthBlocks(week({ fill: (i) => (i >= 139 ? UP : null) }), { blocks: 28 })
     const states = out.blocks.map((b) => b.state)

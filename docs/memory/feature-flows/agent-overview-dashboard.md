@@ -47,7 +47,7 @@ stored report refreshes on deploy or when that pane is opened.
         sync           GET /api/agents/{name}/git/sync-state
         health         GET /api/monitoring/agents/{name}
         history        GET /api/monitoring/agents/{name}/history/buckets?hours=168
-                         (#4686: re-read on a live tick once its window_end is >10 min old)
+                         (#4686: re-read on a live tick once it was received >10 min ago, by the browser's clock)
         metrics        agentsStore.getAgentMetrics(name)  → GET /api/agents/{name}/metrics
 ```
 
@@ -201,7 +201,10 @@ Raw `triggered_by` → user-facing buckets, in Python (not a SQL `CASE`):
   and latency weighted by latency samples. A block with no checks is dashed and
   reads "no checks recorded" — monitoring off, or older than the install keeps
   health checks — never down. The store re-reads the week on a live tick once
-  its `window_end` is over 10 minutes old, in place (the strip stays up).
+  it was received over 10 minutes ago by the browser's own clock (not the
+  server's `window_end`, which a skewed clock would misread), in place (the
+  strip stays up). When 28 does not divide the hours, the oldest blocks are
+  one hour longer.
 - **Nothing recorded**: only when the detail has no 24h figures *and* the
   history is empty does the card say so; an admin gets the link to
   Operations › Health, anyone else is told an admin can turn it on (#1409).

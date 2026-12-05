@@ -473,9 +473,10 @@ function blockSpan(from, to) {
  *
  * `payload` is `GET /api/monitoring/agents/{name}/history/buckets`: dense
  * hourly buckets over [window_start, window_end], the first and last partial.
- * They are rolled into `blocks` display blocks from the newest end (6 hours
- * each over a week), the oldest block also taking the leftover partial hour,
- * so the strip spans exactly the window. A block with no checks is `none`
+ * They are rolled into `blocks` display blocks (6 hours each over a week; when
+ * `blocks` does not divide the hours, the oldest blocks are one hour longer),
+ * the oldest block also taking the extra partial hour, so the strip spans
+ * exactly the window. A block with no checks is `none`
  * ("no checks recorded"), never down: monitoring may have been off, or the
  * install no longer keeps checks that old. Block latency is weighted by
  * latency samples (a failed check carries none), never a mean of hours.
@@ -485,12 +486,16 @@ export function healthBlocks(payload, { blocks = 28 } = {}) {
   if (!hourly.some((b) => (b.checks || 0) > 0)) return null
   const hours = payload.hours || hourly.length - 1
   const n = hourly.length
-  const per = Math.max(1, Math.floor(hours / blocks))
-  const count = Math.min(blocks, Math.ceil(n / per))
+  // Whole hours spread over the blocks, oldest first; the oldest block also
+  // takes the bucket(s) beyond `hours` (the partial first hour).
+  const count = Math.max(1, Math.min(blocks, n - 1))
+  const base = Math.floor((n - 1) / count)
+  const longer = (n - 1) % count
   const groups = []
-  for (let g = 0; g < count; g += 1) {
-    const stop = n - g * per
-    groups.unshift(hourly.slice(g === count - 1 ? 0 : stop - per, stop))
+  for (let g = 0, at = 0; g < count; g += 1) {
+    const size = base + (g < longer ? 1 : 0) + (g === 0 ? 1 : 0)
+    groups.push(hourly.slice(at, at + size))
+    at += size
   }
   const winStart = ms(payload.window_start)
   const winEnd = ms(payload.window_end)
