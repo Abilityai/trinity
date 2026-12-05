@@ -55,75 +55,86 @@ export const CARD_ACTIONS = Object.freeze({
     fields: ['agent'],
     label: (c) => `Switch Autonomy on for ${c.agent}`,
     call: (c) => ['put', `${agentPath(c.agent)}/autonomy`, { enabled: true }],
-    held: async (http, c) => (await read(http, `${agentPath(c.agent)}/autonomy`))?.autonomy_enabled === true,
+    held: async (http, c) => (await read(http, `${agentPath(c.agent)}/autonomy`, isAutonomy)).autonomy_enabled === true,
   },
   'autonomy-off': {
     fields: ['agent'],
     label: (c) => `Switch Autonomy off for ${c.agent}`,
     call: (c) => ['put', `${agentPath(c.agent)}/autonomy`, { enabled: false }],
-    held: async (http, c) => (await read(http, `${agentPath(c.agent)}/autonomy`))?.autonomy_enabled === false,
+    held: async (http, c) => (await read(http, `${agentPath(c.agent)}/autonomy`, isAutonomy)).autonomy_enabled === false,
   },
   'start-agent': {
     fields: ['agent'],
     label: (c) => `Start ${c.agent}`,
     call: (c) => ['post', `${agentPath(c.agent)}/start`, {}],
-    held: async (http, c) => (await read(http, agentPath(c.agent)))?.status === 'running',
+    held: async (http, c) => (await read(http, agentPath(c.agent), isAgent)).status === 'running',
   },
   'stop-agent': {
     fields: ['agent'],
     label: (c) => `Stop ${c.agent}`,
     call: (c) => ['post', `${agentPath(c.agent)}/stop`, {}],
     held: async (http, c) => {
-      const status = (await read(http, agentPath(c.agent)))?.status
-      return Boolean(status) && status !== 'running'
+      const { status } = await read(http, agentPath(c.agent), isAgent)
+      return status !== 'running'
     },
   },
   share: {
     fields: ['agent', 'email'],
     label: (c) => `Share ${c.agent} with ${c.email}`,
     call: (c) => ['post', `${agentPath(c.agent)}/share`, { email: c.email }],
-    held: async (http, c) => shareEmails(await read(http, `${agentPath(c.agent)}/shares`)).includes(c.email.toLowerCase()),
+    held: async (http, c) => shareEmails(await read(http, `${agentPath(c.agent)}/shares`, Array.isArray)).includes(c.email.toLowerCase()),
   },
   unshare: {
     fields: ['agent', 'email'],
     label: (c) => `Stop sharing ${c.agent} with ${c.email}`,
     call: (c) => ['delete', `${agentPath(c.agent)}/share/${enc(c.email)}`],
     held: async (http, c) => {
-      const shares = await read(http, `${agentPath(c.agent)}/shares`)
-      return Array.isArray(shares) && !shareEmails(shares).includes(c.email.toLowerCase())
+      const shares = await read(http, `${agentPath(c.agent)}/shares`, Array.isArray)
+      return !shareEmails(shares).includes(c.email.toLowerCase())
     },
   },
   'allow-call': {
     fields: ['from', 'to'],
     label: (c) => `Let ${c.from} call ${c.to}`,
     call: (c) => ['post', `${agentPath(c.from)}/permissions/${enc(c.to)}`],
-    held: async (http, c) => permitted(await read(http, `${agentPath(c.from)}/permissions`)).includes(c.to),
+    held: async (http, c) => permitted(await read(http, `${agentPath(c.from)}/permissions`, isPermissions)).includes(c.to),
   },
   'stop-call': {
     fields: ['from', 'to'],
     label: (c) => `Stop ${c.from} calling ${c.to}`,
     call: (c) => ['delete', `${agentPath(c.from)}/permissions/${enc(c.to)}`],
     held: async (http, c) => {
-      const data = await read(http, `${agentPath(c.from)}/permissions`)
-      return data !== null && !permitted(data).includes(c.to)
+      const data = await read(http, `${agentPath(c.from)}/permissions`, isPermissions)
+      return !permitted(data).includes(c.to)
     },
   },
 })
 
 const AGENT_FIELDS = ['agent', 'from', 'to']
 
-async function read(http, url) {
+// trinity-enterprise#1528: a read-back that cannot be read is not one that says the change did not
+// take. A request that fails, or an answer that is not the shape its route answers with (nothing, or
+// something else), throws `Unreadable`; a readable answer is returned as it is, so a readable list
+// without the schedule still means "not held".
+export class Unreadable extends Error {}
+const isAutonomy = (data) => typeof data?.autonomy_enabled === 'boolean'
+const isAgent = (data) => typeof data?.status === 'string'
+const isPermissions = (data) => Array.isArray(data?.permitted_agents)
+
+async function read(http, url, valid) {
+  let data
   try {
-    const { data } = await http.get(url)
-    return data ?? null
-  } catch {
-    return null
+    ({ data } = await http.get(url))
+  } catch (error) {
+    throw new Unreadable(`Couldn't read ${url}`, { cause: error })
   }
+  if (!valid(data)) throw new Unreadable(`Couldn't read ${url}`)
+  return data
 }
 
 async function schedule(http, c) {
-  const list = await read(http, `${agentPath(c.agent)}/schedules`)
-  return Array.isArray(list) ? list.find((s) => s?.id === c.schedule_id) || null : null
+  const list = await read(http, `${agentPath(c.agent)}/schedules`, Array.isArray)
+  return list.find((s) => s?.id === c.schedule_id) || null
 }
 
 const shareEmails = (data) =>
@@ -807,7 +818,10 @@ export async function runCard(http, card, fleet) {
     const f = failure(error)
     return { kind: f.refused ? 'refused' : 'unsure', reason: f.reason }
   }
-  const held = await spec.held(http, card)
+  let held = false
+  try {
+    held = await spec.held(http, card)
+  } catch { /* unreadable: not confirmed (trinity-enterprise#1528) */ }
   return held
     ? { kind: 'done' }
     : { kind: 'unsure', reason: "The page couldn't confirm it took." }
@@ -834,6 +848,28 @@ export function builtBeforeReload(card, made) {
   if (!missing.length) return { kind: 'done', reason: on, line: `${outcomeLine('done', label)} ${on}` }
   const reason = `${on} Not on this instance: ${missing.join(', ')}.`
   return { kind: 'unsure', reason, line: outcomeLine('unsure', label, reason) }
+}
+
+/**
+ * trinity-enterprise#1528: a Build pressed again (offered again when its time ran out with none of
+ * it on the instance, or pressed in another tab too), read from the agents this instance has now,
+ * never from the builder's "already exists" rows. `already`: every agent was there before any build
+ * request was sent, so none was. `report`: the answer of the build request that ran; the problems it
+ * reports for an agent it created this time are kept.
+ */
+export function builtAgain(card, made, { already = false, report = null } = {}) {
+  const label = cardLabel(card)
+  const missing = card.design.agents.map((a) => a.name).filter((n) => !made.includes(n))
+  const rows = Array.isArray(report?.agents) ? report.agents : []
+  const troubled = rows.filter((r) => r?.created && r.problem).map((r) => `${r.name}: ${r.problem}`)
+  const team = typeof report?.team?.line === 'string' ? ` ${report.team.line.slice(0, 900)}` : ''
+  const reason = [
+    already ? `It was already built. On this instance: ${made.join(', ')}.` : `On this instance now: ${made.join(', ')}.`,
+    missing.length ? `Not on this instance: ${missing.join(', ')}.` : '',
+    troubled.length ? `Not finished: ${troubled.join('; ')}.` : '',
+  ].filter(Boolean).join(' ')
+  if (!missing.length && !troubled.length) return { kind: 'done', reason, line: `${outcomeLine('done', label)} ${reason}${team}` }
+  return { kind: 'unsure', reason, line: `${outcomeLine('unsure', label, reason)}${team}` }
 }
 
 /** What a finished build is told to the assistant as: what exists now, and what does not. */
