@@ -76,7 +76,7 @@ class TestRunResultMail:
         assert sent[0]["cta"][1].startswith(PUBLIC + "/agents/")
 
     def test_failing_resolver_keeps_frontend_url_and_still_sends(self, sent):
-        _register(RuntimeError("gateway down"))
+        _register(RuntimeError("resolver down"))
         _run_mail()
         assert sent[0]["cta"][1].startswith(PUBLIC + "/agents/")
 

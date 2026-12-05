@@ -3,7 +3,7 @@
 Mails carry links back to the instance: a schedule's result, an agent invitation,
 a user invitation. They are built from ``FRONTEND_URL``, the address provisioning
 gave the instance. An instance can stop answering there while it still answers
-somewhere else (a self-serve instance made private answers only on its owner's
+somewhere else (an instance made private answers only on its owner's
 tailnet), so the base comes from here, not from the environment directly.
 
 OSS owns the seam and the default (``FRONTEND_URL``). A module that knows the
