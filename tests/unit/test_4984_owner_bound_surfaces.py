@@ -581,3 +581,7 @@ def test_c4_c12_a_caller_who_cannot_manage_the_subscriber_gets_todays_keys(fleet
     put = c.put(f"/api/event-subscriptions/{w['dead'].id}", json={"target_message": "x"})
     assert put.status_code in (403, 404), put.text
     assert "permission_block_reason" not in put.text
+    post = c.post(f"/api/agents/{S}/event-subscriptions",
+                  json={"source_agent": U, "event_type": "other.ready", "target_message": "go"})
+    assert post.status_code in (403, 404), post.text
+    assert "permission_block_reason" not in post.text
