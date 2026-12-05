@@ -28,6 +28,17 @@ describe('the email-results card', () => {
     expect(cardNote(card)).toMatch(/"Stop emailing"/)
   })
 
+  it('says what goes now in words that are true whether or not the schedule has finished a run', () => {
+    // #4968: a schedule that never finished a run is sent a confirmation, not a result
+    // (the email-me route's own answer), as the Schedules tab's line already says.
+    for (const note of [cardNote(card), cardNote(card, { firstSession: true })]) {
+      expect(note).toMatch(/Its latest result goes now, or a confirmation if it has not finished a run yet\./)
+      expect(note).not.toMatch(/starting with its latest result now/)
+      expect(note).toMatch(/your own email address/)
+      expect(note).toMatch(/"Stop emailing"/)
+    }
+  })
+
   it('posts to the email-me route with no address and is done once it reads back set', async () => {
     const h = http()
     expect(await runCard(h, card, fleet)).toEqual({ kind: 'done' })
