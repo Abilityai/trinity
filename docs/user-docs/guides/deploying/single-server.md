@@ -142,7 +142,7 @@ Email login is enabled by default. Set at least one email provider:
 
 | Variable | Notes |
 |---|---|
-| `EMAIL_PROVIDER` | `resend` (recommended), `sendgrid`, `smtp`, or `console` (logs codes — dev only). `.env.example` ships `console`; the compose default when the line is absent is `resend`. |
+| `EMAIL_PROVIDER` | `resend` (recommended), `sendgrid`, `smtp`, or `console` (sends no email — dev only; it prints the mail to the backend log only with `EMAIL_CONSOLE_LOG_BODY=true`, which `docker-compose.yml` alone passes through). `.env.example` ships `console`; the compose default when the line is absent is `resend`. |
 | `RESEND_API_KEY` | Required when `EMAIL_PROVIDER=resend`. Get from [resend.com](https://resend.com/api-keys). |
 | `SENDGRID_API_KEY` | Required when `EMAIL_PROVIDER=sendgrid`. |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASSWORD` | Required when `EMAIL_PROVIDER=smtp`. |
