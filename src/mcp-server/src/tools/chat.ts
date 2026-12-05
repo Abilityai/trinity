@@ -144,7 +144,9 @@ export const WAKE_PARAM_DESCRIPTION =
   "Set `false` when you will read the answer in this turn (a sync call, or an async call you poll " +
   "before you end the turn). No turn is started on you when the run ends, and the receipt says " +
   '`wake: "none"`, `wake_reason: "caller_declined"`; read the result with `get_execution_result` ' +
-  "and set no reminder for it. A sync call that answers inline never wakes you. Omit it to keep the default.";
+  "and set no reminder for it. A sync call that answers inline never wakes you. Omit it to keep the default. " +
+  "In a Public Link Access Mode turn nothing after your turn reaches the visitor: set it `false` and read the " +
+  "result before you end the turn.";
 
 /**
  * #2806: the tool result for a chain-depth refusal — the backend's refusal
@@ -489,7 +491,8 @@ export type WakeReason =
   | "fan_out"
   | "no_caller"
   | "opted_out"
-  | "caller_declined";
+  | "caller_declined"
+  | "no_return_path";
 export interface WakeFields {
   wake: WakeValue;
   wake_reason?: WakeReason;
@@ -507,6 +510,9 @@ export interface WakeInput {
   policyEnabled?: boolean;
   /** #4538: the dispatch answer says THIS call declined its wake (`wake: false`). */
   declined?: boolean;
+  /** #4818: the dispatch answer says nothing reaches this caller's own caller
+   *  after its turn (a public-link visitor, a paid or an inbound A2A call). */
+  noReturnPath?: boolean;
 }
 
 /**
@@ -552,6 +558,25 @@ export function wakeDeclinedByCall(answer?: unknown): boolean {
   return verdict.source === "call" && verdict.effective === false;
 }
 
+/**
+ * #4818 — did the backend find that the call came from a turn with no return
+ * path?
+ *
+ * Answered with `wake_on_ending: {effective: false, source: "conversation"}`:
+ * the turn's own caller (a public-link visitor, a paid call, an outside A2A
+ * agent) hears nothing after the turn ends, so the backend does not run the
+ * wake. Read before the policy: `wakePolicyFromAnswer` alone would print the
+ * owner's `opted_out`, and the contract's answer to that — `set_reminder` — is
+ * a turn that cannot reach the visitor either.
+ */
+export function wakeNoReturnPath(answer?: unknown): boolean {
+  if (!answer || typeof answer !== "object") return false;
+  const raw = (answer as { wake_on_ending?: unknown }).wake_on_ending;
+  if (!raw || typeof raw !== "object") return false;
+  const verdict = raw as { effective?: unknown; source?: unknown };
+  return verdict.source === "conversation" && verdict.effective === false;
+}
+
 export function resolveWake(input: WakeInput): WakeFields | undefined {
   const no = (wake_reason: WakeReason): WakeFields => ({ wake: "none", wake_reason });
   if (!input.hasCaller) return no("no_caller");
@@ -560,6 +585,7 @@ export function resolveWake(input: WakeInput): WakeFields | undefined {
   if (input.isSelfTask) return no("self_task");
   if (input.batch) return no("fan_out");
   if (input.declined) return no("caller_declined");
+  if (input.noReturnPath) return no("no_return_path");
   if (input.policyEnabled === false) return no("opted_out");
   if (input.policyEnabled === true) return { wake: "on_ending" };
   return undefined;
@@ -576,10 +602,10 @@ export function resolveWake(input: WakeInput): WakeFields | undefined {
  *
  * The decision above still names them — it is the full verdict, and the places
  * that EXPLAIN a wake (audit rows, `get_agent_info`) want the reason even when
- * the receipt does not print it. Only `nothing_ran`, `fan_out`, `opted_out` and
- * `caller_declined` (#4538, the receipt confirming the caller's own choice)
- * reach a caller that dispatched to a sibling and would otherwise be entitled
- * to expect a turn.
+ * the receipt does not print it. Only `nothing_ran`, `fan_out`, `opted_out`,
+ * `caller_declined` (#4538, the receipt confirming the caller's own choice) and
+ * `no_return_path` (#4818, read the result in this turn) reach a caller that
+ * dispatched to a sibling and would otherwise be entitled to expect a turn.
  */
 const WAKE_REASONS_THE_RECEIPT_KEEPS_QUIET = new Set<WakeReason>([
   "no_caller",
@@ -719,6 +745,7 @@ export async function runAgentChat(
       isSelfTask,
       policyEnabled: wakePolicyFromAnswer(answer),
       declined: wakeDeclinedByCall(answer),
+      noReturnPath: wakeNoReturnPath(answer),
     });
 
   // #946 pull pilot: route a SEQUENTIAL agent→agent call through the
