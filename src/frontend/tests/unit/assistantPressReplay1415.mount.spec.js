@@ -30,6 +30,9 @@ const TIMEOUT = () => failure({ code: 'ECONNABORTED' })
 const BAD_GATEWAY = () => failure({ response: { status: 502, data: '<html>502 Bad Gateway</html>' } })
 const GATEWAY_TIMEOUT = () => failure({ response: { status: 504, data: '<html>504 Gateway Time-out</html>' } })
 const RUNNING = () => failure({ response: { status: 409, data: { detail: { code: 'turn_running', message: 'Trinity is still answering that message.' } } } })
+const CODED_502 = () => failure({ response: { status: 502, data: { detail: { code: 'gateway_interrupted', message: "Trinity didn't finish answering." } } } })
+const SERVER_ERROR = () => failure({ response: { status: 500, data: 'Internal Server Error' } })
+const NAMED_403 = () => failure({ response: { status: 403, data: { detail: { code: 'not_allowed', message: 'Not for you.' } } } })
 const BUILD_RUNNING = () => failure({ response: { status: 409, data: { detail: { code: 'build_running', message: 'That design is still being built.' } } } })
 
 vi.mock('@/api', () => {
@@ -284,6 +287,55 @@ describe('one press is one turn (ent#1415)', () => {
       expect(enabled()).toEqual([])
       expect(wrapper.text()).toContain(TOO_LATE)
       expect(posts(TURN)).toHaveLength(sent)
+    })
+
+    it.each([
+      ["Trinity's own coded 502", CODED_502],
+      ['a plain 500', SERVER_ERROR],
+      ['a named refusal (403)', NAMED_403],
+    ])('a press Trinity answered with %s stays closed, also after a reload inside the window', async (_, refusal) => {
+      await offer()
+      turns = [refusal]
+      await press('Research scout')
+      expect(enabled()).toEqual([])
+      const sent = posts(TURN).length
+      await reload()
+      expect(enabled()).toEqual([])
+      expect(posts(TURN)).toHaveLength(sent)
+    })
+
+    it('a press that was answered stays closed after a reload', async () => {
+      await offer()
+      turns = [final('Done it.')]
+      await press('Research scout')
+      await reload()
+      expect(enabled()).toEqual([])
+    })
+
+    it('a press pressed again after its window, when the window timer never fired, sends nothing and closes', async () => {
+      await offer()
+      turns = [BAD_GATEWAY]
+      await press('Research scout')
+      const sent = posts(TURN).length
+      vi.setSystemTime(Date.now() + WINDOW_MS + 1000)     // the clock moved on without the timer running (a throttled tab)
+      await press('Research scout')
+      expect(posts(TURN)).toHaveLength(sent)
+      expect(enabled()).toEqual([])
+      expect(wrapper.text()).toContain(TOO_LATE)
+    })
+
+    it('a re-press told the turn is still running stops polling when the window ends', async () => {
+      await offer()
+      turns = [BAD_GATEWAY]
+      await press('Research scout')
+      vi.setSystemTime(Date.now() + WINDOW_MS - 10000)
+      const before = posts(TURN).length
+      turns = Array.from({ length: 200 }, () => RUNNING)
+      await press('Research scout')
+      await vi.advanceTimersByTimeAsync(300000)
+      await flushPromises()
+      expect(posts(TURN).length - before).toBeLessThanOrEqual(5)   // 10 s of 3 s polls, not the 260 s step limit
+      expect(enabled()).toEqual([])
     })
 
     it('a lost press left alone closes when its window ends', async () => {

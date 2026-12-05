@@ -659,7 +659,6 @@ export const useAssistantStore = defineStore('assistant', {
             { conversation_id: data.conversation_id, turn_id: turnId, ...(Number.isInteger(data.step) ? { step: data.step } : {}) },
             { timeout: STEP_TIMEOUT_MS }))
         }
-        if (press) this.pressAnswered(press.id)
         this.conversationId = data.conversation_id || this.conversationId
         if (data.allowance && this.status) this.status = { ...this.status, contacted: true, reachable: true, allowance: data.allowance, plan: data.allowance.plan }
 
@@ -1459,7 +1458,12 @@ export const useAssistantStore = defineStore('assistant', {
 
     async sendPress(press, route) {
       const sent = await this.send(press.shown, route, { counted: false, press })
-      if (sent !== 'lost') return
+      if (sent !== 'lost') {
+        // Answered, or refused in Trinity's own words: settled, so a reload never offers it again.
+        this.pressAnswered(press.id)
+        this.keep()
+        return
+      }
       // It may have run: only this press can go again, as itself; what the page showed as said goes.
       for (const c of this.pressCards(press.id)) c.state = 'lost'
       const said = this.messages.findLastIndex((m) => m.role === 'user' && m.content === press.shown)
@@ -1474,6 +1478,7 @@ export const useAssistantStore = defineStore('assistant', {
       return this.messages.flatMap((m) => m.cards || []).filter((c) => c.card?.action === 'choice' && c.press?.id === pressId)
     },
 
+    /** The press got its answer (or Trinity's own refusal): it is never offered again. */
     pressAnswered(pressId) {
       for (const c of this.pressCards(pressId)) c.press = { ...c.press, answered: true }
     },
