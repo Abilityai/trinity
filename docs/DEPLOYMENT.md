@@ -479,7 +479,7 @@ rebuilds whichever platform images the update needs (#3007).
 **Email login not working**
 - Check backend logs: `docker compose logs backend`
 - Verify EMAIL_PROVIDER is set correctly
-- For local dev, use `console` (codes printed to logs)
+- For local dev, use `console`. It sends no mail; the code is in the backend log only with `EMAIL_CONSOLE_LOG_BODY=true` (development compose file)
 
 ## OpenTelemetry Metrics (Optional)
 

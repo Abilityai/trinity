@@ -4,6 +4,7 @@ User-facing highlights for each Trinity release — what changed and why it matt
 
 ## Releases
 
+- [v1.0.6](v1.0.6.md) — 2026-12-05 · Security patch on v1.0.5: security fixes only. Five telemetry ports are no longer published on the host, and an emailed code is no longer readable in the backend log. Update with `trinity update --accept-port-change`.
 - [v1.0.5](v1.0.5.md) — 2026-11-17 · The seat becomes workable day to day: Projects you run work from (board, task runs, briefs, a steward with Track / Propose / Auto), agents that wake on an answered ask or a finished delegation, searchable retrieval memory, Direct voice calls, systems that reconcile to their manifest, one upgrade command; closed to the network by default; PostgreSQL on every install.
 - [v1.0.0](v1.0.0.md) — 2026-10 · Agents accountable to the people they work for: one Inbox for every decision, skills that wait for a person's approval, Projects with a steward, agents with a role and business metrics, one Settings home per agent, clear limits on what an agent may change or reach, git sync that pulls, and AWS and Vultr marketplace installs.
 - [v0.9.5](v0.9.5.md) — 2026-09-17 · Workspace becomes where the work happens: chats per topic, a conversation rail, live execution cards, agent asks, a canvas for every agent, and real-time voice mode; prebuilt images and a guided DigitalOcean install with first-run setup in the browser; subscription usage and headroom visibility; opt-in instance telemetry; credentials encrypted at rest and the GitHub token out of agents' git remotes.

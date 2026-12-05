@@ -6,7 +6,7 @@ The keys a Trinity instance needs, all configurable from the browser — in the 
 |-----|-----------|---------------------|----------------|
 | [Claude](#claude) | **Yes** | Every agent's thinking | No agent can run |
 | [GitHub access token](#github-access-token) | No | Private repos, pushing agent work to GitHub | Public templates only; no push |
-| [Email provider (Resend)](#email-provider-resend) | No | Email-code sign-in for you and anyone you share with | Only the admin password works; codes go to the server log |
+| [Email provider (Resend)](#email-provider-resend) | No | Email-code sign-in for you and anyone you share with | Only the admin password works; no code is sent or logged |
 | [Gemini](#gemini) | No | Voice conversations, generated agent avatars, Gemini-runtime agents | No voice; no generated avatars |
 
 Every key is checked with its provider **before** it is saved, and stored encrypted (AES-256-GCM) in the platform database — never in plain text. A key saved in Settings takes precedence over the same key in the server's `.env`, and takes effect without a restart.
@@ -46,7 +46,7 @@ The check reads your Resend account's domains and refuses an address whose domai
 
 A key saved here makes Resend the email provider, even if the server's `.env` says otherwise. **Remove** reverts email to the `.env` configuration.
 
-If you skip it, nobody can sign in with an email code — only the admin password works, and the codes are written to the server log instead of being sent. Confirming a new sign-in email needs a delivered code too: without a provider, only an admin can bind a sign-in email without one (audited as unverified), and anyone else is told email verification isn't available yet.
+If you skip it, nobody can sign in with an email code — only the admin password works. No email is sent, and the code is not in the backend log. Confirming a new sign-in email needs a delivered code too: without a provider, only an admin can bind a sign-in email without one (audited as unverified), and anyone else is told email verification isn't available yet.
 
 ## Gemini
 
