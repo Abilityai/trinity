@@ -14,17 +14,16 @@ from enum import Enum
 
 from utils.helpers import parse_iso_timestamp, to_utc_iso
 from utils.addressee import normalize_addressee_email
+from utils import git_host_settings
 from db_models import WebFileUpload  # noqa: F401 — re-exported for router imports
 from db_models import SubscriptionCredential
 from db_models import AgentShare
 
 
-# Fork-to-own destination: "owner/name". Owner per GitHub rules (alphanumeric +
-# inner hyphens); repo name word chars, dots, hyphens. Anchored so the value can
-# be safely embedded in GitHub API paths and git URLs (trinity-enterprise#93).
-_FORK_DESTINATION_RE = re.compile(
-    r"^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?/[A-Za-z0-9._-]+$"
-)
+# Fork-to-own destination: GitHub "owner/name" (trinity-enterprise#93). The
+# pattern lives in utils/git_host_settings.py beside the GitLab one, which the
+# bind form also reads (§11.22).
+_FORK_DESTINATION_RE = git_host_settings.GITHUB_REPO_RE
 
 
 # A GitHub PAT is sent as an `Authorization: Bearer <pat>` header
@@ -139,20 +138,13 @@ class BindAgentRepoRequest(BaseModel):
         v = v.strip()
         # requirements/github.md §11.22: on a GitLab platform the destination
         # is a project under (possibly nested) groups, `group/sub/project`.
-        from utils import git_host_settings
-
+        # The message is the one the bind form shows (destination_shape()).
         if git_host_settings.is_gitlab():
-            if not git_host_settings.is_valid_repo_path(v):
-                raise ValueError(
-                    "destination_repo must be a GitLab project path "
-                    "'group[/subgroup...]/project'"
-                )
-            return v
-        if ".." in v or not _FORK_DESTINATION_RE.match(v):
-            raise ValueError(
-                "destination_repo must be 'owner/name' (GitHub owner and repo "
-                "name characters only)"
-            )
+            ok = git_host_settings.is_valid_repo_path(v)
+        else:
+            ok = git_host_settings.is_github_repo(v)
+        if not ok:
+            raise ValueError(git_host_settings.destination_shape()["message"])
         return v
 
     @field_validator("github_pat")

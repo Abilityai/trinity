@@ -286,11 +286,13 @@ class TestRouteWiring:
             if "bind-to-own-repo" in getattr(r, "path", "")
         }
 
-    def test_both_routes_are_registered(self):
+    def test_the_bind_routes_are_registered(self):
         paths = set(self._routes())
         assert paths == {
             "/api/agents/{agent_name}/git/bind-to-own-repo",
             "/api/agents/{agent_name}/git/bind-to-own-repo/status",
+            # §11.22: the destination shape the bind form pre-validates with.
+            "/api/agents/{agent_name}/git/bind-to-own-repo/destination-shape",
         }
 
     @pytest.mark.parametrize(
@@ -298,6 +300,7 @@ class TestRouteWiring:
         [
             "/api/agents/{agent_name}/git/bind-to-own-repo",
             "/api/agents/{agent_name}/git/bind-to-own-repo/status",
+            "/api/agents/{agent_name}/git/bind-to-own-repo/destination-shape",
         ],
     )
     def test_path_param_matches_the_handler_parameter(self, path):

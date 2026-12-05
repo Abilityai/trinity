@@ -203,10 +203,50 @@ def git_username_for(base_url: Optional[str]) -> str:
 _SEGMENT = r"[A-Za-z0-9_][A-Za-z0-9_.-]*"
 _REPO_PATH_RE = re.compile(rf"^{_SEGMENT}(?:/{_SEGMENT}){{1,19}}$")
 
+# A GitHub repository: "owner/name". Owner per GitHub rules (alphanumeric +
+# inner hyphens); repo name word chars, dots, hyphens (trinity-enterprise#93).
+GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?/[A-Za-z0-9._-]+$")
+
 
 def is_valid_repo_path(path: str) -> bool:
     """True for ``group[/sub...]/project``."""
     return bool(path) and ".." not in path and bool(_REPO_PATH_RE.match(path))
+
+
+def is_github_repo(path: str) -> bool:
+    """True for a GitHub ``owner/name``."""
+    return bool(path) and ".." not in path and bool(GITHUB_REPO_RE.match(path))
+
+
+# The repo-binding destination each provider accepts (§11.22). ``pattern`` is
+# the regex above itself, sent to the bind form so its pre-validation cannot
+# drift from the rule the API enforces; ``message`` is the refusal
+# ``models.BindAgentRepoRequest`` raises, so the form and the API name the rule
+# in the same words. Both patterns use only syntax JavaScript's RegExp reads the
+# same way (tests/unit/test_bind_destination_shape.py).
+_DESTINATION_SHAPES = {
+    PROVIDER_GITLAB: {
+        "provider": PROVIDER_GITLAB,
+        "label": "GitLab",
+        "pattern": _REPO_PATH_RE.pattern,
+        "format": "group[/subgroup...]/project",
+        "example": "your-group/my-agent-brain",
+        "message": "destination_repo must be a GitLab project path 'group[/subgroup...]/project'",
+    },
+    PROVIDER_GITHUB: {
+        "provider": PROVIDER_GITHUB,
+        "label": "GitHub",
+        "pattern": GITHUB_REPO_RE.pattern,
+        "format": "owner/name",
+        "example": "your-github-username/my-agent-brain",
+        "message": "destination_repo must be 'owner/name' (GitHub owner and repo name characters only)",
+    },
+}
+
+
+def destination_shape() -> dict:
+    """The repo-binding destination shape this platform accepts."""
+    return dict(_DESTINATION_SHAPES[PROVIDER_GITLAB if is_gitlab() else PROVIDER_GITHUB])
 
 
 def _flag(name: str, default: bool) -> bool:
