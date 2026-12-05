@@ -41,6 +41,11 @@ export const OVERVIEW_SOURCES = [
 // window switch only.
 const LIVE_SOURCES = ['live', 'recent', 'notifications', 'asks']
 
+// The week of hourly health buckets is read on open, not every tick: it is
+// re-read on a live tick only once its window ends this long ago, so an open
+// panel's "Now" stays current without a week-long scan every 30 s (#4686).
+const HISTORY_STALE_MS = 10 * 60000
+
 const blank = () => ({ data: null, hasLoaded: false, error: null, window: null })
 const WINDOWED = new Set(['analytics', 'summary'])
 
@@ -65,9 +70,11 @@ export const useAgentOverviewStore = defineStore('agentOverview', () => {
     notifications: (name) => api.get(path(name, '/notifications/count')).then((r) => r.data?.pending_count || 0),
     sync: (name) => api.get(path(name, '/git/sync-state')).then((r) => r.data || null),
     health: (name) => api.get(`/api/monitoring/agents/${encodeURIComponent(name)}`).then((r) => r.data),
+    // #4686: the hourly aggregate over the whole week. The row read is capped
+    // at its newest checks, about 8 hours at the default cadence.
     history: (name) => api
-      .get(`/api/monitoring/agents/${encodeURIComponent(name)}/history`, { params: { check_type: 'network', hours: 168, limit: 1000 } })
-      .then((r) => r.data?.checks || []),
+      .get(`/api/monitoring/agents/${encodeURIComponent(name)}/history/buckets`, { params: { hours: 168 } })
+      .then((r) => r.data || null),
     metrics: (name) => useAgentsStore().getAgentMetrics(name).then((d) => d?.metrics || []),
   }
 
@@ -145,11 +152,18 @@ export const useAgentOverviewStore = defineStore('agentOverview', () => {
     }
   }
 
+  function historyAged() {
+    const end = Date.parse(sources.history.data?.window_end || '')
+    return Number.isFinite(end) && Date.now() - end > HISTORY_STALE_MS
+  }
+
   /** The cheap, frequent refresh while the tab is on screen. */
   async function refreshLive() {
     const name = agent.value
     if (!name) return
-    await Promise.all(LIVE_SOURCES.map((key) => read(name, key)))
+    // An aged health week is re-read in place: the strip stays up meanwhile.
+    const keys = historyAged() ? [...LIVE_SOURCES, 'history'] : LIVE_SOURCES
+    await Promise.all(keys.map((key) => read(name, key)))
   }
 
   /** Retry one failed section. */
