@@ -121,6 +121,22 @@ def _split_claude_errors(raw: object) -> tuple[List[str], List[str]]:
     return real, diagnostics
 
 
+def prompt_tokens_from_usage(usage: dict) -> int:
+    """Total prompt size of one Claude API call, from its ``usage`` block.
+
+    Anthropic reports the prompt in DISJOINT buckets: ``input_tokens`` is
+    only the uncached part, while ``cache_read_input_tokens`` and
+    ``cache_creation_input_tokens`` cover the rest. With prompt caching on,
+    ``input_tokens`` alone is often 1-2 tokens, so all three are summed to
+    get the context the call actually used.
+    """
+    return (
+        (usage.get("input_tokens") or 0)
+        + (usage.get("cache_read_input_tokens") or 0)
+        + (usage.get("cache_creation_input_tokens") or 0)
+    )
+
+
 def parse_stream_json_output(output: str) -> tuple[str, List[ExecutionLogEntry], ExecutionMetadata]:
     """
     Parse stream-json output from Claude Code.
@@ -210,7 +226,7 @@ def parse_stream_json_output(output: str) -> tuple[str, List[ExecutionLogEntry],
             # fit. (Mirrors process_stream_line below.)
             usage = message.get("usage", {}) or {}
             if usage:
-                metadata.input_tokens = usage.get("input_tokens", 0)
+                metadata.input_tokens = prompt_tokens_from_usage(usage)
                 metadata.output_tokens = usage.get("output_tokens", 0)
                 metadata.cache_creation_tokens = usage.get("cache_creation_input_tokens", 0)
                 metadata.cache_read_tokens = usage.get("cache_read_input_tokens", 0)
@@ -483,7 +499,7 @@ def process_stream_line(line: str, execution_log: List[ExecutionLogEntry], metad
         if msg_type == "assistant":
             usage = message.get("usage", {}) or {}
             if usage:
-                metadata.input_tokens = usage.get("input_tokens", 0)
+                metadata.input_tokens = prompt_tokens_from_usage(usage)
                 metadata.output_tokens = usage.get("output_tokens", 0)
                 metadata.cache_creation_tokens = usage.get("cache_creation_input_tokens", 0)
                 metadata.cache_read_tokens = usage.get("cache_read_input_tokens", 0)
