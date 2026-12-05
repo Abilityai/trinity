@@ -264,3 +264,26 @@ def apply_guardrails_put(agent_name: str, cleaned: dict) -> dict:
                    "Reload and try again.",
         )
     return merged
+
+
+def apply_run_limits_put(agent_name: str, limits: dict) -> dict:
+    """`PUT /run-limits` (trinity-enterprise#1512) — write the validated run
+    limits over the stored row, keeping every other guardrail and the
+    tool-access profile. Returns what was stored."""
+    from utils import run_limits
+    row = _row_or_404(agent_name)
+    merged = run_limits.stored_with_set(row["guardrails"], limits)
+    ok = db.write_tool_access_row(
+        agent_name,
+        expected_guardrails_raw=row["guardrails_raw"],
+        expected_read_only=row["read_only"],
+        guardrails=merged,
+        read_only=row["read_only"],
+    )
+    if not ok:
+        raise HTTPException(
+            status_code=409,
+            detail="Another change to this agent's guardrails was saved at the same moment. "
+                   "Reload and try again.",
+        )
+    return merged
