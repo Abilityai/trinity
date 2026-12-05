@@ -9,10 +9,13 @@ its rows.
 
 The rule now: a test touches a PostgreSQL database only when a variable names
 it explicitly AND the database's name says it is for tests. A name qualifies
-when ``test``, ``tests``, ``pytest`` or ``ci`` is a whole word of it, words
-being separated by ``_`` or ``-``, compared case-insensitively:
-``trinity_test``, ``trinity_ci``, ``pytest_scratch`` and ``TRINITY-CI`` pass;
-``trinity``, ``postgres``, ``testdb`` and ``customer_contest`` do not.
+when its LAST word is ``test``, ``tests``, ``pytest`` or ``ci``, words being
+separated by ``_`` or ``-``, compared case-insensitively in ASCII only:
+``trinity_test``, ``trinity_ci``, ``x-ci`` and ``TRINITY-CI`` pass;
+``trinity``, ``postgres``, ``testdb``, ``customer_contest``, ``prod_ci_backup``,
+``test_production`` and ``trinity_c\u0131`` (a dotless i) do not. The marker
+must close the name so that a name merely mentioning CI or tests somewhere in
+the middle (``ci-prod``, ``tests_prod``) is not taken for a test database.
 
 Entry points:
 
@@ -53,9 +56,11 @@ from sqlalchemy.engine import URL, make_url
 #: The variables the test trees use to name a PostgreSQL database for tests.
 TEST_URL_VARIABLES = ("TEST_POSTGRES_URL", "TRINITY_TEST_PG_URL")
 
-#: ``test``/``tests``/``pytest``/``ci`` as a whole ``_``/``-``-separated word.
+#: ``test``/``tests``/``pytest``/``ci`` as the last ``_``/``-``-separated word.
+#: ``re.ASCII``: without it IGNORECASE folds non-ASCII letters (``\u0131``) to ``i``.
+#: ``\Z``, not ``$``: ``$`` also matches before a trailing newline.
 _TEST_NAME_WORD = re.compile(
-    r"(?:^|[_-])(?:test|tests|pytest|ci)(?:[_-]|$)", re.IGNORECASE
+    r"(?:^|[_-])(?:test|tests|pytest|ci)\Z", re.IGNORECASE | re.ASCII
 )
 
 #: Query parameters a PostgreSQL driver reads to pick its database or a whole
@@ -69,8 +74,8 @@ PROBE_CONNECT_TIMEOUT_SECONDS = 5
 
 _RULE = (
     "Tests that use PostgreSQL drop and rewrite tables, so a test run only "
-    "touches a database whose name has test, tests, pytest or ci as a whole "
-    "word separated by _ or - (for example trinity_test)."
+    "touches a database whose name ends in the word test, tests, pytest or ci, "
+    "separated from the rest by _ or - (for example trinity_test)."
 )
 
 

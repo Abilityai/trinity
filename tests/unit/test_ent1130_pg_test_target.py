@@ -8,7 +8,7 @@ explicitly set URL was used with no check on what it named; and an exported
 
 What these tests hold:
 
-* the name rule (``test``/``tests``/``pytest``/``ci`` as a whole word);
+* the name rule (``test``/``tests``/``pytest``/``ci`` as the last word);
 * each former fallback suite, imported for real with a recording
   ``create_engine``: unset -> skipped with no connection; an unmarked or
   overridden URL -> refused with no connection; a marked but unreachable URL ->
@@ -54,18 +54,19 @@ _PARAM_SUITE = _TESTS / "unit" / "test_users_db_dual_backend.py"
 _PG_VARS = ("TEST_POSTGRES_URL", "TRINITY_TEST_PG_URL", "DATABASE_URL")
 SENTINEL_PW = "pw-SENTINEL-1130"
 QUERY_PW = "sp-SENTINEL-1130"
-_RULE_FRAGMENT = "test, tests, pytest or ci as a whole word"
+_RULE_FRAGMENT = "ends in the word test, tests, pytest or ci"
 
 #: Same table in the enterprise copy of these tests; keep them identical.
 TEST_NAMES = [
-    "trinity_ci",
-    "trinity_test",
+    "trinity_ci",  # schema-parity.yml, pg-migrations.yml
+    "trinity_test",  # tests/run-full.sh
     "test",
     "ent1130_test",
+    "x_test",
+    "x-ci",
     "TRINITY-CI",
-    "pytest_scratch",
     "trinity_tests",
-    "my-ci-db",
+    "my_pytest",
 ]
 NOT_TEST_NAMES = [
     "trinity",
@@ -78,6 +79,17 @@ NOT_TEST_NAMES = [
     "testdb",
     "customer_contest",
     "production_latest",
+    # the marker must be the LAST word, not any word
+    "prod_ci_backup",
+    "ci-prod",
+    "test_production",
+    "tests_prod",
+    "pytest_scratch",
+    "trinity_test_copy",
+    "my-ci-db",
+    # ASCII only: a dotless i must not fold to "i"
+    "trinity_c\u0131",
+    "trinity_test\n",
     "",
     None,
 ]
@@ -206,6 +218,14 @@ def test_the_resolver_refuses_and_never_prints_the_url(clean_env, value, problem
     # No chained exception: the parser's and the driver's messages quote the URL.
     assert exc.value.__cause__ is None
     assert exc.value.__context__ is None or exc.value.__suppress_context__ is True
+
+
+@pytest.mark.parametrize("query", ["?DBNAME=trinity", "?Database=trinity", "?SERVICE=prod"])
+def test_the_query_override_check_ignores_case(clean_env, query):
+    clean_env.setenv("TEST_POSTGRES_URL", _url("trinity_test", query))
+    with pytest.raises(pytest.UsageError) as exc:
+        _helper().postgres_test_url("TEST_POSTGRES_URL")
+    assert "in its query string" in str(exc.value)
 
 
 def test_the_resolver_returns_none_only_when_unset_or_empty(clean_env):
