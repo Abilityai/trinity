@@ -73,7 +73,7 @@ Validated by `models.AddonManifest` (every model `extra="forbid"`):
 |---|---|
 | `id` | `^[a-z][a-z0-9-]{1,31}$` |
 | `icon` | one of `puzzle shield gauge lock chart server` — drawn by Trinity |
-| `base_url` | `http://<host>[:port]`; host is ONE DNS label (a Docker service name): no dots, no IP literal, not all-digit, not `localhost`, not one of Trinity's own services (`backend`, `redis`, `postgres`, …); no userinfo, path, query or fragment |
+| `base_url` | `http://<host>[:port]`; host is ONE DNS label (a Docker service name): no dots, no IP literal, not all-digit, not `localhost`, not one of Trinity's own services (`backend`, `redis`, `postgres`, …) and not a `trinity-` container name; no userinfo, path, query or fragment |
 | `token_file` | a file name in the add-ons directory (resolved with `realpath`; a symlink out of the directory is refused at call time) |
 | `panels[].path`, `settings.path`, `actions[].path` | `^/[A-Za-z0-9._~/-]{0,200}$`, no `..`, no `//` |
 | `settings.schema` | `type: object`; properties of `string` / `boolean` / `integer` / `number` with `title`, `description`, `enum` (strings), `minimum`, `maximum`, `maxLength`, `default`, `readOnly`; `required`. Anything else (`pattern`, nested objects, …) is refused at load |
