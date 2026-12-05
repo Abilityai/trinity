@@ -296,6 +296,17 @@ def install_executor_seams(world: "World", monkeypatch) -> None:
                 world.docker.events.append((_fn, a))
             monkeypatch.setattr(docker_utils, fn, _recorder)
 
+    # #4802: default `start_all_agents` calls `start_agent_internal`, which
+    # reaches the host Docker daemon and creates real containers (e.g.
+    # `agent-acme-lead`) whenever a test deploys without an explicit stub.
+    if hasattr(system_service, "start_all_agents"):
+        async def _start_all_agents(names):
+            results = {}
+            for name in names:
+                results[name] = await world.docker.start(name)
+            return results
+        monkeypatch.setattr(system_service, "start_all_agents", _start_all_agents)
+
 
 class _HoldsNoSeat:
     """An assignment provider that can say an agent holds no seat."""
