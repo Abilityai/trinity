@@ -20,7 +20,9 @@ dispatched for that same person:
 Decision D2(i): only the person's own conversations count as the READING turn:
 their agent chat (`chat`, the Chat tab's `/task` = `manual`, neither
 schedule-backed nor stamped with a channel), their Session tab (`session`) and
-their Workspace (`public` + `source_channel=portal`). A wake or another
+their Workspace (`public` + `source_channel=portal`), each started by the person,
+never by an MCP key: a row that records the key it came through
+(`source_mcp_key_id`) is not one, whatever trigger the key's request produced. A wake or another
 continuation counts as the turn it continues. Every other turn the platform
 rates as the person (a room, a schedule run, a reminder, a loop, voice, the
 person's own MCP call, a turn another agent dispatched, a channel) gets
@@ -97,8 +99,9 @@ def world():
     db.add_agent_permission(a, b, created_by=owner.username)
     db.add_agent_permission(c, b, created_by=owner.username)
     db.share_agent(a, owner.username, mate.username)
-    key = db.create_agent_mcp_api_key(a, owner.username).api_key
-    return SimpleNamespace(a=a, b=b, c=c, owner=owner, mate=mate, key=key)
+    made = db.create_agent_mcp_api_key(a, owner.username)
+    return SimpleNamespace(a=a, b=b, c=c, owner=owner, mate=mate, key=made.api_key,
+                           key_id=made.id, key_name=made.name)
 
 
 def _row(agent, trigger="public", *, done=False, message="work", **fields):
@@ -356,6 +359,65 @@ def test_a_turn_rated_as_the_person_outside_their_own_conversations_reads_nothin
         assert actor == (turn_tier_service.SHARE, turn_tier_service.PERSON, world.mate.id)
     resp = get(client, world, run_path(world.b, run), turn=later)
     assert (resp.status_code, resp.json()) == (404, NOT_FOUND)
+
+
+# A turn the agent's own key started on the person's surfaces: the producers
+# stamp the acting turn's person (`turn_origin_user_id`) and the key the
+# request came through. `/task` with neither `X-Source-Agent` nor `X-Via-MCP`
+# writes `manual`, `/chat` writes `chat`, a session message writes `session`.
+KEY_WRITTEN = ["manual", "chat", "session"]
+
+
+@pytest.mark.parametrize("trigger", KEY_WRITTEN)
+def test_a_turn_the_agents_key_started_on_the_persons_surface_reads_nothing_new(client, world, trigger):
+    """D2(i) means turns the PERSON started. A raw request with the agent's
+    key, naming a turn of the person's (a room turn here, which D2 refuses),
+    writes a row with the person on it and a trigger D2 lists: that row is
+    refused, uniformly with an id that never existed."""
+    run = _earlier_run(world, _chat_turn(world, done=True))
+    _row(world.a, "room", done=True, source_channel="room", source_user_id=world.mate.id)
+    minted = _row(world.a, trigger, source_user_id=world.mate.id,
+                  source_mcp_key_id=world.key_id, source_mcp_key_name=world.key_name)
+    assert turn_tier_service.turn_actor(db, world.a, minted) == (
+        turn_tier_service.SHARE, turn_tier_service.PERSON, world.mate.id)                 # rated as P
+    answers = []
+    for rid in (run, "no-such-run"):
+        with query_count() as queries:
+            resp = get(client, world, run_path(world.b, rid), turn=minted)
+        answers.append((resp.status_code, resp.json(), dict(resp.headers), len(queries)))
+    assert answers[0][:2] == (404, NOT_FOUND)
+    assert answers[0] == answers[1]
+
+
+@pytest.fixture
+def session_turn(world, monkeypatch):
+    """The real session-message route, stopped at the dispatch so the kwargs
+    the row is written from can be read."""
+    from unittest.mock import AsyncMock, MagicMock
+    from routers import sessions as sessions_router
+    monkeypatch.setattr(sessions_router, "_enabled_or_404", lambda: None)
+    monkeypatch.setattr(sessions_router, "_session_or_404",
+                        lambda sid, user, name: SimpleNamespace(id=sid, subscription_id=None))
+    monkeypatch.setattr(sessions_router.db, "add_session_message", MagicMock())
+    turn = AsyncMock(side_effect=RuntimeError("stop after dispatch"))
+    monkeypatch.setattr(sessions_router, "run_resumable_turn", turn)
+    app = FastAPI()
+    app.include_router(sessions_router.router)
+    return SimpleNamespace(client=TestClient(app, raise_server_exceptions=False), turn=turn)
+
+
+@pytest.mark.parametrize("who", ["key", "mate"])
+def test_a_session_turn_records_the_key_it_came_through(world, session_turn, who):
+    """The session producer records the key, as `/chat` and `/task` do, so a
+    session turn the agent's key started is told apart from the person's."""
+    token = world.key if who == "key" else world.mate.jwt
+    agent = world.a
+    session_turn.client.post(f"/api/agents/{agent}/sessions/s1/message", json={"message": "hi"},
+                             headers={"Authorization": f"Bearer {token}"})
+    kwargs = session_turn.turn.call_args.kwargs
+    assert kwargs["triggered_by"] == "session"
+    expected = (world.key_id, world.key_name) if who == "key" else (None, None)
+    assert (kwargs.get("source_mcp_key_id"), kwargs.get("source_mcp_key_name")) == expected
 
 
 def test_a_wake_of_a_room_turn_reads_nothing_new(client, world):

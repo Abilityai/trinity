@@ -126,14 +126,15 @@ VISITOR = "visitor"
 MEMBER = "member"
 DELEGATED = "delegated"
 
-# Every execution-row column `turn_actor` reads. `db.get_running_turn_attribution`
-# (the ledger path) must select each of them, or a turn rates differently from
-# the ledger than from its own row; `test_ent1148_ledger_columns_guard.py` holds
-# the SELECT to this tuple.
+# Every execution-row column `turn_actor` and `persons_conversation_turn` read.
+# `db.get_running_turn_attribution` (the ledger path) must select each of them,
+# or a turn rates differently from the ledger than from its own row;
+# `test_ent1148_ledger_columns_guard.py` holds the SELECT to this tuple.
+# `db.get_turn_attribution` selects them too.
 LEDGER_COLUMNS = (
     "id", "agent_name", "source_user_id", "schedule_id", "triggered_by",
     "source_channel", "source_user_email", "source_agent_name",
-    "continues_execution_id",
+    "continues_execution_id", "source_mcp_key_id",
 )
 
 # Platform turns that continue another turn's work and are rated as it
@@ -703,14 +704,24 @@ def persons_conversation_turn(execution) -> bool:
     conversation with the agent: their agent chat, their Session tab, their
     Workspace (#4818, decision D2(i)).
 
+    The person started it: a row that records the MCP key its request came
+    through (`source_mcp_key_id`, written by `/chat`, `/task` and the session
+    route) is never one, whatever its trigger. The trigger is what the request
+    chose: the agent's own key, sending neither `X-Source-Agent` nor
+    `X-Via-MCP`, writes `manual` on `/task`, `chat` on `/chat` and `session` on
+    a session message, each carrying the acting turn's person.
+
     Read from the row's columns, with no lookup. Everything else the platform
     may rate as a person is outside: a room (every participant reads its
     replies), a channel thread, a schedule-backed run (`manual` is also the
     run-now of a schedule), a reminder, a loop, voice and phone turns, the
     person's own MCP call (`mcp`), a turn an agent dispatched (`agent`,
     `self_task`, `fan_out`), a continuation that is not followed to its root,
-    and a Workspace turn without the portal stamp (the feedback filing)."""
+    and a `public` row without the portal stamp (a public link, a Workspace
+    feedback filing)."""
     if execution is None:
+        return False
+    if _field(execution, "source_mcp_key_id"):
         return False
     trigger = (_field(execution, "triggered_by") or "").lower()
     channel = _field(execution, "source_channel")
