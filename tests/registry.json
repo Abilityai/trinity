@@ -1,6 +1,16 @@
 {
   "test_files": [
     {
+      "file": "unit/test_git_provider_seam.py",
+      "feature": "git provider seam (GitHub)",
+      "added": "2026-12-05",
+      "categories": [
+        "git",
+        "github"
+      ],
+      "description": "requirements/github.md §11.22, first step: utils/git_host_settings answers what the scattered TRINITY_GIT_BASE_URL / TRINITY_GIT_API_BASE reads answered (an empty compose value reads as unset); git_providers.get_provider / get_provider_for_base / get_provider_for_agent return the GitHub adapter; the adapter makes exactly the GitHubService calls the router made (owner/name split, GitHubService looked up on its module so existing patches reach it, web_url None so the router keeps its github.com repo_url); GitProviderError subclasses GitHubError; the #2107 write probe moved to git_service/push_probe.py and keeps its package-level names."
+    },
+    {
       "file": "unit/test_skills_gitlab_sources.py",
       "feature": "skills library: gitlab.com sources",
       "added": "2026-12-05",

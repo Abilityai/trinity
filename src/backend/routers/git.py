@@ -512,7 +512,8 @@ async def initialize_github_sync(
       is INTERACTIVE (`bind-to-own-repo`).
     """
     from services.docker_service import get_agent_container
-    from services.github_service import GitHubService, GitHubError
+    from services.github_service import GitHubError
+    from services import git_providers
 
     # Check if agent exists and is running
     container = get_agent_container(agent_name)
@@ -548,17 +549,17 @@ async def initialize_github_sync(
     repo_full_name = f"{body.repo_owner}/{body.repo_name}"
 
     try:
-        gh = GitHubService(github_pat)
+        # requirements/github.md §11.22: through the platform provider seam.
+        provider = git_providers.get_provider(github_pat)
 
         # Step 1: Check repository existence and handle create_repo flag
-        repo_info = await gh.check_repo_exists(body.repo_owner, body.repo_name)
+        repo_info = await provider.check_repo(repo_full_name)
 
         if body.create_repo:
             # Create repository if it doesn't exist
             if not repo_info.exists:
-                create_result = await gh.create_repository(
-                    owner=body.repo_owner,
-                    name=body.repo_name,
+                create_result = await provider.create_repo(
+                    repo_full_name,
                     private=body.private,
                     description=body.description
                 )
@@ -655,7 +656,7 @@ async def initialize_github_sync(
             "github_repo": repo_full_name,
             "working_branch": reserved_branch,
             "instance_id": instance_id,
-            "repo_url": f"https://github.com/{repo_full_name}"
+            "repo_url": repo_info.web_url or f"https://github.com/{repo_full_name}"
         }
 
     except HTTPException:
@@ -731,16 +732,17 @@ async def set_agent_github_pat(
     Body:
     - pat: GitHub Personal Access Token
     """
-    from services.github_service import GitHubService, GitHubError
+    from services.github_service import GitHubError
+    from services import git_providers
 
     pat = body.pat.strip()
     if not pat:
         raise HTTPException(status_code=400, detail="PAT cannot be empty")
 
-    # Validate PAT against GitHub API
+    # Validate PAT against the API of the host the agent's repo is on (§11.22)
     try:
-        gh = GitHubService(pat)
-        is_valid, username = await gh.validate_token()
+        provider = git_providers.get_provider_for_agent(pat, agent_name)
+        is_valid, username = await provider.validate_token()
         if not is_valid:
             raise HTTPException(
                 status_code=400,
