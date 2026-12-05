@@ -1381,6 +1381,9 @@ class SystemAgentConfig(BaseModel):
     # (never values). Parsed, validated and previewed; the platform prompts
     # for nothing — the agent reading the manifest asks for each missing one.
     credentials: Optional[List[str]] = None
+    # trinity-enterprise#1512: turns for a task, turns for a chat, time limit
+    # (`services/run_limits.py` bounds). None → the platform default.
+    run_limits: Optional[Dict[str, int]] = None
 
 
 class SystemPermissions(BaseModel):

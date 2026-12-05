@@ -90,6 +90,7 @@ _KNOWN_AGENT_KEYS = frozenset({
     "seat", "person_seats",  # trinity-enterprise#1030 CP4
     "deploy",  # trinity-enterprise#1030 CP5
     "credentials",  # trinity-enterprise#1109: variable NAMES the member needs
+    "run_limits",  # trinity-enterprise#1512: turns and time limit
 })
 
 # trinity-enterprise#1030: the per-agent twin of `_UNLISTED_MANIFEST_KEYS` —
@@ -97,7 +98,8 @@ _KNOWN_AGENT_KEYS = frozenset({
 # are:" text.
 _UNLISTED_AGENT_KEYS = frozenset({"skills", "skill_sets", "grants", "gates",
                                   "seat", "person_seats", "deploy",
-                                  "credentials"})  # trinity-enterprise#1109
+                                  "credentials",  # trinity-enterprise#1109
+                                  "run_limits"})  # trinity-enterprise#1512
 
 # trinity-enterprise#1030 CP5 (T6 = A): nothing platform-side records a
 # `deploy: false` member, so no export can carry one. Every export says so in
@@ -109,7 +111,8 @@ DECLARED_ONLY_EXPORT_HEADER = ("# unobserved: declared-only members (deploy: fal
 # nothing reads — `template` is the only key it is checked against (catalog),
 # and `folders` / explicit `permissions` are refused outright.
 _DECLARED_ONLY_IGNORED_KEYS = ("skills", "skill_sets", "grants", "gates", "seat",
-                               "person_seats", "schedules", "tags", "resources", "kind")
+                               "person_seats", "schedules", "tags", "resources", "kind",
+                               "run_limits")  # trinity-enterprise#1512
 
 # trinity-enterprise#1030 CP3: the fields one `gates:` entry may carry — the
 # gate map's own write request (`SkillGateSetRequest`).
@@ -271,6 +274,12 @@ def parse_manifest(yaml_str: str) -> SystemManifest:
                         f"Agent '{agent_name}' credentials: entry {position} is not a variable "
                         f"name the platform can set ({problem})")
 
+        # trinity-enterprise#1512: refused by name (field and bounds), the
+        # same bounds the guardrails route enforces.
+        from services import run_limits as _run_limits
+        member_run_limits = _run_limits.parse(
+            agent_config.get("run_limits"), f"Agent '{agent_name}'")
+
         agents[agent_name] = SystemAgentConfig(
             template=agent_config["template"],
             resources=agent_config.get("resources"),
@@ -288,6 +297,7 @@ def parse_manifest(yaml_str: str) -> SystemManifest:
                 agent_name, agent_config.get("person_seats")),
             deploy=agent_config.get("deploy", True),  # trinity-enterprise#1030 CP5
             credentials=credentials,  # trinity-enterprise#1109
+            run_limits=member_run_limits,  # trinity-enterprise#1512
         )
 
     # Parse permissions

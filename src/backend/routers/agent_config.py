@@ -742,11 +742,10 @@ async def set_public_channel_model(
 # Guardrails (GUARD-001)
 # ============================================================================
 
-_GUARDRAILS_NUMBER_BOUNDS = {
-    "max_turns_chat": (1, 500),
-    "max_turns_task": (1, 500),
-    "execution_timeout_sec": (60, 7200),
-}
+# trinity-enterprise#1512: one set of bounds for this route, a template's and a
+# manifest's `run_limits:` (services/run_limits.py).
+from services.run_limits import BOUNDS as _RUN_LIMIT_BOUNDS
+_GUARDRAILS_NUMBER_BOUNDS = dict(_RUN_LIMIT_BOUNDS)
 _GUARDRAILS_LIST_FIELDS = ("extra_bash_deny", "extra_path_deny", "disallowed_tools")
 # Same contract as the tool-access Custom editor (tool_access_profiles.MAX_*,
 # trinity-enterprise#341; a parity test holds them equal).

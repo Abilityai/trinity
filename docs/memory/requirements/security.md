@@ -1244,3 +1244,15 @@
 - **Tests**: `tests/unit/test_ent341_tool_access_*.py`; frontend `toolAccessSection.mount.spec.js`.
 
 ---
+
+### 28.11 Run limits declared with the agent (GUARD-009, trinity-enterprise#1512)
+- **Status**: 🚧 In Progress
+- **Requirement ID**: GUARD-009
+- **Description**: An agent's run limits (`max_turns_task`, `max_turns_chat`, `execution_timeout_sec`) can be declared in its `template.yaml` and on a system-manifest member as a `run_limits:` block, so a built system's agents get limits that fit their job. Before this, only a person in Settings or a direct `PUT /guardrails` could set them.
+- **Acceptance**:
+  - One set of bounds (`services/run_limits.py`: 1–500, 1–500, 60–7200 s) is shared by the guardrails route, the manifest, the template and the agent image's clamp (pinned by a parity test).
+  - A declared value outside the bounds, a wrong shape or an unknown field refuses the build with a named code (`run_limits_out_of_range`, `run_limits_invalid`, `run_limits_unknown_field`) that names the member, the field and the range.
+  - Declared limits are written at create, and by `apply_system` on an existing agent, by whoever may set them today (the guardrails route's gate). A limit a person set by hand is never silently overwritten: apply reports it and leaves it.
+  - A person's key can read an agent's run limits over MCP. Runtimes with no turn cap (Gemini, Codex) are named as such and never shown as enforced.
+  - A run that stops at its turn limit is told in plain words, with the one step that helps.
+- **Done so far**: the bounds module, and the manifest member field with its named refusals.
