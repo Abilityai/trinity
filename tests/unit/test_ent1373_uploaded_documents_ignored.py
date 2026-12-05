@@ -331,7 +331,7 @@ def test_start_merge_untracks_and_alerts(monkeypatch):
     assert commands == [
         gs._build_gitignore_merge_command("/home/developer"),
         gs.gitignore_credentials.build_untrack_credential_files_command(
-            "/home/developer", gs._GITIGNORE_CREDENTIAL_PATTERNS
+            "/home/developer", gs._GITIGNORE_UNTRACK_PATTERNS
         ),
         gc._build_untrack_dropped_documents_command("/home/developer"),
     ]

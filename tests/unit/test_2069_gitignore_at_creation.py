@@ -442,7 +442,7 @@ class TestReadinessGating:
         assert [c.kwargs["command"] for c in exec_mock.await_args_list] == [
             real_builder("/home/developer"),
             gs.gitignore.gitignore_credentials.build_untrack_credential_files_command(
-                "/home/developer", gs.gitignore._GITIGNORE_CREDENTIAL_PATTERNS
+                "/home/developer", gs.gitignore._GITIGNORE_UNTRACK_PATTERNS
             ),
         ]
 
