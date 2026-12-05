@@ -47,8 +47,10 @@ def can_read_agent_metrics(reader_agent: str, target_agent: str) -> bool:
     if reader_agent == target_agent:
         return True
     from database import db  # call time, so a test's store stub is honoured
-    return (bool(db.is_agent_permitted(reader_agent, target_agent))
-            and bool(db.owner_can_use_edge(reader_agent, target_agent)))
+    permitted = bool(db.is_agent_permitted(reader_agent, target_agent))
+    if permitted and not db.owner_can_use_edge(reader_agent, target_agent):
+        permitted = False
+    return permitted
 
 
 async def audit_cross_agent_read(

@@ -167,7 +167,10 @@ async def create_event_subscription(
     if name != data.source_agent:
         source_exists = db.get_agent_owner(data.source_agent) is not None
         is_permitted = db.is_agent_permitted(name, data.source_agent)
-        if not (source_exists and is_permitted and db.owner_can_use_edge(name, data.source_agent)):
+        allowed = source_exists and is_permitted
+        if allowed and not db.owner_can_use_edge(name, data.source_agent):
+            allowed = False
+        if not allowed:
             raise HTTPException(
                 status_code=403,
                 detail=(

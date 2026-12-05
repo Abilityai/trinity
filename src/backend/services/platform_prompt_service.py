@@ -1322,7 +1322,8 @@ def _resolve_collaborators(agent_name: Optional[str]) -> List[str]:
     try:
         permitted = db.get_permitted_agents(agent_name) or []
         usable = db.owner_usable_targets(agent_name, permitted)
-        return [name for name in permitted if name in usable]
+        permitted = [name for name in permitted if name in usable]
+        return permitted
     except Exception as e:
         logger.debug(f"_resolve_collaborators({agent_name}) failed: {e}")
         return []

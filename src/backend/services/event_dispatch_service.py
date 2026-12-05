@@ -288,8 +288,9 @@ def _subscription_still_permitted(subscription) -> bool:
     if subscriber and subscriber == source:
         return True
     try:
-        permitted = (bool(source) and bool(db.is_agent_permitted(subscriber, source))
-                     and bool(db.owner_can_use_edge(subscriber, source)))
+        permitted = bool(source) and bool(db.is_agent_permitted(subscriber, source))
+        if permitted and not db.owner_can_use_edge(subscriber, source):
+            permitted = False
     except Exception as e:  # noqa: BLE001 — fail closed
         logger.warning("[ent#739] permission read failed for %s -> %s; delivery skipped: %s",
                        subscriber, source, e)

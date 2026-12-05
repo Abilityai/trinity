@@ -275,8 +275,8 @@ def peer_sources(agent_name: str) -> set:
     Never the agent itself or `trinity-system`; a spawner is the caller's to
     exclude."""
     from services.event_dispatch_service import _subscription_still_permitted
-    callers = {e["source"] for e in db.get_all_permission_edges() if e["target"] == agent_name
-               and db.owner_can_use_edge(e["source"], agent_name)}
+    callers = {e["source"] for e in db.get_all_permission_edges() if e["target"] == agent_name}
+    callers = {c for c in callers if db.owner_can_use_edge(c, agent_name)}
     for sub in db.list_event_subscriptions(subscriber_agent=agent_name, enabled_only=True, limit=1000):
         source = getattr(sub, "source_agent", None)
         if source and _subscription_still_permitted(sub):

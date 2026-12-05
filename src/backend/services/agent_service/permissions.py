@@ -136,10 +136,10 @@ def agent_reach_logic(agent_name: str, target: str, current_user: User) -> dict:
     try:
         reachable = (db.get_agent_owner(target) is not None
                      and (bool(db.is_agent_permitted(agent_name, target))
-                          or _spawned_by_caller(agent_name, target))
-                     and db.owner_can_use_edge(
-                         agent_name, target,
-                         owner_username=current_user.username if own_key else None))
+                          or _spawned_by_caller(agent_name, target)))
+        if reachable and not db.owner_can_use_edge(
+                agent_name, target, owner_username=current_user.username if own_key else None):
+            reachable = False
     except Exception:  # noqa: BLE001 — fail closed, like the edge read elsewhere
         logger.warning("[ent#629] reach lookup %s -> %s failed; treating as unreachable",
                        agent_name, target)
@@ -224,7 +224,7 @@ async def set_agent_permissions_logic(
     - permitted_agents: List of agent names to permit
     """
     # Only owner or admin can modify permissions
-    if not _may_manage(current_user, agent_name):
+    if not (db.can_user_share_agent(current_user.username, agent_name) and agent_may_reach(current_user, agent_name, manage=True)):
         raise HTTPException(status_code=403, detail="Only the owner can modify agent permissions")
 
     container = get_agent_container(agent_name)
@@ -283,7 +283,7 @@ async def add_agent_permission_logic(
     Add permission for an agent to communicate with another agent.
     """
     # Only owner or admin can modify permissions
-    if not _may_manage(current_user, agent_name):
+    if not (db.can_user_share_agent(current_user.username, agent_name) and agent_may_reach(current_user, agent_name, manage=True)):
         raise HTTPException(status_code=403, detail="Only the owner can modify agent permissions")
 
     # Verify source agent exists

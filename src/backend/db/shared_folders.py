@@ -175,11 +175,14 @@ class SharedFolderOperations:
         # Filter by permission
         available = []
         for agent in exposing_agents:
-            if agent != requesting_agent:
-                # Check if requesting agent has permission to access this agent
-                if (self._permission_ops.is_permitted(requesting_agent, agent)
-                        and self._permission_ops.owner_can_use_edge(requesting_agent, agent)):
-                    available.append(agent)
+            if agent == requesting_agent:
+                continue
+            # Check if requesting agent has permission to access this agent
+            if not self._permission_ops.is_permitted(requesting_agent, agent):
+                continue
+            if not self._permission_ops.owner_can_use_edge(requesting_agent, agent):
+                continue
+            available.append(agent)
 
         return available
 
@@ -208,9 +211,11 @@ class SharedFolderOperations:
         # and its owner must be able to open the source — trinity#4577)
         available = []
         for agent in consuming_agents:
-            if (self._permission_ops.is_permitted(agent, source_agent)
-                    and self._permission_ops.owner_can_use_edge(agent, source_agent)):
-                available.append(agent)
+            if not self._permission_ops.is_permitted(agent, source_agent):
+                continue
+            if not self._permission_ops.owner_can_use_edge(agent, source_agent):
+                continue
+            available.append(agent)
 
         return available
 
