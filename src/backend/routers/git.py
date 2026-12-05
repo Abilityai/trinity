@@ -1395,15 +1395,15 @@ async def get_git_token(agent_name: str, current_user: User = Depends(get_curren
     "/{agent_name}/git/bind-to-own-repo/destination-shape",
     dependencies=[Depends(require_interactive)],
 )
-async def get_bind_destination_shape(agent_name: AuthorizedAgentByName):
+async def get_bind_destination_shape(agent_name: OwnedAgentByName):
     """The destination shape a bind on this platform accepts (§11.22).
 
     The bind form pre-validates the destination before a token is sent; it
     reads the rule from here instead of carrying its own copy, so a GitLab
     platform's nested group paths pass the form exactly when the bind accepts
-    them. Read-only and read-scoped like the status route above (it discloses
-    the platform's git host, which the Git tab already shows), and INTERACTIVE
-    like the bind it serves: only a signed-in session fills in that form.
+    them. Read-only, and gated like the bind it serves: owner-only
+    (OwnedAgentByName; only the owner can bind) and INTERACTIVE (only a
+    signed-in session fills in that form).
     """
     return {"agent_name": agent_name, **git_host_settings.destination_shape()}
 

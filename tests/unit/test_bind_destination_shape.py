@@ -120,17 +120,17 @@ def test_the_route_answers_with_the_platform_shape(monkeypatch):
     assert out["provider"] == "gitlab"
 
 
-def test_the_route_is_read_scoped_and_interactive_like_the_bind_it_serves():
+def test_the_route_is_gated_like_the_bind_it_serves():
     from fastapi.routing import APIRoute
     from routers import git as git_router
 
     routes = {r.path: r for r in git_router.router.routes if isinstance(r, APIRoute)}
     shape = routes["/api/agents/{agent_name}/git/bind-to-own-repo/destination-shape"]
-    status = routes["/api/agents/{agent_name}/git/bind-to-own-repo/status"]
     bind = routes["/api/agents/{agent_name}/git/bind-to-own-repo"]
     assert shape.methods == {"GET"}
     # By name: another suite may re-import `dependencies`, so identity is not stable.
     names = lambda r: [d.call.__name__ for d in r.dependant.dependencies]  # noqa: E731
-    assert "require_interactive" in names(shape) and "require_interactive" in names(bind)
-    # The agent read gate is the status route's (AuthorizedAgentByName).
-    assert [n for n in names(shape) if n != "require_interactive"] == names(status)
+    # Owner-only (OwnedAgentByName) and INTERACTIVE, both taken from the bind.
+    assert "require_interactive" in names(shape)
+    assert "get_owned_agent_by_name" in names(shape)
+    assert set(names(shape)) <= set(names(bind))
