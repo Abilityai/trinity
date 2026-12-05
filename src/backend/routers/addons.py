@@ -73,9 +73,11 @@ async def get_addon_settings(addon_id: str, current_user: User = Depends(require
 @router.put("/{addon_id}/settings", response_model=AddonSettingsResponse, response_model_by_alias=True)
 async def put_addon_settings(addon_id: str, body: AddonSettingsWrite, current_user: User = Depends(require_admin)):
     loaded = _addon(addon_id)
-    status = 200
+    status = 500  # until the call returns: an unexpected failure is never audited as a success
     try:
-        return await addon_service.write_settings(loaded, body.values, actor=current_user.username)
+        result = await addon_service.write_settings(loaded, body.values, actor=current_user.username)
+        status = 200
+        return result
     except addon_service.AddonError as exc:
         status = exc.status_code
         raise _http(exc)
@@ -96,9 +98,11 @@ async def put_addon_settings(addon_id: str, body: AddonSettingsWrite, current_us
 async def post_addon_action(addon_id: str, action_id: str, body: AddonActionRequest,
                             current_user: User = Depends(require_admin)):
     loaded = _addon(addon_id)
-    status = 200
+    status = 500  # until the call returns: an unexpected failure is never audited as a success
     try:
-        return await addon_service.run_action(loaded, action_id, body.confirm, actor=current_user.username)
+        result = await addon_service.run_action(loaded, action_id, body.confirm, actor=current_user.username)
+        status = 200
+        return result
     except addon_service.AddonError as exc:
         status = exc.status_code
         raise _http(exc)

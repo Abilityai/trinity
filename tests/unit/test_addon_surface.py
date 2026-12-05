@@ -116,6 +116,9 @@ class TestRegistry:
             ({"base_url": "http://2130706433"}, "number"),
             ({"base_url": "http://localhost:8790"}, "Trinity's own"),
             ({"base_url": "http://redis:6379"}, "Trinity's own"),
+            ({"base_url": "http://trinity-backend:8000"}, "Trinity's own"),
+            ({"base_url": "http://trinity-mcp-server:8080"}, "Trinity's own"),
+            ({"base_url": "http://TRINITY-redis:6379"}, "Trinity's own"),
             ({"base_url": "http://backend:8000"}, "Trinity's own"),
             ({"base_url": "http://user:pw@example-panel"}, "credentials"),
             ({"base_url": "http://example-panel/api"}, "path"),
@@ -487,6 +490,20 @@ class TestRouter:
         r = api(_user(), "PUT", "/api/addons/example/settings", {"values": {"mode": "chaos"}})
         assert r.status_code == 422
         assert api.audit.await_args.kwargs["details"]["status"] == 422
+
+    @pytest.mark.parametrize("method, path, body, target", [
+        ("PUT", "/api/addons/example/settings", {"values": {"mode": "observe"}}, "write_settings"),
+        ("POST", "/api/addons/example/actions/panic", {"confirm": "panic"}, "run_action"),
+    ])
+    def test_an_unexpected_failure_is_audited_as_500_not_success(self, api, monkeypatch, method, path, body, target):
+        import routers.addons as route_mod
+
+        async def boom(*a, **kw):
+            raise RuntimeError("unexpected")
+        monkeypatch.setattr(route_mod.addon_service, target, boom)
+        with pytest.raises(RuntimeError):
+            api(_user(), method, path, body)
+        assert api.audit.await_args.kwargs["details"]["status"] == 500
 
     def test_action_is_audited(self, api):
         api.addon.on("POST", "/actions/panic", body={"ok": True})

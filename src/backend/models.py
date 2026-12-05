@@ -6938,6 +6938,9 @@ ADDON_RESERVED_HOSTS = frozenset({
     "mcp-server", "vector", "otel-collector", "cloudflared", "gitea",
     "logs-init", "archives-init",
 })
+# Trinity's containers are also resolvable by container name (trinity-backend,
+# trinity-mcp-server, ...), so every name with this prefix is refused as well.
+ADDON_RESERVED_HOST_PREFIX = "trinity-"
 ADDON_ICONS = ("puzzle", "shield", "gauge", "lock", "chart", "server")
 # The canvas kinds an add-on panel may use. `html` (markup) and `image` (a
 # third-party fetch from the viewer's browser) are deliberately absent.
@@ -7105,7 +7108,7 @@ class AddonManifest(BaseModel):
             )
         if host.isdigit() or host.startswith("0x"):
             raise ValueError("base_url host must be a service name, not a number")
-        if host in ADDON_RESERVED_HOSTS:
+        if host in ADDON_RESERVED_HOSTS or host.startswith(ADDON_RESERVED_HOST_PREFIX):
             raise ValueError(f"base_url host {host!r} is one of Trinity's own services")
         if port is not None and not (1 <= port <= 65535):
             raise ValueError("base_url port is out of range")

@@ -299,7 +299,7 @@ add-on's code in the browser and without widening what the backend can reach.
    it to be typed.
 6. **Backend proxy, allowlisted.** The browser talks only to `/api/addons/...`; the backend calls the add-on. The
    target is built only from the manifest: `base_url` must be `http://<single-label host>[:port]` (a Docker
-   service name: no dots, no IP literal, no `localhost`, not one of Trinity's own service names, no userinfo, path,
+   service name: no dots, no IP literal, no `localhost`, not one of Trinity's own service or `trinity-` container names, no userinfo, path,
    query or fragment), and the path is the declared `path` of the panel, settings or action named in the route —
    nothing from the request is joined into the URL. At call time the host must resolve only to private addresses
    (not loopback, link-local or public), and the request goes to the resolved address with the `Host` header set,
