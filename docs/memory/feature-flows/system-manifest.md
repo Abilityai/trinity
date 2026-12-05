@@ -143,13 +143,13 @@ permissions:
   undeclared as drift; never suffix, remove or restart). `dry_run` defaults to `true`;
   persons only. See "Phase 4: Apply" below
 - **Management**: `GET /api/systems` - List deployed systems by their system tag (#4129): one
-  entry per tag on the caller's accessible agents that has evidence of being a system (its
-  auto-created system view, a `system_apply` audit row, or a carrier named `<tag>-*`), with
-  the roster agents carrying it; names are never split, a plain tag is not listed, and
-  unreadable tags are a 503. Known gap: a bare-named system created by `POST /deploy` with
-  no `system_view` and never applied leaves no such evidence, so it is not listed until
-  deploy records that its tag is a system (follow-up); likewise a bare system whose only
-  evidence is a `system_apply` audit row leaves the list once audit retention prunes that row
+  entry per tag on the caller's accessible agents that has evidence of being a system (the
+  `system_registry` row deploy and apply write; for a system written before that record, its
+  auto-created system view, a `system_apply` audit row, or two or more carriers named
+  `<tag>-*`), with the roster agents carrying it; names are never split, a plain tag is not
+  listed, one `<tag>-*` carrier alone is not evidence (a role tag can equal a name prefix),
+  and unreadable tags or evidence are a 503. The record also covers a bare system deployed
+  with no `system_view` and never applied, and outlives audit retention
 - **Details**: `GET /api/systems/{name}` - Get system details
 - **Restart**: `POST /api/systems/{name}/restart` - Restart all system agents
 - **Export**: `GET /api/systems/{name}/manifest` - Export system as YAML
@@ -193,8 +193,8 @@ permissions:
 - **Not built**: a browser for *already-deployed* systems (see Frontend Layer below) —
   which is also why the teardown panel takes a **typed** system name or one handed over
   from a deploy result, never a name read off `GET /api/systems` without confirming it (that
-  list names systems by their tag since #4129, but not one deployed bare with no view and
-  never applied)
+  list names systems by their tag since #4129; a bare system deployed with no view is listed
+  only once its deploy recorded it, so one deployed before `system_registry` may be missing)
 
 ## Frontend Layer
 
@@ -1004,16 +1004,22 @@ async def list_systems(current_user: User = Depends(get_current_user)):
   carrying it** (members ⊆ roster), so the global reads below can promote a tag the caller
   already sees but never add a name.
 - **Evidence** — a candidate is listed only if one of these holds, cheapest first:
-  1. a carrier is named `<tag>-*` (the `naming: prefixed` shape);
+  1. `db.get_recorded_systems(candidates)` holds it: the `system_registry` row a real deploy
+     (step 10b, after tags, when at least one member was created) or an `applied` /
+     `partial` apply writes (`system_service.record_system`; first record kept; a failed
+     write is a `warnings` line, never a failed run);
+  1a. legacy, for systems written before the record: **two or more** carriers are named
+     `<tag>-*`. One is not evidence: a role tag `warehouse` on the agent `warehouse-ops`
+     is indistinguishable from a one-member prefixed system, and listed a phantom;
   2. `db.list_all_system_views()` holds the view deploy/apply auto-create for it (its
      `filter_tags` contain the tag and its description is
      `SYSTEM_VIEW_AUTO_DESCRIPTION.format(system_name=tag)`);
   3. `db.get_audit_entries(event_type=CONFIGURATION, target_type="system", target_id=tag)`,
      paged by 100, holds a `system_apply` row.
 
-  A plain tag (`prod`, a manifest's `default_tags`) has none of the three and is not listed.
-  A failure of the view or audit read is a second named **503** ("system views or the audit
-  log could not be read. Retry."). Both 503s pass through the outer `except HTTPException`;
+  A plain tag (`prod`, a manifest's `default_tags`) has none of these and is not listed.
+  A failure of the record, view or audit read is a second named **503** ("system records,
+  system views or the audit log could not be read. Retry."). Both 503s pass through the outer `except HTTPException`;
   anything else is the generic 500.
 - **`created_at`**: the earliest member `created`, normalised to UTC ISO-Z
   (`parse_iso_timestamp` → `to_utc_iso`); `null` when no member has one.

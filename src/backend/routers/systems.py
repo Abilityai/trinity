@@ -184,9 +184,13 @@ async def list_systems(current_user: User = Depends(get_current_user)):
     never split at a hyphen, so a `naming: bare` system lists under its own
     name and `content-writer` does not invent a `content` system. A stored
     system tag looks like any other tag, so a tag is listed only with evidence
-    that it is a system: the auto-created system view for it, a `system_apply`
-    audit row naming it, or a carrier named `<tag>-*`. A plain tag (`prod`,
-    a manifest's `default_tags`) is not listed.
+    that it is a system: the `system_registry` row deploy and apply write, or,
+    for a system written before that record existed, the auto-created system
+    view for it, a `system_apply` audit row naming it, or at least TWO carriers
+    named `<tag>-*`. One such carrier is not evidence: an agent `warehouse-ops`
+    given the role tag `warehouse` looks exactly like a one-member prefixed
+    system, and only the record can tell them apart. A plain tag (`prod`, a
+    manifest's `default_tags`) is not listed.
     """
     try:
         # Import here to avoid circular dependency
@@ -210,8 +214,12 @@ async def list_systems(current_user: User = Depends(get_current_user)):
                 groups.setdefault(tag, []).append(agent)
 
         try:
-            proven = {t for t, members in groups.items()
-                      if any(a['name'].startswith(f"{t}-") for a in members)}
+            proven = set(db.get_recorded_systems(list(groups)) or ())
+            # Legacy fallback for systems deployed before the record: two or more
+            # prefixed carriers. One is the shape of a role tag that equals an
+            # agent-name prefix, so it proves nothing.
+            proven |= {t for t, members in groups.items()
+                       if sum(a['name'].startswith(f"{t}-") for a in members) >= 2}
             pending = [t for t in groups if t not in proven]
             if pending:
                 for view in db.list_all_system_views() or []:
@@ -234,7 +242,7 @@ async def list_systems(current_user: User = Depends(get_current_user)):
         except Exception:
             logger.exception("list_systems: system evidence read failed")
             raise HTTPException(status_code=503,
-                                detail="Systems could not be listed: system views or the audit log could not be read. Retry.")
+                                detail="Systems could not be listed: system records, system views or the audit log could not be read. Retry.")
 
         systems = []
         for name in sorted(proven):
