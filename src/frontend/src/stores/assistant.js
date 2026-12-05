@@ -139,6 +139,25 @@ const timersOf = (store) => {
 // so a second tab on the same conversation finds it. A card is known across tabs by the turn id of the
 // reply that carried it and its place in that reply: message ids are counted per tab.
 const PRESS_KEY = 'trinity-assistant-press:'
+// Which tab wrote a press: an id kept in this tab's sessionStorage, so a reload of the same tab is still
+// that tab and another tab never is. Read once per store, when its panel mounts.
+const TAB_KEY = 'trinity-assistant-tab'
+const tabs = new WeakMap()
+const tabOf = (store) => {
+  if (!tabs.has(store)) {
+    let id = null
+    try {
+      id = sessionStorage.getItem(TAB_KEY)
+      if (!id) sessionStorage.setItem(TAB_KEY, (id = newTurnId()))
+    } catch { /* refused: this page load is its own tab */ }
+    tabs.set(store, id || newTurnId())
+  }
+  return tabs.get(store)
+}
+// A change confirmed in another tab whose request has not answered yet, for as long as that request may run:
+// nothing read back now could say whether it took.
+const runningElsewhere = (record, tab) => Boolean(record) && record.tab !== tab && !record.settled
+  && Date.now() - record.pressedAt < STEP_TIMEOUT_MS
 const cardKey = (m, c) => (m?.turn && Array.isArray(m.cards) ? `${m.turn}:${m.cards.indexOf(c)}` : null)
 function readShared(key) {
   try {
@@ -1313,6 +1332,7 @@ export const useAssistantStore = defineStore('assistant', {
      * stood, and every build or run that was being followed is followed again.
      */
     restore(route) {
+      tabOf(this)      // ent#1528: which tab this is, read before anything this tab presses
       if (this.messages.length || offOf(this)) return      // ent#1320: nothing restored, nothing followed
       let kept = null
       try {
@@ -1332,7 +1352,7 @@ export const useAssistantStore = defineStore('assistant', {
             Object.assign(m, { lost: false, record: { ...m.record, closed: true } })
             messageTooLate = true
           }
-        }
+        } else if (m.lost) m.lost = false      // answered or closed: only the record says whether it is offered
         for (const c of m.cards || []) {
           nextId = Math.max(nextId, (parseInt(String(c.id).slice(1), 10) || 0) + 1)
           if (c.checking) c.checking = false      // ent#1528: a check the reload cut short can be asked again
@@ -1529,13 +1549,21 @@ export const useAssistantStore = defineStore('assistant', {
           line = outcome.line
           return
         }
+        // Confirmed in another tab whose request is still running: nothing to read yet, so it stays as it is.
+        const key = cardKey(this.messages.find((m) => m.id === messageId), entry)
+        const shared = key ? readShared(key) : null
+        if (runningElsewhere(shared, tabOf(this))) return
         let held = null
         try {
           held = await CARD_ACTIONS[entry.card.action].held(api, entry.card)
         } catch { /* still unreadable */ }
         if (held === null || offOf(this)) return
         if (held) Object.assign(entry, { state: 'done', reason: entry.elsewhere ? MADE_IN_OTHER_TAB : MADE_BEFORE_RELOAD, recheck: false })
-        else Object.assign(entry, { state: 'open', reason: '', recheck: false })
+        else {
+          Object.assign(entry, { state: 'open', reason: '', recheck: false })
+          // That press ended (or ran out of time) without it taking: the next confirm here may run it.
+          if (shared && shared.tab !== tabOf(this)) entry.cleared = shared.id
+        }
       } finally {
         entry.checking = false
         this.keep()
@@ -1861,6 +1889,8 @@ export const useAssistantStore = defineStore('assistant', {
       useAgentsStore().fetchAgents().catch(() => {})
       entry.state = outcome.kind
       entry.reason = outcome.reason
+      // ent#1528: this press has its answer: another tab may now read the card back.
+      if (entry.claim) patchShared([cardKey(this.messages.find((m) => m.id === messageId), entry)].filter(Boolean), entry.claim, { settled: true })
       await this.send(outcome.line, route, { shown: false })
     },
 
@@ -1961,22 +1991,30 @@ export const useAssistantStore = defineStore('assistant', {
     },
 
     /**
-     * ent#1528: whether another tab of this browser confirmed this card first. The card's own earlier
-     * press (asked again after a reload) is not another tab's; once seen, another tab's press is taken
-     * as this card's own, so a Check again that finds it did not take lets the next confirm run.
+     * ent#1528: whether another tab of this browser confirmed this card first. A press is this card's
+     * own only when this tab wrote it and the card holds it (before a reload too). Another tab's press stops this confirm until a Check again here
+     * has found, once that press answered or ran out of time, that it did not take: then this tab's
+     * own press replaces it and runs.
      */
     async claimCard(messageId, entry) {
       const action = entry.card.action
       if (!['build', 'tool', 'feedback'].includes(action) && !CARD_ACTIONS[action]) return false
       const key = cardKey(this.messages.find((m) => m.id === messageId), entry)
       if (!key) return false
-      const mine = { kind: action, id: newTurnId(), pressedAt: Date.now() }
+      const tab = tabOf(this)
+      const mine = { kind: action, id: newTurnId(), pressedAt: Date.now(), tab, settled: false }
       const record = await claim([key], mine)
-      if (record.id === mine.id || record.id === entry.claim) {
+      // A duplicated tab carries this tab's id too (the browser copies sessionStorage), so the card must
+      // also hold the claim: only a press this card made here, before a reload, is its own.
+      if (record.id === mine.id || (record.tab === tab && record.id === entry.claim)) {
         entry.claim = record.id
         return false
       }
-      entry.claim = record.id
+      if (entry.cleared && entry.cleared === record.id && !runningElsewhere(record, tab)) {
+        writeShared(key, mine)
+        Object.assign(entry, { claim: mine.id, cleared: '' })
+        return false
+      }
       return true
     },
 

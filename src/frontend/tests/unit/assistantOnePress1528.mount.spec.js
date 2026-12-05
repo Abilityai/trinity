@@ -46,6 +46,11 @@ let agentsDelay  // GET /api/agents answers after this long
 let readBack     // what GET /api/agents/mine/autonomy answers: true / false / 'down' / 'null' / 'bad' / 'hang'
 let emailOn      // email_results_to_me on schedule s1
 let emailRefused // the email-me request is refused
+let emailHang    // the email-me request never answers
+let finishEmail  // lets a hanging email-me request answer
+let off          // the instance has the assistant off
+let agentsBad    // GET /api/agents answers something that is not a list
+let jobDone      // the design job is done
 let buildMode    // 'report' | 'hang' | 'running'
 let buildProblem // name -> problem the builder reports for an agent it created
 
@@ -65,6 +70,7 @@ vi.mock('@/api', () => {
   const respond = (method, url, body) => {
     calls.push({ method, url, body })
     if (url === '/api/enterprise/assistant/status') {
+      if (off) return { available: false, off: { reason: 'do_not_track', message: 'Off on this instance, for this test.' } }
       return { available: true, contacted: true, reachable: true, plan: 'free', email: null, allowance: null, leads_setup: true,
         trial_terms: { version: 't0', url: '', accepted: 't0' }, profile_known: true }
     }
@@ -111,8 +117,12 @@ vi.mock('@/api', () => {
     }
     if (url === '/api/enterprise/assistant/tools/confirm') return { ok: true, content: 'Deleted.' }
     if (url === '/api/enterprise/assistant/feedback') return {}
+    if (url === `/api/enterprise/assistant/jobs/${DESIGN_ID}`) {
+      return jobDone ? { status: 'done', steps: 1, steps_done: 1, card: designCard } : { status: 'running', steps: 2, steps_done: 0, doing: 'Designing' }
+    }
     if (url === '/api/agents') {
       if (agentsDown) return UNAVAILABLE
+      if (agentsBad) return { detail: 'not a list' }
       return [{ name: 'mine', status: 'running' }, ...present.map((name) => ({ name, status: 'running' }))]
     }
     if (url === '/api/agents/mine/autonomy') {
@@ -125,6 +135,7 @@ vi.mock('@/api', () => {
     }
     if (url === '/api/agents/mine/schedules/s1/email-me') {
       if (emailRefused) return NAMED_403
+      if (emailHang) return 'email-hang'
       emailOn = true
       return { ok: true }
     }
@@ -136,6 +147,14 @@ vi.mock('@/api', () => {
   const answer = (url, data) => {
     if (typeof data === 'function') throw data()
     if (data === 'hang') return new Promise(() => {})
+    if (data === 'email-hang') {
+      return new Promise((resolve) => {
+        finishEmail = () => {
+          emailOn = true
+          resolve({ data: { ok: true } })
+        }
+      })
+    }
     if (url === '/api/agents' && agentsDelay) return new Promise((resolve) => setTimeout(() => resolve({ data }), agentsDelay))
     return { data }
   }
@@ -180,7 +199,10 @@ const designCard = { action: 'build', design_id: DESIGN_ID,
   design: { title: 'Agency', summary: 's', to_do_after: [], agents: DESIGN.map((name) => ({ name, job: 'work', credentials: [], schedule: null, calls: [] })) } }
 
 const mounted = []
-async function panel() {
+// A new tab has its own sessionStorage; a reload keeps the tab's. The panels here share one window, so a
+// new tab drops the tab id the panel before it kept there.
+async function panel({ sameTab = false } = {}) {
+  if (!sameTab) sessionStorage.removeItem('trinity-assistant-tab')
   setActivePinia(createPinia())
   const w = mount(AssistantWidget, { attachTo: document.body, global: { stubs: { HelpChatWidget: { template: '<div />' } } } })
   mounted.push(w)
@@ -192,7 +214,7 @@ async function panel() {
 async function reload(w) {
   w.unmount()
   mounted.splice(mounted.indexOf(w), 1)
-  return panel()
+  return panel({ sameTab: true })
 }
 async function say(w, text) {
   await w.get('[data-testid="assistant-input"]').setValue(text)
@@ -222,7 +244,7 @@ beforeEach(() => {
   sessionStorage.clear()
   calls.length = 0
   script = []; more = []; holds = new Map(); drops = []; dropContinue = false; ran = 0
-  present = []; agentsDown = false; agentsDelay = 0; readBack = true; emailOn = false; emailRefused = false; buildMode = 'report'; buildProblem = {}
+  present = []; agentsDown = false; agentsDelay = 0; readBack = true; emailOn = false; emailRefused = false; emailHang = false; finishEmail = null; off = false; agentsBad = false; jobDone = false; buildMode = 'report'; buildProblem = {}
 })
 afterEach(() => {
   while (mounted.length) mounted.pop().unmount()
@@ -296,6 +318,21 @@ describe('(a) a change card whose read-back is unreadable after a reload', () =>
     const c = card(w, 'Switch Autonomy on for mine')
     expect(c.text()).toContain(UNREADABLE)
     expect(check(c).attributes('disabled')).toBeUndefined()
+  })
+
+  it('Check again reads nothing while the assistant is off', async () => {
+    runningAutonomy()
+    readBack = 'down'
+    await panel()
+    off = true
+    const store = useAssistantStore()
+    await store.loadStatus()
+    const m = store.messages.find((x) => x.cards?.length)
+    const before = reads('/api/agents/mine/autonomy')
+    await store.checkAgain(m.id, m.cards[0].id, { path: '/' })
+    await flushPromises()
+    expect(reads('/api/agents/mine/autonomy')).toBe(before)
+    expect(m.cards[0].state).toBe('unsure')
   })
 
   it('a feedback card a reload interrupted stays may-have-run, with nothing to press (pin)', async () => {
@@ -477,6 +514,108 @@ describe('(b) the same card pressed in two tabs', () => {
     expect(posts('/api/agents/mine/schedules/s1/email-me')).toHaveLength(1)
   })
 
+  it('emailed results still being made in the first tab: the second tab cannot send them, and reads them once they are made', async () => {
+    const { a, b } = await offerInTwoTabs([EMAIL])
+    emailHang = true
+    await click(card(a, 'Email each result'), 'Email it to me')
+    await click(card(b, 'Email each result'), 'Email it to me')
+    expect(card(b, 'Email each result').text()).toContain(OTHER_TAB)
+    await check(card(b, 'Email each result')).trigger('click')
+    await flushPromises()
+    expect(button(card(b, 'Email each result'), 'Email it to me')).toBeUndefined()   // not asked again while it runs there
+    expect(card(b, 'Email each result').text()).toContain(OTHER_TAB)
+    expect(posts('/api/agents/mine/schedules/s1/email-me')).toHaveLength(1)
+    finishEmail()
+    await flushPromises()
+    await check(card(b, 'Email each result')).trigger('click')
+    await flushPromises()
+    expect(card(b, 'Email each result').text()).toContain('Done. It was made in another tab.')
+    expect(posts('/api/agents/mine/schedules/s1/email-me')).toHaveLength(1)
+  })
+
+  it('a tab opened while the first tab still makes the change cannot send it again', async () => {
+    const a = await panel()
+    script = [final('Shall I?', [EMAIL])]
+    await say(a, 'email me')
+    emailHang = true
+    await click(card(a, 'Email each result'), 'Email it to me')
+    const c = await panel()                        // restores the card the first tab is still making
+    const cc = card(c, 'Email each result')
+    if (button(cc, 'Email it to me')) await click(cc, 'Email it to me')
+    expect(posts('/api/agents/mine/schedules/s1/email-me')).toHaveLength(1)
+    expect(button(card(c, 'Email each result'), 'Email it to me')).toBeUndefined()
+  })
+
+  it('a change still unanswered in the first tab after the longest a request may run: Check again reads it, and asks again', async () => {
+    const { a, b } = await offerInTwoTabs([EMAIL])
+    emailHang = true
+    await click(card(a, 'Email each result'), 'Email it to me')
+    await click(card(b, 'Email each result'), 'Email it to me')
+    vi.setSystemTime(Date.now() + 261000)
+    await check(card(b, 'Email each result')).trigger('click')
+    await flushPromises()
+    expect(button(card(b, 'Email each result'), 'Email it to me')).toBeDefined()
+  })
+
+  it('feedback sent from the first tab is not sent again from the second', async () => {
+    const FEEDBACK = { action: 'feedback', kind: 'idea', summary: 'Dark mode', details: '' }
+    const { a, b } = await offerInTwoTabs([FEEDBACK])
+    await confirmTool(card(a, 'Trinity team'))
+    await confirmTool(card(b, 'Trinity team'))
+    expect(posts('/api/enterprise/assistant/feedback')).toHaveLength(1)
+    expect(card(b, 'Trinity team').text()).toContain(OTHER_TAB)
+  })
+
+  it('a press adopted from the first tab keeps the first press\'s window: pressed again after it, nothing is sent', async () => {
+    const { a, b } = await offerInTwoTabs()
+    drops = [BAD_GATEWAY]
+    await click(card(a, 'Which one first?'), 'Inbox helper')
+    vi.setSystemTime(Date.now() + 5 * 60000)
+    drops = [BAD_GATEWAY]
+    await click(card(b, 'Which one first?'), 'Inbox helper')
+    const sent = posts(TURN).length
+    vi.setSystemTime(Date.now() + 4.5 * 60000)    // past the first press's 9 minutes, inside the second tab's own
+    await click(card(b, 'Which one first?'), 'Inbox helper')
+    expect(posts(TURN)).toHaveLength(sent)
+    expect(b.text()).toContain(TOO_LATE)
+  })
+
+  it('a change this tab confirmed, asked again after a reload because it did not take, runs when confirmed again', async () => {
+    let w = await panel()
+    script = [final('Shall I?', [EMAIL])]
+    await say(w, 'email me')
+    emailHang = true
+    await click(card(w, 'Email each result'), 'Email it to me')
+    emailHang = false
+    w = await reload(w)                             // the same tab: its own press, not another tab's
+    await click(card(w, 'Email each result'), 'Email it to me')
+    expect(posts('/api/agents/mine/schedules/s1/email-me')).toHaveLength(2)
+    expect(card(w, 'Email each result').text()).not.toContain(OTHER_TAB)
+  })
+
+  it('a duplicated tab (its sessionStorage copied) does not run a change that cannot be undone again', async () => {
+    const a = await panel()
+    script = [final('Shall I?', [TOOL])]
+    await say(a, 'delete mine')
+    const b = await panel({ sameTab: true })        // "Duplicate tab": the same tab id
+    await confirmTool(card(a, 'Delete'))
+    await confirmTool(card(b, 'Delete'))
+    expect(posts('/api/enterprise/assistant/tools/confirm')).toHaveLength(1)
+    expect(card(b, 'Delete').text()).toContain(OTHER_TAB)
+  })
+
+  it('a duplicated tab does not send emailed results the first tab is still sending', async () => {
+    const a = await panel()
+    script = [final('Shall I?', [EMAIL])]
+    await say(a, 'email me')
+    const b = await panel({ sameTab: true })
+    emailHang = true
+    await click(card(a, 'Email each result'), 'Email it to me')
+    await click(card(b, 'Email each result'), 'Email it to me')
+    expect(posts('/api/agents/mine/schedules/s1/email-me')).toHaveLength(1)
+    expect(card(b, 'Email each result').text()).toContain(OTHER_TAB)
+  })
+
   it('a "Not now" in the first tab claims nothing: the second tab confirms it as usual (pin)', async () => {
     const { a, b } = await offerInTwoTabs([EMAIL])
     await click(card(a, 'Email each result'), 'Not now')
@@ -593,6 +732,25 @@ describe('(c) a Build offered again at its 10-minute deadline', () => {
     expect(c.text()).toContain(`${UNKNOWN} Last seen on this instance: agency-front.`)
   })
 
+  it('an agent list that is not a list at the deadline is unreadable: result unknown, never Build', async () => {
+    const w = await pressThenReload()
+    agentsBad = true
+    await vi.advanceTimersByTimeAsync(BUILD_MS + 6000)
+    const c = card(w, 'Build "Agency"')
+    expect(button(c, 'Build')).toBeUndefined()
+    expect(heading(c)).toBe('Result unknown')
+  })
+
+  it('pressed again with none of it there and built in full: the build\'s own report is told, not a read-back', async () => {
+    const w = await pressThenReload()
+    await vi.advanceTimersByTimeAsync(BUILD_MS + 6000)
+    buildMode = 'report'
+    await click(card(w, 'Build "Agency"'), 'Build')
+    expect(posts(BUILD)).toHaveLength(2)
+    expect(heading(card(w, 'Build "Agency"'))).toBe('Created')
+    expect(posts(TURN).at(-1).message).toContain('Built agency-front (3 files), agency-research (3 files).')
+  })
+
   it('a first press whose agent names already exist is refused as before (pin)', async () => {
     const w = await panel()
     script = [final('Here is the design.', [designCard])]
@@ -695,10 +853,70 @@ describe('(d) a message whose answer was lost', () => {
     w.unmount()
     mounted.splice(mounted.indexOf(w), 1)
     vi.setSystemTime(Date.now() + WINDOW_MS + 60000)
-    w = await panel()
+    w = await panel({ sameTab: true })
     expect(sendAgain(w).exists()).toBe(false)
     expect(w.text()).toContain(MESSAGE_TOO_LATE)
     expect(posts(TURN)).toHaveLength(sent)
+  })
+
+  it('sent again and lost again: still offered, also after a reload', async () => {
+    let w = await panel()
+    drops = [BAD_GATEWAY]
+    await say(w, 'hello there')
+    drops = [BAD_GATEWAY]
+    await sendAgain(w).trigger('click')
+    await flushPromises()
+    expect(sendAgain(w).exists()).toBe(true)
+    w = await reload(w)
+    expect(sendAgain(w).exists()).toBe(true)
+  })
+
+  it('a kept message is offered from its record alone, never from a stale flag', async () => {
+    const record = (over) => ({ id: `turn-${Math.random().toString(36).slice(2, 10)}`, message: 'x', conversationId: 'c1', pressedAt: Date.now(), counted: true, answered: false, closed: false, ...over })
+    seed([
+      { id: 'm1', role: 'user', content: 'closed one', lost: true, record: record({ closed: true }) },
+      { id: 'm2', role: 'user', content: 'answered one', lost: true, record: record({ answered: true }) },
+    ])
+    const w = await panel()
+    expect(sendAgain(w).exists()).toBe(false)
+  })
+
+  it('an offer closed by a new message stays closed after a reload', async () => {
+    let w = await panel()
+    drops = [BAD_GATEWAY]
+    await say(w, 'hello there')
+    await say(w, 'something else')
+    w = await reload(w)
+    expect(sendAgain(w).exists()).toBe(false)
+  })
+
+  it('a lost "yes" sent again stays that message, even with a design now waiting for its Build button', async () => {
+    const w = await panel()
+    script = [final('Designing it.', [{ action: 'job', job_id: DESIGN_ID, title: 'Agency' }])]
+    await say(w, 'design me an agency')
+    drops = [BAD_GATEWAY]
+    await say(w, 'yes')                             // nothing waits for Build yet: a message, recorded
+    const id = posts(TURN).at(-1).turn_id
+    jobDone = true
+    await vi.advanceTimersByTimeAsync(5000)          // the design is ready: its Build button waits
+    await flushPromises()
+    expect(button(card(w, 'Build "Agency"'), 'Build')).toBeDefined()
+    await sendAgain(w).trigger('click')
+    await flushPromises()
+    expect(posts(TURN).at(-1).turn_id).toBe(id)
+    expect(posts(BUILD)).toHaveLength(0)
+  })
+
+  it('a note still running when no Send again is on screen keeps the full still-working words', async () => {
+    const w = await panel()
+    script = [final('Shall I?', [TOOL])]
+    await say(w, 'delete mine')
+    script = ['running']
+    await click(card(w, 'Delete'), 'Not now')
+    await vi.advanceTimersByTimeAsync(270000)
+    await flushPromises()
+    expect(useAssistantStore().sendError).toBe('Trinity is still working on that message, and this panel stopped waiting for it. '
+      + `Wait a minute, then ask what it did. ${NEW_MESSAGE}`)
   })
 
   it('writing a new message closes the offer; the new one has its own id and only its own words', async () => {

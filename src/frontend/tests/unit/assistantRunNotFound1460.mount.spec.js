@@ -215,10 +215,16 @@ describe('a message that got no answer says why (ent#1460)', () => {
   })
   afterEach(() => wrapper.unmount())
 
-  // ent#1528: a person's own message whose answer was lost says it may be sent again, with Send again
-  // (assistantOnePress1528). These words are what a line the page wrote itself says when its answer is
-  // lost, and what any message says when the answer came back as an error.
   const sendWith = async (answer) => {
+    turnAnswer = answer
+    await wrapper.get('[data-testid="assistant-input"]').setValue('run it through the front door')
+    await wrapper.get('[data-testid="assistant-input"]').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    return useAssistantStore().sendError
+  }
+  // ent#1528: a person's own message whose answer was lost says it may be sent again, with Send again
+  // (assistantOnePress1528). These words are what a line the page wrote itself says when its answer is lost.
+  const noteWith = async (answer) => {
     turnAnswer = answer
     await useAssistantStore().send('run it through the front door', { path: '/' }, { shown: false })
     await flushPromises()
@@ -226,13 +232,13 @@ describe('a message that got no answer says why (ent#1460)', () => {
   }
 
   it("the panel's own time limit says the assistant took too long, not the connection", async () => {
-    const said = await sendWith(() => { throw axiosError({ code: 'ECONNABORTED' }) })
+    const said = await noteWith(() => { throw axiosError({ code: 'ECONNABORTED' }) })
     expect(said).toContain("didn't answer within 4 minutes")
     expect(said).not.toMatch(/connection/i)
   })
 
   it('a gateway time-out page from a proxy names the time-out and its code', async () => {
-    const said = await sendWith(() => { throw axiosError({ response: { status: 504, data: '<html>Gateway Time-out</html>' } }) })
+    const said = await noteWith(() => { throw axiosError({ response: { status: 504, data: '<html>Gateway Time-out</html>' } }) })
     expect(said).toContain('took too long to answer')
     expect(said).toContain('504')
     expect(said).not.toMatch(/connection/i)
