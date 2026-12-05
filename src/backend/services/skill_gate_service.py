@@ -2671,18 +2671,15 @@ async def _notify_completion(record: Dict[str, Any], outcome: str, *, execution_
 def _post_room_ending(record: Mapping[str, Any], *, execution_id: str, status: Optional[str],
                       execution) -> None:
     """How an approved run that a room asked for ended, into that room
-    (trinity#4549). The run's words only from a row that still shows the
-    reported ending (the `_completion_parts` rule). The agent's message is
-    posted as its own task: posting it wakes whoever the reply mentions, and
-    their turns must not hold up a terminal hook or the sweep."""
+    (trinity#4549). `status` is read off `execution` by the one caller. The
+    agent's message is posted as its own task: posting it wakes whoever the
+    reply mentions, and their turns must not hold up a terminal hook or the
+    sweep."""
     import asyncio
     from shared_sessions import service as rooms
 
-    ran = getattr(execution, "status", None)
-    shows = getattr(ran, "value", ran) == status
-    reply = str(getattr(execution, "response", None) or "").strip() \
-        if shows and status == "success" else ""
-    error = getattr(execution, "error", None) if shows and status != "success" else None
+    reply = str(getattr(execution, "response", None) or "").strip() if status == "success" else ""
+    error = getattr(execution, "error", None) if status != "success" else None
     room_id, agent = _record_room(record), record["agent_name"]
     waker = rooms.gate_run_ending(room_id, agent, status=status or "", reply=reply, error=error)
     if waker is None:

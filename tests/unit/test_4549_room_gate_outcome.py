@@ -465,6 +465,17 @@ def test_a_queued_run_keeps_its_room_framing_and_is_not_said_to_be_running(env):
     assert "running" not in line
 
 
+def test_a_room_gone_at_approval_gives_the_run_no_room_framing(env):
+    """Nothing will be posted, so the run is not told its reply goes there."""
+    record = _hold(env)
+    _hrun("DELETE FROM enterprise_room_messages WHERE room_id = :r", r=env.room)
+    _hrun("DELETE FROM enterprise_room_participants WHERE room_id = :r", r=env.room)
+    _hrun("DELETE FROM enterprise_rooms WHERE id = :r", r=env.room)
+    _decide(record["request_id"])
+    assert RUN_LINE not in _prompt(env)
+    assert _prompt(env) == ""
+
+
 # ---------------------------------------------------------------------------
 # A run lifted to its approver (trinity-enterprise#1437) reaches the room
 # ---------------------------------------------------------------------------
@@ -651,6 +662,9 @@ def test_a_self_mention_wakes_nothing(env):
 
 
 def test_the_rooms_wake_cap_holds_for_the_reply(env, monkeypatch):
+    """The reply path runs the room's wake cap. The limiter is stubbed to a
+    bool, as in the ask-return test: `_apply_wake_cap` reads the real
+    `RateLimitResult` as truthy, a defect of its own."""
     from services import rate_limiter as rl
 
     env.ending = (TaskExecutionStatus.SUCCESS, MENTION, None)

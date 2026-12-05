@@ -2872,7 +2872,7 @@ GATE_RUN_REPLY_LINE = ("This run carries out a request that was made in a room a
 def gate_run_framing(room_id: str) -> str:
     """The approved run's framing, derived from the room as it is now: the
     user-facing block when a client is seated (an unreadable room counts as
-    one, the ent#363 direction), plus the reply line. "" for a room that is
+    one, the abilityai/trinity-enterprise#363 direction), plus the reply line. "" for a room that is
     gone — nothing will be posted. Never raises."""
     try:
         if not db.get_room(room_id):
@@ -2955,7 +2955,7 @@ def gate_run_ending(room_id: str, agent_name: str, *, status: str, reply: str,
 async def post_gate_run_reply(waker: Waker, room_id: str, agent_name: str, reply: str, *,
                               execution_id: Optional[str]) -> None:
     """Post the approved run's reply as ``agent_name``'s message, with what any
-    engine reply sets in motion (the budget, the mention wakes and their cap).
+    engine reply sets in motion (the budget, the mention wakes, the chain depth).
     Run as its own task: a mention chain takes minutes. Never raises."""
     try:
         await post_message(waker, room_id, reply, _chain_depth=0,
