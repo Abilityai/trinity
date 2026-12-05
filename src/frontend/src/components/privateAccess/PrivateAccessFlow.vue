@@ -58,6 +58,10 @@
               {{ s.title }}<span class="sr-only">: {{ STATUS_WORDS[s.status] }}</span>
             </p>
             <p v-if="s.text" class="text-gray-600 dark:text-gray-300">{{ s.text }}</p>
+            <div v-if="s.key === 'invitation' && said" class="space-y-1" data-testid="private-access-tailscale-said">
+              <p class="text-gray-600 dark:text-gray-300">Tailscale said:</p>
+              <pre class="whitespace-pre-wrap break-all rounded-md px-2 py-1.5 font-mono text-[11.5px] bg-gray-100 dark:bg-gray-750 text-gray-900 dark:text-gray-100">{{ said }}</pre>
+            </div>
 
             <a
               v-if="s.key === 'install' && s.status === 'current'"
@@ -126,6 +130,12 @@
         </li>
       </ol>
       <p v-if="failed" class="text-gray-600 dark:text-gray-300" data-testid="private-access-failed">{{ failed }}</p>
+      <div v-if="canStayPublic(record)" class="space-y-1" data-testid="private-access-stay-public">
+        <p class="text-gray-600 dark:text-gray-300">The public door is still open, so this instance works at its usual address. Going back stops joining your Tailscale network.</p>
+        <BaseButton size="sm" variant="secondary" :loading="store.busy === 'stay-public'" loading-label="Going back…" data-testid="private-access-stay-public-button" @click="store.stayPublic()">
+          Go back to the public address
+        </BaseButton>
+      </div>
       <p v-if="store.agentAccessOff && !isClosed(record)" class="text-gray-600 dark:text-gray-300" data-testid="private-access-agent-off">Agent access over MCP is off. Your own agent connects again once the instance is private.</p>
 
       <!-- trinity-enterprise#1421: the #1353 connect card, the one way to connect, offered by the closed door. -->
@@ -143,6 +153,9 @@
       </div>
     </template>
 
+    <!-- Read, and nothing to follow: say why and what to do, never an empty card (trinity-enterprise#1505). -->
+    <p v-else class="text-gray-600 dark:text-gray-300" data-testid="private-access-unavailable">{{ unavailableWords(record) }}</p>
+
     <InlineError :message="store.error?.message || ''" @dismiss="store.error = null" />
   </div>
 </template>
@@ -155,7 +168,7 @@ import InlineError from '../InlineError.vue'
 import AssistantLocalMove from '../assistant/AssistantLocalMove.vue'
 import { OWN_AGENT_NOTE, OWN_AGENT_TITLE } from '../../utils/localMove'
 import { usePrivateAccessStore } from '../../stores/privateAccess'
-import { COSTS, MARK, TAILSCALE_DOWNLOAD, canClose, failedWords, inUseWarning, isClosed, offerable, ownTailnet, shown, stillMoving, steps, tailnetAddress } from '../../utils/privateAccess'
+import { COSTS, MARK, TAILSCALE_DOWNLOAD, canClose, canStayPublic, failedWords, inUseWarning, isClosed, offerable, ownTailnet, shown, stillMoving, steps, tailnetAddress, tailscaleSaid, unavailableWords } from '../../utils/privateAccess'
 
 const props = defineProps({
   // The assistant's card offers "Not now"; Settings offers reopen.
@@ -171,6 +184,7 @@ const warning = computed(() => inUseWarning(store.inUse))
 const failed = computed(() => failedWords(record.value))
 const own = computed(() => ownTailnet(record.value))
 const address = computed(() => tailnetAddress(record.value))
+const said = computed(() => tailscaleSaid(record.value))
 const pastAsking = computed(() => !['not_asked', 'asked'].includes(record.value?.state))
 
 const TONE = {
