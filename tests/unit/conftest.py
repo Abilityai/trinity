@@ -35,6 +35,18 @@ from pathlib import Path
 import httpcore  # noqa: F401
 import pytest
 
+# abilityai/trinity-enterprise#1130: refuse the run before anything below can
+# reach a database, when TEST_POSTGRES_URL, TRINITY_TEST_PG_URL or a PostgreSQL
+# DATABASE_URL names a database that is not marked for tests (the `import
+# database` preload further down runs migrations on whatever DATABASE_URL
+# names). Loaded by path, so sys.path order cannot shadow the helper.
+_pg_target_spec = importlib.util.spec_from_file_location(
+    "_pg_test_target_session", Path(__file__).resolve().parent.parent / "pg_test_target.py"
+)
+_pg_target = importlib.util.module_from_spec(_pg_target_spec)
+_pg_target_spec.loader.exec_module(_pg_target)
+_pg_target.check_session_environment()
+
 # Issue #589 + #645: backend/config.py raises at import if REDIS_URL lacks
 # credentials. Unit tests don't share the parent conftest (the unit/pytest.ini
 # sets `norecursedirs = ..`), so set a creds-bearing dummy here. Any test

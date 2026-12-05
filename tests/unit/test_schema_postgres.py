@@ -6,15 +6,14 @@ a real PostgreSQL engine from the same `TABLES`/`INDEXES` strings used for
 SQLite, and that the audit_log append-only triggers are translated to PL/pgSQL
 and actually fire.
 
-Runs only when a PostgreSQL server is reachable via `TEST_POSTGRES_URL`
-(default `postgresql://trinity:trinity@localhost:5432/trinity`); otherwise the
-whole module is skipped, so CI without a postgres service stays green.
+Runs only when `TEST_POSTGRES_URL` names a test database (its name must mark it
+for tests, see `tests/pg_test_target.py`); unset, the whole module is skipped, so
+CI without a postgres service stays green.
 """
 
 from __future__ import annotations
 
 import importlib.util
-import os
 from pathlib import Path
 
 import pytest
@@ -25,28 +24,12 @@ sqlalchemy = pytest.importorskip("sqlalchemy")
 from sqlalchemy import create_engine, text  # noqa: E402
 
 _BACKEND = Path(__file__).resolve().parent.parent.parent / "src" / "backend"
-DEFAULT_PG_URL = os.getenv(
-    "TEST_POSTGRES_URL", "postgresql://trinity:trinity@localhost:5432/trinity"
-)
+from pg_test_target import require_postgres_test_url  # noqa: E402
 
-
-def _pg_reachable(url: str) -> bool:
-    try:
-        eng = create_engine(url)
-        with eng.connect() as c:
-            c.execute(text("SELECT 1"))
-        eng.dispose()
-        return True
-    except Exception:
-        return False
-
-
-if not _pg_reachable(DEFAULT_PG_URL):
-    pytest.skip(
-        f"no PostgreSQL reachable at {DEFAULT_PG_URL} "
-        "(set TEST_POSTGRES_URL to run)",
-        allow_module_level=True,
-    )
+# abilityai/trinity-enterprise#1130: no default URL. Unset, the module skips
+# without connecting; a database whose name is not marked for tests refuses
+# the run; a marked one that cannot be reached fails the module.
+PG_URL = require_postgres_test_url()
 
 
 def _load_schema():
@@ -59,12 +42,12 @@ def _load_schema():
 @pytest.fixture
 def pg_engine():
     """A clean public schema on the test PostgreSQL, torn down after."""
-    admin = create_engine(DEFAULT_PG_URL)
+    admin = create_engine(PG_URL)
     with admin.begin() as c:
         c.execute(text("DROP SCHEMA public CASCADE"))
         c.execute(text("CREATE SCHEMA public"))
     admin.dispose()
-    eng = create_engine(DEFAULT_PG_URL)
+    eng = create_engine(PG_URL)
     yield eng
     eng.dispose()
 
