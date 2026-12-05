@@ -218,7 +218,17 @@ def parse_manifest(yaml_str: str) -> SystemManifest:
     # Validate required fields
     if "name" not in data:
         raise ValueError("Missing required field: name")
-    if "agents" not in data or not data["agents"]:
+    if not isinstance(data["name"], str):
+        raise ValueError("Field 'name' must be a string")
+    if data.get("description") is not None and not isinstance(data["description"], str):
+        raise ValueError("Field 'description' must be a string")
+    if data.get("prompt") is not None and not isinstance(data["prompt"], str):
+        raise ValueError("Field 'prompt' must be a string")
+    if "agents" not in data or data["agents"] is None:
+        raise ValueError("Missing required field: agents (must have at least 1)")
+    if not isinstance(data["agents"], dict):
+        raise ValueError("Field 'agents' must be a YAML object mapping agent names to configs")
+    if not data["agents"]:
         raise ValueError("Missing required field: agents (must have at least 1)")
 
     # Parse agents
@@ -231,10 +241,28 @@ def parse_manifest(yaml_str: str) -> SystemManifest:
     unknown_agent_keys = {}
     from services.system_apply import seats as apply_seats  # trinity-enterprise#1030 CP4
     for agent_name, agent_config in data["agents"].items():
+        if not isinstance(agent_name, str):
+            raise ValueError(f"Agent key {agent_name!r} in 'agents' must be a string")
         if not isinstance(agent_config, dict):
             raise ValueError(f"Agent '{agent_name}' config must be an object")
         if "template" not in agent_config:
             raise ValueError(f"Agent '{agent_name}' missing required field: template")
+        if not isinstance(agent_config["template"], str):
+            raise ValueError(f"Agent '{agent_name}' field 'template' must be a string")
+        if agent_config.get("resources") is not None and not isinstance(agent_config["resources"], dict):
+            raise ValueError(f"Agent '{agent_name}' field 'resources' must be a YAML object")
+        if agent_config.get("folders") is not None and not isinstance(agent_config["folders"], dict):
+            raise ValueError(f"Agent '{agent_name}' field 'folders' must be a YAML object")
+        if agent_config.get("schedules") is not None and not (
+            isinstance(agent_config["schedules"], list)
+            and all(isinstance(s, dict) for s in agent_config["schedules"])
+        ):
+            raise ValueError(f"Agent '{agent_name}' field 'schedules' must be a list of objects")
+        if agent_config.get("tags") is not None and not (
+            isinstance(agent_config["tags"], list)
+            and all(isinstance(t, str) for t in agent_config["tags"])
+        ):
+            raise ValueError(f"Agent '{agent_name}' field 'tags' must be a list of strings")
 
         extra = sorted(str(k) for k in set(agent_config.keys()) - _KNOWN_AGENT_KEYS)
         # trinity-enterprise#1109: `credentials:` is read ONLY as a list of
@@ -292,27 +320,63 @@ def parse_manifest(yaml_str: str) -> SystemManifest:
 
     # Parse permissions
     permissions = None
-    if "permissions" in data:
+    if "permissions" in data and data["permissions"] is not None:
         perm_data = data["permissions"]
+        if not isinstance(perm_data, dict):
+            raise ValueError(
+                "Field 'permissions' must be a YAML object with 'preset' or 'explicit'"
+            )
+        preset = perm_data.get("preset")
+        if preset is not None and not isinstance(preset, str):
+            raise ValueError("Field 'permissions.preset' must be a string")
+        explicit = perm_data.get("explicit")
+        if explicit is not None and not (
+            isinstance(explicit, dict)
+            and all(
+                isinstance(src, str)
+                and isinstance(targets, list)
+                and all(isinstance(t, str) for t in targets)
+                for src, targets in explicit.items()
+            )
+        ):
+            raise ValueError(
+                "Field 'permissions.explicit' must be a YAML object mapping agent names "
+                "to lists of target agent names"
+            )
         permissions = SystemPermissions(
-            preset=perm_data.get("preset"),
-            explicit=perm_data.get("explicit")
+            preset=preset,
+            explicit=explicit,
         )
 
     # ORG-001 Phase 4: Parse default_tags
     default_tags = data.get("default_tags")
+    if default_tags is not None and not (
+        isinstance(default_tags, list) and all(isinstance(t, str) for t in default_tags)
+    ):
+        raise ValueError("Field 'default_tags' must be a list of strings")
 
     # ORG-001 Phase 4: Parse system_view
     system_view = None
-    if "system_view" in data:
+    if "system_view" in data and data["system_view"] is not None:
         sv_data = data["system_view"]
-        if isinstance(sv_data, dict) and "name" in sv_data:
-            system_view = SystemViewConfig(
-                name=sv_data["name"],
-                icon=sv_data.get("icon"),
-                color=sv_data.get("color"),
-                shared=sv_data.get("shared", True)
-            )
+        if not isinstance(sv_data, dict):
+            raise ValueError("Field 'system_view' must be a YAML object with 'name'")
+        if "name" not in sv_data or sv_data["name"] is None:
+            raise ValueError("system_view.name is required")
+        if not isinstance(sv_data["name"], str):
+            raise ValueError("Field 'system_view.name' must be a string")
+        if sv_data.get("icon") is not None and not isinstance(sv_data["icon"], str):
+            raise ValueError("Field 'system_view.icon' must be a string")
+        if sv_data.get("color") is not None and not isinstance(sv_data["color"], str):
+            raise ValueError("Field 'system_view.color' must be a string")
+        if "shared" in sv_data and not isinstance(sv_data["shared"], bool):
+            raise ValueError("Field 'system_view.shared' must be true or false")
+        system_view = SystemViewConfig(
+            name=sv_data["name"],
+            icon=sv_data.get("icon"),
+            color=sv_data.get("color"),
+            shared=sv_data.get("shared", True),
+        )
 
     # trinity-enterprise#1030: absent is `prefixed` (today). Any present value
     # is carried as text so `validate_manifest` names the refusal — YAML reads
@@ -401,12 +465,13 @@ def validate_manifest(manifest: SystemManifest) -> List[str]:
                     f"must be one of {valid_presets}"
                 )
 
-            # Warn if orchestrator-workers but no orchestrator agent
+            # #4895: orchestrator-workers grants nothing without a member keyed
+            # 'orchestrator', so refuse the manifest instead of warning beside 'valid'.
             if manifest.permissions.preset == "orchestrator-workers":
                 if "orchestrator" not in manifest.agents:
-                    warnings.append(
-                        "Permission preset 'orchestrator-workers' specified but no "
-                        "'orchestrator' agent defined. No permissions will be granted."
+                    raise ValueError(
+                        "Permission preset 'orchestrator-workers' requires an agent "
+                        "keyed 'orchestrator' in 'agents'"
                     )
 
         if manifest.permissions.explicit:
@@ -767,19 +832,12 @@ def resolve_schedule_previews(
     merely lists a schedule begins autonomous executions the moment it deploys,
     which is the thing the preview has to surface.
 
-    Each preview is built through the same `ScheduleCreate` the writer constructs,
-    so whatever that model rejects is rejected HERE, in the preview, instead of
-    degrading to a post-deploy warning once the fleet already exists.
-
-    **What that does NOT include: the cron expression.** `ScheduleCreate` declares
-    `cron_expression: str` with no validator, and `validate_manifest` only checks
-    that the key is PRESENT — so neither layer parses it. A syntactically invalid
-    cron still previews clean, deploys clean, and surfaces only when the scheduler
-    tries to arm it. Validating it here would change a shipped path (manifests with
-    a bad cron deploy today), so it is left as a documented gap rather than
-    silently half-fixed. What this DOES catch is a schedule entry whose field types
-    the model rejects (e.g. a non-string `name`), which `validate_manifest`'s
-    presence-only checks let through.
+    Each preview is built through the same `ScheduleCreate` the writer constructs
+    and checked with `validate_cron_expression` (#4895 — the same parser
+    `create_agent_schedule` and the dedicated scheduler use), so any schedule
+    whose field types, cron expression, or timezone would be refused surfaces
+    HERE, in the preview, instead of passing dry run as `valid` or silently
+    orphaning a schedule after deploy.
 
     **Nor does it model ent#89's duplicate-name skip.** `create_agent_internal`
     now materializes the TEMPLATE's own declared `schedules:`, and the writer
@@ -793,9 +851,15 @@ def resolve_schedule_previews(
     entry shows. These entries stay as they are so a preview without a
     collision is byte-identical.
 
-    Pinned by `tests/unit/test_ent126_schedule_characterization.py`; both the
-    caught and the uncaught case are pinned in `test_ent126_dry_run_preview.py`.
+    Pinned by `tests/unit/test_ent126_schedule_characterization.py`,
+    `tests/unit/test_ent126_dry_run_preview.py`, and
+    `tests/unit/test_4895_deploy_dry_run_validation.py`.
     """
+    from services.schedule_validation import (
+        ScheduleValidationError,
+        validate_cron_expression,
+    )
+
     previews: List[SystemSchedulePreview] = []
 
     for short_name, config in agents_config.items():
@@ -804,10 +868,19 @@ def resolve_schedule_previews(
             continue
 
         for schedule_data in config.schedules:
-            # The writer's own model, so a field type it rejects is a PREVIEW
-            # blocker rather than a warning discovered after the fleet exists.
-            # NOT a cron-syntax check — see the docstring.
+            # The writer's own model and the scheduler's own cron/timezone
+            # parser (#4895), so any schedule `create_agent_schedule` would
+            # refuse is a PREVIEW blocker rather than passing dry run as valid.
             schedule_create = _build_schedule_create(schedule_data)
+            try:
+                validate_cron_expression(
+                    schedule_create.cron_expression,
+                    schedule_create.timezone or "UTC",
+                )
+            except ScheduleValidationError as e:
+                raise ScheduleValidationError(
+                    f"Agent '{short_name}' schedule '{schedule_create.name}': {e}"
+                ) from e
             previews.append(SystemSchedulePreview(
                 agent=final_name,
                 short_name=short_name,
@@ -978,6 +1051,21 @@ def create_schedules(
             # NOTE (ent#89 merge): the skip above is a DEPLOY-side check the
             # preview cannot make — see `resolve_schedule_previews`.
             schedule_create = _build_schedule_create(schedule_data)
+            from services.schedule_validation import (
+                ScheduleValidationError,
+                validate_cron_expression,
+            )
+            try:
+                validate_cron_expression(
+                    schedule_create.cron_expression,
+                    schedule_create.timezone or "UTC",
+                )
+            except ScheduleValidationError as e:
+                logger.warning(
+                    f"Skipping invalid schedule '{schedule_create.name}' for "
+                    f"{final_name}: {e}"
+                )
+                continue
 
             # Create schedule in database
             schedule = db.create_schedule(
@@ -1978,13 +2066,12 @@ def _assess_manifest(yaml_text: str) -> Tuple[Optional[SystemManifest], bool, Op
     """Run the FULL three-stage check a deploy would run. -> (manifest, valid, reason)
 
     `parse_manifest` alone is not a validity check: it accepts invalid system and
-    agent names, unsupported template prefixes and bogus permission presets, and
-    on a non-mapping `agents:` value it raises AttributeError rather than
-    ValueError. So a card marked "valid" on parsing alone would still fail to
+    agent names, unsupported template prefixes and bogus permission presets.
+    So a card marked "valid" on parsing alone would still fail to
     deploy. All three stages run — parse, validate, and the same side-effect-free
-    template/resource preflight the dry-run uses — and the field is called `valid`
-    only because all three ran. If this is ever reduced to parsing, rename it
-    `parseable`.
+    template/resource/schedule preflight the dry-run uses — and the field is called
+    `valid` only because all three ran. If this is ever reduced to parsing, rename
+    it `parseable`.
 
     Every `reason` leaves here through `_failure_reason`, the same exit point the
     deploy report's `failed[].reason` uses — credential-sanitized, URL-userinfo
@@ -1997,7 +2084,7 @@ def _assess_manifest(yaml_text: str) -> Tuple[Optional[SystemManifest], bool, Op
     """
     try:
         manifest = parse_manifest(yaml_text)
-    except Exception as e:  # noqa: BLE001 — incl. the AttributeError shape above
+    except Exception as e:  # noqa: BLE001
         return None, False, _failure_reason(e)[0]
 
     try:
@@ -2023,6 +2110,16 @@ def _assess_manifest(yaml_text: str) -> Tuple[Optional[SystemManifest], bool, Op
     if blockers:
         # Each `failure.reason` is already capped; the JOIN of N of them is not.
         return manifest, False, "; ".join(blockers)[:_REASON_MAX_LEN]
+
+    deployed_names = {
+        short: member_name(manifest, short)
+        for short, cfg in manifest.agents.items()
+        if cfg.deploy
+    }
+    try:
+        resolve_schedule_previews(deployed_names, manifest.agents)
+    except Exception as e:  # noqa: BLE001
+        return manifest, False, _failure_reason(e)[0]
 
     return manifest, True, None
 
@@ -3920,8 +4017,7 @@ def _schedule_entry_error(entry: dict, *, cron: Optional[str] = None,
     """(code, detail) when a row apply would create or update is invalid.
 
     The scheduler's own parser (#1472, #1823), so a row apply writes can
-    always be armed. Create mode's gap (#2992: a manifest cron is never
-    parsed) is left alone (AC6).
+    always be armed.
     """
     from services.schedule_validation import validate_cron_expression, validate_timezone
 
