@@ -507,7 +507,7 @@ export function createAgentTools(
         "Rename an agent in the Trinity platform. " +
         "Changes the agent name across all references (database, container, UI). " +
         "System agents cannot be renamed. " +
-        "The agent will be briefly stopped during the rename operation. " +
+        "If the agent is running, it is stopped during the rename and left stopped afterwards; call start_agent with the new name to start it again. " +
         HUMAN_ONLY_WHO_MAY_CALL.person,
       canAccess: humanOnlyToolAccess("person"),
       parameters: z.object({

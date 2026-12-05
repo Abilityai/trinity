@@ -1217,6 +1217,7 @@ export class TrinityClient {
     message: string;
     old_name: string;
     new_name: string;
+    status: string;
     was_running: boolean;
     note?: string;
   }> {
@@ -1224,6 +1225,7 @@ export class TrinityClient {
       message: string;
       old_name: string;
       new_name: string;
+      status: string;
       was_running: boolean;
       note?: string;
     }>("PUT", `/api/agents/${encodeURIComponent(name)}/rename`, {
