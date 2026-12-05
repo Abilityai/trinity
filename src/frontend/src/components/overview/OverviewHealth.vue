@@ -18,6 +18,7 @@ import LoadFailed from '../LoadFailed.vue'
 import ScanlineReveal from '../ScanlineReveal.vue'
 import { formatSyncSummary, syncChip, syncPillClass, syncTextClass } from '@/utils/syncSummary'
 import { healthBlocks } from '@/utils/overviewShape'
+import { formatCompactAge, formatLocalDateTime, getTimestampMs } from '@/utils/timestamps'
 
 const props = defineProps({
   /** 'loading' | 'failed' | 'empty' | 'ready' for the health detail read. */
@@ -48,6 +49,17 @@ const verdict = computed(() => {
   return { label: 'Unknown', variant: 'neutral' }
 })
 
+// #4893: while monitoring is off a reading keeps its status instead of
+// expiring, so the verdict alone could call a days-old check "Healthy". Say how
+// old it is and that nothing refreshes it. Only on an explicit `false`: an
+// older backend that does not send the field says nothing extra.
+const keptWhileOff = computed(() => {
+  if (props.health?.monitoring_enabled !== false || !props.health?.last_check_at) return null
+  const at = getTimestampMs(props.health.last_check_at)
+  if (!Number.isFinite(at)) return null
+  return { age: formatCompactAge(props.now - at), title: formatLocalDateTime(props.health.last_check_at) }
+})
+
 const uptime = computed(() => {
   const v = props.health?.uptime_percent_24h
   return v == null ? '—' : `${Math.round(v * 10) / 10}%`
@@ -60,6 +72,9 @@ const latency = computed(() => {
 // monitoring is not recording. A current reading with no history yet is not
 // "no health checks".
 const unmeasured = computed(() => props.health?.uptime_percent_24h == null && props.health?.avg_latency_24h_ms == null)
+// The "no health checks recorded" paragraph below names the switch already;
+// the age line does not repeat it then.
+const offNoteShown = computed(() => !props.historyFailed && props.historyLoaded && !strip.value && unmeasured.value)
 const restarts = computed(() => {
   const v = props.health?.docker?.restart_count
   return v == null ? '—' : String(v)
@@ -88,6 +103,22 @@ const BLOCK = {
         <BaseBadge v-if="health?.docker?.oom_killed" variant="danger" size="sm">Out of memory</BaseBadge>
       </div>
     </div>
+    <p
+      v-if="state === 'ready' && keptWhileOff"
+      class="mt-1 text-[12.5px] text-gray-500 dark:text-gray-400"
+      data-testid="overview-health-age"
+    >
+      <span :title="keptWhileOff.title">Last checked {{ keptWhileOff.age }} ago.</span>
+      Monitoring is off, so this reading is not refreshed.
+      <template v-if="!offNoteShown">
+        <router-link
+          v-if="isAdmin"
+          :to="{ path: '/operations', query: { tab: 'health' } }"
+          class="font-medium text-action-primary-600 hover:underline dark:text-action-primary-400"
+        >Turn monitoring on in Operations</router-link>
+        <template v-else>An admin can turn monitoring on in Operations.</template>
+      </template>
+    </p>
 
     <LoadFailed
       v-if="state === 'failed'"
