@@ -99,9 +99,8 @@ _UNAVAILABLE_COPY = {
 }
 
 
-def _stored_types(agent_name: str) -> Dict[str, str]:
-    """Every name the registry holds for this agent, retired rows included, and
-    the type stored for it (#4585).
+def _stored_rows(agent_name: str) -> Dict[str, Dict[str, Any]]:
+    """Every registry row for this agent by name, retired rows included (#4585).
 
     A registry that cannot be read is a named 503, never an empty map: an empty
     map would read as "no conflict" and let the form write a type the platform
@@ -115,7 +114,7 @@ def _stored_types(agent_name: str) -> Dict[str, str]:
             "metric_store_unavailable",
             "The metric list could not be read. Nothing was changed. Try again in a moment.",
             503) from e
-    return {row["name"]: row["type"] for row in rows}
+    return {row["name"]: row for row in rows}
 
 
 def _with_stored_type(form: Dict[str, Any], stored: Dict[str, str]) -> Dict[str, Any]:
@@ -139,7 +138,7 @@ async def read_editor(agent_name: str) -> Dict[str, Any]:
         state = editor.read_declarations(raw)
     except editor.TemplateUnreadable as e:
         raise DeclarationRefused("template_unreadable", e.message, 503) from e
-    stored = _stored_types(agent_name)
+    stored = {name: row["type"] for name, row in _stored_rows(agent_name).items()}
     return {
         "agent_name": agent_name,
         "template_hash": state["template_hash"],
@@ -235,16 +234,21 @@ def _refuse_a_type_the_registry_will_refuse(agent_name: str, entry: Dict[str, An
     active row can exist for a name the file lacks while the registry is stale.
     """
     name, declared = entry.get("name"), entry.get("type")
-    stored = _stored_types(agent_name).get(name)
-    if stored is None or stored == declared:
+    row = _stored_rows(agent_name).get(name)
+    if row is None or row["type"] == declared:
         return
+    stored = row["type"]
+    if row.get("status") == "retired":
+        message = (f"{name} was declared as {stored} before it was retired, and a metric's "
+                   f"type can't change. Choose {stored} to bring it back, or use a new name "
+                   f"for a {declared} metric. Nothing was written to template.yaml.")
+    else:
+        message = (f"{name} is still in the metric list as {stored}, although template.yaml no "
+                   f"longer declares it, and a metric's type can't change. Choose {stored} to "
+                   f"declare it again, or use a new name for a {declared} metric. Nothing was "
+                   f"written to template.yaml.")
     raise DeclarationRefused("metric_invalid", "Some fields need a fix.", 422, errors=[{
-        "field": "type",
-        "code": "metric_type_immutable",
-        "message": (f"{name} was declared as {stored} before it was retired, and a metric's "
-                    f"type can't change. Choose {stored} to bring it back, or use a new name "
-                    f"for a {declared} metric. Nothing was written to template.yaml."),
-    }])
+        "field": "type", "code": "metric_type_immutable", "message": message}])
 
 
 async def _after_write(agent_name: str, op: str, name: str, new_raw: str) -> Dict[str, Any]:

@@ -565,6 +565,7 @@ def test_a_revive_under_another_type_is_refused_and_writes_nothing(agent):
     (error,) = e.extra["errors"]
     assert (error["field"], error["code"]) == ("type", "metric_type_immutable")
     assert "percentage" in error["message"] and "gauge" in error["message"]
+    assert "before it was retired" in error["message"]
     assert agent.writes == writes and _audit_calls() == audits
     assert "close_rate" not in agent.text
     row = _active()["close_rate"]
@@ -643,3 +644,21 @@ def test_a_revive_refusal_reaches_the_client_as_a_field_error(agent):
     assert e.value.status_code == 422
     assert e.value.detail["code"] == "metric_invalid"
     assert e.value.detail["errors"][0]["code"] == "metric_type_immutable"
+
+
+def test_a_name_the_stale_registry_still_holds_active_is_refused_without_claiming_a_retire(agent):
+    """The file no longer lists close_rate but no refresh ran, so its row is
+    still ACTIVE. The refusal must not say it was retired."""
+    agent.text = "name: declare-agent\n# keep me\nmetrics: []\n"
+    assert _active()["close_rate"]["status"] == "active"
+
+    e = _refused(lambda: _declare(agent, GAUGE))
+
+    assert (e.code, e.status) == ("metric_invalid", 422)
+    (error,) = e.extra["errors"]
+    assert (error["field"], error["code"]) == ("type", "metric_type_immutable")
+    assert error["message"] == (
+        "close_rate is still in the metric list as percentage, although template.yaml no "
+        "longer declares it, and a metric's type can't change. Choose percentage to declare "
+        "it again, or use a new name for a gauge metric. Nothing was written to template.yaml.")
+    assert agent.writes == []
