@@ -33,6 +33,13 @@ A mail that did not go is recorded on the schedule (``email_results_error``),
 so the person sees the last delivery failed and why. A failure here never
 disturbs the run, which has already finished.
 
+A schedule can be emailed on an instance that cannot deliver (it was turned on
+before ``enable`` refused that, or the provider went away later). Its runs are
+not "sent" to the console: each one records ``NO_PROVIDER`` and the setting is
+kept, so mail resumes by itself once a provider exists (#4969). The check runs
+after the retry and recipient rules and is acted on after the guard's replay
+check, so a run already mailed never gets the note.
+
 All database work runs in a thread (#4674): this is reached from the event loop.
 """
 from __future__ import annotations
@@ -70,6 +77,9 @@ NOT_SENT = ("This instance's email provider did not send the result. Check the "
 # Turning it on where no mail can reach anyone (abilityai/trinity-enterprise#1401).
 UNAVAILABLE = ("Nothing was set up: This instance has no way to send email yet. An admin "
                "can set up an email provider in Settings.")
+# A run of a schedule kept as emailed where no mail can reach anyone (#4969).
+NO_PROVIDER = ("This instance had no way to send email. An admin can set up an email "
+               "provider in Settings.")
 
 
 class EmailResultsRefused(Exception):
@@ -200,6 +210,8 @@ class _Plan:
     stopped: Optional[str]
     succeeded: bool
     text: str
+    # This instance answered that it cannot deliver (#4969): nothing is sent.
+    undeliverable: bool = False
 
 
 def _will_retry(row, schedule, status: str) -> bool:
@@ -262,10 +274,15 @@ def _plan_delivery(execution_id: str, status: Optional[str], retry_dropped: bool
         # Mail stops with the person's access; the schedule says why.
         db.set_schedule_email_results(schedule.id, None, error=stopped)
         return None
-    return _Plan(schedule_id=schedule.id, agent_name=schedule.agent_name, title=schedule.name,
+    plan = _Plan(schedule_id=schedule.id, agent_name=schedule.agent_name, title=schedule.name,
                  root_id=_root_id(db, row), execution_id=execution_id, to=to, stopped=None,
                  succeeded=_succeeded(status),
                  text=person_text(status, getattr(row, "response", None), getattr(row, "error", None)))
+    # After the retry and recipient rules: a retried failure stays silent and a
+    # lost access is still cleared. Only a "no" counts; a check that could not
+    # answer sends as before (#4969). Acted on in `deliver`, after the replay check.
+    plan.undeliverable = delivery_answer() is False
+    return plan
 
 
 def _record(schedule_id: str, error: Optional[str]) -> None:
@@ -291,6 +308,11 @@ async def deliver(*, execution_id: str, status: Optional[str] = None, retry_drop
                 if guard.replay:
                     return False
                 # A send that did not go raises, which releases the claim.
+                if plan.undeliverable:
+                    # Never "sent" to the console: say so and keep the setting.
+                    # The claim is released, so this run is mailed if it is
+                    # reported again once a provider exists; later runs are.
+                    raise _NotSent("email_unavailable", NO_PROVIDER)
                 await send_run(to=plan.to, agent_name=plan.agent_name, title=plan.title,
                                execution_id=plan.execution_id, succeeded=plan.succeeded, text=plan.text)
                 guard.snapshot = {"mailed": True}
@@ -315,20 +337,40 @@ def _own_address(user) -> str:
     return address if "@" in address else ""
 
 
-def _can_deliver() -> bool:
+def has_own_address(user) -> bool:
+    """Whether the caller's account has an address to mail."""
+    return bool(_own_address(user))
+
+
+def delivery_answer() -> Optional[bool]:
     """Whether this instance can deliver a mail now (`email_service.can_deliver`,
     #3655): a provider of its own, or a relay that is available. The console
-    provider counts as no. Reads settings, so call it off the event loop.
+    provider counts as no. None when the check itself raised. Reads settings,
+    so call it off the event loop.
 
-    Never raises: a check that fails counts as no, for the read and for
-    ``enable`` alike, so neither offers nor accepts what it could not check."""
+    Each use picks its own side for None: offering or accepting a turn-on
+    fails closed (``_can_deliver``), while saying "no mail goes" or skipping a
+    send needs a real no (#4969), so a check that failed claims nothing."""
     from services.email_service import email_service
 
     try:
         return bool(email_service.can_deliver())
-    except Exception as e:  # noqa: BLE001 - fail closed, the same on both paths
+    except Exception as e:  # noqa: BLE001 - the caller decides what None means
         logger.warning("[ent#1401] could not tell whether this instance can deliver: %s", type(e).__name__)
-        return False
+        return None
+
+
+def _can_deliver() -> bool:
+    """``delivery_answer`` failing closed: a check that fails counts as no, for
+    the read's offer and for ``enable`` alike, so neither offers nor accepts
+    what it could not check."""
+    return delivery_answer() is True
+
+
+def may_start(user, answer: Optional[bool]) -> bool:
+    """``can_start`` from a ``delivery_answer`` the caller already has, so a
+    read that also needs the answer for another field asks once."""
+    return has_own_address(user) and answer is True
 
 
 def can_start(user) -> bool:
