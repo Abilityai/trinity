@@ -219,6 +219,21 @@ describe('switching result mail on from a schedule row', () => {
     w.unmount()
   })
 
+  it('"Stop emailing" clears the sentence the switch showed', async () => {
+    lists = [[schedule('a')], [schedule('a', ON)], [schedule('a')]]
+    const w = mountPanel()
+    await flush()
+    await startOf(w, 'a').trigger('click')
+    await flush()
+    expect(rowOf(w, 'a').find('[data-testid="schedule-email-receipt"]').exists()).toBe(true)
+    await rowOf(w, 'a').find('[data-testid="schedule-email-stop"]').trigger('click')
+    await flush()
+    expect(axios.post).toHaveBeenLastCalledWith('/api/agents/fin/schedules/a/email-me', { enabled: false }, expect.anything())
+    expect(rowOf(w, 'a').find('[data-testid="schedule-email-receipt"]').exists()).toBe(false)
+    expect(startOf(w, 'a').exists()).toBe(true)
+    w.unmount()
+  })
+
   it('a read that fails after the switch keeps the last read and says the list is stale', async () => {
     lists = [[schedule('a')], async () => { throw new Error('Network Error') }]
     const w = mountPanel()
