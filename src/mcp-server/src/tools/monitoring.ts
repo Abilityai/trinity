@@ -45,8 +45,10 @@ export function createMonitoringTools(
         "Returns overall health status including counts of healthy, degraded, unhealthy, critical, stopped (stopped by their owner; start_agent starts one) and unknown agents; " +
         "the counts always total total_agents, and an agent with no health check is counted unknown. " +
         "Also returns a list of all agents with their current health status and issues. " +
-        "A reading older than stale_after_seconds (3x the check interval) reads unknown, and its first issue " +
-        "says how old it is, what it last reported, and whether monitoring is off. " +
+        "`enabled` is the saved monitoring setting. While monitoring is on, a reading older than " +
+        "stale_after_seconds (3x the check interval) reads unknown, and its first issue says how old it is " +
+        "and what it last reported. While it is off, `monitoring_notice` says so and where an admin turns it " +
+        "on, stale_after_seconds is null, and each reading keeps its status, led by its age. " +
         "Each agent carries a `sync` block — git sync health read from the platform's poller: " +
         "binding (agent/deployment), auto_sync_enabled, ahead/behind (origin on the agent's own branch), " +
         "dirty_files, last_successful_push_at, divergence_age_s, state (green/yellow/red/unknown), " +
@@ -69,6 +71,8 @@ export function createMonitoringTools(
           return JSON.stringify({
             success: true,
             enabled: result.enabled,
+            // #4893: null while monitoring is on, and from an older backend.
+            monitoring_notice: result.monitoring_notice ?? null,
             last_check_at: result.last_check_at,
             stale_after_seconds: result.stale_after_seconds ?? null,
             summary: result.summary,
@@ -158,8 +162,10 @@ export function createMonitoringTools(
         "Returns multi-layer health check results including Docker container status, " +
         "network reachability, and business logic health (runtime availability, context usage). " +
         "Also includes recent issues and 24-hour uptime percentage. " +
-        "A stored reading older than stale_after_seconds reads aggregate_status unknown, " +
-        "with an issue saying how old it is.",
+        "monitoring_enabled is the saved monitoring setting. While monitoring is on, a stored reading " +
+        "older than stale_after_seconds reads aggregate_status unknown, with an issue saying how old it is. " +
+        "While it is off, monitoring_notice says so and where an admin turns it on, and the reading keeps " +
+        "its status, led by its age.",
       parameters: z.object({
         agent_name: z.string()
           .describe("Name of the agent to check health for"),
@@ -182,6 +188,9 @@ export function createMonitoringTools(
             aggregate_status: result.aggregate_status,
             last_check_at: result.last_check_at,
             stale_after_seconds: result.stale_after_seconds ?? null,
+            // #4893: null from an older backend.
+            monitoring_enabled: result.monitoring_enabled ?? null,
+            monitoring_notice: result.monitoring_notice ?? null,
             docker: result.docker ? {
               container_status: result.docker.container_status,
               cpu_percent: result.docker.cpu_percent,
@@ -228,9 +237,10 @@ export function createMonitoringTools(
     triggerHealthCheck: {
       name: "trigger_health_check",
       description:
-        "Trigger an immediate health check for a specific agent. " +
-        "Admin only. Forces a fresh health check regardless of the normal schedule. " +
-        "Returns the updated health status after the check completes.",
+        "Trigger an immediate health check for a specific agent you can access. " +
+        "Forces a fresh health check regardless of the normal schedule. " +
+        "Returns the updated health status after the check completes; while monitoring is off, " +
+        "monitoring_notice says so and where an admin turns it on.",
       parameters: z.object({
         agent_name: z.string()
           .describe("Name of the agent to check"),
@@ -253,6 +263,7 @@ export function createMonitoringTools(
             aggregate_status: result.aggregate_status,
             last_check_at: result.last_check_at,
             issues: result.issues,
+            monitoring_notice: result.monitoring_notice ?? null, // #4893
             message: `Health check completed for ${params.agent_name}. Status: ${result.aggregate_status}`,
           }, null, 2);
         } catch (error) {
