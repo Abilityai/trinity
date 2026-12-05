@@ -1212,6 +1212,12 @@
   "reason": "legacy",
   "tier": "accessor"
  },
+ "monitoring.py::get_agent_health_buckets": {
+  "method": "GET",
+  "path": "/api/monitoring/agents/{agent_name}/history/buckets",
+  "reason": "#4686: the hourly aggregate of the history read beside it; same reach as that read",
+  "tier": "accessor"
+ },
  "monitoring.py::trigger_health_check": {
   "method": "POST",
   "path": "/api/monitoring/agents/{agent_name}/check",

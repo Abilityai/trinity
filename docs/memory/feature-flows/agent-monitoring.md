@@ -403,7 +403,8 @@ app.include_router(monitoring_router)  # Agent Monitoring (MON-001)
 |----------|------|--------|------|-------------|
 | `GET /api/monitoring/status` | 87-160 | `get_fleet_status()` | User | Fleet health summary; `_merge_sync_health()` adds the per-agent git `sync` block + `sync_summary` (ent#707, see below) |
 | `GET /api/monitoring/agents/{name}` | 167-249 | `get_agent_health()` | Owner | Agent health detail |
-| `GET /api/monitoring/agents/{name}/history` | 252-273 | `get_agent_health_history()` | Owner | Historical checks |
+| `GET /api/monitoring/agents/{name}/history` | 252-273 | `get_agent_health_history()` | Owner | Newest `limit` checks; `has_more` + `covered_since` when the window was cut (#4686) |
+| `GET /api/monitoring/agents/{name}/history/buckets` | — | `get_agent_health_buckets()` | Owner | Hourly reachability + latency over the last `hours` (≤168), dense, off the event loop (#4686) |
 | `POST /api/monitoring/agents/{name}/check` | 276-303 | `trigger_health_check()` | Admin | Force health check |
 | `GET /api/monitoring/alerts` | 310-331 | `get_active_alerts()` | Admin | List health alerts |
 | `GET /api/monitoring/config` | 338-358 | `get_monitoring_config()` | Admin | Get config |
@@ -656,10 +657,12 @@ async def _send_degradation_alert(self, ...):
 | `create_health_check(...)` | 24-97 | Insert new health check record |
 | `get_latest_health_check(agent, type)` | 99-116 | Most recent check |
 | `get_agent_health_history(agent, type, hours, limit)` | 118-137 | Historical records |
+| `get_agent_health_history_page(agent, type, hours, limit)` | — | Same read + `has_more` (fetches `limit + 1`) (#4686) |
+| `get_agent_reachability_buckets(agent, hours, now=None)` | — | One SQL aggregate per UTC hour (`substr(checked_at, 1, 13)`) over `[now − hours, now]`, dense `hours + 1` buckets: `checks`, `reachable`, `latency_samples`, `avg_latency_ms` (#4686) |
 | `get_all_latest_health_checks(agents, type)` | 139-181 | Latest for multiple agents |
 | `get_health_summary(agents)` | 183-203 | Count by status |
-| `calculate_uptime_percent(agent, hours)` | 205-216 | 24h uptime % |
-| `calculate_avg_latency(agent, hours)` | 218-229 | 24h avg latency |
+| `calculate_uptime_percent(agent, hours)` | 205-216 | 24h uptime % — SQL aggregate over every aggregate check in the window (#4686; was the newest 1000 rows) |
+| `calculate_avg_latency(agent, hours)` | 218-229 | 24h avg latency — SQL `AVG` over every network check in the window (#4686) |
 | `cleanup_old_records(days)` | 231-249 | Delete old records |
 
 **Alert Cooldowns** (lines 255-341):
