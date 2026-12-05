@@ -96,6 +96,8 @@ _AGENT_RUNTIME_ENDPOINT_KEYS = frozenset({
 #: Mirror of the union of the agent image's `execution_env.RUNTIME_PROTECTED_KEYS`
 #: values, reserved on every runtime for the same reason.
 _AGENT_RUNTIME_PROTECTED_KEYS = frozenset({
+    # claude (the platform's Bedrock model provider)
+    "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_SKIP_BEDROCK_AUTH", "AWS_BEARER_TOKEN_BEDROCK",
     # opencode
     "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
     "AGENT_RUNTIME_MODEL",

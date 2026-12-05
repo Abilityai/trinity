@@ -2497,6 +2497,15 @@ def _stage_config_files(
     # values back so the container labels + limits use them.
     if config.resources is None:
         config.resources = {}
+
+    # Bedrock model provider: a broken backend config refuses the create here,
+    # before any side effect, instead of starting the agent on the API key.
+    from services.model_provider import ModelProviderConfigError, bedrock_config
+    try:
+        bedrock_config()
+    except ModelProviderConfigError as e:
+        raise HTTPException(status_code=503, detail=f"Model provider misconfigured: {e}")
+
     try:
         config.resources['cpu'] = normalize_cpu(
             config.resources.get('cpu'), _get_default_resource('cpu')
@@ -2581,7 +2590,15 @@ def _apply_subscription_env(config: AgentConfig, env_vars: dict) -> Optional[str
     # (has_subscription=True) and a spurious Claude token injected on every
     # create/recreate (#1187 decision 7).
     auto_assigned_subscription_id = None
-    if is_claude_runtime(config.runtime):
+    # Bedrock model provider: the platform serves every Claude agent through
+    # Bedrock, so assigning a subscription would only persist an unused row.
+    from services.model_provider import bedrock_applies
+    if bedrock_applies(config.runtime):
+        logger.info(
+            f"Skipping subscription auto-assign for agent {config.name} "
+            f"(Claude Code agents run on Amazon Bedrock)"
+        )
+    elif is_claude_runtime(config.runtime):
         try:
             # #2409: filter (db) → rank by cached headroom → first decryptable
             # token, in the subscription service. Lazy import — this module's
@@ -2753,6 +2770,9 @@ def _build_env_vars(
     return `(env_vars, auto_assigned_subscription_id)`."""
     env_vars = _build_base_env(config)
     auto_assigned_subscription_id = _apply_subscription_env(config, env_vars)
+    # After the key/subscription choice: Bedrock mode removes what it set.
+    from services.model_provider import apply_model_provider_env
+    apply_model_provider_env(env_vars, config.runtime)
     _apply_gemini_and_otel_env(config, env_vars)
     _apply_mcp_and_auth_env(config, env_vars, agent_mcp_key, trinity_mcp_url)
     _apply_github_env(

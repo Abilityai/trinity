@@ -1,6 +1,16 @@
 {
   "test_files": [
     {
+      "file": "unit/test_bedrock_model_provider.py",
+      "feature": "RT-BEDROCK",
+      "added": "2026-12-05",
+      "categories": [
+        "agent",
+        "security"
+      ],
+      "description": "Amazon Bedrock as the platform model provider for Claude Code agents. Config parsing and every refusal by variable name (unknown provider, missing or malformed region, non-http(s) base URL, non-boolean skip flag, skip-auth without a base URL, skip-auth with a bearer token), the token kept out of repr and the boot log. The one writer model_provider.apply_model_provider_env: sets the Bedrock names and removes ANTHROPIC_API_KEY / CLAUDE_CODE_OAUTH_TOKEN, clears its own names on switch-back only when it wrote them, idempotent, Gemini/Codex/OpenCode untouched. Driven through crud._build_env_vars (no subscription auto-assign), crud._stage_config_files (503 on a broken config), the real recreate_container_with_updated_config and _apply_persisted_auth_env, each fed back into check_api_key_env_matches so the recreate converges. Drift cases, subscription stand-aside (credentialless sweep, next-step sentence, first-credential connect, claude_auth_configured), auth mode bedrock on AgentAuthStatus and the pressure batch, the agent image's build_execution_env refusing CLAUDE_CODE_USE_BEDROCK / CLAUDE_CODE_SKIP_BEDROCK_AUTH / AWS_BEARER_TOKEN_BEDROCK on Claude only, the credential-ask mirror, and the error classifier."
+    },
+    {
       "file": "unit/test_ent1384_opencode_turn_scope.py",
       "feature": "abilityai/trinity-enterprise#1384",
       "added": "2026-11-26",
