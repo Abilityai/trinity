@@ -28,9 +28,10 @@
 #          The wait follows tailscaled, not the `tailscale login` process (abilityai/trinity-enterprise#1510):
 #          the CLI only watches a login tailscaled runs, and it can end early (on a pool host it ended within
 #          seconds of the person using the link, one to two minutes in). While tailscaled still waits on the
-#          link (NeedsLogin with a login URL) the host keeps waiting, up to TAILNET_LOGIN_WAIT_S; once it runs
-#          on the new profile the join goes on to serve. When the login really ended, the reason says which
-#          way, with what the CLI printed (`said`). Every step goes to the journal (stderr).
+#          link, and whatever else it shows once the CLI is gone, the host keeps following it up to
+#          TAILNET_LOGIN_WAIT_S; once it runs on the new profile the join goes on to serve. When the window
+#          ends with tailscaled no longer offering a link, the reason says so, with what the CLI printed
+#          (`said`). Every step, and every change in tailscaled's state, goes to the journal (stderr).
 #   leave  stop serving, log out of the owner's tailnet, switch back to the starting profile (`left`).
 #
 # The profile the host was on before its first join is kept in /var/lib/trinity-tailnet-switch,
@@ -154,7 +155,7 @@ join() {
         4) log "join: the host went back to its starting profile while the link waited"; go_home || true
            state join_failed --arg reason "the host went back to its starting tailnet while the link waited" \
                --arg said "$(said_of "$out")" ;;
-        *) log "join: tailscale stopped waiting for the sign-in (state $(backend_state))"; go_home || true
+        *) log "join: the window ended and tailscale had stopped waiting for the sign-in (state $(backend_state))"; go_home || true
            state join_failed --arg reason "tailscale stopped waiting for the sign-in" --arg said "$(said_of "$out")" ;;
     esac
     rm -f "$out"
@@ -163,10 +164,12 @@ join() {
 
 # Waits for the owner to use the login link: on tailscaled's own state, never on the login CLI's lifetime
 # (abilityai/trinity-enterprise#1510). Answers 0 once tailscaled runs on a profile other than <home>, 2 when
-# `leave` was asked, 3 when <deadline> (in $SECONDS) passed, 4 when the host is back on <home>, 1 when the
-# CLI ended and tailscaled no longer waits on a link. The login CLI is stopped on every answer but 0.
+# `leave` was asked, 4 when the host is back on <home>; at <deadline> (in $SECONDS) 3, or 1 when the CLI had
+# ended and tailscaled no longer waited on a link by then. Why the CLI ended early on a pool host is not known
+# yet, so nothing here depends on it: whatever tailscaled shows once the CLI is gone, the host follows it until
+# the window ends, and every change it sees goes to the journal. The login CLI is stopped on every answer but 0.
 await_login() {
-    local pid="$1" home="$2" deadline="$3" out="$4" verb st cli=running prof
+    local pid="$1" home="$2" deadline="$3" out="$4" verb st cli=running prof url seen="" now
     while :; do
         verb="$(take_request "$DATA_REAL")"
         [ -z "$verb" ] || log "join: request '$verb' taken while the link waits"
@@ -182,6 +185,12 @@ await_login() {
         fi
         st="$(backend_state)"
         prof="$(current_profile)"
+        url="$(auth_url)"
+        now="$st|${prof:-<new>}|${url:+link}"
+        if [ "$now" != "$seen" ]; then
+            log "join: tailscaled ${st:-<no answer>}, profile ${prof:-<new, unsaved>}, ${url:+a link pending}${url:-no link pending}, login CLI $cli, $((deadline - SECONDS))s left"
+            seen="$now"
+        fi
         if [ "$st" = Running ] && [ -n "$prof" ] && [ "$prof" != "$home" ]; then
             return 0
         fi
@@ -191,14 +200,9 @@ await_login() {
         fi
         if [ "$SECONDS" -ge "$deadline" ]; then
             kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+            # The true reason: a link tailscaled still offered went unused; one it had dropped could not be used.
+            if [ "$cli" = ended ] && { [ "$st" != NeedsLogin ] || [ -z "$url" ]; }; then return 1; fi
             return 3
-        fi
-        # The CLI is gone: wait on as long as tailscaled itself still waits on the link.
-        if [ "$cli" = ended ] && { [ "$st" != NeedsLogin ] || [ -z "$(auth_url)" ]; }; then
-            # One more read: a login that just finished may still be starting.
-            sleep "$POLL_S"
-            [ "$(backend_state)" = Running ] && [ "$(current_profile)" != "$home" ] && return 0
-            return 1
         fi
         sleep "$POLL_S"
     done

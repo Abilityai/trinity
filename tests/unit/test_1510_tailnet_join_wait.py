@@ -38,13 +38,14 @@ LINK = "https://login.tailscale.com/a/abc123"
 
 # A tailscale that waits. State in $TS: `current` (the profile id, empty while on login's new empty profile),
 # `profiles` ("id tailnet" per line, saved profiles only), `authurl` (tailscaled's pending link), `signed-in`
-# (the person used the link). CLI_ENDS_S: the login CLI ends that many seconds after printing the link, with
+# (the person used the link), `backend` (a BackendState tailscaled reports, without a link, after the CLI ended
+# with AFTER_CLI_STATE set; the link itself still works). CLI_ENDS_S: the login CLI ends that many seconds after printing the link, with
 # an error, as it ended on the pool host; tailscaled keeps waiting unless LINK_DIES=1.
 _FAKE = r'''#!/bin/bash
 echo "$(date +%s.%N) tailscale $*" >> "$TS/calls"
 # tailscaled finishes a login when the person uses the link, whether or not a CLI still watches it.
 if [ -f "$TS/signed-in" ] && [ -z "$(cat "$TS/current")" ] && [ -f "$TS/authurl" ]; then
-  echo "new owner" >> "$TS/profiles"; echo new > "$TS/current"; rm -f "$TS/authurl"
+  echo "new owner" >> "$TS/profiles"; echo new > "$TS/current"; rm -f "$TS/authurl" "$TS/backend"
 fi
 cur=$(cat "$TS/current")
 case "$1" in
@@ -54,7 +55,9 @@ case "$1" in
       while read -r id net; do [ "$id" = "$cur" ] && s='*' || s=''; echo "$id  $net  host.$net$s"; done < "$TS/profiles"
     else echo "$2" > "$TS/current"; fi ;;
   status)
-    if [ -z "$cur" ]; then
+    if [ -z "$cur" ] && [ -f "$TS/backend" ]; then
+      printf '{"BackendState":"%s","AuthURL":"","Self":{"DNSName":""}}\n' "$(cat "$TS/backend")"
+    elif [ -z "$cur" ]; then
       printf '{"BackendState":"NeedsLogin","AuthURL":"%s","Self":{"DNSName":""}}\n' "$(cat "$TS/authurl" 2>/dev/null)"
     else
       net=$(awk -v c="$cur" '$1==c {print $2}' "$TS/profiles")
@@ -72,6 +75,7 @@ case "$1" in
       fi
       if [ -n "${CLI_ENDS_S:-}" ] && awk -v s="$start" -v n="$(date +%s.%N)" -v l="$CLI_ENDS_S" 'BEGIN{exit !(n-s>=l)}'; then
         [ "${LINK_DIES:-0}" = 1 ] && rm -f "$TS/authurl"
+        [ -n "${AFTER_CLI_STATE:-}" ] && echo "$AFTER_CLI_STATE" > "$TS/backend"
         echo "backend error: the IPN bus closed" >&2; exit 1
       fi
       /bin/sleep 0.1
@@ -228,11 +232,35 @@ def test_a_sign_in_while_the_cli_still_watches_joins(host_of):
     assert s["state"] == "joined", s
 
 
+@pytest.mark.parametrize("after", ["Starting", "NeedsMachineAuth", "NeedsLogin", "Stopped"])
+def test_whatever_tailscaled_says_after_the_cli_ends_the_host_follows_it_to_a_sign_in(host_of, after):
+    """The cause of the early end is not known yet (the pool host's journal was not readable), so the wait must
+    not depend on it: whatever state tailscaled shows once the CLI is gone, with or without a link, the host
+    keeps following tailscaled until the window ends, and a sign-in within it joins."""
+    h = host_of(TAILNET_LOGIN_WAIT_S=60, CLI_ENDS_S=1, AFTER_CLI_STATE=after)
+    _walk_to_link(h)
+    time.sleep(2.5)            # the CLI has ended; tailscaled shows `after` with no link for a while
+    s = h.state()
+    assert s["state"] == "waiting", s
+    h.sign_in()
+    s = h.poll_until(lambda s: s["state"] != "waiting", 15)
+    err = h.finish()
+    assert s["state"] == "joined", (s, err)
+    # The journal records each step, so the next walk names the cause from the host's own log.
+    assert "login exited 1" in err
+    assert f"tailscaled {after}" in err, err
+    assert "tailscaled Running" in err, err
+
+
 def test_when_tailscaled_stops_waiting_the_reason_is_the_true_one(host_of):
-    h = host_of(TAILNET_LOGIN_WAIT_S=60, CLI_ENDS_S=1, LINK_DIES=1)
+    """A link that really died is still followed to the end of its window (the host cannot tell a dead link
+    from a slow one), and the reason then says tailscale stopped waiting, with what the CLI printed."""
+    h = host_of(TAILNET_LOGIN_WAIT_S=4, CLI_ENDS_S=1, LINK_DIES=1)
+    t0 = time.monotonic()
     _walk_to_link(h)
     s = h.poll_until(lambda s: s["state"] != "waiting", 15)
     h.finish()
+    assert time.monotonic() - t0 >= 4
     assert s["state"] == "join_failed"
     assert s["reason"] == "tailscale stopped waiting for the sign-in"
     assert "the IPN bus closed" in s["said"]
