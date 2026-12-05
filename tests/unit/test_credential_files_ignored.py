@@ -770,7 +770,7 @@ def test_auto_sync_on_untracks_with_its_own_alert_wording(tmp_path, monkeypatch)
 # --- 6. repository initialization ---------------------------------------------
 
 def _init_harness(tmp_path, monkeypatch, home: Path, remote: Path, *, fail_untrack=False,
-                  fail_merge=False, alerts=None):
+                  fail_merge=False, fail_history=False, alerts=None, path_prefix=""):
     """Drive `initialize_git_in_container` with every exec run for real in
     `home` against a local bare remote."""
     import services.git_service.provisioning as prov
@@ -786,8 +786,10 @@ def _init_harness(tmp_path, monkeypatch, home: Path, remote: Path, *, fail_untra
             return {"exit_code": 1, "output": "fatal: index.lock exists"}
         if fail_merge and ".gitignore.tmp" in command:
             return {"exit_code": 1, "output": "grep: .gitignore: Permission denied"}
+        if fail_history and "history-credential" in command:
+            return {"exit_code": 128, "output": "fatal: unable to read tree"}
         out = subprocess.run(
-            shlex.split(command), cwd=home, env=_env(home, gitconfig),
+            shlex.split(command), cwd=home, env=_env(home, gitconfig, path_prefix),
             capture_output=True, text=True, timeout=60,
         )
         return {"exit_code": out.returncode, "output": out.stdout + out.stderr}
@@ -896,6 +898,163 @@ def test_initialize_refuses_when_the_local_history_holds_a_credential_file(tmp_p
     assert item["title"] == "Repository connection refused: credential files in the history"
     assert ".claude/.credentials.json" in item["question"]
     assert "start the repository fresh" in item["question"]
+    assert "!config/app.env" in item["question"] and "!config/app.env" in result.error
+
+
+def _history_check(repo: Path) -> subprocess.CompletedProcess:
+    """The empty-remote history check, run on `repo` after the managed merge."""
+    gs, _, _ = _modules()
+    from services.git_service import gitignore_credentials
+
+    _merge(repo)
+    return _run_builder(gitignore_credentials.build_history_credential_check_command(
+        str(repo), gs._GITIGNORE_UNTRACK_PATTERNS
+    ), repo)
+
+
+def test_a_re_included_file_in_the_history_does_not_refuse(tmp_path, monkeypatch):
+    """A subfolder's own re-include is the agent's decision: the history check
+    asks the repository's own rules after the credential rules, as the untrack
+    does, so the connection goes ahead and the file is pushed as the agent chose."""
+    remote = _bare(tmp_path)
+    home = _repo(tmp_path)
+    _write(home, "CLAUDE.md")
+    _write(home, "sub/.gitignore", "!.credentials.json\n")
+    _write(home, "sub/.credentials.json", '{"fixture": "placeholder"}\n')
+    _commit_all_forced(home)
+
+    result = _init_harness(tmp_path, monkeypatch, home, remote)
+
+    assert result.success, result.error
+    assert "sub/.credentials.json" in _remote_files(remote)
+
+
+def test_an_agents_own_re_include_clears_the_refusal_for_a_harmless_file(tmp_path, monkeypatch):
+    """What the refusal's remedy says: `*.env` is an overridable default, so a
+    root `!config/app.env` in the agent's own rules keeps the file."""
+    remote = _bare(tmp_path)
+    home = _repo(tmp_path)
+    _write(home, "CLAUDE.md")
+    _write(home, "config/app.env", "PORT=8080\n")
+    _commit_all_forced(home)
+    (tmp_path / "first").mkdir()
+    assert not _init_harness(tmp_path / "first", monkeypatch, home, remote).success
+
+    _write(home, ".gitignore", "!config/app.env\n")
+    result = _init_harness(tmp_path, monkeypatch, home, remote)
+
+    assert result.success, result.error
+    assert "config/app.env" in _remote_files(remote)
+
+
+def test_an_info_exclude_entry_is_not_a_credential_rule(tmp_path, monkeypatch):
+    """`.git/info/exclude` is the repository's own ignore list, not a credential
+    rule: a path ignored only there must not refuse the connection as a
+    credential file."""
+    remote = _bare(tmp_path)
+    home = _repo(tmp_path)
+    _write(home, "CLAUDE.md")
+    _write(home, "notes/plan.md")
+    _commit_all_forced(home)
+    (home / ".git" / "info").mkdir(exist_ok=True)
+    (home / ".git" / "info" / "exclude").write_text("notes/\n")
+
+    result = _init_harness(tmp_path, monkeypatch, home, remote)
+
+    assert result.success, result.error
+    assert "notes/plan.md" in _remote_files(remote)
+
+
+def test_the_history_check_reads_local_main_when_head_is_elsewhere(tmp_path, monkeypatch):
+    """The empty-remote branch pushes `main`, wherever HEAD is: a credential
+    file on local `main` refuses the connection even when HEAD's own history is
+    clean."""
+    remote = _bare(tmp_path)
+    home = _repo(tmp_path)
+    _write(home, ".env", "TOKEN=placeholder\n")
+    _commit_all_forced(home)
+    _git(home, "checkout", "-q", "--orphan", "work")
+    _git(home, "rm", "-q", "--cached", "-r", ".")
+    (home / ".env").unlink()
+    _write(home, "CLAUDE.md")
+    _commit_all_forced(home, "clean work branch")
+
+    result = _init_harness(tmp_path, monkeypatch, home, remote)
+
+    assert not result.success
+    assert ".env" in result.error
+    assert _git(remote, "rev-list", "--all", check=False).strip() == "", "a commit reached the remote"
+
+
+def test_initialize_refuses_when_the_history_check_cannot_run(tmp_path, monkeypatch):
+    remote = _bare(tmp_path)
+    home = _repo(tmp_path)
+    _write(home, "CLAUDE.md")
+    _write(home, ".env", "TOKEN=placeholder\n")
+    _commit_all_forced(home)
+
+    result = _init_harness(tmp_path, monkeypatch, home, remote, fail_history=True)
+
+    assert not result.success
+    assert "Could not check the local history" in result.error
+    assert _git(remote, "rev-list", "--all", check=False).strip() == "", "a commit reached the remote"
+
+
+def test_a_failing_git_log_fails_the_history_check(tmp_path, monkeypatch):
+    """pipefail: a `git log` that cannot read the history must not read as
+    "no credential files" just because the end of the pipeline succeeded."""
+    remote = _bare(tmp_path)
+    home = _repo(tmp_path)
+    _write(home, "CLAUDE.md")
+    _write(home, ".env", "TOKEN=placeholder\n")
+    _commit_all_forced(home)
+    bindir = tmp_path / "broken-log-bin"
+    bindir.mkdir()
+    shim = bindir / "git"
+    shim.write_text(
+        "#!/bin/bash\n"
+        'if [ "$1" = log ]; then echo "fatal: unable to read tree" >&2; exit 128; fi\n'
+        f'exec {shutil.which("git")} "$@"\n'
+    )
+    shim.chmod(0o755)
+
+    result = _init_harness(tmp_path, monkeypatch, home, remote, path_prefix=f"{bindir}:")
+
+    assert not result.success
+    assert "Could not check the local history" in result.error
+    assert _git(remote, "rev-list", "--all", check=False).strip() == "", "a commit reached the remote"
+
+
+def test_the_history_refusal_names_each_path_once_and_caps_the_list(tmp_path, monkeypatch):
+    """Every commit that touched a path names it again, so the check lists each
+    path once, at most HISTORY_CREDENTIAL_CAP of them, and counts the rest."""
+    _, _, sweep = _modules()
+    cap = sweep.HISTORY_CREDENTIAL_CAP
+    home = _repo(tmp_path)
+    _write(home, "CLAUDE.md")
+    for i in range(cap + 5):
+        _write(home, f"keys/k{i:02d}.key")
+    _commit_all_forced(home)
+    for n in range(3):
+        _write(home, "keys/k00.key", f"rotated {n}\n")
+        _commit_all_forced(home, f"rotate {n}")
+
+    out = _history_check(home)
+    assert out.returncode == 0, out.stderr
+    listed = [ln for ln in out.stdout.splitlines() if ln.startswith(sweep._SWEEP_TAG_HISTORY_CREDENTIAL)]
+    assert len(listed) == cap and len(set(listed)) == cap
+    assert f"{sweep._SWEEP_TAG_HISTORY_CREDENTIAL_COUNT}{cap + 5}" in out.stdout
+
+    remote = _bare(tmp_path)
+    alerts = _Alerts()
+    result = _init_harness(tmp_path, monkeypatch, home, remote, alerts=alerts)
+
+    assert not result.success
+    assert result.error.count("keys/k00.key") == 1 and "and 5 more" in result.error
+    item = next(c for c in alerts.calls if "history" in c["title"])
+    assert f"{cap + 5} file(s)" in item["question"] and "and 5 more" in item["question"]
+    assert item["context"]["history_credential_count"] == cap + 5
+    assert len(item["context"]["history_credential_paths"]) == cap
 
 
 def test_initialize_refuses_when_the_gitignore_merge_fails(tmp_path, monkeypatch):
