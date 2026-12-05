@@ -60,18 +60,54 @@ Banned outside tests/unit/, even in a file with the snapshot/restore helpers
     nothing does in the other suites. A literal top-level name ("database")
     has no parent attribute and stays allowed.
 
+Banned in every test file, conftest files included, with its own strict
+baseline (#4971, was #4972):
+  - `patch.dict(sys.modules, ...)` in any form: a `with` block, a decorator,
+    an `ExitStack.enter_context(...)` argument, `patcher.start()`, the
+    `"sys.modules"` string target or the `in_dict=` keyword, and through the
+    file's own aliases (`from unittest.mock import patch as _patch`,
+    `import unittest.mock as um`, `import sys as _sys`,
+    `from sys import modules`, `m = sys.modules`). On exit it clears
+    sys.modules and rebuilds it from the snapshot it took on entry, so every
+    module first imported inside the block is evicted and the next import
+    makes a second copy: a stubbed `database` that stayed in a module
+    imported inside the block (#211, #4635), httpx's exception map cached
+    against an httpcore the block then dropped (#4396 / #4439), a parent
+    package attribute left on the evicted copy (#3390). The unit island's
+    split guard cannot repair it: it never saw the module before the block.
+    Neither the `_STUBBED_MODULE_NAMES` helper pair nor tests/unit/ exempts
+    it. The conftest pin of httpcore (#4447) keeps `httpcore` and the
+    submodules loaded with it in every snapshot; it does not protect a test
+    that removes httpcore's submodules from sys.modules while the top-level
+    `httpcore` stays (the re-imported submodules carry a second ConnectError
+    that escapes `except httpx.HTTPError`). Anything dynamic beyond the
+    aliases above (`getattr(sys, "modules")`, a dict handed through a
+    function) is not seen.
+    Its baseline, tests/lint_sys_modules_patch_dict_baseline.txt, only
+    shrinks: a count above its entry fails (a file with no entry has 0), and
+    so does a count below it ("lower the entry"), so a paydown is recorded in
+    the change that makes it. `--base-ref <rev>` also fails a baseline that
+    adds a path or raises a count against that revision, which one checkout
+    cannot see when the source and its entry grow together.
+
 CLI:
-  python tests/lint_sys_modules.py
-        Exit 0 if zero NEW violations vs baseline; 1 otherwise.
+  python tests/lint_sys_modules.py [--base-ref <rev>]
+        Exit 0 if zero NEW violations vs baseline; 1 otherwise. With
+        --base-ref, also compare the patch.dict baseline with the one at
+        <rev> (`git show`); a revision or file that cannot be read skips
+        that comparison with a printed notice.
   python tests/lint_sys_modules.py --regenerate-baseline
         Overwrite tests/lint_sys_modules_baseline.txt with current state.
         Use only when intentionally accepting more violations or after a
-        cleanup that retires some.
+        cleanup that retires some. The patch.dict baseline is rewritten as
+        min(current, entry) per file: it is lowered, never raised, and no
+        file is added.
 """
 
 from __future__ import annotations
 
 import ast
+import subprocess
 import sys
 from collections import Counter
 from pathlib import Path
@@ -80,6 +116,11 @@ from typing import Iterable, NamedTuple
 
 TESTS_ROOT = Path(__file__).resolve().parent
 BASELINE_FILE = TESTS_ROOT / "lint_sys_modules_baseline.txt"
+PATCH_DICT_BASELINE_FILE = TESTS_ROOT / "lint_sys_modules_patch_dict_baseline.txt"
+
+# Finding kinds. The legacy baseline counts only LEGACY; PATCH_DICT has its own.
+LEGACY = "legacy"
+PATCH_DICT = "patch.dict"
 
 BANNED_METHODS = {"setdefault", "update", "pop"}
 # The unit island's conftest repairs a split package attribute after every test
@@ -96,12 +137,24 @@ FIX_HINT = (
 )
 
 
+PATCH_DICT_HINT = (
+    "patch.dict(sys.modules, ...) clears sys.modules on exit and rebuilds it "
+    "from the snapshot it took on entry, so every module first imported inside "
+    "the block is evicted and the next import makes a second copy (#211, "
+    "#4396, #4635). Use monkeypatch.setitem(sys.modules, name, stub), undone "
+    "per key at teardown; module_split_guard.evict(monkeypatch, name) to remove "
+    "a module; and for a stub that must live only inside a block, "
+    "`with pytest.MonkeyPatch.context() as mp: mp.setitem(sys.modules, name, stub)`"
+)
+
+
 class Finding(NamedTuple):
     path: Path
     lineno: int
     col: int
     message: str
     hard: bool = False  # never baselined, never exempted — fails on sight
+    kind: str = LEGACY  # which baseline counts it (hard findings: none)
 
 
 def _is_allowlisted_file(path: Path) -> bool:
@@ -249,10 +302,62 @@ def _is_sys_modules_expr(node: ast.expr) -> bool:
     )
 
 
-def _check_file(path: Path) -> list[Finding]:
-    if _is_allowlisted_file(path):
-        return []
+def _sys_modules_aliases(tree: ast.Module) -> tuple[set[str], set[str], set[str]]:
+    """The file's own names for the `sys` module, for `sys.modules` and for
+    `unittest.mock.patch`, at any scope (module-level and function-local)."""
+    sys_names, modules_names, patch_names = {"sys"}, set(), {"patch"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "sys":
+                    sys_names.add(alias.asname or "sys")
+        elif isinstance(node, ast.ImportFrom) and node.level == 0:
+            for alias in node.names:
+                if node.module == "sys" and alias.name == "modules":
+                    modules_names.add(alias.asname or "modules")
+                elif node.module in {"unittest.mock", "mock"} and alias.name == "patch":
+                    patch_names.add(alias.asname or "patch")
+    # `m = sys.modules` (and `n = m`): a plain rebinding anywhere in the file.
+    for _ in range(2):
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and _is_modules_ref(node.value, sys_names, modules_names):
+                modules_names.update(t.id for t in node.targets if isinstance(t, ast.Name))
+    return sys_names, modules_names, patch_names
 
+
+def _is_modules_ref(node: ast.expr, sys_names: set[str], modules_names: set[str]) -> bool:
+    if isinstance(node, ast.Attribute):
+        return node.attr == "modules" and isinstance(node.value, ast.Name) and node.value.id in sys_names
+    return isinstance(node, ast.Name) and node.id in modules_names
+
+
+def _is_patch_ref(node: ast.expr, patch_names: set[str]) -> bool:
+    """`patch`, an alias of it, or `<anything>.patch` (`mock.patch`, `um.patch`,
+    `unittest.mock.patch`); any name ending in `patch` counts too."""
+    if isinstance(node, ast.Name):
+        return node.id in patch_names or node.id.endswith("patch")
+    return isinstance(node, ast.Attribute) and node.attr.endswith("patch")
+
+
+def patch_dict_calls(tree: ast.Module) -> list[ast.Call]:
+    """Every `patch.dict(<sys.modules>, ...)` call, whatever wraps it."""
+    sys_names, modules_names, patch_names = _sys_modules_aliases(tree)
+    calls = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "dict" and _is_patch_ref(node.func.value, patch_names)):
+            continue
+        target = node.args[0] if node.args else next(
+            (kw.value for kw in node.keywords if kw.arg == "in_dict"), None)
+        if target is None:
+            continue
+        if (isinstance(target, ast.Constant) and target.value == "sys.modules") or _is_modules_ref(
+                target, sys_names, modules_names):
+            calls.append(node)
+    return calls
+
+
+def _check_file(path: Path) -> list[Finding]:
     try:
         source = path.read_text(encoding="utf-8")
     except (UnicodeDecodeError, OSError):
@@ -263,7 +368,17 @@ def _check_file(path: Path) -> list[Finding]:
     except SyntaxError:
         return []
 
-    findings: list[Finding] = []
+    # Before the conftest allowlist and the helper exemption: neither undoes the
+    # clear-and-rebuild on exit.
+    patch_dict = [
+        Finding(path=path, lineno=call.lineno, col=call.col_offset,
+                message=f"patch.dict of sys.modules: {PATCH_DICT_HINT}", kind=PATCH_DICT)
+        for call in patch_dict_calls(tree)
+    ]
+    if _is_allowlisted_file(path):
+        return patch_dict
+
+    findings: list[Finding] = list(patch_dict)
     for loop in unguarded_evictions(tree):
         findings.append(
             Finding(
@@ -272,6 +387,7 @@ def _check_file(path: Path) -> list[Finding]:
                 col=loop.col_offset,
                 message=f"unguarded module-level sys.modules eviction loop: {EVICTION_HINT}",
                 hard=True,
+                kind="",
             )
         )
 
@@ -356,6 +472,15 @@ def collect_findings(root: Path = TESTS_ROOT) -> list[Finding]:
     return findings
 
 
+def legacy_findings(findings: list[Finding]) -> list[Finding]:
+    """What the legacy baseline counts: every non-hard finding of the old kinds."""
+    return [f for f in findings if not f.hard and f.kind == LEGACY]
+
+
+def patch_dict_findings(findings: list[Finding]) -> list[Finding]:
+    return [f for f in findings if f.kind == PATCH_DICT]
+
+
 def findings_per_file(findings: list[Finding]) -> Counter:
     """Count violations per relative path."""
     counter: Counter = Counter()
@@ -416,14 +541,112 @@ def diff_against_baseline(
     return new_or_grew, retired_or_shrank
 
 
+def lowered_patch_dict_baseline(current: Counter, baseline: Counter) -> Counter:
+    """min(current, entry) per file already in the baseline: lowered, never
+    raised, and no file added."""
+    return Counter({p: min(current.get(p, 0), n) for p, n in baseline.items() if min(current.get(p, 0), n) > 0})
+
+
+def write_patch_dict_baseline(counter: Counter, baseline_path: Path) -> None:
+    lines = [
+        "# Baseline for patch.dict(sys.modules, ...) in tests/lint_sys_modules.py (#4971).",
+        "# Format: <count> <path-relative-to-repo-root>",
+        "# It only shrinks: a count above or below its entry fails the lint.",
+        "# Lower entries with: python tests/lint_sys_modules.py --regenerate-baseline",
+        "",
+    ]
+    lines.extend(f"{counter[rel]} {rel}" for rel in sorted(counter))
+    baseline_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _baseline_at(base_ref: str, baseline_path: Path) -> tuple[Counter | None, str]:
+    """The patch.dict baseline as committed at `base_ref`, or None and why not."""
+    repo = TESTS_ROOT.parent
+    rel = baseline_path.relative_to(repo).as_posix()
+    try:
+        proc = subprocess.run(["git", "-C", str(repo), "show", f"{base_ref}:{rel}"],
+                              capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, f"git could not run ({exc})"
+    if proc.returncode != 0:
+        return None, f"{rel} could not be read at {base_ref} ({proc.stderr.strip() or 'git show failed'})"
+    counter: Counter = Counter()
+    for line in proc.stdout.splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            try:
+                count_str, path = line.split(maxsplit=1)
+                counter[path] = int(count_str)
+            except ValueError:
+                continue
+    return counter, ""
+
+
+def check_patch_dict(findings: list[Finding], base_ref: str | None) -> bool:
+    """The patch.dict ratchet: equal to its baseline, which is never above the
+    one at `base_ref`. Prints what it finds; answers whether it passed."""
+    current = findings_per_file(patch_dict_findings(findings))
+    baseline = load_baseline(PATCH_DICT_BASELINE_FILE)
+    grew, stale = diff_against_baseline(current, baseline)
+    ok = True
+    if grew:
+        for f in patch_dict_findings(findings):
+            rel = f.path.relative_to(TESTS_ROOT.parent).as_posix()
+            if current[rel] > baseline.get(rel, 0):
+                print(f"{rel}:{f.lineno}:{f.col}: {f.message}")
+        print("\nNew or grown patch.dict(sys.modules, ...) uses vs their baseline:")
+        print("\n".join(grew))
+        print(f"\nFAIL: {PATCH_DICT_HINT}.")
+        ok = False
+    if stale:
+        print("\npatch.dict(sys.modules, ...) baseline entries above the tree:")
+        print("\n".join(stale))
+        print(
+            f"\nFAIL: lower the entry in {PATCH_DICT_BASELINE_FILE.name}: this baseline only shrinks, "
+            "so a paydown is recorded in the change that makes it "
+            "(`python tests/lint_sys_modules.py --regenerate-baseline`)."
+        )
+        ok = False
+    if base_ref is not None:
+        at_base, why = _baseline_at(base_ref, PATCH_DICT_BASELINE_FILE)
+        if at_base is None:
+            print(f"NOTICE: the patch.dict baseline comparison with {base_ref} was skipped: {why}.")
+        else:
+            raised, _ = diff_against_baseline(baseline, at_base)
+            if raised:
+                print(f"\npatch.dict(sys.modules, ...) baseline raised against {base_ref}:")
+                print("\n".join(raised))
+                print("\nFAIL: this baseline only shrinks; remove the new uses instead of raising their entries.")
+                ok = False
+    if ok:
+        print(f"OK: {sum(current.values())} patch.dict(sys.modules, ...) use(s) in {len(current)} file(s), "
+              "equal to their baseline.")
+    return ok
+
+
 def main(argv: list[str]) -> int:
+    base_ref = None
+    if "--base-ref" in argv:
+        i = argv.index("--base-ref")
+        if i + 1 >= len(argv) or not argv[i + 1]:
+            print("--base-ref needs a revision")
+            return 2
+        base_ref = argv[i + 1]
+
     if "--regenerate-baseline" in argv:
-        findings = [f for f in collect_findings() if not f.hard]
-        counter = findings_per_file(findings)
-        write_baseline(counter)
+        findings = collect_findings()
+        counter = findings_per_file(legacy_findings(findings))
+        write_baseline(counter, BASELINE_FILE)
         print(
             f"Wrote baseline with {sum(counter.values())} violation(s) "
             f"across {len(counter)} file(s) → {BASELINE_FILE.name}"
+        )
+        current = findings_per_file(patch_dict_findings(findings))
+        lowered = lowered_patch_dict_baseline(current, load_baseline(PATCH_DICT_BASELINE_FILE))
+        write_patch_dict_baseline(lowered, PATCH_DICT_BASELINE_FILE)
+        print(
+            f"Wrote {PATCH_DICT_BASELINE_FILE.name} with {sum(lowered.values())} use(s) "
+            f"across {len(lowered)} file(s) (lowered only; never raised)"
         )
         return 0
 
@@ -439,9 +662,10 @@ def main(argv: list[str]) -> int:
             "developer desktop session (trinity-enterprise#620)."
         )
         return 1
-    findings = [f for f in findings if not f.hard]
+    patch_dict_ok = check_patch_dict(findings, base_ref)
+    findings = legacy_findings(findings)
     current = findings_per_file(findings)
-    baseline = load_baseline()
+    baseline = load_baseline(BASELINE_FILE)
 
     new_or_grew, retired_or_shrank = diff_against_baseline(current, baseline)
 
@@ -458,7 +682,7 @@ def main(argv: list[str]) -> int:
             f"OK: {total} violation(s) in {len(current)} file(s); "
             f"baseline allows {baseline_total} — no new violations."
         )
-        return 0
+        return 0 if patch_dict_ok else 1
 
     # Print only the offending entries with line numbers.
     new_files = {entry.split(":")[0].strip() for entry in new_or_grew}
