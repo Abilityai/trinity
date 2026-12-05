@@ -3091,6 +3091,10 @@ class ApplyMemberState:
     # #4889: the name is a deleted agent's that the caller takes back on create
     # (`name_claims`); the sentence the plan's warnings carry. None otherwise.
     name_notice: Optional[str] = None
+    # trinity#4985: for a `managed` member, which of its declared permission
+    # targets its owner can open (`_read_owner_bound`); an edge to any other
+    # has no effect. None = not read, and the plan then checks nothing.
+    owner_usable: Optional[Set[str]] = None
 
 
 @dataclass
@@ -3199,6 +3203,45 @@ def _template_in_catalog(template: str) -> bool:
     except HTTPException:
         return False
     return (path / "template.yaml").exists()
+
+
+def _owner_is_admin(username: str) -> bool:
+    """Is `username` an admin? Fails closed (a read error is no)."""
+    try:
+        user = db.get_user_by_username(username)
+    except Exception:  # noqa: BLE001
+        logger.warning("system apply: could not read the role of %s; treating as not admin", username)
+        return False
+    return bool(user) and user.get("role") == "admin"
+
+
+def _read_owner_bound(manifest: SystemManifest, snapshot: ApplySnapshot,
+                      declared: Dict[str, str]) -> None:
+    """For each managed member, which of the targets the manifest gives it its
+    owner can open (trinity#4985): an edge S -> T has an effect only while S's
+    owner can open T (trinity#4577, `db.owner_usable_targets`, which fails
+    closed). A target apply will CREATE does not exist yet, so the helper would
+    say no; it is predicted instead: create makes the caller its owner, so S's
+    owner can open it exactly when that owner is the caller or an admin. An
+    edge FROM a member to create always passes (its owner, the caller, manages
+    every declared existing member), so only managed members are read.
+    """
+    desired = _desired_edges(
+        {s: n for s, n in declared.items() if manifest.agents[s].deploy}, manifest.permissions)
+    by_name = {st.name: st for st in snapshot.members.values()}
+    for state in snapshot.members.values():
+        if state.status != "managed" or state.blocked:
+            continue
+        owner = state.owner_username
+        targets = desired.get(state.name, [])
+        created = [t for t in targets if t in by_name and by_name[t].status == "absent"]
+        existing = [t for t in targets if t not in created]
+        usable: Set[str] = set()
+        if owner and existing:
+            usable |= set(db.owner_usable_targets(state.name, existing, owner_username=owner))
+        if owner and created and (owner == snapshot.caller_username or _owner_is_admin(owner)):
+            usable |= set(created)
+        state.owner_usable = usable
 
 
 async def read_apply_snapshot(manifest: SystemManifest, current_user: User) -> ApplySnapshot:
@@ -3505,6 +3548,9 @@ async def read_apply_snapshot(manifest: SystemManifest, current_user: User) -> A
             blockers.append(_read_failed(name, f"the container of '{name}'", e))
             state.blocked = True
             continue
+
+    # 3a. trinity#4985: the owner bound on every edge a managed member declares.
+    await asyncio.to_thread(_read_owner_bound, manifest, snapshot, declared)
 
     # The evidence gate, literally (AC5): ANY computed member, declared or
     # not, matched by name only. Before any write, and before the lock.
@@ -4081,6 +4127,24 @@ def _plan_existing_member(mp: ApplyMemberPlan, state: ApplyMemberState, manifest
         mp.changes.append(_apply_change(
             "permissions", "report", "permission_extra", current=extra,
             note="apply never removes an edge; remove it by hand if it is unwanted"))
+    # trinity#4985: the Permissions tab's rule (trinity#4577). A NEW edge its
+    # owner cannot use is refused; a stored one is kept and reported.
+    if state.owner_usable is not None:
+        for target in add:
+            if target not in state.owner_usable:
+                blockers.append(_apply_blocker(
+                    "permission_owner_cannot_use", name,
+                    f"'{name}' -> '{target}': the owner of '{name}' has no access to "
+                    f"'{target}', so this permission would have no effect.",
+                    f"Share '{target}' with the owner of '{name}', or remove this edge "
+                    "from the manifest."))
+        no_effect = sorted(t for t in wanted if t in live_edges and t not in state.owner_usable)
+        if no_effect:
+            mp.changes.append(_apply_change(
+                "permissions", "report", "permission_no_effect", current=no_effect,
+                note=(f"stored, but the owner of '{name}' has no access to "
+                      f"{', '.join(no_effect)}, so it has no effect; share them with the "
+                      "owner, or remove the permission")))
 
     # Folders: only the declared keys.
     folder_write: Dict[str, bool] = {}
@@ -4545,6 +4609,15 @@ def resolve_apply_plan(manifest: SystemManifest, snapshot: ApplySnapshot) -> App
             warnings.append(
                 f"More than one system view is marked as {system}'s auto-created view; "
                 "apply created none and changed none.")
+
+    # trinity#4985: a stored edge with no effect is kept, and said in words.
+    for mp in members.values():
+        for c in mp.changes:
+            if c.code == "permission_no_effect":
+                warnings.extend(
+                    f"'{mp.name}' -> '{t}' is stored but has no effect: the owner of "
+                    f"'{mp.name}' has no access to '{t}'. Share '{t}' with them, or remove "
+                    "the permission." for t in c.current or [])
 
     # trinity-enterprise#1030 (T1 = A): adoption is the moment an agent joins
     # the system's restart and teardown, so it is listed on its own and said

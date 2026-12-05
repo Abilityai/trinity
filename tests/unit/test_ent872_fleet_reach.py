@@ -796,6 +796,10 @@ _ALLOW = {
         "an ask's ending is person-only at every route (reject_non_person_principal)",
     ("services/person_mention_service.py", "_room_access_row"):
         "decides about the PERSON row being mentioned (looked up by email), never a principal's fleet",
+    ("services/system_service.py", "_owner_is_admin"):
+        "reads the role of an apply member's recorded OWNER (a username from the ownership row) to "
+        "predict whether that owner can open a member the run creates; selects no fleet, and the "
+        "apply route is require_person (trinity#4985)",
     ("services/ws_identity_service.py", "resolve_ws_identity"):
         "a /ws ticket subject is a person (the ticket route is require_person)",
     ("services/guardrail_event_service.py", "fleet_agent_names"):
