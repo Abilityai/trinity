@@ -68,7 +68,7 @@ TIMED_OUT = ("The email service did not answer within 30 seconds, so the "
 NOT_SENT = ("This instance's email provider did not send the result. Check the "
             "email settings, then run the schedule again.")
 # Turning it on where no mail can reach anyone (abilityai/trinity-enterprise#1401).
-UNAVAILABLE = ("Nothing was set up: this instance has no way to send email yet. An admin "
+UNAVAILABLE = ("Nothing was set up: This instance has no way to send email yet. An admin "
                "can set up an email provider in Settings.")
 
 
@@ -318,10 +318,17 @@ def _own_address(user) -> str:
 def _can_deliver() -> bool:
     """Whether this instance can deliver a mail now (`email_service.can_deliver`,
     #3655): a provider of its own, or a relay that is available. The console
-    provider counts as no. Reads settings, so call it off the event loop."""
+    provider counts as no. Reads settings, so call it off the event loop.
+
+    Never raises: a check that fails counts as no, for the read and for
+    ``enable`` alike, so neither offers nor accepts what it could not check."""
     from services.email_service import email_service
 
-    return bool(email_service.can_deliver())
+    try:
+        return bool(email_service.can_deliver())
+    except Exception as e:  # noqa: BLE001 - fail closed, the same on both paths
+        logger.warning("[ent#1401] could not tell whether this instance can deliver: %s", type(e).__name__)
+        return False
 
 
 def can_start(user) -> bool:
@@ -333,14 +340,8 @@ def can_start(user) -> bool:
     still be refused (a relay's recipient rule or daily limit).
 
     Synchronous (it reads settings): call it off the event loop. Never raises;
-    a check that fails offers nothing."""
-    if not _own_address(user):
-        return False
-    try:
-        return _can_deliver()
-    except Exception as e:  # noqa: BLE001 - an affordance; enable() checks again
-        logger.warning("[ent#1401] could not tell whether this instance can deliver: %s", type(e).__name__)
-        return False
+    a check that fails offers nothing (``_can_deliver``)."""
+    return bool(_own_address(user)) and _can_deliver()
 
 
 def _latest_finished(schedule_id: str):

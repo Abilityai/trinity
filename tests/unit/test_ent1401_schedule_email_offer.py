@@ -23,6 +23,8 @@ Pinned:
    reads as emailed, offers no start, and can always be stopped;
 5. a schedule whose mail stopped by itself can be turned on again, and that
    clears why it stopped;
+5b. a delivery check that fails (raises) offers nothing on the read and is the
+   same `email_unavailable` refusal on the turn-on, never a 500;
 6. neither the read nor the turn-on asks `can_deliver()` on the event loop.
 
 Module: src/backend/services/schedule_result_email.py, src/backend/routers/schedules.py
@@ -214,6 +216,32 @@ def test_a_schedule_whose_mail_stopped_can_be_turned_on_again(client, world, del
     row = stored(sid)
     assert (row["email_results_error"], row["email_results_error_at"]) == (None, None)
     assert call(client, world, "owner", "GET", f"/{sid}").json()["email_results_to_me"] is True
+
+
+# ---- 5b. a check that fails offers and accepts nothing ---------------------------------------
+
+def _raising(monkeypatch):
+    def can_deliver():
+        raise RuntimeError("provider settings unreadable")
+    monkeypatch.setattr(email_module.email_service, "can_deliver", can_deliver)
+
+
+def test_a_failed_delivery_check_reads_false(client, world, delivery, monkeypatch):
+    sid = created(client, world)
+    _raising(monkeypatch)
+    assert _offer(call(client, world, "owner", "GET", f"/{sid}")) is False
+    assert _list_offer(client, world, "owner", sid) is False
+
+
+def test_a_failed_delivery_check_refuses_the_turn_on(client, world, delivery, mails, audited, monkeypatch):
+    sid = created(client, world)
+    _raising(monkeypatch)
+    audited.clear()
+    resp = email_me(client, world, sid)
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"]["code"] == "email_unavailable"
+    assert stored(sid)["email_results_user_id"] is None
+    assert mails.sent == [] and audited == []
 
 
 # ---- 6. off the event loop ---------------------------------------------------------------
