@@ -71,7 +71,7 @@ def _bind_attempt_scope(user_id, email: str) -> str:
 
 
 def _email_can_be_delivered() -> bool:
-    """False when the provider is `console`: the code only reaches the server log."""
+    """False when the provider is `console`, which sends no mail."""
     from services.settings_service import settings_service
     return settings_service.get_email_provider() != "console"
 

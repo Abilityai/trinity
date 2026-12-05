@@ -142,7 +142,7 @@ Email login is enabled by default. Set at least one email provider:
 
 | Variable | Notes |
 |---|---|
-| `EMAIL_PROVIDER` | `resend` (recommended), `sendgrid`, `smtp`, or `console` (logs codes — dev only). `.env.example` ships `console`; the compose default when the line is absent is `resend`. |
+| `EMAIL_PROVIDER` | `resend` (recommended), `sendgrid`, `smtp`, or `console` (sends no email — dev only; it prints the mail to the backend log only with `EMAIL_CONSOLE_LOG_BODY=true`, which `docker-compose.yml` alone passes through). `.env.example` ships `console`; the compose default when the line is absent is `resend`. |
 | `RESEND_API_KEY` | Required when `EMAIL_PROVIDER=resend`. Get from [resend.com](https://resend.com/api-keys). |
 | `SENDGRID_API_KEY` | Required when `EMAIL_PROVIDER=sendgrid`. |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASSWORD` | Required when `EMAIL_PROVIDER=smtp`. |
@@ -294,7 +294,7 @@ docker exec trinity-redis redis-cli ping
 curl -s http://localhost:8080/health
 
 # Vector
-docker exec trinity-vector wget -q -O - http://localhost:8686/health
+docker exec trinity-vector wget -q -O - http://127.0.0.1:8686/health
 ```
 
 The scheduler's port 8001 is not published to the host by either server compose file — probe it from inside the container instead: `docker exec trinity-scheduler curl -sf http://localhost:8001/health`. See [monitoring.md](monitoring.md) for the full monitoring guide.
