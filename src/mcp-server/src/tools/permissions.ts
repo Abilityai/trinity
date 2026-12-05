@@ -57,7 +57,10 @@ export function createPermissionTools(
         "An agent key may read itself, an agent it has an edge to, or one it spawned. " +
         "The list is observed within the caller's view (`observed_within`): an edge whose target has no " +
         "container, or lies outside your reach, is not listed — a missing edge is not a removed edge. " +
-        "Fails with an error when Docker cannot be read, rather than answering 'no edges'.",
+        "Fails with an error when Docker cannot be read, rather than answering 'no edges'. " +
+        "For an owner or an admin key each row also carries `owner_has_access`: `owner_has_access: false` means " +
+        "the agent's owner cannot open that target, so the edge has no effect — calls to it are refused — until " +
+        "the target is shared with the owner. Other keys get no such field.",
       parameters: z.object({
         agent_name: z.string().describe("The agent whose permission edges to read"),
       }),
