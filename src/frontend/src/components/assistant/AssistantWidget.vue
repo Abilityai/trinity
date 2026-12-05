@@ -301,6 +301,16 @@
             <!-- Its replies keep a little space on the right, as the person's do on the left. -->
             <div v-else-if="m.content" :class="m.role === 'user' ? '' : 'pr-6'">
               <ChatBubble :role="m.role" :content="m.content" boxed />
+              <!-- The person's message whose answer was lost: sent again as itself, inside its window (ent#1528) -->
+              <div v-if="m.lost" class="flex justify-end pt-1.5">
+                <BaseButton
+                  variant="secondary"
+                  size="sm"
+                  :disabled="store.sending"
+                  data-testid="assistant-send-again"
+                  @click="store.resendMessage(m.id, route)"
+                >Send again</BaseButton>
+              </div>
             </div>
 
             <template v-for="c in m.cards || []" :key="c.id">
@@ -442,6 +452,16 @@
                 <svg class="w-4 h-4 flex-none mt-px" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path :d="OUTCOME[c.state].icon" /></svg>
                 <span>{{ c.reason ? `${OUTCOME[c.state].words} ${c.reason}` : OUTCOME[c.state].words }}</span>
               </p>
+              <!-- An outcome the page could not read: read it again (ent#1528), as a lost run is (ent#1460) -->
+              <BaseButton
+                v-if="c.recheck && c.state === 'unsure'"
+                variant="secondary"
+                size="sm"
+                :loading="Boolean(c.checking)"
+                loading-label="Checking…"
+                data-testid="assistant-card-check"
+                @click="store.checkAgain(m.id, c.id, route)"
+              >Check again</BaseButton>
             </div>
             </template>
           </template>
@@ -803,6 +823,7 @@ const FOLLOWED = ['job', 'run']
 const ENDED = Object.freeze({ done: 'Finished', refused: "Didn't finish", unsure: 'Still going', lost: "Couldn't follow" })
 const BUILT = Object.freeze({ running: 'Creating', making: 'Creating', done: 'Created', refused: "Couldn't create", unsure: 'Partly created' })
 const heading = (c) => (FOLLOWED.includes(c.card.action) && c.state !== 'making' && ENDED[c.state])
+  || (c.card.action === 'build' && c.state === 'unsure' && c.recheck && 'Result unknown')
   || (c.card.action === 'build' && BUILT[c.state])
   || (c.card.action === 'use-claude' && c.state === 'making' && 'Switching')
   || (c.card.action === 'tool' && !irreversibleTool(c.card) && 'Needs your OK')

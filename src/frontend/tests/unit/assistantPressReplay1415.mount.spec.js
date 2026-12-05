@@ -388,13 +388,15 @@ describe('one press is one turn (ent#1415)', () => {
       expect(enabled()).toEqual([])
     })
 
-    it('a typed message whose answer was lost is not offered again; typing it again is a new message', async () => {
+    it('a typed message whose answer was lost and is typed again instead of sent again is a new message, and its offer closes (ent#1528)', async () => {
       turns = [TIMEOUT]
       await say('hello there')
+      expect(wrapper.find('[data-testid="assistant-send-again"]').exists()).toBe(true)
       turns = [final('Hi.')]
       await say('hello there')
       const [first, again] = posts(TURN).slice(-2)
       expect(again.turn_id).not.toBe(first.turn_id)
+      expect(wrapper.find('[data-testid="assistant-send-again"]').exists()).toBe(false)
     })
   })
 

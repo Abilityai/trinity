@@ -215,10 +215,12 @@ describe('a message that got no answer says why (ent#1460)', () => {
   })
   afterEach(() => wrapper.unmount())
 
+  // ent#1528: a person's own message whose answer was lost says it may be sent again, with Send again
+  // (assistantOnePress1528). These words are what a line the page wrote itself says when its answer is
+  // lost, and what any message says when the answer came back as an error.
   const sendWith = async (answer) => {
     turnAnswer = answer
-    await wrapper.get('[data-testid="assistant-input"]').setValue('run it through the front door')
-    await wrapper.get('[data-testid="assistant-input"]').trigger('keydown', { key: 'Enter' })
+    await useAssistantStore().send('run it through the front door', { path: '/' }, { shown: false })
     await flushPromises()
     return useAssistantStore().sendError
   }
@@ -258,8 +260,7 @@ describe('a message that got no answer says why (ent#1460)', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     try {
       turnAnswer = () => { throw axiosError({ code: 'ERR_NETWORK' }) }
-      await wrapper.get('[data-testid="assistant-input"]').setValue('run it through the front door')
-      await wrapper.get('[data-testid="assistant-input"]').trigger('keydown', { key: 'Enter' })
+      useAssistantStore().send('run it through the front door', { path: '/' }, { shown: false })
       for (let i = 0; i < 40; i++) {
         await flushPromises()
         await vi.advanceTimersByTimeAsync(1000)
