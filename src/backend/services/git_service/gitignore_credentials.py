@@ -202,25 +202,33 @@ def build_history_credential_check_command(git_dir: str, patterns: Iterable[str]
     commit that holds it would be published. The caller refuses instead.
 
     Git's matcher twice, as in the untrack: ``check-ignore --no-index`` against
-    the credential rules alone (an empty work tree, so no ``.gitignore`` is
-    read), then against the repository's own rules, so a subfolder re-include
-    is respected. Exit 1 from ``check-ignore`` means "none matched".
+    the credential rules alone, inside a throwaway repository with an empty work
+    tree (so neither a ``.gitignore`` nor the real ``info/exclude`` is read: an
+    exclude entry is not a credential rule), then against the repository's own
+    rules, so a re-include is respected. Exit 1 from ``check-ignore`` means
+    "none matched". Each path once, at most ``HISTORY_CREDENTIAL_CAP``, plus the
+    exact count: every commit that touched a path names it again.
     """
     q = shlex.quote
     tag = gitignore_sweep._SWEEP_TAG_HISTORY_CREDENTIAL
+    count_tag = gitignore_sweep._SWEEP_TAG_HISTORY_CREDENTIAL_COUNT
+    cap = gitignore_sweep.HISTORY_CREDENTIAL_CAP
     none_is_fine = "r=$?; [ $r -le 1 ]"
     script = (
         f"set -o pipefail && cd {q(git_dir)} && "
         + _rules_file(patterns)
         + ' && E=$(mktemp -d "$(git rev-parse --absolute-git-dir)/trinity-empty.XXXXXX") && '
         "trap 'rm -rf \"$F\" \"$E\"' EXIT && "
+        'git init -q --template= "$E/r" && '
         "if git rev-parse -q --verify HEAD >/dev/null; then "
         "revs=HEAD; git rev-parse -q --verify refs/heads/main >/dev/null && revs='HEAD refs/heads/main'; "
         "hist=$(git log --format= --name-only -z $revs -- | "
-        '{ GIT_WORK_TREE="$E" git -c core.excludesFile="$F" check-ignore --no-index -z --stdin; '
-        f"{none_is_fine}; }} | "
-        f"{{ git check-ignore --no-index -z --stdin; {none_is_fine}; }} | tr '\\0' '\\n') && "
-        f"{{ [ -z \"$hist\" ] || printf '%s\\n' \"$hist\" | sed 's#^#{tag}#'; }}; "
+        '{ GIT_DIR="$E/r/.git" GIT_WORK_TREE="$E/r" git -c core.excludesFile="$F" '
+        f"check-ignore --no-index -z --stdin; {none_is_fine}; }} | "
+        f"{{ git check-ignore --no-index -z --stdin; {none_is_fine}; }} | "
+        "tr '\\0' '\\n' | LC_ALL=C sort -u) && "
+        f"{{ [ -z \"$hist\" ] || {{ printf '%s\\n' \"$hist\" | sed -n '1,{cap}p' | sed 's#^#{tag}#' && "
+        f"printf '{count_tag}%s\\n' \"$(printf '%s\\n' \"$hist\" | wc -l | tr -d ' ')\"; }}; }}; "
         "fi"
     )
     return f"bash -c {shlex.quote(script)}"

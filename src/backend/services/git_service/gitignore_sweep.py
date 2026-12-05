@@ -43,8 +43,11 @@ _SWEEP_TAG_SHADOW = f"{_SWEEP_TAG}-shadow: "
 # the alert words those paths differently, and the count must survive the cap.
 _SWEEP_TAG_CREDENTIAL = f"{_SWEEP_TAG}-credential: "
 _SWEEP_TAG_CREDENTIAL_COUNT = f"{_SWEEP_TAG}-credential-count: "
-# A credential path in the local history first connection would push.
+# A credential path in the local history first connection would push, each
+# path once, at most `HISTORY_CREDENTIAL_CAP` of them, plus the exact count.
 _SWEEP_TAG_HISTORY_CREDENTIAL = f"{_SWEEP_TAG}-history-credential: "
+_SWEEP_TAG_HISTORY_CREDENTIAL_COUNT = f"{_SWEEP_TAG}-history-credential-count: "
+HISTORY_CREDENTIAL_CAP = 20
 
 
 # Every probe list is line-capped in-container. `container_exec_run` reads the
@@ -472,37 +475,54 @@ async def _emit_gitignore_untracked_alert(
 # credential file. Shared by the operator alert and the API error.
 CREDENTIAL_HISTORY_REMEDY = (
     "Remove those files from the repository's history, or start the repository "
-    "fresh, then connect it again; rotate any credential that was ever copied "
-    "off this agent."
+    "fresh, then connect it again (a harmless file such as config/app.env is "
+    "kept instead by a !config/app.env line in the agent's own .gitignore "
+    "rules); rotate any credential that was ever copied off this agent."
 )
 
 
-async def _emit_credential_history_alert(agent_name: str, paths: List[str]) -> None:
+def history_credential_paths(output: Optional[str]) -> Tuple[List[str], int]:
+    """The history check's paths (each once, at most `HISTORY_CREDENTIAL_CAP`)
+    and their exact count, which the in-container cap does not shorten."""
+    shown = list(dict.fromkeys(
+        _tagged_output_lines(output, _SWEEP_TAG_HISTORY_CREDENTIAL)
+    ))[:HISTORY_CREDENTIAL_CAP]
+    return shown, _exact_count(output, _SWEEP_TAG_HISTORY_CREDENTIAL_COUNT, len(shown))
+
+
+def list_history_credentials(shown: List[str], total: int) -> str:
+    """`a, b, and N more` when the count passes the shown list."""
+    more = total - len(shown)
+    return ", ".join(shown) + (f", and {more} more" if more > 0 else "")
+
+
+async def _emit_credential_history_alert(
+    agent_name: str, paths: List[str], total: Optional[int] = None
+) -> None:
     """File the operator alert for a first connection refused because the local
-    history it would push holds credential files. Must-act, keyed by the set of
-    paths; best-effort like the untrack alert."""
+    history it would push holds credential files. Must-act, keyed by the shown
+    paths and the exact count; best-effort like the untrack alert."""
     try:
         from services import platform_alerts
 
-        shown = list(paths[:20])
-        listed = ", ".join(shown) + (
-            f", and {len(paths) - len(shown)} more" if len(paths) > len(shown) else ""
-        )
-        key = hashlib.sha256(
-            json.dumps({"history": sorted(paths)}, separators=(",", ":")).encode("utf-8")
-        ).hexdigest()[:32]
+        shown = list(dict.fromkeys(paths))[:HISTORY_CREDENTIAL_CAP]
+        count = max(total or 0, len(shown))
+        key = hashlib.sha256(json.dumps(
+            {"history": sorted(shown), "count": count}, separators=(",", ":")
+        ).encode("utf-8")).hexdigest()[:32]
         platform_alerts.observe(
             agent_name, "gitignore_untracked", key,
             title="Repository connection refused: credential files in the history",
             question=(
-                f"{agent_name}: {len(paths)} file(s) in the local history the "
-                f"connection would push match a credential rule ({listed}). "
+                f"{agent_name}: {count} file(s) in the local history the "
+                "connection would push match a credential rule "
+                f"({list_history_credentials(shown, count)}). "
                 f"Nothing was pushed. {CREDENTIAL_HISTORY_REMEDY}"
             ),
             priority="high",
             context={
                 "history_credential_paths": shown,
-                "history_credential_count": len(paths),
+                "history_credential_count": count,
                 "push_id": uuid.uuid4().hex,
             },
         )

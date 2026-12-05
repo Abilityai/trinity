@@ -449,15 +449,13 @@ async def untrack_credentials_before_commit(
                 "Could not check the local history for credential files, so "
                 f"nothing was committed or pushed. Output: {checked.get('output', '')}"
             )
-        found = list(dict.fromkeys(sweep_module._tagged_output_lines(
-            checked.get("output"), sweep_module._SWEEP_TAG_HISTORY_CREDENTIAL
-        )))
+        found, total = sweep_module.history_credential_paths(checked.get("output"))
         if found:
-            await sweep_module._emit_credential_history_alert(agent_name, found)
+            await sweep_module._emit_credential_history_alert(agent_name, found, total)
             return (
                 "Refused: the local history this would push contains credential "
-                f"files ({', '.join(found[:20])}). Nothing was pushed. "
-                + sweep_module.CREDENTIAL_HISTORY_REMEDY
+                f"files ({sweep_module.list_history_credentials(found, total)}). "
+                "Nothing was pushed. " + sweep_module.CREDENTIAL_HISTORY_REMEDY
             )
     result = await run_exec(
         container_name=container_name,
