@@ -447,3 +447,22 @@ class TestThePulledChat:
         assert wake._call_terms("alpha", env.row.id)["no_return_path"] is True
 
 
+
+# ---------------------------------------------------------------------------
+# (c) the contract says what a visitor's turn does, on both copies
+# ---------------------------------------------------------------------------
+
+def test_the_contract_names_the_reason_and_the_header_a_visitors_turn_carries():
+    """Keyed on what the agent can see in its own turn — the public-link
+    header every such turn's message starts with — so a receipt that carries no
+    backend verdict (one the MCP server wrote itself) cannot steer it wrong."""
+    from db.public_chat import PUBLIC_LINK_MODE_HEADER
+    from services.platform_prompt_service import DELEGATION_CONTRACT
+
+    mode = PUBLIC_LINK_MODE_HEADER.split("Trinity: ", 1)[1]
+    assert mode == "Public Link Access Mode"
+    (bullet,) = [b for b in DELEGATION_CONTRACT.split("\n") if "`wake`" in b]
+    assert "`no_return_path`" in bullet
+    assert mode in bullet
+    rule = bullet.split("`no_return_path`", 1)[1]
+    assert "read the result before your turn ends" in rule
