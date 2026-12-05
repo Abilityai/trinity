@@ -277,8 +277,9 @@ _TERMS_KEY_PREFIX = "caller_wake:terms:"
 NO_RETURN_PATH_TRIGGERS = frozenset({"public", "paid", "a2a"})
 # A `public` turn stamped with one of these channels has a way back: the
 # Workspace dispatches as `public` with `source_channel="portal"`, and its
-# delegated runs report into the person's Workspace thread (ent#498).
-_RETURN_PATH_CHANNELS = frozenset({"portal", "room"})
+# delegated runs report into the person's Workspace thread (ent#498). (A room
+# turn is `triggered_by="room"` and never reaches this check.)
+_RETURN_PATH_CHANNELS = frozenset({"portal"})
 
 # Strong references to follow-on wakes until they finish.
 _FOLLOW_ONS: set = set()
