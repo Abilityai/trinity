@@ -18,13 +18,14 @@ from __future__ import annotations
 import asyncio
 import http.server
 import json
+import logging
 import threading
 from unittest.mock import MagicMock
 
 import pytest
 from fastapi import HTTPException
 
-from agent_server.services import codex_runtime, gemini_runtime, turn_scope
+from agent_server.services import codex_runtime, gemini_runtime, managed_hooks, turn_scope
 
 pytestmark = pytest.mark.unit
 
@@ -119,15 +120,145 @@ def test_the_lookup_reads_only_a_clean_owner_or_share_answer(platform, status, b
         platform.reply = (200, {"tier": "owner"})
 
 
-def test_no_key_is_no_answer(monkeypatch):
-    monkeypatch.delenv("TRINITY_MCP_API_KEY", raising=False)
-    assert asyncio.run(turn_scope.fetch_tier("agent-a", "exec-1")) == "unreachable"
+@pytest.mark.parametrize("missing", ["key", "agent"])
+def test_no_key_asks_nobody(platform, monkeypatch, missing):
+    """No key, or no agent name: no answer, and nothing is sent (a request with
+    `Bearer None` would also read as no answer when the backend is down)."""
+    if missing == "key":
+        monkeypatch.delenv("TRINITY_MCP_API_KEY")
+    agent = "" if missing == "agent" else "agent-a"
+    assert asyncio.run(turn_scope.fetch_tier(agent, "exec-1")) == "unreachable"
+    assert platform.seen == []
 
 
 def test_an_unreachable_platform_is_no_answer(monkeypatch):
     monkeypatch.setenv("TRINITY_BACKEND_URL", "http://127.0.0.1:9")
     monkeypatch.setenv("TRINITY_MCP_API_KEY", "agent-key")
     assert asyncio.run(turn_scope.fetch_tier("agent-a", "exec-1")) == "unreachable"
+
+
+# ---- every failure to ask is no answer, never an untyped error (#4396) ---------------------
+# httpx raises more than `httpx.HTTPError` out of a request: `InvalidURL` for a backend URL
+# that does not parse, a `UnicodeEncodeError` for a key that cannot go in a header, and, in a
+# test session where another test evicted httpcore (#4447), a `ConnectError` it failed to map.
+# Each must read as "could not ask", which every caller answers with the typed 502; an escape
+# reaches the caller as a bare 500 instead.
+
+class _ForeignConnectError(Exception):
+    """A class httpx does not know, as when httpcore was imported twice."""
+
+
+def _stub_client(monkeypatch, *, on_init=None, on_get=None):
+    """Replace httpx.AsyncClient for one test; returns what the stub was asked."""
+    ran = []
+
+    class _Client:
+        def __init__(self, *a, **k):
+            ran.append("init")
+            if on_init is not None:
+                raise on_init
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def get(self, url, headers=None):
+            ran.append(("get", url, headers))
+            raise on_get
+    monkeypatch.setattr(turn_scope.httpx, "AsyncClient", _Client)
+    return ran
+
+
+def _ask_backend(monkeypatch, url="http://backend:8000", key="agent-key"):
+    monkeypatch.setenv("TRINITY_BACKEND_URL", url)
+    monkeypatch.setenv("TRINITY_MCP_API_KEY", key)
+    monkeypatch.setattr(turn_scope, "_agent_name", lambda: "agent-a")
+
+
+def _unreachable_logged(caplog) -> list:
+    return [r for r in caplog.records
+            if r.name == turn_scope.logger.name and "event=turn_scope_unreachable" in r.getMessage()]
+
+
+def test_an_error_httpx_did_not_map_is_no_answer(monkeypatch):
+    _ask_backend(monkeypatch)
+    ran = _stub_client(monkeypatch, on_get=_ForeignConnectError("All connection attempts failed"))
+    assert asyncio.run(turn_scope.fetch_tier("agent-a", "exec-1")) == "unreachable"
+    assert ran == ["init", ("get", "http://backend:8000/api/agents/agent-a/executions/exec-1/turn-tier",
+                            {"Authorization": "Bearer agent-key"})]
+
+
+def test_a_client_that_cannot_be_built_is_no_answer(monkeypatch):
+    _ask_backend(monkeypatch)
+    ran = _stub_client(monkeypatch, on_init=RuntimeError("no client"))
+    assert asyncio.run(turn_scope.fetch_tier("agent-a", "exec-1")) == "unreachable"
+    assert ran == ["init"]
+
+
+def test_a_cancelled_lookup_stays_cancelled(monkeypatch):
+    """Cancellation is not a failure to ask: the caller is going away, and must see it."""
+    _ask_backend(monkeypatch)
+    ran = _stub_client(monkeypatch, on_get=asyncio.CancelledError())
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(turn_scope.fetch_tier("agent-a", "exec-1"))
+    assert [step[0] for step in ran[1:]] == ["get"]
+
+
+@pytest.mark.parametrize("url", ["http://backend:notaport", "http://[::1"])
+def test_a_malformed_backend_url_is_no_answer(monkeypatch, caplog, url):
+    _ask_backend(monkeypatch, url=url)
+    with caplog.at_level(logging.WARNING, logger=turn_scope.logger.name):
+        assert asyncio.run(turn_scope.fetch_tier("agent-a", "exec-1")) == "unreachable"
+    assert [r.getMessage() for r in _unreachable_logged(caplog)] == [
+        "event=turn_scope_unreachable error=InvalidURL"]
+
+
+def test_a_key_that_cannot_be_sent_is_no_answer(platform, monkeypatch, caplog):
+    monkeypatch.setenv("TRINITY_MCP_API_KEY", "agent-k\u00e9y")
+    with caplog.at_level(logging.WARNING, logger=turn_scope.logger.name):
+        assert asyncio.run(turn_scope.fetch_tier("agent-a", "exec-1")) == "unreachable"
+    assert platform.seen == []
+    assert [r.getMessage() for r in _unreachable_logged(caplog)] == [
+        "event=turn_scope_unreachable error=UnicodeEncodeError"]
+
+
+@pytest.mark.parametrize("runtime", ["Gemini CLI", "Codex"])
+def test_such_a_turn_is_refused_with_the_typed_502(monkeypatch, runtime):
+    _ask_backend(monkeypatch, url="http://backend:notaport")
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(turn_scope.require_owner_tier(runtime, "exec-1"))
+    assert exc.value.status_code == 502
+    assert exc.value.detail["error_code"] == "turn_check_unavailable"
+    assert exc.value.detail["message"] == turn_scope.COULD_NOT_CHECK.format(runtime=runtime)
+
+
+def test_claude_code_answers_the_typed_502_too(monkeypatch):
+    """Claude Code with its managed hooks skipped asks the same lookup (the real one here)."""
+    _ask_backend(monkeypatch, url="http://backend:notaport")
+    monkeypatch.setattr(managed_hooks, "state", lambda: managed_hooks.SKIPPED)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(managed_hooks.require_hooks_or_owner("exec-1"))
+    assert exc.value.status_code == 502
+    assert exc.value.detail["error_code"] == "turn_check_unavailable"
+    assert exc.value.detail["message"] == turn_scope.COULD_NOT_CHECK.format(runtime="Claude Code")
+
+
+def test_the_failure_is_logged_by_class_only(monkeypatch, caplog):
+    """The message of `InvalidURL` or an encoding error can carry the URL or a piece of the
+    key, so the line names the class and nothing else, with no traceback."""
+    _ask_backend(monkeypatch, url="http://backend-host:notaport", key="agent-key-SECRET")
+    with caplog.at_level(logging.DEBUG, logger=turn_scope.logger.name):
+        assert asyncio.run(turn_scope.fetch_tier("agent-a", "exec-1")) == "unreachable"
+    records = _unreachable_logged(caplog)
+    assert len(records) == 1
+    record = records[0]
+    assert record.levelno == logging.WARNING
+    assert record.getMessage() == "event=turn_scope_unreachable error=InvalidURL"
+    assert record.exc_info is None and record.exc_text is None
+    for leak in ("notaport", "backend-host", "SECRET", "agent-key", "Invalid port"):
+        assert all(leak not in r.getMessage() for r in caplog.records)
 
 
 # ---- wired into every Gemini / Codex entry point, before the CLI starts --------------------
