@@ -4635,6 +4635,25 @@ def _migrate_operator_queue_raise_history(cursor, conn):
     conn.commit()
 
 
+def _migrate_skill_sources_credential(cursor, conn):
+    """requirements/skills.md §21.1.7 — a skills-library source's own credential.
+
+    One nullable column on `skill_sources`: `credential_encrypted`, an
+    AES-256-GCM envelope (Invariant #12) over the source's token, optional
+    basic-auth username and the host the credential is bound to. NULL = the
+    platform token for the host, else anonymous, which is what every existing
+    row means today, so there is no backfill.
+
+    PostgreSQL twin: Alembic `0128_skill_sources_credential`.
+    """
+    _safe_add_column(
+        cursor, "skill_sources", "credential_encrypted",
+        "ALTER TABLE skill_sources ADD COLUMN credential_encrypted TEXT",
+        log_msg="Adding credential_encrypted to skill_sources for per-source credentials...",
+    )
+    conn.commit()
+
+
 def _migrate_agent_skills_delivery_status(cursor, conn):
     """#2914 — the durable per-assignment injection verdict.
 
@@ -6613,4 +6632,5 @@ MIGRATIONS = [
     ("guardrail_events_table", _migrate_guardrail_events_table),
     ("schedule_email_results", _migrate_schedule_email_results),
     ("operator_queue_raise_history", _migrate_operator_queue_raise_history),
+    ("skill_sources_credential", _migrate_skill_sources_credential),
 ]

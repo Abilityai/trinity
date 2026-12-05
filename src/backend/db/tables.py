@@ -1272,6 +1272,9 @@ skill_sources = Table(
     Column("follows_bundled_pin", Integer),
     Column("followed_from_ref", Text),
     Column("followed_at", Text),
+    # §21.1.7: the source's own clone credential, an AES-256-GCM envelope
+    # (Invariant #12). NULL = platform token for the host, else anonymous.
+    Column("credential_encrypted", Text),
 )
 
 agent_tags = Table(

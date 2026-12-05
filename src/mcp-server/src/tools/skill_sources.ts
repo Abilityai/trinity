@@ -83,6 +83,23 @@ const pick = (params: Record<string, unknown>, keys: string[]): Record<string, u
 
 const json = (value: unknown): string => JSON.stringify(value, null, 2);
 
+/**
+ * Per-source credential (requirements/skills.md §21.1.7). Write-only: passed
+ * through to the route, never echoed back — the routes return
+ * `has_credential` only. Validation (charset, length, username needs token)
+ * is the backend's; these bounds only keep an absurd value off the wire.
+ */
+const CREDENTIAL_PARAMS = {
+  credential_token: z.string().min(1).max(512).optional().describe(
+    "Token this source clones with (write-only, never returned). Wins over the instance's platform token for the host",
+  ),
+  credential_username: z.string().min(1).max(255).optional().describe(
+    "Basic-auth username for credential_token (default: x-access-token on GitHub, oauth2 on GitLab; a GitLab deploy token needs its generated username)",
+  ),
+  clear_credential: z.boolean().optional().describe("true removes the source's own credential"),
+};
+const CREDENTIAL_KEYS = Object.keys(CREDENTIAL_PARAMS);
+
 export function createSkillSourceTools(client: TrinityClient, requireApiKey: boolean) {
   const getClient = (authContext?: McpAuthContext): TrinityClient => {
     if (requireApiKey) {
@@ -147,7 +164,7 @@ export function createSkillSourceTools(client: TrinityClient, requireApiKey: boo
       name: "list_skill_sources",
       description:
         "List the skills library's sources in resolution order (first wins a name clash): id, name, url, ref, " +
-        "ref_type, priority, enabled, last_sync, last_sync_status and last_error per source, plus the library-wide " +
+        "ref_type, priority, enabled, has_credential, last_sync, last_sync_status and last_error per source, plus the library-wide " +
         "sync summary and the last fleet re-inject report. Admin only: visible to an admin's user-scoped key and the " +
         "system agent; agent-scoped and connector keys never see it.",
       parameters: z.object({}),
@@ -164,8 +181,10 @@ export function createSkillSourceTools(client: TrinityClient, requireApiKey: boo
         "refs → refused with `ambiguous_source` naming their ids (use update_skill_source). Never creates a duplicate. " +
         "The url must be a github.com repository (https URL or owner/repo) or a gitlab.com project " +
         "(https://gitlab.com/group[/subgroup]/project); it must not carry a token or password — a private repository " +
-        "resolves through the instance's own GitHub PAT (github.com) or GitLab token (gitlab.com). Registering does not " +
-        "sync: call sync_skill_source next. Admin only.",
+        "resolves through the source's own credential when it has one (credential_token, optionally credential_username " +
+        "— e.g. a project access token or a deploy token that reads only this repository), else the instance's GitHub " +
+        "PAT (github.com) or GitLab token (gitlab.com). The credential is write-only: no tool or route returns it; " +
+        "list_skill_sources shows has_credential. Registering does not sync: call sync_skill_source next. Admin only.",
       parameters: z.object({
         url: z.string().min(1).max(500).describe(
           "Repository URL, e.g. https://github.com/owner/repo or https://gitlab.com/group/subgroup/project",
@@ -175,18 +194,21 @@ export function createSkillSourceTools(client: TrinityClient, requireApiKey: boo
         priority: z.number().int().min(1).max(10000).optional().describe("Lower wins a name clash (custom default 100, bundled 1000)"),
         name: z.string().min(1).max(100).optional().describe("Display name (default on create: owner/repo)"),
         enabled: z.boolean().optional(),
+        ...CREDENTIAL_PARAMS,
       }),
       canAccess,
       execute: async (params: Record<string, unknown>, context?: Ctx) =>
         proxy(context, "POST", "/api/skills/sources/apply",
-          pick(params, ["url", "ref", "ref_type", "priority", "name", "enabled"])),
+          pick(params, ["url", "ref", "ref_type", "priority", "name", "enabled", ...CREDENTIAL_KEYS])),
     },
 
     updateSkillSource: {
       name: "update_skill_source",
       description:
-        "Patch one skill source by id: name, url, ref, ref_type, enabled, priority. Omitted fields are untouched. " +
-        "Changing url/ref/ref_type clears its sync bookkeeping so a tag bump is not refused as a moved tag. Admin only.",
+        "Patch one skill source by id: name, url, ref, ref_type, enabled, priority, and its write-only credential " +
+        "(credential_token + optional credential_username sets or replaces it; clear_credential removes it). Omitted " +
+        "fields are untouched. Changing url/ref/ref_type clears its sync bookkeeping so a tag bump is not refused as a " +
+        "moved tag; changing url to another host also clears its credential unless a new one is given. Admin only.",
       parameters: z.object({
         source_id: z.string().min(1).describe("Source id from list_skill_sources"),
         name: z.string().min(1).max(100).optional(),
@@ -195,11 +217,12 @@ export function createSkillSourceTools(client: TrinityClient, requireApiKey: boo
         ref_type: z.enum(["branch", "tag"]).optional(),
         enabled: z.boolean().optional(),
         priority: z.number().int().min(1).max(10000).optional(),
+        ...CREDENTIAL_PARAMS,
       }),
       canAccess,
       execute: async (params: Record<string, unknown> & { source_id: string }, context?: Ctx) =>
         proxy(context, "PUT", sourcePath(params.source_id),
-          pick(params, ["name", "url", "ref", "ref_type", "enabled", "priority"])),
+          pick(params, ["name", "url", "ref", "ref_type", "enabled", "priority", ...CREDENTIAL_KEYS])),
     },
 
     deleteSkillSource: {

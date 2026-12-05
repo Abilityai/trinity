@@ -689,6 +689,7 @@ CREATE TABLE IF NOT EXISTS system_settings (
    - **Sync-time** (`services/skill_service.py`): Before git operations, URL is validated again as defense-in-depth
    - **Validation rules** (`utils/url_validation.py`): HTTPS required, hostname must be exactly `github.com`, `www.github.com` or `gitlab.com`, DNS resolution checked against private/loopback/reserved IP ranges, non-http schemes rejected. A gitlab.com URL must also name a project path (nested groups allowed), carry no credentials/port/query/fragment, and sit under `TRINITY_SKILLS_GITLAB_GROUPS` when that is set (requirements/skills.md §21.1.6)
 7. **Per-host credentials**: `SkillService._auth_pat_for` hands the GitHub PAT only to github.com and the GitLab token (`gitlab_pat`, encrypted setting) only to gitlab.com, with basic-auth user `oauth2` (`_git_username_for`); both travel via `git_auth_env` in the git child's environment
+8. **Per-source credentials** (requirements/skills.md §21.1.7): `SkillService._source_auth` prefers a source's own credential (`db.get_skill_source_credential`, decrypted from `skill_sources.credential_encrypted`) over the platform token, with its own basic-auth username or the host default — only when the URL's host is allowed and equals the host sealed in the envelope. Write-only: the API returns `has_credential` only; a url change to another host clears it
 
 ---
 

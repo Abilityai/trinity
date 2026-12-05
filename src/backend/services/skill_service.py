@@ -55,6 +55,7 @@ from urllib.parse import urlparse
 from utils.url_validation import (
     ALLOWED_SKILLS_LIBRARY_HOSTS,
     GITLAB_SKILLS_LIBRARY_HOST,
+    skills_library_credential_host,
     skills_library_host_kind,
     reject_embedded_credentials,
     strip_url_credentials,
@@ -299,6 +300,10 @@ class AmbiguousSkillSource(Exception):
 # Fields `apply_skill_source` patches when the caller names them.
 _APPLY_FIELDS = ("name", "ref", "ref_type", "priority", "enabled")
 
+# `apply_skill_source(credential=...)` default: "not named", distinct from
+# None ("clear it") — the same contract as `update_source`.
+_CREDENTIAL_UNSET: Any = object()
+
 
 def _default_source_name(url: str) -> str:
     """`owner/repo` from a normalized repository URL, for a source created by
@@ -310,13 +315,23 @@ def _default_source_name(url: str) -> str:
 
 
 def apply_skill_source(
-    *, url: str, fields: Dict[str, Any], created_by: Optional[str] = None
+    *,
+    url: str,
+    fields: Dict[str, Any],
+    created_by: Optional[str] = None,
+    credential: Any = _CREDENTIAL_UNSET,
 ) -> Tuple[str, Any]:
     """Register-or-update a source keyed on its repository (trinity-enterprise#692).
 
     `url` must already be validated and normalized by the caller (the router
     runs the same `reject_embedded_credentials` + `validate_skills_library_url`
     as the create route). `fields` holds only what the caller NAMED.
+
+    `credential` (§21.1.7) follows `update_source`: omitted leaves the
+    source's own credential alone, `None` clears it, `(token, username)`
+    sets it. Naming one always counts as a change (`updated`): the stored
+    value is write-only, so "same as before" cannot be decided, and a re-apply
+    that rotates a token must land.
 
     Returns `(action, source)` with action `created` | `updated` | `unchanged`.
     Raises `AmbiguousSkillSource` when two or more rows name the repository
@@ -342,6 +357,8 @@ def apply_skill_source(
 
     def _update(existing) -> Optional[Tuple[str, Any]]:
         changed = {k: v for k, v in named.items() if getattr(existing, k) != v}
+        if credential is not _CREDENTIAL_UNSET:
+            changed["credential"] = credential
         if not changed:
             return "unchanged", existing
         updated = db.update_skill_source(existing.id, **changed)
@@ -376,6 +393,9 @@ def apply_skill_source(
                 priority=named.get("priority"),
                 is_default=False,
                 created_by=created_by,
+                credential=(
+                    credential if credential is not _CREDENTIAL_UNSET else None
+                ),
             )
             return "created", created
         except DuplicateSkillSource:
@@ -885,7 +905,20 @@ class SkillService:
                 )
                 continue
 
-            clone_url, source_pat = self._clone_target(url, github_pat, gitlab_pat)
+            # §21.1.7: the source's own credential wins over the platform
+            # token for its host. Read per source, after the lock, and only
+            # here: it is write-only everywhere else.
+            try:
+                source_credential = db.get_skill_source_credential(src.id)
+            except Exception:  # noqa: BLE001 — degrade to the platform token
+                logger.warning(
+                    "could not read the credential of skill source %s", src.id,
+                    exc_info=True,
+                )
+                source_credential = None
+            clone_url, source_pat, git_username = self._source_auth(
+                url, github_pat, gitlab_pat, source_credential
+            )
             logger.info(
                 "syncing skill source %s (%s) %s=%s",
                 src.name, src.id, src.ref_type, src.ref,
@@ -901,7 +934,7 @@ class SkillService:
                 clone_url,
                 expected_sha=src.last_commit_sha if src.ref_type == "tag" else None,
                 github_pat=source_pat,
-                git_username=self._git_username_for(clone_url),
+                git_username=git_username,
             )
             db.record_skill_source_sync(
                 src.id,
@@ -1022,11 +1055,45 @@ class SkillService:
         # Resolved through `self`, not the class: `_normalized_url` is the seam
         # a test overrides per instance to let a local fixture repo path
         # through, and a `cls.`-qualified call would silently bypass it.
+        clone_url, pat, _ = self._source_auth(url, github_pat, gitlab_pat, None)
+        return clone_url, pat
+
+    def _source_auth(
+        self,
+        url: str,
+        github_pat: Optional[str],
+        gitlab_pat: Optional[str],
+        credential: Optional[Dict[str, str]],
+    ) -> Tuple[str, str, str]:
+        """``(clone_url, token, username)`` for one source (§21.1.7).
+
+        Precedence: the source's own credential, else the platform token for
+        the URL's host (`_auth_pat_for`), else anonymous. The source's
+        credential is sent only when the URL is on an allowed host AND that
+        host is the one the credential was saved for (the host is sealed in
+        its envelope), so a row repointed by a writer that skipped
+        `update_source` still cannot carry one host's token to another. The
+        username is the credential's own (a deploy token's generated name) or
+        the host default (`_git_username_for`). `_clone_target`'s rule holds:
+        when a credential is sent, the URL carries none.
+        """
         clone_url = self._normalized_url(url)
-        pat = self._auth_pat_for(clone_url, github_pat, gitlab_pat)
+        username = self._git_username_for(clone_url)
+        host = skills_library_credential_host(clone_url)
+        if (
+            credential
+            and credential.get("token")
+            and skills_library_host_kind(clone_url) is not None
+            and host
+            and credential.get("host") == host
+        ):
+            pat = credential["token"]
+            username = credential.get("username") or username
+        else:
+            pat = self._auth_pat_for(clone_url, github_pat, gitlab_pat)
         if pat:
             clone_url = strip_url_credentials(clone_url)
-        return clone_url, pat
+        return clone_url, pat, username
 
     @staticmethod
     def _auth_pat_for(
@@ -1553,6 +1620,11 @@ class SkillService:
                 "follows_bundled_pin": src.follows_bundled_pin,
                 "followed_from_ref": src.followed_from_ref,
                 "followed_at": src.followed_at.isoformat() if src.followed_at else None,
+                # §21.1.7: whether the source clones with its own credential.
+                # The credential itself is write-only and never emitted.
+                # getattr: status must never 500 the panel over a row stand-in
+                # (or a row read before the column existed).
+                "has_credential": bool(getattr(src, "has_credential", False)),
                 # Skills this source actually WINS — what the operator can use
                 # from it, which is the number that matters when two sources
                 # overlap. Its total shipped count is on the source detail.

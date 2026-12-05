@@ -326,6 +326,36 @@ def skills_library_host_kind(url: str) -> Optional[str]:
     return None
 
 
+def skills_library_credential_host(url: str) -> Optional[str]:
+    """The host a per-source credential is bound to, or None (§21.1.7).
+
+    Canonical per allowed host — `"github.com"` (also for `www.github.com`)
+    or `"gitlab.com"` — so a repoint between two spellings of one service
+    keeps the credential and a repoint to another service drops it. Accepts
+    the scheme-less shapes a stored row may hold (`owner/repo`,
+    `github.com/owner/repo`, `gitlab.com/group/project`) by the same rule
+    `SkillService._normalized_url` applies. Never raises.
+    """
+    raw = (url or "").strip()
+    if not raw:
+        return None
+    if "://" not in raw:
+        try:
+            first = (urlparse(f"https://{raw}").hostname or "").lower()
+        except ValueError:
+            return None
+        if first in ALLOWED_SKILLS_LIBRARY_HOSTS or first == GITLAB_SKILLS_LIBRARY_HOST:
+            raw = f"https://{raw}"
+        else:
+            raw = f"https://github.com/{raw}"
+    kind = skills_library_host_kind(raw)
+    if kind == "github":
+        return "github.com"
+    if kind == "gitlab":
+        return GITLAB_SKILLS_LIBRARY_HOST
+    return None
+
+
 def skills_gitlab_allowed_groups() -> List[str]:
     """The configured GitLab group prefixes, normalised; empty = any project.
 
