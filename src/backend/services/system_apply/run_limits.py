@@ -4,7 +4,8 @@ time limit (trinity-enterprise#1512).
 A declared limit is written only while the stored one is unset or still holds
 the value a template or manifest wrote — the `run_limits_declared` record kept
 beside the limits (`utils/run_limits.py`). A person's Settings save or
-`PUT /guardrails` drops that record, so a limit set by hand is reported
+`PUT /guardrails` drops that record for each limit it changes or clears
+(`carry_declared` keeps the rest), so a limit set by hand is reported
 (`run_limit_set_by_hand`) and never overwritten.
 
 The write is the guardrails route's own (`require_person_or_capability(

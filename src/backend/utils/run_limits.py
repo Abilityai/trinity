@@ -72,8 +72,10 @@ def parse(value: Any, where: str) -> Optional[Dict[str, int]]:
 
 # The record of what a template or manifest wrote, kept beside the limits in
 # `guardrails_config`. `apply_system` rewrites a limit only while it still
-# holds this value (or is unset): a person's Settings save or `PUT /guardrails`
-# drops the record, so a limit set by hand is never silently overwritten.
+# holds this value (or is unset). A person's Settings save or `PUT /guardrails`
+# drops the record for each limit it changes or clears and keeps it for the
+# rest (`carry_declared`), so a limit set by hand is never silently overwritten
+# and one the person never touched still follows the manifest.
 DECLARED_KEY = "run_limits_declared"
 
 
@@ -93,6 +95,23 @@ def stored_with_declared(stored: Optional[dict], limits: Dict[str, int]) -> dict
     out[DECLARED_KEY] = record
     return out
 
+
+
+def carry_declared(stored: Optional[dict], written: dict) -> dict:
+    """`written` (a whole-config `PUT /guardrails` body) with the declared
+    record carried over for each limit it left unchanged. Settings › Guardrails
+    sends every stored key back, so a save must not turn limits the person
+    never touched into hand-set ones; a changed or cleared limit loses its
+    entry and reads `set_by_hand` (or `default`)."""
+    out = dict(written)
+    record = stored.get(DECLARED_KEY) if isinstance(stored, dict) else None
+    if not isinstance(record, dict):
+        return out
+    kept = {f: v for f, v in record.items()
+            if f in FIELDS and v == stored.get(f) and out.get(f) == v}
+    if kept:
+        out[DECLARED_KEY] = kept
+    return out
 
 # The agent image's baseline (`docker/base-image/hooks/guardrails-baseline.json`),
 # what an agent runs with when nothing is stored; pinned by
@@ -141,7 +160,8 @@ _RUNTIME_NAMES = {"gemini": "Gemini", "codex": "Codex"}
 
 def source_of(stored: Optional[dict], field: str) -> str:
     """`default` (unset), `declared` (still the value a template or manifest
-    wrote) or `set_by_hand` (anything else: a Settings save or PUT /guardrails)."""
+    wrote) or `set_by_hand` (anything else: a Settings save or PUT /guardrails
+    that changed it, or PUT /run-limits)."""
     stored = stored if isinstance(stored, dict) else {}
     have = stored.get(field)
     if have is None:

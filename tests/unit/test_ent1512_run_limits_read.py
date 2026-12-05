@@ -107,10 +107,12 @@ class TestSource:
         assert _read(world)["limits"]["max_turns_task"] == {"value": 300, "source": "declared"}
 
     def test_a_person_save_makes_it_set_by_hand(self, world):
+        # A save that changes the value; one that sends the declared value back
+        # unchanged keeps it declared (test_ent1512_run_limits_followups.py).
         db.set_guardrails_config(AGENT, run_limits.stored_with_declared({}, {"max_turns_task": 300}))
-        put = world.client.put(f"/api/agents/{AGENT}/guardrails", json={"max_turns_task": 300})
+        put = world.client.put(f"/api/agents/{AGENT}/guardrails", json={"max_turns_task": 350})
         assert put.status_code == 200, put.text
-        assert _read(world)["limits"]["max_turns_task"] == {"value": 300, "source": "set_by_hand"}
+        assert _read(world)["limits"]["max_turns_task"] == {"value": 350, "source": "set_by_hand"}
 
     def test_a_record_for_another_value_is_set_by_hand(self, world):
         db.set_guardrails_config(AGENT, {"max_turns_task": 120,

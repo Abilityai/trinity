@@ -136,3 +136,73 @@ class TestRunLimitsAudit:
         res = world.client.put(f"/api/agents/{AGENT}/run-limits", json={"max_turns_task": 9999})
         assert res.status_code == 422
         assert _rows("run_limits") == []
+
+
+# --------------------------------------------------------------------------- #
+# 2. A Settings › Guardrails save keeps the limits the person did not change
+#    declared
+# --------------------------------------------------------------------------- #
+
+DECLARED = {"max_turns_task": 300, "max_turns_chat": 250, "execution_timeout_sec": 3600}
+
+
+def _declare(extra: Optional[dict] = None):
+    db.set_guardrails_config(
+        AGENT, run_limits.stored_with_declared(dict(extra or {}), DECLARED))
+
+
+def _settings_save(world, **edits):
+    """What GuardrailsPanel.vue sends: every stored key it read back (the
+    access-tier view), with the two turn fields from its form."""
+    got = world.client.get(f"/api/agents/{AGENT}/guardrails").json()["guardrails"]
+    body = {**got, **edits}
+    return world.client.put(f"/api/agents/{AGENT}/guardrails", json=body)
+
+
+class TestGuardrailsSaveKeepsDeclared:
+    def test_an_unchanged_save_leaves_every_declared_limit_declared(self, world):
+        _declare({"visitor_shell": True})
+        assert _settings_save(world).status_code == 200
+        for field in DECLARED:
+            assert _source(field) == "declared", field
+
+    def test_only_the_field_the_person_changed_reads_set_by_hand(self, world):
+        _declare()
+        assert _settings_save(world, max_turns_task=350).status_code == 200
+        assert _source("max_turns_task") == "set_by_hand"
+        assert _source("max_turns_chat") == "declared"
+        assert _source("execution_timeout_sec") == "declared"
+
+    def test_the_visitor_toggle_does_not_touch_the_declared_record(self, world):
+        _declare({"visitor_shell": True})
+        assert _settings_save(world, visitor_shell=False).status_code == 200
+        for field in DECLARED:
+            assert _source(field) == "declared", field
+
+    def test_a_cleared_field_loses_its_declared_entry(self, world):
+        _declare()
+        got = world.client.get(f"/api/agents/{AGENT}/guardrails").json()["guardrails"]
+        got.pop("max_turns_chat")
+        assert world.client.put(f"/api/agents/{AGENT}/guardrails", json=got).status_code == 200
+        stored = db.get_guardrails_config(AGENT)
+        assert "max_turns_chat" not in stored
+        assert "max_turns_chat" not in stored.get(run_limits.DECLARED_KEY, {})
+        assert _source("max_turns_task") == "declared"
+
+    def test_an_empty_body_still_clears_everything(self, world):
+        _declare()
+        assert world.client.put(f"/api/agents/{AGENT}/guardrails", json={}).status_code == 200
+        stored = db.get_guardrails_config(AGENT) or {}
+        assert run_limits.DECLARED_KEY not in stored
+        for field in DECLARED:
+            assert _source(field) == "default", field
+
+    def test_a_later_apply_still_updates_a_limit_the_save_left_alone(self, world):
+        """The consequence the reviewer named: after the save, the apply
+        policy treats the untouched limit as declared, so it may rewrite it."""
+        _declare()
+        assert _settings_save(world, max_turns_task=350).status_code == 200
+        from services.system_apply import run_limits as apply_rl
+        stored = db.get_guardrails_config(AGENT)
+        assert apply_rl._eligible(stored, "max_turns_chat") is True
+        assert apply_rl._eligible(stored, "max_turns_task") is False
