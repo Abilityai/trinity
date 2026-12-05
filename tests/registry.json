@@ -10818,7 +10818,17 @@
         "backend",
         "api"
       ],
-      "description": "trinity-enterprise#1512: PUT /api/agents/{name}/run-limits changes the three run limits and keeps every other guardrail (extra_bash_deny, visitor_shell, the tool-access profile); the written fields read set_by_hand while other declared ones stay declared; a turn limit below the platform default is refused 422 run_limits_below_default; out of range, unknown field, empty or malformed bodies are named; a non-owner person and the agent itself are refused. Real router over the real DB (db_harness)."
+      "description": "trinity-enterprise#1512: PUT /api/agents/{name}/run-limits changes the three run limits and keeps every other guardrail (extra_bash_deny, visitor_shell, the tool-access profile); the written fields read set_by_hand while other declared ones stay declared; a turn limit below the platform default is raised to it and named in `raised` (operator ruling 2026-12-05); out of range, unknown field, empty or malformed bodies are named; a non-owner person and the agent itself are refused. Real router over the real DB (db_harness)."
+    },
+    {
+      "file": "unit/test_ent1512_turn_limit_person_words.py",
+      "feature": "trinity-enterprise#1512",
+      "added": "2026-12-05",
+      "categories": [
+        "unit",
+        "backend"
+      ],
+      "description": "trinity-enterprise#1512: a run stopped by its turn limit (bare or [max_turns]-prefixed) reads to a person as TURN_LIMIT_FAILURE, which names the turn limit and the one step that helps, with no number and no field name; the result mail says it through person_text; timeouts and other failures keep their own sentence."
     }
   ]
 }
