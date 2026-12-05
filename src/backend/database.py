@@ -3760,6 +3760,12 @@ class DatabaseManager:
                                   hours: int = 24, limit: int = 100):
         return self._monitoring_ops.get_agent_health_history(agent_name, check_type, hours, limit)
 
+    def get_agent_health_history_page(self, agent_name: str, check_type: str, hours: int, limit: int):
+        return self._monitoring_ops.get_agent_health_history_page(agent_name, check_type, hours, limit)
+
+    def get_agent_reachability_buckets(self, agent_name: str, hours: int, *, now=None):
+        return self._monitoring_ops.get_agent_reachability_buckets(agent_name, hours, now=now)
+
     def get_all_latest_health_checks(self, agent_names: list = None, check_type: str = "aggregate"):
         return self._monitoring_ops.get_all_latest_health_checks(agent_names, check_type)
 

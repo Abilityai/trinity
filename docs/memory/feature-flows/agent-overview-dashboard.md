@@ -46,7 +46,8 @@ stored report refreshes on deploy or when that pane is opened.
                           followed by ONE pending read through utils/operatorQueueRead)
         sync           GET /api/agents/{name}/git/sync-state
         health         GET /api/monitoring/agents/{name}
-        history        GET /api/monitoring/agents/{name}/history?check_type=network&hours=168&limit=1000
+        history        GET /api/monitoring/agents/{name}/history/buckets?hours=168
+                         (#4686: re-read on a live tick once it was received >10 min ago, by the browser's clock)
         metrics        agentsStore.getAgentMetrics(name)  → GET /api/agents/{name}/metrics
 ```
 
@@ -192,11 +193,18 @@ Raw `triggered_by` → user-facing buckets, in Python (not a SQL `CASE`):
 - **Headline + facts**: `GET /api/monitoring/agents/{name}` (`AgentHealthDetail`)
   — `aggregate_status`, `uptime_percent_24h`, `avg_latency_24h_ms`,
   `docker.restart_count` / `oom_killed`, `circuit_breaker.open`.
-- **Strip**: the history read returns the newest 1000 network checks, which at
-  the default 30 s cadence is about 8 hours — so `healthBlocks` buckets the span
-  the checks actually cover into 24 blocks and labels its left edge with the
-  real age of the oldest check. It never claims 7 days. With at most 24 checks
-  (monitoring just started) each check is its own block, packed against "now".
+- **Strip** (#4686): the hourly aggregate over the last 7 days. `healthBlocks`
+  rolls the 169 dense hourly buckets into 28 blocks of 6 hours from the newest
+  end (the oldest block also takes the partial first hour), so the strip spans
+  exactly `window_start … window_end`, labelled "7d ago … Now". Each block's
+  title gives its local start–end, the share reachable with its check count,
+  and latency weighted by latency samples. A block with no checks is dashed and
+  reads "no checks recorded" — monitoring off, or older than the install keeps
+  health checks — never down. The store re-reads the week on a live tick once
+  it was received over 10 minutes ago by the browser's own clock (not the
+  server's `window_end`, which a skewed clock would misread), in place (the
+  strip stays up). When 28 does not divide the hours, the oldest blocks are
+  one hour longer.
 - **Nothing recorded**: only when the detail has no 24h figures *and* the
   history is empty does the card say so; an admin gets the link to
   Operations › Health, anyone else is told an admin can turn it on (#1409).
