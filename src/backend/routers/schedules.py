@@ -1488,7 +1488,7 @@ async def get_agent_executions(
     return executions
 
 
-# #4818 (operator decision D1/A1): what the detail read answers when the only
+# #4818: what the detail read answers when the only
 # grant is a later turn of the person reading a run the agent dispatched for
 # them (`row_is_persons_earlier_run`). An allowlist, never "everything but the
 # log": a field added to the model later stays out until it is named here. The

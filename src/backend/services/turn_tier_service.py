@@ -691,7 +691,7 @@ def rated_turn(db, agent_name: str, execution):
 
 
 # The triggers of a person's own conversation with the agent, the turns whose
-# next message that person writes (#4818, decision D2(i)): agent chat (`chat`
+# next message that person writes (#4818): agent chat (`chat`
 # from `/chat`, `manual` from the Chat tab's `/task`) and the Session tab
 # (`session`). The Workspace is `public` with the portal stamp
 # (`persons_conversation_turn`).
@@ -702,7 +702,7 @@ def persons_conversation_turn(execution) -> bool:
     """Whether `execution`, the row a turn is rated as (`rated_turn`: the turn
     itself, or the turn a continuation stands as), is a turn of a person's own
     conversation with the agent: their agent chat, their Session tab, their
-    Workspace (#4818, decision D2(i)).
+    Workspace (#4818).
 
     The person started it: a row that records the MCP key its request came
     through (`source_mcp_key_id`, written by `/chat`, `/task` and the session

@@ -5,7 +5,7 @@ new turn: it could not read the run its earlier turn started on an agent the
 person cannot open (the trinity-enterprise#1148 fence), so the agent could only
 say "still running" to "is it done?".
 
-The ruling (decision D1/A1 of #4818): an agent key acting in a RUNNING turn for
+The ruling (#4818): an agent key acting in a RUNNING turn for
 a person with an account reads, by id, the result only of a run its own agent
 dispatched for that same person:
 
@@ -17,7 +17,7 @@ dispatched for that same person:
     narrowed; `terminate` keeps its rule; an owner turn's id opens nothing;
   * Gate 1 (#4173) holds: while another person's share turn runs, nothing opens.
 
-Decision D2(i): only the person's own conversations count as the READING turn:
+Only the person's own conversations count as the READING turn:
 their agent chat (`chat`, the Chat tab's `/task` = `manual`, neither
 schedule-backed nor stamped with a channel), their Session tab (`session`) and
 their Workspace (`public` + `source_channel=portal`), each started by the person,
@@ -217,7 +217,7 @@ ALLOWED = {
 
 @pytest.mark.parametrize("surface", list(ALLOWED))
 def test_each_of_the_persons_own_conversations_reads_it(client, world, surface):
-    """D2(i): agent chat, the Session tab and the Workspace. The Workspace row
+    """The person's own conversations: agent chat, the Session tab and the Workspace. The Workspace row
     carries the person's email and no user id; the run it dispatched records
     the account's id, so one compare covers it with no extra lookup."""
     run = _earlier_run(world, _workspace_turn(world, done=True))
@@ -313,7 +313,7 @@ def test_terminate_keeps_its_rule(client, world):
     assert (resp.status_code, resp.json()) == (404, {"detail": "Execution not found in agent"})
 
 
-# ---- D2(i): turns rated as the person that are not their own conversation ----------------
+# ---- turns rated as the person that are not their own conversation ----------------
 
 def _schedule_of_mate(w):
     data = ScheduleCreate(name=f"brief-{uuid.uuid4().hex[:4]}", cron_expression="0 9 * * 1",
@@ -373,9 +373,9 @@ KEY_WRITTEN = ["manual", "chat", "session"]
 
 @pytest.mark.parametrize("trigger", KEY_WRITTEN)
 def test_a_turn_the_agents_key_started_on_the_persons_surface_reads_nothing_new(client, world, trigger):
-    """D2(i) means turns the PERSON started. A raw request with the agent's
-    key, naming a turn of the person's (a room turn here, which D2 refuses),
-    writes a row with the person on it and a trigger D2 lists: that row is
+    """Own conversation means turns the PERSON started. A raw request with the agent's
+    key, naming a turn of the person's (a room turn here, which the rule refuses),
+    writes a row with the person on it and a trigger the rule lists: that row is
     refused, uniformly with an id that never existed."""
     run = _earlier_run(world, _chat_turn(world, done=True))
     _row(world.a, "room", done=True, source_channel="room", source_user_id=world.mate.id)

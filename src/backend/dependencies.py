@@ -3682,7 +3682,7 @@ def _conversation_person(acting, person, rated) -> Optional[int]:
     when it could not read whose turn it is), that id is the turn's person, and
     the row the turn is rated as (`rated`: the turn, or the root a wake stands
     as) is the person's agent chat, Session tab or Workspace
-    (`turn_tier_service.persons_conversation_turn`, decision D2(i)). Columns
+    (`turn_tier_service.persons_conversation_turn`). Columns
     already read; no lookup."""
     from services import turn_tier_service
     if acting is None or acting[1] != turn_tier_service.PERSON:
@@ -3740,7 +3740,7 @@ def acting_turn_reach(
         MCP calls carry its own id, and naming another turn takes a raw
         request with the agent's key, which is what the shell gives.
 
-    `person` (#4818, operator decisions D1/A1 and D2(i)): a person's next
+    `person` (#4818): a person's next
     message is a new turn, so the link above does not reach a run an earlier
     turn of theirs started, and on an agent the person cannot open
     (trinity-enterprise#1148) "is it done?" could not be answered. When the
@@ -3846,7 +3846,7 @@ def row_is_persons_earlier_run(reach: Optional[ActingTurnReach], row) -> bool:
     True only when the reach names a person, the row's `source_agent_name` is
     the key's agent and its `source_user_id` is that person (compared as
     integers, as `row_is_viewers` does; NULL, a boolean or anything
-    unparseable never matches). Operator decision D1/A1: a grant from this
+    unparseable never matches). A grant from this
     rule answers the RESULT only, on the detail read only
     (`routers/schedules.py::get_execution` and nothing else; an AST guard in
     `tests/unit/test_4818_later_turn_reads_result.py` fails a second caller):
