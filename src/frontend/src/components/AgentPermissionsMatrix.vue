@@ -47,7 +47,7 @@
         </div>
 
         <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-action-primary-50 dark:bg-action-primary-900/40 text-action-primary-700 dark:text-action-primary-300">
-          {{ grantCount }} grants / {{ possibleCount }} possible
+          {{ grantCount }} grants / {{ possibleCount }} possible<template v-if="noEffectGrantCount > 0"> · {{ noEffectGrantCount }} with no effect</template>
         </span>
 
         <span v-if="busy" class="inline-flex items-center gap-1.5 text-xs text-state-autonomous-700 dark:text-state-autonomous-400">
@@ -152,8 +152,21 @@
                   <template v-if="s.name === t.name">
                     <span class="sr-only">self</span>
                   </template>
+                  <template v-else-if="hasGrant(s.name, t.name) && noEffect(s.name, t.name)">
+                    <!-- trinity-enterprise#1523: the row agent's owner can't open the
+                         target, so the grant does nothing. The words carry it; the
+                         mark's shape and tint only repeat them. -->
+                    <span
+                      class="text-status-warning-700 dark:text-status-warning-400 font-bold text-base"
+                      aria-label="granted, but has no effect"
+                      :title="noEffectGrantedText(s.name, t.name)"
+                    >✓<sup aria-hidden="true">!</sup></span>
+                  </template>
                   <template v-else-if="hasGrant(s.name, t.name)">
                     <span class="text-action-primary-600 dark:text-action-primary-400 font-bold text-base" aria-label="granted">✓</span>
+                  </template>
+                  <template v-else-if="noEffect(s.name, t.name)">
+                    <span class="sr-only">no effect if granted</span>
                   </template>
                 </td>
               </tr>
@@ -177,9 +190,16 @@
             </p>
 
             <template v-if="selectedGranted">
+              <p
+                v-if="selectedNoEffect"
+                data-testid="matrix-owner-access-note"
+                class="text-sm text-status-warning-700 dark:text-status-warning-400 mb-1"
+              >{{ noEffectGrantedText(selected.source, selected.target) }}</p>
               <p class="text-sm text-gray-700 dark:text-gray-300 mb-1">
-                <span class="font-medium">{{ selected.source }}</span> may call
-                <span class="font-medium">{{ selected.target }}</span>.
+                <template v-if="!selectedNoEffect">
+                  <span class="font-medium">{{ selected.source }}</span> may call
+                  <span class="font-medium">{{ selected.target }}</span>.
+                </template>
                 The reverse direction
                 <span v-if="reverseGranted">also has a grant.</span>
                 <span v-else>has no grant.</span>
@@ -197,21 +217,29 @@
                 <button
                   v-if="!reverseGranted"
                   class="w-full text-sm px-3 py-1.5 rounded-md border border-action-primary-500 text-action-primary-600 dark:text-action-primary-400 hover:bg-action-primary-50 dark:hover:bg-action-primary-900/30 disabled:opacity-50"
-                  :disabled="busy"
+                  :disabled="busy || noEffect(selected.target, selected.source)"
+                  :title="noEffect(selected.target, selected.source) ? noEffectText(selected.target, selected.source) : undefined"
                   @click="grant(selected.target, selected.source)"
                 >Grant reverse ({{ selected.target }} → {{ selected.source }})</button>
               </div>
             </template>
 
             <template v-else>
-              <p class="text-sm text-gray-700 dark:text-gray-300 mb-3">
+              <p
+                v-if="selectedNoEffect"
+                id="matrix-owner-access-note"
+                data-testid="matrix-owner-access-note"
+                class="text-sm text-status-warning-700 dark:text-status-warning-400 mb-3"
+              >{{ noEffectText(selected.source, selected.target) }}</p>
+              <p v-else class="text-sm text-gray-700 dark:text-gray-300 mb-3">
                 No grant yet. Granting lets <span class="font-medium">{{ selected.source }}</span>
                 call <span class="font-medium">{{ selected.target }}</span> — one direction only.
                 This does <span class="font-semibold">not</span> let {{ selected.target }} call {{ selected.source }}.
               </p>
               <button
                 class="w-full text-sm px-3 py-1.5 rounded-md bg-action-primary-600 hover:bg-action-primary-700 text-white disabled:opacity-50"
-                :disabled="busy"
+                :disabled="busy || selectedNoEffect"
+                :aria-describedby="selectedNoEffect ? 'matrix-owner-access-note' : undefined"
                 @click="grant(selected.source, selected.target)"
               >Grant {{ selected.source }} → {{ selected.target }}</button>
             </template>
@@ -269,6 +297,10 @@ const message = ref(null)
 const agents = ref([])            // accessible non-system agents (both axes)
 const grants = ref(new Set())     // keys "source target"
 const grantMetaMap = ref(new Map())
+// trinity-enterprise#1523: pairs whose row agent's owner can't open the
+// target, so a grant there has no effect. Only rows the caller may manage
+// carry the facts; a response without them leaves this empty.
+const noEffectPairs = ref(new Set())
 
 const filter = ref('')
 const hoverRow = ref(-1)
@@ -291,9 +323,23 @@ const possibleCount = computed(() => {
 })
 
 const hasGrant = (s, t) => grants.value.has(key(s, t))
+const noEffect = (s, t) => noEffectPairs.value.has(key(s, t))
+
+const noEffectGrantCount = computed(() =>
+  [...grants.value].filter(k => noEffectPairs.value.has(k)).length
+)
+
+const noEffectText = (s, t) =>
+  `No effect: ${s}'s owner can't open ${t}. Share ${t} with them first.`
+const noEffectGrantedText = (s, t) =>
+  `Granted, but has no effect: ${s}'s owner can't open ${t}. Share ${t} with them, or revoke this permission.`
+const SKIPPED_REASON = "the owner can't open the target."
 
 const selectedGranted = computed(() =>
   selected.value && hasGrant(selected.value.source, selected.value.target)
+)
+const selectedNoEffect = computed(() =>
+  !!selected.value && noEffect(selected.value.source, selected.value.target)
 )
 const reverseGranted = computed(() =>
   selected.value && hasGrant(selected.value.target, selected.value.source)
@@ -311,7 +357,9 @@ function cellClass(s, t, ri, ci) {
   }
   const isSel = selected.value && selected.value.source === s.name && selected.value.target === t.name
   if (isSel) base.push('ring-2', 'ring-inset', 'ring-action-primary-500')
-  if (hasGrant(s.name, t.name)) {
+  if (hasGrant(s.name, t.name) && noEffect(s.name, t.name)) {
+    base.push('bg-status-warning-100', 'dark:bg-status-warning-900/30', 'hover:bg-status-warning-200', 'dark:hover:bg-status-warning-900/50')
+  } else if (hasGrant(s.name, t.name)) {
     base.push('bg-action-primary-100', 'dark:bg-action-primary-900/50', 'hover:bg-action-primary-200', 'dark:hover:bg-action-primary-900/70')
   } else if (hoverRow.value === ri || hoverCol.value === ci) {
     base.push('bg-action-primary-50/60', 'dark:bg-action-primary-900/20')
@@ -359,6 +407,19 @@ function applyEdges(edges) {
   grantMetaMap.value = meta
 }
 
+// Read on load and after every write, from the same response as the edges,
+// so a share made elsewhere shows on the next write.
+function applyOwnerBound(m) {
+  const set = new Set()
+  for (const a of m.agents || []) {
+    for (const t of a.owner_cannot_open || []) set.add(key(a.name, t))
+  }
+  for (const e of m.edges || []) {
+    if (e.owner_has_access === false) set.add(key(e.source, e.target))
+  }
+  noEffectPairs.value = set
+}
+
 async function reload() {
   loading.value = true
   loadError.value = null
@@ -368,6 +429,7 @@ async function reload() {
     const m = await agentsStore.getPermissionsMatrix()
     agents.value = [...m.agents].sort((a, b) => a.name.localeCompare(b.name))
     applyEdges(m.edges)
+    applyOwnerBound(m)
   } catch (err) {
     loadError.value = err.response?.data?.detail || 'Failed to load permissions matrix.'
   } finally {
@@ -375,14 +437,16 @@ async function reload() {
   }
 }
 
-// After a write, re-read only the edges (the axis rarely changes mid-session).
+// After a write, re-read the edges and the owner facts (the axis rarely
+// changes mid-session).
 async function refreshEdges() {
   const m = await agentsStore.getPermissionsMatrix()
   applyEdges(m.edges)
+  applyOwnerBound(m)
 }
 
 async function grant(source, target) {
-  if (source === target || busy.value) return
+  if (source === target || busy.value || noEffect(source, target)) return
   busy.value = true
   try {
     await agentsStore.addAgentPermission(source, target)
@@ -416,15 +480,22 @@ function writeError(err, source) {
   return detail || 'Permission change failed.'
 }
 
+// A grant the row agent's owner could not use is skipped, not sent (the
+// backend refuses it): it is counted and named in the finish message.
+function grantable(pairs) {
+  const ok = pairs.filter(([s, t]) => !noEffect(s, t))
+  return { pairs: ok, skipped: pairs.length - ok.length }
+}
+
 // Bulk over a caller row or a target column.
 async function bulkGrant(menu) {
   headerMenu.value = null
   const targets = agents.value.filter(a => a.name !== menu.agent).map(a => a.name)
-  if (menu.kind === 'row') {
-    await runBatch(targets.map(t => [menu.agent, t]).filter(([s, t]) => !hasGrant(s, t)))
-  } else {
-    await runBatch(targets.map(s => [s, menu.agent]).filter(([s, t]) => !hasGrant(s, t)))
-  }
+  const candidates = menu.kind === 'row'
+    ? targets.map(t => [menu.agent, t]).filter(([s, t]) => !hasGrant(s, t))
+    : targets.map(s => [s, menu.agent]).filter(([s, t]) => !hasGrant(s, t))
+  const { pairs, skipped } = grantable(candidates)
+  await runBatch(pairs, false, skipped)
 }
 
 async function bulkRevoke(menu) {
@@ -440,17 +511,24 @@ async function bulkRevoke(menu) {
 }
 
 // Copy every grant of `from` onto row `to` (grant the union; never revokes).
+// Whether a copied grant would work is a question about `to`'s owner.
 async function copyGrants(to, from) {
   if (!from || from === to) return
   headerMenu.value = null
   const fromTargets = agents.value
     .map(a => a.name)
     .filter(t => t !== from && hasGrant(from, t) && t !== to && !hasGrant(to, t))
-  await runBatch(fromTargets.map(t => [to, t]))
+  const { pairs, skipped } = grantable(fromTargets.map(t => [to, t]))
+  await runBatch(pairs, false, skipped)
 }
 
-async function runBatch(pairs, isRevoke = false) {
-  if (pairs.length === 0) { flash('success', 'Nothing to change.'); return }
+async function runBatch(pairs, isRevoke = false, skipped = 0) {
+  const skippedText = skipped ? `${skipped} skipped: ${SKIPPED_REASON}` : ''
+  if (pairs.length === 0) {
+    if (skipped) flash('error', skippedText)
+    else flash('success', 'Nothing to change.')
+    return
+  }
   busy.value = true
   let ok = 0, fail = 0
   for (const [s, t] of pairs) {
@@ -463,7 +541,7 @@ async function runBatch(pairs, isRevoke = false) {
   await refreshEdges()
   busy.value = false
   flash(fail ? 'error' : 'success',
-    `${isRevoke ? 'Revoked' : 'Granted'} ${ok} pair${ok === 1 ? '' : 's'}${fail ? `, ${fail} failed (no container or not owned)` : ''}.`)
+    `${isRevoke ? 'Revoked' : 'Granted'} ${ok} pair${ok === 1 ? '' : 's'}${fail ? `, ${fail} failed (no container or not owned)` : ''}.${skippedText ? ' ' + skippedText : ''}`)
 }
 
 onMounted(reload)
