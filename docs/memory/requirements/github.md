@@ -622,18 +622,46 @@
   - **Defaults region (top) — agent negations win.** Anything the agent writes below
     the block beats a canonical default, so `!.env.example`, `!.claude/settings.json`
     and `!**/.env.example` hold **without having to be the file's last line**.
-  - **Protected floor (bottom) — NOT overridable.** The seven credential patterns
-    (`.env`, `.env.*`, `.mcp.json`, `credentials.json`, `*.pem`, `*.key`, `.ssh/`) plus
-    their two canonical negations (`!.env.example`, `!.mcp.json.template`), and
-    `.trinity/*` with the 8 `!` re-includes derived from `_TRINITY_AUTHORED_PATHS`, sit
-    **below** the user region. Floor membership is decided against
-    `services/credential_paths.py` — the platform's own answer to *"is this secret
-    material"* — **not** against the source file's comment headings: `.ssh/` sits under
-    "Instance-specific directories" and was consequently missed on the first pass, which
-    left a fleet agent carrying `!.ssh` (with no `.ssh/` line of its own) newly committing
-    `.ssh/id_rsa` on its migration Push. Pinned by
+  - **Protected floor (bottom) — NOT overridable.** The credential patterns — every
+    credential and secret file class the platform's file-path policy
+    (`services/file_path_policy.py`) and credential-injection policy
+    (`services/credential_paths.py`) name, minus the named, reasoned exemptions, plus a
+    few stores neither names (browser profiles, MCP-config backups, a `.credentials/`
+    folder, `credentials.env`); listed in `git_service/gitignore_credentials.py` with
+    `.claude.json`, `.claude.json.backup` and `.ssh/` — plus their two canonical
+    negations (`!.env.example`, `!.mcp.json.template`), and `.trinity/*` with the 8 `!`
+    re-includes derived from `_TRINITY_AUTHORED_PATHS`, sit **below** the user region.
+    Floor membership is decided against those catalogs — the platform's own answer to
+    *"is this secret material"* — **not** against the source file's comment headings or
+    a hand-written list in a test: `.ssh/` sits under "Instance-specific directories"
+    and was consequently missed on the first pass, which left a fleet agent carrying
+    `!.ssh` (with no `.ssh/` line of its own) newly committing `.ssh/id_rsa` on its
+    migration Push, and a test that hard-coded seven names left a dozen catalogued
+    classes unprotected. Both tests read the catalogs at test time:
     `test_2529_gitignore_precedence.py::test_credential_bearing_defaults_are_all_in_the_floor`
-    and `::test_a_user_negation_cannot_un_ignore_ssh_key_material`. Two reasons, both measured: (1) hoisting a single block would flip
+    (each class survives the agent's negations; overridable exemptions named with their
+    reasons) and `test_credential_files_ignored.py` (each class is ignored; the
+    committed-by-design files stay committable), with
+    `::test_a_user_negation_cannot_un_ignore_ssh_key_material`. Home-directory stores
+    are root-anchored (`/.aws/`, `.config/gh/`), so a project fixture such as
+    `tests/fixtures/.aws/config` is not swept. A `.gitignore` in a subfolder can still
+    re-include a file there under git's own precedence.
+  - **A credential file committed before its rule is untracked without a Push.** An
+    ignore rule never untracks a tracked file, so an auto-sync agent that was never
+    Pushed re-committed every refresh of such a file, a rotated value included. Agent
+    start (auto-sync on), agent creation, turning auto-sync on
+    (`PUT /api/agents/{name}/git/auto-sync`, running container only) and repository
+    initialization (both branches, before `git add .`) untrack exactly the tracked
+    files git's effective rules ignore AND a credential pattern matches (git's own
+    matcher both times, so a subfolder re-include is respected); index only, the
+    working tree untouched; credentials win over the authored-`.trinity/` exemption
+    there, while the Push sweep keeps it. Start, creation and auto-sync-on fail open (a
+    failed untrack reports nothing and is retried at the next start or Push);
+    initialization fails closed (no commit, no push, an error). One `gitignore_untracked`
+    alert per call names the files, says they remain in any pushed history and should
+    be rotated, and never advises re-adding them; the Push alert words its credential
+    files the same way. Known residual: reset-to-main and pulls can re-track such a file
+    from a remote `main` that still tracks it (pinned as a strict xfail). Two reasons, both measured: (1) hoisting a single block would flip
     every currently-**inert** credential negation in the fleet live in one Push — today
     a user's `!.env` with no `.env` line gets `.env` appended *below* it, so `.env` **is**
     ignored; hoisting reverses that, and the unattended 15-minute `git add -A` commits
@@ -651,7 +679,7 @@
     already tracked before that Push") was rejected: it would delete #462's purpose and
     #1596's more sharply still — #1596's patterns exist to untrack *long*-committed
     `node_modules/`, so any recency window defeats them outright.
-  - **Dir-form residual — reported, not converted.** 23 of the 59 canonical patterns are
+  - **Dir-form residual — reported, not converted.** 34 of the 93 canonical patterns are
     dir-form (`content/`, `node_modules/`, `.venv/`, `.claude/projects/`, …). Git does
     not descend into an excluded directory, so a negation beneath one is inert **at any
     position** — the exact trap #2070 fixed for `.trinity/` by going contents-only. The

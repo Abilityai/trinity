@@ -402,7 +402,7 @@ only by whoever ran the Push. The commit-message half is explicitly
 loop commits first the deletions ride in someone else's commit. That is exactly
 what `47efd80` was.
 
-**Known residual, reported rather than fixed.** 23 of the canonical patterns are
+**Known residual, reported rather than fixed.** 34 of the canonical patterns are
 dir-form (`content/`, `node_modules/`, `.claude/projects/`, …). Git does not
 descend into an excluded directory, so a negation beneath one is inert at *any*
 position — the trap #2070 fixed for `.trinity/` by going contents-only.
