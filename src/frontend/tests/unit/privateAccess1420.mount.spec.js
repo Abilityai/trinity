@@ -48,7 +48,8 @@ vi.mock('@/api', () => {
         return { invitation_url: INVITE }
       }
       const next = { ask: 'asked', check: 'proven', close: 'closing', reopen: 'reopening', 'stay-public': 'not_asked' }[step]
-      record = RECORD(next, step === 'check' ? { invitation: 'read', proof: { method: 'tailnet_address', at: 't' } } : {})
+      record = RECORD(next, { ...(record?.method ? { method: record.method } : {}),   // the gateway's answer keeps its method
+        ...(step === 'check' ? { invitation: 'read', proof: { method: 'tailnet_address', at: 't' } } : {}) })
       return record
     }
     if (url === '/api/onboarding/first-run') return { first_run: false, seeded_agents: [], own_agent_count: 1, brain_agent: null, core_agents: [] }
@@ -195,6 +196,36 @@ describe('the offer in the assistant (when the person asks to connect their own 
     await asksForIt()
     expect(offerCards()[0].get('[data-testid="private-access-unavailable"]').text())
       .toContain('Private access is not offered on this instance right now')
+  })
+
+  // trinity-enterprise#1510: the line the page tells the assistant is shown to the person as a note (its first
+  // sentence). That sentence is for the person; the narration meant for the model never shows.
+  it('asking shows the person a short note, never the narration meant for the assistant', async () => {
+    await asksForIt()
+    await button(offerCards()[0], 'private-access-ask').trigger('click')
+    await vi.runAllTimersAsync()
+    await flushPromises()
+    const notes = wrapper.findAll('[data-testid="assistant-note"]').map((n) => n.text())
+    expect(notes).toContain('Asked: make this instance private.')
+    expect(notes.join(' ')).not.toContain('The person asked')
+    expect(notes.join(' ')).not.toContain('walks them through')
+  })
+
+  // trinity-enterprise#1510: on the own-tailnet method the person opens a sign-in link, not an invitation, and the
+  // assistant says what it is told.
+  it.each([
+    ['own_tailnet', 'Tailscale sign-in link', 'invitation'],
+    [undefined, 'invitation', 'sign-in link'],
+  ])('the assistant is told what the person opens on the %s method', async (method, says, never) => {
+    record = { ...RECORD('not_asked'), ...(method ? { method } : {}) }
+    await asksForIt()
+    await button(offerCards()[0], 'private-access-ask').trigger('click')
+    await vi.runAllTimersAsync()
+    await flushPromises()
+    const told = calls.filter((c) => c.url.includes('/turn')).map((c) => c.body?.message || '').filter((m) => m.startsWith('Asked: make'))
+    expect(told).toHaveLength(1)
+    expect(told[0]).toContain(says)
+    expect(told[0]).not.toContain(never)
   })
 
   it('the invitation never enters the conversation or anything kept', async () => {
