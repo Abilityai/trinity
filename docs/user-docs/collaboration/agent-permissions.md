@@ -69,14 +69,14 @@ Unsharing the other agent from the calling agent's owner has the same effect as 
 ## For Agents
 
 - Agents do not need to handle permissions themselves. Granting and withdrawing is **human-only**: an agent-scoped API key is refused on the write routes below, so an agent can never grant itself or another agent access.
-- Read an agent's permission edges over MCP with `get_agent_permissions`. The list is observed within the caller's view (`observed_within`): an edge whose target has no container, or that you cannot reach, is not listed, so a missing edge is not a removed edge. For an owner or admin key each row also carries `owner_has_access`; `false` means the agent's owner can't open that agent, so the permission has no effect. Granting stays in the UI.
+- Read an agent's permission edges over MCP with `get_agent_permissions`. The list is observed within the caller's view (`observed_within`): an edge whose target has no container, or that you cannot reach, is not listed, so a missing edge is not a removed edge. For the agent's own key, its owner or an admin, each row also carries `owner_has_access`; `false` means the agent's owner can't open that agent, so the permission has no effect. A shared viewer gets no such field. Granting stays in the UI.
 - The MCP tools that reach another agent's work check the permission before they run: chat, loops, and the tools that read another agent's schedules, executions, fan-out batches, reports, and operator-queue items. No special handling is required in agent code — read the `Access denied` result and ask an operator to check the permission and the owner's access to the other agent. The refusal is the same whether the other agent is missing or out of reach.
 
 **API Endpoints**: See [Backend API Docs](http://localhost:8000/docs) for full schemas.
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
-| `/api/agents/{name}/permissions` | GET | The agents this agent may call (any user with access to the agent; the owner and admins also get `owner_has_access` per row) |
+| `/api/agents/{name}/permissions` | GET | The agents this agent may call (any user with access to the agent; the agent's own key, its owner and admins also get `owner_has_access` per row) |
 | `/api/agents/{name}/permissions` | PUT | Replace the whole set (owner or admin; human only) |
 | `/api/agents/{name}/permissions/{target}` | POST | Grant one target (owner or admin; human only) |
 | `/api/agents/{name}/permissions/{target}` | DELETE | Withdraw one target (owner or admin; human only) |
