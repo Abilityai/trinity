@@ -190,7 +190,7 @@ def test_the_bound_follows_the_configured_check_interval(db, monkeypatch):
 
 
 def test_a_stopped_monitor_keeps_the_reading_behind_its_age(db, monkeypatch):
-    """#4893 (decision D1): while monitoring is off nothing refreshes a reading,
+    """#4893: while monitoring is off nothing refreshes a reading,
     so it keeps its status, with its age as a note, instead of expiring."""
     _reading(db, "o-old", "healthy", age=timedelta(days=1, hours=2))
     body = _fleet(monkeypatch, db, ["o-old"], monitoring=False)

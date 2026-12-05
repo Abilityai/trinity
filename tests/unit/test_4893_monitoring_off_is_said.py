@@ -286,7 +286,7 @@ def test_off_a_101s_manual_check_keeps_its_status(db, mon, monkeypatch):
     detail = asyncio.run(mon.get_agent_health("agent-a"))
     assert detail.aggregate_status == "healthy"
     assert age.match(detail.reading_note)
-    assert detail.issues == []  # information, not an issue (#4893 N3)
+    assert detail.issues == []  # information, not an issue (#4893)
     assert detail.stale_after_seconds is None
 
     body = _fleet(monkeypatch, mon, ["agent-a"])
