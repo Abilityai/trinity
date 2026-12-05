@@ -186,6 +186,19 @@ read (a caller that is never woken stays silent) and before the hold, so a
 declined ending is never parked for a later delivery; the drain above it still
 runs. Audited ``skipped_declined`` with the reason.
 
+**A turn with no return path is not woken (#4818).** A wake's reply reaches a
+person only through an agent chat thread (above), and a delegated run reports
+back itself only into Workspace, Slack and Telegram. Nothing reaches a
+public-link visitor, a paid (x402) caller or an outside A2A caller after their
+turn ends, so a wake for a delegation from such a turn wrote its reply nowhere
+anyone reads, while the receipt promised it. The dispatch reads the turn the
+call came from (the link it records, ``continues_execution_id``) once —
+``no_return_path`` — and the verdict goes both into the receipt
+(``source: "conversation"``) and into the call terms; the ending is audited
+``skipped_no_return_path``, apart from the caller's own decline. Best-effort in
+one direction: a terms write that failed, terms purged after 24 h and a link
+that cannot be read all wake as before (a turn whose reply reaches nobody).
+
 Never raises: this runs on the path of an already-billed terminal.
 """
 
@@ -256,6 +269,16 @@ _MISSED_TTL_SECONDS = 86400
 # the deadline was stamped. Pinned against the poll in the tests.
 INLINE_MARGIN_SECONDS = 10
 _TERMS_KEY_PREFIX = "caller_wake:terms:"
+
+# #4818: the triggers of a turn whose caller nothing reaches after the turn
+# ends — a public-link visitor (`public_chat_service`), a paid x402 call
+# (`routers/paid.py`) and an inbound A2A call (`routers/a2a.py`,
+# `aauth/inbound.py`). The answer to the turn is all they get.
+NO_RETURN_PATH_TRIGGERS = frozenset({"public", "paid", "a2a"})
+# A `public` turn stamped with one of these channels has a way back: the
+# Workspace dispatches as `public` with `source_channel="portal"`, and its
+# delegated runs report into the person's Workspace thread (ent#498).
+_RETURN_PATH_CHANNELS = frozenset({"portal", "room"})
 
 # Strong references to follow-on wakes until they finish.
 _FOLLOW_ONS: set = set()
@@ -574,23 +597,58 @@ def _iso_z(when: datetime) -> str:
     return when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
-def call_terms(request: Any, *, sync: bool) -> Optional[dict]:
+def no_return_path(caller: Optional[str], link: Optional[str]) -> bool:
+    """Whether ``caller``'s turn ``link`` has no way to hear of anything after
+    it ends (#4818): a public-link visitor's turn (not a Workspace one), a paid
+    call's or an inbound A2A call's. ``link`` is the id the callee row records
+    as ``continues_execution_id`` (``turn_tier_service.turn_origin_execution_id``),
+    already resolved to the root of a continuation chain, so a wake or an
+    answered ask of a visitor's turn reads as the visitor's.
+
+    One primary-key read; a database call, so call it through a thread. False
+    on anything it cannot establish — no link, a row of another agent, an
+    unreadable row — which is the old receipt and the old wake."""
+    if not caller or not isinstance(link, str) or not link:
+        return False
+    try:
+        from database import db
+
+        turn = db.get_turn_attribution(link)
+    except Exception as e:  # noqa: BLE001 — unknown is the old behaviour
+        logger.warning("#4818: turn %s unreadable (%s); its delegation keeps the wake",
+                       link, type(e).__name__)
+        return False
+    if not turn or turn.get("agent_name") != caller:
+        return False
+    if str(turn.get("triggered_by") or "").lower() not in NO_RETURN_PATH_TRIGGERS:
+        return False
+    if turn.get("source_channel") in _RETURN_PATH_CHANNELS:
+        return False
+    return True
+
+
+def call_terms(request: Any, *, sync: bool, no_return_path: bool = False) -> Optional[dict]:
     """What a dispatch request says about its own wake, stamped now.
 
     Call it where the dispatch enters the service: the caller's wait runs from
     its own send, so every moment spent before the stamp makes the deadline
-    later than the caller's. None when the call declares nothing (the wake
-    stays as it was). A wait means nothing on an async call, which answers
-    with a receipt. Only a real ``False`` declines.
+    later than the caller's. None when the call declares nothing and comes from
+    a turn with a return path (the wake stays as it was). A wait means nothing
+    on an async call, which answers with a receipt. Only a real ``False``
+    declines. ``no_return_path`` (#4818) is the dispatch's own verdict on the
+    turn the call came from, the one its receipt reports.
     """
     declined = getattr(request, "wake", None) is False
     wait_until = None
     wait_ms = getattr(request, "caller_wait_ms", None) if sync else None
     if isinstance(wait_ms, int) and not isinstance(wait_ms, bool) and wait_ms > 0:
         wait_until = _iso_z(_now() + timedelta(milliseconds=wait_ms))
-    if not declined and wait_until is None:
+    if not declined and wait_until is None and not no_return_path:
         return None
-    return {"declined": declined, "wait_until": wait_until}
+    terms = {"declined": declined, "wait_until": wait_until}
+    if no_return_path:
+        terms["no_return_path"] = True
+    return terms
 
 
 def record_call_terms(callee: Optional[str], execution_id: Optional[str],
@@ -648,12 +706,14 @@ def caller_stopped_waiting(callee: Optional[str], execution_id: Optional[str]) -
 
 def _stood_down_by(terms: Optional[dict], now: datetime) -> Optional[str]:
     """Why the call's own terms stand this wake down, or None. Positive
-    evidence only: a real decline, or a deadline that parses and is still at
-    least the margin away."""
+    evidence only: a real decline, a turn with no return path (#4818), or a
+    deadline that parses and is still at least the margin away."""
     if not terms:
         return None
     if terms.get("declined") is True:
         return "caller_declined"
+    if terms.get("no_return_path") is True:
+        return "no_return_path"
     raw = terms.get("wait_until")
     deadline = _as_utc(raw) if isinstance(raw, str) and raw else None
     if deadline is not None and now + timedelta(seconds=INLINE_MARGIN_SECONDS) <= deadline:
@@ -1163,7 +1223,7 @@ async def maybe_wake_caller(
 
     Returns the wake's execution id, or None when nothing is owed a wake, the
     caller has not opted in, declined this call's wake or was answered inline
-    (#4538), is not running, a wake of it is running (the
+    (#4538), delegated from a turn with no return path (#4818), is not running, a wake of it is running (the
     ending then folds into it or is parked for it to deliver, #4536/#4733), it
     has no free slot (parked, #4733), or the dispatch failed. Never raises — the
     terminal is already recorded.
@@ -1236,8 +1296,11 @@ async def maybe_wake_caller(
     read_at = _now()
     reason = _stood_down_by(terms, read_at)
     if reason is not None:
+        # #4818: no return path is not the caller's choice, so it is not
+        # counted with the declines.
+        status = "skipped_no_return_path" if reason == "no_return_path" else "skipped_declined"
         await _audit(caller=caller, callee=callee, callee_execution_id=execution_id,
-                     execution_id=None, status="skipped_declined", error=None,
+                     execution_id=None, status=status, error=None,
                      policy_source=verdict.source, reason=reason,
                      wait_until=terms.get("wait_until"), read_at=_iso_z(read_at))
         return None
