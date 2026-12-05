@@ -428,6 +428,8 @@ def drift_report() -> dict:
         caller, target = edge["source"], edge["target"]
         if caller == target or caller == SYSTEM_AGENT_NAME or _spawned(caller, target):
             continue
+        if not db.owner_can_use_edge(caller, target):
+            continue   # trinity#4577: the edge has no effect, so a grant would restore nothing
         assigned = library_assigned(target)
         if not assigned:
             continue

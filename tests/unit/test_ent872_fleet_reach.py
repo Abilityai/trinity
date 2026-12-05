@@ -1053,6 +1053,9 @@ _DB_EXEMPT = {
         "owner_can_use_edge takes two AGENT names and rates the source's recorded OWNER; its only "
         "caller, add_agent_permission_logic, runs it after the can_user_share_agent + "
         "agent_may_reach(manage=True) gate on a require_person route (trinity#4577)",
+    ("services/peer_skill_policy.py", "drift_report"):
+        "owner_can_use_edge takes two AGENT names and rates each caller's recorded OWNER, never a "
+        "requesting principal; it drops pairs a grant could not unblock from an admin-only report (trinity#4577)",
     ("services/peer_skill_policy.py", "peer_sources"):
         "owner_can_use_edge takes two AGENT names and rates each caller's recorded OWNER, never a "
         "requesting principal; it narrows the inbound set, it grants nothing (trinity#4577)",

@@ -259,6 +259,18 @@ def test_r7_a_shared_viewer_cannot_ask_reach(fleet):
     )
 
 
+def test_r7_a_sibling_agents_key_with_an_edge_cannot_ask_reach(fleet):
+    """U is alice's too and holds an edge U -> S, so its key may CALL S (use
+    tier), but an edge is never "may manage": it is not S's own key and not a
+    manager of S, so it may not ask what S reaches (trinity-enterprise#629)."""
+    fleet.add_agent_permission(U, S, created_by=ALICE)
+    fleet.add_agent_permission(S, T, created_by=ADMIN)
+    u_key = User(id=2, username=ALICE, email=ALICE_EMAIL, role="user",
+                 mcp_scope="agent", agent_name=U)
+    assert dependencies.agent_may_reach(u_key, S) is True       # it may call S
+    assert _status(_reach, S, T, u_key) == (403, "You don't have permission to access this agent")
+
+
 def test_r7_a_manager_may_ask_reach(fleet):
     fleet.add_agent_permission(S, T, created_by=ADMIN)
     assert _reach(S, T, _admin()) is False
@@ -696,3 +708,19 @@ def test_r19_the_prompt_names_only_usable_collaborators(fleet):
     fleet.add_agent_permission(S, T, created_by=ADMIN)
     fleet.add_agent_permission(S, U, created_by=ALICE)
     assert platform_prompt_service._resolve_collaborators(S) == [U]
+
+
+def test_the_drift_report_leaves_out_edges_that_have_no_effect(fleet, monkeypatch):
+    """The admin's upgrade report lists pairs a grant would unblock. For S -> T,
+    whose owner cannot open T, a grant restores nothing, so it is not listed;
+    S -> U (a usable edge) is."""
+    from services import peer_skill_policy
+    fleet.add_agent_permission(S, T, created_by=ADMIN)
+    fleet.add_agent_permission(S, U, created_by=ALICE)
+    fleet.assign_skill(T, "pay-invoice", "admin")
+    fleet.assign_skill(U, "pay-invoice", "admin")
+    monkeypatch.setattr(fleet, "recent_peer_messages", lambda caller, target, since, limit=500: (
+        [{"message": "/pay-invoice 1", "started_at": "2026-11-30T00:00:00Z"}]
+        if caller == S and target in (T, U) else []))
+    pairs = {(p["caller"], p["target"]) for p in peer_skill_policy.drift_report()["pairs"]}
+    assert pairs == {(S, U)}
