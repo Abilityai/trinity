@@ -595,6 +595,30 @@ describe('after a failed join the old link is gone and a new one can be asked fo
     w.unmount()
   })
 
+  // trinity-enterprise#1510: the login ended before the person signed in. Tailscale's words come with it, and
+  // that must not read as "You signed in" (the `said` of a serve failure).
+  it('a login tailscale stopped waiting on says so, with what it said, and never that the person signed in', async () => {
+    record = own('invited', { state: 'join_failed', reason: 'tailscale stopped waiting for the sign-in',
+      said: 'backend error: the IPN bus closed', at: '2026-11-28T10:05:00Z' })
+    const w = await flow()
+    const text = w.get('[data-testid="private-access-step-invitation"]').text()
+    expect(text).toContain('The sign-in did not finish: Tailscale on this instance stopped waiting for it. You can ask for a new sign-in link.')
+    expect(text).not.toContain('You signed in')
+    expect(text).not.toContain('not used in time')
+    expect(w.get('[data-testid="private-access-tailscale-said"]').text()).toContain('backend error: the IPN bus closed')
+    w.unmount()
+  })
+
+  it('a host that went back to its starting tailnet while the link waited says so', async () => {
+    record = own('invited', { state: 'join_failed', reason: 'the host went back to its starting tailnet while the link waited',
+      said: '', at: '2026-11-28T10:05:00Z' })
+    const w = await flow()
+    const text = w.get('[data-testid="private-access-step-invitation"]').text()
+    expect(text).toContain('The sign-in did not finish: this instance went back to its own network while the link waited. You can ask for a new sign-in link.')
+    expect(text).not.toContain('You signed in')
+    w.unmount()
+  })
+
   it('a host-side error is not called a sign-in', async () => {
     record = own('invited', { state: 'error', reason: 'could not switch back to the starting tailnet', at: '2026-11-28T10:05:00Z' })
     const w = await flow()
