@@ -67,6 +67,9 @@ TIMED_OUT = ("The email service did not answer within 30 seconds, so the "
              "result was not emailed.")
 NOT_SENT = ("This instance's email provider did not send the result. Check the "
             "email settings, then run the schedule again.")
+# Turning it on where no mail can reach anyone (abilityai/trinity-enterprise#1401).
+UNAVAILABLE = ("Nothing was set up: this instance has no way to send email yet. An admin "
+               "can set up an email provider in Settings.")
 
 
 class EmailResultsRefused(Exception):
@@ -306,6 +309,40 @@ async def deliver(*, execution_id: str, status: Optional[str] = None, retry_drop
 # --- turning it on and off --------------------------------------------------
 
 
+def _own_address(user) -> str:
+    """The caller's own account address, or "" when it has none."""
+    address = (getattr(user, "email", None) or "").strip()
+    return address if "@" in address else ""
+
+
+def _can_deliver() -> bool:
+    """Whether this instance can deliver a mail now (`email_service.can_deliver`,
+    #3655): a provider of its own, or a relay that is available. The console
+    provider counts as no. Reads settings, so call it off the event loop."""
+    from services.email_service import email_service
+
+    return bool(email_service.can_deliver())
+
+
+def can_start(user) -> bool:
+    """Whether ``user`` may try to turn result mail on for themselves on this
+    instance: they have an address, and the instance can deliver. The one rule
+    behind both the schedule read's ``can_email_results`` and ``enable``'s
+    refusals (abilityai/trinity-enterprise#1401), so the control a client shows
+    and the answer it gets cannot drift. Eligibility, not success: the send can
+    still be refused (a relay's recipient rule or daily limit).
+
+    Synchronous (it reads settings): call it off the event loop. Never raises;
+    a check that fails offers nothing."""
+    if not _own_address(user):
+        return False
+    try:
+        return _can_deliver()
+    except Exception as e:  # noqa: BLE001 - an affordance; enable() checks again
+        logger.warning("[ent#1401] could not tell whether this instance can deliver: %s", type(e).__name__)
+        return False
+
+
 def _latest_finished(schedule_id: str):
     """This schedule's own latest finished run: never another schedule's, a
     chat, or anyone's turn on the agent. None when it has not finished one."""
@@ -331,11 +368,17 @@ async def enable(*, agent_name: str, schedule, user) -> dict:
 
     The setting is kept only once a mail went: a setting that has never
     delivered is not a working channel. Raises EmailResultsRefused with the
-    real reason (a relay refusal's own sentence) when it did not.
+    real reason (a relay refusal's own sentence) when it did not, and before
+    sending anything when the caller has no address or this instance cannot
+    deliver (``can_start``'s rule). Stopping (``disable``) is never gated.
     """
-    address = (getattr(user, "email", None) or "").strip()
-    if "@" not in address:
+    address = _own_address(user)
+    if not address:
         raise EmailResultsRefused("no_email_address", "Your account has no email address, so there is nowhere to send it.")
+    # Where no mail can reach anyone (the console provider and no relay), say
+    # so instead of "a confirmation went" (abilityai/trinity-enterprise#1401).
+    if not await asyncio.to_thread(_can_deliver):
+        raise EmailResultsRefused("email_unavailable", UNAVAILABLE)
     latest = await asyncio.to_thread(_latest_finished, schedule.id)
     try:
         if latest is not None:
