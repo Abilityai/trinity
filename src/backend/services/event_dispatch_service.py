@@ -31,6 +31,7 @@ import re
 from typing import Any, Optional
 
 from database import db
+from db.event_subscriptions import ANY_SOURCE_AGENT
 from utils.credential_sanitizer import sanitize_text
 
 logger = logging.getLogger(__name__)
@@ -46,6 +47,23 @@ logger = logging.getLogger(__name__)
 RESERVED_EVENT_PREFIX = "agent.task."
 TASK_COMPLETED_EVENT = "agent.task.completed"
 TASK_FAILED_EVENT = "agent.task.failed"
+
+# #4962: attention events — an agent needs a person. System-emitted like the
+# terminals above, each in its own reserved namespace (no agent may emit into
+# it or self-subscribe to it). Identifiers-and-enums payloads only.
+ASK_RAISED_EVENT = "agent.ask.raised"
+ALERT_RAISED_EVENT = "agent.alert.raised"
+NOTIFICATION_SENT_EVENT = "agent.notification.sent"
+ATTENTION_EVENT_TYPES = frozenset({ASK_RAISED_EVENT, ALERT_RAISED_EVENT, NOTIFICATION_SENT_EVENT})
+RESERVED_EVENT_PREFIXES = (RESERVED_EVENT_PREFIX, "agent.ask.", "agent.alert.", "agent.notification.")
+# The types a wildcard-source subscription may name: the backend emits them, so
+# their source is always a real agent and never a value an emitter chose.
+SYSTEM_EVENT_TYPES = frozenset({TASK_COMPLETED_EVENT, TASK_FAILED_EVENT}) | ATTENTION_EVENT_TYPES
+
+
+def is_reserved_event_type(event_type: Any) -> bool:
+    """Is ``event_type`` in a backend-reserved namespace (#1578, #4962)?"""
+    return str(event_type or "").startswith(RESERVED_EVENT_PREFIXES)
 
 # Recursion-break (the decisive loop guard): a task spawned by an ``agent.task.*``
 # subscription dispatch is tagged with this reserved ``triggered_by`` value at the
@@ -296,6 +314,34 @@ def _subscription_still_permitted(subscription) -> bool:
     return permitted
 
 
+def _wildcard_delivery_permitted(subscription, event) -> bool:
+    """#4962: may a wildcard-source subscription deliver THIS event?
+
+    Only a system-emitted type (the router admits no other, re-checked here),
+    never the subscriber's own event, and only while the subscriber holds the
+    `agent_permissions` edge to the event's source — the ent#739 rule, read per
+    delivery against the one source the event names. A system-emitted event's
+    source is always a real agent the backend derived, never an emitter's
+    choice. Fails closed.
+    """
+    subscriber = getattr(subscription, "subscriber_agent", None)
+    source = getattr(event, "source_agent", None)
+    if str(getattr(event, "event_type", "")) not in SYSTEM_EVENT_TYPES:
+        return False
+    if not subscriber or not source or source == subscriber:
+        return False
+    try:
+        permitted = bool(db.is_agent_permitted(subscriber, source))
+    except Exception as e:  # noqa: BLE001 — fail closed
+        logger.warning("[#4962] permission read failed for %s -> %s; delivery skipped: %s",
+                       subscriber, source, e)
+        return False
+    if not permitted:
+        logger.debug("[#4962] %s holds no edge to %s; wildcard subscription %s not delivered",
+                     subscriber, source, getattr(subscription, "id", "?"))
+    return permitted
+
+
 async def trigger_subscription(
     subscription, event, *, agent_originated: bool, chain_depth: Optional[int] = None
 ):
@@ -328,7 +374,12 @@ async def trigger_subscription(
     # trinity-enterprise#739: the grant is re-read per delivery, not trusted from
     # the day the subscription was made. Withdrawing the subscriber -> source
     # edge must stop the next wake-up, the way it stops the next peer call.
-    if not _subscription_still_permitted(subscription):
+    # #4962: a wildcard subscription has no source of its own; the edge is read
+    # against THIS event's source instead.
+    if getattr(subscription, "source_agent", None) == ANY_SOURCE_AGENT:
+        if not _wildcard_delivery_permitted(subscription, event):
+            return
+    elif not _subscription_still_permitted(subscription):
         return
 
     if not await _within_fire_budget(str(event.source_agent), subscription.subscriber_agent):
@@ -363,7 +414,9 @@ async def trigger_subscription(
     # authenticated as backend-internal via the C-003 `X-Internal-Secret` so an
     # external `/task` caller can't spoof `X-Event-Trigger` to suppress a real
     # agent's completion event (the router verifies it before honoring the tag).
-    if str(event.event_type).startswith(RESERVED_EVENT_PREFIX):
+    # #4962: every reserved namespace, so a turn an attention event woke emits no
+    # `agent.task.*` terminal of its own either.
+    if is_reserved_event_type(event.event_type):
         headers[RESERVED_EVENT_TRIGGER_HEADER] = RESERVED_EVENT_TRIGGER_HEADER_VALUE
         headers["X-Internal-Secret"] = _internal_dispatch_secret()
 
@@ -560,6 +613,96 @@ async def emit_task_terminal_event(
             execution_id,
             e,
         )
+
+
+# ---------------------------------------------------------------------------
+# System-emitted attention events (#4962)
+# ---------------------------------------------------------------------------
+
+
+# A notification's `category` is free text from its sender; it rides an event
+# only when it is a short token (`health`, `subscription`), else as None.
+_CATEGORY_TOKEN = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,39}$")
+
+
+def notification_event_payload(notification: Any) -> dict:
+    """The identifiers-and-enums payload of `agent.notification.sent` (#4962)."""
+    category = getattr(notification, "category", None)
+    if not (isinstance(category, str) and _CATEGORY_TOKEN.match(category)):
+        category = None
+    return {
+        "notification_id": getattr(notification, "id", None),
+        "notification_type": getattr(notification, "notification_type", None),
+        "priority": getattr(notification, "priority", None),
+        "category": category,
+    }
+
+
+async def emit_attention_event(
+    agent_name: str, event_type: str, payload: dict, *, agent_originated: bool
+) -> None:
+    """Emit one attention event about `agent_name` (#4962).
+
+    The #1578 contract, for an ask, a platform alert or a notification instead
+    of a terminal: matching-subscription gated (nobody listening ⇒ no row, no
+    dispatch), and fail-open (the row it reports is already stored; an emit
+    failure is logged and never raised). `payload` carries identifiers and enums
+    only — the chokepoints build it — so the subscriber refetches the row
+    through the access-controlled reads it already has.
+
+    `agent_originated` (ent#614) is True only when the agent itself raised the
+    row (its own ask or notification); a platform alert or a monitoring
+    notification is about the agent, not from it.
+    """
+    try:
+        if event_type not in ATTENTION_EVENT_TYPES or not agent_name:
+            return
+        matching_subs = db.find_matching_event_subscriptions(agent_name, event_type)
+        if not matching_subs:
+            return
+        event = db.create_agent_event(
+            source_agent=agent_name,
+            event_type=event_type,
+            payload=dict(payload or {}),
+            subscriptions_triggered=len(matching_subs),
+        )
+        logger.info("[#4962] System event %s.%s emitted (%d subscription(s) matched)",
+                    agent_name, event_type, len(matching_subs))
+        for sub in matching_subs:
+            _spawn_emit_dispatch(
+                trigger_subscription(sub, event, agent_originated=agent_originated)
+            )
+    except Exception as e:  # noqa: BLE001 — fail-open: the reported row stands
+        logger.warning("[#4962] emit_attention_event failed for %s/%s: %s",
+                       agent_name, event_type, e)
+
+
+def spawn_attention_event(
+    agent_name: str, event_type: str, payload: dict, *, agent_originated: bool
+) -> None:
+    """Schedule `emit_attention_event` from any caller shape. Never raises.
+
+    The ask sink and the platform-alert funnel run on plain `def` paths (a
+    worker thread with no running loop), so this hops through the one
+    loop-hop helper the ask sink already uses (`operator_resume_service.spawn_on_loop`).
+
+    Inert by default, and cheaply: one bounded existence query (the #1714
+    shape) first, so while nobody subscribes to `event_type` anywhere no task
+    is scheduled at all. An unreadable check schedules nothing.
+    """
+    try:
+        if not db.has_enabled_subscriptions_for_types([event_type]):
+            return
+        from services import operator_resume_service
+
+        operator_resume_service.spawn_on_loop(
+            lambda: emit_attention_event(
+                agent_name, event_type, payload, agent_originated=agent_originated
+            )
+        )
+    except Exception as e:  # noqa: BLE001 — never affect the caller
+        logger.debug("[#4962] attention event %s for %s not spawned: %s",
+                     event_type, agent_name, e)
 
 
 def _spawn_emit_dispatch(coro: "Any") -> None:

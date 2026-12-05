@@ -697,6 +697,30 @@ def _spawn(factory: Callable[[], Any], *, agent_name: str, kind: str) -> None:
         logger.warning("[platform-alerts] could not schedule a follow-up", exc_info=True)
 
 
+def _emit_alert_raised(agent_name: str, kind: str, priority: str, row: Mapping) -> None:
+    """#4962: a NEW alert row wakes whoever watches this agent. Never raises.
+
+    Only a created row (an update in place or a snooze is not news), never a row
+    about a person (the queue's machine reads never return one either), and
+    identifiers only: the subscriber reads the row through the queue read.
+    Not agent-originated: the platform filed it about the agent.
+    """
+    try:
+        from services import event_dispatch_service
+        from services.operator_queue_service import rows as oq_rows
+
+        request_id = row.get("request_id") or row.get("id")
+        if not request_id or oq_rows.is_about_a_person({"request_id": request_id}):
+            return
+        event_dispatch_service.spawn_attention_event(
+            agent_name, event_dispatch_service.ALERT_RAISED_EVENT,
+            {"request_id": request_id, "kind": kind, "priority": priority},
+            agent_originated=False)
+    except Exception:  # noqa: BLE001 — an alert must never break its emitter
+        logger.warning("[platform-alerts] attention event for %s/%s not spawned", agent_name, kind,
+                       exc_info=True)
+
+
 async def _broadcast_sync(agent_name: str) -> None:
     """Thin trigger (#918: identifiers only); listeners refetch the access-controlled list.
 
@@ -786,6 +810,8 @@ def observe(
             return OBSERVED_REFUSED_AT_BUDGET
         if out.get("changed"):
             _spawn(lambda: _broadcast_sync(agent_name), agent_name=agent_name, kind=kind)
+        if out["outcome"] == OBSERVED_CREATED:
+            _emit_alert_raised(agent_name, kind, priority, out.get("row") or item)
         return out["outcome"]
     except Exception:  # noqa: BLE001 — an alert must never break its emitter
         logger.error("[platform-alerts] observe failed for %s/%s", agent_name, kind, exc_info=True)
