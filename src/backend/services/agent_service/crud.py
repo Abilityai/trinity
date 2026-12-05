@@ -69,6 +69,7 @@ from .fork_to_own import (
 )
 from . import snapshot_import
 from . import custom_instructions  # #4890
+from . import read_only_paths  # #4983
 from .helpers import validate_base_image, is_claude_runtime, validate_runtime, validate_runtime_model
 from utils.template_runtime import template_runtime
 from .lifecycle import RESTRICTED_CAPABILITIES, FULL_CAPABILITIES
@@ -449,6 +450,10 @@ class _TemplateResolution:
     # as `source_metadata`), seeded with the installed file so `avatar_url`
     # resolves. None when the template declares none.
     bundled_avatar_prompt: Optional[str] = None
+    # #4983: the validated `read_only_paths:`, fed by every resolver branch (the
+    # `github:` path keeps its template.yaml in `source_metadata`, never in
+    # `template_data`). Empty = none declared.
+    declared_read_only_paths: list = field(default_factory=list)
 
 
 @dataclass
@@ -1953,6 +1958,18 @@ def _resolve_local_template(config: AgentConfig) -> tuple[dict, Optional[dict]]:
     return template_data, template_shared_folders
 
 
+def _declared_read_only_paths(metadata) -> list:
+    """#4983: a template's `read_only_paths:`, validated. Called by every
+    resolver branch on the template it read (`template_data` on `local:`,
+    `source_metadata` on `github:`), so the declaration reaches the container
+    label whatever the source. An invalid declaration is a 400 naming the entry,
+    raised before any side effect."""
+    try:
+        return read_only_paths.parse((metadata or {}).get("read_only_paths"))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=f"template.yaml read_only_paths: {e}")
+
+
 async def _resolve_template(
     config: AgentConfig,
     current_user: User,
@@ -2123,6 +2140,7 @@ async def _resolve_template(
                 tr.declared_model = agent_model_seed.declared_model(_snapshot_template)
                 _apply_template_runtime(config, _snapshot_template)
                 _check_runtime(config)
+                tr.declared_read_only_paths = _declared_read_only_paths(_snapshot_template)
                 return tr
 
             (
@@ -2211,6 +2229,8 @@ async def _resolve_template(
             # in the template's runtime would leave the reserved row behind
             # and fail the next create under that name.
             _check_runtime(config)
+            # #4983: same reason — validated before the reservation.
+            tr.declared_read_only_paths = _declared_read_only_paths(source_metadata)
             (
                 tr.github_repo_for_agent,
                 tr.github_pat_for_agent,
@@ -2305,6 +2325,7 @@ async def _resolve_template(
                 tr.template_data.get("library_skills")
             )
             tr.declared_model = agent_model_seed.declared_model(tr.template_data)
+            tr.declared_read_only_paths = _declared_read_only_paths(tr.template_data)
     return tr
 
 
@@ -2987,6 +3008,16 @@ async def _create_agent_container(
         # (durable or ephemeral), pairing with the DB columns.
         container_labels['trinity.spawned-by'] = current_user.agent_name
 
+    # #4983: template-declared read-only paths. Recorded on the label so every
+    # recreate re-applies them; mounted read-only (volume subpath of the
+    # workspace) for each one already in the volume. A failed probe raises: the
+    # agent does not start without the protection it declared.
+    ro_paths = config.read_only_paths or []
+    ro_mounts = []
+    if ro_paths:
+        container_labels[read_only_paths.LABEL] = read_only_paths.label_value(ro_paths)
+        ro_mounts = await read_only_paths.resolve_mounts(volumes, ro_paths)
+
     try:
         return await containers_run(
             config.base_image,
@@ -2996,6 +3027,7 @@ async def _create_agent_container(
             # (loopback by default), never a bare int (= every interface).
             ports=agent_ssh_port_binding(config.port),
             volumes=volumes,
+            mounts=ro_mounts or None,  # #4983
             environment=env_vars,
             labels=container_labels,
             # Always apply AppArmor for additional sandboxing
@@ -4477,6 +4509,11 @@ async def create_agent_internal(
     # The `github:` branches already checked a template's declaration before
     # reserving anything; this covers `local:` and a request with no template.
     _check_runtime(config)
+
+    # #4983: the template's `read_only_paths:`, validated by the resolver branch
+    # that read it (a 400 before any side effect). The template is the only
+    # source: a value sent in the request is overwritten.
+    config.read_only_paths = list(tr.declared_read_only_paths)
 
     # #2215: the SSH-port allocation moved INTO the docker try-block below (just
     # before the container run) — see the comment there. `config.port` is

@@ -542,6 +542,26 @@ Keep `data_paths` entries **under `data/`** — entries that escape the data roo
 
 ---
 
+## Read-only Paths (`read_only_paths`) — #4983
+
+Some files are rules the agent must follow rather than files it works on: a policy file, the scripts that enforce it, its own `.claude/settings.json`. Declare them and Trinity mounts them **read-only** inside the container:
+
+```yaml
+read_only_paths:
+  - policy.yaml
+  - bin/
+  - template.yaml        # pins the declaration itself across a soft-delete recovery
+```
+
+- **Every process, not just the file tools.** Deny rules and the read-only mode guard stop `Edit`/`Write`; a shell command could still change those files. A read-only mount stops `Bash`, `sudo` and anything else in the container.
+- **Nothing moves.** Each entry stays at its path in the agent home; it is a read-only view of the same workspace volume.
+- **Changing a protected file is a platform action.** Redeploy the template. Inside the agent, writes fail with "Read-only file system", and so does a `git pull` that touches one.
+- **Don't protect a file the runtime writes.** The agent home is also Claude Code's `~`, so `.claude/settings.json` is where `claude plugin install` records enabled plugins: a template with `plugins:` that declares it read-only breaks its own plugin install. The same goes for `CLAUDE.md` (the platform writes creation instructions into it) and anything under `.claude/` the platform delivers (skills).
+- **Rules:** paths relative to the agent home, files or directories, at most 32, no `..`, no globs, and not `.trinity/`, `.env`, `.mcp.json`, `.git`, `.credentials.enc` or `.claude.json`. An invalid entry fails agent creation with a 400.
+- **When it applies:** on every container create and recreate, for each declared path that exists in the workspace. A deploy-local template is protected from its first start; a `github:` template is cloned at first boot, so its paths are protected from the first recreate. Needs Docker Engine 26 or newer.
+
+---
+
 ## Declaring Plugins (`plugins`) — #1704
 
 If your agent relies on Claude Code **marketplace plugins** (skills / subagents /
@@ -806,6 +826,12 @@ metrics:
 # See the "Runtime Data (data_paths)" section.
 data_paths:
   - data/**
+
+# === READ-ONLY PATHS (Optional) — #4983 ===
+# Paths the agent must not change, mounted read-only in the container.
+# See the "Read-only Paths (read_only_paths)" section.
+read_only_paths:
+  - policy.yaml
 
 # === PLUGINS (Optional) — #1704 ===
 # Claude Code marketplace plugins to install + re-install on boot. Committed +

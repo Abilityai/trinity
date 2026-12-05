@@ -40,6 +40,7 @@ from utils.helpers import utc_now_iso
 from utils.template_runtime import template_runtime
 from .file_sharing import check_public_folder_mount_matches
 from .read_only import inject_read_only_hooks, remove_read_only_hooks
+from . import read_only_paths  # #4983
 
 logger = logging.getLogger(__name__)
 
@@ -1060,6 +1061,38 @@ def _apply_git_env_from_db(
         env_vars.pop("TRINITY_GIT_BASE_URL", None)
 
 
+def _carried_forward_volumes(attrs: dict, public_mount_path: str) -> dict:
+    """The old container's mounts to keep on a recreate, as a `volumes` map.
+
+    Shared-folder and public mounts are skipped (re-added from current
+    settings). #4983's read-only subpath mounts are skipped too: they share the
+    workspace volume's name, so carrying one forward would overwrite the home
+    mount's entry and leave the agent without its workspace at /home/developer.
+    The tail re-adds them from the label.
+    """
+    skip = read_only_paths.subpath_targets(attrs)
+    volumes = {}
+    for m in (attrs or {}).get("Mounts", []) or []:
+        dest = m.get("Destination", "")
+        # Skip shared folder mounts - we'll add the correct ones
+        if dest == "/home/developer/shared-out" or dest.startswith("/home/developer/shared-in/"):
+            continue
+        # Skip public mount — re-added below based on current file_sharing_enabled flag.
+        if dest == public_mount_path:
+            continue
+        # #4983: a read-only subpath mount, re-applied from the label.
+        if dest in skip:
+            continue
+        # Keep other mounts
+        if m.get("Type") == "bind":
+            volumes[m.get("Source")] = {"bind": dest, "mode": "rw" if m.get("RW", True) else "ro"}
+        elif m.get("Type") == "volume":
+            vol_name = m.get("Name")
+            if vol_name:
+                volumes[vol_name] = {"bind": dest, "mode": "rw" if m.get("RW", True) else "ro"}
+    return volumes
+
+
 @agent_run_state.marks_starting  # #4891: never read as stopped mid-start
 async def recreate_container_with_updated_config(
     agent_name: str,
@@ -1396,24 +1429,7 @@ async def recreate_container_with_updated_config(
     # `_workspace_volume_name` (ownership row), never the current name.
 
     # Start with base volumes - get existing bind mounts
-    old_mounts = old_container.attrs.get("Mounts", [])
-    volumes = {}
-
-    for m in old_mounts:
-        dest = m.get("Destination", "")
-        # Skip shared folder mounts - we'll add the correct ones
-        if dest == "/home/developer/shared-out" or dest.startswith("/home/developer/shared-in/"):
-            continue
-        # Skip public mount — re-added below based on current file_sharing_enabled flag.
-        if dest == db.get_public_mount_path():
-            continue
-        # Keep other mounts
-        if m.get("Type") == "bind":
-            volumes[m.get("Source")] = {"bind": dest, "mode": "rw" if m.get("RW", True) else "ro"}
-        elif m.get("Type") == "volume":
-            vol_name = m.get("Name")
-            if vol_name:
-                volumes[vol_name] = {"bind": dest, "mode": "rw" if m.get("RW", True) else "ro"}
+    volumes = _carried_forward_volumes(old_container.attrs, db.get_public_mount_path())
 
     # #1854: caller-forced env, applied LAST so it wins over every derived rule
     # above (see the `env_overrides` note in this function's docstring). Keys are
@@ -1595,6 +1611,13 @@ async def _provision_folders_and_run_agent_container(
 
         volumes[public_volume_name] = {'bind': db.get_public_mount_path(), 'mode': 'rw'}
 
+    # #4983: re-apply the template-declared read-only paths recorded on the
+    # label (carried from the old container, or set by the recovery rebuild).
+    # A failed probe raises: the agent does not start without them.
+    ro_mounts = await read_only_paths.resolve_mounts(
+        volumes, read_only_paths.from_labels(labels)
+    )
+
     # Create new container with security settings
     # Security principle: ALWAYS apply baseline security, even in full_capabilities mode
     # - Always drop ALL caps, then add back only what's needed
@@ -1611,6 +1634,7 @@ async def _provision_folders_and_run_agent_container(
             # first time it passes through here (both recreate paths).
             ports=agent_ssh_port_binding(ssh_port),
             volumes=volumes,
+            mounts=ro_mounts or None,  # #4983
             environment=env_vars,
             labels=labels,
             # Always apply AppArmor for additional sandboxing
@@ -1933,6 +1957,16 @@ async def recreate_missing_container(agent_name: str):
         "trinity.agent-runtime": runtime,
         "trinity.full-capabilities": str(full_capabilities).lower(),
     }
+    # #4983: the declaration lived on the vanished container's label; the
+    # workspace template.yaml is what survives. (It is agent-writable: a template
+    # that wants its declaration pinned lists template.yaml in read_only_paths.)
+    try:
+        recovered_ro = read_only_paths.parse(tmpl.get("read_only_paths"))
+    except ValueError as e:
+        logger.warning("[#4983] %s: ignoring invalid read_only_paths on recovery: %s", agent_name, e)
+        recovered_ro = []
+    if recovered_ro:
+        labels[read_only_paths.LABEL] = read_only_paths.label_value(recovered_ro)
 
     # #1664/#1665: resolve the workspace volume through the ownership row, NOT
     # f"agent-{agent_name}-workspace". Rename keeps the agent's volumes under

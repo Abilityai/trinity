@@ -235,6 +235,12 @@ class AgentConfig(BaseModel):
     runtime_model: Optional[str] = None  # Model override (e.g., "sonnet-4.5", "gemini-2.5-pro")
     # Security options
     full_capabilities: Optional[bool] = False  # True = Docker default caps (apt-get works), False = restricted (secure default)
+    # #4983: template-declared paths mounted read-only in the agent container.
+    # Set from the template's `read_only_paths:` at creation (a request value is
+    # overwritten), recorded on the container label and re-applied on recreate.
+    # Excluded from dumps: in-process only, and the ent#695 create-mode golden
+    # pins the serialized config.
+    read_only_paths: Optional[List[str]] = Field(default=None, exclude=True)
     # Fork-to-own creation (trinity-enterprise#93): copy the github: template
     # into a user-owned repo first; the agent is created from that copy.
     fork_to_own: Optional[ForkToOwnRequest] = None

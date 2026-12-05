@@ -1244,3 +1244,17 @@
 - **Tests**: `tests/unit/test_ent341_tool_access_*.py`; frontend `toolAccessSection.mount.spec.js`.
 
 ---
+
+## Template-declared read-only paths (#4983)
+
+- **Status**: ✅ Implemented (#4983)
+- **Priority**: MEDIUM
+- **Description**: A template declares paths under the agent home that the agent must not change (its policy file, the guard scripts that enforce it, its own permission settings). The platform mounts each declared path read-only inside the agent container, so the protection holds for every process: the GUARD-002 file hooks, the read-only layer (#887) and Claude Code deny rules cover the file tools only, and `Bash` (or `sudo`) could still rewrite a file they protect.
+- **Declaration**: `read_only_paths:` in `template.yaml`, a list of paths relative to the agent home (files or directories, at most 32).
+- **Acceptance criteria**:
+  - Validated at agent creation: relative, normalised (no `.`, `..`, `//`), no glob characters, at most 255 characters, not a platform-managed path (`.trinity`, `.env`, `.mcp.json`, `.git`, `.credentials.enc`, `.claude.json`). An invalid declaration is a 400 naming the entry, before any side effect. The template is the only source; a value in the create request is overwritten.
+  - Create and both recreate paths (`recreate_container_with_updated_config`, `recreate_missing_container`) mount every declared path that exists in the agent's workspace volume as a read-only volume-subpath mount of that same volume at the same place. An agent with no declaration gets no extra mount and no probe (no behaviour change).
+  - The declaration is recorded on the container (`trinity.read-only-paths` label) and re-applied on every recreate; the recovery rebuild reads it from the workspace `template.yaml`.
+  - A declared path missing from the volume, or reached through a symlink, is skipped and logged. A failed existence probe fails the create or recreate: the agent never starts without the protection it declared.
+  - Subpath mounts need Docker Engine API 1.45 (Engine 26+). Those runs use a client pinned to 1.45, so an older engine refuses them with an error instead of starting the agent unprotected; every other Docker call keeps the shared client.
+- **Limits**: a template cloned at first boot (`github:`) has an empty workspace when its container is first created, so its mounts start at the first recreate; a deploy-local template, whose workspace is populated before creation (#950), has them from the first start. Changing a protected path is a platform action (redeploy the template); an in-container `git pull` that touches one fails. A template that wants its declaration pinned across a soft-delete recovery lists `template.yaml` itself. Declaring a file the runtime or platform writes breaks that writer: `.claude/settings.json` (Claude Code records installed plugins there, since the agent home is its `~`), `CLAUDE.md` (creation instructions), platform-delivered skills.
