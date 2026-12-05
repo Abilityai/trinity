@@ -4,9 +4,10 @@
  *
  * The host signs in interactively, so its node key expires on the tailnet's schedule (180 days by
  * default; only the tailnet's admin can turn expiry off for one machine, in the admin console's
- * Machines page). At the join the person is told so in one sentence; once the host reports its key
- * expiry (`record.switch.key_expiry`, the switch's `joined` answer), the panel warns 30 days ahead
- * and once it has passed. Mounted through the real PrivateAccessFlow and store; the record is read
+ * Machines page). When the key expires Tailscale disconnects the machine: nobody is prompted, and
+ * only a new sign-in on the host brings it back, which the person cannot do. At the join the person
+ * is told so in one sentence; once the host reports its key expiry (`record.switch.key_expiry`, the
+ * switch's `joined` answer), the panel warns 30 days ahead and once it has passed, in the same words. Mounted through the real PrivateAccessFlow and store; the record is read
  * through a faked api seam.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -34,12 +35,12 @@ const joined = (keyExpiry) => ({ state: 'joined', url: URL, key_expiry: keyExpir
 const iso = (t) => new Date(t).toISOString()
 
 describe('the words', () => {
-  it('says at the join, in one sentence, that Tailscale will ask to renew the key and how to switch that off', () => {
+  it('says at the join, in one sentence, that Tailscale disconnects the machine and how to stop that', () => {
     const invite = steps(own('invited', { state: 'waiting', url: null })).find((s) => s.key === 'invitation')
     expect(invite.text).toContain(KEY_EXPIRY_NOTE)
-    expect(KEY_EXPIRY_NOTE).toMatch(/renew this machine's key/)
-    expect(KEY_EXPIRY_NOTE).toMatch(/Disable key expiry/)
-    expect(KEY_EXPIRY_NOTE.split(/[.;]\s/).length).toBeLessThanOrEqual(2)
+    expect(KEY_EXPIRY_NOTE).toBe('Tailscale disconnects this machine when its key expires, by default after 180 days; to stop that, switch off key expiry for it in your Tailscale admin console (Machines, this machine\'s menu, Disable key expiry).')
+    // Nobody is asked to renew anything: the machine is simply disconnected.
+    expect(invite.text).not.toMatch(/renew|will ask/i)
   })
 
   it('warns nothing far from the expiry, with no expiry, or on the share method', () => {
@@ -50,17 +51,25 @@ describe('the words', () => {
     expect(keyExpiryWarning(own('closed', { state: 'left', key_expiry: iso(NOW + DAY) }), NOW)).toBe('')
   })
 
-  it('warns within 30 days with the date, the days left and what to do', () => {
+  it('warns within 30 days with the date, the days left, the disconnect and what to do', () => {
     const w = keyExpiryWarning(own('closed', joined('2027-01-30T09:00:00Z')), NOW)
     expect(w).toContain('2027-01-30')
     expect(w).toMatch(/in 20 days/)
-    expect(w).toMatch(/Disable key expiry/)
+    expect(w).toMatch(/Tailscale disconnects it/)
+    expect(w).toMatch(/new sign-in on the server/)
+    expect(w).toContain('switch off key expiry for it in your Tailscale admin console (Machines, this machine\'s menu, Disable key expiry)')
+    expect(w).not.toMatch(/renew|will ask/i)
     expect(w).toMatch(/public door is closed/)
     expect(keyExpiryWarning(own('proven', joined('2027-01-30T09:00:00Z')), NOW)).not.toMatch(/public door is closed/)
   })
 
-  it('says so once the key has expired', () => {
-    expect(keyExpiryWarning(own('closed', joined(iso(NOW - DAY))), NOW)).toMatch(/expired on/)
+  it('says once the key has expired that Tailscale disconnected it and that it cannot be fixed from here', () => {
+    const w = keyExpiryWarning(own('closed', joined(iso(NOW - DAY))), NOW)
+    expect(w).toMatch(/expired on/)
+    expect(w).toMatch(/Tailscale disconnected it/)
+    expect(w).toMatch(/new sign-in on the server/)
+    // Switching expiry off now would not bring it back, so the panel does not offer that fix.
+    expect(w).not.toMatch(/Disable key expiry|renew|will ask/i)
   })
 })
 
