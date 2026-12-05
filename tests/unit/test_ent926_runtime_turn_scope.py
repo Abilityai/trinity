@@ -25,7 +25,7 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi import HTTPException
 
-from agent_server.services import codex_runtime, gemini_runtime, managed_hooks, turn_scope
+from agent_server.services import codex_runtime, gemini_runtime, managed_hooks, opencode_runtime, turn_scope
 
 pytestmark = pytest.mark.unit
 
@@ -289,6 +289,47 @@ def test_a_shared_persons_turn_never_starts_the_cli(monkeypatch, which, entry):
     with pytest.raises(HTTPException) as exc:
         asyncio.run(getattr(rt, entry)(prompt="hi", execution_id="exec-1"))
     assert exc.value.status_code == 403
+
+
+class _CliStarted(Exception):
+    """The turn got past the gate and reached the code that starts the CLI."""
+
+
+@pytest.mark.parametrize("failure", ["malformed_url", "unmapped_error"])
+@pytest.mark.parametrize("entry", ["execute", "execute_headless"])
+@pytest.mark.parametrize("which,label", [("gemini", "Gemini CLI"), ("codex", "Codex"), ("opencode", "OpenCode")])
+def test_every_entry_point_answers_a_failed_lookup_with_the_typed_502(monkeypatch, caplog, which, label, entry,
+                                                                     failure):
+    """The real lookup, not a stub of it: a failure to ask, whatever httpx raised, reaches
+    each runtime's own entry point as the typed 502, never a bare 500 (#4396)."""
+    gem, cod = _runtimes(monkeypatch)
+    if which == "opencode":
+        rt = opencode_runtime.OpenCodeRuntime()
+        monkeypatch.setattr(rt, "is_available", lambda: True)
+
+        async def cli(**kwargs):
+            raise _CliStarted()
+        monkeypatch.setattr(rt, "_execute_with_stall_retry", cli)
+    else:
+        rt = gem if which == "gemini" else cod
+    if failure == "malformed_url":
+        _ask_backend(monkeypatch, url="http://backend:notaport")
+        ran = None
+    else:
+        _ask_backend(monkeypatch)
+        ran = _stub_client(monkeypatch, on_get=_ForeignConnectError("All connection attempts failed"))
+    with caplog.at_level(logging.WARNING, logger=turn_scope.logger.name):
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(getattr(rt, entry)(prompt="hi", execution_id="exec-1"))
+    assert exc.value.status_code == 502
+    assert exc.value.detail["error_code"] == "turn_check_unavailable"
+    assert label in exc.value.detail["message"]
+    # The lookup was really made and failed, not cut short by a missing key or agent name.
+    expected = "InvalidURL" if failure == "malformed_url" else "_ForeignConnectError"
+    assert [r.getMessage() for r in _unreachable_logged(caplog)] == [
+        f"event=turn_scope_unreachable error={expected}"]
+    if ran is not None:
+        assert [step[0] for step in ran[1:]] == ["get"]
 
 
 def test_a_channel_visitor_runs_while_the_owner_allows_it(monkeypatch):
