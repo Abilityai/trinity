@@ -1049,6 +1049,10 @@ async def test_max_turns_kills_and_returns_422_with_turn_limit_prefix(monkeypatc
         )
     assert exc.value.status_code == 422
     assert str(exc.value.detail).startswith("Task exceeded turn limit:")
+    # trinity-enterprise#1512: the same plain words and one step as Claude Code's.
+    assert ("raise \"Max turns (task)\" in the agent's Settings › Guardrails, or split the "
+            "work into smaller tasks.") in str(exc.value.detail)
+    assert "max_turns_task in guardrails" not in str(exc.value.detail)
     assert proc.killed.is_set()
     # Same literal the Claude headless path raises — one classifier for both.
     import inspect
