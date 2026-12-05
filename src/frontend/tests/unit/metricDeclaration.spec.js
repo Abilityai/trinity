@@ -409,6 +409,19 @@ describe('a refused type change is visible', () => {
     wrapper.unmount()
   })
 
+  it('a save the registry could not refresh keeps its own note in the success tone', async () => {
+    const { wrapper } = await mountTiles({ canManage: true, metrics: [tile()] })
+    const message = 'Saved to template.yaml, but the metric list could not be refreshed yet (agent_not_running). It updates on the next refresh.'
+    wrapper.findComponent(MetricDeclarationModal).vm.$emit('saved', {
+      success: true, op: 'add', label: 'Proposals sent', registry_refreshed: false, message, registry: null,
+    })
+    await flush()
+    const note = wrapper.find('[data-testid="declared-metrics-saved"]')
+    expect(note.text()).toContain(`Declared Proposals sent. ${message}`)
+    expect(note.attributes('data-tone')).toBe('success')
+    wrapper.unmount()
+  })
+
   it('edit shows the kept type and the refusal, and Save still sends the file\'s type', async () => {
     const decl = { name: 'close_rate', type: 'gauge', stored_type: 'percentage', type_change_refused: true,
       label: 'Close rate', cadence: '1w', direction: 'up_good', unit: '%', recorded_by: null, dimensions: [],
