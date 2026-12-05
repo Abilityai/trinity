@@ -564,6 +564,21 @@ All three live in `routers/settings/mcp_url.py` (above the `/{key}` catch-all, w
 
 ---
 
+## Navbar subtitle (NAV-SUBTITLE-001)
+
+A short plain-text co-branding line under the "Trinity" name in the top bar (e.g. "with Acme"), replacing reverse-proxy CSS injection.
+
+| Route | Auth | Does |
+|---|---|---|
+| `GET /api/auth/mode` | none | carries `nav_subtitle` — the resolved value; `""` on any resolver fault, never a failed mode read |
+| `PUT /api/settings/nav-subtitle` | `require_admin` | `{value}` → `branding_service.set_nav_subtitle` (validate, store, or delete the row when empty); 422 names the rule; audit `CONFIGURATION`/`nav_subtitle_change`; answers `{nav_subtitle, source: setting\|env\|none, max_length: 40}` |
+
+Rules live in `services/branding_service.py`: trimmed, ≤40 characters, and no Cc / Cf / Zl / Zp character (control, bidi override, zero-width, line/paragraph separator). Resolution: `system_settings['nav_subtitle']` → `TRINITY_NAV_SUBTITLE` (forwarded by all three compose files) → `""`, each tier re-validated on read and skipped with a warning when invalid. The route is in `routers/settings/branding.py`, above the `/{key}` catch-all, which refuses the key with a 422 pointing at it. No schema change — the value is an ordinary `system_settings` row.
+
+**UI.** `authStore.detectAuthMode()` (start-up, before login) stores `navSubtitle`; `NavBar.vue` renders it under the title by interpolation (title colour on the column, the line at `opacity-50`, `forced-colors:opacity-100`, 11px/500, no wrap), nothing when empty. Settings → General → **Navbar subtitle** (`components/settings/NavSubtitlePanel.vue`) opens pre-filled from the store, caps the input at 40, saves through the route and calls `authStore.setNavSubtitle` so the bar updates live; a refused save shows in an `InlineError`. Other open tabs pick the change up on their next full load. Tests: `tests/unit/test_nav_subtitle.py`, `src/frontend/tests/unit/navBarSubtitle.mount.spec.js`, `src/frontend/tests/unit/navSubtitlePanel.mount.spec.js`.
+
+---
+
 ## Related Flows
 
 - **Downstream**: [template-registry.md](template-registry.md) - Remote registry for the GitHub half of the catalog (TMPL-002)
