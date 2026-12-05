@@ -7,6 +7,11 @@
  * proposed-agent buttons were pressed, the network dropped, "Couldn't reach the
  * assistant" showed, and every button stayed disabled, also after a reload.
  * Only typing the button's text went on.
+ *
+ * trinity-enterprise#1415: a press whose answer did not come back may have run
+ * (ent#1463), so only the option that was pressed comes back, and pressing it
+ * again sends the same press (same turn id, same message): the instance hands
+ * over what it already did instead of running it twice.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
@@ -59,6 +64,8 @@ const OPTIONS = ['Inbox helper', 'Research scout', 'Weekly writer']
 const final = (text, cards = []) => ({ status: 'final', conversation_id: 'c1', text, cards, allowance: ALLOWANCE })
 const CHOICE = { action: 'choice', question: 'Which one first?', options: OPTIONS }
 const sentTurns = () => calls.filter((c) => c.url === TURN && c.method === 'post').map((c) => c.body.message)
+const turnIds = () => calls.filter((c) => c.url === TURN && c.method === 'post').map((c) => c.body.turn_id)
+const LOST = 'Trinity may already have your choice. Press it again to get its answer.'
 
 describe('a choice that failed to send can be pressed again (ent#1406)', () => {
   let wrapper
@@ -99,21 +106,22 @@ describe('a choice that failed to send can be pressed again (ent#1406)', () => {
   })
   afterEach(() => wrapper.unmount())
 
-  it('the network drops: the buttons are usable again, and one click sends the choice', async () => {
+  it('the network drops: the picked option is usable again, and one click sends the same press', async () => {
     await offerChoice()
     turns = [NETWORK]
     await press('Research scout')
 
-    expect(enabled()).toEqual(OPTIONS)
-    expect(wrapper.text()).toContain("your choice wasn't sent")
-    expect(wrapper.text()).toContain('press it again')
+    expect(enabled()).toEqual(['Research scout'])
+    expect(wrapper.text()).toContain(LOST)
 
     turns = [final('Building it.')]
     await press('Research scout')
     expect(sentTurns().slice(-2)).toEqual(['Research scout', 'Research scout'])
+    const [first, again] = turnIds().slice(-2)
+    expect(again).toBe(first)
     expect(wrapper.text()).toContain('Building it.')
-    expect(enabled()).toEqual([])                      // now it reached: it cannot go twice
-    expect(wrapper.text()).not.toContain("your choice wasn't sent")
+    expect(enabled()).toEqual([])                      // now it was answered: it cannot go twice
+    expect(wrapper.text()).not.toContain(LOST)
   })
 
   it('the choice that failed is not left showing as said', async () => {
@@ -124,11 +132,11 @@ describe('a choice that failed to send can be pressed again (ent#1406)', () => {
     expect(store.messages.filter((m) => m.role === 'user').map((m) => m.content)).toEqual(['what should I build?'])
   })
 
-  it('a proxy that could not reach Trinity (502) is the same: it never arrived', async () => {
+  it('a proxy error with no words of Trinity\'s own (502) is the same: the picked option only', async () => {
     await offerChoice()
     turns = [BAD_GATEWAY]
     await press('Inbox helper')
-    expect(enabled()).toEqual(OPTIONS)
+    expect(enabled()).toEqual(['Inbox helper'])
   })
 
   it("Trinity's own 502 (gateway_interrupted) may have taken the turn: closed, with Trinity's words", async () => {
@@ -137,7 +145,7 @@ describe('a choice that failed to send can be pressed again (ent#1406)', () => {
     await press('Inbox helper')
     expect(enabled()).toEqual([])
     expect(wrapper.text()).toContain("Trinity didn't finish answering")
-    expect(wrapper.text()).not.toContain("your choice wasn't sent")
+    expect(wrapper.text()).not.toContain(LOST)
   })
 
   it('a 500 is an answer from Trinity: the choice stays closed', async () => {
@@ -145,36 +153,46 @@ describe('a choice that failed to send can be pressed again (ent#1406)', () => {
     turns = [SERVER_ERROR]
     await press('Inbox helper')
     expect(enabled()).toEqual([])
-    expect(wrapper.text()).not.toContain("your choice wasn't sent")
+    expect(wrapper.text()).not.toContain(LOST)
   })
 
-  it('after a reload the buttons are still usable, and one click sends', async () => {
+  it('after a reload the picked option is still usable, and one click sends the same press', async () => {
     await offerChoice()
     turns = [NETWORK]
     await press('Weekly writer')
+    const first = turnIds().at(-1)
     await reload()
 
-    expect(enabled()).toEqual(OPTIONS)
+    expect(enabled()).toEqual(['Weekly writer'])
     turns = [final('On it.')]
     await press('Weekly writer')
     expect(sentTurns().at(-1)).toBe('Weekly writer')
+    expect(turnIds().at(-1)).toBe(first)
     expect(enabled()).toEqual([])
   })
 
-  it('a choice that reached the assistant (the answer timed out) still cannot be sent twice', async () => {
+  it('a choice whose answer timed out can be pressed again, as the same press, also after a reload', async () => {
     await offerChoice()
     turns = [TIMEOUT]
     await press('Research scout')
-    expect(enabled()).toEqual([])
+    expect(enabled()).toEqual(['Research scout'])
+    const first = turnIds().at(-1)
     await reload()
-    expect(enabled()).toEqual([])
+    expect(enabled()).toEqual(['Research scout'])
+    turns = [final('It had run: here is what it did.')]
+    await press('Research scout')
+    expect(turnIds().at(-1)).toBe(first)
+    expect(wrapper.text()).toContain('It had run')
   })
 
-  it('a choice that reached the assistant and then failed mid-turn cannot be sent twice', async () => {
+  it('a choice that failed mid-turn is pressed again through the turn, under the same id', async () => {
     await offerChoice()
     turns = [{ status: 'working', conversation_id: 'c1', activity: ['Reading'] }, NETWORK]
     await press('Research scout')
-    expect(enabled()).toEqual([])
-    expect(sentTurns().filter((m) => m === 'Research scout')).toHaveLength(1)
+    expect(enabled()).toEqual(['Research scout'])
+    const first = turnIds().at(-1)
+    turns = [final('Done.')]
+    await press('Research scout')
+    expect(turnIds().slice(-2)).toEqual([first, first])
   })
 })
