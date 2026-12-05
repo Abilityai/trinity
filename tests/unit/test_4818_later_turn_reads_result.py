@@ -342,6 +342,9 @@ EXCLUDED = {
     "a Workspace feedback filing (no channel)": lambda w: _row(
         w.a, "public", source_user_email=w.mate.username),
     "agent chat stamped with a channel": lambda w: _chat_turn(w, source_channel="telegram"),
+    # No writer stamps `public` with a user id today; such a row would be rated
+    # as the person, so only the Workspace's portal stamp keeps it out.
+    "a public-link row carrying the person": lambda w: _row(w.a, "public", source_user_id=w.mate.id),
 }
 
 
@@ -446,8 +449,20 @@ def test_a_run_that_is_not_this_agents_for_this_person_stays_not_found(client, w
 
 
 def test_the_route_must_name_the_runs_agent(client, world):
+    """B's run read through a route the key passes (its own agent A): the row is
+    not the route's agent's, so it answers the uniform 404 and costs the same as
+    an id that never existed. The path through C is refused earlier, by the
+    route's agent gate."""
     run = _earlier_run(world, _chat_turn(world, done=True))
     later = _chat_turn(world)
+    assert get(client, world, run_path(world.b, run), turn=later).status_code == 200          # control
+    answers = []
+    for rid in (run, "no-such-run"):
+        with query_count() as queries:
+            resp = get(client, world, run_path(world.a, rid), turn=later)
+        answers.append((resp.status_code, resp.json(), dict(resp.headers), len(queries)))
+    assert answers[0][:2] == (404, NOT_FOUND)
+    assert answers[0] == answers[1]
     assert get(client, world, run_path(world.c, run), turn=later).status_code == 404
 
 
