@@ -10808,6 +10808,17 @@
         "guardrails"
       ],
       "description": "trinity-enterprise#1512: GET /api/agents/{name}/guardrails carries run_limits: per field the value (the agent image's baseline when unset, parity-pinned against guardrails-baseline.json) and its source (default / declared / set_by_hand; a PUT /guardrails save makes a declared limit set_by_hand), the runtime from the container label, and turn_limit_enforced false with a note naming Gemini or Codex (true for Claude Code and OpenCode). Real router over the real DB."
+    },
+    {
+      "file": "unit/test_ent1512_run_limits_set.py",
+      "feature": "trinity-enterprise#1512",
+      "added": "2026-12-05",
+      "categories": [
+        "unit",
+        "backend",
+        "api"
+      ],
+      "description": "trinity-enterprise#1512: PUT /api/agents/{name}/run-limits changes the three run limits and keeps every other guardrail (extra_bash_deny, visitor_shell, the tool-access profile); the written fields read set_by_hand while other declared ones stay declared; a turn limit below the platform default is refused 422 run_limits_below_default; out of range, unknown field, empty or malformed bodies are named; a non-owner person and the agent itself are refused. Real router over the real DB (db_harness)."
     }
   ]
 }

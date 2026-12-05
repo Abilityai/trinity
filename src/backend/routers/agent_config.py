@@ -1,4 +1,4 @@
-# mcp: permissions.ts (get_agent_capability_grants → GET /capability-grants, read-only, ent#991); schedules.ts (get_agent_autonomy / set_agent_autonomy → GET / PUT /autonomy, #4902 — the PUT stays require_person + owner-or-admin, and the tool is listed to a person's user key only); everything else — the owner configuration surface (timeout / resources / capabilities / tool access — trinity-enterprise#341: no tool reads or writes a profile, agent self-selection is a later grant) and the capability-grant PUT — is a grant, not a use; deliberately unexposed (Invariant #8)
+# mcp: permissions.ts (get_agent_capability_grants → GET /capability-grants, read-only, ent#991); schedules.ts (get_agent_autonomy / set_agent_autonomy → GET / PUT /autonomy, #4902 — the PUT stays require_person + owner-or-admin, and the tool is listed to a person's user key only); agents.ts (get_agent_run_limits → GET /guardrails run_limits, set_agent_run_limits → PUT /run-limits, trinity-enterprise#1512 — the PUT keeps the guardrails gate, and the set tool is listed to a person's user key only); everything else — the owner configuration surface (timeout / resources / capabilities / tool access — trinity-enterprise#341: no tool reads or writes a profile, agent self-selection is a later grant) and the capability-grant PUT — is a grant, not a use; deliberately unexposed (Invariant #8)
 """Per-agent configuration endpoints: api-key, autonomy, read-only, tool access, resources, capabilities, capacity, timeout."""
 import logging
 
@@ -860,6 +860,45 @@ async def set_agent_guardrails(
         "message": "Guardrails updated (restart agent to apply)",
         "agent_name": agent_name,
         "guardrails": stored,
+    }
+
+
+@router.put("/{agent_name}/run-limits")
+async def set_agent_run_limits(
+    agent_name: str,
+    body: dict,
+    current_user: User = Depends(require_person_or_capability("agents.manage", self_person_only=True)),
+):
+    """Set an agent's run limits alone (trinity-enterprise#1512): turns for a
+    task, turns for a chat, time limit. Unlike PUT /guardrails, every other
+    guardrail is kept. A turn limit below the platform default is raised to it
+    and the answer says so (`raised`, operator ruling 2026-12-05). Same gate as
+    PUT /guardrails; applies on the agent's next restart."""
+    assert_agent_owner(current_user, agent_name, detail="Only agent owners can change run limits")
+
+    container = get_agent_container(agent_name)
+    if not container:
+        raise HTTPException(status_code=404, detail="Agent not found")
+
+    from services import run_limits
+    from services.agent_service.tool_access import apply_run_limits_put
+    try:
+        limits = run_limits.parse_set(body, f"Agent '{agent_name}'")
+    except run_limits.RunLimitsError as e:
+        raise HTTPException(status_code=422, detail={"code": e.code, "message": e.message})
+    raised = run_limits.raised(limits)
+    stored = apply_run_limits_put(agent_name, run_limits.floored(limits))
+    labels = (getattr(container, "attrs", None) or {}).get("Config", {}).get("Labels") or {}
+    message = "Run limits updated. They apply when the agent next restarts."
+    if raised:
+        message += (f" A turn limit cannot be set below the platform default here, so it was "
+                    f"raised: {run_limits.raised_listing(raised)}.")
+    return {
+        "message": message,
+        "agent_name": agent_name,
+        "restart_required": True,
+        "raised": raised,
+        "run_limits": run_limits.view(stored, labels.get("trinity.agent-runtime")),
     }
 
 
