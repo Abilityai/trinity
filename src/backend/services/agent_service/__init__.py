@@ -33,6 +33,7 @@ from .terminal import (
 )
 from .permissions import (
     agent_reach_logic,
+    get_permission_edges_logic,
     get_agent_permissions_logic,
     set_agent_permissions_logic,
     add_agent_permission_logic,
@@ -112,6 +113,7 @@ __all__ = [
     "TerminalSessionManager",
     # Permissions
     "agent_reach_logic",
+    "get_permission_edges_logic",
     "get_agent_permissions_logic",
     "set_agent_permissions_logic",
     "add_agent_permission_logic",

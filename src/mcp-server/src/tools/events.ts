@@ -174,7 +174,12 @@ export function createEventTools(
       name: "list_event_subscriptions",
       description:
         "List your event subscriptions. " +
-        "Shows events you subscribe to (direction='subscriber') or events others subscribe to from you (direction='source').",
+        "Shows events you subscribe to (direction='subscriber') or events others subscribe to from you (direction='source'). " +
+        "A subscription whose subscribing agent you manage carries permission_block_reason: " +
+        "'owner_has_no_access' (the subscriber's owner cannot open the source, so deliveries are refused), " +
+        "'no_permission' (the subscriber no longer has permission to call the source), " +
+        "'unreadable' (the permission could not be read; deliveries are skipped), " +
+        "or null (permissions do not block delivery). The subscription is kept either way.",
       parameters: z.object({
         direction: z.enum(["subscriber", "source", "both"]).default("both")
           .describe("'subscriber' = events you listen for, 'source' = events others listen for from you, 'both' = all"),
@@ -211,6 +216,8 @@ export function createEventTools(
               event_type: s.event_type,
               target_message: s.target_message,
               enabled: s.enabled,
+              // trinity#4986: absent when the caller does not manage the subscriber.
+              permission_block_reason: s.permission_block_reason,
             })),
           }, null, 2);
         } catch (error) {

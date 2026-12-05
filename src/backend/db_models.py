@@ -1655,6 +1655,14 @@ class EventSubscription(BaseModel):
     created_at: str
     updated_at: str
     created_by: str
+    # trinity#4986: why permissions refuse this subscription's deliveries —
+    # "owner_has_no_access" (the subscriber's owner cannot open the source),
+    # "no_permission" (the subscriber -> source permission is gone) or
+    # "unreadable" (the permission could not be read) — or None when they do
+    # not. Computed at read time by the function delivery asks, never stored.
+    # Set only for a caller who may manage the subscriber; the routes drop an
+    # unset field, so anyone else gets no such key.
+    permission_block_reason: Optional[str] = None
 
 
 class EventSubscriptionList(BaseModel):

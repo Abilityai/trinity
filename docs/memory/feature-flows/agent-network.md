@@ -1004,21 +1004,16 @@ Returns JSON:
 }
 ```
 
-#### GET /api/agents/permissions-edges (Lines 273-291) — NEW #359
+#### GET /api/agents/permissions-edges — #359, trinity#4984
 ```python
 @router.get("/permissions-edges")
 async def get_all_permission_edges(
     current_user: User = Depends(get_current_user)
 ):
-    """Get all permission edges for dashboard graph visualization (bulk endpoint)."""
-    # Get accessible agents once (not N times)
-    accessible = {a['name'] for a in get_accessible_agents(current_user)}
-    # Single DB query filtered at SQL level
-    edges = db.get_all_permission_edges(accessible)
-    return {"edges": edges}
+    return await asyncio.to_thread(get_permission_edges_logic, current_user)
 ```
 
-Replaces N per-agent `GET /api/agents/{name}/permissions` calls with a single bulk query. Backend filters edges to accessible agents at SQL level (security: no info leak).
+Replaces N per-agent `GET /api/agents/{name}/permissions` calls with a single bulk query. Backend filters edges to accessible agents at SQL level (security: no info leak). Each edge whose source the caller may manage also carries `owner_has_access` (trinity#4984; false when the source's owner cannot open the target, so the edge has no effect); details in agent-permissions.md → "Bulk edge read". No view draws these edges since the Graph mode was removed (#1689).
 
 **Database Layer**: `src/backend/db/permissions.py:53-88`
 ```python

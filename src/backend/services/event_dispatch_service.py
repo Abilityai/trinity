@@ -28,7 +28,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from typing import Any, Optional
+from typing import Any, Dict, Optional
 
 from database import db
 from utils.credential_sanitizer import sanitize_text
@@ -271,34 +271,107 @@ async def _within_fire_budget(source: str, subscriber: str) -> bool:
     return False
 
 
-def _subscription_still_permitted(subscription) -> bool:
-    """The create-time rule (`routers/event_subscriptions.py`), applied at delivery.
+#: trinity#4986 — why permissions refuse a subscription's deliveries.
+BLOCK_OWNER_HAS_NO_ACCESS = "owner_has_no_access"
+BLOCK_NO_PERMISSION = "no_permission"
+BLOCK_UNREADABLE = "unreadable"
+
+
+def permission_block_reason(subscription) -> Optional[str]:
+    """Why permissions refuse delivery of `subscription`, or None when they do
+    not. The create-time rule (`routers/event_subscriptions.py`), applied at
+    delivery — and the one answer a subscription row shows (trinity#4986), so
+    the row cannot disagree with delivery.
 
     Self-subscription needs no edge. Otherwise the subscriber must still hold the
     `agent_permissions` edge to the subscription's source — the subscription's
     own `source_agent`, never the event's, which is a username for a human emit
-    — and the subscriber's owner must still be able to open that source
-    (trinity#4577: an edge the owner cannot use has no effect, so revoking a
-    share stops delivery the way it stops calls).
-    Fails closed: an unreadable grant skips this delivery (the subscription is
-    kept, so a re-grant or restored access resumes it).
+    — (else `no_permission`) and the subscriber's owner must still be able to
+    open that source (else `owner_has_no_access`; trinity#4577: an edge the
+    owner cannot use has no effect, so revoking a share stops delivery the way
+    it stops calls). Fails closed: an unreadable grant is `unreadable`, and
+    delivery skips (the subscription is kept, so a re-grant or restored access
+    resumes it). Only the permission side: the hourly fire budget and the
+    delivery itself can still stop a run.
     """
     subscriber = getattr(subscription, "subscriber_agent", None)
     source = getattr(subscription, "source_agent", None)
     if subscriber and subscriber == source:
-        return True
+        return None
     try:
-        permitted = bool(source) and bool(db.is_agent_permitted(subscriber, source))
-        if permitted and not db.owner_can_use_edge(subscriber, source):
-            permitted = False
+        if not (source and db.is_agent_permitted(subscriber, source)):
+            return BLOCK_NO_PERMISSION
+        if not db.owner_can_use_edge(subscriber, source):
+            return BLOCK_OWNER_HAS_NO_ACCESS
     except Exception as e:  # noqa: BLE001 — fail closed
         logger.warning("[ent#739] permission read failed for %s -> %s; delivery skipped: %s",
                        subscriber, source, e)
-        return False
-    if not permitted:
-        logger.info("[ent#739] %s no longer permitted to %s; subscription %s not delivered",
-                    subscriber, source, getattr(subscription, "id", "?"))
-    return permitted
+        return BLOCK_UNREADABLE
+    return None
+
+
+def permission_block_reasons(subscriptions) -> Dict[str, Optional[str]]:
+    """The batch form of `permission_block_reason`, `{subscription id: reason}`,
+    for a list of rows: one edge read and one owner-bound read per distinct
+    subscriber, however many rows. Answers what the single form answers for
+    each row, read failures included."""
+    out: Dict[str, Optional[str]] = {}
+    by_subscriber: Dict[Any, list] = {}
+    for sub in subscriptions:
+        subscriber = getattr(sub, "subscriber_agent", None)
+        if subscriber and subscriber == getattr(sub, "source_agent", None):
+            out[sub.id] = None
+        else:
+            by_subscriber.setdefault(subscriber, []).append(sub)
+    for subscriber, subs in by_subscriber.items():
+        try:
+            permitted = set(db.get_permitted_agents(subscriber) or []) if subscriber else set()
+            edged = [s.source_agent for s in subs if s.source_agent and s.source_agent in permitted]
+            usable = db.owner_usable_targets(subscriber, edged) if edged else set()
+        except Exception as e:  # noqa: BLE001 — fail closed, like delivery
+            logger.warning("[ent#739] permission read failed for %s; its subscriptions read unreadable: %s",
+                           subscriber, e)
+            for s in subs:
+                out[s.id] = BLOCK_UNREADABLE
+            continue
+        for s in subs:
+            if not (s.source_agent and s.source_agent in permitted):
+                out[s.id] = BLOCK_NO_PERMISSION
+            elif s.source_agent not in usable:
+                out[s.id] = BLOCK_OWNER_HAS_NO_ACCESS
+            else:
+                out[s.id] = None
+    return out
+
+
+def mark_permission_block_reasons(subscriptions, current_user) -> list:
+    """Set `permission_block_reason` on each row whose SUBSCRIBER the caller
+    may manage (trinity#4986) — the audience of the Permissions tab's
+    `owner_has_access` (trinity#4577), since the edge is subscriber -> source.
+    Every other row is left unset, so its response carries no such key."""
+    from services.agent_service.permissions import agents_caller_may_manage
+
+    subs = list(subscriptions)
+    managed = agents_caller_may_manage(current_user, [s.subscriber_agent for s in subs])
+    mine = [s for s in subs if s.subscriber_agent in managed]
+    if mine:
+        reasons = permission_block_reasons(mine)
+        for s in mine:
+            s.permission_block_reason = reasons.get(s.id)
+    return subs
+
+
+def _subscription_still_permitted(subscription) -> bool:
+    """Do permissions still allow delivering `subscription`? Exactly
+    `permission_block_reason(subscription) is None` — the row and delivery
+    share one rule (trinity#4986)."""
+    reason = permission_block_reason(subscription)
+    if reason in (BLOCK_NO_PERMISSION, BLOCK_OWNER_HAS_NO_ACCESS):
+        logger.info("[ent#739] %s no longer permitted to %s (%s); subscription %s not delivered",
+                    getattr(subscription, "subscriber_agent", None),
+                    getattr(subscription, "source_agent", None), reason,
+                    getattr(subscription, "id", "?"))
+    return reason is None
 
 
 async def trigger_subscription(

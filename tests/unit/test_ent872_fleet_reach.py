@@ -1043,9 +1043,10 @@ _DB_EXEMPT = {
     ("services/client_roster_service.py", "revoke_client"):
         "unshares a channel client as the owner; its only caller, POST /{agent_name}/clients/revoke, "
         "is require_person + OwnedAgentByName (trinity-enterprise#21)",
-    ("services/event_dispatch_service.py", "_subscription_still_permitted"):
+    ("services/event_dispatch_service.py", "permission_block_reason"):
         "owner_can_use_edge takes two AGENT names and rates the subscriber's recorded OWNER, never "
-        "a requesting principal; it narrows delivery, it grants nothing (trinity#4577)",
+        "a requesting principal; it narrows delivery and names why on a row, it grants nothing "
+        "(trinity#4577, trinity#4986)",
     ("services/metric_access_service.py", "can_read_agent_metrics"):
         "owner_can_use_edge takes two AGENT names and rates the reader's recorded OWNER, never a "
         "requesting principal; it narrows the metric grant, it grants nothing (trinity#4577)",
