@@ -29,7 +29,9 @@
 #          the CLI only watches a login tailscaled runs, and it can end early (on a pool host it ended within
 #          seconds of the person using the link, one to two minutes in). While tailscaled still waits on the
 #          link, and whatever else it shows once the CLI is gone, the host keeps following it up to
-#          TAILNET_LOGIN_WAIT_S; once it runs on the new profile the join goes on to serve. When the window
+#          TAILNET_LOGIN_WAIT_S; once it runs on the new profile the join goes on to serve. A sign-in tailscaled
+#          has saved as a new profile, but is not yet running, when the window ends gets TAILNET_SIGNIN_GRACE_S
+#          more before the host decides; still not running then, the reason says the sign-in went through. When the window
 #          ends with tailscaled no longer offering a link, the reason says so, with what the CLI printed
 #          (`said`). Every step, and every change in tailscaled's state, goes to the journal (stderr).
 #   leave  stop serving, log out of the owner's tailnet, switch back to the starting profile (`left`).
@@ -42,6 +44,9 @@ DATA="${1:?usage: tailnet-switch.sh <data-dir>}"
 HOME_FILE=/var/lib/trinity-tailnet-switch/home-profile
 # How long a login link is waited on, in seconds: what the panel tells the person (expires_at).
 LOGIN_WAIT_S="${TAILNET_LOGIN_WAIT_S:-1800}"
+# A sign-in tailscaled has saved, but not yet runs, when the window ends is waited on this much longer, in
+# seconds, before the host decides. Link (30s) + window + this + SERVE_WAIT_S stays under the unit's 40 minutes.
+SIGNIN_GRACE_S="${TAILNET_SIGNIN_GRACE_S:-60}"
 # How often the wait reads tailscaled and the request folder.
 POLL_S="${TAILNET_POLL_S:-2}"
 # Caddy's loopback site for `tailscale serve`, written by start.sh's Caddyfile render.
@@ -155,6 +160,10 @@ join() {
         4) log "join: the host went back to its starting profile while the link waited"; go_home || true
            state join_failed --arg reason "the host went back to its starting tailnet while the link waited" \
                --arg said "$(said_of "$out")" ;;
+        5) log "join: signed in, but tailscaled was not running on the new profile ${SIGNIN_GRACE_S}s after the window ended"
+           go_home || true
+           state join_failed --arg reason "the sign-in went through but tailscale did not start on the new tailnet in time" \
+               --arg said "$(said_of "$out")" ;;
         *) log "join: the window ended and tailscale had stopped waiting for the sign-in (state $(backend_state))"; go_home || true
            state join_failed --arg reason "tailscale stopped waiting for the sign-in" --arg said "$(said_of "$out")" ;;
     esac
@@ -167,9 +176,11 @@ join() {
 # `leave` was asked, 4 when the host is back on <home>; at <deadline> (in $SECONDS) 3, or 1 when the CLI had
 # ended and tailscaled no longer waited on a link by then. Why the CLI ended early on a pool host is not known
 # yet, so nothing here depends on it: whatever tailscaled shows once the CLI is gone, the host follows it until
-# the window ends, and every change it sees goes to the journal. The login CLI is stopped on every answer but 0.
+# the window ends, and every change it sees goes to the journal. A new profile tailscaled has saved but does not
+# yet run (and no longer needs a login) at <deadline> gets SIGNIN_GRACE_S more; still not running then: 5. The login CLI is stopped on every
+# answer but 0.
 await_login() {
-    local pid="$1" home="$2" deadline="$3" out="$4" verb st cli=running prof url seen="" now
+    local pid="$1" home="$2" deadline="$3" out="$4" verb st cli=running prof url seen="" now grace_end=""
     while :; do
         verb="$(take_request "$DATA_REAL")"
         [ -z "$verb" ] || log "join: request '$verb' taken while the link waits"
@@ -188,7 +199,7 @@ await_login() {
         url="$(auth_url)"
         now="$st|${prof:-<new>}|${url:+link}"
         if [ "$now" != "$seen" ]; then
-            log "join: tailscaled ${st:-<no answer>}, profile ${prof:-<new, unsaved>}, ${url:+a link pending}${url:-no link pending}, login CLI $cli, $((deadline - SECONDS))s left"
+            log "join: tailscaled ${st:-<no answer>}, profile ${prof:-<new, unsaved>}, $([ -n "$url" ] && echo "a link pending" || echo "no link pending"), login CLI $cli, $((deadline - SECONDS))s left"
             seen="$now"
         fi
         if [ "$st" = Running ] && [ -n "$prof" ] && [ "$prof" != "$home" ]; then
@@ -198,7 +209,17 @@ await_login() {
             kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
             return 4
         fi
-        if [ "$SECONDS" -ge "$deadline" ]; then
+        if [ "$SECONDS" -ge "$deadline" ] && [ -z "$grace_end" ] && [ -n "$prof" ] && [ "$st" != NeedsLogin ]; then
+            # Signed in at the last moment: the new profile is saved and past NeedsLogin, tailscaled is still
+            # bringing it up. A profile still on NeedsLogin was never signed in to: no grace.
+            grace_end=$((SECONDS + SIGNIN_GRACE_S))
+            log "join: the window ended with the sign-in saved on profile $prof, tailscaled ${st:-<no answer>}; waiting up to ${SIGNIN_GRACE_S}s for it to run"
+        fi
+        if [ -n "$grace_end" ] && [ "$SECONDS" -ge "$grace_end" ]; then
+            kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+            return 5
+        fi
+        if [ "$SECONDS" -ge "$deadline" ] && [ -z "$grace_end" ]; then
             kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
             # The true reason: a link tailscaled still offered went unused; one it had dropped could not be used.
             if [ "$cli" = ended ] && { [ "$st" != NeedsLogin ] || [ -z "$url" ]; }; then return 1; fi

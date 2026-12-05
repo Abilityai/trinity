@@ -333,7 +333,8 @@ def test_the_panel_reads_the_reasons_this_script_writes():
     script = (_DEPLOY / "tailnet-switch.sh").read_text()
     panel = (_DEPLOY.parents[1] / "src/frontend/src/utils/privateAccess.js").read_text()
     for reason in ("the login link was not used in time", "tailscale gave no login link",
-                   "tailscale could not serve this instance on the tailnet"):
+                   "tailscale could not serve this instance on the tailnet",
+                   "the sign-in went through but tailscale did not start on the new tailnet in time"):
         assert f'--arg reason "{reason}"' in script
         assert f"'{reason}'" in panel
 

@@ -640,6 +640,19 @@ describe('after a failed join the old link is gone and a new one can be asked fo
     w.unmount()
   })
 
+  // trinity-enterprise#1510: signed in at the window's end, and tailscale never ran on the new profile in the
+  // grace. Serving never ran, so the `said` it carries (the login command's text) must not read as a serve failure.
+  it('a sign-in that went through but never started says so, and never that serving failed', async () => {
+    record = own('invited', { state: 'join_failed', reason: 'the sign-in went through but tailscale did not start on the new tailnet in time',
+      said: 'To authenticate, visit:\n\n\thttps://login.tailscale.com/a/abc123', at: '2026-11-28T10:05:00Z' })
+    const w = await flow()
+    const text = w.get('[data-testid="private-access-step-invitation"]').text()
+    expect(text).toContain('You signed in, but Tailscale on this instance did not start on your tailnet in time. You can ask for a new sign-in link.')
+    expect(text).not.toContain('could not serve')
+    expect(text).not.toContain('did not finish')
+    w.unmount()
+  })
+
   it('a host that went back to its starting tailnet while the link waited says so', async () => {
     record = own('invited', { state: 'join_failed', reason: 'the host went back to its starting tailnet while the link waited',
       said: '', at: '2026-11-28T10:05:00Z' })
