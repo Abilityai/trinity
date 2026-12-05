@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from database import db
+from utils import git_host_settings
 from services import git_service
 from utils.credential_sanitizer import scrub_secret_and_urls
 from utils.log_masking import masked_traceback
@@ -276,6 +277,75 @@ def _refuse_if_destination_bound_elsewhere(
         )
 
 
+async def _gitlab_destination_state(
+    destination_repo: str, user_pat: str, private: bool, agent_name: str
+) -> str:
+    """The destination half of a bind on a GitLab platform (§11.22).
+
+    "Bind to an existing project you own": validate the token, read the
+    project, and require push access (Developer, access level 30). A missing
+    project is created only when ``TRINITY_GIT_ALLOW_REPO_CREATE`` allows it.
+    Returns ``"created"``, ``"empty"`` or ``"branches"`` — the same states
+    ``fork_to_own.inspect_or_create_destination_repo`` reports — and raises a
+    named ``BindError`` otherwise. Fork-to-own stays GitHub-only.
+    """
+    from services import git_providers
+    from services.github_service import github_error_words
+
+    provider = git_providers.get_provider(user_pat, provider=git_host_settings.PROVIDER_GITLAB)
+    status, _username = await provider.validate_token_detailed()
+    if status == "invalid":
+        raise BindError(
+            400,
+            "FORK_PAT_INVALID",
+            "GitLab rejected the token. Use a project or group access token with "
+            "the Developer role and the read_api, read_repository and "
+            "write_repository scopes.",
+        )
+    if status != "valid":
+        raise BindError(
+            502,
+            "BIND_DESTINATION_UNREACHABLE",
+            "Could not reach the GitLab API to validate the token. Retry in a moment.",
+        )
+    try:
+        info = await provider.check_repo(destination_repo)
+    except git_providers.GitProviderError as e:
+        why = github_error_words(type(e), getattr(e, "status", None))
+        raise BindError(
+            502, "BIND_DESTINATION_UNREACHABLE", f"Could not check '{destination_repo}' ({why})"
+        )
+    if info.exists:
+        if info.can_push is False:
+            raise BindError(
+                400,
+                "FORK_DESTINATION_FORBIDDEN",
+                f"The token cannot push to '{destination_repo}': it needs at least "
+                f"the Developer role on the project or its group.",
+            )
+        return "empty" if info.empty else "branches"
+    if not git_host_settings.allow_repo_create():
+        raise BindError(
+            400,
+            "BIND_DESTINATION_NOT_FOUND",
+            f"GitLab project '{destination_repo}' does not exist (or the token "
+            f"cannot see it) and repository creation is disabled on this "
+            f"platform. Create the project first, then bind to it.",
+        )
+    result = await provider.create_repo(
+        destination_repo,
+        private=private,
+        description=f"Trinity agent workspace ({agent_name})",
+    )
+    if not result.success:
+        raise BindError(
+            400,
+            "FORK_REPO_CREATE_FAILED",
+            f"Could not create '{destination_repo}': {_scrub(result.error or 'unknown error', user_pat)}",
+        )
+    return "created"
+
+
 async def bind_agent_to_own_repo(
     agent_name: str,
     destination_repo: str,
@@ -300,28 +370,40 @@ async def bind_agent_to_own_repo(
     previous_repo = config.github_repo
     previous_source_branch = config.source_branch
     previous_auto_sync = bool(getattr(config, "auto_sync_enabled", False))
+    # §11.22: on a GitLab platform the destination is a GitLab project, so the
+    # row's host moves with the repo; the previous host is kept for the
+    # `upstream` remote and for the compensating restore.
+    gitlab = git_host_settings.is_gitlab()
+    _prev_base = getattr(config, "git_base_url", None)
+    previous_git_base_url = _prev_base if isinstance(_prev_base, str) else None
 
     _refuse_if_destination_bound_elsewhere(agent_name, destination_repo)
 
     # --- 2. External state only. A repo created here is reused by a retry, so
     #        failing after this point costs the user nothing but a repo. -----
-    user_gh = GitHubService(user_pat)
-    try:
-        login = await f2o.validate_destination_pat(user_gh)
-        dest = await f2o.inspect_or_create_destination_repo(
-            user_gh,
-            destination_repo,
-            login,
-            private=private,
-            description=f"Trinity agent workspace ({agent_name})",
-            user_pat=user_pat,
+    if gitlab:
+        dest_state = await _gitlab_destination_state(
+            destination_repo, user_pat, private, agent_name
         )
-    except BindError:
-        raise
-    except Exception as exc:
-        if hasattr(exc, "status_code") and hasattr(exc, "detail"):
-            raise _translate_destination_error(exc)
-        raise
+    else:
+        user_gh = GitHubService(user_pat)
+        try:
+            login = await f2o.validate_destination_pat(user_gh)
+            dest = await f2o.inspect_or_create_destination_repo(
+                user_gh,
+                destination_repo,
+                login,
+                private=private,
+                description=f"Trinity agent workspace ({agent_name})",
+                user_pat=user_pat,
+            )
+        except BindError:
+            raise
+        except Exception as exc:
+            if hasattr(exc, "status_code") and hasattr(exc, "detail"):
+                raise _translate_destination_error(exc)
+            raise
+        dest_state = dest.state
 
     # Reuse/refuse POLICY — this caller's, not the primitive's. There is no
     # template tip to compare against here (the content source is the agent's
@@ -336,7 +418,11 @@ async def bind_agent_to_own_repo(
     # unrelated branch is left untouched. This gate is a UX guard against
     # tangling an agent into an occupied repo; integrity is enforced one layer
     # down.
-    if dest.state == "branches" and not resuming:
+    #
+    # GitLab (§11.22) binds to an existing project you own, which normally has
+    # history (a copy of the agent's repo), so its branches are not refused
+    # here: the same no-force push is what keeps unrelated history safe.
+    if dest_state == "branches" and not resuming and not gitlab:
         raise BindError(
             409,
             "BIND_DESTINATION_EXISTS",
@@ -345,17 +431,23 @@ async def bind_agent_to_own_repo(
             f"Choose an empty repository or a new name, and let Trinity create "
             f"it. (A repo pre-created WITH a README also lands here.)",
         )
-    created_repo = dest.state == "created"
+    created_repo = dest_state == "created"
 
     # --- 3. COMMIT POINT — a single CAS. --------------------------------------
     # `expected_github_repo` is the value read in step 1, before any GitHub
     # state existed. rowcount 0 means the row moved under us, and because this
     # one statement is the whole commit, nothing is partially written.
+    base_kwargs = (
+        {"git_base_url": git_host_settings.stored_git_base_url(
+            git_host_settings.platform_base_url())}
+        if gitlab else {}
+    )
     if not db.rebind_git_config(
         agent_name,
         new_github_repo=destination_repo,
         expected_github_repo=previous_repo,
         source_branch=branch,
+        **base_kwargs,
     ):
         raise BindError(
             409,
@@ -381,6 +473,7 @@ async def bind_agent_to_own_repo(
                 github_repo=previous_repo,
                 source_branch=previous_source_branch,
                 auto_sync_enabled=previous_auto_sync,
+                **({"git_base_url": previous_git_base_url} if gitlab else {}),
             )
         except Exception as e:  # noqa: BLE001
             logger.error(
@@ -407,12 +500,20 @@ async def bind_agent_to_own_repo(
     # itself and erase the record of the real upstream (the public template the
     # agent was cloned from). None means "leave upstream alone"; the first
     # attempt already set it if it got that far.
+    host_kwargs = (
+        {
+            "destination_base_url": git_host_settings.platform_base_url(),
+            "previous_base_url": git_host_settings.agent_git_base_url(previous_git_base_url),
+        }
+        if gitlab else {}
+    )
     rebind = await git_service.rebind_origin_and_push(
         agent_name=agent_name,
         destination_repo=destination_repo,
         user_pat=user_pat,
         previous_repo=None if resuming else previous_repo,
         branch=branch,
+        **host_kwargs,
     )
     if not rebind.success:
         raise BindError(

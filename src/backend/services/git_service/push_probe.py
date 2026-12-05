@@ -11,6 +11,7 @@ import logging
 import os
 from typing import Optional, Tuple
 
+from utils import git_host_settings
 from utils.credential_sanitizer import scrub_secret_and_urls
 
 logger = logging.getLogger(__name__)
@@ -44,7 +45,7 @@ def is_push_denied(text: Optional[str]) -> bool:
     return any(p in lowered for p in _PUSH_DENIED_PATTERNS)
 
 
-async def probe_push_access(github_repo: str, github_pat: str) -> Tuple[str, str]:
+async def probe_push_access(github_repo: str, github_pat: str, base_url: Optional[str] = None) -> Tuple[str, str]:
     """Can this token PUSH to ``github_repo``? (#2107)
 
     Every earlier check answers a different question: ``ls-remote`` proves READ
@@ -66,9 +67,14 @@ async def probe_push_access(github_repo: str, github_pat: str) -> Tuple[str, str
     import tempfile
     from services.git_credential_helper import git_auth_env
 
-    base = os.getenv("TRINITY_GIT_BASE_URL", "https://github.com").rstrip("/")
-    remote_url = f"{base}/{github_repo}.git"
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", **git_auth_env(github_pat)}
+    target_base = git_host_settings.normalize_base_url(base_url) or git_host_settings.template_base_url()
+    remote_url = git_host_settings.repo_url(github_repo, target_base)
+    env = {
+        **os.environ,
+        "GIT_TERMINAL_PROMPT": "0",
+        # §11.22: `oauth2` on the GitLab platform host, `x-access-token` elsewhere.
+        **git_auth_env(github_pat, username=git_host_settings.git_username_for(target_base)),
+    }
 
     async def _git(*args: str, cwd: str, timeout: float):
         proc = await asyncio.create_subprocess_exec(

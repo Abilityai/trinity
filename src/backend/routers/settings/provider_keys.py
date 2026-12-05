@@ -18,6 +18,7 @@ from database import db
 from dependencies import get_current_user, assert_admin
 from services.platform_audit_service import platform_audit_service, AuditEventType
 from services import platform_keys_service
+from utils import git_host_settings
 from services.settings_service import (
     clear_secret_setting,
     get_gemini_api_key,
@@ -277,9 +278,12 @@ async def update_opencode_default_base_url(
 
 
 # --- GitLab token (skills-library sources on gitlab.com) --------------------
-# Backend-only: the skills library sends it to gitlab.com alone, in the git
-# child's environment (basic-auth user `oauth2`). It is never injected into an
-# agent, so unlike the GitHub PAT there is nothing to propagate. Status is the
+# The skills library sends it to gitlab.com alone, in the git child's
+# environment (basic-auth user `oauth2`). On a GitLab git platform
+# (requirements/github.md §11.22) it is also the platform token of every agent
+# whose repository is on the platform host, so a save is propagated to those
+# agents the way a GitHub PAT save is propagated to the rest. On a GitHub
+# platform no agent holds it and nothing is propagated. Status is the
 # `gitlab` entry of `GET /api-keys` (credentials.get_api_keys_status).
 
 @router.put("/api-keys/gitlab")
@@ -300,7 +304,11 @@ async def update_gitlab_pat(
         raise HTTPException(status_code=400, detail=error)
     set_secret_setting('gitlab_pat', key)
     await _audit_key_change(request, current_user, "gitlab_pat", "update")
-    return {"success": True, "masked": credentials.mask_api_key(key)}
+    response = {"success": True, "masked": credentials.mask_api_key(key)}
+    if git_host_settings.is_gitlab():
+        # §11.22: never block the save on propagation; the token is stored.
+        response["propagation"] = await platform_keys_service.propagate_gitlab_token(key)
+    return response
 
 
 @router.delete("/api-keys/gitlab")

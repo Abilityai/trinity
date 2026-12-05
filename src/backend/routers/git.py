@@ -514,6 +514,7 @@ async def initialize_github_sync(
     from services.docker_service import get_agent_container
     from services.github_service import GitHubError
     from services import git_providers
+    from utils import git_host_settings
 
     # Check if agent exists and is running
     container = get_agent_container(agent_name)
@@ -538,18 +539,38 @@ async def initialize_github_sync(
             print(f"Warning: Found orphaned git config for {agent_name}. Cleaning up and allowing re-initialization.")
             db.delete_git_config(agent_name)
 
-    # Get GitHub PAT: per-agent PAT first, then platform PAT (DB then env var)
-    github_pat = get_github_pat_for_agent(agent_name)
+    # §11.22: the platform provider. On GitLab the owner may be a nested group
+    # path (`group/sub/team`), so the full path is validated as one value.
+    gitlab = git_host_settings.is_gitlab()
+
+    # Get GitHub PAT: per-agent PAT first, then platform PAT (DB then env var).
+    # On a GitLab platform the repository goes to the platform host, so the
+    # platform tier is the GitLab token (`gitlab_pat`), §11.22.
+    if gitlab:
+        from services.settings_service import get_platform_git_token
+
+        github_pat = db.get_agent_github_pat(agent_name) or get_platform_git_token()
+    else:
+        github_pat = get_github_pat_for_agent(agent_name)
     if not github_pat:
         raise HTTPException(
             status_code=400,
-            detail="GitHub Personal Access Token not configured. Set a per-agent PAT or configure the platform PAT in Settings."
+            detail=(
+                "GitLab token not configured. Set a per-agent token or the platform "
+                "GitLab token in Settings → Integrations."
+                if gitlab else
+                "GitHub Personal Access Token not configured. Set a per-agent PAT or configure the platform PAT in Settings."
+            ),
         )
 
     repo_full_name = f"{body.repo_owner}/{body.repo_name}"
+    if gitlab and not git_host_settings.is_valid_repo_path(repo_full_name):
+        raise HTTPException(
+            status_code=400,
+            detail=f"'{repo_full_name}' is not a GitLab group/project path.",
+        )
 
     try:
-        # requirements/github.md §11.22: through the platform provider seam.
         provider = git_providers.get_provider(github_pat)
 
         # Step 1: Check repository existence and handle create_repo flag
@@ -558,6 +579,16 @@ async def initialize_github_sync(
         if body.create_repo:
             # Create repository if it doesn't exist
             if not repo_info.exists:
+                if not git_host_settings.allow_repo_create():
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(
+                            f"Repository '{repo_full_name}' does not exist and repository "
+                            "creation is disabled on this platform "
+                            "(TRINITY_GIT_ALLOW_REPO_CREATE=false). Create it first, "
+                            "then initialize with create_repo=false."
+                        ),
+                    )
                 create_result = await provider.create_repo(
                     repo_full_name,
                     private=body.private,
@@ -575,6 +606,25 @@ async def initialize_github_sync(
                     status_code=400,
                     detail=f"Repository '{repo_full_name}' does not exist. Set create_repo=true to create it, or use an existing repository."
                 )
+        # GitLab reports the token's own access level; GitHub's role field is
+        # not what a fine-grained token was granted (#2107), so it is None there.
+        if repo_info.exists and repo_info.can_push is False:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"The token cannot push to '{repo_full_name}': it needs at least "
+                    "the Developer role (access level 30) on the project or its group."
+                ),
+            )
+
+        # §11.22: only a GitLab platform passes the host and default branch on;
+        # a GitHub install makes exactly the calls it made before.
+        base_kwargs = {"git_base_url": git_host_settings.platform_base_url()} if gitlab else {}
+        init_kwargs = {}
+        if gitlab:
+            init_kwargs["base_url"] = git_host_settings.platform_base_url()
+        if git_host_settings.never_push_default_branch():
+            init_kwargs["default_branch"] = repo_info.default_branch or "main"
 
         # Step 2: Reserve the working branch BEFORE touching the container.
         # S7 Layer 0 (#382): goes through the single-entry helper so the
@@ -584,6 +634,7 @@ async def initialize_github_sync(
         instance_id, reserved_branch = await git_service.reserve_and_generate_instance_id(
             agent_name=agent_name,
             github_repo=repo_full_name,
+            **base_kwargs,
         )
 
         try:
@@ -596,6 +647,7 @@ async def initialize_github_sync(
                 github_pat=github_pat,
                 create_working_branch=False,
                 working_branch=reserved_branch,
+                **init_kwargs,
             )
 
             if not init_result.success:
@@ -656,7 +708,7 @@ async def initialize_github_sync(
             "github_repo": repo_full_name,
             "working_branch": reserved_branch,
             "instance_id": instance_id,
-            "repo_url": repo_info.web_url or f"https://github.com/{repo_full_name}"
+            "repo_url": repo_info.web_url or f"{git_host_settings.platform_base_url()}/{repo_full_name}"
         }
 
     except HTTPException:
@@ -739,14 +791,21 @@ async def set_agent_github_pat(
     if not pat:
         raise HTTPException(status_code=400, detail="PAT cannot be empty")
 
-    # Validate PAT against the API of the host the agent's repo is on (§11.22)
+    # Validate the PAT against the API of the host the agent's repo is on
+    # (§11.22): GitHub for a github.com repo, GitLab for a GitLab one.
     try:
         provider = git_providers.get_provider_for_agent(pat, agent_name)
         is_valid, username = await provider.validate_token()
         if not is_valid:
             raise HTTPException(
                 status_code=400,
-                detail="Invalid GitHub PAT. Token was rejected by GitHub API."
+                detail=(
+                    "Invalid GitHub PAT. Token was rejected by GitHub API."
+                    if provider.name == "github" else
+                    "Invalid GitLab token. GitLab rejected it on GET /api/v4/user "
+                    "(it needs the read_api scope as well as read_repository and "
+                    "write_repository)."
+                )
             )
     except GitHubError as e:
         raise HTTPException(status_code=400, detail=f"GitHub API error: {str(e)}")

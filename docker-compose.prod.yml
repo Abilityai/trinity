@@ -253,6 +253,12 @@ services:
       - GITHUB_PAT=${GITHUB_PAT}
       - GITLAB_PAT=${GITLAB_PAT:-}                                          # skills library: private gitlab.com sources (Settings value wins)
       - TRINITY_SKILLS_GITLAB_GROUPS=${TRINITY_SKILLS_GITLAB_GROUPS:-}      # optional: comma-separated gitlab.com group prefixes skills sources must sit under
+      # Git provider (requirements/github.md §11.22). Empty = GitHub, unchanged.
+      - TRINITY_GIT_PROVIDER=${TRINITY_GIT_PROVIDER:-}                      # github | gitlab; empty = inferred from the base host
+      - TRINITY_GIT_BASE_URL=${TRINITY_GIT_BASE_URL:-}                      # empty = https://github.com
+      - TRINITY_GIT_API_BASE=${TRINITY_GIT_API_BASE:-}                      # empty = api.github.com, or <base>/api/v4 for gitlab
+      - TRINITY_GIT_ALLOW_REPO_CREATE=${TRINITY_GIT_ALLOW_REPO_CREATE:-true}
+      - TRINITY_GIT_NEVER_PUSH_DEFAULT_BRANCH=${TRINITY_GIT_NEVER_PUSH_DEFAULT_BRANCH:-}  # empty = on for gitlab, off for github
       # Log Retention & Archival Configuration (#1039)
       # These were MISSING from prod — prod launches standalone (no base-compose
       # merge), so an operator-set LOG_RETENTION_DAYS never reached the

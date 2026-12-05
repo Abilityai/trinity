@@ -13,10 +13,13 @@ because it is the boundary.
 """
 from __future__ import annotations
 
+import logging
 import re
 from typing import Optional
 
 import httpx
+
+logger = logging.getLogger(__name__)
 
 CHECK_TIMEOUT_SECONDS = 10.0
 
@@ -78,6 +81,20 @@ def gitlab_token_error(key: str) -> Optional[str]:
             "it again from GitLab → Edit profile → Access tokens."
         )
     return None
+
+
+async def propagate_gitlab_token(key: str) -> dict:
+    """Push a saved GitLab token to the running agents whose repository is on
+    the GitLab platform host (requirements/github.md §11.22). Never raises: a
+    failure is reported in the payload, because the token is already stored."""
+    from services.github_pat_propagation_service import propagate_github_pat
+
+    try:
+        result = await propagate_github_pat(key, token_kind="gitlab")
+        return result.model_dump()
+    except Exception as e:  # noqa: BLE001 — the save already succeeded
+        logger.warning("GitLab token propagation failed: %s", e.__class__.__name__)
+        return {"error": f"Propagation failed ({e.__class__.__name__} — details in backend logs)"}
 
 
 def resend_key_error(key: str) -> Optional[str]:

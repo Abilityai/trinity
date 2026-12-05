@@ -197,9 +197,12 @@ def test_github_service_api_base_override(monkeypatch):
 
 def test_crud_propagates_base_url_env():
     text = _CRUD_PY.read_text()
+    # §11.22: read through git_host_settings, which owns TRINITY_GIT_BASE_URL
+    # (and the GitLab-platform rule that templates still come from github.com).
     assert (
         "os.getenv('TRINITY_GIT_BASE_URL')" in text
         or 'os.getenv("TRINITY_GIT_BASE_URL")' in text
+        or "git_host_settings.template_base_url()" in text
     ), "crud.py no longer reads TRINITY_GIT_BASE_URL"
     assert (
         "env_vars['TRINITY_GIT_BASE_URL']" in text

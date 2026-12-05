@@ -5098,6 +5098,23 @@ def _migrate_execution_continues_execution_id(cursor, conn):
     conn.commit()
 
 
+def _migrate_agent_git_config_git_base_url(cursor, conn):
+    """requirements/github.md §11.22 — the host an agent's repository lives on.
+
+    One nullable column on `agent_git_config`. NULL means the template host
+    (the platform base on a GitHub install, github.com on a GitLab one), which
+    is what every existing row was bound to, so there is no backfill.
+    PostgreSQL half: Alembic `0128_agent_git_config_git_base_url`.
+    """
+    _safe_add_column(
+        cursor,
+        "agent_git_config",
+        "git_base_url",
+        "ALTER TABLE agent_git_config ADD COLUMN git_base_url TEXT",
+    )
+    conn.commit()
+
+
 def _migrate_idempotency_claim_token(cursor, conn):
     """#3298 — an idempotency claim names its owner.
 
@@ -6613,4 +6630,5 @@ MIGRATIONS = [
     ("guardrail_events_table", _migrate_guardrail_events_table),
     ("schedule_email_results", _migrate_schedule_email_results),
     ("operator_queue_raise_history", _migrate_operator_queue_raise_history),
+    ("agent_git_config_git_base_url", _migrate_agent_git_config_git_base_url),
 ]

@@ -1163,6 +1163,50 @@ def get_gitlab_pat() -> str:
     return settings_service.get_gitlab_pat()
 
 
+def get_platform_git_token(base_url: Optional[str] = None) -> str:
+    """The platform token for repositories on ``base_url`` (default: the
+    platform git host), requirements/github.md §11.22.
+
+    The GitLab platform's own host uses the GitLab token (``gitlab_pat``, the
+    encrypted setting the skills library already reads for gitlab.com
+    sources), so an install configures one GitLab credential, not two. Every
+    other host uses the GitHub PAT, which is all a GitHub install ever reads.
+    """
+    from utils import git_host_settings
+
+    base = git_host_settings.normalize_base_url(base_url) or git_host_settings.platform_base_url()
+    if git_host_settings.is_platform_gitlab_host(base):
+        return get_gitlab_pat()
+    return get_github_pat()
+
+
+def agent_git_base_url(agent_name: str) -> str:
+    """The host ``agent_name``'s repository lives on: its
+    ``agent_git_config.git_base_url``, NULL (or an unreadable row) meaning the
+    template host (§11.22)."""
+    from utils import git_host_settings
+
+    stored = None
+    try:
+        config = db.get_git_config(agent_name)
+        value = getattr(config, "git_base_url", None) if config is not None else None
+        stored = value if isinstance(value, str) else None
+    except Exception as e:  # noqa: BLE001 — never fail a token read on this
+        logger.warning("could not read git_base_url for %s: %s", agent_name, type(e).__name__)
+    return git_host_settings.agent_git_base_url(stored)
+
+
+def agent_uses_gitlab_token(agent_name: str) -> bool:
+    """True when ``agent_name``'s platform-tier token is the GitLab token: its
+    repository is on the GitLab platform host. False on every GitHub install
+    without reading the database."""
+    from utils import git_host_settings
+
+    if not git_host_settings.is_gitlab():
+        return False
+    return git_host_settings.is_platform_gitlab_host(agent_git_base_url(agent_name))
+
+
 def get_github_pat_for_agent(agent_name: str) -> str:
     """Resolve a GitHub PAT for an agent: per-agent PAT → global.
 
@@ -1176,10 +1220,16 @@ def get_github_pat_for_agent(agent_name: str) -> str:
 
     Relocated from ``routers/git.py`` so services stop importing a router
     (Invariant #1); ``routers/git.py`` re-exports it for backward compatibility.
+
+    §11.22: for an agent whose repository is on the GitLab platform host the
+    platform tier is the GitLab token (``get_platform_git_token``). On a
+    GitHub install that branch is never taken.
     """
     agent_pat = db.get_agent_github_pat(agent_name)
     if agent_pat:
         return agent_pat
+    if agent_uses_gitlab_token(agent_name):
+        return get_gitlab_pat()
     return get_github_pat()
 
 

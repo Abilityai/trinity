@@ -74,6 +74,13 @@ HELPER_NAME = "trinity"
 # Root-owned, mode 0755. Same path the Dockerfile installs to.
 HELPER_PATH = "/usr/local/bin/git-credential-trinity"
 
+# §11.22: the git host a RUNNING container's repository is on, written as root
+# by the backend (Initialize) and read by the helper, `startup.sh` and the
+# sweep/probe scripts before `TRINITY_GIT_BASE_URL`. In the container layer, so
+# a recreate discards it and the freshly baked env (derived from the same DB
+# row) is authoritative again.
+BASE_URL_PIN_PATH = "/etc/trinity/git-base-url"
+
 # The last rung of the helper's ladder: a credential rescued from a legacy
 # token-bearing remote URL for an agent that has no other source. Deliberately
 # NOT `.env` — `startup.sh` exports `.env`'s `GITHUB_PAT` as `GH_TOKEN` /
@@ -187,6 +194,16 @@ done
 # case git does NOT mediate: a foreign remote an agent adds by hand, and the
 # agent invoking this script directly with hand-written stdin.
 base="${TRINITY_GIT_BASE_URL:-https://github.com}"
+# The host pinned in THIS container by the backend (requirements/github.md
+# §11.22), root-written, read before the env: Initialize can bind a repo on a
+# host other than the one baked into Config.Env, which cannot change without a
+# recreate. A recreate discards the file and the fresh env takes over.
+if [ -r /etc/trinity/git-base-url ]; then
+    _pinned=$(head -n 1 /etc/trinity/git-base-url 2>/dev/null | tr -d ' \t\r\n')
+    if [ -n "${_pinned}" ]; then
+        base="${_pinned}"
+    fi
+fi
 base="${base%/}"
 want_protocol="${base%%://*}"
 want_host="${base#*://}"
@@ -295,6 +312,16 @@ HARVEST="${HARVEST_DIR}/git-credential"
 # foreign remote's credential is neither promoted into the GitHub slot nor
 # stripped from a remote the helper cannot serve.
 base="${TRINITY_GIT_BASE_URL:-https://github.com}"
+# The host pinned in THIS container by the backend (requirements/github.md
+# §11.22), root-written, read before the env: Initialize can bind a repo on a
+# host other than the one baked into Config.Env, which cannot change without a
+# recreate. A recreate discards the file and the fresh env takes over.
+if [ -r /etc/trinity/git-base-url ]; then
+    _pinned=$(head -n 1 /etc/trinity/git-base-url 2>/dev/null | tr -d ' \t\r\n')
+    if [ -n "${_pinned}" ]; then
+        base="${_pinned}"
+    fi
+fi
 base="${base%/}"
 want_scheme="${base%%://*}"
 want_host="${base#*://}"
@@ -627,6 +654,16 @@ def install_command() -> str:
 # backend and the container spell differently.
 _PROBE_SCRIPT = r"""
 base="${TRINITY_GIT_BASE_URL:-https://github.com}"
+# The host pinned in THIS container by the backend (requirements/github.md
+# §11.22), root-written, read before the env: Initialize can bind a repo on a
+# host other than the one baked into Config.Env, which cannot change without a
+# recreate. A recreate discards the file and the fresh env takes over.
+if [ -r /etc/trinity/git-base-url ]; then
+    _pinned=$(head -n 1 /etc/trinity/git-base-url 2>/dev/null | tr -d ' \t\r\n')
+    if [ -n "${_pinned}" ]; then
+        base="${_pinned}"
+    fi
+fi
 base="${base%/}"
 p="${base%%://*}"
 h="${base#*://}"

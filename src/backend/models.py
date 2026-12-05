@@ -137,6 +137,17 @@ class BindAgentRepoRequest(BaseModel):
     @classmethod
     def _validate_destination(cls, v: str) -> str:
         v = v.strip()
+        # requirements/github.md §11.22: on a GitLab platform the destination
+        # is a project under (possibly nested) groups, `group/sub/project`.
+        from utils import git_host_settings
+
+        if git_host_settings.is_gitlab():
+            if not git_host_settings.is_valid_repo_path(v):
+                raise ValueError(
+                    "destination_repo must be a GitLab project path "
+                    "'group[/subgroup...]/project'"
+                )
+            return v
         if ".." in v or not _FORK_DESTINATION_RE.match(v):
             raise ValueError(
                 "destination_repo must be 'owner/name' (GitHub owner and repo "
@@ -1904,7 +1915,8 @@ class AgentPropagationStatus(BaseModel):
     agent_name: str
     # "updated", "skipped_per_agent_pat", "skipped_no_pat", "failed",
     # "skipped_env_unreadable" (trinity-enterprise#1073: .env not readable as text, left untouched),
-    # "skipped_token_broker" (trinity-enterprise#1278: fetches its own token per git operation)
+    # "skipped_token_broker" (trinity-enterprise#1278: fetches its own token per git operation),
+    # "skipped_other_git_host" (requirements/github.md §11.22: the agent's repo is on the other platform token's host)
     status: str
     error: Optional[str] = None
     # #1967: whether the LIVE git remote was re-templated. The `.env` write only
