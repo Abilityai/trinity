@@ -858,7 +858,7 @@ async def _start_capacity_and_canary() -> None:
 
 
 async def _schedule_watch_loops() -> None:
-    """Heartbeat watch (#307) and the lifespan-resumed monitoring loop (#1121).
+    """Heartbeat watch (#307) and the monitoring supervisor (#1121, #4893).
 
     Startup phase 8 of 12 (#1028). Extracted VERBATIM from the
     former 580-line `lifespan`; the body below is unchanged. Ordering between
@@ -888,27 +888,23 @@ async def _schedule_watch_loops() -> None:
             logger.error(f"Error starting heartbeat watch loop: {e}")
     asyncio.create_task(_start_heartbeat_watch_delayed())
 
-    # MON-001 / #1121: resume the authoritative 30s fleet-monitoring loop from
-    # its persisted setting. Previously the loop was only ever started by an
-    # admin hitting POST /api/monitoring/enable, so every backend restart
-    # silently killed it and left it off until a human re-enabled it. We now
-    # read the persisted `monitoring_config` (single source of truth, default
-    # OFF) and start the loop only when enabled — so the choice survives
-    # restarts. Staggered +12s to keep boot snappy and offset from the other
-    # delayed loops.
+    # MON-001 / #1121 / #4893: start this worker's fleet-monitoring supervisor
+    # whatever the saved setting says. It reads `monitoring_config` (single
+    # source of truth, default OFF) every cycle and probes only while it is on
+    # (and only the #1464 lease holder does). So an enable, disable or interval
+    # change saved by any worker, or by the generic settings route, reaches
+    # every worker within one cycle; a failed first read is retried on the next
+    # cycle instead of leaving monitoring off until the next restart; and the
+    # supervisor logs the saved state it found. Staggered +12s to keep boot
+    # snappy and offset from the other delayed loops.
     async def _start_monitoring_delayed():
         await asyncio.sleep(12)
         try:
-            from routers.monitoring import load_persisted_monitoring_config
-            from services.monitoring_service import start_monitoring_service
-            config = load_persisted_monitoring_config()
-            if config.enabled:
-                await start_monitoring_service(config)
-                logger.info("Monitoring service resumed from persisted config (enabled)")
-            else:
-                logger.info("Monitoring service not started (persisted setting disabled / default off)")
+            from services import monitoring_service
+            await monitoring_service.start_monitoring_service()
+            logger.info("Monitoring supervisor started (follows the saved setting each cycle)")
         except Exception as e:
-            logger.error(f"Error resuming monitoring service: {e}")
+            logger.error(f"Error starting monitoring supervisor: {e}")
     asyncio.create_task(_start_monitoring_delayed())
 
     # #4483: fleet base-image check — one alert naming the running agents still

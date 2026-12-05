@@ -9,19 +9,24 @@ taken, with the monitoring loop off.
 Fixed shape, pinned here against a real DB:
   * the buckets are counted from the per-agent list, so they total
     `total_agents`, and a missing row is `unknown` in both halves;
-  * a reading older than `stale_after_seconds` (3x the check interval, the
-    monitoring leader-lease rule) reads `unknown`, says how old it is and what
-    it last said, and names a stopped monitor; the per-agent route agrees;
-  * a fresh reading — including a fresh fault — is untouched.
+  * while monitoring is on, a reading older than `stale_after_seconds` (3x the
+    check interval, the monitoring leader-lease rule) reads `unknown`, says how
+    old it is and what it last said; the per-agent route agrees;
+  * a fresh reading — including a fresh fault — is untouched;
+  * #4893: while monitoring is off a reading keeps its status behind its age
+    (the off-mode rule is pinned in test_4893_monitoring_off_is_said.py).
 
 The handlers are called directly; Docker, Redis and accessibility lookups are
 stubbed on the module the handler resolves them from (the ent#707 harness).
+Monitoring is on or off by the saved setting (#4893), never by stubbing the
+worker's loop.
 """
 
 from __future__ import annotations
 
 import asyncio
 import importlib
+import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -53,18 +58,22 @@ def _reading(db, name, status, *, age=timedelta(0), error=None):
     )
 
 
-def _service(*, running=True, interval=30):
-    return SimpleNamespace(
-        is_running=running, config=SimpleNamespace(docker_check_interval=interval)
-    )
+def _monitoring(monkeypatch, db, *, monitoring=True, interval=30):
+    """#4893: monitoring is on or off by the saved setting. This worker's service
+    is a fresh, never-started one, so nothing here depends on its loop."""
+    ms = importlib.import_module("services.monitoring_service")
+    monkeypatch.setattr(ms, "db", db)
+    monkeypatch.setattr(ms, "_monitoring_service", ms.MonitoringService(ms.MonitoringConfig()))
+    db.set_setting("monitoring_config", json.dumps(
+        {"enabled": monitoring, "docker_check_interval": interval}))
 
 
-def _fleet(monkeypatch, db, names, **service):
+def _fleet(monkeypatch, db, names, **monitoring):
     mon = importlib.import_module("routers.monitoring")
     docker_service = importlib.import_module("services.docker_service")
     heartbeat_service = importlib.import_module("services.heartbeat_service")
     monkeypatch.setattr(mon, "db", db)
-    monkeypatch.setattr(mon, "get_monitoring_service", lambda: _service(**service))
+    _monitoring(monkeypatch, db, **monitoring)
     monkeypatch.setattr(
         mon, "get_accessible_agents", lambda user: [{"name": n} for n in names]
     )
@@ -77,11 +86,11 @@ def _fleet(monkeypatch, db, names, **service):
     return asyncio.run(mon.get_fleet_status(current_user=SimpleNamespace(role="user")))
 
 
-def _agent(monkeypatch, db, name, **service):
+def _agent(monkeypatch, db, name, **monitoring):
     mon = importlib.import_module("routers.monitoring")
     view = importlib.import_module("services.circuit_breaker_view")
     monkeypatch.setattr(mon, "db", db)
-    monkeypatch.setattr(mon, "get_monitoring_service", lambda: _service(**service))
+    _monitoring(monkeypatch, db, **monitoring)
     monkeypatch.setattr(mon, "_declared_metrics_block", lambda n: None)
     monkeypatch.setattr(view, "build_circuit_breaker_block", lambda n: None)
     return asyncio.run(mon.get_agent_health(name))
@@ -180,22 +189,29 @@ def test_the_bound_follows_the_configured_check_interval(db, monkeypatch):
 # ── Defect 3: say when the instrument is off ───────────────────────────────
 
 
-def test_a_stopped_monitor_is_named_on_each_expired_reading(db, monkeypatch):
+def test_a_stopped_monitor_keeps_the_reading_behind_its_age(db, monkeypatch):
+    """#4893 (decision D1): while monitoring is off nothing refreshes a reading,
+    so it keeps its status and leads with its age instead of expiring."""
     _reading(db, "o-old", "healthy", age=timedelta(days=1, hours=2))
-    body = _fleet(monkeypatch, db, ["o-old"], running=False)
+    body = _fleet(monkeypatch, db, ["o-old"], monitoring=False)
 
     assert body.enabled is False
-    assert _by_name(body)["o-old"].issues[0] == (
-        "Last health check 26h ago (reported healthy) — not a current reading;"
-        " monitoring is off"
+    assert body.stale_after_seconds is None
+    agent = _by_name(body)["o-old"]
+    assert agent.status == "healthy"
+    assert agent.issues[0] == (
+        "Last checked 26h ago (reported healthy). Monitoring is off, so this"
+        " reading is not refreshed."
     )
 
 
 def test_an_unreadable_timestamp_fails_closed():
     mon = importlib.import_module("routers.monitoring")
-    issue = mon._expire_reading("healthy", "not-a-time", stale_after=90,
-                                monitoring_running=True, now=datetime.now(timezone.utc))
-    assert issue == "Last health check time unreadable — not a current reading"
+    for enabled in (True, False):
+        assert mon._judge_reading(
+            "healthy", "not-a-time", stale_after=90, monitoring_enabled=enabled,
+            now=datetime.now(timezone.utc),
+        ) == ("unknown", "Last health check time unreadable — not a current reading")
 
 
 # ── The per-agent route agrees ─────────────────────────────────────────────

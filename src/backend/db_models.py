@@ -1237,7 +1237,13 @@ class AgentHealthDetail(BaseModel):
     aggregate_status: str
     last_check_at: Optional[str] = None
     # #3950: a stored reading older than this many seconds reads `unknown`.
+    # #4893: null while monitoring is off (a reading then keeps its status).
     stale_after_seconds: Optional[int] = None
+    # #4893: the saved monitoring setting, and while it is off one sentence
+    # saying so and where an admin turns it on. None from a path that does not
+    # set them (the scheduled probe's own result).
+    monitoring_enabled: Optional[bool] = None
+    monitoring_notice: Optional[str] = None
     docker: Optional[DockerHealthCheck] = None
     network: Optional[NetworkHealthCheck] = None
     business: Optional[BusinessHealthCheck] = None
@@ -1323,11 +1329,16 @@ class FleetHealthSummary(BaseModel):
 
 class FleetHealthStatus(BaseModel):
     """Complete fleet health status response."""
+    # #4893: the saved monitoring setting, not whether this worker's loop runs.
     enabled: bool = True
+    # #4893: while monitoring is off, one sentence saying so and where an admin
+    # turns it on; null while it is on.
+    monitoring_notice: Optional[str] = None
     last_check_at: Optional[str] = None
     summary: FleetHealthSummary
     # #3950: a stored reading older than this many seconds reads `unknown`
-    # (and is counted so); 3× the check interval.
+    # (and is counted so); 3× the check interval. #4893: null while monitoring
+    # is off.
     stale_after_seconds: Optional[int] = None
     agents: List[AgentHealthSummary] = []
     circuit_breakers: Optional[Dict[str, Any]] = None

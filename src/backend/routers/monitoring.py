@@ -13,7 +13,7 @@ Provides endpoints for agent health monitoring:
 import json
 import logging
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional, List
+from typing import Any, Dict, Optional, List, Tuple
 from fastapi import APIRouter, Depends, HTTPException, Query, BackgroundTasks
 
 from database import db
@@ -28,12 +28,11 @@ from db_models import (
     AgentSyncHealth,
     FleetSyncSummary,
 )
+from services import monitoring_service
 from services.monitoring_service import (
     perform_health_check,
     perform_fleet_health_check,
     get_monitoring_service,
-    start_monitoring_service,
-    stop_monitoring_service,
     DEFAULT_CONFIG,
 )
 from services.agent_service import get_accessible_agents
@@ -51,32 +50,26 @@ _STATUS_SORT_ORDER = {"critical": 0, "unhealthy": 1, "degraded": 2, "unknown": 3
 _websocket_manager = None
 _filtered_websocket_manager = None
 
-_MONITORING_CONFIG_KEY = "monitoring_config"
+# #4893: what a health read says while monitoring is off — the state, the
+# default, and where an admin turns it on (the admin-only Health tab of the
+# Operations page, which carries the Enable monitoring button).
+MONITORING_OFF_NOTICE = (
+    "Monitoring is off (new installs start with it off), so agents are not checked"
+    " on a schedule. An admin can turn it on in Operations › Health."
+)
 
 
-def load_persisted_monitoring_config() -> MonitoringConfig:
-    """Load the persisted monitoring config, or DEFAULT_CONFIG (default-OFF).
-
-    #1121: single reader used by GET /config, enable/disable, and the
-    lifespan resume path so they can't drift. A corrupt persisted blob
-    (or one with an out-of-range interval that fails validation) falls
-    back to the default rather than raising.
-    """
-    setting = db.get_setting(_MONITORING_CONFIG_KEY)
-    if setting and setting.value:
-        try:
-            return MonitoringConfig(**json.loads(setting.value))
-        except Exception:
-            logger.warning("Invalid persisted monitoring_config; using default", exc_info=True)
-    return DEFAULT_CONFIG
-
-
-def _persist_monitoring_enabled(enabled: bool) -> MonitoringConfig:
-    """Persist the `enabled` flag onto the stored config so the choice
-    survives backend restarts (#1121). Preserves all other fields."""
-    config = load_persisted_monitoring_config().model_copy(update={"enabled": enabled})
-    db.set_setting(_MONITORING_CONFIG_KEY, json.dumps(config.model_dump()))
-    return config
+def _persist_monitoring_enabled(enabled: bool) -> bool:
+    """Save the `enabled` flag onto the saved config so the choice survives
+    backend restarts (#1121). Preserves all other fields. Returns whether the
+    saved setting already said so (#4893: "already on/off" is the saved
+    setting, not whether this worker's loop runs). The reader lives in the
+    service (`monitoring_service.read_saved_config`), shared with every
+    supervisor cycle."""
+    saved = monitoring_service.read_saved_config()
+    config = saved.model_copy(update={"enabled": enabled})
+    db.set_setting(monitoring_service.MONITORING_CONFIG_KEY, json.dumps(config.model_dump()))
+    return saved.enabled == enabled
 
 
 # ============================================================================
@@ -126,20 +119,48 @@ _BUCKETS = ("healthy", "degraded", "unhealthy", "critical", "stopped")  # #4891
 _DEFAULT_CHECK_INTERVAL_S = 30
 
 
-def _stale_after_seconds() -> int:
+def _monitoring_state() -> Tuple[bool, int]:
+    """#4893: one read of the saved setting per request — whether monitoring is
+    on, and the check interval the staleness bound uses.
+
+    The saved setting, never this worker's loop object: with two uvicorn
+    workers, or in the boot window, that object says nothing about whether
+    monitoring is on. If the read raises, answer from this worker (is it
+    probing?) with the default interval; a health read never fails on this.
+    """
+    try:
+        saved = monitoring_service.read_saved_config()
+        interval = saved.docker_check_interval
+        if not isinstance(interval, int) or isinstance(interval, bool):
+            interval = _DEFAULT_CHECK_INTERVAL_S
+        return saved.enabled is True, interval
+    except Exception:
+        logger.warning("Could not read the saved monitoring setting; answering from this worker",
+                       exc_info=True)
+    try:
+        probing = get_monitoring_service().is_probing is True
+    except Exception:
+        probing = False
+    return probing, _DEFAULT_CHECK_INTERVAL_S
+
+
+def _stale_after_seconds(interval: int) -> int:
     """#3950: how old a reading may be and still describe the present.
 
     Three check cycles — the rule the monitoring loop's leader lease already
     uses (`MonitoringService._leader_ttl`): one or two missed refreshes are
-    tolerated, a third means nobody is measuring.
+    tolerated, a third means nobody is measuring. #4893: the interval is the
+    saved one, the same on every worker.
     """
-    try:
-        interval = get_monitoring_service().config.docker_check_interval
-    except Exception:
-        interval = None
-    if not isinstance(interval, int) or isinstance(interval, bool):
-        interval = _DEFAULT_CHECK_INTERVAL_S
     return max(1, interval) * 3
+
+
+def _mark_monitoring_state(detail: AgentHealthDetail, monitoring_on: bool) -> AgentHealthDetail:
+    """#4893: every agent-health build path says whether monitoring is on and,
+    while it is off, where it is turned on."""
+    detail.monitoring_enabled = monitoring_on
+    detail.monitoring_notice = None if monitoring_on else MONITORING_OFF_NOTICE
+    return detail
 
 
 def _format_age(seconds: float) -> str:
@@ -153,38 +174,45 @@ def _format_age(seconds: float) -> str:
     return f"{seconds // 86400}d"
 
 
-def _expire_reading(status: str, checked_at: Optional[str], *, stale_after: int,
-                    monitoring_running: bool, now: datetime) -> Optional[str]:
-    """#3950: the issue to lead with when a stored reading is no longer current.
+def _judge_reading(status: str, checked_at: Optional[str], *, stale_after: int,
+                   monitoring_enabled: bool, now: datetime) -> Tuple[str, Optional[str]]:
+    """The status to show for a stored reading, and the issue to lead with.
 
-    Returns None while the reading is fresh. A row's status is a verdict about
-    the moment it was taken; past `stale_after` it says nothing about now, so
-    the caller degrades it to `unknown` instead of serving a days-old `healthy`
-    in the present tense. An unreadable timestamp fails closed.
+    #3950, monitoring on: a row's status is a verdict about the moment it was
+    taken; past `stale_after` it says nothing about now, so it reads `unknown`
+    and says how old it is and what it last reported, instead of serving a
+    days-old `healthy` in the present tense. A fresh reading is untouched.
+
+    #4893, monitoring off: nothing refreshes a reading, so expiring it would
+    throw away the check a person just ran. It keeps its status and leads with
+    its age, until retention deletes the row.
+
+    An unreadable timestamp fails closed either way.
     """
     try:
         age = (now - parse_iso_timestamp(checked_at)).total_seconds()
     except Exception:
-        age = None
-    if age is not None and age <= stale_after:
-        return None
-    off = "; monitoring is off" if not monitoring_running else ""
-    if age is None:
-        return f"Last health check time unreadable — not a current reading{off}"
-    return (f"Last health check {_format_age(age)} ago (reported {status})"
-            f" — not a current reading{off}")
+        return "unknown", "Last health check time unreadable — not a current reading"
+    if not monitoring_enabled:
+        return status, (f"Last checked {_format_age(age)} ago (reported {status})."
+                        " Monitoring is off, so this reading is not refreshed.")
+    if age <= stale_after:
+        return status, None
+    return "unknown", (f"Last health check {_format_age(age)} ago (reported {status})"
+                       " — not a current reading")
 
 
 def _expire_stale_summaries(agents: List[AgentHealthSummary], *, stale_after: int,
-                            monitoring_running: bool) -> None:
+                            monitoring_enabled: bool) -> None:
     now = datetime.now(timezone.utc)
     for agent in agents:
         if agent.last_check_at is None:
             continue  # no row at all: already `unknown`, "No health check data"
-        issue = _expire_reading(agent.status, agent.last_check_at, stale_after=stale_after,
-                                monitoring_running=monitoring_running, now=now)
+        status, issue = _judge_reading(agent.status, agent.last_check_at,
+                                       stale_after=stale_after,
+                                       monitoring_enabled=monitoring_enabled, now=now)
+        agent.status = status
         if issue:
-            agent.status = "unknown"
             agent.issues = [issue, *agent.issues]
 
 
@@ -305,9 +333,14 @@ async def get_fleet_status(
     else:
         agent_names = all_agent_names
 
+    # #4893: one read of the saved setting answers every return below.
+    monitoring_on, interval = _monitoring_state()
+    notice = None if monitoring_on else MONITORING_OFF_NOTICE
+
     if not agent_names:
         return FleetHealthStatus(
-            enabled=get_monitoring_service().is_running,
+            enabled=monitoring_on,
+            monitoring_notice=notice,
             last_check_at=None,
             summary=FleetHealthSummary(total_agents=0),
             agents=[]
@@ -319,10 +352,9 @@ async def get_fleet_status(
     try:
         latest_checks = db.get_all_latest_health_checks(agent_names, "aggregate")
         agents = [_build_agent_summary(name, latest_checks.get(name)) for name in agent_names]
-        monitoring_running = get_monitoring_service().is_running
-        stale_after = _stale_after_seconds()
+        stale_after = _stale_after_seconds(interval)
         _expire_stale_summaries(agents, stale_after=stale_after,
-                                monitoring_running=monitoring_running)
+                                monitoring_enabled=monitoring_on)
 
         # RELIABILITY-004 / #307: merge the heartbeat liveness layer in a single
         # batched Redis round-trip (D4). This is the PASSIVE (pull) annotation —
@@ -349,7 +381,8 @@ async def get_fleet_status(
     except Exception:
         logger.exception("Fleet health aggregation failed for %d agents", len(agent_names))
         return FleetHealthStatus(
-            enabled=get_monitoring_service().is_running,
+            enabled=monitoring_on,
+            monitoring_notice=notice,
             last_check_at=None,
             summary=FleetHealthSummary(total_agents=len(agent_names), unknown=len(agent_names)),
             agents=[
@@ -369,10 +402,12 @@ async def get_fleet_status(
         } or None
 
     return FleetHealthStatus(
-        enabled=get_monitoring_service().is_running,
+        enabled=monitoring_on,
+        monitoring_notice=notice,
         last_check_at=agents[0].last_check_at if agents else None,
         summary=summary,
-        stale_after_seconds=stale_after,
+        # #4893: no bound while monitoring is off — a reading keeps its status.
+        stale_after_seconds=stale_after if monitoring_on else None,
         agents=agents,
         circuit_breakers=cb_data,
         sync_summary=sync_summary,
@@ -420,6 +455,10 @@ async def get_agent_health(
     business_check = db.get_latest_health_check(agent_name, "business")
     aggregate_check = db.get_latest_health_check(agent_name, "aggregate")
 
+    # #4893: one read of the saved setting for both build paths.
+    monitoring_on, interval = _monitoring_state()
+    stale_after = _stale_after_seconds(interval)
+
     if not aggregate_check:
         # No health data - trigger a check
         fresh = await perform_health_check(
@@ -428,8 +467,8 @@ async def get_agent_health(
         # been checked would be told it has no metrics rather than that it has
         # not been checked.
         fresh.metrics = _declared_metrics_block(agent_name)
-        fresh.stale_after_seconds = _stale_after_seconds()  # #3950
-        return fresh
+        fresh.stale_after_seconds = stale_after if monitoring_on else None  # #3950, #4893
+        return _mark_monitoring_state(fresh, monitoring_on)
 
     # Build detailed response
     from db_models import DockerHealthCheck, NetworkHealthCheck, BusinessHealthCheck
@@ -486,21 +525,19 @@ async def get_agent_health(
     from services.circuit_breaker_view import build_circuit_breaker_block
     circuit_breaker = build_circuit_breaker_block(agent_name)
 
-    # #3950: a stored verdict expires like the fleet view's does.
-    aggregate_status = _coerce_status(aggregate_check.get("status"))
-    stale_after = _stale_after_seconds()
-    expired = _expire_reading(
-        aggregate_status, aggregate_check.get("checked_at"), stale_after=stale_after,
-        monitoring_running=get_monitoring_service().is_running,
+    # #3950: a stored verdict expires like the fleet view's does; #4893: while
+    # monitoring is off it keeps its status and leads with its age.
+    aggregate_status, lead = _judge_reading(
+        _coerce_status(aggregate_check.get("status")), aggregate_check.get("checked_at"),
+        stale_after=stale_after, monitoring_enabled=monitoring_on,
         now=datetime.now(timezone.utc))
-    if expired:
-        aggregate_status = "unknown"
-        issues = [expired, *issues]
+    if lead:
+        issues = [lead, *issues]
 
     detail = AgentHealthDetail(
         agent_name=agent_name,
         aggregate_status=aggregate_status,
-        stale_after_seconds=stale_after,
+        stale_after_seconds=stale_after if monitoring_on else None,
         last_check_at=aggregate_check.get("checked_at"),
         docker=docker,
         network=network,
@@ -512,7 +549,7 @@ async def get_agent_health(
         circuit_breaker=circuit_breaker,
     )
     detail.metrics = _declared_metrics_block(agent_name)
-    return detail
+    return _mark_monitoring_state(detail, monitoring_on)
 
 
 @router.get("/agents/{agent_name}/history")
@@ -586,7 +623,9 @@ async def trigger_health_check(
                 result.issues
             )
 
-    return result
+    # #4893: the caller learns whether monitoring will keep this reading fresh.
+    monitoring_on, _ = _monitoring_state()
+    return _mark_monitoring_state(result, monitoring_on)
 
 
 # ============================================================================
@@ -630,7 +669,7 @@ async def get_monitoring_config(
 
     Admin only.
     """
-    return load_persisted_monitoring_config()
+    return monitoring_service.read_saved_config()
 
 
 @router.put("/config", response_model=MonitoringConfig)
@@ -641,8 +680,9 @@ async def update_monitoring_config(
     """
     Update monitoring configuration.
 
-    Admin only. Interval changes take effect on the next check cycle;
-    a flipped `enabled` flag reconciles the loop immediately (#1121).
+    Admin only. #4893: the change is saved, this worker acts on it at once,
+    and every other worker within one check cycle — each one's supervisor
+    reads the saved setting every cycle.
     """
     # #1121: `enabled` is the loop's on/off switch, but every MonitoringConfig
     # field has a default — so a body that omits `enabled` would deserialize to
@@ -650,24 +690,15 @@ async def update_monitoring_config(
     # interval tweak. Only treat `enabled` as authoritative when the client
     # explicitly sent it; otherwise preserve the persisted run-state.
     if "enabled" not in config.model_fields_set:
-        config = config.model_copy(update={"enabled": load_persisted_monitoring_config().enabled})
+        config = config.model_copy(
+            update={"enabled": monitoring_service.read_saved_config().enabled})
 
     # Save to settings
-    db.set_setting(_MONITORING_CONFIG_KEY, json.dumps(config.model_dump()))
+    db.set_setting(monitoring_service.MONITORING_CONFIG_KEY, json.dumps(config.model_dump()))
 
-    # Update running service config, then reconcile its run state to the
-    # `enabled` flag so it stays the single source of truth (#1121).
-    # Start/stop are done inline (awaited) rather than via background tasks so
-    # the runtime state matches the persisted flag before we return — a
-    # backgrounded start could otherwise run after a racing disable and leave
-    # the loop up against a persisted `enabled=False`. start()/stop() do not
-    # block (create_task / cancel-a-sleeping-task).
-    service = get_monitoring_service()
-    service.config = config
-    if config.enabled and not service.is_running:
-        await start_monitoring_service(config)
-    elif not config.enabled and service.is_running:
-        await stop_monitoring_service()
+    # #4893: the saved setting is the single source of truth (#1121), and every
+    # worker's supervisor follows it each cycle. This one acts now.
+    await monitoring_service.nudge_monitoring_service()
 
     return config
 
@@ -679,24 +710,19 @@ async def enable_monitoring(
     """
     Enable the monitoring service.
 
-    Admin only. Starts the periodic health check loop.
+    Admin only. Turns on the periodic health check on every worker.
     """
-    # #1121: persist enabled=True FIRST so the choice survives restarts even
-    # if the service is already running.
-    config = _persist_monitoring_enabled(True)
+    # #1121: save enabled=True so the choice survives restarts. #4893: every
+    # worker's supervisor reads it within one cycle; this one acts now. The
+    # status keys are kept for existing clients and now describe the saved
+    # setting, not this worker's loop.
+    already = _persist_monitoring_enabled(True)
+    await monitoring_service.nudge_monitoring_service()
 
-    service = get_monitoring_service()
-    if service.is_running:
-        service.config = config
-        return {"status": "already_running", "message": "Monitoring service is already running"}
-
-    # #1121: start inline (awaited), not via a background task. start() only
-    # creates the loop task, so it doesn't block — and doing it synchronously
-    # closes the enable→disable race where a backgrounded start would run after
-    # a racing disable and leave the loop up against persisted `enabled=False`.
-    await start_monitoring_service(config)
-
-    return {"status": "starting", "message": "Monitoring service is starting"}
+    if already:
+        return {"status": "already_running", "message": "Monitoring is already on"}
+    return {"status": "starting",
+            "message": "Monitoring is on; every backend worker starts checking within one check interval"}
 
 
 @router.post("/disable")
@@ -706,22 +732,18 @@ async def disable_monitoring(
     """
     Disable the monitoring service.
 
-    Admin only. Stops the periodic health check loop.
+    Admin only. Turns off the periodic health check on every worker.
     """
-    # #1121: persist enabled=False FIRST so a disabled fleet stays disabled
-    # across restarts even if the service wasn't running this process.
-    _persist_monitoring_enabled(False)
+    # #1121: save enabled=False so a disabled fleet stays disabled across
+    # restarts. #4893: every worker's supervisor — including one that is not
+    # the worker answering this request — stops probing within one cycle.
+    already = _persist_monitoring_enabled(False)
+    await monitoring_service.nudge_monitoring_service()
 
-    service = get_monitoring_service()
-    if not service.is_running:
-        return {"status": "already_stopped", "message": "Monitoring service is not running"}
-
-    # #1121: stop inline (awaited), mirroring enable — keeps the persisted flag
-    # and the runtime state reconciled before returning. stop() cancels a
-    # loop task that is normally parked in asyncio.sleep, so it returns promptly.
-    await stop_monitoring_service()
-
-    return {"status": "stopping", "message": "Monitoring service is stopping"}
+    if already:
+        return {"status": "already_stopped", "message": "Monitoring is already off"}
+    return {"status": "stopping",
+            "message": "Monitoring is off; every backend worker stops checking within one check interval"}
 
 
 # ============================================================================
