@@ -265,6 +265,67 @@
   - **MKT-005**: A failed build deletes only its own run-tagged droplet. Tokens and generated passwords stay out of argv.
   - **MKT-006** (AWS, trinity-enterprise#710): the same three rules hold for the AMI. The Packer build never submits. `packer/aws/scripts/boot-check.sh <ami-id> <tag>` creates a stack from `trinity.cfn.yaml`, proves `/setup` refuses a wrong instance ID and accepts the right one, checks the security group's rules, the `aws-marketplace` provenance and that containers cannot reach the metadata service while the host can, then deletes the stack and its key pair on every trappable exit. `packer/aws/scripts/mp-submit.sh <ami-id>` refuses an AMI without a pass record, sends a dry run unless `TRINITY_AWS_SUBMIT=apply`, and titles the version with the tag the boot check recorded. The checks common to both clouds live once, in `packer/digitalocean/scripts/boot-lib.sh`.
 
+### 8.14 Add-on Surface (ADDON-001)
+
+**Why.** Operators run companion services next to Trinity (security layers, policy gateways, cost guards). Each one
+today needs its own dashboard or a reverse-proxy CSS injection to show anything inside Trinity, and none of them can
+offer a settings form. Trinity should give an installed add-on one supported place in the UI — without running the
+add-on's code in the browser and without widening what the backend can reach.
+
+**Status:** In progress.
+
+**Requirements**
+
+1. **Registration by file.** An add-on is installed when a JSON manifest is present in the add-ons directory
+   (`TRINITY_ADDONS_DIR`, default `/etc/trinity/addons.d`, read-only bind mount). No directory or no manifest
+   means no add-on and no UI change. Trust root: whoever can write that host directory (the same person who can edit
+   the compose files). There is no API that registers an add-on.
+2. **Strict manifest.** `manifest_version` 1; `id` (`^[a-z][a-z0-9-]{1,31}$`), `name`, `version`,
+   `description`, `icon` (from a fixed set), `base_url`, optional `token_file`, `nav`, `panels`, `settings`,
+   `actions`. Unknown keys, wrong types, over-long strings and over-long lists are refused. A refused manifest is
+   not loaded and is listed to admins with the file name and the reason. Two manifests with the same `id`: the
+   first by file name loads, the second is refused. At most 20 manifests of at most 64 KiB each.
+3. **The add-on supplies data, Trinity draws it.** A panel is a list of blocks in the agent-canvas vocabulary
+   (`kpi`, `table`, `timeline`, `markdown`, `chart`, `diagram`, `json`), validated with the canvas block
+   model and rendered by the canvas block renderer. `html` and `image` are refused for add-ons (no markup and no
+   third-party fetches). No add-on JavaScript, CSS or iframe ever reaches the browser.
+4. **Settings from a declared schema.** `settings.schema` is a JSON-Schema subset (an object of `string`,
+   `boolean`, `integer` and `number` properties with `title`, `description`, `enum`, `minimum`, `maximum`,
+   `maxLength`, `default`, `readOnly`; `required`). Other keywords are refused at load. The UI renders the form
+   from it; the backend validates every write against it (unknown key, wrong type, out of range, read-only key:
+   422 naming the field) before forwarding.
+5. **Actions.** An add-on may declare named actions (`POST` to a declared path). An action marked `danger` must
+   declare `confirm_text`; the backend refuses it unless the request carries exactly that text, and the UI asks for
+   it to be typed.
+6. **Backend proxy, allowlisted.** The browser talks only to `/api/addons/...`; the backend calls the add-on. The
+   target is built only from the manifest: `base_url` must be `http://<single-label host>[:port]` (a Docker
+   service name: no dots, no IP literal, no `localhost`, not one of Trinity's own service names, no userinfo, path,
+   query or fragment), and the path is the declared `path` of the panel, settings or action named in the route —
+   nothing from the request is joined into the URL. At call time the host must resolve only to private addresses
+   (not loopback, link-local or public), and the request goes to the resolved address with the `Host` header set,
+   so a DNS answer cannot change between the check and the call. Redirects are not followed, the proxy ignores
+   `HTTP(S)_PROXY`, the timeout is 5 s, the response must be JSON and at most 1 MiB. An unreachable or misbehaving
+   add-on is a 502 that names the problem, never a crash of the page.
+7. **Admin-only.** Every `/api/addons` route is `require_admin` (so agent keys and connector keys are refused).
+   The Settings tab and the nav entry render only for a verified admin.
+8. **Audited.** Each settings write and each action is written to the platform audit log
+   (`configuration` / `addon_settings_change`, `addon_action`) with the add-on id, the keys written (never the
+   values) or the action id, and the add-on's answer status. The proxy sends the add-on `X-Trinity-Actor` (the
+   admin's username) so its own log can attribute the change, and `Authorization: Bearer <token>` read from
+   `token_file` (a file name inside the add-ons directory) when one is declared.
+9. **Placement.** Settings › Add-ons lists installed add-ons (and refused manifests) and holds each add-on's settings
+   form; the tab is hidden when nothing is installed. An add-on that declares `nav` also gets a top-level page
+   `/addons/<id>` (panels, actions, settings) and a nav link after the built-in links, which collapses into the
+   priority+ overflow first.
+10. **No schema change, no MCP tool.** Manifests are files and settings belong to the add-on, so there is no table.
+    The router declares `# mcp: none` — settings writes and actions are grants (human-only), and panel reads are UI
+    rendering of data the add-on already exposes on its own.
+
+**Out of scope (v1):** non-admin viewers, add-on push updates (panels refresh on a timer or on demand), add-ons on a
+remote host, add-on-provided icons or styles.
+
+Feature flow: [addon-surface.md](../feature-flows/addon-surface.md).
+
 ## 12. Platform Operations
 
 ### 12.1 Internal System Agent
