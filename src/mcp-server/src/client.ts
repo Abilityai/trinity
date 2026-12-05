@@ -3556,6 +3556,7 @@ export class TrinityClient {
       runtime_available?: boolean;
       last_check_at?: string;
       issues: string[];
+      reading_note?: string | null; // #4893: not an issue
       // trinity-enterprise#707: null when the agent has no git binding.
       sync?: FleetAgentSync | null;
     }>;
@@ -3586,6 +3587,7 @@ export class TrinityClient {
     stale_after_seconds?: number | null; // #3950
     monitoring_enabled?: boolean | null; // #4893
     monitoring_notice?: string | null; // #4893
+    reading_note?: string | null; // #4893: not an issue
     docker?: {
       agent_name: string;
       container_status: string;

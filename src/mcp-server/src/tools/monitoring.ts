@@ -48,7 +48,8 @@ export function createMonitoringTools(
         "`enabled` is the saved monitoring setting. While monitoring is on, a reading older than " +
         "stale_after_seconds (3x the check interval) reads unknown, and its first issue says how old it is " +
         "and what it last reported. While it is off, `monitoring_notice` says so and where an admin turns it " +
-        "on, stale_after_seconds is null, and each reading keeps its status, led by its age. " +
+        "on, stale_after_seconds is null, and each reading keeps its status, with its age in the agent's " +
+        "reading_note (information, not counted in issues). " +
         "Each agent carries a `sync` block — git sync health read from the platform's poller: " +
         "binding (agent/deployment), auto_sync_enabled, ahead/behind (origin on the agent's own branch), " +
         "dirty_files, last_successful_push_at, divergence_age_s, state (green/yellow/red/unknown), " +
@@ -84,6 +85,7 @@ export function createMonitoringTools(
               runtime_available?: boolean;
               last_check_at?: string;
               issues: string[];
+              reading_note?: string | null;
               sync?: FleetAgentSync | null;
             }) => ({
               name: a.name,
@@ -95,6 +97,8 @@ export function createMonitoringTools(
               // trinity-enterprise#707: the strings carry the red-sync
               // recommendation; `sync` is null for an agent with no git binding.
               issues: a.issues ?? [],
+              // #4893: the reading's age while monitoring is off; not an issue.
+              reading_note: a.reading_note ?? null,
               sync: a.sync ?? null,
             })),
             sync_summary: result.sync_summary ?? null,
@@ -165,7 +169,7 @@ export function createMonitoringTools(
         "monitoring_enabled is the saved monitoring setting. While monitoring is on, a stored reading " +
         "older than stale_after_seconds reads aggregate_status unknown, with an issue saying how old it is. " +
         "While it is off, monitoring_notice says so and where an admin turns it on, and the reading keeps " +
-        "its status, led by its age.",
+        "its status, with its age in reading_note (information, not counted in issues).",
       parameters: z.object({
         agent_name: z.string()
           .describe("Name of the agent to check health for"),
@@ -191,6 +195,7 @@ export function createMonitoringTools(
             // #4893: null from an older backend.
             monitoring_enabled: result.monitoring_enabled ?? null,
             monitoring_notice: result.monitoring_notice ?? null,
+            reading_note: result.reading_note ?? null,
             docker: result.docker ? {
               container_status: result.docker.container_status,
               cpu_percent: result.docker.cpu_percent,
