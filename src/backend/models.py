@@ -7069,10 +7069,99 @@ class AddonActionDecl(BaseModel):
         return self
 
 
-class AddonManifest(BaseModel):
-    """The manifest file an installed add-on drops into TRINITY_ADDONS_DIR."""
+# --- ADDON-002: manifest v2 -------------------------------------------------
+# Catalogues are append-only (docs/memory/feature-flows/addon-framework.md).
+# Which entries are wired, and which sites are security sites, is service
+# knowledge: services/addon_catalogue.py.
+ADDON_EVENT_TYPES = ("audit.recorded", "agent.started", "execution.finished", "ask.created", "attention.raised")
+ADDON_HOOK_SITES = ("agent.start", "channel.outbound", "execution.dispatch", "credentials.inject")
+ADDON_PLATFORM_CONTROLS = ("emergency_stop",)
+ADDON_MANIFEST_VERSIONS = (1, 2)
+ADDON_V2_FIELDS = ("trinity_version", "health", "events", "policy_hooks", "agent_tools",
+                   "agent_panels", "reports", "platform")
+ADDON_CAPABILITY_FIELDS = ("events", "policy_hooks", "agent_tools", "reports", "platform")
+ADDON_TOOL_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{1,47}$")
+_ADDON_VERSION_RANGE_RE = re.compile(r"^(?:(?:>=|<=|==|>|<)\d+\.\d+\.\d+)(?: (?:>=|<=|==|>|<)\d+\.\d+\.\d+){0,3}$")
+
+
+class AddonHealthDecl(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    manifest_version: Literal[1]
+    path: str
+    interval_seconds: int = Field(60, ge=15, le=3600)
+
+    @field_validator("path")
+    @classmethod
+    def _path(cls, v: str) -> str:
+        return _addon_path(v)
+
+
+class AddonEventsDecl(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    path: str
+    types: List[str] = Field(..., min_length=1, max_length=20)
+
+    @field_validator("path")
+    @classmethod
+    def _path(cls, v: str) -> str:
+        return _addon_path(v)
+
+    @field_validator("types")
+    @classmethod
+    def _types(cls, v: List[str]) -> List[str]:
+        unknown = [t for t in v if t not in ADDON_EVENT_TYPES]
+        if unknown:
+            raise ValueError(f"unknown event type(s) {unknown}; known: {list(ADDON_EVENT_TYPES)}")
+        if len(set(v)) != len(v):
+            raise ValueError("duplicate event types")
+        return v
+
+
+class AddonPolicyHookDecl(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    site: str
+    path: str
+    timeout_ms: int = Field(1500, ge=100, le=3000)
+    failure_mode: Literal["fail_closed", "fail_open"] = "fail_closed"
+
+    @field_validator("site")
+    @classmethod
+    def _site(cls, v: str) -> str:
+        if v not in ADDON_HOOK_SITES:
+            raise ValueError(f"unknown hook site {v!r}; known: {list(ADDON_HOOK_SITES)}")
+        return v
+
+    @field_validator("path")
+    @classmethod
+    def _path(cls, v: str) -> str:
+        return _addon_path(v)
+
+
+class AddonToolDecl(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(..., pattern=ADDON_TOOL_NAME_RE.pattern)
+    description: str = Field(..., min_length=1, max_length=500)
+    path: str
+    input_schema: AddonSettingsSchema
+
+    @field_validator("path")
+    @classmethod
+    def _path(cls, v: str) -> str:
+        return _addon_path(v)
+
+
+class AddonReportsDecl(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    publish: bool = False
+
+
+class AddonManifest(BaseModel):
+    """The manifest file an installed add-on drops into TRINITY_ADDONS_DIR.
+
+    Version 1 is ADDON-001 (UI only). Version 2 (ADDON-002) adds the declared
+    capabilities below; a v1 manifest carrying one of them is refused.
+    """
+    model_config = ConfigDict(extra="forbid")
+    manifest_version: int
     id: str = Field(..., pattern=ADDON_ID_RE.pattern)
     name: str = Field(..., min_length=1, max_length=40)
     version: str = Field(..., min_length=1, max_length=32, pattern=r"^[A-Za-z0-9.+_-]+$")
@@ -7084,6 +7173,36 @@ class AddonManifest(BaseModel):
     panels: List[AddonPanelDecl] = Field(default_factory=list, max_length=20)
     settings: Optional[AddonSettingsDecl] = None
     actions: List[AddonActionDecl] = Field(default_factory=list, max_length=20)
+    # ADDON-002 (manifest_version 2 only)
+    trinity_version: Optional[str] = Field(None, max_length=80)
+    health: Optional[AddonHealthDecl] = None
+    events: Optional[AddonEventsDecl] = None
+    policy_hooks: List[AddonPolicyHookDecl] = Field(default_factory=list, max_length=10)
+    agent_tools: List[AddonToolDecl] = Field(default_factory=list, max_length=20)
+    agent_panels: List[AddonPanelDecl] = Field(default_factory=list, max_length=10)
+    reports: Optional[AddonReportsDecl] = None
+    platform: List[Literal["emergency_stop"]] = Field(default_factory=list, max_length=1)
+
+    @field_validator("manifest_version", mode="before")
+    @classmethod
+    def _manifest_version(cls, v):
+        if isinstance(v, bool) or not isinstance(v, int):
+            raise ValueError("manifest_version must be 1 or 2")
+        if v > max(ADDON_MANIFEST_VERSIONS):
+            raise ValueError(f"manifest_version {v} is newer than this Trinity understands (1, 2)")
+        if v not in ADDON_MANIFEST_VERSIONS:
+            raise ValueError("manifest_version must be 1 or 2")
+        return v
+
+    @field_validator("trinity_version")
+    @classmethod
+    def _trinity_version(cls, v):
+        if v is not None and not _ADDON_VERSION_RANGE_RE.match(v.strip()):
+            raise ValueError(
+                "trinity_version must be space-separated comparators (>= > <= < ==) over "
+                "MAJOR.MINOR.PATCH, e.g. '>=1.0.0 <2.0.0'"
+            )
+        return v.strip() if v is not None else v
 
     @field_validator("base_url")
     @classmethod
@@ -7115,8 +7234,24 @@ class AddonManifest(BaseModel):
         return f"http://{host}" + (f":{port}" if port else "")
 
     @model_validator(mode="after")
+    def _v2_fields_need_v2(self):
+        if self.manifest_version < 2:
+            used = [f for f in ADDON_V2_FIELDS if f in self.model_fields_set]
+            if used:
+                raise ValueError(f"{', '.join(used)}: needs manifest_version 2")
+        return self
+
+    @model_validator(mode="after")
     def _unique_ids(self):
-        for label, items in (("panel", self.panels), ("action", self.actions)):
+        sites = [h.site for h in self.policy_hooks]
+        dupes = sorted({s for s in sites if sites.count(s) > 1})
+        if dupes:
+            raise ValueError(f"duplicate policy hook site(s): {dupes}")
+        tools = [t.name for t in self.agent_tools]
+        dupes = sorted({t for t in tools if tools.count(t) > 1})
+        if dupes:
+            raise ValueError(f"duplicate agent tool name(s): {dupes}")
+        for label, items in (("panel", self.panels), ("action", self.actions), ("agent panel", self.agent_panels)):
             ids = [i.id for i in items]
             dupes = sorted({i for i in ids if ids.count(i) > 1})
             if dupes:
@@ -7143,6 +7278,56 @@ class AddonActionSummary(BaseModel):
     confirm_text: Optional[str] = None
 
 
+class AddonHealthCheck(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    name: str = Field(..., min_length=1, max_length=60)
+    status: Literal["ok", "degraded", "down"]
+    message: Optional[str] = Field(None, max_length=300)
+
+
+class AddonCompliance(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    status: Literal["pass", "fail", "unknown"]
+    summary: Optional[str] = Field(None, max_length=300)
+
+
+class AddonHealth(BaseModel):
+    """An add-on's health answer, validated (ADDON-002 §a/§g)."""
+    model_config = ConfigDict(extra="ignore")
+    status: Literal["ok", "degraded", "down"]
+    message: Optional[str] = Field(None, max_length=300)
+    checks: List[AddonHealthCheck] = Field(default_factory=list, max_length=20)
+    compliance: Optional[AddonCompliance] = None
+    checked_at: Optional[str] = None
+
+
+class AddonHookSummary(BaseModel):
+    site: str
+    timeout_ms: int
+    declared_failure_mode: str
+    effective_failure_mode: str
+    security: bool
+    wired: bool
+
+
+class AddonEventTypeSummary(BaseModel):
+    type: str
+    wired: bool
+
+
+class AddonEventsSummary(BaseModel):
+    types: List[AddonEventTypeSummary] = Field(default_factory=list)
+    delivered: int = 0
+    failed: int = 0
+    dropped: int = 0
+    last_error: Optional[str] = None
+
+
+class AddonToolSummary(BaseModel):
+    name: str
+    description: str
+
+
 class AddonSummary(BaseModel):
     """What the UI may know about an add-on. No base_url, never the token."""
     id: str
@@ -7154,6 +7339,30 @@ class AddonSummary(BaseModel):
     panels: List[AddonPanelSummary] = Field(default_factory=list)
     has_settings: bool = False
     actions: List[AddonActionSummary] = Field(default_factory=list)
+    # ADDON-002
+    manifest_version: int = 1
+    state: str = "enabled"
+    state_reason: Optional[str] = None
+    trinity_version: Optional[str] = None
+    capabilities: List[str] = Field(default_factory=list)
+    scopes: List[str] = Field(default_factory=list)
+    policy_hooks: List[AddonHookSummary] = Field(default_factory=list)
+    events: Optional[AddonEventsSummary] = None
+    agent_tools: List[AddonToolSummary] = Field(default_factory=list)
+    agent_panels: List[AddonPanelSummary] = Field(default_factory=list)
+    has_health: bool = False
+    health: Optional[AddonHealth] = None
+
+
+class AddonStateWrite(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool
+    hook_failure_modes: Optional[Dict[str, Literal["fail_closed", "fail_open"]]] = Field(None, max_length=10)
+
+
+class AddonWhoami(BaseModel):
+    id: str
+    scopes: List[str] = Field(default_factory=list)
 
 
 class AddonListResponse(BaseModel):

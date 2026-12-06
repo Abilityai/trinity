@@ -294,8 +294,16 @@ def read_token(loaded: LoadedAddon) -> Optional[str]:
 
 
 async def _call(loaded: LoadedAddon, method: str, path: str, actor: str,
-                body: Optional[dict] = None) -> Tuple[int, Any]:
-    """One request to the add-on. Returns (status, parsed JSON)."""
+                body: Optional[dict] = None, *, timeout: Optional[float] = None,
+                extra_headers: Optional[Dict[str, str]] = None,
+                content: Optional[bytes] = None) -> Tuple[int, Any]:
+    """One request to the add-on. Returns (status, parsed JSON).
+
+    ADDON-002 callers (health, events, hooks, tools) pass a shorter `timeout`
+    and their own headers; `content` sends exact bytes (a signed event body)
+    instead of `body`. The URL is still built from the manifest only.
+    """
+    timeout = REQUEST_TIMEOUT_SECONDS if timeout is None else min(timeout, REQUEST_TIMEOUT_SECONDS)
     m = loaded.manifest
     url = httpx.URL(m.base_url)
     host, port = url.host, url.port or 80
@@ -318,15 +326,22 @@ async def _call(loaded: LoadedAddon, method: str, path: str, actor: str,
     token = read_token(loaded)
     if token:
         headers["Authorization"] = f"Bearer {token}"
+    for name, value in (extra_headers or {}).items():
+        if name.lower() in ("host", "authorization", "x-trinity-addon"):
+            continue  # never overridable by a caller
+        headers[name] = value
+    if content is not None:
+        headers["Content-Type"] = "application/json"
 
     try:
         async with httpx.AsyncClient(
-            timeout=REQUEST_TIMEOUT_SECONDS,
+            timeout=timeout,
             follow_redirects=False,
             trust_env=False,
             transport=_transport(),
         ) as client:
-            async with client.stream(method, f"http://{ip_host}:{port}{path}", headers=headers, json=body) as resp:
+            kwargs = {"content": content} if content is not None else {"json": body}
+            async with client.stream(method, f"http://{ip_host}:{port}{path}", headers=headers, **kwargs) as resp:
                 chunks, size = [], 0
                 async for chunk in resp.aiter_bytes():
                     size += len(chunk)
@@ -338,7 +353,7 @@ async def _call(loaded: LoadedAddon, method: str, path: str, actor: str,
     except AddonError:
         raise
     except httpx.TimeoutException:
-        raise AddonError(502, f"the add-on did not answer within {REQUEST_TIMEOUT_SECONDS:g} s")
+        raise AddonError(502, f"the add-on did not answer within {timeout:g} s")
     except httpx.HTTPError as exc:
         raise AddonError(502, f"cannot reach the add-on ({type(exc).__name__})")
 
