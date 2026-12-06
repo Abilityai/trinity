@@ -790,6 +790,7 @@ ROUTE_TIERS = {
     # ruled open, on purpose
     ("routers/agents.py", "start_agent_endpoint"): "accessor (ruling: chat does not auto-start a stopped agent)",
     ("routers/agents.py", "stop_agent_endpoint"): "accessor (ruling: stays open to share holders)",
+    ("routers/agents.py", "restart_agent_endpoint"): "accessor (stop then start: the tier of start and stop)",
     ("routers/chat.py", "get_agent_model"): "accessor (the model is not a secret)",
     ("routers/agents.py", "reset_circuit_breaker_endpoint"): "admin (require_admin — already ruled)",
     ("routers/agents.py", "clear_agent_queue"): "owner (OwnedAgentByName — already ruled)",

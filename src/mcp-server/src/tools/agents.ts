@@ -690,6 +690,41 @@ export function createAgentTools(
     },
 
     // ========================================================================
+    // restart_agent - Restart an agent onto the current base image
+    // ========================================================================
+    restartAgent: {
+      name: "restart_agent",
+      description:
+        "Restart an agent onto the current agent base image: stop, then a full start (a restart replaces the " +
+        "container; /home/developer is kept, anything installed elsewhere is lost). dry_run=true only reads: " +
+        "container status, image state (match = current, drift = an older image than its tag resolves to, unknown), " +
+        "running and queued executions, and the container's changes outside /home/developer. only_if_stale refuses " +
+        "(not_stale) unless the image drifted; if_idle refuses (agent_busy) while executions run or wait. Restarting " +
+        "yourself is scheduled after the answer. WHO MAY CALL: a person with access to the agent, or an agent key " +
+        "holding the agents.restart permission, on itself or an agent it holds a permission edge to. Never the system " +
+        "agent or an ephemeral agent.",
+      parameters: z.object({
+        name: z.string().describe("The agent to restart"),
+        dry_run: z.boolean().optional().describe("Only read the agent; restart nothing"),
+        only_if_stale: z.boolean().optional().describe("Refuse unless the agent runs an older image than its tag resolves to"),
+        if_idle: z.boolean().optional().describe("Refuse while the agent has running or queued executions"),
+      }),
+      execute: async (
+        { name, dry_run, only_if_stale, if_idle }:
+          { name: string; dry_run?: boolean; only_if_stale?: boolean; if_idle?: boolean },
+        context?: { session?: McpAuthContext }
+      ) => {
+        const apiClient = getClient(context?.session);
+        const result = await apiClient.restartAgent(name, {
+          dry_run: dry_run ?? false,
+          only_if_stale: only_if_stale ?? false,
+          if_idle: if_idle ?? false,
+        });
+        return JSON.stringify(result, null, 2);
+      },
+    },
+
+    // ========================================================================
     // list_templates - List available agent templates
     // ========================================================================
     listTemplates: {

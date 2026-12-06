@@ -647,6 +647,12 @@
   "path": "/api/agents/{agent_name}/circuit-breaker/reset",
   "tier": "owner"
  },
+ "agents.py::restart_agent_endpoint": {
+  "method": "POST",
+  "path": "/api/agents/{agent_name}/restart",
+  "reason": "stop then start, the tier of start and stop (ent#875); an agent key also needs agents.restart and an edge",
+  "tier": "accessor"
+ },
  "agents.py::send_voice_reply_endpoint": {
   "method": "POST",
   "path": "/api/agents/{agent_name}/voice-reply",

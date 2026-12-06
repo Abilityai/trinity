@@ -2096,6 +2096,21 @@ def agent_may_reach(current_user, target_agent: str, *, manage: bool = False) ->
     return _capability_admitted(current_user, target_agent)
 
 
+def agent_edge_reach(current_user, target_agent: str) -> bool:
+    """`agent_may_reach`'s access tier WITHOUT the per-request capability
+    admission: itself, an `agent_permissions` edge target, an agent it spawned.
+
+    A capability fence admits its holder to every agent its owner owns for the
+    rest of the request (`_admit_capability_reach`). A route whose capability is
+    meant to stop at the edges (`agents.restart`: "an agent it may call") checks
+    this instead, so the grant never widens reach. True for any non-agent
+    principal, like `agent_may_reach`."""
+    agent = agent_principal_name(current_user)
+    if agent is None or target_agent == agent:
+        return True
+    return _has_edge(agent, target_agent) or _spawned_by_caller(agent, target_agent)
+
+
 def _capability_admitted(current_user, target_agent: str) -> bool:
     """Whether a capability fence admitted this principal to `target_agent` on
     the current request. Anything but the private set fails closed."""
@@ -2779,6 +2794,13 @@ _CAPABILITY_REFUSALS = {
         "ephemeral helper does not). Even with it, an agent reaches only agents "
         "its owner owns, deletes only agents it spawned, and cannot change its "
         "own read-only mode or guardrails." + _ask_for_it("agents.manage"),
+    ),
+    "agents.restart": (
+        "agent_restart_not_permitted",
+        "This agent does not hold the agent-restart permission, which restarting an "
+        "agent onto the current base image requires \u2014 its own container included. "
+        "Even with it, an agent restarts only itself and agents it holds a permission "
+        "edge to, never the system agent." + _ask_for_it("agents.restart"),
     ),
     "projects.manage": (
         "project_management_not_permitted",

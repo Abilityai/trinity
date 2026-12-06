@@ -376,6 +376,7 @@ export const TOOL_ACCESS_POLICY: Readonly<Record<string, ToolAccessPolicy>> = {
   recover_agent: { kind: "baselined", owner: KEY_ADMIN_ONLY },
   start_agent: { kind: "enforce", param: "name" },
   stop_agent: { kind: "enforce", param: "name" },
+  restart_agent: { kind: "enforce", param: "name" },
   list_templates: { kind: "none", why: "no agent target" },
   get_credential_status: { kind: "enforce", param: "name" },
   inject_credentials: { kind: "baselined", owner: PERSON_ONLY },
