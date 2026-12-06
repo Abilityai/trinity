@@ -73,6 +73,15 @@
                     : 'Tracks a branch — picks up every new commit on sync'"
                 >{{ s.ref_type === 'tag' ? 'pinned' : 'branch' }} · {{ s.ref }}</span>
                 <span v-if="!s.enabled" class="px-1.5 py-0.5 rounded text-xs bg-gray-200 dark:bg-gray-600 text-gray-600 dark:text-gray-300">disabled</span>
+                <!-- §21.1.7: the source clones with its own credential, not the
+                     platform token. The credential itself is never shown. -->
+                <BaseBadge
+                  v-if="s.has_credential"
+                  size="sm"
+                  variant="info"
+                  :data-testid="`skill-source-credential-badge-${s.id}`"
+                  title="Clones with its own token instead of the platform token"
+                >own credential</BaseBadge>
               </div>
               <!-- ent#334: the backend now strips userinfo at the emitter, so
                    this is defence-in-depth, not the control. Kept because the
@@ -112,6 +121,14 @@
                 :disabled="store.busyId === s.id"
                 class="px-2 py-1 text-xs border border-gray-300 dark:border-gray-600 rounded text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-600 disabled:opacity-50"
               >{{ s.enabled ? 'Disable' : 'Enable' }}</button>
+              <BaseButton
+                variant="secondary"
+                size="sm"
+                :disabled="store.busyId === s.id"
+                :aria-expanded="credentialFor === s.id ? 'true' : 'false'"
+                :data-testid="`skill-source-credential-toggle-${s.id}`"
+                @click="toggleCredential(s)"
+              >Credential</BaseButton>
               <button
                 @click="confirmRemove(s)"
                 :disabled="store.busyId === s.id"
@@ -119,8 +136,63 @@
               >Remove</button>
             </div>
           </div>
+          <!-- Per-source credential editor (§21.1.7). Write-only: it opens
+               empty whether or not one is set, and saving replaces it. -->
+          <div
+            v-if="credentialFor === s.id"
+            class="mt-3 space-y-3"
+            :data-testid="`skill-source-credential-editor-${s.id}`"
+          >
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <BaseInput
+                v-model="credentialForm.token"
+                type="password"
+                autocomplete="off"
+                spellcheck="false"
+                label="Access token"
+                :placeholder="s.has_credential ? 'Set — enter a new token to replace it' : 'Project access token or deploy token'"
+                data-testid="skill-source-credential-token"
+              />
+              <BaseInput
+                v-model="credentialForm.username"
+                autocomplete="off"
+                spellcheck="false"
+                label="Username (optional)"
+                :placeholder="defaultUsername(s.url)"
+                help="Only a deploy token needs this: use the username GitLab generated for it."
+                data-testid="skill-source-credential-username"
+              />
+            </div>
+            <InlineError v-if="credentialError" :message="credentialError" />
+            <div class="flex flex-wrap justify-end gap-2">
+              <BaseButton
+                v-if="s.has_credential"
+                variant="danger"
+                size="sm"
+                :disabled="store.busyId === s.id"
+                data-testid="skill-source-credential-clear"
+                @click="clearPending = s"
+              >Remove credential</BaseButton>
+              <BaseButton variant="ghost" size="sm" @click="closeCredential">Cancel</BaseButton>
+              <BaseButton
+                size="sm"
+                :disabled="!credentialForm.token.trim() || store.busyId === s.id"
+                data-testid="skill-source-credential-save"
+                @click="saveCredential(s)"
+              >Save credential</BaseButton>
+            </div>
+          </div>
         </li>
       </ul>
+      <ConfirmDialog
+        :visible="!!clearPending"
+        title="Remove this source's credential?"
+        :message="clearPending ? `'${clearPending.name}' will clone with the platform token for its host, or anonymously when there is none. The removed token cannot be shown again; you would have to paste it again to restore it.` : ''"
+        confirm-text="Remove credential"
+        @confirm="confirmClearCredential"
+        @cancel="clearPending = null"
+        @update:visible="v => { if (!v) clearPending = null }"
+      />
 
       <!-- Add a source -->
       <div class="pt-2 border-t border-gray-200 dark:border-gray-700">
@@ -138,7 +210,7 @@
             </div>
             <div>
               <label class="block text-xs font-medium text-gray-700 dark:text-gray-300">Repository URL</label>
-              <input v-model="form.url" placeholder="github.com/owner/repo" :class="inputClass" />
+              <input v-model="form.url" placeholder="github.com/owner/repo or https://gitlab.com/group/project" :class="inputClass" />
             </div>
             <div>
               <label class="block text-xs font-medium text-gray-700 dark:text-gray-300">Track</label>
@@ -153,10 +225,32 @@
               </label>
               <input v-model="form.ref" :placeholder="form.ref_type === 'tag' ? 'v1.0.0' : 'main'" :class="inputClass" />
             </div>
+            <BaseInput
+              v-model="form.credential_token"
+              type="password"
+              autocomplete="off"
+              spellcheck="false"
+              label="Access token (optional)"
+              placeholder="Only if this repository needs its own token"
+              data-testid="skill-source-add-token"
+            />
+            <BaseInput
+              v-model="form.credential_username"
+              autocomplete="off"
+              spellcheck="false"
+              label="Token username (optional)"
+              :placeholder="defaultUsername(form.url)"
+              help="Only a deploy token needs this."
+              data-testid="skill-source-add-username"
+            />
           </div>
           <p class="text-xs text-gray-500 dark:text-gray-400">
             Pin to a tag when you don't fully control who can merge to the repository — skills can
             carry executable scripts, and a branch is picked up automatically on every sync.
+            A private repository clones with its own access token when you give it one (a
+            project access token or deploy token that can read only this repository), else with
+            the platform GitHub token (github.com) or GitLab token (gitlab.com) from Settings →
+            Integrations. A saved token is never shown again.
           </p>
           <div class="flex justify-end gap-2">
             <button @click="cancelAdd" class="px-3 py-1.5 text-sm text-gray-600 dark:text-gray-300 hover:underline">Cancel</button>
@@ -176,6 +270,11 @@
 import { ref, computed, onMounted } from 'vue'
 import { useSkillSourcesStore } from '../stores/skillSources'
 import { stripUserinfo } from './skills/contract'
+import BaseBadge from './base/BaseBadge.vue'
+import BaseButton from './base/BaseButton.vue'
+import BaseInput from './base/BaseInput.vue'
+import ConfirmDialog from './ConfirmDialog.vue'
+import InlineError from './InlineError.vue'
 
 const store = useSkillSourcesStore()
 const adding = ref(false)
@@ -185,7 +284,9 @@ const inputClass =
   'placeholder-gray-400 focus:outline-none focus:ring-action-primary-500 focus:border-action-primary-500 ' +
   'dark:bg-gray-700 dark:text-white text-sm'
 
-const blank = () => ({ name: '', url: '', ref: 'main', ref_type: 'branch' })
+const blank = () => ({
+  name: '', url: '', ref: 'main', ref_type: 'branch', credential_token: '', credential_username: '',
+})
 const form = ref(blank())
 
 const canSubmit = computed(() =>
@@ -219,13 +320,69 @@ function cancelAdd () {
   store.error = null
 }
 
+// The username a token pairs with when none is given (mirrors the backend's
+// per-host default); shown as the placeholder so an empty field reads right.
+function defaultUsername (url) {
+  return /^(https?:\/\/)?gitlab\.com\//i.test((url || '').trim()) ? 'oauth2' : 'x-access-token'
+}
+
+// --- per-source credential (§21.1.7) ---
+const credentialFor = ref(null)
+const credentialForm = ref({ token: '', username: '' })
+const credentialError = ref('')
+const clearPending = ref(null)
+
+function closeCredential () {
+  credentialFor.value = null
+  credentialForm.value = { token: '', username: '' }
+  credentialError.value = ''
+}
+
+function toggleCredential (s) {
+  if (credentialFor.value === s.id) return closeCredential()
+  closeCredential()
+  credentialFor.value = s.id
+}
+
+async function saveCredential (s) {
+  credentialError.value = ''
+  const ok = await store.setCredential(s.id, {
+    token: credentialForm.value.token.trim(),
+    username: credentialForm.value.username.trim(),
+  })
+  if (ok) closeCredential()
+  else credentialError.value = errorText(store.error, 'Could not save the credential')
+}
+
+async function confirmClearCredential () {
+  const s = clearPending.value
+  clearPending.value = null
+  if (!s) return
+  const ok = await store.clearCredential(s.id)
+  if (ok) closeCredential()
+  else credentialError.value = errorText(store.error, 'Could not remove the credential')
+}
+
+// A 422 detail is a list of {loc, msg}; the backend never echoes the value.
+function errorText (detail, fallback) {
+  if (Array.isArray(detail)) return detail.map(d => d.msg).join('; ') || fallback
+  return typeof detail === 'string' && detail ? detail : fallback
+}
+
 async function submit () {
-  const ok = await store.create({
+  const payload = {
     name: form.value.name.trim(),
     url: form.value.url.trim(),
     ref: form.value.ref.trim(),
     ref_type: form.value.ref_type,
-  })
+  }
+  const token = form.value.credential_token.trim()
+  if (token) {
+    payload.credential_token = token
+    const username = form.value.credential_username.trim()
+    if (username) payload.credential_username = username
+  }
+  const ok = await store.create(payload)
   // Only collapse on success — on failure the form stays filled so the admin
   // can correct the URL rather than retype it.
   if (ok) cancelAdd()

@@ -3294,6 +3294,9 @@ class DatabaseManager:
     def delete_skill_source(self, source_id: str):
         return self._skill_sources_ops.delete_source(source_id)
 
+    def get_skill_source_credential(self, source_id: str):
+        return self._skill_sources_ops.get_source_credential(source_id)
+
     def record_skill_source_sync(self, source_id: str, **kwargs):
         return self._skill_sources_ops.record_sync(source_id, **kwargs)
 

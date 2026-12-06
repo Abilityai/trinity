@@ -1042,6 +1042,10 @@
                      Projects may read with the platform token above. -->
                 <ProjectsGithubReadOwnersSetting v-if="enterpriseStore.isEntitled('projects')" />
 
+                <!-- The GitLab token beside the GitHub PAT: clone auth for
+                     skills-library sources on gitlab.com only. -->
+                <PlatformKeyField provider="gitlab" class="mt-6" />
+
                 <!-- ent#582: the email-provider and Gemini keys — the same field
                      the first-run flow uses, so a key set there is managed here. -->
                 <PlatformKeyField provider="resend" class="mt-6" />

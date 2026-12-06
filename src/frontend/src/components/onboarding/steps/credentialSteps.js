@@ -162,6 +162,24 @@ export const KEY_PROVIDERS = {
     providerLabel: 'Create a key',
     docsUrl: `${DOCS_PAGE}#gemini`,
   },
+  // Settings only — not a first-run key (KEY_ORDER below leaves it out).
+  gitlab: {
+    id: 'gitlab',
+    title: 'GitLab token (skills library)',
+    label: 'GitLab access token',
+    placeholder: 'glpat-…',
+    enables:
+      'Lets the skills library sync private repositories on gitlab.com. Sent to gitlab.com only, never given to agents.',
+    skipConsequence: 'Without it, only public gitlab.com skills repositories sync.',
+    providerUrl: 'https://gitlab.com/-/user_settings/personal_access_tokens?scopes=read_repository&name=Trinity',
+    providerLabel: 'Create a token',
+    docsUrl: `${DOCS_PAGE}#gitlab-token`,
+    // GitLab has no scope-free endpoint a read_repository token may call, so
+    // there is no live check: the next sync of a gitlab.com source is the test.
+    liveCheck: false,
+    savedWarning:
+      'Saved without a live check — sync a gitlab.com source in Skills Library to confirm the token can read it.',
+  },
 }
 
 export const KEY_ORDER = ['github', 'resend', 'gemini']
@@ -183,6 +201,14 @@ export function keyFormatError(provider, raw) {
   }
   if (provider === 'resend' && !v.startsWith('re_')) {
     return "That doesn't look like a Resend API key. Resend keys start with re_ — create one at resend.com/api-keys."
+  }
+  // Mirrors the backend's platform_keys_service.gitlab_token_error: GitLab has
+  // several token families, so only what can never work is refused here.
+  if (provider === 'gitlab' && (v.length < 8 || v.length > 512 || !/^[\x21-\x7e]+$/.test(v))) {
+    return (
+      "That doesn't look like a GitLab access token — it has no spaces and usually starts with glpat-. " +
+      'Create one at gitlab.com → Edit profile → Access tokens with the read_repository scope.'
+    )
   }
   if (provider === 'gemini' && !(v.startsWith('AIza') || v.startsWith('AQ.'))) {
     return (
