@@ -90,9 +90,68 @@ describe('Settings › Add-ons (ADDON-002)', () => {
     expect(api.put).not.toHaveBeenCalled()
     document.querySelector('[data-testid="addon-approve-confirm"]').click()
     await flushPromises()
-    expect(api.put).toHaveBeenCalledWith('/api/addons/guard/state', { enabled: true })
+    // A new approval observes every hook unless the admin chooses enforce.
+    expect(api.put).toHaveBeenCalledWith('/api/addons/guard/state', { enabled: true, hook_modes: { 'agent.start': 'observe' } })
     expect(w.find('[data-testid="addon-state-guard"]').text()).toBe('Enabled')
     expect(w.text()).toContain('Open page')
+  })
+
+  it('the approval dialog offers enforce per hook, off by default', async () => {
+    api.get.mockResolvedValue({ data: { addons: [GUARD], errors: [] } })
+    api.put.mockResolvedValue({ data: { ...GUARD, state: 'enabled', state_reason: null } })
+    const w = mountPanel()
+    await flushPromises()
+    await w.find('[data-testid="addon-toggle-guard"]').trigger('click')
+    await flushPromises()
+    const sw = document.querySelector('[data-testid="addon-approve-mode-agent.start"]')
+    expect(sw.getAttribute('aria-checked')).toBe('false')
+    sw.click()
+    await flushPromises()
+    document.querySelector('[data-testid="addon-approve-confirm"]').click()
+    await flushPromises()
+    expect(api.put).toHaveBeenCalledWith('/api/addons/guard/state', { enabled: true, hook_modes: { 'agent.start': 'enforce' } })
+  })
+
+  it('an enabled hook shows its mode and observed refusals; enforcing is an explicit, confirmed re-approval', async () => {
+    const enabled = {
+      ...GUARD,
+      state: 'enabled',
+      state_reason: null,
+      policy_hooks: [{ ...GUARD.policy_hooks[0], mode: 'observe', failure_mode_override: 'fail_open',
+        observed: { would_deny: 1, errors: 0, last_reason: 'image not in a profile', last_agent: 'a1', last_at: null } }],
+    }
+    api.get.mockResolvedValue({ data: { addons: [enabled], errors: [] } })
+    api.put.mockResolvedValue({ data: { ...enabled, policy_hooks: [{ ...enabled.policy_hooks[0], mode: 'enforce' }] } })
+    const w = mountPanel()
+    await flushPromises()
+    await w.find('[data-testid="addon-details-toggle-guard"]').trigger('click')
+    const row = w.find('[data-testid="addon-hook-guard-agent.start"]')
+    expect(row.text()).toContain('Observe')
+    expect(w.find('[data-testid="addon-hook-observed-guard-agent.start"]').text()).toContain('Would have refused 1')
+    await w.find('[data-testid="addon-hook-mode-guard-agent.start"]').trigger('click')
+    await flushPromises()
+    expect(api.put).not.toHaveBeenCalled()
+    expect(document.querySelector('[data-testid="addon-mode-modal"]').textContent).toContain('refuse')
+    document.querySelector('[data-testid="addon-mode-confirm"]').click()
+    await flushPromises()
+    expect(api.put).toHaveBeenCalledWith('/api/addons/guard/state', {
+      enabled: true,
+      hook_modes: { 'agent.start': 'enforce' },
+      hook_failure_modes: { 'agent.start': 'fail_open' },
+    })
+    expect(w.find('[data-testid="addon-hook-guard-agent.start"]').text()).toContain('Enforce')
+  })
+
+  it('moving back to observe needs no confirmation', async () => {
+    const enforced = { ...GUARD, state: 'enabled', state_reason: null, policy_hooks: [{ ...GUARD.policy_hooks[0], mode: 'enforce', failure_mode_override: null }] }
+    api.get.mockResolvedValue({ data: { addons: [enforced], errors: [] } })
+    api.put.mockResolvedValue({ data: { ...enforced, policy_hooks: [{ ...enforced.policy_hooks[0], mode: 'observe' }] } })
+    const w = mountPanel()
+    await flushPromises()
+    await w.find('[data-testid="addon-details-toggle-guard"]').trigger('click')
+    await w.find('[data-testid="addon-hook-mode-guard-agent.start"]').trigger('click')
+    await flushPromises()
+    expect(api.put).toHaveBeenCalledWith('/api/addons/guard/state', { enabled: true, hook_modes: { 'agent.start': 'observe' } })
   })
 
   it('a refused state write is shown on the row', async () => {

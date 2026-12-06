@@ -79,9 +79,11 @@ async def put_addon_state(addon_id: str, body: AddonStateWrite, current_user: Us
     """Enable (approve the declared capabilities) or disable an add-on. Audited."""
     loaded = _addon(addon_id)
     status = 500
+    entry: dict = {}
     try:
-        addon_registry_state.set_state(loaded, enabled=body.enabled, actor=current_user.username,
-                                       hook_failure_modes=body.hook_failure_modes)
+        entry = addon_registry_state.set_state(loaded, enabled=body.enabled, actor=current_user.username,
+                                               hook_failure_modes=body.hook_failure_modes,
+                                               hook_modes=body.hook_modes)
         status = 200
     except addon_service.AddonError as exc:
         status = exc.status_code
@@ -100,6 +102,9 @@ async def put_addon_state(addon_id: str, body: AddonStateWrite, current_user: Us
                 "fingerprint": addon_registry_state.fingerprint(loaded.manifest),
                 "capabilities": addon_registry_state.capabilities(loaded.manifest),
                 "hook_failure_modes": body.hook_failure_modes or {},
+                # The modes as stored (a site left out is observe) and what the grant binds.
+                "hook_modes": entry.get("hook_modes", body.hook_modes or {}),
+                "grant_fingerprint": entry.get("fingerprint"),
                 "status": status,
             },
         )

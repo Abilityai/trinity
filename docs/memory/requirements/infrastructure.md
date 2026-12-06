@@ -362,7 +362,10 @@ Docker wrappers or shared admin keys.
    `credentials.inject` are contract-only and the dispatcher answers `no_hook_site` for them. Each hook declares a
    timeout (≤ 3 s) and a failure mode; security sites default to fail-closed unless an admin explicitly sets
    fail-open. Decisions are `allow` / `deny` / `annotate` (no mutation); the first deny wins. Denies, failures,
-   annotations and every `agent.start` decision are audited.
+   annotations and every `agent.start` decision are audited. Each hook runs in a mode the admin picks at approval:
+   `observe` (the default for a new approval) records the decision and an annotation in the audit log and the UI,
+   never blocks, and treats timeouts and errors as allow; `enforce` is an explicit admin choice. The modes are part
+   of the approval fingerprint, so a change needs re-approval, and Settings › Add-ons shows them with a toggle.
 8. **Agent tools.** An add-on may declare tools; an agent principal lists and calls them through
    `/api/addon-tools` and the MCP tools `list_addon_tools` / `call_addon_tool`. Arguments are validated against
    the declared schema; the add-on receives the verified agent name; the agent's tool access profile applies; every

@@ -9,9 +9,16 @@ annotate at named sites before something happens.
 * A hook that errors, times out or answers something invalid takes its
   effective failure mode (`addon_registry_state.effective_failure_mode`:
   admin override, else fail-closed on a security site, else the manifest's).
+* Each hook runs in the mode the admin approved
+  (`addon_registry_state.hook_mode`, observe unless enforce was chosen). An
+  **observe** hook never blocks: a deny, error or timeout is allowed, recorded
+  in the audit row (`mode: observe, enforced: false`), returned on the
+  decision (`observed`, plus a `<addon>.observed` annotation) and counted
+  for Settings › Add-ons (`observed_stats`, per backend process).
 * Decisions carry no mutation: an add-on can refuse, never rewrite.
 * Audit: every deny, failure and annotate, plus every allow on `agent.start`
-  (low volume, high value); other allows are not audited.
+  (low volume, high value); other allows are not audited. Each row carries
+  the hook's `mode`; a deny or failure also says whether it was `enforced`.
 """
 
 from __future__ import annotations
@@ -20,6 +27,7 @@ import asyncio
 import logging
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from services import addon_catalogue, addon_registry_state, addon_service
@@ -39,6 +47,33 @@ class Decision:
     addon_id: Optional[str] = None
     reason: Optional[str] = None
     annotations: Dict[str, str] = field(default_factory=dict)
+    # Observe-mode hooks that would have refused: {addon, decision, reason}.
+    observed: List[Dict[str, Any]] = field(default_factory=list)
+
+
+# (addon id, site) -> counters of what observe-mode hooks would have refused.
+_observed: Dict[tuple, Dict[str, Any]] = {}
+
+
+def reset_observed() -> None:
+    _observed.clear()
+
+
+def observed_stats(addon_id: str, site: str) -> Dict[str, Any]:
+    s = _observed.get((addon_id, site)) or {}
+    return {"would_deny": s.get("would_deny", 0), "errors": s.get("errors", 0),
+            "last_reason": s.get("last_reason"), "last_agent": s.get("last_agent"),
+            "last_at": s.get("last_at")}
+
+
+def _count_observed(addon_id: str, site: str, kind: str, reason: Optional[str],
+                    subject: Dict[str, Any]) -> None:
+    s = _observed.setdefault((addon_id, site), {})
+    s[kind] = s.get(kind, 0) + 1
+    s["last_reason"] = (reason or "")[:300] or None
+    agent = subject.get("agent_name")
+    s["last_agent"] = str(agent)[:120] if agent else None
+    s["last_at"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def _subscribers(site: str) -> List[LoadedAddon]:
@@ -90,6 +125,7 @@ async def evaluate(site: str, subject: Dict[str, Any]) -> Decision:
     if not subs:
         return Decision(outcome="allow")
     annotations: Dict[str, str] = {}
+    observed: List[Dict[str, Any]] = []
     for loaded in subs:
         hook = next(h for h in loaded.manifest.policy_hooks if h.site == site)
         request = {"version": REQUEST_VERSION, "site": site, "request_id": str(uuid.uuid4()), "subject": subject}
@@ -113,23 +149,40 @@ async def evaluate(site: str, subject: Dict[str, Any]) -> Decision:
         except Exception as exc:  # noqa: BLE001 — a broken hook is a failure, never a crash
             error = type(exc).__name__
 
+        addon_id = loaded.manifest.id
+        mode = addon_registry_state.hook_mode(loaded, site)
+        enforce = mode == "enforce"
+
         if answer is None:
-            mode = addon_registry_state.effective_failure_mode(loaded, site)
-            await _audit(loaded, site, subject, {"decision": "error", "reason": error, "failure_mode": mode})
-            if mode == "fail_closed":
-                return Decision(outcome="deny", addon_id=loaded.manifest.id,
-                                reason=f"add-on {loaded.manifest.id} did not give a decision ({error}); "
-                                       "its hook fails closed")
+            failure_mode = addon_registry_state.effective_failure_mode(loaded, site)
+            blocks = enforce and failure_mode == "fail_closed"
+            await _audit(loaded, site, subject, {"decision": "error", "reason": error, "failure_mode": failure_mode,
+                                                 "mode": mode, "enforced": blocks})
+            if blocks:
+                return Decision(outcome="deny", addon_id=addon_id,
+                                reason=f"add-on {addon_id} did not give a decision ({error}); "
+                                       "its hook fails closed", annotations=annotations, observed=observed)
+            if not enforce:
+                observed.append({"addon": addon_id, "decision": "error", "reason": error})
+                annotations[f"{addon_id}.observed"] = f"no decision: {error}"[:300]
+                _count_observed(addon_id, site, "errors", error, subject)
             continue
 
         if answer["decision"] == "deny":
-            await _audit(loaded, site, subject, {"decision": "deny", "reason": answer["reason"]})
-            return Decision(outcome="deny", addon_id=loaded.manifest.id,
-                            reason=answer["reason"] or "refused")
+            reason = answer["reason"] or "refused"
+            await _audit(loaded, site, subject, {"decision": "deny", "reason": answer["reason"],
+                                                 "mode": mode, "enforced": enforce})
+            if enforce:
+                return Decision(outcome="deny", addon_id=addon_id, reason=reason,
+                                annotations=annotations, observed=observed)
+            observed.append({"addon": addon_id, "decision": "deny", "reason": reason})
+            annotations[f"{addon_id}.observed"] = f"would refuse: {reason}"[:300]
+            _count_observed(addon_id, site, "would_deny", reason, subject)
+            continue
         if answer["decision"] == "annotate":
             annotations.update(answer["annotations"])
             await _audit(loaded, site, subject, {"decision": "annotate", "reason": answer["reason"],
-                                                 "annotations": answer["annotations"]})
+                                                 "annotations": answer["annotations"], "mode": mode})
         elif site in AUDIT_ALLOW_SITES:
-            await _audit(loaded, site, subject, {"decision": "allow", "reason": answer["reason"]})
-    return Decision(outcome="allow", annotations=annotations)
+            await _audit(loaded, site, subject, {"decision": "allow", "reason": answer["reason"], "mode": mode})
+    return Decision(outcome="allow", annotations=annotations, observed=observed)

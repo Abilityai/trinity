@@ -70,12 +70,16 @@ def env(tmp_path, monkeypatch):
     fake.audit = audit
     fake.dir = d
 
-    def install(manifest, enable=True, modes=None):
+    def install(manifest, enable=True, modes=None, hook_modes="enforce"):
+        # `hook_modes`: "enforce" / "observe" for every declared site, a dict, or
+        # None to send none (the approval default, observe).
         (d / f"{manifest['id']}.json").write_text(json.dumps(manifest))
         st.invalidate_cache()
         if enable:
+            if isinstance(hook_modes, str):
+                hook_modes = {h["site"]: hook_modes for h in manifest.get("policy_hooks", [])}
             st.set_state(svc.load_registry().addons[manifest["id"]], enabled=True, actor="alice",
-                         hook_failure_modes=modes)
+                         hook_failure_modes=modes, hook_modes=hook_modes)
     fake.install = install
     yield fake
     st.invalidate_cache()
@@ -257,3 +261,196 @@ class TestChannelOutboundSite:
         r = await svc.send_message("a1", "Person@Example.com", "hello there", channel="slack")
         assert r.success is False and "guard" in r.error and "off-hours" in r.error
         assert seen == {"agent_name": "a1", "channel": "slack", "recipient_domain": "example.com", "text_length": 11}
+
+
+# ---------------------------------------------------------------------------
+# Enforcement mode: enforce | observe, chosen by the admin at approval
+# ---------------------------------------------------------------------------
+
+
+class TestHookModeGrant:
+    def test_a_new_approval_observes_every_hook(self, env):
+        from services import addon_registry_state as st, addon_service as svc
+        env.install(_v2([START, OUT]), hook_modes=None)
+        loaded = svc.load_registry().addons["guard"]
+        assert st.hook_mode(loaded, "agent.start") == "observe"
+        assert st.hook_mode(loaded, "channel.outbound") == "observe"
+        assert st.state_of(loaded)[0] == "enabled"
+
+    def test_enforce_is_an_explicit_choice_per_site(self, env):
+        from services import addon_registry_state as st, addon_service as svc
+        env.install(_v2([START, OUT]), hook_modes={"agent.start": "enforce"})
+        loaded = svc.load_registry().addons["guard"]
+        assert st.hook_mode(loaded, "agent.start") == "enforce"
+        assert st.hook_mode(loaded, "channel.outbound") == "observe"
+
+    def test_re_approving_without_modes_goes_back_to_observe(self, env):
+        from services import addon_registry_state as st, addon_service as svc
+        env.install(_v2([START]), hook_modes="enforce")
+        loaded = svc.load_registry().addons["guard"]
+        st.set_state(loaded, enabled=True, actor="alice")
+        assert st.hook_mode(loaded, "agent.start") == "observe"
+
+    @pytest.mark.parametrize("modes, msg", [
+        ({"channel.outbound": "observe"}, "declares no hook for that site"),
+        ({"agent.start": "audit"}, "enforce or observe"),
+    ])
+    def test_a_mode_for_an_undeclared_site_or_an_unknown_mode_is_refused(self, env, modes, msg):
+        from services import addon_registry_state as st, addon_service as svc
+        from services.addon_service import AddonError
+        env.install(_v2([START]), enable=False)
+        with pytest.raises(AddonError) as exc:
+            st.set_state(svc.load_registry().addons["guard"], enabled=True, actor="alice", hook_modes=modes)
+        assert exc.value.status_code == 422 and msg in exc.value.detail
+
+    def test_the_modes_are_part_of_the_approval_fingerprint(self, env):
+        # A mode the admin did not approve (an edited grant row) makes the grant stale.
+        from services import addon_registry_state as st, addon_service as svc
+        env.install(_v2([START]), hook_modes="observe")
+        loaded = svc.load_registry().addons["guard"]
+        doc = json.loads(env_store(env))
+        assert doc["guard"]["hook_modes"] == {"agent.start": "observe"}
+        doc["guard"]["hook_modes"] = {"agent.start": "enforce"}
+        set_env_store(env, json.dumps(doc))
+        st.invalidate_cache()
+        state, reason = st.state_of(loaded)
+        assert state == "approval_stale"
+        assert st.grant_fingerprint(loaded.manifest, {"agent.start": "observe"}) != \
+            st.grant_fingerprint(loaded.manifest, {"agent.start": "enforce"})
+
+    def test_a_grant_from_before_modes_existed_needs_re_approval_when_it_has_hooks(self, env):
+        from services import addon_registry_state as st, addon_service as svc
+        env.install(_v2([START]), hook_modes="observe")
+        loaded = svc.load_registry().addons["guard"]
+        doc = json.loads(env_store(env))
+        doc["guard"].pop("hook_modes")
+        doc["guard"]["fingerprint"] = st.fingerprint(loaded.manifest)  # the old binding
+        set_env_store(env, json.dumps(doc))
+        st.invalidate_cache()
+        state, reason = st.state_of(loaded)
+        assert state == "approval_stale" and "enforce or observe" in reason
+
+    def test_a_hookless_grant_keeps_its_old_fingerprint(self, env):
+        from services import addon_registry_state as st, addon_service as svc
+        m = _v2([])
+        m["events"] = {"path": "/events", "types": ["audit.recorded"]}
+        env.install(m, hook_modes=None)
+        loaded = svc.load_registry().addons["guard"]
+        assert st.grant_fingerprint(loaded.manifest, {}) == st.fingerprint(loaded.manifest)
+        assert st.state_of(loaded)[0] == "enabled"
+
+    def test_the_summary_shows_mode_override_and_observed_counts(self, env):
+        from services import addon_registry_state as st, addon_service as svc
+        env.install(_v2([START]), hook_modes="observe", modes={"agent.start": "fail_open"})
+        loaded = svc.load_registry().addons["guard"]
+        h = st.summarize_full(loaded).policy_hooks[0]
+        assert h.mode == "observe" and h.failure_mode_override == "fail_open"
+        assert h.observed.would_deny == 0 and h.observed.errors == 0
+
+
+def env_store(env):
+    from services import addon_registry_state as st
+    return st._read_grants_raw()
+
+
+def set_env_store(env, raw):
+    from services import addon_registry_state as st
+    st._write_grants_raw(raw)
+
+
+@pytest.mark.asyncio
+class TestObserveMode:
+    async def test_an_observed_deny_allows_and_is_annotated_and_audited(self, env):
+        from services import addon_policy
+        env.install(_v2([START]), hook_modes="observe")
+        env.answers[("guard-panel", "/hooks/agent-start")] = (200, {"decision": "deny", "reason": "image not in a profile"})
+        d = await addon_policy.evaluate("agent.start", {"agent_name": "a1", "image": "x:1"})
+        assert d.outcome == "allow"
+        assert d.observed == [{"addon": "guard", "decision": "deny", "reason": "image not in a profile"}]
+        assert d.annotations["guard.observed"] == "would refuse: image not in a profile"
+        details = env.audit.await_args.kwargs["details"]
+        assert details["decision"] == "deny" and details["mode"] == "observe" and details["enforced"] is False
+
+    @pytest.mark.parametrize("answer", ["timeout", (500, {"error": "boom"}), (200, {"decision": "maybe"})])
+    async def test_an_observed_failure_on_a_security_site_is_allow(self, env, answer):
+        from services import addon_policy
+        env.install(_v2([START]), hook_modes="observe")
+        env.answers[("guard-panel", "/hooks/agent-start")] = answer
+        d = await addon_policy.evaluate("agent.start", {"agent_name": "a1"})
+        assert d.outcome == "allow" and d.observed[0]["decision"] == "error"
+        details = env.audit.await_args.kwargs["details"]
+        assert details["decision"] == "error" and details["mode"] == "observe" and details["enforced"] is False
+
+    async def test_an_observed_deny_does_not_stop_the_chain(self, env):
+        from services import addon_policy
+        env.install(_v2([START], addon_id="aaa", host="aaa-panel"), hook_modes="observe")
+        env.install(_v2([START], addon_id="bbb", host="bbb-panel"), hook_modes="enforce")
+        env.answers[("aaa-panel", "/hooks/agent-start")] = (200, {"decision": "deny", "reason": "observed"})
+        env.answers[("bbb-panel", "/hooks/agent-start")] = (200, {"decision": "deny", "reason": "enforced"})
+        d = await addon_policy.evaluate("agent.start", {"agent_name": "a1"})
+        assert d.outcome == "deny" and d.addon_id == "bbb" and d.reason == "enforced"
+        assert len(env.requests) == 2
+
+    async def test_an_observed_allow_on_agent_start_is_audited_with_its_mode(self, env):
+        from services import addon_policy
+        env.install(_v2([START]), hook_modes="observe")
+        env.answers[("guard-panel", "/hooks/agent-start")] = (200, {"decision": "allow"})
+        d = await addon_policy.evaluate("agent.start", {"agent_name": "a1"})
+        assert d.outcome == "allow" and d.observed == []
+        assert env.audit.await_args.kwargs["details"]["mode"] == "observe"
+
+    async def test_an_enforced_deny_is_audited_as_enforced(self, env):
+        from services import addon_policy
+        env.install(_v2([START]), hook_modes="enforce")
+        env.answers[("guard-panel", "/hooks/agent-start")] = (200, {"decision": "deny", "reason": "no"})
+        d = await addon_policy.evaluate("agent.start", {"agent_name": "a1"})
+        assert d.outcome == "deny"
+        details = env.audit.await_args.kwargs["details"]
+        assert details["mode"] == "enforce" and details["enforced"] is True
+
+    async def test_observed_outcomes_are_counted_for_the_admin(self, env):
+        from services import addon_policy
+        addon_policy.reset_observed()
+        env.install(_v2([START]), hook_modes="observe")
+        env.answers[("guard-panel", "/hooks/agent-start")] = (200, {"decision": "deny", "reason": "off-profile"})
+        await addon_policy.evaluate("agent.start", {"agent_name": "a1"})
+        env.answers[("guard-panel", "/hooks/agent-start")] = "timeout"
+        await addon_policy.evaluate("agent.start", {"agent_name": "a2"})
+        s = addon_policy.observed_stats("guard", "agent.start")
+        assert s["would_deny"] == 1 and s["errors"] == 1
+        assert s["last_agent"] == "a2" and "answer" in s["last_reason"] and s["last_at"]
+
+
+@pytest.mark.asyncio
+class TestAgentStartObserved:
+    async def test_an_observed_deny_lets_the_start_proceed(self, monkeypatch):
+        from services import addon_policy
+        from services.agent_service import lifecycle
+        container = SimpleNamespace(status="exited", attrs={"Config": {"Image": "off-profile:1"}}, image=None)
+        monkeypatch.setattr(lifecycle, "get_agent_container", lambda name: container)
+        monkeypatch.setattr(addon_policy, "has_hooks", lambda site: True)
+
+        async def evaluate(site, subject):
+            return addon_policy.Decision(outcome="allow", annotations={"guard.observed": "would refuse: x"},
+                                         observed=[{"addon": "guard", "decision": "deny", "reason": "x"}])
+        monkeypatch.setattr(addon_policy, "evaluate", evaluate)
+        sentinel = RuntimeError("past the gate")
+        monkeypatch.setattr(lifecycle, "container_reload", AsyncMock(side_effect=sentinel))
+        with pytest.raises(RuntimeError, match="past the gate"):
+            await lifecycle.start_agent_internal("a1")
+
+    async def test_the_gate_hands_back_the_decision_for_the_start_result(self, monkeypatch):
+        from services import addon_policy
+        from services.agent_service import lifecycle
+        container = SimpleNamespace(status="exited", attrs={"Config": {"Image": "off-profile:1"}}, image=None)
+        monkeypatch.setattr(addon_policy, "has_hooks", lambda site: True)
+        decision = addon_policy.Decision(outcome="allow", annotations={"guard.observed": "would refuse: x"},
+                                         observed=[{"addon": "guard", "decision": "deny", "reason": "x"}])
+        monkeypatch.setattr(addon_policy, "evaluate", AsyncMock(return_value=decision))
+        got = await lifecycle._addon_start_gate("a1", container)
+        assert lifecycle._addon_policy_result(got) == {
+            "annotations": {"guard.observed": "would refuse: x"},
+            "observed": [{"addon": "guard", "decision": "deny", "reason": "x"}],
+        }
+        assert lifecycle._addon_policy_result(addon_policy.Decision(outcome="allow")) is None
+        assert lifecycle._addon_policy_result(None) is None

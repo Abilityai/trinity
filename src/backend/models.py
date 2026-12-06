@@ -7076,6 +7076,10 @@ class AddonActionDecl(BaseModel):
 ADDON_EVENT_TYPES = ("audit.recorded", "agent.started", "execution.finished", "ask.created", "attention.raised")
 ADDON_HOOK_SITES = ("agent.start", "channel.outbound", "execution.dispatch", "credentials.inject")
 ADDON_PLATFORM_CONTROLS = ("emergency_stop",)
+# How a granted policy hook is applied, chosen by the admin per hook at approval
+# (never by the manifest): "observe" records the decision and never blocks;
+# "enforce" honours a deny and the failure mode. A new approval observes.
+ADDON_HOOK_MODES = ("enforce", "observe")
 ADDON_MANIFEST_VERSIONS = (1, 2)
 ADDON_V2_FIELDS = ("trinity_version", "health", "events", "policy_hooks", "agent_tools",
                    "agent_panels", "reports", "platform")
@@ -7311,6 +7315,15 @@ class AddonHealth(BaseModel):
     checked_at: Optional[str] = None
 
 
+class AddonHookObserved(BaseModel):
+    """What an observe-mode hook would have refused, in this backend process."""
+    would_deny: int = 0
+    errors: int = 0
+    last_reason: Optional[str] = None
+    last_agent: Optional[str] = None
+    last_at: Optional[str] = None
+
+
 class AddonHookSummary(BaseModel):
     site: str
     timeout_ms: int
@@ -7318,6 +7331,10 @@ class AddonHookSummary(BaseModel):
     effective_failure_mode: str
     security: bool
     wired: bool
+    # The admin's choice at approval: "observe" never blocks, "enforce" does.
+    mode: Literal["enforce", "observe"] = "observe"
+    failure_mode_override: Optional[Literal["fail_closed", "fail_open"]] = None
+    observed: AddonHookObserved = Field(default_factory=AddonHookObserved)
 
 
 class AddonEventTypeSummary(BaseModel):
@@ -7368,6 +7385,8 @@ class AddonStateWrite(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: bool
     hook_failure_modes: Optional[Dict[str, Literal["fail_closed", "fail_open"]]] = Field(None, max_length=10)
+    # Per declared hook site; a site left out is observed. Part of the grant.
+    hook_modes: Optional[Dict[str, Literal["enforce", "observe"]]] = Field(None, max_length=10)
 
 
 class AddonWhoami(BaseModel):

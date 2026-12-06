@@ -58,10 +58,15 @@ export const useAddonsStore = defineStore('addons', {
       if (i >= 0) this.addons.splice(i, 1, summary)
     },
 
-    /** ADDON-002: enable (approve) or disable. Resolves the new summary or throws with the detail. */
-    async setAddonState(addonId, enabled, hookFailureModes = null) {
+    /**
+     * ADDON-002: enable (approve) or disable. Resolves the new summary or throws with the detail.
+     * `hookModes` ({site: 'enforce'|'observe'}) is part of the approval; a site left out is observed.
+     */
+    async setAddonState(addonId, enabled, hookFailureModes = null, hookModes = null) {
       try {
-        const body = hookFailureModes ? { enabled, hook_failure_modes: hookFailureModes } : { enabled }
+        const body = { enabled }
+        if (hookModes) body.hook_modes = hookModes
+        if (hookFailureModes) body.hook_failure_modes = hookFailureModes
         const r = await api.put(`/api/addons/${encodeURIComponent(addonId)}/state`, body)
         this._replace(r.data)
         return r.data

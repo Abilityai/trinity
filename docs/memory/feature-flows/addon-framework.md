@@ -152,9 +152,13 @@ enablement.
   `enabled` until an admin disables it (backwards compatible). A v2 manifest
   with any capability starts `pending_approval`.
 - **Enable / disable**: `PUT /api/addons/{id}/state`
-  `{"enabled": bool, "hook_failure_modes"?: {"<site>": "fail_open"|"fail_closed"}}`
+  `{"enabled": bool, "hook_failure_modes"?: {"<site>": "fail_open"|"fail_closed"},
+  "hook_modes"?: {"<site>": "enforce"|"observe"}}`
   — `require_admin`, audited (`configuration` / `addon_state_change` with
-  the fingerprint and the capability list). Enabling an `incompatible` add-on
+  the fingerprint, the capability list, the stored `hook_modes` and the
+  `grant_fingerprint`). A hook site left out of `hook_modes` is observed and
+  nothing carries over from an earlier grant, so enforcing is always an
+  explicit choice (see §e, enforcement mode). Enabling an `incompatible` add-on
   is a 409. The grant is stored in `system_settings['addon_grants']` (one JSON
   document; registered as a reserved setting so the generic settings
   catch-all cannot write it around the audit).
@@ -209,8 +213,11 @@ Unchanged from v1 (nav page, panels, settings, actions) plus:
   vocabulary and validation as v1 panels.
 - **Settings › Add-ons** now shows, per add-on: state, health, compatibility,
   the capability list in plain words, the hook subscriptions with their
-  effective failure mode and whether each site is wired, and the event
-  subscriptions. An admin enables, disables or re-approves from there.
+  mode (a toggle; enforcing asks for confirmation), effective failure mode,
+  whether each site is wired and what an observe-mode hook would have
+  refused, and the event subscriptions. An admin enables, disables or
+  re-approves from there; the approval dialog lists each hook in observe
+  mode with an enforce switch.
 
 ## d. Event subscriptions (outbound, asynchronous)
 
@@ -277,18 +284,32 @@ site that is not wired it returns `no_hook_site` (callers that are not wired
 do not call it; the value exists so a test or a future caller can tell
 "nothing listens" from "nothing could listen").
 
+**Enforcement mode** (per hook, chosen by the admin at approval, never by
+the manifest): `observe` (the default for every new approval) or `enforce`.
+An observe hook is asked exactly like an enforced one but never blocks: a
+`deny`, error or timeout is allowed whatever the failure mode, the audit row
+carries `mode: "observe", enforced: false`, the decision returns it in
+`observed` with an `<addon>.observed` annotation, and Settings › Add-ons
+counts it per hook (`would_deny`, `errors`, last reason and agent; per
+backend process, like the event counters). An observe deny does not stop the
+chain, so an enforced hook after it is still asked. The modes are stored in
+the grant and covered by its fingerprint
+(`addon_registry_state.grant_fingerprint`): a mode that was not approved,
+or a grant from before modes existed, reads `approval_stale` until an admin
+approves again. Add-ons without hooks keep their plain fingerprint.
+
 **Effect at each wired site**:
-- `agent.start` deny → HTTP 403 `{"code":"addon_policy_denied","addon":"<id>","site":"agent.start","reason":…}`; nothing has been started or recreated.
-- `channel.outbound` deny → `DeliveryResult(success=False, error="refused by add-on <id>: <reason>")`; nothing is sent.
+- `agent.start` enforced deny → HTTP 403 `{"code":"addon_policy_denied","addon":"<id>","site":"agent.start","reason":…}`; nothing has been started or recreated. An allowed start returns `addon_policy: {annotations, observed}` in its result when a hook had anything to say (null otherwise).
+- `channel.outbound` enforced deny → `DeliveryResult(success=False, error="refused by add-on <id>: <reason>")`; nothing is sent.
 
 **Audit**: every `deny`, every failure (with the mode applied) and every
 `annotate` → `authorization` / `addon_policy_decision`
-`{site, decision, reason, failure_mode?, annotations?}` with the add-on id.
+`{site, decision, reason, mode, enforced?, failure_mode?, annotations?}` with the add-on id.
 `agent.start` allows are audited too (low volume, high value); `channel.outbound`
 allows are counted only.
 
-**Threats**: a hook add-on is in the path of agent starts — an outage of a
-fail-closed add-on stops starts. That is the intended trade, and the admin
+**Threats**: an enforced hook add-on is in the path of agent starts — an outage of a
+fail-closed add-on stops starts (an observe hook only adds its timeout). That is the intended trade, and the admin
 can disable the add-on (one click, audited) to recover. A malicious add-on
 can deny (availability) but cannot change what is started: hooks have no
 mutate decision.

@@ -391,18 +391,28 @@ def _container_image(container) -> Optional[str]:
         return None
 
 
-async def _addon_start_gate(agent_name: str, container) -> None:
+def _addon_policy_result(decision) -> Optional[dict]:
+    """What the start result says about add-on hooks that allowed it: their
+    annotations and any observe-mode refusal. None when there is nothing."""
+    if decision is None or not (decision.annotations or decision.observed):
+        return None
+    return {"annotations": dict(decision.annotations), "observed": list(decision.observed)}
+
+
+async def _addon_start_gate(agent_name: str, container):
     """ADDON-002 §e: the `agent.start` policy hook, before any recreate or start.
 
     Skipped for a running container (that start is an idempotent no-op) and
     free when no enabled add-on hooks the site (`has_hooks` does no I/O
-    beyond the registry). A deny is a 403 with the add-on and its reason.
+    beyond the registry). An enforced deny is a 403 with the add-on and its
+    reason; an observe-mode refusal lets the start go on and comes back on the
+    returned decision (or None when no hook was asked).
     """
     from services import addon_policy
     if container is not None and getattr(container, "status", None) == "running":
-        return
+        return None
     if not addon_policy.has_hooks("agent.start"):
-        return
+        return None
     owner = None
     try:
         owner = (db.get_agent_owner(agent_name) or {}).get("owner_username")
@@ -421,6 +431,7 @@ async def _addon_start_gate(agent_name: str, container) -> None:
             "site": "agent.start",
             "reason": decision.reason,
         })
+    return decision
 
 
 @agent_run_state.marks_starting  # #4891: never read as stopped mid-start
@@ -446,7 +457,7 @@ async def start_agent_internal(agent_name: str, *, allow_key_mint: bool = True) 
         HTTPException: If agent not found or start fails
     """
     container = get_agent_container(agent_name)
-    await _addon_start_gate(agent_name, container)
+    addon_decision = await _addon_start_gate(agent_name, container)
     if not container:
         # #1559: no container, but a live (non-soft-deleted) agent_ownership row
         # means this is a recovered agent whose container was removed at
@@ -806,6 +817,9 @@ async def start_agent_internal(agent_name: str, *, allow_key_mint: bool = True) 
         # the start response and the audit trail.
         "recreated": needs_recreation,
         "recreate_reason": recreate_reason if needs_recreation else None,
+        # ADDON-002 §e: hook annotations and observe-mode refusals on an
+        # allowed start. None when no add-on hook had anything to say.
+        "addon_policy": _addon_policy_result(addon_decision),
         # #1816: a recreate the AC2 gate suppressed. None on every normal start.
         # NB a field added here does NOT reach the API on its own —
         # routers/agents.py::start_agent_endpoint rebuilds a fresh dict from a

@@ -505,6 +505,29 @@ class TestAdminRouter:
         assert r.status_code == 200, r.text
         assert admin_api.audit.await_args.kwargs["details"]["hook_failure_modes"] == {"agent.start": "fail_open"}
 
+    def test_approval_defaults_every_hook_to_observe_and_audits_the_modes(self, admin_api, svc, st):
+        r = admin_api(_user(), "PUT", "/api/addons/guard/state", {"enabled": True})
+        assert r.status_code == 200, r.text
+        assert {h["site"]: h["mode"] for h in r.json()["policy_hooks"]} == \
+            {"agent.start": "observe", "channel.outbound": "observe"}
+        details = admin_api.audit.await_args.kwargs["details"]
+        assert details["hook_modes"] == {"agent.start": "observe", "channel.outbound": "observe"}
+        assert details["grant_fingerprint"] == st.grant_fingerprint(
+            _loaded(svc, "guard").manifest, details["hook_modes"])
+
+    def test_enforce_is_chosen_per_hook_in_the_state_write(self, admin_api):
+        r = admin_api(_user(), "PUT", "/api/addons/guard/state",
+                      {"enabled": True, "hook_modes": {"agent.start": "enforce"}})
+        assert r.status_code == 200, r.text
+        assert {h["site"]: h["mode"] for h in r.json()["policy_hooks"]} == \
+            {"agent.start": "enforce", "channel.outbound": "observe"}
+        assert admin_api.audit.await_args.kwargs["details"]["hook_modes"]["agent.start"] == "enforce"
+
+    def test_an_unknown_hook_mode_is_422(self, admin_api):
+        r = admin_api(_user(), "PUT", "/api/addons/guard/state",
+                      {"enabled": True, "hook_modes": {"agent.start": "audit"}})
+        assert r.status_code == 422
+
     def test_pages_of_an_addon_that_is_not_enabled_are_409(self, admin_api, fake, addons_dir, st):
         _put(addons_dir, "guard.json", _v2(panels=[{"id": "o", "title": "O", "path": "/panels/o"}]))
         fake.on("GET", "/panels/o", body={"blocks": []})

@@ -178,7 +178,11 @@ export function capabilityLines(addon) {
   const ev = addon?.events?.types || []
   if (ev.length) out.push(`Receives ${ev.map((e) => EVENT_WORDS[e.type] || e.type).join(', ')} (signed, asynchronous).`)
   for (const h of addon?.policy_hooks || []) {
-    out.push(`Can refuse ${siteLabel(h.site)}; if it does not answer within ${h.timeout_ms} ms, the action is ${h.effective_failure_mode === 'fail_open' ? 'allowed' : 'refused'}.`)
+    if (hookMode(h) === 'observe') {
+      out.push(`Checks ${siteLabel(h.site)} in observe mode: its decisions are recorded and never block.`)
+    } else {
+      out.push(`Can refuse ${siteLabel(h.site)}; if it does not answer within ${h.timeout_ms} ms, the action is ${h.effective_failure_mode === 'fail_open' ? 'allowed' : 'refused'}.`)
+    }
   }
   const tools = addon?.agent_tools || []
   if (tools.length) out.push(`Offers ${tools.length} tool${tools.length === 1 ? '' : 's'} to agents: ${tools.map((t) => t.name).join(', ')}.`)
@@ -188,6 +192,11 @@ export function capabilityLines(addon) {
   return out
 }
 
+/** A hook's approved mode: 'enforce' only when the admin chose it, else 'observe'. */
+export function hookMode(hook) {
+  return hook?.mode === 'enforce' ? 'enforce' : 'observe'
+}
+
 /** Rows for the hook table; a fail-open security hook is flagged. */
 export function hookRows(addon) {
   return (addon?.policy_hooks || []).map((h) => ({
@@ -195,7 +204,36 @@ export function hookRows(addon) {
     label: siteLabel(h.site),
     timeoutMs: h.timeout_ms,
     mode: h.effective_failure_mode,
+    enforce: hookMode(h) === 'enforce',
     risky: h.security && h.effective_failure_mode === 'fail_open',
     wired: !!h.wired,
+    observed: observedLine(h),
   }))
+}
+
+/** `{site: mode}` for every hook — the current modes with `changes` applied. */
+export function hookModesFor(addon, changes = {}) {
+  const out = {}
+  for (const h of addon?.policy_hooks || []) out[h.site] = changes[h.site] || hookMode(h)
+  return out
+}
+
+/** The admin's failure-mode overrides, so a mode change keeps them; null when none. */
+export function failureModeOverrides(addon) {
+  const out = {}
+  for (const h of addon?.policy_hooks || []) {
+    if (h.failure_mode_override === 'fail_open' || h.failure_mode_override === 'fail_closed') out[h.site] = h.failure_mode_override
+  }
+  return Object.keys(out).length ? out : null
+}
+
+/** What an observe-mode hook would have refused, as one line; '' when nothing. */
+export function observedLine(hook) {
+  const o = hook?.observed
+  if (!o || (!o.would_deny && !o.errors)) return ''
+  const parts = []
+  if (o.would_deny) parts.push(`Would have refused ${o.would_deny}`)
+  if (o.errors) parts.push(`no decision ${o.errors}`)
+  if (o.last_reason) parts.push(`last: ${o.last_reason}${o.last_agent ? ` (${o.last_agent})` : ''}`)
+  return parts.join(' · ')
 }

@@ -91,11 +91,24 @@
                 <p class="font-medium text-gray-900 dark:text-gray-100">Policy hooks</p>
                 <table class="mt-1 w-full text-left">
                   <thead class="text-gray-500 dark:text-gray-400">
-                    <tr><th class="py-1 pr-3 font-normal">Before</th><th class="py-1 pr-3 font-normal">Timeout</th><th class="py-1 pr-3 font-normal">If no answer</th><th class="py-1 font-normal">In this version</th></tr>
+                    <tr><th class="py-1 pr-3 font-normal">Before</th><th class="py-1 pr-3 font-normal">Mode</th><th class="py-1 pr-3 font-normal">Timeout</th><th class="py-1 pr-3 font-normal">If no answer</th><th class="py-1 font-normal">In this version</th></tr>
                   </thead>
                   <tbody class="text-gray-700 dark:text-gray-300">
                     <tr v-for="h in hookRows(a)" :key="h.site" :data-testid="`addon-hook-${a.id}-${h.site}`">
                       <td class="py-1 pr-3">{{ h.label }}</td>
+                      <td class="py-1 pr-3">
+                        <span class="inline-flex items-center gap-2">
+                          <BaseBadge :variant="h.enforce ? 'warning' : 'neutral'" size="sm">{{ h.enforce ? 'Enforce' : 'Observe' }}</BaseBadge>
+                          <BaseToggle
+                            v-if="isAddonEnabled(a)"
+                            :model-value="h.enforce"
+                            :disabled="busyId === a.id"
+                            :aria-label="`Enforce the hook before ${h.label}`"
+                            :data-testid="`addon-hook-mode-${a.id}-${h.site}`"
+                            @update:model-value="(on) => onModeToggle(a, h, on)"
+                          />
+                        </span>
+                      </td>
                       <td class="py-1 pr-3 font-mono">{{ h.timeoutMs }} ms</td>
                       <td class="py-1 pr-3">
                         <BaseBadge :variant="h.risky ? 'danger' : 'neutral'" size="sm">{{ h.mode === 'fail_open' ? 'allow' : 'refuse' }}</BaseBadge>
@@ -104,6 +117,14 @@
                     </tr>
                   </tbody>
                 </table>
+                <p class="mt-1 text-gray-500 dark:text-gray-400">
+                  Observe records each decision in the audit log and never blocks; enforce lets the add-on refuse.
+                </p>
+                <template v-for="h in hookRows(a)" :key="`obs-${h.site}`">
+                  <p v-if="h.observed" class="mt-0.5 text-gray-600 dark:text-gray-300" :data-testid="`addon-hook-observed-${a.id}-${h.site}`">
+                    {{ h.label }}: {{ h.observed }}
+                  </p>
+                </template>
               </div>
               <div v-if="a.events">
                 <p class="font-medium text-gray-900 dark:text-gray-100">Events</p>
@@ -160,14 +181,40 @@
         <h3 class="text-lg font-medium text-gray-900 dark:text-gray-100">Approve {{ approving.name }}?</h3>
         <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">Approving lets it:</p>
         <ul class="mt-2 list-disc space-y-1 pl-5 text-sm text-gray-700 dark:text-gray-300">
-          <li v-for="line in capabilityLines(approving)" :key="line">{{ line }}</li>
+          <li v-for="line in capabilityLines(approvingWithModes)" :key="line">{{ line }}</li>
         </ul>
+        <div v-if="(approving.policy_hooks || []).length" class="mt-3 space-y-2">
+          <p class="text-sm font-medium text-gray-900 dark:text-gray-100">Policy hooks start in observe mode</p>
+          <p class="text-xs text-gray-500 dark:text-gray-400">Observe records each decision and never blocks. Turn on enforce only for a hook you want to refuse actions.</p>
+          <BaseToggle
+            v-for="h in approving.policy_hooks"
+            :key="h.site"
+            :model-value="approveModes[h.site] === 'enforce'"
+            :label="`Enforce before ${siteLabel(h.site)}`"
+            :data-testid="`addon-approve-mode-${h.site}`"
+            @update:model-value="(on) => (approveModes[h.site] = on ? 'enforce' : 'observe')"
+          />
+        </div>
         <p class="mt-3 text-xs text-gray-500 dark:text-gray-400">
           If the add-on later asks for more, it stops until you approve again. The approval is recorded in the audit log.
         </p>
         <div class="mt-5 flex justify-end gap-2">
           <BaseButton variant="secondary" @click="approveOpen = false">Cancel</BaseButton>
           <BaseButton variant="primary" :disabled="busyId === approving.id" data-testid="addon-approve-confirm" @click="confirmApprove">Approve and enable</BaseButton>
+        </div>
+      </div>
+    </BaseModal>
+
+    <BaseModal v-model="modeOpen" aria-label="Enforce policy hook">
+      <div v-if="modeChange" data-testid="addon-mode-modal">
+        <h3 class="text-lg font-medium text-gray-900 dark:text-gray-100">Enforce {{ modeChange.addon.name }} before {{ modeChange.hook.label }}?</h3>
+        <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+          The add-on will be able to refuse {{ modeChange.hook.label }}. If it does not answer within {{ modeChange.hook.timeoutMs }} ms,
+          the action is {{ modeChange.hook.mode === 'fail_open' ? 'allowed' : 'refused' }}. This re-approves the add-on and is recorded in the audit log.
+        </p>
+        <div class="mt-5 flex justify-end gap-2">
+          <BaseButton variant="secondary" @click="modeOpen = false">Cancel</BaseButton>
+          <BaseButton variant="primary" :disabled="busyId === modeChange.addon.id" data-testid="addon-mode-confirm" @click="confirmMode">Enforce</BaseButton>
         </div>
       </div>
     </BaseModal>
@@ -180,6 +227,7 @@ import BaseBadge from '../base/BaseBadge.vue'
 import BaseButton from '../base/BaseButton.vue'
 import BaseCard from '../base/BaseCard.vue'
 import BaseModal from '../base/BaseModal.vue'
+import BaseToggle from '../base/BaseToggle.vue'
 import InlineError from '../InlineError.vue'
 import LoadFailed from '../LoadFailed.vue'
 import AddonIcon from '../addons/AddonIcon.vue'
@@ -189,9 +237,12 @@ import {
   addonHealthBadge,
   addonStateBadge,
   capabilityLines,
+  failureModeOverrides,
+  hookModesFor,
   hookRows,
   isAddonEnabled,
   needsApproval,
+  siteLabel,
 } from '../../utils/addons'
 
 const store = useAddonsStore()
@@ -202,16 +253,24 @@ const rowError = reactive({})
 const busyId = ref(null)
 const approveOpen = ref(false)
 const approving = ref(null)
+// The modes chosen in the approval dialog: every hook starts in observe.
+const approveModes = reactive({})
+const approvingWithModes = computed(() => approving.value && {
+  ...approving.value,
+  policy_hooks: (approving.value.policy_hooks || []).map((h) => ({ ...h, mode: approveModes[h.site] || 'observe' })),
+})
+const modeOpen = ref(false)
+const modeChange = ref(null)
 
 function hasDetails(a) {
   return capabilityLines(a).length > 0 || !!a.events || (a.health?.checks?.length ?? 0) > 0 || !!a.trinity_version
 }
 
-async function setState(a, enabled) {
+async function setState(a, enabled, hookFailureModes = null, hookModes = null) {
   busyId.value = a.id
   rowError[a.id] = ''
   try {
-    await store.setAddonState(a.id, enabled)
+    await store.setAddonState(a.id, enabled, hookFailureModes, hookModes)
     return true
   } catch (e) {
     rowError[a.id] = e.message
@@ -224,6 +283,8 @@ async function setState(a, enabled) {
 function onToggle(a) {
   if (isAddonEnabled(a)) return setState(a, false)
   if (capabilityLines(a).length) {
+    for (const k of Object.keys(approveModes)) delete approveModes[k]
+    for (const h of a.policy_hooks || []) approveModes[h.site] = 'observe'
     approving.value = a
     approveOpen.value = true
     return
@@ -234,7 +295,27 @@ function onToggle(a) {
 async function confirmApprove() {
   const a = approving.value
   if (!a) return
-  if (await setState(a, true)) approveOpen.value = false
+  const modes = (a.policy_hooks || []).length ? { ...approveModes } : null
+  if (await setState(a, true, null, modes)) approveOpen.value = false
+}
+
+// A mode change re-approves with the other hooks' modes and the admin's
+// failure-mode overrides unchanged. Enforcing asks first; observing does not.
+function onModeToggle(a, hook, on) {
+  if (on) {
+    modeChange.value = { addon: a, hook }
+    modeOpen.value = true
+    return
+  }
+  return setState(a, true, failureModeOverrides(a), hookModesFor(a, { [hook.site]: 'observe' }))
+}
+
+async function confirmMode() {
+  const c = modeChange.value
+  if (!c) return
+  if (await setState(c.addon, true, failureModeOverrides(c.addon), hookModesFor(c.addon, { [c.hook.site]: 'enforce' }))) {
+    modeOpen.value = false
+  }
 }
 
 // Open on the first enabled add-on that has settings, so the form is one click away.

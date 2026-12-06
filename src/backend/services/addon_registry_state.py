@@ -15,7 +15,12 @@ setting so the generic settings catch-all cannot write it around the audit.
 
 The grant is bound to a **fingerprint** of what the add-on can do (its
 capability declarations, base URL and token file — not its name or wording),
-so a manifest that later asks for more is inert until approved again.
+so a manifest that later asks for more is inert until approved again. For an
+add-on with policy hooks the grant fingerprint also covers the admin's
+per-hook **mode** (`enforce` / `observe`, `grant_fingerprint`): a new
+approval observes every hook, enforcing is an explicit choice, and a mode that
+was not approved (an edited grant row, a grant from before modes existed)
+reads as `approval_stale`.
 
 Reads are cached in-process for `GRANTS_TTL_SECONDS` (the hot paths — every
 audit row, every agent start — ask `enabled_addons()`); a write invalidates
@@ -41,9 +46,11 @@ from pydantic import ValidationError
 
 from models import (
     ADDON_CAPABILITY_FIELDS,
+    ADDON_HOOK_MODES,
     AddonEventsSummary,
     AddonEventTypeSummary,
     AddonHealth,
+    AddonHookObserved,
     AddonHookSummary,
     AddonManifest,
     AddonPanelSummary,
@@ -90,6 +97,21 @@ def fingerprint(manifest: AddonManifest) -> str:
         "token_file": manifest.token_file,
         **{name: _dump(getattr(manifest, name, None)) for name in ADDON_CAPABILITY_FIELDS},
     }
+    raw = json.dumps(doc, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def grant_fingerprint(manifest: AddonManifest, hook_modes: Optional[Dict[str, str]]) -> str:
+    """What an approval binds: `fingerprint` plus, when the add-on has policy
+    hooks, the mode approved for each (a site with no recorded mode reads as
+    unapproved, so a pre-mode grant never matches). Hook-free add-ons keep the
+    plain fingerprint, so their existing grants stay valid."""
+    base = fingerprint(manifest)
+    if not manifest.policy_hooks:
+        return base
+    modes = hook_modes if isinstance(hook_modes, dict) else {}
+    doc = {"capabilities": base,
+           "hook_modes": {h.site: modes.get(h.site) for h in manifest.policy_hooks}}
     raw = json.dumps(doc, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(raw.encode()).hexdigest()
 
@@ -211,7 +233,10 @@ def state_of(loaded: LoadedAddon) -> Tuple[str, Optional[str]]:
         return "pending_approval", "the grant store could not be read; capabilities stay off"
     if entry is None or not entry.get("enabled"):
         return "pending_approval", "an admin must approve this add-on's capabilities in Settings › Add-ons"
-    if entry.get("fingerprint") != fingerprint(m):
+    if entry.get("fingerprint") != grant_fingerprint(m, entry.get("hook_modes")):
+        if m.policy_hooks and not isinstance(entry.get("hook_modes"), dict):
+            return "approval_stale", ("approve again to choose enforce or observe for each policy hook "
+                                      "(this approval predates hook modes)")
         return "approval_stale", "the add-on's capabilities changed since they were approved; approve again"
     return "enabled", None
 
@@ -242,6 +267,19 @@ def scopes(loaded: LoadedAddon) -> List[str]:
     return sorted(out)
 
 
+def hook_mode(loaded: LoadedAddon, site: str) -> str:
+    """The approved mode for the add-on's hook at `site`; observe unless enforce was approved."""
+    entry, _ = _grant(loaded.manifest.id)
+    mode = ((entry or {}).get("hook_modes") or {}).get(site)
+    return "enforce" if mode == "enforce" else "observe"
+
+
+def failure_mode_override(loaded: LoadedAddon, site: str) -> Optional[str]:
+    entry, _ = _grant(loaded.manifest.id)
+    override = ((entry or {}).get("hook_failure_modes") or {}).get(site)
+    return override if override in ("fail_open", "fail_closed") else None
+
+
 def effective_failure_mode(loaded: LoadedAddon, site: str) -> str:
     hook = next((h for h in loaded.manifest.policy_hooks if h.site == site), None)
     entry, _ = _grant(loaded.manifest.id)
@@ -254,8 +292,14 @@ def effective_failure_mode(loaded: LoadedAddon, site: str) -> str:
 
 
 def set_state(loaded: LoadedAddon, *, enabled: bool, actor: str,
-              hook_failure_modes: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
-    """Record an admin's grant (or withdrawal). Returns the stored entry."""
+              hook_failure_modes: Optional[Dict[str, str]] = None,
+              hook_modes: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    """Record an admin's grant (or withdrawal). Returns the stored entry.
+
+    `hook_modes` picks enforce / observe per declared hook site; a site left
+    out is observed. Nothing carries over from an earlier grant: re-approving
+    without a mode observes, so enforcing is always an explicit choice.
+    """
     m = loaded.manifest
     if enabled:
         ok, reason = compatibility(m)
@@ -268,6 +312,13 @@ def set_state(loaded: LoadedAddon, *, enabled: bool, actor: str,
             raise AddonError(422, f"{site}: this add-on declares no hook for that site")
         if mode not in ("fail_open", "fail_closed"):
             raise AddonError(422, f"{site}: failure mode must be fail_open or fail_closed")
+    chosen = dict(hook_modes or {})
+    for site, mode in chosen.items():
+        if site not in declared:
+            raise AddonError(422, f"{site}: this add-on declares no hook for that site")
+        if mode not in ADDON_HOOK_MODES:
+            raise AddonError(422, f"{site}: hook mode must be enforce or observe")
+    resolved_modes = {h.site: chosen.get(h.site, "observe") for h in m.policy_hooks}
     try:
         raw = _read_grants_raw()
         doc = json.loads(raw) if raw else {}
@@ -277,9 +328,10 @@ def set_state(loaded: LoadedAddon, *, enabled: bool, actor: str,
         raise AddonError(503, f"the grant store cannot be read: {type(exc).__name__}")
     entry = {
         "enabled": bool(enabled),
-        "fingerprint": fingerprint(m),
+        "fingerprint": grant_fingerprint(m, resolved_modes),
         "capabilities": capabilities(m),
         "hook_failure_modes": modes,
+        "hook_modes": resolved_modes,
         "by": actor[:120],
         "at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
     }
@@ -328,6 +380,13 @@ async def get_health_many(loaded: List[LoadedAddon]) -> Dict[str, Optional[Addon
 
 # --- what the admin UI sees -------------------------------------------------------
 
+def _observed_stats(addon_id: str, site: str) -> Dict[str, Any]:
+    try:
+        from services import addon_policy  # addon_policy imports this module
+        return addon_policy.observed_stats(addon_id, site)
+    except Exception:  # noqa: BLE001 — a summary never fails on counters
+        return {}
+
 def summarize_full(loaded: LoadedAddon, *, health: Optional[AddonHealth] = None,
                    event_stats: Optional[Dict[str, Any]] = None) -> AddonSummary:
     """ADDON-001's summary plus state, capabilities, hooks, events and health.
@@ -353,6 +412,9 @@ def summarize_full(loaded: LoadedAddon, *, health: Optional[AddonHealth] = None,
                 effective_failure_mode=effective_failure_mode(loaded, h.site),
                 security=addon_catalogue.site_is_security(h.site),
                 wired=addon_catalogue.site_wired(h.site),
+                mode=hook_mode(loaded, h.site),
+                failure_mode_override=failure_mode_override(loaded, h.site),
+                observed=AddonHookObserved(**_observed_stats(m.id, h.site)),
             )
             for h in m.policy_hooks
         ],
