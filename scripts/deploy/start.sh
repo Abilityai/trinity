@@ -1320,7 +1320,26 @@ ADMIN_IN_BROWSER=0
 ensure_admin_password() {
     # Blank vs set is compose's reading (`env_value`), not a raw grep: `=""`,
     # `=''` and `= ` render EMPTY in the hosted compose, so they are blank here.
-    [ -n "$(env_value ADMIN_PASSWORD)" ] && return 0
+    local current
+    current="$(env_value ADMIN_PASSWORD)"
+    if [ -n "$current" ]; then
+        # The documented minimum is 12 characters. The /setup form and the
+        # in-app password change enforce it, but the backend only warns about
+        # a shorter ADMIN_PASSWORD and provisions the admin with it anyway, so
+        # this is the one place the .env path can refuse it. The length is
+        # reported, never the value.
+        [ "${#current}" -ge 12 ] && return 0
+        cat >&2 <<EOF
+
+ERROR: ADMIN_PASSWORD in .env is ${#current} characters; the minimum is 12.
+       Set a longer one in .env, then re-run start.sh. The backend applies a
+       changed ADMIN_PASSWORD to the admin account on its next start, so the
+       new value becomes the admin login (Settings → General → Password
+       changes it later).
+
+EOF
+        exit 1
+    fi
     local src="${ADMIN_PASSWORD_SOURCE:-$(env_value ADMIN_PASSWORD_SOURCE)}"
     # `instance-id` (#3004, PROV-018) is the AWS variant: the same blank
     # password, with /setup also asking for the EC2 instance ID.
