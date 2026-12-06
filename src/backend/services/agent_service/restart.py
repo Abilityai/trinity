@@ -180,7 +180,7 @@ async def preflight(agent_name: str) -> Dict[str, Any]:
     container = await asyncio.to_thread(get_agent_container, agent_name)
     if container is None:
         return {"agent": agent_name, "status": "not_found", "image": None,
-                "executions": read_executions(agent_name), "changes_outside_home": None,
+                "executions": await asyncio.to_thread(read_executions, agent_name), "changes_outside_home": None,
                 "changes_truncated": False}
     image = await read_image(container, agent_name)
     changes = await read_changes_outside_home(container)
@@ -188,7 +188,7 @@ async def preflight(agent_name: str) -> Dict[str, Any]:
         "agent": agent_name,
         "status": getattr(container, "status", None),
         "image": image,
-        "executions": read_executions(agent_name),
+        "executions": await asyncio.to_thread(read_executions, agent_name),
         "changes_outside_home": changes["changes"],
         "changes_truncated": changes["truncated"],
     }
