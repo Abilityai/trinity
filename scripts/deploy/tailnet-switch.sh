@@ -39,7 +39,8 @@
 #          the login's prefs over it, and the node is now the person's, its tags gone. That is named as what it
 #          is (join_failed, "you signed in to the network this instance was already on; ..."), never "went
 #          back"; the host stays on that profile (no logout: that would take it off the tailnet), its prefs are
-#          put back with `tailscale set`, and the tags Tailscale took are named (`tags_lost`): the host cannot
+#          put back with `tailscale set` (Tailscale SSH excepted while the node is a person's and untagged: it stays off and
+#          the state says so, `ssh_left_off`), and the tags Tailscale took are named (`tags_lost`): the host cannot
 #          give them back itself, only the tailnet's admin console or a tagged auth key can.
 #   leave  stop serving, log out of the owner's tailnet, switch back to the starting profile (`left`).
 #   check  write the `joined` answer again with what Tailscale says now (its key expiry, ent#1537);
@@ -207,22 +208,29 @@ join() {
 # profile (same node), now under the person, with the login's prefs. Leave it on that profile, put its prefs back,
 # and say what could not be put back: the node's tags (and with them, its key no longer exempt from expiry).
 same_tailnet() {
-    local who="$1" prefs="$2" out="$3" before_tags now_tags lost=""
+    local who="$1" prefs="$2" out="$3" before_tags now_tags lost="" ssh_off="" extra=()
     before_tags="${who#*|}"
     now_tags="$(identity)"; now_tags="${now_tags#*|}"
     log "join: the sign-in landed on the starting profile $(current_profile): an account on the tailnet this host is already on"
     tailscale serve --https=443 off >/dev/null 2>&1 || true
-    restore_prefs "$prefs"
+    # Tailscale SSH is not turned back on while the node is a person's and no tag covers it (an unknown tag set
+    # counts as none): the tailnet's default policy lets a node's owner SSH into it (ruling on trinity#5016).
+    if [ -z "$now_tags" ] && [ "$(jq -r '.RunSSH // false' "$prefs" 2>/dev/null)" = true ]; then
+        ssh_off="Tailscale SSH was left off: this machine now belongs to the account that signed in and has no tags, so that account could SSH into it; the pool's owner turns it on (tailscale set --ssh) after re-tagging it"
+        log "join: $ssh_off"
+    fi
+    restore_prefs "$prefs" "$([ -n "$ssh_off" ] && echo off || echo as-was)"
+    [ -z "$ssh_off" ] || extra+=(--arg ssh_left_off "$ssh_off")
     if [ -n "$before_tags" ] && [ "$now_tags" != "$before_tags" ]; then
         lost="$before_tags"
         log "join: tags $lost were NOT restored: the node is now owned by the account that signed in. Tailscale gives a machine its tags back only from the tailnet's admin console (Machines, Edit ACL tags) or a new login with a tagged auth key; this host holds neither"
     fi
     if [ -n "$lost" ]; then
         state join_failed --arg reason "you signed in to the network this instance was already on; sign in with your own Tailscale account" \
-            --arg said "$(said_of "$out")" --arg tags_lost "$lost"
+            --arg said "$(said_of "$out")" --arg tags_lost "$lost" "${extra[@]}"
     else
         state join_failed --arg reason "you signed in to the network this instance was already on; sign in with your own Tailscale account" \
-            --arg said "$(said_of "$out")"
+            --arg said "$(said_of "$out")" "${extra[@]}"
     fi
 }
 
@@ -242,14 +250,15 @@ settle_home() {
 }
 
 # Puts back the prefs `tailscale debug prefs` printed before the login (<file>), as far as `tailscale set` reaches.
+# <ssh>: `as-was` puts Tailscale SSH back as it was; `off` leaves it off (see same_tailnet).
 restore_prefs() {
-    local file="$1" args
+    local file="$1" ssh="${2:-as-was}" args
     if ! jq -e 'type == "object"' "$file" >/dev/null 2>&1; then
         log "join: the starting prefs were not readable before the login; nothing put back"
         return 0
     fi
-    mapfile -t args < <(jq -r '
-        "--ssh=\(.RunSSH // false)", "--accept-dns=\(.CorpDNS // false)", "--accept-routes=\(.RouteAll // false)",
+    mapfile -t args < <(jq -r --arg ssh "$ssh" '
+        "--ssh=\(if $ssh == "off" then false else (.RunSSH // false) end)", "--accept-dns=\(.CorpDNS // false)", "--accept-routes=\(.RouteAll // false)",
         "--shields-up=\(.ShieldsUp // false)", "--hostname=\(.Hostname // "")",
         "--advertise-routes=\((.AdvertiseRoutes // []) | map(select(. != "0.0.0.0/0" and . != "::/0")) | join(","))",
         "--advertise-exit-node=\((.AdvertiseRoutes // []) | any(. == "0.0.0.0/0" or . == "::/0"))"' "$file")

@@ -160,9 +160,11 @@ def test_after_it_the_host_stays_where_it_started_with_its_own_settings(host_of)
     # Still on its starting profile, never logged out of it (that would take it off the tailnet altogether).
     assert (h.ts / "current").read_text().strip() == "ours"
     assert "logout" not in _calls(h)
-    # The login's prefs are put back to what the host started with: SSH, DNS, routes, the exit node, the name.
+    # The login's prefs are put back to what the host started with: DNS, routes, the exit node, the name. Not SSH:
+    # the node is a person's now and untagged, and the default policy would let that person SSH into the spare.
     prefs = json.loads((h.ts / "prefs-ours").read_text())
-    assert prefs["RunSSH"] is True and prefs["CorpDNS"] is True and prefs["RouteAll"] is True
+    assert prefs["RunSSH"] is False
+    assert prefs["CorpDNS"] is True and prefs["RouteAll"] is True
     assert prefs["AdvertiseRoutes"] == ["10.9.0.0/24"] and prefs["ExitNode"] is True
     assert prefs["Hostname"] == "trinity-ss-test"
 
@@ -209,3 +211,17 @@ def test_a_host_put_back_home_before_its_netmap_is_not_named_a_same_network_sign
     assert s["state"] == "join_failed" and s["reason"] == WENT_HOME, (s, err)
     assert "tags_lost" not in s, (s, err)
     assert not any(c.startswith("set ") for c in _calls(h)), err
+
+
+def test_tailscale_ssh_is_left_off_while_the_node_is_a_persons_and_says_so(host_of):
+    """Ruling on #5016 (the safe side): no Tailscale SSH on a node a person owns and no tag covers; the record and the
+    journal say it was left off and that the pool's owner turns it on after re-tagging."""
+    h = host_of(TAILNET_LOGIN_WAIT_S=60, SAME_TAILNET=1)
+    _walk_to_link(h)
+    h.sign_in()
+    s = h.poll_until(lambda s: s["state"] != "waiting", 15)
+    err = h.finish()
+    assert json.loads((h.ts / "prefs-ours").read_text())["RunSSH"] is False, err
+    assert not any(c.startswith("set ") and "--ssh=true" in c for c in _calls(h)), _calls(h)
+    assert "re-tag" in s.get("ssh_left_off", ""), (s, err)
+    assert "SSH was left off" in err and "re-tag" in err, err
