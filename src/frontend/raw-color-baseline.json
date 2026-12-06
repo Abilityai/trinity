@@ -88,7 +88,7 @@
     },
     "src/frontend/src/components/AvatarGenerateModal.vue": {
       "raw_nongray": 0,
-      "raw_gray": 22,
+      "raw_gray": 21,
       "hardcoded_colors": 0
     },
     "src/frontend/src/components/BindRepoPanel.vue": {
