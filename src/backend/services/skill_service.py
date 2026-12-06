@@ -817,8 +817,9 @@ class SkillService:
         commit is the comparison base, and a row read before the lock can be a
         sync behind. Two workers that both found a never-synced source at
         start-up would otherwise both clone it, the second against a stale
-        `None` commit, and report the library moved twice — two audit rows and
-        two fleet sweeps. The set stays the admitted one; only each member's
+        `None` commit, and report the library moved twice — a second fleet
+        sweep. (Each sync still writes its own audit row; the re-read does not
+        prevent that.) The set stays the admitted one; only each member's
         bookkeeping is fresh.
 
         `single_source` is the caller's INTENT, not `len(sources) == 1`: a

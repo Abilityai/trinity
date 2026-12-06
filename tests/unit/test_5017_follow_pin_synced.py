@@ -667,29 +667,38 @@ class TestSecondWorkerRereadsUnderTheLock:
 # =============================================================================
 
 def test_boot_runs_the_check_after_the_follow_and_before_the_loop():
-    """Delete the call from `_start_skills_sync_delayed` and this goes red.
+    """Delete either call from the helper, or the helper's call from
+    `_start_skills_sync_delayed`, and this goes red.
 
     AST over main.py rather than importing it (the whole backend), the choice
     test_ent529_follow_bundled_pin.py makes for the follow itself.
     """
     tree = ast.parse((_BACKEND / "main.py").read_text())
-    fn = next(
-        n for n in ast.walk(tree)
-        if isinstance(n, ast.AsyncFunctionDef) and n.name == "_start_skills_sync_delayed"
-    )
+    fns = {
+        n.name: n for n in ast.walk(tree)
+        if isinstance(n, ast.AsyncFunctionDef)
+        and n.name in ("_start_skills_sync_delayed", "_skills_library_boot_catch_up")
+    }
+    # The follow and the check live in one helper, awaited once from the
+    # delayed start; its calls are ordered as if inlined at that await.
     order = []
-    for node in ast.walk(fn):
-        if isinstance(node, ast.Await) and isinstance(node.value, ast.Call):
-            f = node.value.func
-            if isinstance(f, ast.Attribute) and f.attr == "follow_bundled_pin":
-                order.append(("follow", node.lineno))
-            if (isinstance(f, ast.Attribute) and f.attr == "sync_sources_behind"
-                    and isinstance(f.value, ast.Name) and f.value.id == "skills_sync_service"):
-                order.append(("check", node.lineno))
+    for node in ast.walk(fns["_start_skills_sync_delayed"]):
+        if (isinstance(node, ast.Await) and isinstance(node.value, ast.Call)
+                and isinstance(node.value.func, ast.Name)
+                and node.value.func.id == "_skills_library_boot_catch_up"):
+            for inner in ast.walk(fns["_skills_library_boot_catch_up"]):
+                if isinstance(inner, ast.Await) and isinstance(inner.value, ast.Call):
+                    f = inner.value.func
+                    if isinstance(f, ast.Attribute) and f.attr == "follow_bundled_pin":
+                        order.append(("follow", (node.lineno, inner.lineno)))
+                    if (isinstance(f, ast.Attribute) and f.attr == "sync_sources_behind"
+                            and isinstance(f.value, ast.Name)
+                            and f.value.id == "skills_sync_service"):
+                        order.append(("check", (node.lineno, inner.lineno)))
         if isinstance(node, ast.Call):
             f = node.func
             if (isinstance(f, ast.Attribute) and f.attr == "start"
                     and isinstance(f.value, ast.Name) and f.value.id == "skills_sync_service"):
-                order.append(("start", node.lineno))
+                order.append(("start", (node.lineno, 0)))
     order.sort(key=lambda x: x[1])
     assert [name for name, _ in order] == ["follow", "check", "start"], order

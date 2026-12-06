@@ -680,6 +680,21 @@ async def _start_maintenance_services() -> None:
     _deploy_boot.schedule_store_link_scan()
 
 
+async def _skills_library_boot_catch_up() -> None:
+    """Bring the skills library to its pin before the auto-sync loop starts.
+
+    ent#529: follow the bundled pin first, so the sync below fetches the new
+    ref. #5017: then sync every source that owes one — that move, a retarget
+    left unsynced, a fresh install's never-cloned seed — even with the
+    scheduled auto-sync off; a failure is retried on its own task. Neither
+    call raises. Called once, from `_schedule_staggered_services`.
+    """
+    from services import skill_service as _skill_service_boot
+    from services.skills_sync_service import skills_sync_service
+    await _skill_service_boot.follow_bundled_pin()
+    await skills_sync_service.sync_sources_behind()
+
+
 async def _schedule_staggered_services() -> None:
     """PERF-269 staggered starts. Each spawns a delayed task; none blocks boot.
 
@@ -740,15 +755,8 @@ async def _schedule_staggered_services() -> None:
     async def _start_skills_sync_delayed():
         await asyncio.sleep(11)
         try:
-            from services import skill_service as _skill_service_boot
             from services.skills_sync_service import skills_sync_service
-            # ent#529: before the first cycle, so it fetches the new pin. Never raises.
-            await _skill_service_boot.follow_bundled_pin()
-            # #5017: sync every source that owes one — the move above, a
-            # retarget left unsynced, a fresh install's never-cloned seed —
-            # even with the scheduled auto-sync off. A failure is retried on
-            # its own task. Never raises.
-            await skills_sync_service.sync_sources_behind()
+            await _skills_library_boot_catch_up()  # before the first cycle
             skills_sync_service.start()
             logger.info("Skills library sync service started (staggered +11s)")
         except Exception as e:
