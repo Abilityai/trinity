@@ -7,6 +7,7 @@ endpoints correctly target origin/main for trinity/* working branches.
 Covers fix for GitHub issue #195.
 """
 
+import os
 import shutil
 import subprocess
 import tempfile
@@ -23,6 +24,8 @@ def _get_pull_branch(current_branch: str, home_dir: Path) -> str:
     source at docker/base-image/agent_server/routers/git.py:17-30.
     """
     if not current_branch.startswith("trinity/"):
+        return current_branch
+    if os.getenv("GIT_SOURCE_MODE", "").lower() == "true":
         return current_branch
     result = subprocess.run(
         ["git", "rev-parse", "--verify", "origin/main"],
