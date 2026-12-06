@@ -368,8 +368,8 @@ Docker wrappers or shared admin keys.
    of the approval fingerprint, so a change needs re-approval, and Settings › Add-ons shows them with a toggle.
 8. **Agent tools.** An add-on may declare tools; an agent principal lists and calls them through
    `/api/addon-tools` and the MCP tools `list_addon_tools` / `call_addon_tool`. Arguments are validated against
-   the declared schema; the add-on receives the verified agent name; the agent's tool access profile applies; every
-   call is audited (no argument values).
+   the declared schema; the add-on receives the verified agent name and makes the per-agent decision; every call is
+   audited (no argument values).
 9. **Per-agent panels.** An add-on may declare agent panels; admins see them in an Add-ons tab on the agent page.
    The agent name travels as a header, never in the URL.
 10. **Reports and emergency stop.** With `reports.publish` an add-on publishes a report onto an existing agent

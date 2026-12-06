@@ -329,6 +329,8 @@ OWN_VALIDATOR = "validates a Trinity key itself; asserted in test_doors_that_val
 NO_TRINITY_CREDENTIAL = {
     "routers/auth.py::get_auth_mode": UNAUTHENTICATED,
     "routers/addon_api.py::whoami": OTHER_CREDENTIAL + " (add-on key derived from its token file, ADDON-002)",
+    "routers/addon_api.py::publish_report": OTHER_CREDENTIAL + " (add-on key derived from its token file, ADDON-002)",
+    "routers/addon_api.py::emergency_stop": OTHER_CREDENTIAL + " (add-on key derived from its token file, ADDON-002)",
     "routers/auth.py::login": OTHER_CREDENTIAL + " (password grant)",
     "routers/auth.py::login_api": OTHER_CREDENTIAL + " (password grant)",
     "routers/auth.py::validate_token": OTHER_CREDENTIAL + " (a JWT only; an MCP key fails jwt.decode)",

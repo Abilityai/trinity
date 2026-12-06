@@ -7394,6 +7394,59 @@ class AddonWhoami(BaseModel):
     scopes: List[str] = Field(default_factory=list)
 
 
+class AddonReportPublish(BaseModel):
+    """ADDON-002 §g: a report an add-on publishes onto an existing agent."""
+    model_config = ConfigDict(extra="forbid")
+    agent_name: str = Field(..., min_length=1, max_length=64)
+    report_type: str = Field(..., min_length=1, max_length=96)
+    title: str = Field(..., min_length=1, max_length=300)
+    payload: Dict  # byte-capped at the router (REPORT_PAYLOAD_MAX_BYTES → 413)
+    display_hint: Optional[ReportDisplayHint] = None
+
+    @field_validator("report_type")
+    @classmethod
+    def _type(cls, v: str) -> str:
+        if not re.match(r"^[a-z0-9_]+(\.[a-z0-9_]+)*$", v):
+            raise ValueError("report_type must be lower_snake segments joined by '.', e.g. 'attestation.summary'")
+        return v
+
+
+class AddonEmergencyStop(BaseModel):
+    """ADDON-002 §h."""
+    model_config = ConfigDict(extra="forbid")
+    reason: str = Field(..., min_length=1, max_length=300)
+    system_prefix: Optional[str] = Field(None, min_length=1, max_length=64)
+
+
+class AddonEmergencyStopResult(BaseModel):
+    schedules_paused: int
+    agents_stopped: int
+    errors: Optional[List[str]] = None
+
+
+class AddonToolListItem(BaseModel):
+    addon: str
+    addon_name: str
+    name: str
+    description: str
+    input_schema: AddonSettingsSchema
+
+
+class AddonToolList(BaseModel):
+    tools: List[AddonToolListItem] = Field(default_factory=list)
+
+
+class AddonToolCall(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    arguments: Dict[str, Any] = Field(default_factory=dict, max_length=ADDON_SETTINGS_MAX_PROPERTIES)
+
+
+class AddonToolResult(BaseModel):
+    ok: bool
+    result: Optional[Any] = None
+    error: Optional[str] = Field(None, max_length=500)
+
+
 class AddonListResponse(BaseModel):
     addons: List[AddonSummary] = Field(default_factory=list)
     errors: List[AddonManifestError] = Field(default_factory=list)

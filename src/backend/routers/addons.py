@@ -12,7 +12,9 @@ written (never the values) or the action id, and the status the add-on gave.
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
+
+from database import db
 
 from dependencies import require_admin
 from models import (
@@ -127,6 +129,19 @@ async def get_addon_panel(addon_id: str, panel_id: str, current_user: User = Dep
     loaded = _enabled_addon(addon_id)
     try:
         return await addon_service.fetch_panel(loaded, panel_id, actor=current_user.username)
+    except addon_service.AddonError as exc:
+        raise _http(exc)
+
+
+@router.get("/{addon_id}/agent-panels/{panel_id}", response_model=AddonPanelResponse)
+async def get_addon_agent_panel(addon_id: str, panel_id: str, agent: str = Query(..., min_length=1, max_length=64),
+                                current_user: User = Depends(require_admin)):
+    """ADDON-002 §c: a per-agent panel. The agent must exist; its name goes as a header."""
+    loaded = _enabled_addon(addon_id)
+    if not db.get_agent_owner(agent):
+        raise HTTPException(status_code=404, detail="agent not found")
+    try:
+        return await addon_service.fetch_agent_panel(loaded, panel_id, agent, actor=current_user.username)
     except addon_service.AddonError as exc:
         raise _http(exc)
 

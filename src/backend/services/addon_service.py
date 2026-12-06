@@ -437,3 +437,49 @@ async def run_action(loaded: LoadedAddon, action_id: str, confirm: Optional[str]
     ok = data.get("ok", True) if isinstance(data, dict) else True
     message = data.get("message") if isinstance(data, dict) else None
     return AddonActionResult(ok=bool(ok), message=message[:500] if isinstance(message, str) else None)
+
+
+# --- ADDON-002 contributions ------------------------------------------------------
+
+AGENT_NAME_HEADER = "X-Trinity-Agent"
+TOOL_RESULT_MAX_BYTES = 256 * 1024
+TOOL_TIMEOUT_SECONDS = 5.0
+
+
+async def fetch_agent_panel(loaded: LoadedAddon, panel_id: str, agent_name: str, actor: str) -> AddonPanelResponse:
+    """A per-agent panel (§c). The agent name travels as a header, never in the URL."""
+    panel = next((p for p in loaded.manifest.agent_panels if p.id == panel_id), None)
+    if panel is None:
+        raise AddonError(404, f"agent panel {panel_id!r} is not declared by this add-on")
+    _, data = await _call(loaded, "GET", panel.path, actor, extra_headers={AGENT_NAME_HEADER: agent_name})
+    try:
+        return AddonPanelResponse.model_validate(data if isinstance(data, dict) else {"blocks": data})
+    except ValidationError as exc:
+        raise AddonError(502, "the add-on returned an invalid panel: " + _format_validation_error(exc))
+
+
+async def call_tool(loaded: LoadedAddon, tool_name: str, arguments: Dict[str, Any], agent_name: str):
+    """An agent's call to an add-on tool (§f). Arguments are validated first."""
+    from models import AddonToolResult
+    tool = next((t for t in loaded.manifest.agent_tools if t.name == tool_name), None)
+    if tool is None:
+        raise AddonError(404, f"tool {tool_name!r} is not declared by add-on {loaded.manifest.id!r}")
+    clean = _validate_tool_arguments(tool.input_schema, arguments)
+    body = {"version": 1, "tool": tool.name, "arguments": clean, "agent": agent_name}
+    _, data = await _call(loaded, "POST", tool.path, f"agent:{agent_name}", body=body,
+                          timeout=TOOL_TIMEOUT_SECONDS, extra_headers={AGENT_NAME_HEADER: agent_name})
+    if not isinstance(data, dict) or not isinstance(data.get("ok"), bool):
+        raise AddonError(502, "the add-on's tool answer must be an object with a boolean 'ok'")
+    result = data.get("result")
+    if len(json.dumps(result, default=str).encode("utf-8")) > TOOL_RESULT_MAX_BYTES:
+        raise AddonError(502, f"the add-on's tool result is too large (over {TOOL_RESULT_MAX_BYTES // 1024} KiB)")
+    error = data.get("error")
+    return AddonToolResult(ok=data["ok"], result=result, error=error[:500] if isinstance(error, str) else None)
+
+
+def _validate_tool_arguments(schema: AddonSettingsSchema, arguments: Dict[str, Any]) -> Dict[str, Any]:
+    clean = validate_settings_values(schema, arguments)
+    missing = [k for k in schema.required if k not in clean]
+    if missing:
+        raise AddonError(422, f"{missing[0]}: required")
+    return clean

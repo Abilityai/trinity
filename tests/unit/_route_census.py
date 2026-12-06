@@ -958,6 +958,16 @@ _SIB_SUBSCRIPTION = (
 # Reviewed uses an agent key may make WITHOUT a recognised self-gate.
 # key -> ("METHOD /full/path", reason, sibling)
 AGENT_CALLABLE_ANY: Dict[str, Tuple[str, str, str]] = {
+    # ADDON-002 §f: tools enabled add-ons offer to agents. Agent principals
+    # only; the add-on receives the agent name verified from the key.
+    "routers/addon_tools.py::list_addon_tools": (
+        "GET /api/addon-tools",
+        "lists the tools of admin-enabled add-ons; agent keys only (a person is refused)",
+        _SIB_FROM_KEY),
+    "routers/addon_tools.py::call_addon_tool": (
+        "POST /api/addon-tools/{addon_id}/{tool_name}",
+        "calls an admin-enabled add-on's declared tool as the key's agent; arguments schema-checked, audited",
+        _SIB_FROM_KEY),
     # The agent's own runtime surface (#2996 §3.4 regression set).
     "routers/agents.py::agent_heartbeat": (
         "POST /api/agents/{agent_name}/heartbeat",
@@ -1212,6 +1222,8 @@ OWN_AUTH: Dict[str, Tuple[str, str]] = {
     # (services/addon_identity.py), scoped by the capabilities an admin granted;
     # never get_current_user, so no user/admin gate can see it.
     "routers/addon_api.py::whoami": ("GET /api/addon-api/v1/whoami", "add-on key derived from its token file (ADDON-002)"),
+    "routers/addon_api.py::publish_report": ("POST /api/addon-api/v1/reports", "add-on key derived from its token file, scope reports.publish (ADDON-002)"),
+    "routers/addon_api.py::emergency_stop": ("POST /api/addon-api/v1/emergency-stop", "add-on key derived from its token file, scope platform.emergency_stop (ADDON-002)"),
     "routers/paid.py::get_paid_agent_info": ("GET /api/paid/{agent_name}/info", "public paid-agent listing (x402)"),
     "routers/paid.py::paid_chat": ("POST /api/paid/{agent_name}/chat", "x402 payment is the credential"),
     "routers/mcp_auth.py::inline_chat": ("POST /api/internal/mcp-auth/chat", _INLINE),

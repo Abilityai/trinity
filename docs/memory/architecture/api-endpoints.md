@@ -505,12 +505,22 @@ All `require_admin`; `routers/addons.py` → `services/addon_service.py`. Upstre
 | POST | `/api/addons/{id}/actions/{action_id}` | `{confirm?}`; a `danger` action needs its exact `confirm_text`; audited `addon_action` |
 | PUT | `/api/addons/{id}/state` | ADDON-002: `{enabled, hook_failure_modes?, hook_modes?}` — approve (bound to the capability fingerprint and each hook's enforce/observe mode, observe by default) or disable; 409 incompatible; audited `addon_state_change` |
 | GET | `/api/addons/{id}/health` | ADDON-002: re-read the add-on's declared health now |
+| GET | `/api/addons/{id}/agent-panels/{panel_id}?agent=` | ADDON-002 §c: proxy a declared per-agent panel; the agent name goes to the add-on in `X-Trinity-Agent`; 404 unknown agent |
 
 ADDON-002 add-on principal (`routers/addon_api.py`, key derived from the add-on's token file, never `get_current_user` — see [addon-framework.md](../feature-flows/addon-framework.md)):
 
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/api/addon-api/v1/whoami` | `{id, scopes}` for the calling add-on |
+| POST | `/api/addon-api/v1/reports` | Scope `reports.publish`: publish a report on an agent as `addon.<id>.<type>`; 30/min; 413 over the size cap; audited `addon_report_publish` |
+| POST | `/api/addon-api/v1/emergency-stop` | Scope `platform.emergency_stop`: the fleet emergency stop (pause schedules, stop agents) with a reason; 1/60 s; audited `emergency_stop` source `addon` |
+
+ADDON-002 §f agent tools (`routers/addon_tools.py`, agent-scoped keys only — MCP `list_addon_tools` / `call_addon_tool`):
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/api/addon-tools` | Tools declared by enabled add-ons |
+| POST | `/api/addon-tools/{addon_id}/{tool_name}` | `{arguments}` validated against the tool's schema, forwarded with the calling agent's name; result capped at 256 KiB; audited `addon_tool_call` (argument keys only) |
 
 ### Platform Settings
 | Method | Path | Description |

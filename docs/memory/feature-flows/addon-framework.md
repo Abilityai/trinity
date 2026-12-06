@@ -261,7 +261,7 @@ Site catalogue:
 
 | Site | Asked when | `subject` | Security site | Wired |
 |---|---|---|---|---|
-| `agent.start` | `start_agent_internal`, before any recreate or start, skipped when the container is already running (that start is a no-op) | `{agent_name, image, container_exists, owner}` | yes | yes |
+| `agent.start` | `start_agent_internal`, before any recreate or start, skipped when the container is already running (that start is a no-op). Not consulted at agent **creation** (`crud._create_agent_container` starts the first container itself) — a gap to close in a follow-up | `{agent_name, image, container_exists, owner}` | yes | yes |
 | `channel.outbound` | `ProactiveMessageService.send_message`, before channel resolution | `{agent_name, channel, recipient_domain, text_length}` — never the text or the full address | no | yes |
 | `execution.dispatch` | before a task is dispatched to an agent | `{agent_name, triggered_by, source_agent_name}` | yes | contract only |
 | `credentials.inject` | before credentials are written into a container | `{agent_name, credential_names}` | yes | contract only |
@@ -326,8 +326,9 @@ mutate decision.
   anything is sent; the add-on receives `X-Trinity-Agent: <name>` (verified by
   Trinity from the key, not supplied by the agent) and `X-Trinity-Actor:
   agent:<name>`, and makes its own per-agent decision (an allowlist, an
-  approval). The tool access profile (`assert_tool_allowed(..., "addon_tools")`)
-  applies, so an agent whose profile removes add-on tools cannot call them.
+  approval). Per-agent tool access profiles do not list add-on tools in this
+  release (their catalogue is Trinity's own send tools); the add-on's own
+  per-agent decision is the gate, and an admin can disable the add-on.
 - **Answer**: `{"ok": bool, "result"?: any JSON (≤ 256 KiB), "error"?: str}`,
   relayed to the agent. Audited as `mcp_operation` / `addon_tool_call`
   `{addon, tool, ok, status}` with `actor_agent_name` (argument values are

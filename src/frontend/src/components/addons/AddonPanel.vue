@@ -75,10 +75,12 @@ import { parseUTC, formatRelativeTime } from '../../utils/timestamps'
 const props = defineProps({
   addonId: { type: String, required: true },
   panel: { type: Object, required: true },
+  // ADDON-002 §c: set for a per-agent panel on the agent's page.
+  agentName: { type: String, default: null },
 })
 
 const store = useAddonsStore()
-const state = computed(() => store.panelState(props.addonId, props.panel.id))
+const state = computed(() => store.panelState(props.addonId, props.panel.id, props.agentName))
 const blocks = computed(() => renderablePanelBlocks(state.value.data))
 
 const updated = computed(() => {
@@ -89,7 +91,7 @@ const updated = computed(() => {
 })
 
 function load() {
-  return store.fetchPanel(props.addonId, props.panel.id)
+  return store.fetchPanel(props.addonId, props.panel.id, props.agentName)
 }
 
 let timer = null

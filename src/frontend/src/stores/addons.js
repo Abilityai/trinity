@@ -33,6 +33,8 @@ export const useAddonsStore = defineStore('addons', {
     byId: (s) => (id) => s.addons.find((a) => a.id === id) || null,
     // ADDON-002: only an enabled add-on gets pages (a v1 summary has no state).
     navAddons: (s) => s.addons.filter((a) => a.nav && (!a.state || a.state === 'enabled')),
+    // ADDON-002 §c: enabled add-ons that contribute panels to an agent's page.
+    agentPanelAddons: (s) => s.addons.filter((a) => (!a.state || a.state === 'enabled') && (a.agent_panels || []).length > 0),
   },
 
   actions: {
@@ -87,16 +89,21 @@ export const useAddonsStore = defineStore('addons', {
       }
     },
 
-    panelState(addonId, panelId) {
-      return this.panels[`${addonId}/${panelId}`] || { data: null, error: '', hasLoaded: false, stale: false, loading: false }
+    panelState(addonId, panelId, agentName = null) {
+      const key = agentName ? `${addonId}/agent:${agentName}/${panelId}` : `${addonId}/${panelId}`
+      return this.panels[key] || { data: null, error: '', hasLoaded: false, stale: false, loading: false }
     },
 
-    async fetchPanel(addonId, panelId) {
-      const key = `${addonId}/${panelId}`
+    /** A nav-page panel, or — with `agentName` — a per-agent panel (ADDON-002 §c). */
+    async fetchPanel(addonId, panelId, agentName = null) {
+      const key = agentName ? `${addonId}/agent:${agentName}/${panelId}` : `${addonId}/${panelId}`
       const prev = this.panels[key] || { data: null, error: '', hasLoaded: false, stale: false }
       this.panels[key] = { ...prev, loading: true }
       try {
-        const r = await api.get(`/api/addons/${encodeURIComponent(addonId)}/panels/${encodeURIComponent(panelId)}`)
+        const base = `/api/addons/${encodeURIComponent(addonId)}`
+        const r = agentName
+          ? await api.get(`${base}/agent-panels/${encodeURIComponent(panelId)}`, { params: { agent: agentName } })
+          : await api.get(`${base}/panels/${encodeURIComponent(panelId)}`)
         this.panels[key] = { data: r.data, error: '', hasLoaded: true, stale: false, loading: false }
       } catch (e) {
         this.panels[key] = { ...prev, error: detailOf(e), stale: !!prev.data, loading: false }

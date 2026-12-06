@@ -173,3 +173,34 @@ describe('Settings › Add-ons (ADDON-002)', () => {
     expect(w.text()).toContain('needs Trinity >=2.0.0')
   })
 })
+
+
+describe('Agent page › Add-ons tab (ADDON-002 §c)', () => {
+  it('fetches each enabled add-on agent panel with the agent name and skips disabled add-ons', async () => {
+    const { default: AgentAddonPanels } = await import('@/components/addons/AgentAddonPanels.vue')
+    const { useAddonsStore } = await import('@/stores/addons')
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const store = useAddonsStore()
+    store.addons = [
+      { ...GUARD, state: 'enabled', agent_panels: [{ id: 'posture', title: 'Posture', refresh_seconds: 0 }] },
+      { ...GUARD, id: 'off', name: 'Off', state: 'disabled', agent_panels: [{ id: 'x', title: 'X', refresh_seconds: 0 }] },
+    ]
+    store.hasLoaded = true
+    api.get.mockResolvedValue({ data: { blocks: [], summary: 'image ok' } })
+    const w = mount(AgentAddonPanels, { props: { agentName: 'alpha' }, global: { plugins: [pinia] } })
+    await flushPromises()
+    expect(api.get).toHaveBeenCalledTimes(1)
+    expect(api.get).toHaveBeenCalledWith('/api/addons/guard/agent-panels/posture', { params: { agent: 'alpha' } })
+    expect(w.text()).toContain('image ok')
+    expect(w.text()).not.toContain('Off')
+  })
+
+  it('says so when no enabled add-on contributes an agent panel', async () => {
+    const { default: AgentAddonPanels } = await import('@/components/addons/AgentAddonPanels.vue')
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const w = mount(AgentAddonPanels, { props: { agentName: 'alpha' }, global: { plugins: [pinia] } })
+    expect(w.text()).toContain('No enabled add-on contributes a panel')
+  })
+})
