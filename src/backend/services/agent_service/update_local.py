@@ -187,12 +187,12 @@ async def update_local_agent_logic(
     if body.credentials:
         raise _err(400, "CREDENTIALS_NOT_ACCEPTED",
                    "An update keeps the agent's credentials; set them through the credentials API.")
-    if db.is_system_agent(agent_name):
+    if await asyncio.to_thread(db.is_system_agent, agent_name):
         raise _err(403, "SYSTEM_AGENT", "System agents are not updated from an archive.")
-    eph = db.get_agent_ephemeral_info(agent_name)
+    eph = await asyncio.to_thread(db.get_agent_ephemeral_info, agent_name)
     if isinstance(eph, dict) and eph.get("is_ephemeral"):
         raise _err(409, "EPHEMERAL_AGENT", "Ephemeral agents have no workspace to update.")
-    container = get_agent_container(agent_name)
+    container = await asyncio.to_thread(get_agent_container, agent_name)
     if container is None:
         raise _err(409, "AGENT_CONTAINER_MISSING",
                    f"Agent '{agent_name}' has no container; start it once, then retry the update.")
@@ -266,7 +266,7 @@ async def update_local_agent_logic(
         # The replacement is left stopped, then a running agent goes through the
         # full start path so credentials, skills and read-only hooks are applied.
         await container_reload(container)
-        owner = (db.get_agent_owner(agent_name) or {}).get("owner_username") or "system"
+        owner = (await asyncio.to_thread(db.get_agent_owner, agent_name) or {}).get("owner_username") or "system"
         await recreate_container_with_updated_config(
             agent_name, container, owner,
             require_running=False,
