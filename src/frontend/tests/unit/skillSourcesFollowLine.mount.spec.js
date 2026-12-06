@@ -108,6 +108,31 @@ describe('ent#529 — the bundled default source shows its latest follow', () =>
     expect(lines[at - 1].text()).toBe('Not yet synced to v0.5.0 — syncs at the next start, or now with Sync')
   })
 
+  it('#5017: a fresh install\'s never-synced seed says it is owed a sync, not "Never synced"', async () => {
+    // A fresh install: seeded at the bundled pin, never cloned, no follow.
+    const w = await mountPanel([{
+      ...followed, followed_from_ref: null, followed_at: null,
+      last_sync_status: 'pending', sync_pending: true,
+    }])
+    const lines = rowOf(w, 'Trinity Community Skills').findAll('p')
+
+    expect(lines.map(p => p.text())).toContain(
+      'Not yet synced to v0.5.0 — syncs at the next start, or now with Sync',
+    )
+    expect(lines.map(p => p.text())).not.toContain('Never synced')
+  })
+
+  it('#5017: a failed start-up sync still reads "Last sync failed", with its error', async () => {
+    const w = await mountPanel([{
+      ...followed, followed_from_ref: null, followed_at: null,
+      last_sync_status: 'failed', sync_pending: true, last_error: 'could not reach upstream',
+    }])
+    const texts = rowOf(w, 'Trinity Community Skills').findAll('p').map(p => p.text())
+
+    expect(texts).toContain('Last sync failed')
+    expect(texts).toContain('could not reach upstream')
+  })
+
   it('shows nothing for a source that never followed', async () => {
     const w = await mountPanel([
       { ...followed, followed_from_ref: null, followed_at: null },
