@@ -663,6 +663,22 @@ describe('after a failed join the old link is gone and a new one can be asked fo
     w.unmount()
   })
 
+  // trinity-enterprise#1510 (walk of 2026-12-06): the person signed in with an account on the network the instance
+  // already starts on. Tailscale said "Success.", so it is neither "went back" nor a serve failure.
+  it('a sign-in to the network the instance was already on says so, and asks for their own account', async () => {
+    record = own('invited', { state: 'join_failed',
+      reason: 'you signed in to the network this instance was already on; sign in with your own Tailscale account',
+      said: 'To authenticate, visit:\n\n\thttps://login.tailscale.com/a/abc123\n\nSuccess.', tags_lost: 'tag:pool',
+      at: '2026-11-28T10:05:00Z' })
+    const w = await flow()
+    const text = w.get('[data-testid="private-access-step-invitation"]').text()
+    expect(text).toContain('You signed in to the network this instance was already on. Sign in with your own Tailscale account: ask for a new sign-in link.')
+    expect(text).not.toContain('went back')
+    expect(text).not.toContain('could not serve')
+    expect(button(w, 'private-access-ask-again').exists()).toBe(true)
+    w.unmount()
+  })
+
   it('a host-side error is not called a sign-in', async () => {
     record = own('invited', { state: 'error', reason: 'could not switch back to the starting tailnet', at: '2026-11-28T10:05:00Z' })
     const w = await flow()

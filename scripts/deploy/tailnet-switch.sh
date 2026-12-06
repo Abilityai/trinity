@@ -34,6 +34,13 @@
 #          more before the host decides; still not running then, the reason says the sign-in went through. When the window
 #          ends with tailscaled no longer offering a link, the reason says so, with what the CLI printed
 #          (`said`). Every step, and every change in tailscaled's state, goes to the journal (stderr).
+#          A sign-in with an account on the tailnet the host already starts on lands on the starting profile:
+#          tailscaled reuses a saved profile with the same node ID (ipn/ipnlocal/profiles.go, SetPrefs), writes
+#          the login's prefs over it, and the node is now the person's, its tags gone. That is named as what it
+#          is (join_failed, "you signed in to the network this instance was already on; ..."), never "went
+#          back"; the host stays on that profile (no logout: that would take it off the tailnet), its prefs are
+#          put back with `tailscale set`, and the tags Tailscale took are named (`tags_lost`): the host cannot
+#          give them back itself, only the tailnet's admin console or a tagged auth key can.
 #   leave  stop serving, log out of the owner's tailnet, switch back to the starting profile (`left`).
 #   check  write the `joined` answer again with what Tailscale says now (its key expiry, ent#1537);
 #          nothing changes on the host, and nothing is written off the owner's tailnet.
@@ -75,6 +82,7 @@ auth_url()        { tailscale status --json 2>/dev/null | jq -r '.AuthURL // ""'
 running()         { [ "$(backend_state)" = "Running" ]; }
 log()             { echo "tailnet-switch: $*" >&2; }   # the journal: what the host saw, for the next walk
 home_profile()    { cat "$HOME_FILE" 2>/dev/null || true; }
+identity()        { tailscale status --json 2>/dev/null | jq -r '"\(.Self.UserID // "")|\((.Self.Tags // []) | join(","))"' 2>/dev/null || true; }
 serving()         { tailscale serve status --json 2>/dev/null | jq -e '.TCP["443"] // empty' >/dev/null 2>&1; }
 
 # What a tailscale command printed, as the owner may read it: control characters but newlines out,
@@ -128,6 +136,14 @@ join() {
     name="$(self_dns)"; name="${name%%.*}"
     [ -n "$name" ] || { state error --arg reason "this host has no tailnet name"; return 1; }
 
+    # Who the host is on its starting profile, and its prefs, before the login can write over them (ent#1510).
+    local who prefs
+    who="$(identity)"
+    prefs="$(mktemp)"
+    # Only the fields put back are kept: the full prefs carry the node's keys (Persist).
+    { tailscale debug prefs 2>/dev/null || true; } \
+        | jq '{RunSSH, CorpDNS, RouteAll, ShieldsUp, Hostname, AdvertiseRoutes}' > "$prefs" 2>/dev/null || : > "$prefs"
+
     out="$(mktemp)"
     # No DNS from the owner's tailnet: the host keeps resolving the internet as it always has.
     tailscale login --hostname="$name" --accept-dns=false --timeout="${LOGIN_WAIT_S}s" > "$out" 2>&1 &
@@ -143,7 +159,7 @@ join() {
         kill "$pid" 2>/dev/null || true
         go_home || true
         state join_failed --arg reason "tailscale gave no login link" --arg said "$(said_of "$out")"
-        rm -f "$out"
+        rm -f "$out" "$prefs"
         return 1
     fi
     local deadline=$((SECONDS + LOGIN_WAIT_S))
@@ -155,13 +171,17 @@ join() {
     case "$rc" in
         0) log "join: signed in on profile $(current_profile)"
            kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true   # tailscaled runs on without it
-           serve_here "$out"; return 0 ;;
+           rm -f "$prefs"; serve_here "$out"; return 0 ;;
         2) log "join: leave asked while the link waited"; go_home || true; state left ;;
         3) log "join: the link was not used in ${LOGIN_WAIT_S}s"; go_home || true
            state join_failed --arg reason "the login link was not used in time" ;;
-        4) log "join: the host went back to its starting profile while the link waited"; go_home || true
-           state join_failed --arg reason "the host went back to its starting tailnet while the link waited" \
-               --arg said "$(said_of "$out")" ;;
+        4) if [ "$(identity)" != "$who" ] || grep -q 'Success\.' "$out"; then
+               same_tailnet "$who" "$prefs" "$out"
+           else
+               log "join: the host went back to its starting profile while the link waited"; go_home || true
+               state join_failed --arg reason "the host went back to its starting tailnet while the link waited" \
+                   --arg said "$(said_of "$out")"
+           fi ;;
         5) log "join: signed in, but tailscaled was not running on the new profile ${SIGNIN_GRACE_S}s after the window ended"
            go_home || true
            state join_failed --arg reason "the sign-in went through but tailscale did not start on the new tailnet in time" \
@@ -169,8 +189,50 @@ join() {
         *) log "join: the window ended and tailscale had stopped waiting for the sign-in (state $(backend_state))"; go_home || true
            state join_failed --arg reason "tailscale stopped waiting for the sign-in" --arg said "$(said_of "$out")" ;;
     esac
-    rm -f "$out"
+    rm -f "$out" "$prefs"
     return 0
+}
+
+# The person signed in with an account on the tailnet the host starts on (ent#1510). tailscaled kept the starting
+# profile (same node), now under the person, with the login's prefs. Leave it on that profile, put its prefs back,
+# and say what could not be put back: the node's tags (and with them, its key no longer exempt from expiry).
+same_tailnet() {
+    local who="$1" prefs="$2" out="$3" before_tags now_tags lost=""
+    before_tags="${who#*|}"
+    now_tags="$(identity)"; now_tags="${now_tags#*|}"
+    log "join: the sign-in landed on the starting profile $(current_profile): an account on the tailnet this host is already on"
+    tailscale serve --https=443 off >/dev/null 2>&1 || true
+    restore_prefs "$prefs"
+    if [ -n "$before_tags" ] && [ "$now_tags" != "$before_tags" ]; then
+        lost="$before_tags"
+        log "join: tags $lost were NOT restored: the node is now owned by the account that signed in. Tailscale gives a machine its tags back only from the tailnet's admin console (Machines, Edit ACL tags) or a new login with a tagged auth key; this host holds neither"
+    fi
+    if [ -n "$lost" ]; then
+        state join_failed --arg reason "you signed in to the network this instance was already on; sign in with your own Tailscale account" \
+            --arg said "$(said_of "$out")" --arg tags_lost "$lost"
+    else
+        state join_failed --arg reason "you signed in to the network this instance was already on; sign in with your own Tailscale account" \
+            --arg said "$(said_of "$out")"
+    fi
+}
+
+# Puts back the prefs `tailscale debug prefs` printed before the login (<file>), as far as `tailscale set` reaches.
+restore_prefs() {
+    local file="$1" args
+    if ! jq -e 'type == "object"' "$file" >/dev/null 2>&1; then
+        log "join: the starting prefs were not readable before the login; nothing put back"
+        return 0
+    fi
+    mapfile -t args < <(jq -r '
+        "--ssh=\(.RunSSH // false)", "--accept-dns=\(.CorpDNS // false)", "--accept-routes=\(.RouteAll // false)",
+        "--shields-up=\(.ShieldsUp // false)", "--hostname=\(.Hostname // "")",
+        "--advertise-routes=\((.AdvertiseRoutes // []) | map(select(. != "0.0.0.0/0" and . != "::/0")) | join(","))",
+        "--advertise-exit-node=\((.AdvertiseRoutes // []) | any(. == "0.0.0.0/0" or . == "::/0"))"' "$file")
+    if tailscale set "${args[@]}" >/dev/null 2>&1; then
+        log "join: the starting prefs put back: ${args[*]}"
+    else
+        log "join: could not put the starting prefs back (${args[*]})"
+    fi
 }
 
 # Waits for the owner to use the login link: on tailscaled's own state, never on the login CLI's lifetime
