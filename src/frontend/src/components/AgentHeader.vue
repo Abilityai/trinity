@@ -211,20 +211,22 @@
             ><span class="sr-only">Loading funding…</span></span>
             <div v-else class="relative inline-flex items-center" data-testid="agent-header-funding">
               <BaseBadge
-                :variant="authStatus.auth_mode === 'subscription' ? 'autonomous' : authStatus.auth_mode === 'api_key' ? 'neutral' : 'danger'"
+                :variant="authStatus.auth_mode === 'subscription' ? 'autonomous' : (authStatus.auth_mode === 'api_key' || authStatus.auth_mode === 'bedrock') ? 'neutral' : 'danger'"
                 size="sm"
                 :title="authStatus.auth_mode === 'subscription'
                   ? `Using subscription: ${authStatus.subscription_name}`
                   : authStatus.auth_mode === 'api_key'
                     ? 'Using platform API key'
-                    : 'No auth configured'"
+                    : authStatus.auth_mode === 'bedrock'
+                      ? 'Using Amazon Bedrock (set by the platform operator)'
+                      : 'No auth configured'"
               >
                 <span v-if="subscriptionChanging" class="inline-block w-2 h-2 border border-current border-t-transparent rounded-full animate-spin motion-reduce:animate-none mr-0.5" aria-hidden="true"></span>
                 {{ fundingLabel }}
               </BaseBadge>
               <!-- Invisible native select overlaid on the badge for switching -->
               <select
-                v-if="subscriptions !== null && canEditIdentity"
+                v-if="subscriptions !== null && canEditIdentity && authStatus.auth_mode !== 'bedrock'"
                 class="absolute inset-0 opacity-0 cursor-pointer w-full"
                 :disabled="subscriptionChanging"
                 :value="authStatus.auth_mode === 'subscription' ? authStatus.subscription_name : ''"
@@ -646,6 +648,7 @@ function saveLabel() {
 const fundingLabel = computed(() => {
   const a = props.authStatus
   if (!a) return ''
+  if (a.auth_mode === 'bedrock') return 'Bedrock'
   return a.auth_mode === 'subscription' ? a.subscription_name : a.auth_mode === 'api_key' ? 'API Key' : 'No Auth'
 })
 

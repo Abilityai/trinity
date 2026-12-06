@@ -372,7 +372,8 @@ class AgentCreateStatus(AgentStatus):
 class AgentSubscriptionPressure(BaseModel):
     """One agent's subscription-pressure row for the Dashboard batch endpoint
     (#471). `auth_mode` reuses the `AgentAuthStatus` vocabulary verbatim
-    ("subscription" | "api_key" | "not_configured") — never a third enum.
+    ("bedrock" | "subscription" | "api_key" | "not_configured") — never a
+    second enum.
     An explicit response_model allow-list (ent#334): the payload is
     disclosure-bearing (subscription names to shared accessors, matching the
     per-agent `AgentAuthStatus` gate), so nothing extra may ride along."""

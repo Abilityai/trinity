@@ -498,18 +498,22 @@ async function saveModel() {
 }
 
 // ---- funding --------------------------------------------------------------
-const canChangeFunding = computed(() => props.subscriptions !== null && canEdit.value)
+// Bedrock is set by the platform operator for every Claude agent, so there is
+// nothing to switch here.
+const canChangeFunding = computed(() => props.subscriptions !== null && canEdit.value && props.authStatus?.auth_mode !== 'bedrock')
 const fundingKind = computed(() => {
   const m = props.authStatus?.auth_mode
+  if (m === 'bedrock') return 'Amazon Bedrock'
   return m === 'subscription' ? 'Subscription' : m === 'api_key' ? 'API key' : 'Not set'
 })
 const fundingVariant = computed(() => {
   const m = props.authStatus?.auth_mode
-  return m === 'subscription' ? 'autonomous' : m === 'api_key' ? 'neutral' : 'danger'
+  return m === 'subscription' ? 'autonomous' : (m === 'api_key' || m === 'bedrock') ? 'neutral' : 'danger'
 })
 const fundingLabel = computed(() => {
   const s = props.authStatus
   if (!s) return ''
+  if (s.auth_mode === 'bedrock') return 'Set by the platform operator'
   if (s.auth_mode === 'subscription') return s.subscription_name
   if (s.auth_mode === 'api_key') return 'Platform API key'
   return 'No credentials configured'

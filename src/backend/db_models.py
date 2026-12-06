@@ -1080,7 +1080,7 @@ class SubscriptionWithAgents(SubscriptionCredential):
 class AgentAuthStatus(BaseModel):
     """Auth status for an agent."""
     agent_name: str
-    auth_mode: str  # "subscription", "api_key", "not_configured"
+    auth_mode: str  # "bedrock", "subscription", "api_key", "not_configured"
     subscription_name: Optional[str] = None
     subscription_id: Optional[str] = None
     has_api_key: bool = False

@@ -175,6 +175,15 @@ RUNTIME_ENDPOINT_KEYS = {
 # OpenCode the model's `provider/` prefix is where the call goes, so the
 # agent's model is the platform's to set (it is in the container env).
 RUNTIME_PROTECTED_KEYS = {
+    # The platform's Amazon Bedrock model provider (`services/model_provider.py`
+    # in the backend) sets these in the container env. From `.env` they would
+    # switch a Claude agent's provider or credential behind the platform's back:
+    # turn Bedrock on or off, drop request signing, or swap the Bedrock API key.
+    # The endpoint, `ANTHROPIC_BEDROCK_BASE_URL`, is already a routing name.
+    # `AWS_REGION` stays settable: an agent's own AWS tools read it too.
+    "claude": frozenset({
+        "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_SKIP_BEDROCK_AUTH", "AWS_BEARER_TOKEN_BEDROCK",
+    }),
     "opencode": frozenset({
         "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
         "AGENT_RUNTIME_MODEL",

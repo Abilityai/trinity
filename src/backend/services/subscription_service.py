@@ -20,11 +20,17 @@ from db_models import AgentAuthStatus, SubscriptionCredential
 logger = logging.getLogger(__name__)
 
 
-def derive_auth_mode(has_subscription: bool, has_api_key: bool) -> str:
+def derive_auth_mode(has_subscription: bool, has_api_key: bool, *, bedrock: bool = False) -> str:
     """The ONE auth-mode enum derivation (#471) — shared by the per-agent
     `AgentAuthStatus` resolver below and the fleet subscription-pressure batch
     endpoint, so the two surfaces use one vocabulary by construction
-    ("subscription" | "api_key" | "not_configured")."""
+    ("bedrock" | "subscription" | "api_key" | "not_configured").
+
+    `bedrock` wins: when the platform serves a Claude Code agent through Amazon
+    Bedrock (`services.model_provider`), its container carries neither the key
+    nor a subscription token, whatever the DB rows say."""
+    if bedrock:
+        return "bedrock"
     if has_subscription:
         return "subscription"
     if has_api_key:
@@ -36,7 +42,8 @@ async def get_agent_auth_mode(agent_name: str) -> AgentAuthStatus:
     """
     Detect the authentication mode for an agent.
 
-    Determines auth purely from DB state:
+    Determines auth from DB state, after the platform model provider:
+    0. If Claude Code agents run on Amazon Bedrock and this is one → "bedrock"
     1. If agent has a subscription assigned → "subscription"
     2. If agent has use_platform_api_key enabled → "api_key"
     3. Otherwise → "not_configured"
@@ -54,14 +61,24 @@ async def get_agent_auth_mode(agent_name: str) -> AgentAuthStatus:
     # Check for platform API key setting
     has_api_key = db.get_use_platform_api_key(agent_name) or False
 
+    # Bedrock model provider: only Claude Code agents, so the runtime label is
+    # read — and only when Bedrock is on, so the default path stays DB-only.
+    bedrock = False
+    from services.model_provider import bedrock_enabled
+    if bedrock_enabled():
+        from services.agent_service.helpers import is_claude_runtime
+        from services.docker_service import get_agent_runtime
+        bedrock = is_claude_runtime(await asyncio.to_thread(get_agent_runtime, agent_name))
+
     # Determine auth mode (shared derivation, #471)
-    auth_mode = derive_auth_mode(has_subscription, has_api_key)
+    auth_mode = derive_auth_mode(has_subscription, has_api_key, bedrock=bedrock)
 
     return AgentAuthStatus(
         agent_name=agent_name,
         auth_mode=auth_mode,
-        subscription_name=subscription.name if subscription else None,
-        subscription_id=subscription.id if subscription else None,
+        # A subscription row on a Bedrock agent is not what funds it.
+        subscription_name=subscription.name if subscription and not bedrock else None,
+        subscription_id=subscription.id if subscription and not bedrock else None,
         has_api_key=has_api_key,
     )
 
@@ -113,14 +130,17 @@ def select_subscription_for_new_agent() -> Optional[SubscriptionCredential]:
 def is_claude_auth_configured() -> bool:
     """Can ANY agent on this instance authenticate to Claude?
 
-    A platform Anthropic key (settings or env) OR any registered subscription.
-    The one definition behind the `claude_auth_configured` feature flag and the
-    first-credential check below, so "configured" cannot mean two things.
+    A platform Anthropic key (settings or env) OR any registered subscription
+    OR the Amazon Bedrock model provider (`services.model_provider`), which
+    serves every Claude Code agent with neither. The one definition behind the
+    `claude_auth_configured` feature flag and the first-credential check below,
+    so "configured" cannot mean two things.
     """
     from database import db as _db
+    from services.model_provider import bedrock_enabled
     from services.settings_service import get_anthropic_api_key
 
-    return bool(get_anthropic_api_key()) or _db.has_any_subscription()
+    return bedrock_enabled() or bool(get_anthropic_api_key()) or _db.has_any_subscription()
 
 
 # Strong refs for the fire-and-forget restarts — the event loop holds only a
@@ -156,6 +176,12 @@ def connect_agents_to_first_credential(subscription_id: Optional[str] = None) ->
     from database import db as _db
     from services.agent_service.helpers import is_claude_runtime
     from services.docker_service import agent_container_runtimes, agent_container_states
+    from services.model_provider import bedrock_enabled
+
+    # Bedrock model provider: every Claude Code agent already authenticates
+    # through it, so none is waiting for a credential.
+    if bedrock_enabled():
+        return 0
 
     try:
         names = _db.list_agents_awaiting_first_credential()
@@ -346,7 +372,11 @@ def no_credential_next_step(agent_name: str) -> Optional[str]:
     from services.agent_service.helpers import is_claude_runtime
     from services import docker_service
 
+    from services.model_provider import bedrock_enabled
+
     try:
+        if bedrock_enabled():
+            return None
         if db.get_agent_subscription_id(agent_name) is not None:
             return None
         if not db.get_use_platform_api_key(agent_name) or instance_has_api_key():
@@ -386,9 +416,15 @@ def credentialless_agent_names() -> List[str]:
     Runtime (Claude-only, #1187 decision 7) and ephemerality are conditions 4
     and 5; they need Docker / a second read and are applied by the sweep.
 
+    Bedrock model provider: ``[]`` too — Claude Code agents authenticate
+    through Bedrock, so none is credential-less and none may be adopted onto a
+    subscription it would never use.
+
     SYNCHRONOUS — call via ``asyncio.to_thread``.
     """
-    if instance_has_api_key():
+    from services.model_provider import bedrock_enabled
+
+    if bedrock_enabled() or instance_has_api_key():
         return []
     return sorted(
         name

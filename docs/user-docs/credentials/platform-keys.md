@@ -28,6 +28,8 @@ The same connection happens in reverse: **Remove** the API key on an install tha
 
 Manage it later: **Settings → Integrations** — the API key field, and the Subscriptions panel for tokens (auto-assign, auto-switch, usage). See [Subscription Credentials](subscription-credentials.md).
 
+To run Claude Code agents through Amazon Bedrock instead of either, the deployment's operator sets it in the backend `.env`: see [Amazon Bedrock](amazon-bedrock.md).
+
 ## GitHub access token
 
 Lets agents clone private repositories and push their work back to GitHub. Create a token at [github.com/settings/tokens](https://github.com/settings/tokens/new?scopes=repo&description=Trinity) with the `repo` scope (classic), or a fine-grained token with **Contents** read/write on the repositories your agents use. It starts with `ghp_` or `github_pat_`.
