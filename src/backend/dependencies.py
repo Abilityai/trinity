@@ -6,7 +6,7 @@ import logging
 import re
 import secrets
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Optional, Annotated, Tuple
+from typing import Any, Callable, NamedTuple, Optional, Annotated, Tuple
 from fastapi import Depends, HTTPException, status, Request, Path
 from fastapi.security import OAuth2PasswordBearer
 import jwt
@@ -3659,11 +3659,46 @@ def row_is_viewers(scope_user_id: Optional[int], source_user_id) -> bool:
         return False
 
 
+class ActingTurnReach(NamedTuple):
+    """What an agent key's acting turn may read by id (`acting_turn_reach`).
+
+    `agent`, `turn` and `link` are #4173's: the key's agent, the acting turn's
+    id and the link its dispatches record. `person` is #4818's: the user id of
+    the person whose own conversation the turn is, or None; it opens the
+    result of a run the agent dispatched for that person in an earlier turn
+    (`row_is_persons_earlier_run`). Positional like the tuple it replaced, so
+    `reach[0]`/`reach[2]` keep their meaning."""
+    agent: str
+    turn: str
+    link: str
+    person: Optional[int] = None
+
+
+def _conversation_person(acting, person, rated) -> Optional[int]:
+    """The person whose own conversation the acting turn is, or None (#4818).
+
+    All of: the platform rates the turn as a shared PERSON with a positive user
+    id (never a visitor, and never the `(share, person, None)` a rating answers
+    when it could not read whose turn it is), that id is the turn's person, and
+    the row the turn is rated as (`rated`: the turn, or the root a wake stands
+    as) is the person's agent chat, Session tab or Workspace
+    (`turn_tier_service.persons_conversation_turn`). Columns
+    already read; no lookup."""
+    from services import turn_tier_service
+    if acting is None or acting[1] != turn_tier_service.PERSON:
+        return None
+    who = acting[2]
+    if not (isinstance(who, int) and not isinstance(who, bool) and who > 0) or who != person:
+        return None
+    return person if turn_tier_service.persons_conversation_turn(rated) else None
+
+
 def acting_turn_reach(
     current_user: User, scope: Optional[int]
-) -> Optional[Tuple[str, str, str]]:
-    """`(the key's agent, the acting turn's id, its link)` for an agent key
-    acting in a RUNNING share-tier turn of its own agent, else None (#4173).
+) -> Optional[ActingTurnReach]:
+    """`ActingTurnReach(the key's agent, the acting turn's id, its link, its
+    person)` for an agent key acting in a RUNNING share-tier turn of its own
+    agent, else None (#4173, #4818).
 
     While an agent runs a turn for a shared person or a visitor its key reads as
     that person (`viewer_row_scope`), which left the turn unable to read its own
@@ -3705,6 +3740,18 @@ def acting_turn_reach(
         MCP calls carry its own id, and naming another turn takes a raw
         request with the agent's key, which is what the shell gives.
 
+    `person` (#4818): a person's next
+    message is a new turn, so the link above does not reach a run an earlier
+    turn of theirs started, and on an agent the person cannot open
+    (trinity-enterprise#1148) "is it done?" could not be answered. When the
+    acting turn is the person's own conversation (`_conversation_person`: their
+    agent chat, Session tab or Workspace, a wake counting as the turn it
+    continues), `person` is their user id, and the detail read alone answers
+    the RESULT of a run the key's agent dispatched for them
+    (`row_is_persons_earlier_run`). Computed here, after every check above, from
+    rows this function already read: the Gate 1 bound holds for it too, and no
+    lookup is added after the target row.
+
     Decided BEFORE the row is read, like the scope (trinity-enterprise#978):
     every lookup here keys on the header, so a row that exists and one that
     does not cost the same. `scope is None` is the full view, where
@@ -3727,6 +3774,7 @@ def acting_turn_reach(
         acting = turn_tier_service.acting_turn(db, current_user)
         if acting is None or acting[0] != turn_tier_service.SHARE:
             return None
+        rated = None
         if link != run:
             # A continuation. `share` is also what one rates when its turn
             # could not be read, so the turn it names is read and rated here:
@@ -3734,20 +3782,25 @@ def acting_turn_reach(
             root = db.get_turn_attribution(link)
             if turn_tier_service.turn_tier(db, agent, execution=root) != turn_tier_service.SHARE:
                 return None
+            rated = root
         # Gate 1 ruling: the person must match. `running_share_people` holds
         # this turn's own person too (it is running), so the difference is
         # empty only when no other person's share turn runs on the agent.
-        person = turn_tier_service.turn_person(db, agent, db.get_turn_attribution(run))
+        turn_row = db.get_turn_attribution(run)
+        person = turn_tier_service.turn_person(db, agent, turn_row)
         if turn_tier_service.running_share_people(db, agent) - {person}:
             return None
+        if rated is None:
+            rated = turn_row
+        own = _conversation_person(acting, person, rated)
     except Exception:  # noqa: BLE001 — fail closed: an unreadable answer opens nothing
         logger.warning("[#4173] acting-turn reach lookup failed", exc_info=True)
         return None
-    return agent, run, link
+    return ActingTurnReach(agent, run, link, own)
 
 
 def row_is_acting_turns(
-    reach: Optional[Tuple[str, str, str]], row, *, live: bool = False
+    reach: Optional[Tuple[str, ...]], row, *, live: bool = False
 ) -> bool:
     """Whether `row` is the acting turn's own row, or a run the key's agent
     dispatched from it, by `acting_turn_reach`'s answer (#4173). No lookup: the
@@ -3765,7 +3818,7 @@ def row_is_acting_turns(
     repeats it for minutes."""
     if reach is None or row is None:
         return False
-    agent, turn, link = reach
+    agent, turn, link = reach[0], reach[1], reach[2]
     row_id = getattr(row, "id", None)
     own = row_id == turn
     started = bool(
@@ -3781,6 +3834,50 @@ def row_is_acting_turns(
         "[#4173] by-id read for the acting turn: agent=%s turn=%s row=%s on=%s (%s)",
         agent, turn, row_id, getattr(row, "agent_name", None),
         "its own row" if own else "a run it started",
+    )
+    return True
+
+
+def row_is_persons_earlier_run(reach: Optional[ActingTurnReach], row) -> bool:
+    """Whether `row` is a run the key's agent dispatched for the person whose
+    own conversation the acting turn is (`acting_turn_reach(...).person`,
+    #4818). No lookup: the reach was decided before the row was read.
+
+    True only when the reach names a person, the row's `source_agent_name` is
+    the key's agent and its `source_user_id` is that person (compared as
+    integers, as `row_is_viewers` does; NULL, a boolean or anything
+    unparseable never matches). A grant from this
+    rule answers the RESULT only, on the detail read only
+    (`routers/schedules.py::get_execution` and nothing else; an AST guard in
+    `tests/unit/test_4818_later_turn_reads_result.py` fails a second caller):
+    `/log`, `/stream` and the fan-out batch read do not ask it.
+
+    What it matches is every run with that provenance, not only a child of an
+    earlier turn: a run written before the link existed, a loop iteration or a
+    fan-out leg the agent started for the person, a run from when the person
+    owned the agent. Each is the person's own work run by the agent, and none
+    is answered with its transcript. The read is logged at DEBUG, with ids
+    only: the answer carries no transcript, and a caller polls it."""
+    if reach is None or row is None:
+        return False
+    person = getattr(reach, "person", None)
+    if not (isinstance(person, int) and not isinstance(person, bool) and person > 0):
+        return False
+    agent = reach.agent
+    if not (isinstance(agent, str) and agent) or getattr(row, "source_agent_name", None) != agent:
+        return False
+    value = getattr(row, "source_user_id", None)
+    if value is None or isinstance(value, bool):
+        return False
+    try:
+        same = int(value) == person
+    except (TypeError, ValueError):
+        return False
+    if not same:
+        return False
+    logger.debug(
+        "[#4818] by-id result read for a later turn: agent=%s turn=%s row=%s on=%s",
+        agent, reach.turn, getattr(row, "id", None), getattr(row, "agent_name", None),
     )
     return True
 
