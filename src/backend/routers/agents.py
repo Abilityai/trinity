@@ -1104,7 +1104,7 @@ async def restart_agent_endpoint(
             # Its own running turn is the caller: `if_idle` cannot hold for itself.
             reading = await restart_service.check_conditions(
                 agent_name, only_if_stale=only_if_stale, if_idle=False)
-            restart_service.schedule_restart(agent_name)
+            restart_service.schedule_restart(agent_name, only_if_stale=only_if_stale)
             result = {"agent": agent_name, "restarted": False, "scheduled": True,
                       "image_before": reading.get("image")}
         else:

@@ -251,10 +251,12 @@ async def restart(agent_name: str, *, only_if_stale: bool = False, if_idle: bool
         lock.release_if_owned()
 
 
-async def _restart_later(agent_name: str, delay: float) -> None:
+async def _restart_later(agent_name: str, delay: float, *, only_if_stale: bool = False) -> None:
     await asyncio.sleep(delay)
     try:
-        out = await restart(agent_name)
+        # Re-read the condition immediately before the stop, as the direct path does: the agent may have been moved
+        # onto the current image between the response and now. `if_idle` cannot hold for the caller's own turn.
+        out = await restart(agent_name, only_if_stale=only_if_stale)
         logger.info("[agent-restart] self-restart of %s done: recreated=%s image=%s", agent_name,
                     out.get("recreated"), (out.get("image_after") or {}).get("running_id"))
     except AgentRestartRefused as e:
@@ -263,8 +265,9 @@ async def _restart_later(agent_name: str, delay: float) -> None:
         logger.error("[agent-restart] self-restart of %s failed", agent_name, exc_info=True)
 
 
-def schedule_restart(agent_name: str, delay: float = SELF_RESTART_DELAY_SECONDS) -> None:
+def schedule_restart(agent_name: str, delay: float = SELF_RESTART_DELAY_SECONDS, *,
+                     only_if_stale: bool = False) -> None:
     """Restart after the response: the caller's own container is the one stopped."""
-    task = asyncio.create_task(_restart_later(agent_name, delay))
+    task = asyncio.create_task(_restart_later(agent_name, delay, only_if_stale=only_if_stale))
     _pending.add(task)
     task.add_done_callback(_pending.discard)

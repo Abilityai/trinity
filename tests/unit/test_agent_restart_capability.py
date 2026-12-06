@@ -56,7 +56,7 @@ def world(monkeypatch):
                                    "spawned_by_key_id": None})
     monkeypatch.setattr(db, "is_system_agent", lambda a: a == "trinity-system")
 
-    calls = {"restart": [], "scheduled": []}
+    calls = {"restart": [], "scheduled": [], "scheduled_kw": []}
     reading = {"agent": PEER, "status": "running",
                "image": {"state": "drift", "running_id": "aaa", "current_id": "bbb", "reference": "base:latest"},
                "executions": {"running": 0, "queued": 0}, "changes_outside_home": [], "changes_truncated": False}
@@ -83,7 +83,8 @@ def world(monkeypatch):
     monkeypatch.setattr(svc, "get_breaker_redis", lambda: None)
     import services.agent_service.lifecycle as lifecycle
     monkeypatch.setattr(lifecycle, "restart_agent_internal", restart_internal)
-    monkeypatch.setattr(svc, "schedule_restart", lambda name, delay=3: calls["scheduled"].append(name))
+    monkeypatch.setattr(svc, "schedule_restart",
+                        lambda name, delay=3, **kw: (calls["scheduled"].append(name), calls["scheduled_kw"].append(kw)))
 
     log = AsyncMock(return_value="evt")
     monkeypatch.setattr(agents_router.platform_audit_service, "log", log)
@@ -217,6 +218,31 @@ def test_self_restart_is_scheduled_after_the_response(world):
     out = _call(_principal("agent", STEWARD), STEWARD, only_if_stale=True)
     assert out["scheduled"] is True
     assert world.calls["scheduled"] == [STEWARD] and world.calls["restart"] == []
+
+
+def test_self_restart_carries_only_if_stale_to_the_scheduled_stop(world):
+    _call(_principal("agent", STEWARD), STEWARD, only_if_stale=True)
+    assert world.calls["scheduled_kw"] == [{"only_if_stale": True}]
+
+
+def test_scheduled_self_restart_rechecks_staleness_before_the_stop(monkeypatch):
+    """The scheduled restart re-reads the condition itself: an agent moved onto the current image between the
+    response and the stop is left alone (refused not_stale), not recreated."""
+    from services.agent_service import restart as svc
+
+    seen = []
+
+    async def fake_restart(name, *, only_if_stale=False, if_idle=False):
+        seen.append((name, only_if_stale, if_idle))
+        raise svc.AgentRestartRefused("not_stale", "already current", 409)
+
+    async def no_sleep(_):
+        return None
+
+    monkeypatch.setattr(svc, "restart", fake_restart)
+    monkeypatch.setattr(svc.asyncio, "sleep", no_sleep)
+    asyncio.run(svc._restart_later(STEWARD, 0, only_if_stale=True))
+    assert seen == [(STEWARD, True, False)]
 
 
 def test_self_restart_still_honours_only_if_stale(world):
