@@ -314,6 +314,24 @@
   - The driver is bound to the inline channel execution path (`execute_task` awaited in-process; channel triggers are not in `ASYNC_DISPATCH_ELIGIBLE_TRIGGERS`). If #1081 pull-mode / #1083 async dispatch ever move channel triggers off the inline path, the in-process driver silently never resolves — the successor is the durable terminal-event seam (`source_channel*` columns + #1578 completion events, the ent#265 rails); the `indicate_progress` hook API survives that migration, only the router ticker moves
 - **Flow**: `docs/memory/feature-flows/telegram-integration.md`
 
+### 15.1j Google Chat Incoming Webhooks (GCHAT-WEBHOOK)
+- **Status**: 🚧 In review
+- **Requirement ID**: GCHAT-WEBHOOK
+- **Priority**: P2
+- **Description**: An agent posts into Google Chat spaces through per-agent, named incoming webhooks. One-way by design: a webhook can only post, so replies in Chat never reach the agent; anything that needs a person links back to the Trinity page where it is answered. Not a `ChannelAdapter` (Invariant #9 governs conversational channels with an inbound leg; this channel has none).
+- **Requirements**:
+  - **Binding**: per agent, up to 10 named bindings (`[a-z0-9-]`, 40 chars). The webhook URL is a credential (its `key` and `token` let anyone post): stored only inside an AES-256-GCM envelope (`google_chat_webhooks.webhook_url_encrypted`, Invariant #12), shown only masked (space plus the token's last four characters), never logged (an httpx/httpcore log filter redacts it), and never echoed in an error (a refusal carries the HTTP status only).
+  - **SSRF guard**: only `https://chat.googleapis.com/v1/spaces/<space>/messages?key=…&token=…` is accepted — exact host, port 443, no userinfo, no fragment, no other query parameters; the client rebuilds the URL from its parts and never follows redirects.
+  - **Rate limits**: posts are paced to one per second per space (Google's per-space limit), a 429 is retried with `Retry-After` (or exponential) backoff up to three attempts, and a persistent 429 surfaces as 429 with `Retry-After`. Agent posts are capped at 100/hour/agent and 20/minute/binding; operator-queue notices at 30/hour/binding.
+  - **Message prefix**: an optional one-line label per binding (default empty, at most 100 characters), prepended to every post, including cards and follow-ups — e.g. `[Please ignore - Trinity testing]`.
+  - **Test**: a human-only Test action posts a message that says it is a test and asks the space to ignore it.
+  - **Agent post**: MCP `send_group_message` with `channel_type: "google_chat_webhook"` (`chat_id` = binding name, `thread_ts` = thread key → `threadKey` + `messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD`), gated by `send_group_message` tool access and the ent#665 idempotency key, like every channel send. `list_channel_groups` lists binding names and spaces, never a URL.
+  - **Deep links**: a post that needs a person names the operator-queue item (`answer_item_id`, a pending item of the same agent) and becomes a cardsV2 card with one "Answer in Trinity" button that opens THAT item, plus a plain-text fallback carrying the same URL. The URL is built from `FRONTEND_URL` only (never a hard-coded host; unset → no button, the text says where to answer): `/operations?tab=needs-response&item=<id>`, or `/workspace/inbox?item=ask:<id>` for an item addressed to people. Informational posts get no answer button; a run link is an "Open in Trinity" button.
+  - **Operator-queue notices**: per binding, `notify_min_priority` (off by default; low/medium/high/critical). A new pending item at or above it is posted (card + fallback) in thread `trinity-oq-<id>`; when it ends, a follow-up in the same thread says "Answered", "Resolved" or "Expired" (never who ended it, #715; a row about a person gets none), without a button. Fire-and-forget: a Chat failure is recorded on the binding, never on the queue.
+  - **Routes**: GET list (person), PUT create/settings (`require_interactive`), DELETE and Test (person), GET targets and POST messages (agent-callable uses of the grant).
+  - **Frontend**: Sharing tab → Channels → Google Chat (`GoogleChatWebhooksPanel.vue`); Operations opens `?item=<id>`.
+  - **Migrations**: SQLite `google_chat_webhooks` + Alembic `0128_google_chat_webhooks`.
+
 ### 15.1g Webhook Triggers for Agent Schedules (WEBHOOK-001)
 - **Status**: ✅ Implemented (2026-04-24)
 - **Requirement ID**: WEBHOOK-001

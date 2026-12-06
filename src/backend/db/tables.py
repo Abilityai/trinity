@@ -1882,6 +1882,29 @@ guardrail_events = Table(
     Index("idx_guardrail_events_received", "received_at"),
 )
 
+# GCHAT-WEBHOOK — per-agent named Google Chat incoming-webhook bindings. The
+# URL is the credential, so it exists only inside the AES-256-GCM envelope in
+# `webhook_url_encrypted` (Invariant #12); `space` and `token_hint` are the
+# non-secret parts shown in the UI.
+google_chat_webhooks = Table(
+    "google_chat_webhooks",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("agent_name", Text, nullable=False),
+    Column("name", Text, nullable=False),
+    Column("space", Text, nullable=False),
+    Column("webhook_url_encrypted", Text, nullable=False),
+    Column("token_hint", Text),
+    Column("message_prefix", Text),
+    Column("notify_min_priority", Text),
+    Column("enabled", Integer, nullable=False, server_default="1"),
+    Column("last_error", Text),
+    Column("last_posted_at", Text),
+    Column("created_at", Text, nullable=False),
+    Column("updated_at", Text, nullable=False),
+    UniqueConstraint("agent_name", "name"),
+)
+
 audit_log = Table(
     "audit_log",
     metadata,
