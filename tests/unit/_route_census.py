@@ -1208,6 +1208,10 @@ OWN_AUTH: Dict[str, Tuple[str, str]] = {
     "routers/setup.py::set_admin_password": ("POST /api/setup/admin-password", "unauthenticated by design until setup completes, then refused"),
     "routers/setup.py::get_registration_terms": ("GET /api/setup/registration-terms", "unauthenticated by design: open only until setup completes and only with a registration-terms provider registered; reads nothing from the caller (trinity-enterprise#1329)"),
     "routers/webhooks.py::trigger_webhook": ("POST /api/webhooks/{webhook_token}", "the webhook token in the path is the credential"),
+    # ADDON-002: the add-on principal. A key derived from the add-on's token file
+    # (services/addon_identity.py), scoped by the capabilities an admin granted;
+    # never get_current_user, so no user/admin gate can see it.
+    "routers/addon_api.py::whoami": ("GET /api/addon-api/v1/whoami", "add-on key derived from its token file (ADDON-002)"),
     "routers/paid.py::get_paid_agent_info": ("GET /api/paid/{agent_name}/info", "public paid-agent listing (x402)"),
     "routers/paid.py::paid_chat": ("POST /api/paid/{agent_name}/chat", "x402 payment is the credential"),
     "routers/mcp_auth.py::inline_chat": ("POST /api/internal/mcp-auth/chat", _INLINE),

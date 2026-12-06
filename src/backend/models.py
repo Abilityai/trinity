@@ -6907,3 +6907,518 @@ class AccessCandidate(BaseModel):
 class AgentInviteResult(BaseModel):
     email: str
     sent: bool = True
+
+
+# =============================================================================
+# Add-on surface (ADDON-001)
+#
+# An add-on is a companion service an operator installs beside Trinity. It is
+# registered by a JSON manifest in TRINITY_ADDONS_DIR (read by
+# services/addon_service.py) and shown under Settings › Add-ons and, when it
+# declares `nav`, on /addons/<id>. The add-on supplies DATA — canvas blocks and
+# a settings schema — and Trinity draws it; no add-on code reaches the browser.
+# Every model here forbids unknown keys: a manifest is a contract, and a key we
+# do not understand is refused rather than silently ignored.
+# =============================================================================
+
+ADDON_ID_RE = re.compile(r"^[a-z][a-z0-9-]{1,31}$")
+# Panel / action ids share the canvas block-id shape.
+ADDON_ITEM_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+# A declared upstream path: absolute, a conservative charset, no query.
+# `..` and `//` are refused separately (a regex alone reads poorly for both).
+ADDON_PATH_RE = re.compile(r"^/[A-Za-z0-9._~/-]{0,200}$")
+# A single DNS label — a Docker service name. No dots means no public FQDN and
+# no dotted IP literal; the all-digit and 0x forms are refused in the validator.
+ADDON_HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+ADDON_TOKEN_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+# Trinity's own compose services. An add-on manifest may not point the proxy at
+# the platform itself (the backend, Redis, Postgres, ...), whatever the port.
+ADDON_RESERVED_HOSTS = frozenset({
+    "localhost", "backend", "frontend", "redis", "postgres", "scheduler",
+    "mcp-server", "vector", "otel-collector", "cloudflared", "gitea",
+    "logs-init", "archives-init",
+})
+# Trinity's containers are also resolvable by container name (trinity-backend,
+# trinity-mcp-server, ...), so every name with this prefix is refused as well.
+ADDON_RESERVED_HOST_PREFIX = "trinity-"
+ADDON_ICONS = ("puzzle", "shield", "gauge", "lock", "chart", "server")
+# The canvas kinds an add-on panel may use. `html` (markup) and `image` (a
+# third-party fetch from the viewer's browser) are deliberately absent.
+ADDON_BLOCK_KINDS = ("table", "kpi", "markdown", "timeline", "json", "chart", "diagram")
+ADDON_PANEL_MAX_BLOCKS = 30
+ADDON_PANEL_MAX_BYTES = 256 * 1024
+ADDON_SETTINGS_MAX_PROPERTIES = 50
+ADDON_SCHEMA_PROPERTY_TYPES = ("string", "boolean", "integer", "number")
+
+
+def _addon_path(value: str) -> str:
+    if not ADDON_PATH_RE.match(value) or ".." in value or "//" in value:
+        raise ValueError(
+            "path must start with '/', use only letters, digits and . _ ~ / -, "
+            "and contain no '..' or '//'"
+        )
+    return value
+
+
+class AddonNav(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    label: str = Field(..., min_length=1, max_length=24)
+
+
+class AddonPanelDecl(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(..., pattern=ADDON_ITEM_ID_RE.pattern)
+    title: str = Field(..., min_length=1, max_length=60)
+    path: str
+    # How often the page re-reads this panel while it is open. 0 = on demand.
+    refresh_seconds: int = Field(0, ge=0, le=3600)
+
+    @field_validator("path")
+    @classmethod
+    def _path(cls, v: str) -> str:
+        return _addon_path(v)
+
+
+class AddonSchemaProperty(BaseModel):
+    """One settings field — the supported JSON-Schema subset, nothing more."""
+    model_config = ConfigDict(extra="forbid")
+    type: Literal["string", "boolean", "integer", "number"]
+    title: Optional[str] = Field(None, max_length=60)
+    description: Optional[str] = Field(None, max_length=300)
+    enum: Optional[List[str]] = Field(None, min_length=1, max_length=50)
+    minimum: Optional[float] = None
+    maximum: Optional[float] = None
+    maxLength: Optional[int] = Field(None, ge=1, le=1000)
+    default: Optional[Union[StrictBool, StrictInt, float, str]] = None
+    readOnly: bool = False
+
+    @field_validator("enum")
+    @classmethod
+    def _enum_items(cls, v):
+        if v is not None and any(len(x) > 100 for x in v):
+            raise ValueError("enum values are at most 100 characters")
+        return v
+
+    @model_validator(mode="after")
+    def _consistent(self):
+        if self.enum is not None and self.type != "string":
+            raise ValueError("enum is supported on string properties only")
+        if (self.minimum is not None or self.maximum is not None) and self.type not in ("integer", "number"):
+            raise ValueError("minimum/maximum apply to integer and number properties only")
+        if self.maxLength is not None and self.type != "string":
+            raise ValueError("maxLength applies to string properties only")
+        if self.minimum is not None and self.maximum is not None and self.minimum > self.maximum:
+            raise ValueError("minimum is greater than maximum")
+        return self
+
+
+class AddonSettingsSchema(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    type: Literal["object"]
+    properties: Dict[str, AddonSchemaProperty] = Field(..., min_length=1)
+    required: List[str] = Field(default_factory=list)
+
+    @field_validator("properties")
+    @classmethod
+    def _names(cls, v):
+        if len(v) > ADDON_SETTINGS_MAX_PROPERTIES:
+            raise ValueError(f"at most {ADDON_SETTINGS_MAX_PROPERTIES} properties")
+        for name in v:
+            if not ADDON_ITEM_ID_RE.match(name):
+                raise ValueError(f"property name {name!r} must match {ADDON_ITEM_ID_RE.pattern}")
+        return v
+
+    @model_validator(mode="after")
+    def _required_known(self):
+        unknown = [r for r in self.required if r not in self.properties]
+        if unknown:
+            raise ValueError(f"required names unknown properties: {unknown}")
+        return self
+
+
+class AddonSettingsDecl(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    path: str
+    schema_: AddonSettingsSchema = Field(..., alias="schema")
+
+    @field_validator("path")
+    @classmethod
+    def _path(cls, v: str) -> str:
+        return _addon_path(v)
+
+
+class AddonActionDecl(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(..., pattern=ADDON_ITEM_ID_RE.pattern)
+    label: str = Field(..., min_length=1, max_length=40)
+    description: Optional[str] = Field(None, max_length=300)
+    path: str
+    danger: bool = False
+    # Required when `danger`: the exact text the admin must type to run it.
+    confirm_text: Optional[str] = Field(None, min_length=1, max_length=40)
+
+    @field_validator("path")
+    @classmethod
+    def _path(cls, v: str) -> str:
+        return _addon_path(v)
+
+    @model_validator(mode="after")
+    def _danger_needs_confirm(self):
+        if self.danger and not self.confirm_text:
+            raise ValueError("a danger action must declare confirm_text")
+        return self
+
+
+# --- ADDON-002: manifest v2 -------------------------------------------------
+# Catalogues are append-only (docs/memory/feature-flows/addon-framework.md).
+# Which entries are wired, and which sites are security sites, is service
+# knowledge: services/addon_catalogue.py.
+ADDON_EVENT_TYPES = ("audit.recorded", "agent.started", "execution.finished", "ask.created", "attention.raised")
+ADDON_HOOK_SITES = ("agent.start", "channel.outbound", "execution.dispatch", "credentials.inject")
+ADDON_PLATFORM_CONTROLS = ("emergency_stop",)
+ADDON_MANIFEST_VERSIONS = (1, 2)
+ADDON_V2_FIELDS = ("trinity_version", "health", "events", "policy_hooks", "agent_tools",
+                   "agent_panels", "reports", "platform")
+ADDON_CAPABILITY_FIELDS = ("events", "policy_hooks", "agent_tools", "reports", "platform")
+ADDON_TOOL_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{1,47}$")
+_ADDON_VERSION_RANGE_RE = re.compile(r"^(?:(?:>=|<=|==|>|<)\d+\.\d+\.\d+)(?: (?:>=|<=|==|>|<)\d+\.\d+\.\d+){0,3}$")
+
+
+class AddonHealthDecl(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    path: str
+    interval_seconds: int = Field(60, ge=15, le=3600)
+
+    @field_validator("path")
+    @classmethod
+    def _path(cls, v: str) -> str:
+        return _addon_path(v)
+
+
+class AddonEventsDecl(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    path: str
+    types: List[str] = Field(..., min_length=1, max_length=20)
+
+    @field_validator("path")
+    @classmethod
+    def _path(cls, v: str) -> str:
+        return _addon_path(v)
+
+    @field_validator("types")
+    @classmethod
+    def _types(cls, v: List[str]) -> List[str]:
+        unknown = [t for t in v if t not in ADDON_EVENT_TYPES]
+        if unknown:
+            raise ValueError(f"unknown event type(s) {unknown}; known: {list(ADDON_EVENT_TYPES)}")
+        if len(set(v)) != len(v):
+            raise ValueError("duplicate event types")
+        return v
+
+
+class AddonPolicyHookDecl(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    site: str
+    path: str
+    timeout_ms: int = Field(1500, ge=100, le=3000)
+    failure_mode: Literal["fail_closed", "fail_open"] = "fail_closed"
+
+    @field_validator("site")
+    @classmethod
+    def _site(cls, v: str) -> str:
+        if v not in ADDON_HOOK_SITES:
+            raise ValueError(f"unknown hook site {v!r}; known: {list(ADDON_HOOK_SITES)}")
+        return v
+
+    @field_validator("path")
+    @classmethod
+    def _path(cls, v: str) -> str:
+        return _addon_path(v)
+
+
+class AddonToolDecl(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(..., pattern=ADDON_TOOL_NAME_RE.pattern)
+    description: str = Field(..., min_length=1, max_length=500)
+    path: str
+    input_schema: AddonSettingsSchema
+
+    @field_validator("path")
+    @classmethod
+    def _path(cls, v: str) -> str:
+        return _addon_path(v)
+
+
+class AddonReportsDecl(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    publish: bool = False
+
+
+class AddonManifest(BaseModel):
+    """The manifest file an installed add-on drops into TRINITY_ADDONS_DIR.
+
+    Version 1 is ADDON-001 (UI only). Version 2 (ADDON-002) adds the declared
+    capabilities below; a v1 manifest carrying one of them is refused.
+    """
+    model_config = ConfigDict(extra="forbid")
+    manifest_version: int
+    id: str = Field(..., pattern=ADDON_ID_RE.pattern)
+    name: str = Field(..., min_length=1, max_length=40)
+    version: str = Field(..., min_length=1, max_length=32, pattern=r"^[A-Za-z0-9.+_-]+$")
+    description: str = Field("", max_length=300)
+    icon: Literal["puzzle", "shield", "gauge", "lock", "chart", "server"] = "puzzle"
+    base_url: str = Field(..., max_length=200)
+    token_file: Optional[str] = Field(None, pattern=ADDON_TOKEN_FILE_RE.pattern)
+    nav: Optional[AddonNav] = None
+    panels: List[AddonPanelDecl] = Field(default_factory=list, max_length=20)
+    settings: Optional[AddonSettingsDecl] = None
+    actions: List[AddonActionDecl] = Field(default_factory=list, max_length=20)
+    # ADDON-002 (manifest_version 2 only)
+    trinity_version: Optional[str] = Field(None, max_length=80)
+    health: Optional[AddonHealthDecl] = None
+    events: Optional[AddonEventsDecl] = None
+    policy_hooks: List[AddonPolicyHookDecl] = Field(default_factory=list, max_length=10)
+    agent_tools: List[AddonToolDecl] = Field(default_factory=list, max_length=20)
+    agent_panels: List[AddonPanelDecl] = Field(default_factory=list, max_length=10)
+    reports: Optional[AddonReportsDecl] = None
+    platform: List[Literal["emergency_stop"]] = Field(default_factory=list, max_length=1)
+
+    @field_validator("manifest_version", mode="before")
+    @classmethod
+    def _manifest_version(cls, v):
+        if isinstance(v, bool) or not isinstance(v, int):
+            raise ValueError("manifest_version must be 1 or 2")
+        if v > max(ADDON_MANIFEST_VERSIONS):
+            raise ValueError(f"manifest_version {v} is newer than this Trinity understands (1, 2)")
+        if v not in ADDON_MANIFEST_VERSIONS:
+            raise ValueError("manifest_version must be 1 or 2")
+        return v
+
+    @field_validator("trinity_version")
+    @classmethod
+    def _trinity_version(cls, v):
+        if v is not None and not _ADDON_VERSION_RANGE_RE.match(v.strip()):
+            raise ValueError(
+                "trinity_version must be space-separated comparators (>= > <= < ==) over "
+                "MAJOR.MINOR.PATCH, e.g. '>=1.0.0 <2.0.0'"
+            )
+        return v.strip() if v is not None else v
+
+    @field_validator("base_url")
+    @classmethod
+    def _base_url(cls, v: str) -> str:
+        from urllib.parse import urlsplit
+        try:
+            parts = urlsplit(v)
+            port = parts.port  # raises on a non-numeric port
+        except ValueError as exc:
+            raise ValueError(f"base_url is not a valid URL: {exc}")
+        if parts.scheme != "http":
+            raise ValueError("base_url must use http:// (an internal Docker service)")
+        if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+            raise ValueError("base_url must not carry credentials")
+        if parts.path not in ("", "/") or parts.query or parts.fragment:
+            raise ValueError("base_url must not carry a path, query or fragment; declare paths per panel")
+        host = parts.hostname or ""
+        if not ADDON_HOST_RE.match(host):
+            raise ValueError(
+                "base_url host must be a single-label Docker service name "
+                "(lowercase letters, digits and '-', no dots, no IP address)"
+            )
+        if host.isdigit() or host.startswith("0x"):
+            raise ValueError("base_url host must be a service name, not a number")
+        if host in ADDON_RESERVED_HOSTS or host.startswith(ADDON_RESERVED_HOST_PREFIX):
+            raise ValueError(f"base_url host {host!r} is one of Trinity's own services")
+        if port is not None and not (1 <= port <= 65535):
+            raise ValueError("base_url port is out of range")
+        return f"http://{host}" + (f":{port}" if port else "")
+
+    @model_validator(mode="after")
+    def _v2_fields_need_v2(self):
+        if self.manifest_version < 2:
+            used = [f for f in ADDON_V2_FIELDS if f in self.model_fields_set]
+            if used:
+                raise ValueError(f"{', '.join(used)}: needs manifest_version 2")
+        # Events are signed and inbound calls are authenticated with keys derived
+        # from the token file, so those capabilities cannot work without one.
+        needs_token = [n for n, on in (
+            ("events", self.events is not None),
+            ("reports", self.reports is not None and self.reports.publish),
+            ("platform", bool(self.platform)),
+        ) if on]
+        if needs_token and not self.token_file:
+            raise ValueError(f"{', '.join(needs_token)}: needs a token_file (events are signed and "
+                             "inbound calls are authenticated with keys derived from it)")
+        return self
+
+    @model_validator(mode="after")
+    def _unique_ids(self):
+        sites = [h.site for h in self.policy_hooks]
+        dupes = sorted({s for s in sites if sites.count(s) > 1})
+        if dupes:
+            raise ValueError(f"duplicate policy hook site(s): {dupes}")
+        tools = [t.name for t in self.agent_tools]
+        dupes = sorted({t for t in tools if tools.count(t) > 1})
+        if dupes:
+            raise ValueError(f"duplicate agent tool name(s): {dupes}")
+        for label, items in (("panel", self.panels), ("action", self.actions), ("agent panel", self.agent_panels)):
+            ids = [i.id for i in items]
+            dupes = sorted({i for i in ids if ids.count(i) > 1})
+            if dupes:
+                raise ValueError(f"duplicate {label} id(s): {dupes}")
+        return self
+
+
+class AddonManifestError(BaseModel):
+    file: str
+    error: str
+
+
+class AddonPanelSummary(BaseModel):
+    id: str
+    title: str
+    refresh_seconds: int = 0
+
+
+class AddonActionSummary(BaseModel):
+    id: str
+    label: str
+    description: Optional[str] = None
+    danger: bool = False
+    confirm_text: Optional[str] = None
+
+
+class AddonHealthCheck(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    name: str = Field(..., min_length=1, max_length=60)
+    status: Literal["ok", "degraded", "down"]
+    message: Optional[str] = Field(None, max_length=300)
+
+
+class AddonCompliance(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    status: Literal["pass", "fail", "unknown"]
+    summary: Optional[str] = Field(None, max_length=300)
+
+
+class AddonHealth(BaseModel):
+    """An add-on's health answer, validated (ADDON-002 §a/§g)."""
+    model_config = ConfigDict(extra="ignore")
+    status: Literal["ok", "degraded", "down"]
+    message: Optional[str] = Field(None, max_length=300)
+    checks: List[AddonHealthCheck] = Field(default_factory=list, max_length=20)
+    compliance: Optional[AddonCompliance] = None
+    checked_at: Optional[str] = None
+
+
+class AddonHookSummary(BaseModel):
+    site: str
+    timeout_ms: int
+    declared_failure_mode: str
+    effective_failure_mode: str
+    security: bool
+    wired: bool
+
+
+class AddonEventTypeSummary(BaseModel):
+    type: str
+    wired: bool
+
+
+class AddonEventsSummary(BaseModel):
+    types: List[AddonEventTypeSummary] = Field(default_factory=list)
+    delivered: int = 0
+    failed: int = 0
+    dropped: int = 0
+    last_error: Optional[str] = None
+
+
+class AddonToolSummary(BaseModel):
+    name: str
+    description: str
+
+
+class AddonSummary(BaseModel):
+    """What the UI may know about an add-on. No base_url, never the token."""
+    id: str
+    name: str
+    version: str
+    description: str = ""
+    icon: str = "puzzle"
+    nav: Optional[AddonNav] = None
+    panels: List[AddonPanelSummary] = Field(default_factory=list)
+    has_settings: bool = False
+    actions: List[AddonActionSummary] = Field(default_factory=list)
+    # ADDON-002
+    manifest_version: int = 1
+    state: str = "enabled"
+    state_reason: Optional[str] = None
+    trinity_version: Optional[str] = None
+    capabilities: List[str] = Field(default_factory=list)
+    scopes: List[str] = Field(default_factory=list)
+    policy_hooks: List[AddonHookSummary] = Field(default_factory=list)
+    events: Optional[AddonEventsSummary] = None
+    agent_tools: List[AddonToolSummary] = Field(default_factory=list)
+    agent_panels: List[AddonPanelSummary] = Field(default_factory=list)
+    has_health: bool = False
+    health: Optional[AddonHealth] = None
+
+
+class AddonStateWrite(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool
+    hook_failure_modes: Optional[Dict[str, Literal["fail_closed", "fail_open"]]] = Field(None, max_length=10)
+
+
+class AddonWhoami(BaseModel):
+    id: str
+    scopes: List[str] = Field(default_factory=list)
+
+
+class AddonListResponse(BaseModel):
+    addons: List[AddonSummary] = Field(default_factory=list)
+    errors: List[AddonManifestError] = Field(default_factory=list)
+
+
+class AddonPanelResponse(BaseModel):
+    """A panel as the add-on answered it, after validation."""
+    model_config = ConfigDict(extra="ignore")
+    blocks: List[CanvasBlock] = Field(default_factory=list, max_length=ADDON_PANEL_MAX_BLOCKS)
+    updated_at: Optional[str] = Field(None, max_length=40)
+    summary: Optional[str] = Field(None, max_length=300)
+
+    @field_validator("blocks")
+    @classmethod
+    def _kinds(cls, v):
+        bad = sorted({b.kind for b in v if b.kind not in ADDON_BLOCK_KINDS})
+        if bad:
+            raise ValueError(f"block kind(s) not allowed for add-ons: {bad}")
+        for b in v:
+            if b.kind == "diagram":
+                src = b.payload.get("mermaid") if isinstance(b.payload, dict) else None
+                if isinstance(src, str) and len(src) > CANVAS_DIAGRAM_MAX_CHARS:
+                    raise ValueError("diagram source is too long")
+        return v
+
+
+class AddonSettingsResponse(BaseModel):
+    schema_: AddonSettingsSchema = Field(..., alias="schema", serialization_alias="schema")
+    values: Dict[str, Any] = Field(default_factory=dict)
+    note: Optional[str] = Field(None, max_length=300)
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class AddonSettingsWrite(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    values: Dict[str, Any] = Field(..., max_length=ADDON_SETTINGS_MAX_PROPERTIES)
+
+
+class AddonActionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    confirm: Optional[str] = Field(None, max_length=40)
+
+
+class AddonActionResult(BaseModel):
+    ok: bool
+    message: Optional[str] = Field(None, max_length=500)
