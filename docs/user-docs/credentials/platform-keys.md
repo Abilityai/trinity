@@ -1,4 +1,4 @@
-# Platform Keys: Claude, GitHub, Email and Gemini
+# Platform Keys: Claude, GitHub, GitLab, Email and Gemini
 
 The keys a Trinity instance needs, all configurable from the browser — in the first-run setup (re-open it any time from **Settings → General → Re-run setup**), or later under **Settings → Integrations**. No terminal and no `.env` edit is needed for any of them.
 
@@ -8,8 +8,9 @@ The keys a Trinity instance needs, all configurable from the browser — in the 
 | [GitHub access token](#github-access-token) | No | Private repos, pushing agent work to GitHub | Public templates only; no push |
 | [Email provider (Resend)](#email-provider-resend) | No | Email-code sign-in for you and anyone you share with | Only the admin password works; no code is sent or logged |
 | [Gemini](#gemini) | No | Voice conversations, generated agent avatars, Gemini-runtime agents | No voice; no generated avatars |
+| [GitLab token](#gitlab-token) | No | Private skills-library repositories on gitlab.com | Public gitlab.com skills repositories only |
 
-Every key is checked with its provider **before** it is saved, and stored encrypted (AES-256-GCM) in the platform database — never in plain text. A key saved in Settings takes precedence over the same key in the server's `.env`, and takes effect without a restart.
+Every key except the GitLab token is checked with its provider **before** it is saved, and stored encrypted (AES-256-GCM) in the platform database — never in plain text. A key saved in Settings takes precedence over the same key in the server's `.env`, and takes effect without a restart.
 
 ## Claude
 
@@ -54,6 +55,15 @@ Powers voice conversations with agents and Telegram voice-note transcription, an
 
 If you skip it, voice is off and agents get no generated avatars — the starter fleet keeps the pictures it ships with; other agents show initials. Add the key later and voice switches on without a restart; generate avatars with **Generate Default Avatars** under **Settings → General**, or from each agent's avatar menu. See [Voice Chat](../advanced/voice-chat.md) and [Agent Avatars](../advanced/agent-avatars.md).
 
+## GitLab token
+
+Lets the skills library (**Settings → Agents → Skills Library**) sync **private** repositories hosted on gitlab.com. Create a personal, group or project access token at [gitlab.com → Edit profile → Access tokens](https://gitlab.com/-/user_settings/personal_access_tokens?scopes=read_repository&name=Trinity) with the `read_repository` scope; it usually starts with `glpat-`. It is set in Settings only (not in the first-run flow).
+
+- **Where it goes.** Only to gitlab.com, only when cloning or fetching a gitlab.com skills source, as HTTPS basic auth with the username `oauth2`. It travels in the git process's environment, never in a URL, on a command line or in a log, and it is never given to an agent. The GitHub token never goes to gitlab.com, and this one never goes to github.com.
+- **No live check.** GitLab has no endpoint a read-only token may call, so **Save** checks the shape only. Sync a gitlab.com source afterwards; a wrong token shows as that source's sync error.
+- **Source URLs.** `https://gitlab.com/<group>[/<subgroup>...]/<project>` (a trailing `.git` is fine; `gitlab.com/<group>/<project>` without `https://` is read as https). Only gitlab.com itself is accepted — no subdomain, port, self-managed GitLab, or `user:token@` in the URL.
+- **Narrowing to your groups (optional).** Set `TRINITY_SKILLS_GITLAB_GROUPS` in the backend environment to a comma-separated list of group paths, for example `example-group,other-group/skills`. A gitlab.com source must then sit under one of them (whole path segments, case-insensitive). Unset or empty allows any gitlab.com project. It is deliberately not a Settings field: it is a server-side boundary an API caller cannot widen.
+
 ## For admins and automation
 
 All endpoints are admin-only and never return a key — only whether one is set, where it comes from (`settings` or `env`) and its last four characters.
@@ -64,7 +74,8 @@ All endpoints are admin-only and never return a key — only whether one is set,
 | `POST /api/settings/api-keys/{anthropic,github,resend,gemini}/test` | Check a key with its provider; nothing is saved |
 | `PUT /api/settings/api-keys/{anthropic,github,resend,gemini}` | Save a key (Resend also takes `from_address`). The Anthropic response carries `connected_agents` — how many agents had no credential and now use this one |
 | `DELETE /api/settings/api-keys/{anthropic,github,resend,gemini}` | Remove the saved key; the `.env` value, if any, applies again (`fallback_configured`). Removing the Anthropic key moves agents that relied on it onto a registered subscription |
+| `PUT /api/settings/api-keys/gitlab` / `DELETE /api/settings/api-keys/gitlab` | Save (shape-checked, no live test) or remove the GitLab token; status is the `gitlab` entry of `GET /api/settings/api-keys` |
 | `POST /api/subscriptions/test` | Check a subscription token (one tiny request on your plan); nothing is saved |
 | `POST /api/subscriptions` | Register a subscription token; also returns `connected_agents` |
 
-Environment fallbacks, used only when nothing is saved in Settings: `ANTHROPIC_API_KEY`, `GITHUB_PAT`, `RESEND_API_KEY` with `EMAIL_PROVIDER` and `SMTP_FROM`, and `GEMINI_API_KEY` (or `GOOGLE_API_KEY`).
+Environment fallbacks, used only when nothing is saved in Settings: `ANTHROPIC_API_KEY`, `GITHUB_PAT`, `GITLAB_PAT`, `RESEND_API_KEY` with `EMAIL_PROVIDER` and `SMTP_FROM`, and `GEMINI_API_KEY` (or `GOOGLE_API_KEY`).

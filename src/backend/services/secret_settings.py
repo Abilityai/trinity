@@ -71,6 +71,10 @@ SECRET_SETTING_KEYS = frozenset({
     # trinity-enterprise#1277: the repo-token provider's credential document.
     "github_app_credentials",
     "github_pat",
+    # The platform GitLab token for skills-library sources on gitlab.com (sent
+    # only to gitlab.com, as basic-auth user `oauth2`). Never injected into an
+    # agent. New key, so no cleartext row can predate it.
+    "gitlab_pat",
     "google_api_key",
     # Abilityai/lilu#653: the platform OpenRouter key, injected as
     # OPENROUTER_API_KEY into `runtime == opencode` agents only. New, so no
