@@ -78,7 +78,7 @@ async def _audit_refusal(addon_id: str, request: Request, status: int, reason: s
         actor_external_id=f"addon:{addon_id}",
         target_type="addon",
         target_id=addon_id,
-        endpoint=request.url.path,
+        endpoint=request.scope.get("path"),  # #3102: the routed path, not the Host-derived URL
         details={"status": status, "reason": reason, "scope": scope},
     )
 

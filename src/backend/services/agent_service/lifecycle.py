@@ -415,7 +415,7 @@ async def _addon_start_gate(agent_name: str, container):
         return None
     owner = None
     try:
-        owner = (db.get_agent_owner(agent_name) or {}).get("owner_username")
+        owner = (await asyncio.to_thread(db.get_agent_owner, agent_name) or {}).get("owner_username")
     except Exception:  # noqa: BLE001
         owner = None
     decision = await addon_policy.evaluate("agent.start", {
