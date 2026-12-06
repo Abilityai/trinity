@@ -211,6 +211,7 @@ NOT_GRANT_GUARDS: Dict[str, Tuple[str, FrozenSet[str]]] = {
         "REVIEWED_CREDITS",
         frozenset(
             {
+                "routers/agents.py::restart_agent_endpoint",
                 "routers/agents.py::start_agent_endpoint",
                 "routers/chat.py::chat_with_agent",
                 "routers/internal.py::internal_task_result",
