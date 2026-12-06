@@ -70,8 +70,7 @@ from services.settings_service import (
     AGENT_DEFAULT_REQUIRE_EMAIL_KEY,
     AGENT_DEFAULT_REQUIRE_EMAIL,
     get_agent_default_require_email,
-    MAX_PARALLEL_TASKS_CEILING_KEY,
-    QUEUE_STALL_ALERT_MINUTES_KEY,
+    RANGE_VALIDATED_SETTING_ROUTES,
     MAX_PARALLEL_TASKS_CEILING_DEFAULT,
     MAX_PARALLEL_TASKS_CEILING_MIN,
     MAX_PARALLEL_TASKS_CEILING_MAX,
@@ -258,29 +257,15 @@ async def update_setting(
             ),
         )
 
-    # #506: the fleet ceiling must go through the dedicated range-validated
-    # route; block the generic PUT so it can't be written to junk/out-of-range
-    # (same pattern as the skills_library_url SSRF special-case below).
-    # #4257: same reason as the ceiling below — the generic PUT takes an
-    # unvalidated string, and a junk threshold here either silences the stall
-    # monitor or makes it file on every tick. The getter clamps as a backstop,
-    # but the named 422 is what tells a caller where the validated route is.
-    if key == QUEUE_STALL_ALERT_MINUTES_KEY:
+    # #506 / #4257 / the execution-timeout ceiling: range-validated settings
+    # are written only through their dedicated routes (table in
+    # settings_service). This PUT takes an unvalidated string; the getters
+    # clamp as a backstop, but the named 422 tells a caller where the
+    # validated route is.
+    if key in RANGE_VALIDATED_SETTING_ROUTES:
         raise HTTPException(
             status_code=422,
-            detail=(
-                "queue_stall_alert_minutes must be set via "
-                "PUT /api/settings/queue-stall-alert-minutes (range-validated 5–1440)"
-            ),
-        )
-
-    if key == MAX_PARALLEL_TASKS_CEILING_KEY:
-        raise HTTPException(
-            status_code=422,
-            detail=(
-                "max_parallel_tasks_ceiling must be set via "
-                "PUT /api/settings/max-parallel-tasks-ceiling (range-validated 1–32)"
-            ),
+            detail=f"{key} must be set via {RANGE_VALIDATED_SETTING_ROUTES[key]}",
         )
 
     # #2899: the fleet-wide agent resource defaults go through the dedicated
