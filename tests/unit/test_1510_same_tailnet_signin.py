@@ -38,6 +38,8 @@ WENT_HOME = "the host went back to its starting tailnet while the link waited"
 # (tagged | person) and `prefs-<id>` (tailscaled's prefs, as `tailscale debug prefs` prints them).
 # SAME_TAILNET=1: the sign-in lands on the starting profile, as tailscaled does for a node it already knows.
 # GO_HOME_S: the host is put back on its starting profile that many seconds into the wait, nobody signing in.
+# PRE_NETMAP_S: once put back, tailscaled has no netmap for that many seconds (Self.UserID 0, no tags, InNetworkMap
+# false), as after a tailscaled restart.
 _FAKE = r'''#!/bin/bash
 echo "$(date +%s.%N) tailscale $*" >> "$TS/calls"
 cur=$(cat "$TS/current")
@@ -54,7 +56,11 @@ case "$1" in
       printf '{"BackendState":"NeedsLogin","AuthURL":"%s","Self":{"DNSName":""}}\n' "$(cat "$TS/authurl" 2>/dev/null)"
     else
       net=$(awk -v c="$cur" '$1==c {print $2}' "$TS/profiles")
-      if [ "$(cat "$TS/who-$cur")" = person ]; then self='"UserID":42'; else self='"UserID":7,"Tags":["tag:pool"]'; fi
+      if [ -f "$TS/netmap-at" ] && awk -v t="$(cat "$TS/netmap-at")" -v n="$(date +%s.%N)" 'BEGIN{exit !(n<t)}'; then
+        # No netmap yet (tailscaled just switched or restarted): Self carries no user and no tags.
+        self='"UserID":0,"InNetworkMap":false'
+      elif [ "$(cat "$TS/who-$cur")" = person ]; then self='"UserID":42,"InNetworkMap":true'
+      else self='"UserID":7,"Tags":["tag:pool"],"InNetworkMap":true'; fi
       printf '{"BackendState":"Running","Self":{"DNSName":"trinity-ss-test.%s.ts.net.",%s},"CurrentTailnet":{"Name":"%s"}}\n' "$net" "$self" "$net"
     fi ;;
   debug)
@@ -92,6 +98,7 @@ case "$1" in
         echo "Success." >&2; exit 0
       fi
       if [ -n "${GO_HOME_S:-}" ] && awk -v s="$start" -v n="$(date +%s.%N)" -v l="$GO_HOME_S" 'BEGIN{exit !(n-s>=l)}'; then
+        [ -z "${PRE_NETMAP_S:-}" ] || awk -v n="$(date +%s.%N)" -v l="$PRE_NETMAP_S" 'BEGIN{printf "%.3f\n", n+l}' > "$TS/netmap-at"
         echo ours > "$TS/current"; rm -f "$TS/authurl"
       fi
       /bin/sleep 0.1
@@ -189,3 +196,16 @@ def test_a_sign_in_to_another_tailnet_still_joins(host_of):
     s = h.poll_until(lambda s: s["state"] != "waiting", 15)
     err = h.finish()
     assert s["state"] == "joined", (s, err)
+
+
+def test_a_host_put_back_home_before_its_netmap_is_not_named_a_same_network_sign_in(host_of):
+    """Second read of #5016: identity() read the moment the profile is home, before tailscaled has a netmap, is
+    UserID 0 and no tags — not the host's own — so a host nobody signed in on was named "same network" with
+    tags_lost. The wait now follows the netmap (or the login's "Success.") before comparing who the node is."""
+    h = host_of(TAILNET_LOGIN_WAIT_S=60, GO_HOME_S=1, PRE_NETMAP_S=2)
+    _walk_to_link(h)
+    s = h.poll_until(lambda s: s["state"] != "waiting", 20)
+    err = h.finish()
+    assert s["state"] == "join_failed" and s["reason"] == WENT_HOME, (s, err)
+    assert "tags_lost" not in s, (s, err)
+    assert not any(c.startswith("set ") for c in _calls(h)), err

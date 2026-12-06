@@ -56,6 +56,9 @@ LOGIN_WAIT_S="${TAILNET_LOGIN_WAIT_S:-1800}"
 # A sign-in tailscaled has saved, but not yet runs, when the window ends is waited on this much longer, in
 # seconds, before the host decides. Link (30s) + window + this + SERVE_WAIT_S stays under the unit's 40 minutes.
 SIGNIN_GRACE_S="${TAILNET_SIGNIN_GRACE_S:-60}"
+# Back on the starting profile, who the node is can only be read once tailscaled has its netmap (or the login said
+# "Success."): waited on this much, in seconds, before deciding whether someone signed in (ent#1510).
+NETMAP_WAIT_S="${TAILNET_NETMAP_WAIT_S:-30}"
 # How often the wait reads tailscaled and the request folder.
 POLL_S="${TAILNET_POLL_S:-2}"
 # Caddy's loopback site for `tailscale serve`, written by start.sh's Caddyfile render.
@@ -82,7 +85,10 @@ auth_url()        { tailscale status --json 2>/dev/null | jq -r '.AuthURL // ""'
 running()         { [ "$(backend_state)" = "Running" ]; }
 log()             { echo "tailnet-switch: $*" >&2; }   # the journal: what the host saw, for the next walk
 home_profile()    { cat "$HOME_FILE" 2>/dev/null || true; }
-identity()        { tailscale status --json 2>/dev/null | jq -r '"\(.Self.UserID // "")|\((.Self.Tags // []) | join(","))"' 2>/dev/null || true; }
+# Who the node is: "<user id>|<tags>". Before tailscaled has a netmap (just switched, or restarted) Self carries no
+# user (0) and no tags: the user id is then empty, read as unknown, never as someone else (ent#1510).
+identity()        { tailscale status --json 2>/dev/null | jq -r '"\(if (.Self.UserID // 0) == 0 then "" else .Self.UserID end)|\((.Self.Tags // []) | join(","))"' 2>/dev/null || true; }
+in_netmap()       { [ "$(tailscale status --json 2>/dev/null | jq -r '.Self.InNetworkMap // false' 2>/dev/null)" = true ]; }
 serving()         { tailscale serve status --json 2>/dev/null | jq -e '.TCP["443"] // empty' >/dev/null 2>&1; }
 
 # What a tailscale command printed, as the owner may read it: control characters but newlines out,
@@ -175,7 +181,11 @@ join() {
         2) log "join: leave asked while the link waited"; go_home || true; state left ;;
         3) log "join: the link was not used in ${LOGIN_WAIT_S}s"; go_home || true
            state join_failed --arg reason "the login link was not used in time" ;;
-        4) if [ "$(identity)" != "$who" ] || grep -q 'Success\.' "$out"; then
+        4) local now
+           settle_home "$pid" "$out"
+           now="$(identity)"
+           # Someone signed in when the login said so, or when the node is now someone else: both user ids known.
+           if grep -q 'Success\.' "$out" || { [ -n "${now%%|*}" ] && [ -n "${who%%|*}" ] && [ "$now" != "$who" ]; }; then
                same_tailnet "$who" "$prefs" "$out"
            else
                log "join: the host went back to its starting profile while the link waited"; go_home || true
@@ -216,6 +226,21 @@ same_tailnet() {
     fi
 }
 
+# The host is back on its starting profile (await_login answered 4, the login CLI still running): waits up to
+# NETMAP_WAIT_S for the login to print "Success." or for tailscaled to have its netmap, since until then Self
+# names no user and no tags, and a host merely put back (a tailscaled restart) would read as someone else's.
+# Then stops the login CLI.
+settle_home() {
+    local pid="$1" out="$2" end=$((SECONDS + NETMAP_WAIT_S))
+    while [ "$SECONDS" -lt "$end" ]; do
+        grep -q 'Success\.' "$out" && break
+        in_netmap && break
+        sleep "$POLL_S"
+    done
+    kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+    log "join: back on the starting profile; login said Success: $(grep -q 'Success\.' "$out" && echo yes || echo no), netmap: $(in_netmap && echo yes || echo no), node $(identity)"
+}
+
 # Puts back the prefs `tailscale debug prefs` printed before the login (<file>), as far as `tailscale set` reaches.
 restore_prefs() {
     local file="$1" args
@@ -242,7 +267,7 @@ restore_prefs() {
 # yet, so nothing here depends on it: whatever tailscaled shows once the CLI is gone, the host follows it until
 # the window ends, and every change it sees goes to the journal. A new profile tailscaled has saved but does not
 # yet run (and no longer needs a login) at <deadline> gets SIGNIN_GRACE_S more; still not running then: 5. The login CLI is stopped on every
-# answer but 0.
+# answer but 0 and 4 (on 4, settle_home stops it once it has had its chance to say "Success.").
 await_login() {
     local pid="$1" home="$2" deadline="$3" out="$4" verb st cli=running prof url seen="" now grace_end=""
     while :; do
@@ -270,8 +295,7 @@ await_login() {
             return 0
         fi
         if [ -n "$prof" ] && [ "$prof" = "$home" ]; then
-            kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
-            return 4
+            return 4   # the CLI keeps running: its "Success." is what settle_home waits on
         fi
         if [ "$SECONDS" -ge "$deadline" ] && [ -z "$grace_end" ] && [ -n "$prof" ] && [ "$st" != NeedsLogin ]; then
             # Signed in at the last moment: the new profile is saved and past NeedsLogin, tailscaled is still
