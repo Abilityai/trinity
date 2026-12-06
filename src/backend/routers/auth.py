@@ -3,6 +3,7 @@ Authentication routes for the Trinity backend.
 """
 import asyncio
 import contextlib
+import json
 import logging
 from datetime import timedelta
 from typing import Optional
@@ -18,6 +19,8 @@ from pydantic import ValidationError
 from models import Token
 from services.platform_audit_service import platform_audit_service, AuditEventType
 from services import channel_login_limit, login_policy_gate
+from services import trusted_header_auth
+from services import live_connections
 from config import (
     SECRET_KEY,
     ALGORITHM,
@@ -456,6 +459,10 @@ async def get_auth_mode():
         "email_code_login_enabled": email_auth_enabled and login_policy_gate.email_code_allowed(),
         "email_delivery_available": email_service.can_deliver(),
         "email_code_in_log": email_service.code_is_logged(),
+        # Trusted-header SSO: true only when the operator turned it on AND its
+        # configuration is valid, so the login page never offers a button that
+        # can only fail. Says nothing about whether THIS request would pass.
+        "trusted_header_sso_enabled": trusted_header_auth.get_config().usable,
         "setup_completed": is_setup_completed()
     }
 
@@ -866,11 +873,13 @@ async def _email_login_failed(request: Request, client_ip: str, email: str, meth
 
 
 async def _complete_email_login(request: Request, client_ip: str, email: str, method: str,
-                                *, interactive: bool = False):
+                                *, interactive: bool = False, refuse_admin: bool = False):
     """Everything after the first factor is proven: clear the buckets, resolve
     the account, run the 2FA gate, mint the JWT, audit. `interactive` is the
     SPA's declaration (`"client": "web"`, ent#1107 ruling A) and becomes the
-    token's `interactive` claim."""
+    token's `interactive` claim. `refuse_admin` (trusted-header SSO) refuses
+    the resolved account when it is the platform's fixed admin account, before
+    any session is minted."""
     from database import EmailLoginResponse
 
     # Clear rate limit counters on successful verification
@@ -884,6 +893,10 @@ async def _complete_email_login(request: Request, client_ip: str, email: str, me
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to create user account"
         )
+    if refuse_admin and trusted_header_auth.is_fixed_admin_account(user):
+        await _sso_login_refused(request, client_ip, trusted_header_auth.TrustedHeaderRefused(
+            trusted_header_auth.REASON_ADMIN, email=email,
+            peer=trusted_header_auth.socket_peer(request)))
 
     # Update last login
     db.update_last_login(user["username"])
@@ -1047,6 +1060,138 @@ async def redeem_email_login_handoff(request: Request):
 
     return await _complete_email_login(request, client_ip, email, "email_handoff",
                                        interactive=handoff_request.client == SPA_CLIENT)
+
+
+# =========================================================================
+# Trusted-header SSO (an authenticating reverse proxy in front of nginx)
+# =========================================================================
+
+async def _sso_login_refused(request: Request, client_ip: str,
+                             refusal: "trusted_header_auth.TrustedHeaderRefused"):
+    """The one failure branch of `POST /api/auth/sso`: always 403, and the
+    reason goes to the audit row and the log. A person who is simply not on
+    the allow-list gets `permission denied`, which the login page explains;
+    every other reason (untrusted peer, bad header, the fixed admin account)
+    gets the generic `sso_refused`. Always raises.
+
+    It spends no login rate-limit budget. The identity was asserted by the
+    proxy, not guessed, so there is nothing to brute-force here; and behind the
+    proxy every person shares one client address, so charging the per-IP
+    bucket would let one refused person lock everyone out of email and admin
+    sign-in."""
+    logger.warning(
+        "[Auth] trusted-header SSO refused: reason=%s peer=%s email=%s",
+        refusal.reason, refusal.peer, refusal.email,
+    )
+    await platform_audit_service.log(
+        event_type=AuditEventType.AUTHENTICATION,
+        event_action="login_failed",
+        source="api",
+        actor_ip=client_ip,
+        endpoint=request.scope["path"],
+        request_id=getattr(request.state, "request_id", None),
+        details={"method": "sso", "reason": refusal.reason,
+                 "email": refusal.email, "peer": refusal.peer},
+    )
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=("permission denied"
+                if refusal.reason == trusted_header_auth.REASON_NOT_ALLOW_LISTED
+                else "sso_refused"),
+    )
+
+
+async def _sso_client_is_web(request: Request) -> bool:
+    """The SPA's `{"client": "web"}` declaration (ent#1107 ruling A). The body
+    is optional; anything that is not a JSON object declaring it reads as a
+    non-interactive client, never as an error."""
+    try:
+        raw = await request.body()
+        if not raw:
+            return False
+        body = json.loads(raw)
+    except Exception:
+        return False
+    return isinstance(body, dict) and body.get("client") == SPA_CLIENT
+
+
+@router.post("/api/auth/sso")  # no response_model, like email verify (#2322)
+async def trusted_header_sso_login(request: Request):
+    """Sign in the person an authenticating reverse proxy already verified.
+
+    Unauthenticated. 404 unless `TRUSTED_HEADER_AUTH_ENABLED=true` (default
+    off). Trust comes from the direct TCP peer being inside
+    `TRUSTED_HEADER_AUTH_PROXY_CIDRS` — see `services/trusted_header_auth.py`
+    for why the header cannot be spoofed past it. The asserted email then
+    must be on the allow-list (#2381), else 403 `permission denied` and no
+    account. A first sign-in provisions the person's own account with the role
+    on their allow-list entry — admin included, because an admin put it there;
+    no role is ever taken from a header. An existing account is raised to the
+    allow-list role when that is higher and never lowered. The platform's fixed
+    admin account is never reachable; its password stays the break-glass path.
+    The response is the email login's (token + user, or a 2FA challenge), and
+    `{"client": "web"}` marks the session interactive.
+    """
+    config = trusted_header_auth.get_config()
+    if not config.enabled:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
+
+    if not is_setup_completed():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="setup_required"
+        )
+
+    client_ip = request.client.host if request.client else "unknown"
+    try:
+        email = trusted_header_auth.asserted_email(request, config)
+    except trusted_header_auth.TrustedHeaderRefused as refusal:
+        await _sso_login_refused(request, client_ip, refusal)
+
+    peer = trusted_header_auth.socket_peer(request)
+    if not _email_allow_listed(email):
+        await _sso_login_refused(request, client_ip, trusted_header_auth.TrustedHeaderRefused(
+            trusted_header_auth.REASON_NOT_ALLOW_LISTED, email=email, peer=peer))
+
+    try:
+        existing = db.get_user_by_email(email)
+        allow_listed_role = db.get_whitelist_default_role(email) or "user"
+    except Exception as e:
+        logger.error("Account lookup failed during SSO sign-in (%s) — refusing", type(e).__name__)
+        await _sso_login_refused(request, client_ip, trusted_header_auth.TrustedHeaderRefused(
+            trusted_header_auth.REASON_LOOKUP_FAILED, email=email, peer=peer))
+
+    # The fixed admin account, bound to this address, is never reachable.
+    # `_complete_email_login` re-checks the row it resolves.
+    if trusted_header_auth.is_fixed_admin_account(existing):
+        await _sso_login_refused(request, client_ip, trusted_header_auth.TrustedHeaderRefused(
+            trusted_header_auth.REASON_ADMIN, email=email, peer=peer))
+
+    # An existing account follows its allow-list entry upward only. A new one
+    # is created by `get_or_create_email_user` with the allow-list role.
+    if existing:
+        target = trusted_header_auth.role_upgrade(existing.get("role"), allow_listed_role)
+        if target:
+            updated = db.update_user_role(existing["username"], target)
+            if updated:
+                live_connections.notify_account_changed(updated["username"])
+                await platform_audit_service.log(
+                    event_type=AuditEventType.AUTHORIZATION,
+                    event_action="role_change",
+                    source="api",
+                    actor_ip=client_ip,
+                    target_type="user",
+                    target_id=updated["username"],
+                    endpoint=request.scope["path"],
+                    request_id=getattr(request.state, "request_id", None),
+                    details={"from": existing.get("role"), "to": updated["role"],
+                             "method": "sso", "basis": "allow_list_default_role"},
+                )
+
+    return await _complete_email_login(
+        request, client_ip, email, "sso",
+        interactive=await _sso_client_is_web(request), refuse_admin=True,
+    )
 
 
 # =========================================================================

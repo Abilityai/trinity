@@ -310,4 +310,25 @@
 - **Tests**: `tests/unit/test_ent1107_terms_per_instance.py`, `tests/unit/test_ent1054_terms_gate.py`; frontend `termsAcceptance.mount.spec.js`, `termsPanel.mount.spec.js`, `termsRoute.spec.js`, `apiTermsRequiredInterceptor.spec.js`, `portalTerms.mount.spec.js`, `portalTermsRefusal.spec.js`, `portalTermsRefusal.mount.spec.js`.
 - **Flows**: `feature-flows/terms-of-use.md`, `feature-flows/workspace-only-role.md`, `feature-flows/role-model.md`
 
+
+### 2.14 Trusted-Header SSO (an authenticating reverse proxy)
+- **Status**: ✅ Implemented (2026-12-05). Off by default.
+- **Description**: An install that already runs an authenticating reverse proxy in front of the frontend (for example oauth2-proxy doing OIDC against any identity provider) can sign people in from the identity that proxy verified, without an emailed code. The login page offers **Continue with SSO** and, on load, signs a verified person straight in.
+- **Configuration** (prod/hosted compose, `.env.example`):
+  - `TRUSTED_HEADER_AUTH_ENABLED` — master switch, default `false`; only the literal `true`/`1`/`yes`/`on` turns it on. Off → `POST /api/auth/sso` answers 404 and `GET /api/auth/mode` reports `trusted_header_sso_enabled: false`.
+  - `TRUSTED_HEADER_AUTH_HEADER` — the identity header, default `X-Forwarded-Email`; one of `X-Forwarded-Email`, `X-Forwarded-User`, `X-Forwarded-Preferred-Username` (the three the bundled nginx gates). Its value must be one email address.
+  - `TRUSTED_HEADER_AUTH_PROXY_CIDRS` — the direct TCP peers allowed to assert the header (addresses or CIDRs). Empty (the default) trusts nobody. Behind the bundled nginx the only correct entry is its reservation, `<TRINITY_PROXY_PREFIX>.2/32`.
+  - `TRINITY_SSO_PROXY_ADDR` (frontend) — the authenticating proxy's pinned IPv4 address on `trinity-proxy-network`. Empty → nginx forwards no identity header at all.
+- **Trust rule** (two checks, both on the TCP peer, never on a header):
+  1. The backend reads the header only when the request's **socket peer** — recorded by `utils/client_ip.ClientAddressMiddleware` under `scope["trinity.client_address"]` before it rewrites `scope["client"]` — is inside `TRUSTED_HEADER_AUTH_PROXY_CIDRS`. No `X-Forwarded-For` value can move a caller into that set.
+  2. nginx forwards the three identity headers to the backend only when **its** peer (`$realip_remote_addr`) is `TRINITY_SSO_PROXY_ADDR`, and sets them empty (removing them) for every other caller, on every location that proxies to the backend.
+  - Refused as `TRUSTED_HEADER_AUTH_PROXY_CIDRS` entries (an invalid list disables the feature, logged, rather than widening it): wildcards, default routes, loopback, the agent network `172.28/16`, the platform network `172.29/16`, the ingress gateway `<prefix>.1` and the bundled cloudflared `<prefix>.3`. `render-nginx.sh` refuses to start on a `TRINITY_SSO_PROXY_ADDR` that is not one IPv4 literal or is the bridge gateway.
+  - A header that is absent, repeated, longer than 254 bytes or not one address is refused.
+- **Who gets in**: the asserted email must be on the email allow-list (§2.1); anyone else gets **403 `permission denied`** and no account is created. A first sign-in provisions the person's own account with the `default_role` on their allow-list entry (#314) — `admin` included, because only an admin can write that entry. No role is ever read from a header. An existing account is **raised** to its allow-list role when that is higher (audited `authorization/role_change`, live connections notified) and never lowered. The fixed admin account (`ADMIN_USERNAME`) is never reachable this way; Admin Login with the password stays the break-glass path, and email-code sign-in keeps working.
+- **Session**: the same as an email-code sign-in (`_complete_email_login`): 2FA challenge when enrolled, `{"client": "web"}` marks the session interactive (terms gate, §2.13), audit `authentication/login_success` with `method: sso`. Refusals are audited as `login_failed` with a fixed `reason` label and spend **no** login rate-limit budget (behind the proxy everyone shares one client address, so charging the per-IP bucket would let one refused person lock everyone out).
+- **Login page**: `trusted_header_sso_enabled` is true only when the switch is on **and** the configuration is usable, so the page never offers a button that can only fail. The page attempts SSO silently on load; after a sign-out the tab does not auto-retry (per-tab `sessionStorage` flag) and shows **Continue with SSO** with a link to the other sign-in methods.
+- **Out of scope**: group/role claims from the identity provider, SCIM, logout propagation to the proxy session. The nginx header-buffer sizing a sign-in proxy's large cookies need is a separate change (#4961).
+- **Tests**: `tests/unit/test_trusted_header_sso.py`, `tests/unit/test_trusted_header_sso_nginx.py`; frontend `loginTrustedHeaderSso.spec.js`.
+- **Flow**: `docs/memory/feature-flows/trusted-header-sso.md`
+
 ---

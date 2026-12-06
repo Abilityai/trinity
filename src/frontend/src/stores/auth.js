@@ -8,6 +8,36 @@ import {
 // the minted session carries `interactive: true`, the claim the terms gate reads.
 export const SPA_CLIENT = 'web'
 
+// Trusted-header SSO: the login page signs a person the authenticating proxy
+// already verified straight in on load. This per-tab flag stops that automatic
+// attempt after a sign-out (it would sign the person straight back in); a
+// successful SSO sign-in clears it again.
+export const SSO_AUTO_SUPPRESS_KEY = 'trinity.sso.autoSuppressed'
+
+export function ssoAutoSuppressed() {
+  try {
+    return sessionStorage.getItem(SSO_AUTO_SUPPRESS_KEY) === '1'
+  } catch {
+    return true  // no storage: never auto-attempt rather than risk a loop
+  }
+}
+
+export function clearSsoAutoSuppression() {
+  try {
+    sessionStorage.removeItem(SSO_AUTO_SUPPRESS_KEY)
+  } catch {
+    /* no storage */
+  }
+}
+
+export function suppressSsoAuto() {
+  try {
+    sessionStorage.setItem(SSO_AUTO_SUPPRESS_KEY, '1')
+  } catch {
+    /* no storage — nothing to remember */
+  }
+}
+
 export const useAuthStore = defineStore('auth', {
   state: () => ({
     token: null,
@@ -32,6 +62,8 @@ export const useAuthStore = defineStore('auth', {
     // An undelivered code is readable in the backend log: a development install only
     // (`console` provider with EMAIL_CONSOLE_LOG_BODY). False on an older backend too.
     emailCodeInLog: false,
+    // Trusted-header SSO (POST /api/auth/sso) is on and configured on this install.
+    trustedHeaderSsoEnabled: false,
     modeDetected: false,
     // Enterprise 2FA (#5): set when a login returns an MFA challenge instead
     // of a token. { token, enrolled, enrollmentRequired }. The Login view
@@ -106,6 +138,8 @@ export const useAuthStore = defineStore('auth', {
           response.data.email_code_login_enabled !== false
         this.emailDeliveryAvailable = response.data.email_delivery_available !== false
         this.emailCodeInLog = response.data.email_code_in_log === true
+        // Only an explicit true: an older backend has no field and no endpoint.
+        this.trustedHeaderSsoEnabled = response.data.trusted_header_sso_enabled === true
         this.modeDetected = true
 
         console.log(`🔐 Auth mode: EMAIL=${this.emailAuthEnabled}`)
@@ -115,6 +149,7 @@ export const useAuthStore = defineStore('auth', {
         // Default to email auth if detection fails
         this.emailAuthEnabled = true
         this.emailCodeLoginEnabled = true
+        this.trustedHeaderSsoEnabled = false
         this.modeDetected = true
         return true
       }
@@ -508,6 +543,34 @@ export const useAuthStore = defineStore('auth', {
       }
     },
 
+    // Trusted-header SSO: the authenticating proxy in front of Trinity already
+    // verified this person, and the backend turns the identity header it set
+    // into the same session an email-code sign-in mints (token + user, or a 2FA
+    // challenge). A person who is not on the allow-list always gets the clear
+    // "permission denied" message; `silent` (the automatic attempt on page load)
+    // keeps every OTHER failure off the screen, so the page falls back to the
+    // SSO button and the other sign-in methods. Returns true when signed in.
+    async loginWithTrustedHeader({ silent = false } = {}) {
+      if (!this.trustedHeaderSsoEnabled) return false
+      try {
+        const response = await axios.post('/api/auth/sso', { client: SPA_CLIENT })
+        if (response.data?.mfa_required) {
+          this._setMfaChallenge(response.data)
+          return false
+        }
+        await this._finalizeLogin(response.data.access_token, response.data.user)
+        clearSsoAutoSuppression()
+        return true
+      } catch (error) {
+        if (error.response?.status === 403 && error.response?.data?.detail === 'permission denied') {
+          this.authError = 'Permission denied. Your email is not on the list of people allowed to use this Trinity instance. Ask an administrator to add it.'
+        } else if (!silent) {
+          this.authError = 'Single sign-on failed. Try again, or use another sign-in method.'
+        }
+        return false
+      }
+    },
+
     // ent#849: the policy was switched off after this page loaded. Re-read the
     // mode so the form disappears, and say what to do instead.
     async _emailCodeTurnedOff() {
@@ -670,6 +733,9 @@ export const useAuthStore = defineStore('auth', {
       // the 401 path in `api.js`, which used to remove `token` and leave
       // `auth0_user` behind.
       clearStoredSession()
+      // Trusted-header SSO: do not let the login page sign this tab straight
+      // back in through the proxy session that is still alive.
+      suppressSsoAuto()
 
       // #187: revoke the token server-side so an exfiltrated copy stops
       // working immediately. Best-effort — never block local logout if the

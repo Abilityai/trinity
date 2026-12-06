@@ -84,6 +84,15 @@ services:
       - TRINITY_BUNDLED_PROXY_TRUST=1
       - TRINITY_PROXY_PREFIX=${TRINITY_PROXY_PREFIX:-172.30.0}
       - TRUSTED_PROXIES=${TRUSTED_PROXIES:-}
+      # Trusted-header SSO (POST /api/auth/sso): OFF unless explicitly enabled.
+      # Signs in the person an authenticating proxy (oauth2-proxy in front of
+      # the frontend) verified, from the header it sets. Believed only when the
+      # direct TCP peer is in TRUSTED_HEADER_AUTH_PROXY_CIDRS (empty = nobody);
+      # behind the bundled nginx that is its reservation, <prefix>.2/32. The
+      # frontend's TRINITY_SSO_PROXY_ADDR must name the proxy too. See .env.example.
+      - TRUSTED_HEADER_AUTH_ENABLED=${TRUSTED_HEADER_AUTH_ENABLED:-false}
+      - TRUSTED_HEADER_AUTH_HEADER=${TRUSTED_HEADER_AUTH_HEADER:-X-Forwarded-Email}
+      - TRUSTED_HEADER_AUTH_PROXY_CIDRS=${TRUSTED_HEADER_AUTH_PROXY_CIDRS:-}
       # REDIS_URL embeds the `backend` ACL user — see docker-compose redis service.
       - "REDIS_URL=redis://backend:${REDIS_BACKEND_PASSWORD:?REDIS_BACKEND_PASSWORD must be set in .env}@redis:6379"
       - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID}
@@ -635,6 +644,10 @@ services:
       - BUG_REPORTING_ENABLED=${BUG_REPORTING_ENABLED:-true}
       - ASK_TRINITY_ENABLED=${ASK_TRINITY_ENABLED:-true}
       - DO_NOT_TRACK=${DO_NOT_TRACK:-0}
+      # Trusted-header SSO: the authenticating proxy's address on the ingress
+      # network, the only peer whose X-Forwarded-Email/-User/-Preferred-Username
+      # nginx passes to the backend (render-nginx.sh). Empty = stripped always.
+      - TRINITY_SSO_PROXY_ADDR=${TRINITY_SSO_PROXY_ADDR:-}
     depends_on:
       backend:
         condition: service_healthy
