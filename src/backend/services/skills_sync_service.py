@@ -28,7 +28,7 @@ import logging
 import os
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from database import db
 from redis_breaker_util import get_breaker_redis
@@ -77,6 +77,12 @@ def _capped_agent_names(names: List[str]) -> List[str]:
         kept.append(name)
     return kept
 
+# #5017: a start-up sync that failed (no network at boot) is retried in the
+# running process after about 1, 5, 15 and 60 minutes, then every 60 minutes
+# (the last delay is the cap) until nothing is owed. Without it a fresh install
+# that booted offline kept an empty library until someone pressed Sync.
+STARTUP_RETRY_DELAYS_SECONDS: Tuple[int, ...] = (60, 300, 900, 3600)
+
 # Idle poll while auto-sync is disabled. Short enough that flipping the toggle
 # takes effect promptly, long enough to cost nothing.
 _DISABLED_POLL_SECONDS = 60
@@ -112,6 +118,10 @@ class SkillsLibrarySyncService:
         # or released by its own holder.
         self._worker_id = f"{os.getpid()}:{uuid.uuid4().hex[:8]}"
         self._is_leader = False
+        # #5017: the start-up retry, on its own task beside the loop.
+        self._startup_retry_task: Optional[asyncio.Task] = None
+        # Injected so a test can record the backoff without waiting through it.
+        self._sleep = asyncio.sleep
 
     @property
     def is_running(self) -> bool:
@@ -128,6 +138,8 @@ class SkillsLibrarySyncService:
         self._running = False
         if self._task:
             self._task.cancel()
+        if self._startup_retry_task is not None:
+            self._startup_retry_task.cancel()
         self._release_leadership()
         logger.info("Skills library sync service stopped")
 
@@ -203,10 +215,93 @@ class SkillsLibrarySyncService:
 
             await asyncio.sleep(max(1, sleep_for))
 
-    async def run_cycle(self) -> Dict[str, Any]:
-        """One scheduled sync (+ optional fleet sweep). Never raises."""
+    async def sync_sources_behind(self) -> List[Dict[str, Any]]:
+        """Start-up check (#5017): sync every enabled source that owes a sync
+        to its row's target, whatever the auto-sync setting. Never raises.
+
+        Two states owe one. A retarget — above all the ent#529 boot follow,
+        which runs just before this — resets the row but leaves the old
+        checkout serving the previous tag's skills. And a source never synced
+        at all — the seeded default on a fresh install, an admin-added source —
+        contributes no skills. The scheduled loop is default-OFF, so nothing
+        used to do either: an upgraded install listed the old tag's skills
+        under the new ref for good, and a fresh one listed none.
+
+        Each such source goes through `run_cycle`, so the audit row and the
+        fleet re-inject rules are the scheduled cycle's. Not leader-gated: the
+        library sync lock already serializes workers, and the locked sync
+        re-reads the row, so a worker that comes second finds it synced.
+
+        When an attempt fails — `busy` is not a failure, another worker is
+        syncing — it is retried on its own task with backoff
+        (`STARTUP_RETRY_DELAYS_SECONDS`), so the auto-sync loop starts now
+        rather than behind the retries. Between attempts the source reads
+        `failed` with `sync_pending` true.
+        """
+        outcomes, failed = await self._sync_behind_once()
+        if failed:
+            self._schedule_startup_retry()
+        return outcomes
+
+    async def _sync_behind_once(self) -> Tuple[List[Dict[str, Any]], bool]:
+        """One pass over the sources owing a sync: (outcomes, any failed)."""
+        try:
+            behind = await asyncio.to_thread(skill_service.sources_behind)
+        except Exception:  # noqa: BLE001 — boot must not depend on this
+            logger.warning("skills start-up check could not read sources", exc_info=True)
+            return [], True
+        outcomes: List[Dict[str, Any]] = []
+        failed = False
+        for source_id in behind:
+            logger.info(
+                "skills library: source %s is not synced to its ref; syncing",
+                source_id,
+            )
+            try:
+                outcome = await self.run_cycle(source_id=source_id)
+            except Exception:  # noqa: BLE001
+                logger.warning("start-up sync of skill source %s failed",
+                               source_id, exc_info=True)
+                failed = True
+                continue
+            outcomes.append(outcome)
+            if not outcome.get("synced") and not outcome.get("busy"):
+                failed = True
+        return outcomes, failed
+
+    def _schedule_startup_retry(self) -> None:
+        task = self._startup_retry_task
+        if task is not None and not task.done():
+            return
+        self._startup_retry_task = asyncio.create_task(self._retry_startup_sync())
+
+    async def _retry_startup_sync(self) -> None:
+        """Retry the start-up sync with backoff until nothing is owed."""
+        delays = STARTUP_RETRY_DELAYS_SECONDS
+        attempt = 0
+        while True:
+            delay = delays[min(attempt, len(delays) - 1)]
+            logger.info(
+                "skills library: start-up sync failed; retrying in %ss", delay
+            )
+            await self._sleep(delay)
+            _, failed = await self._sync_behind_once()
+            if not failed:
+                logger.info("skills library: start-up sync retry finished")
+                return
+            attempt += 1
+
+    async def run_cycle(self, source_id: Optional[str] = None) -> Dict[str, Any]:
+        """One scheduled sync (+ optional fleet sweep). Never raises.
+
+        `source_id` narrows the sync to one source (the #5017 start-up check);
+        the scheduled loop syncs them all.
+        """
         # sync_library is synchronous git subprocess work — off the event loop.
-        result = await asyncio.to_thread(skill_service.sync_library)
+        if source_id is None:
+            result = await asyncio.to_thread(skill_service.sync_library)
+        else:
+            result = await asyncio.to_thread(skill_service.sync_library, source_id)
 
         if result.get("busy"):
             # An admin's manual sync holds the clone lock. Not a failure, not
