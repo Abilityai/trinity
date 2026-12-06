@@ -571,7 +571,9 @@ async def initialize_github_sync(
     if gitlab:
         from services.settings_service import get_platform_git_token
 
-        github_pat = db.get_agent_github_pat(agent_name) or get_platform_git_token()
+        github_pat = await asyncio.to_thread(
+            lambda: db.get_agent_github_pat(agent_name) or get_platform_git_token()
+        )
     else:
         github_pat = get_github_pat_for_agent(agent_name)
     if not github_pat:

@@ -124,9 +124,8 @@ async def update_remote_pat(agent_name: str, github_pat: str, github_repo: str) 
             )
             return False
 
-        cmd = _remote_seturl_subcommand(
-            _credentialless_remote_url(github_repo, _agent_base_url(agent_name))
-        )
+        base_url = await asyncio.to_thread(_agent_base_url, agent_name)
+        cmd = _remote_seturl_subcommand(_credentialless_remote_url(github_repo, base_url))
         result = await execute_command_in_container(
             container_name=container_name,
             command=f'bash -c "cd {git_dir} && {cmd}"',
