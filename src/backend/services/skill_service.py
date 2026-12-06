@@ -1470,6 +1470,32 @@ class SkillService:
     # Library Status
     # =========================================================================
 
+    @staticmethod
+    def _checkout_behind(src, clone: Optional["SkillSourceClone"]) -> bool:
+        """Is this source's checkout content from a target it no longer has? (#5017)
+
+        A retarget — an admin ref edit, or the ent#529 boot follow — voids
+        `last_commit_sha` but leaves the old checkout on disk, so the listing
+        keeps serving the previous tag's skills until a sync. A checkout with
+        no commit recorded for the row's current target is that state. A source
+        never cloned is not behind: nothing stale is being served, and `never`
+        is the truth there.
+        """
+        return bool(
+            src.enabled
+            and not src.last_commit_sha
+            and clone is not None
+            and (clone.path / ".git").exists()
+        )
+
+    def sources_behind(self) -> List[str]:
+        """Ids of enabled sources whose checkout is behind their row (#5017)."""
+        clones = {c.source_id: c for c in self._clones(enabled_only=True)}
+        return [
+            src.id for src in db.list_skill_sources(enabled_only=True)
+            if self._checkout_behind(src, clones.get(src.id))
+        ]
+
     def get_library_status(self) -> Dict[str, Any]:
         """
         Get the current status of the skills library (ent#237: per source).
@@ -1492,6 +1518,13 @@ class SkillService:
         for src in sources:
             clone = clones.get(src.id)
             cloned = bool(clone and (clone.path / ".git").exists())
+            # #5017: `never` beside a ref that looks current hid a checkout
+            # still on the previous target. `failed` stays as it is — the
+            # error is the more useful thing to show — with the flag beside it.
+            sync_pending = self._checkout_behind(src, clone)
+            sync_status = src.last_sync_status
+            if sync_pending and sync_status in (None, "never"):
+                sync_status = "pending"
             source_status.append({
                 "id": src.id,
                 "name": src.name,
@@ -1514,7 +1547,8 @@ class SkillService:
                 "skills_root": clone.skills_rel_root() if cloned else None,
                 "layout_conflict": bool(clone.dual_layout) if cloned else False,
                 "last_sync": src.last_sync_at.isoformat() if src.last_sync_at else None,
-                "last_sync_status": src.last_sync_status,
+                "last_sync_status": sync_status,
+                "sync_pending": sync_pending,
                 "commit_sha": src.last_commit_sha,
                 "last_error": src.last_error,
                 # trinity-enterprise#529: whether the boot follow still moves

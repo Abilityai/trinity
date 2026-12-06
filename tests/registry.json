@@ -10840,6 +10840,16 @@
         "api"
       ],
       "description": "trinity-enterprise#1512 follow-ups: PUT /run-limits writes one CONFIGURATION/run_limits audit row (set, previous, raised), none when refused; a Settings › Guardrails save that echoes every stored key keeps unchanged declared run limits declared, so only a changed or cleared limit reads set_by_hand. Real router over the real DB (db_harness)."
+    },
+    {
+      "file": "unit/test_5017_follow_pin_synced.py",
+      "feature": "#5017",
+      "added": "2026-12-06",
+      "categories": [
+        "backend",
+        "unit"
+      ],
+      "description": "The default skills source is synced after it follows the bundled pin, even with scheduled auto-sync off. Over a file:// upstream with annotated tags v0.2.0 (alpha) and v0.5.0 (adds update-status): after an install synced on v0.2.0 follows to v0.5.0, the start-up check (skills_sync_service.sync_sources_behind) syncs it, and update-status is listed and found by get_skill (the assign route's library check); an install stranded by an earlier follow is synced at its next start; the fleet re-inject runs only with automatic re-inject on; a source already at its target is not synced again; the check never raises. Status: a cloned checkout with no commit for the row's current target reads last_sync_status 'pending' with sync_pending true, through the public SkillsLibraryStatus projection too; after the sync it reads success; a never-cloned source still reads never. Boot wiring pinned by AST: follow, then the check, then skills_sync_service.start(). Mutation-proved: dropping the sync call in the check turns 4 red."
     }
   ]
 }

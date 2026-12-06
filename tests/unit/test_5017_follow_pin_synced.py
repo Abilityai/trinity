@@ -1,0 +1,447 @@
+"""#5017 — the default skills source follows the bundled pin AND gets synced to it.
+
+trinity-enterprise#529's boot follow moves the untouched seeded default source
+to a newer `DEFAULT_SKILL_SOURCE_REF` and resets its sync bookkeeping, on the
+promise that "the next sync fetches the new tag". Nothing made that next sync
+happen: the scheduled auto-sync loop is default-OFF, so on an upgraded install
+the row read `ref: v0.5.0` while the checkout on disk stayed at v0.2.0. Every
+skill added in between was missing from the listing and could not be assigned,
+and the source reported `never` beside a ref that looked current
+(abilityai/trinity-enterprise#1543 was this).
+
+What the tests pin, each over real git (a file:// upstream with two annotated
+release tags, the second adding a skill):
+
+* **An upgrade across a pin move** — boot follows, then the start-up check
+  syncs the moved source, with auto-sync OFF: the skill that exists only at the
+  new tag is listed and assignable (the assign route's library check).
+* **An install already stranded** by an earlier follow is synced at its next
+  start.
+* **The usual fleet re-inject rules** — the sweep runs when the commit moved and
+  automatic re-inject is on, and not otherwise.
+* **Honest status** — a checkout that is not at the row's current target reads
+  `pending` with `sync_pending: true`, through the public projection too.
+* **Wiring** — `main.py` runs the check after the follow and before the loop.
+"""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+import pytest
+
+_BACKEND = Path(__file__).resolve().parents[2] / "src" / "backend"
+if str(_BACKEND) not in sys.path:
+    sys.path.insert(0, str(_BACKEND))
+
+pytestmark = pytest.mark.unit
+
+BUILTIN_URL = "github.com/abilityai/trinity-skills"
+
+
+# =============================================================================
+# Fixtures (the ent#529 harness: real SQLite schema, real seed, real git)
+# =============================================================================
+
+@pytest.fixture(autouse=True)
+def _real_modules_not_stubs(monkeypatch):
+    """Evict another module's import-time `sys.modules` stubs (#1898, #762)."""
+    import importlib
+
+    names = (
+        "database",
+        "utils.url_validation",
+        "services.platform_audit_service",
+        "services.skill_service",
+        "services.skills_sync_service",
+    )
+    for name in names:
+        mod = sys.modules.get(name)
+        if mod is not None and getattr(mod, "__file__", None) is None:
+            monkeypatch.delitem(sys.modules, name, raising=False)
+    for name in names:
+        try:
+            importlib.import_module(name)
+        except Exception:  # noqa: BLE001 — a genuinely broken import fails in the test
+            pass
+    yield
+
+
+@pytest.fixture
+def db_path(tmp_path, monkeypatch) -> Path:
+    from db.schema import init_schema
+
+    path = tmp_path / "trinity.db"
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{path}")
+    conn = sqlite3.connect(path)
+    init_schema(conn.cursor(), conn)
+    conn.commit()
+    conn.close()
+    return path
+
+
+@pytest.fixture
+def ops(db_path):
+    from db.skill_sources import SkillSourcesOperations
+
+    return SkillSourcesOperations()
+
+
+class _Facade:
+    """The slice of the `db` facade skill_service and the audit service use."""
+
+    def __init__(self, ops):
+        self._ops = ops
+        self.audit_entries = []
+
+    def list_skill_sources(self, enabled_only=False):
+        return self._ops.list_sources(enabled_only)
+
+    def get_skill_source(self, source_id):
+        return self._ops.get_source(source_id)
+
+    def get_default_skill_source(self):
+        return self._ops.get_default_source()
+
+    def record_skill_source_sync(self, source_id, **kwargs):
+        return self._ops.record_sync(source_id, **kwargs)
+
+    def follow_skill_source_pin(self, source_id, **kwargs):
+        return self._ops.follow_bundled_pin(source_id, **kwargs)
+
+    def get_setting_value(self, key, default=None):
+        return default
+
+    def set_setting(self, key, value):
+        return None
+
+    def delete_setting(self, key):
+        return True
+
+    def create_audit_entry(self, entry):
+        self.audit_entries.append(entry)
+
+    def create_audit_entry_chained(self, entry, compute_hash):  # pragma: no cover
+        self.audit_entries.append(entry)
+
+
+@pytest.fixture
+def facade(ops, monkeypatch):
+    import services.platform_audit_service as pas
+    import services.skill_service as ss
+
+    f = _Facade(ops)
+    monkeypatch.setattr(ss, "db", f)
+    monkeypatch.setattr(pas, "db", f)
+    return f
+
+
+@pytest.fixture
+def pin(monkeypatch):
+    import config
+
+    monkeypatch.setattr(config, "DEFAULT_SKILL_SOURCE_URL", BUILTIN_URL)
+
+    def _set(ref, url=None):
+        monkeypatch.setattr(config, "DEFAULT_SKILL_SOURCE_REF", ref)
+        if url is not None:
+            monkeypatch.setattr(config, "DEFAULT_SKILL_SOURCE_URL", url)
+
+    return _set
+
+
+def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+
+
+@pytest.fixture
+def upstream(tmp_path) -> Path:
+    """The catalog: v0.2.0 ships `alpha`; v0.5.0 adds `update-status`."""
+    repo = tmp_path / "upstream"
+    skill = repo / ".claude" / "skills" / "alpha"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: alpha\ndescription: a\n---\na\n")
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "v0.2.0")
+    _git(repo, "tag", "-a", "v0.2.0", "-m", "v0.2.0")
+    skill = repo / ".claude" / "skills" / "update-status"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "---\nname: update-status\ndescription: s\n---\ns\n"
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "v0.5.0")
+    _git(repo, "tag", "-a", "v0.5.0", "-m", "v0.5.0")
+    return repo
+
+
+def _new_service(tmp_path, monkeypatch):
+    """A SkillService over the shared clone root — a fresh one is a restart."""
+    import services.skill_service as ss
+
+    svc = ss.SkillService()
+    svc.library_root = tmp_path / "clones"
+    svc.library_path = tmp_path / "clones"
+    monkeypatch.setattr(svc, "_normalized_url", lambda url: url, raising=False)
+    return svc
+
+
+@pytest.fixture
+def service(facade, tmp_path, monkeypatch):
+    import services.skill_service as ss
+
+    monkeypatch.setattr(ss, "validate_skills_library_url", lambda u: u)
+    monkeypatch.setattr(ss, "get_skills_library_url", lambda: None)
+    monkeypatch.setattr(ss, "get_skills_library_branch", lambda: "main")
+    return _new_service(tmp_path, monkeypatch)
+
+
+def _seed(db_path: Path, ref: str, url: str) -> str:
+    """Seed the default source through the REAL fresh-install seed."""
+    import config
+    import database as D
+
+    old_url, old_ref = config.DEFAULT_SKILL_SOURCE_URL, config.DEFAULT_SKILL_SOURCE_REF
+    config.DEFAULT_SKILL_SOURCE_URL, config.DEFAULT_SKILL_SOURCE_REF = BUILTIN_URL, ref
+    try:
+        conn = sqlite3.connect(db_path)
+        D._seed_fresh_install_skill_source(conn.cursor(), conn)
+        conn.close()
+    finally:
+        config.DEFAULT_SKILL_SOURCE_URL, config.DEFAULT_SKILL_SOURCE_REF = old_url, old_ref
+    conn = sqlite3.connect(db_path)
+    sid = conn.execute("SELECT id FROM skill_sources WHERE is_default = 1").fetchone()[0]
+    conn.execute("UPDATE skill_sources SET url = ? WHERE id = ?", (url, sid))
+    conn.commit()
+    conn.close()
+    return sid
+
+
+def _row(db_path: Path, source_id: str) -> dict:
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    r = conn.execute("SELECT * FROM skill_sources WHERE id = ?", (source_id,)).fetchone()
+    conn.close()
+    return dict(r) if r else {}
+
+
+def _tag_commit(upstream: Path, tag: str) -> str:
+    return _git(upstream, "rev-parse", f"refs/tags/{tag}^{{commit}}").stdout.strip()
+
+
+def _names(svc) -> list:
+    return sorted(s["name"] for s in svc.list_skills())
+
+
+@pytest.fixture
+def installed_on_old_pin(db_path, pin, service, upstream):
+    """An install born on v0.2.0 and synced there — the long-lived test box."""
+    url = f"file://{upstream}"
+    sid = _seed(db_path, "v0.2.0", url)
+    pin("v0.2.0", url=url)
+    first = service.sync_library()
+    assert first["success"] is True, first
+    assert _names(service) == ["alpha"]
+    return sid
+
+
+def _follow():
+    import services.skill_service as ss
+
+    return asyncio.run(ss.follow_bundled_pin())
+
+
+@pytest.fixture
+def boot_check(service, monkeypatch):
+    """The start-up check as `main.py` calls it, on this test's service, with
+    the scheduled auto-sync OFF (the default) and re-inject switchable."""
+    import services.skills_sync_service as sss
+
+    cycle = sss.SkillsLibrarySyncService()
+    monkeypatch.setattr(sss, "skill_service", service)
+    monkeypatch.setattr(sss, "is_skills_auto_sync_enabled", lambda: False)
+    state = {"reinject": False}
+    monkeypatch.setattr(sss, "is_skills_auto_reinject_enabled", lambda: state["reinject"])
+    monkeypatch.setattr(cycle, "_audit_sync", AsyncMock())
+    sweep = AsyncMock(return_value={"agents_total": 0})
+    monkeypatch.setattr(cycle, "run_fleet_reinject", sweep)
+
+    def run(reinject=False):
+        state["reinject"] = reinject
+        return asyncio.run(cycle.sync_sources_behind())
+
+    run.sweep = sweep
+    return run
+
+
+# =============================================================================
+# AC1 + AC3 — an upgrade across a pin move ends with the new tag's skills
+# =============================================================================
+
+class TestUpgradeAcrossAPinMove:
+    def test_a_skill_only_at_the_new_tag_is_listed_and_assignable(
+        self, db_path, pin, service, upstream, installed_on_old_pin, boot_check
+    ):
+        sid = installed_on_old_pin
+        pin("v0.5.0")
+        assert _follow() is not None
+
+        boot_check()
+
+        assert _names(service) == ["alpha", "update-status"]
+        # The assign route's library check (`routers/skills.py`, 404 otherwise).
+        assert service.get_skill("update-status") is not None
+        row = _row(db_path, sid)
+        assert row["ref"] == "v0.5.0"
+        assert row["last_sync_status"] == "success"
+        assert _tag_commit(upstream, "v0.5.0").startswith(row["last_commit_sha"])
+
+    def test_an_install_stranded_by_an_earlier_follow_is_synced_at_its_next_start(
+        self, db_path, pin, service, upstream, installed_on_old_pin, boot_check,
+        tmp_path, monkeypatch,
+    ):
+        """The reported box: followed five weeks ago, never synced since."""
+        sid = installed_on_old_pin
+        pin("v0.5.0")
+        _follow()
+        stale = _new_service(tmp_path, monkeypatch)    # a restart, nothing synced
+        assert _names(stale) == ["alpha"]
+        assert service.get_skill("update-status") is None
+
+        _follow()                                      # next boot: already on the pin
+        boot_check()
+
+        assert _names(_new_service(tmp_path, monkeypatch)) == ["alpha", "update-status"]
+        assert _row(db_path, sid)["last_sync_status"] == "success"
+
+    def test_the_fleet_is_reinjected_when_automatic_reinject_is_on(
+        self, pin, upstream, installed_on_old_pin, boot_check
+    ):
+        pin("v0.5.0")
+        _follow()
+
+        boot_check(reinject=True)
+
+        boot_check.sweep.assert_awaited_once()
+        sha = boot_check.sweep.await_args.kwargs["commit_sha"]
+        assert _tag_commit(upstream, "v0.5.0").startswith(sha)
+
+    def test_no_sweep_when_automatic_reinject_is_off(
+        self, pin, installed_on_old_pin, boot_check
+    ):
+        pin("v0.5.0")
+        _follow()
+
+        boot_check(reinject=False)
+
+        boot_check.sweep.assert_not_awaited()
+
+    def test_a_source_already_at_its_target_is_not_synced_again(
+        self, service, installed_on_old_pin, boot_check, monkeypatch
+    ):
+        calls = []
+        real = service.sync_library
+        monkeypatch.setattr(service, "sync_library",
+                            lambda *a, **k: calls.append(a) or real(*a, **k))
+
+        boot_check(reinject=True)
+
+        assert calls == []
+        boot_check.sweep.assert_not_awaited()
+
+    def test_never_raises(self, service, installed_on_old_pin, boot_check, monkeypatch):
+        """It runs at boot in front of the auto-sync loop's start."""
+        def boom(*a, **k):
+            raise RuntimeError("db unavailable")
+
+        monkeypatch.setattr(service, "sources_behind", boom)
+        assert boot_check() == []
+
+
+# =============================================================================
+# AC2 — a checkout behind its row's ref is reported as such
+# =============================================================================
+
+class TestStatusSaysBehind:
+    def _entry(self, service, sid):
+        status = service.get_library_status()
+        return next(s for s in status["sources"] if s["id"] == sid), status
+
+    def test_a_followed_unsynced_source_reads_pending_not_never(
+        self, pin, service, installed_on_old_pin
+    ):
+        sid = installed_on_old_pin
+        pin("v0.5.0")
+        _follow()
+
+        entry, status = self._entry(service, sid)
+
+        assert entry["ref"] == "v0.5.0"
+        assert entry["sync_pending"] is True
+        assert entry["last_sync_status"] == "pending"
+        # The public projection (`GET /skills/library/status`) keeps the flag.
+        from models import SkillsLibraryStatus
+
+        public = SkillsLibraryStatus(**status).model_dump()
+        src = next(s for s in public["sources"] if s["id"] == sid)
+        assert (src["sync_pending"], src["last_sync_status"]) == (True, "pending")
+
+    def test_after_the_sync_it_is_no_longer_pending(
+        self, pin, service, installed_on_old_pin, boot_check
+    ):
+        sid = installed_on_old_pin
+        pin("v0.5.0")
+        _follow()
+        boot_check()
+
+        entry, _ = self._entry(service, sid)
+        assert entry["sync_pending"] is False
+        assert entry["last_sync_status"] == "success"
+
+    def test_a_never_cloned_source_still_reads_never(self, db_path, pin, service, upstream):
+        """Nothing on disk to be stale: `never` is the truth there."""
+        sid = _seed(db_path, "v0.5.0", f"file://{upstream}")
+
+        entry, _ = self._entry(service, sid)
+        assert entry["sync_pending"] is False
+        assert entry["last_sync_status"] == "never"
+
+
+# =============================================================================
+# Wiring
+# =============================================================================
+
+def test_boot_runs_the_check_after_the_follow_and_before_the_loop():
+    """Delete the call from `_start_skills_sync_delayed` and this goes red.
+
+    AST over main.py rather than importing it (the whole backend), the choice
+    test_ent529_follow_bundled_pin.py makes for the follow itself.
+    """
+    tree = ast.parse((_BACKEND / "main.py").read_text())
+    fn = next(
+        n for n in ast.walk(tree)
+        if isinstance(n, ast.AsyncFunctionDef) and n.name == "_start_skills_sync_delayed"
+    )
+    order = []
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Await) and isinstance(node.value, ast.Call):
+            f = node.value.func
+            if isinstance(f, ast.Attribute) and f.attr == "follow_bundled_pin":
+                order.append(("follow", node.lineno))
+            if (isinstance(f, ast.Attribute) and f.attr == "sync_sources_behind"
+                    and isinstance(f.value, ast.Name) and f.value.id == "skills_sync_service"):
+                order.append(("check", node.lineno))
+        if isinstance(node, ast.Call):
+            f = node.func
+            if (isinstance(f, ast.Attribute) and f.attr == "start"
+                    and isinstance(f.value, ast.Name) and f.value.id == "skills_sync_service"):
+                order.append(("start", node.lineno))
+    order.sort(key=lambda x: x[1])
+    assert [name for name, _ in order] == ["follow", "check", "start"], order

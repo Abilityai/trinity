@@ -203,10 +203,48 @@ class SkillsLibrarySyncService:
 
             await asyncio.sleep(max(1, sleep_for))
 
-    async def run_cycle(self) -> Dict[str, Any]:
-        """One scheduled sync (+ optional fleet sweep). Never raises."""
+    async def sync_sources_behind(self) -> List[Dict[str, Any]]:
+        """Start-up check (#5017): sync every source whose checkout is behind
+        its row, whatever the auto-sync setting. Never raises.
+
+        A retarget — above all the ent#529 boot follow, which runs just before
+        this — resets the row but leaves the old checkout serving the previous
+        tag's skills. The scheduled loop is default-OFF, so nothing used to
+        complete the move: an upgraded install listed the old tag's skills
+        under the new ref for good. Each such source goes through `run_cycle`,
+        so the audit row and the fleet re-inject rules are the scheduled
+        cycle's. Not leader-gated: the library sync lock already serializes
+        workers, and a worker that loses it finds the source synced.
+        """
+        try:
+            behind = await asyncio.to_thread(skill_service.sources_behind)
+        except Exception:  # noqa: BLE001 — boot must not depend on this
+            logger.warning("skills start-up check could not read sources", exc_info=True)
+            return []
+        outcomes: List[Dict[str, Any]] = []
+        for source_id in behind:
+            logger.info(
+                "skills library: source %s is behind its ref; syncing at start-up",
+                source_id,
+            )
+            try:
+                outcomes.append(await self.run_cycle(source_id=source_id))
+            except Exception:  # noqa: BLE001
+                logger.warning("start-up sync of skill source %s failed",
+                               source_id, exc_info=True)
+        return outcomes
+
+    async def run_cycle(self, source_id: Optional[str] = None) -> Dict[str, Any]:
+        """One scheduled sync (+ optional fleet sweep). Never raises.
+
+        `source_id` narrows the sync to one source (the #5017 start-up check);
+        the scheduled loop syncs them all.
+        """
         # sync_library is synchronous git subprocess work — off the event loop.
-        result = await asyncio.to_thread(skill_service.sync_library)
+        if source_id is None:
+            result = await asyncio.to_thread(skill_service.sync_library)
+        else:
+            result = await asyncio.to_thread(skill_service.sync_library, source_id)
 
         if result.get("busy"):
             # An admin's manual sync holds the clone lock. Not a failure, not
