@@ -304,9 +304,12 @@ def parse_manifest(yaml_str: str) -> SystemManifest:
     permissions = None
     if "permissions" in data:
         perm_data = data["permissions"]
+        from services.system_apply import external_permissions as _external
         permissions = SystemPermissions(
             preset=perm_data.get("preset"),
-            explicit=perm_data.get("explicit")
+            explicit=perm_data.get("explicit"),
+            # Edges to agents outside the manifest; the shape is refused by name.
+            external=_external.parse(perm_data.get("external")),
         )
 
     # ORG-001 Phase 4: Parse default_tags
@@ -435,6 +438,12 @@ def validate_manifest(manifest: SystemManifest) -> List[str]:
                         raise ValueError(
                             f"Permissions name declared-only member '{short}' (deploy: false): "
                             f"a member that is not deployed can neither call nor be called")
+
+        # Edges to agents outside the manifest: sources are deployed members,
+        # targets valid agent names that are not members (the static half; who
+        # may grant them is decided against the live fleet at deploy / apply).
+        from services.system_apply import external_permissions as _external
+        _external.validate(manifest, declared_names(manifest), MANIFEST_KEY_RE)
 
         # trinity-enterprise#1030 CP5: a preset is derived, so it resolves over
         # the deployed members only and says so; never a refusal.
@@ -763,6 +772,19 @@ def resolve_permission_edges(
             permissions_count += len(targets)
 
     return write_set, permissions_count
+
+
+def resolve_external_edges(
+    agent_names: Dict[str, str],  # {short_name: final_name}
+    permissions: Optional[SystemPermissions],
+) -> List[Tuple[str, str]]:
+    """`permissions.external` as `[(source agent name, target)]`, without
+    touching the database: the edges from members to agents outside the
+    manifest. Kept apart from `resolve_permission_edges` because those are
+    full replacements per source and these are additive grants written after
+    them (`services/system_apply/external_permissions.py`)."""
+    from services.system_apply import external_permissions as _external
+    return _external.edges(agent_names, permissions)
 
 
 def resolve_schedule_previews(
@@ -2481,6 +2503,11 @@ async def deploy_manifest(
             current_user,
             [(final, short, manifest.agents[short].template) for short, final in agent_names.items()],
         )
+        # permissions.external: the grant route's authority, edge by edge,
+        # decided once so the preview predicts the refusal the write gives.
+        from services.system_apply import external_permissions as _external
+        external_refused = _external.deploy_refusals(
+            agent_names, manifest.permissions, current_user)
         if declared_only:
             # The response contract is pinned (ent#695 AC6), so the skip is
             # listed where every caller already reads: the warnings.
@@ -2552,6 +2579,19 @@ async def deploy_manifest(
             edges, _preview_permission_count = resolve_permission_edges(
                 agent_names, manifest.permissions
             )
+            # permissions.external is written after the matrix, so it is
+            # appended to each source's last write (its stored set).
+            preview_edges = {source: list(targets) for source, targets in edges}
+            for source, target in resolve_external_edges(agent_names, manifest.permissions):
+                if target not in preview_edges.setdefault(source, []):
+                    preview_edges[source].append(target)
+            short_of = {final: short for short, final in agent_names.items()}
+            preview_failed.extend(
+                SystemDeployFailure(name=source, short_name=short_of[source],
+                                    template=manifest.agents[short_of[source]].template,
+                                    reason=f"permissions.external: {reason}", status_code=403)
+                for source, _target, reason in external_refused
+            )
             try:
                 schedules_preview = resolve_schedule_previews(
                     agent_names, manifest.agents
@@ -2621,7 +2661,7 @@ async def deploy_manifest(
                 prompt_updated=bool(manifest.prompt) and may_set_prompt,
                 warnings=all_warnings,
                 failed=preview_failed,
-                permission_edges=dict(edges),
+                permission_edges=preview_edges,
                 schedules_preview=schedules_preview,
                 system_view_requested=bool(manifest.system_view),
                 # `permissions_configured` / `schedules_created` deliberately stay
@@ -2644,6 +2684,16 @@ async def deploy_manifest(
                             for final, short, _, refusal in bound_refused],
                 "allowed_sources": bound_allowed,
                 **({"list_unreadable": True} if bound_refused[0][3].list_unreadable else {}),
+            })
+
+        # permissions.external: an edge the caller may not grant refuses the
+        # whole deploy before anything is created (fail closed), naming each.
+        if external_refused:
+            raise HTTPException(status_code=403, detail={
+                "code": _external.DEPLOY_REFUSED_CODE,
+                "message": "permissions.external declares edges this caller may not grant; "
+                           "nothing was created",
+                "edges": [{"source": s, "target": t, "reason": r} for s, t, r in external_refused],
             })
 
         # 5. Create all agents — best-effort by default (trinity-enterprise#125):
@@ -2802,6 +2852,17 @@ async def deploy_manifest(
                 reason, _ = _failure_reason(e)
                 logger.exception(f"Permission configuration failed for system '{manifest.name}'")
                 all_warnings.append(f"Failed to configure permissions: {reason}")
+            # 8b. permissions.external, AFTER the matrix: its writes are full
+            # replacements per source and would clear an edge written before.
+            try:
+                external_count, external_warnings = await _external.deploy(
+                    created_map, manifest.permissions, manifest.name, current_user, request)
+                permissions_count += external_count
+                all_warnings.extend(external_warnings)
+            except Exception as e:
+                reason, _ = _failure_reason(e)
+                logger.exception(f"External permission grants failed for system '{manifest.name}'")
+                all_warnings.append(f"Failed to grant permissions.external: {reason}")
 
         # 9. Create schedules (Phase 2)
         schedules_count = 0
@@ -3553,6 +3614,11 @@ async def read_apply_snapshot(manifest: SystemManifest, current_user: User) -> A
             state.blocked = True
             continue
 
+    # permissions.external: the grant route's authority for every declared
+    # edge to an agent outside the manifest. A refusal is a blocker (nothing is
+    # written); a failed read is retryable, never "may grant" (P-B).
+    _external_edge_blockers(manifest, declared, current_user, blockers)
+
     # The evidence gate, literally (AC5): ANY computed member, declared or
     # not, matched by name only. Before any write, and before the lock.
     if roster_ok and snapshot.membership.tags_readable:
@@ -3769,6 +3835,35 @@ def resolve_declared_schedule_actions(
     return actions
 
 
+def _external_edge_blockers(manifest: SystemManifest, declared: Dict[str, str],
+                            current_user: User, blockers: List) -> None:
+    """`permissions.external` against the live fleet. The source's half of the
+    grant route's check (may manage it) is the member gates' own: a member the
+    caller may not manage is already refused, and one apply creates is the
+    caller's. This adds the principal and the target halves."""
+    from services.system_apply import external_permissions as _external
+    by_short = _external.targets_by_short(manifest.permissions)
+    wanted = [(declared[s], t) for s, targets in by_short.items()
+              if s in declared and manifest.agents[s].deploy for t in targets]
+    if not wanted:
+        return
+    refusal = _external.principal_refusal(current_user)
+    if refusal:
+        blockers.append(_apply_blocker(
+            _external.PERSON_CODE, None, refusal,
+            "Run apply from a signed-in session or a person's own key."))
+        return
+    for source, target in wanted:
+        try:
+            reason = _external.target_refusal(current_user, target)
+        except Exception as e:  # noqa: BLE001 — P-B
+            blockers.append(_read_failed(source, f"whether '{target}' may be granted", e))
+            continue
+        if reason:
+            blockers.append(_apply_blocker(_external.UNAVAILABLE_CODE, source, reason,
+                                           _external.UNAVAILABLE_REMEDY))
+
+
 # ----------------------------------------------------------------------------
 # The plan: pure over the manifest and the snapshot (P-D: the dry run and the
 # real run compute it with the same functions).
@@ -3785,7 +3880,9 @@ APPLY_FIELD_CLASSIFICATION: Dict[str, Tuple[str, str]] = {
     "SystemManifest.description": ("inert", "neither mode stores it"),
     "SystemManifest.prompt": ("reconciled", "admin only, the same gate as deploy"),
     "SystemManifest.agents": ("reconciled", "absent -> create, present -> update"),
-    "SystemManifest.permissions": ("reconciled", "edges added; extras reported, never removed"),
+    "SystemManifest.permissions": ("reconciled", "edges added; extras reported, never removed; "
+                                   "external edges (to agents outside the manifest) added "
+                                   "under the grant route's authority, never reported or removed"),
     "SystemManifest.default_tags": ("reconciled", "added, never replaced"),
     "SystemManifest.system_view": ("reconciled", "created when absent; differences reported"),
     "SystemManifest.naming": ("reconciled", "how a short name maps to a member name; prefixed is today"),
@@ -3936,6 +4033,9 @@ def _desired_edges(agent_names: Dict[str, str], permissions) -> Dict[str, List[s
     final: Dict[str, List[str]] = {}
     for source, targets in write_set:
         final[source] = list(targets)
+    # permissions.external: additive grants after the matrix.
+    for source, target in resolve_external_edges(agent_names, permissions):
+        final.setdefault(source, []).append(target)
     return {
         source: sorted({t for t in targets if t != source})
         for source, targets in final.items()
@@ -4099,6 +4199,30 @@ def _created_schedule_changes(entries, rows) -> List[Tuple[ScheduleAction, Optio
     return out
 
 
+def _external_targets(manifest: SystemManifest, short: str) -> List[str]:
+    """The member's `permissions.external` targets, self-edge dropped."""
+    from services.system_apply import external_permissions as _external
+    name = member_name(manifest, short)
+    return [t for t in _external.targets_by_short(manifest.permissions).get(short, []) if t != name]
+
+
+def _plan_external_edges(mp: ApplyMemberPlan, manifest: SystemManifest, external: List[str],
+                         live_edges: set) -> None:
+    """Each missing `permissions.external` edge: one write, under its own code
+    so a dry run tells an edge leaving the system from one inside it. A live
+    edge to a non-member the manifest does not declare is never read here."""
+    from services.system_apply import external_permissions as _external
+    missing = [t for t in external if t not in live_edges]
+    if not missing:
+        return
+    mp.changes.append(_apply_change(
+        _external.FIELD, "write", _external.MISSING_CODE,
+        current=sorted(live_edges & set(external)), desired=missing, note=_external.MISSING_NOTE))
+    mp.ops.extend(ApplyOp("edge", mp.name, mp.short_name,
+                          {"target": t, "external": True, "system": manifest.name})
+                  for t in missing)
+
+
 def _plan_existing_member(mp: ApplyMemberPlan, state: ApplyMemberState, manifest: SystemManifest,
                           snapshot: ApplySnapshot, desired_edges: Dict[str, List[str]],
                           declared_final: set, normalized_resources: Dict[str, str],
@@ -4134,12 +4258,14 @@ def _plan_existing_member(mp: ApplyMemberPlan, state: ApplyMemberState, manifest
     # the manifest does not want is reported, never removed.
     live_edges = set(state.edges)
     wanted = desired_edges.get(name, [])
-    add = [t for t in wanted if t not in live_edges]
+    external = _external_targets(manifest, short)
+    add = [t for t in wanted if t not in live_edges and t not in external]
     if add:
         mp.changes.append(_apply_change("permissions", "write", "permission_missing",
                                         current=sorted(live_edges & declared_final),
                                         desired=add))
         mp.ops.extend(ApplyOp("edge", name, short, {"target": t}) for t in add)
+    _plan_external_edges(mp, manifest, external, live_edges)
     extra = sorted((live_edges & declared_final) - set(wanted) - {name})
     if extra:
         mp.changes.append(_apply_change(
@@ -4289,11 +4415,13 @@ def _plan_created_member(mp: ApplyMemberPlan, state: ApplyMemberState, manifest:
     # The system tag is written by the executor right after create.
     mp.ops.extend(ApplyOp("tag", name, short, {"tag": t}) for t in tags if t != manifest.name)
 
-    wanted = desired_edges.get(name, [])
+    external = _external_targets(manifest, short)
+    wanted = [t for t in desired_edges.get(name, []) if t not in external]
     if wanted:
         mp.changes.append(_apply_change("permissions", "write", "permission_missing",
                                         current=[], desired=wanted))
         mp.ops.extend(ApplyOp("edge", name, short, {"target": t}) for t in wanted)
+    _plan_external_edges(mp, manifest, external, set())
 
     if isinstance(cfg.folders, dict) and cfg.folders and _folders_error(cfg.folders) is None:
         # Both keys, an omitted one False, and nothing for `{}` (the template's
@@ -4934,7 +5062,10 @@ async def execute_apply_plan(
                 fail(op.member, op.short_name, step,
                      "skipped_member_not_created: the member was not created")
                 continue
-            if op.kind == "edge" and op.args["target"] not in exists:
+            # An external target is outside the manifest by definition: the
+            # run never creates it, and the snapshot checked it exists.
+            if (op.kind == "edge" and not op.args.get("external")
+                    and op.args["target"] not in exists):
                 fail(op.member, op.short_name, step,
                      f"skipped_member_not_created: '{op.args['target']}' was not created")
                 continue
@@ -5010,6 +5141,17 @@ async def _run_op(op: ApplyOp, current_user: User, out: ApplyOutcome, attempt,
             out.tags_landed.add((name, op.args["tag"]))
             if name not in out.tags_written:
                 out.tags_written.append(name)
+    elif op.kind == "edge" and op.args.get("external"):
+        from services.system_apply import external_permissions as _external
+        target, added = op.args["target"], {}
+
+        def write():
+            stored, added["edge"] = _external.grant(name, target, current_user.username)
+            return stored
+
+        if await attempt(name, short, "permissions", write, key=target) and added.get("edge"):
+            await _external.audit_grant(name, target, op.args["system"], current_user,
+                                        request=request)
     elif op.kind == "edge":
         target = op.args["target"]
         await attempt(name, short, "permissions", lambda: (

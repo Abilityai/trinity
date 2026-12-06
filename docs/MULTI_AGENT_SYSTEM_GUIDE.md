@@ -1337,6 +1337,14 @@ permissions:
     cornelius: []  # No permissions
 ```
 
+**Edges to agents in other systems** (`external`, beside a preset or `explicit`): a member may call agents outside the manifest, named by their full agent name. Only a person who could grant the edge by hand (manages the member, can access the target) can deploy or apply it.
+```yaml
+permissions:
+  preset: orchestrator-workers
+  external:
+    orchestrator: [shared-research-agent]
+```
+
 ### Deploying a System
 
 #### Option 1: Via API
