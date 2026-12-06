@@ -377,7 +377,7 @@ async def trigger_subscription(
     # #4962: a wildcard subscription has no source of its own; the edge is read
     # against THIS event's source instead.
     if getattr(subscription, "source_agent", None) == ANY_SOURCE_AGENT:
-        if not _wildcard_delivery_permitted(subscription, event):
+        if not await asyncio.to_thread(_wildcard_delivery_permitted, subscription, event):
             return
     elif not _subscription_still_permitted(subscription):
         return
@@ -657,10 +657,13 @@ async def emit_attention_event(
     try:
         if event_type not in ATTENTION_EVENT_TYPES or not agent_name:
             return
-        matching_subs = db.find_matching_event_subscriptions(agent_name, event_type)
+        matching_subs = await asyncio.to_thread(
+            db.find_matching_event_subscriptions, agent_name, event_type
+        )
         if not matching_subs:
             return
-        event = db.create_agent_event(
+        event = await asyncio.to_thread(
+            db.create_agent_event,
             source_agent=agent_name,
             event_type=event_type,
             payload=dict(payload or {}),
