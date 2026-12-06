@@ -1811,6 +1811,16 @@ def raise_ask(
         operator_resume_service.spawn_on_loop(lambda: _announce(audit, trigger))
     except Exception:  # noqa: BLE001 — the ask is stored; it must stand
         logger.warning("[AskService] could not schedule the raised announcement", exc_info=True)
+    if raised_by == "agent" and not quiet:
+        # #4962: wake whoever watches this agent. The agent's own ask only (a gate
+        # row is about a person); identifiers and enums, never the text — the
+        # subscriber reads the row through the access-controlled queue read.
+        from services import event_dispatch_service
+        event_dispatch_service.spawn_attention_event(
+            agent_name, event_dispatch_service.ASK_RAISED_EVENT,
+            {"request_id": row["request_id"], "type": norm["type"],
+             "priority": norm["priority"], "channel": channel},
+            agent_originated=True)
     if replaced:
         # #3247: the predecessor's ending — through the one sink every ending
         # takes (audit, thin trigger, observers), with the row AS THE CAS LEFT

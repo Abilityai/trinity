@@ -544,6 +544,16 @@ class IngestMixin:
             # passed the `_ID_RE` shape check above.
             await deps._audit_sync("ingested", agent_name, new_id,
                                    {"request_id": req_id, "type": filechannel._fold_agent_status(clamped.get("type"))})
+            # #4962: the file channel's twin of the ask sink's `agent.ask.raised`.
+            # The same folded type token as the audit row; the clamp has
+            # already validated the priority.
+            from services import event_dispatch_service
+            event_dispatch_service.spawn_attention_event(
+                agent_name, event_dispatch_service.ASK_RAISED_EVENT,
+                {"request_id": req_id,
+                 "type": filechannel._fold_agent_status(clamped.get("type")),
+                 "priority": clamped.get("priority"), "channel": "file"},
+                agent_originated=True)
 
         # #2915: open rows the file no longer carries. The entry was pruned or the
         # file is gone — the platform used to keep showing a live card for it.
