@@ -106,7 +106,11 @@ sequenceDiagram
     Backend->>Backend: Verify agent is running
     Backend->>GitService: check_git_initialized() - detect orphaned config
     Backend->>Backend: Clean up orphaned records if necessary
-    Backend->>SettingsService: get_github_pat_for_agent(agent_name)  # per-agent PAT first (#735)
+    alt Body carries github_pat
+        Backend->>GitHubService: validate_token() with the body token (as PUT .../github-pat does)
+    else No body token
+        Backend->>SettingsService: get_github_pat_for_agent(agent_name)  # per-agent PAT first (#735)
+    end
     Backend->>GitHubService: check_repo_exists(owner, name)
     GitHubService->>GitHub: GET /repos/{owner}/{name}
     alt Repository doesn't exist
@@ -137,6 +141,9 @@ sequenceDiagram
         end
     end
     Note over GitService: After 5 collisions: raise RuntimeError
+    opt Body carried github_pat
+        Backend->>Backend: db.set_agent_github_pat(agent, token) on the reserved row (rolled back with it on failure)
+    end
 
     Note over Backend,Container: Phase 4b: Git Initialization (via git_service)
     Backend->>GitService: initialize_git_in_container(working_branch=reserved, create_working_branch=False)
