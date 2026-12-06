@@ -107,7 +107,7 @@ class TestRegistry:
         [
             ({"id": "Bad_ID"}, "id"),
             ({"unknown_key": 1}, "unknown_key"),
-            ({"manifest_version": 2}, "manifest_version"),
+            ({"manifest_version": 3}, "manifest_version"),
             ({"icon": "rocket"}, "icon"),
             ({"base_url": "https://example-panel"}, "http://"),
             ({"base_url": "http://10.0.0.5:80"}, "single-label"),
