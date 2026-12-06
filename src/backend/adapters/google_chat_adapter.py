@@ -18,6 +18,7 @@ conversation; a DM is per sender (`<space>:dm:<sender>`).
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import json
@@ -207,7 +208,7 @@ class GoogleChatAdapter(ChannelAdapter):
         agent = message.metadata.get("agent_name")
         if not agent:
             return None
-        binding = db.get_google_chat_binding(agent)
+        binding = await asyncio.to_thread(db.get_google_chat_binding, agent)  # #4674: off the loop
         if not binding or not binding.get("enabled", True):
             return None
         return agent
@@ -309,7 +310,7 @@ class GoogleChatAdapter(ChannelAdapter):
         from database import db
         from services.google_chat_auth import parse_service_account_key, token_cache
 
-        creds = db.get_google_chat_credentials(agent_name)
+        creds = await asyncio.to_thread(db.get_google_chat_credentials, agent_name)  # #4674
         if not creds:
             raise google_chat_service.GoogleChatApiError("no Google Chat binding for this agent")
         key = parse_service_account_key(creds["service_account_key"])
@@ -341,7 +342,7 @@ class GoogleChatAdapter(ChannelAdapter):
         except google_chat_service.GoogleChatApiError as e:
             # Surface it on the binding (the panel's "Needs attention"), then let
             # the router log the failed delivery as it does for every channel.
-            _record_reply_error(agent, f"Reply to {channel_id} failed: {e}")
+            await asyncio.to_thread(_record_reply_error, agent, f"Reply to {channel_id} failed: {e}")
             raise
 
     async def prompt_auth(self, message: NormalizedMessage, agent_name: str,

@@ -8,6 +8,7 @@ agent's post into an allowed space. Errors are raised as
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -143,12 +144,14 @@ async def bind(agent_name: str, *, service_account_key: str, project_id: str, su
         raise GoogleChatBindingError(400, str(e))
     spaces = normalize_spaces(allowed_spaces)
     emails = normalize_emails(allowed_emails)
-    owner = db.find_google_chat_agent_by_subscription(sub)
+    # #4674: every db call in these async paths hops off the event loop.
+    owner = await asyncio.to_thread(db.find_google_chat_agent_by_subscription, sub)
     if owner and owner != agent_name:
         raise GoogleChatBindingError(409, f"This subscription is already bound to agent '{owner}'.")
     token_cache.invalidate(key.client_email)
     await _check_credentials(key, sub)
-    db.create_google_chat_binding(
+    await asyncio.to_thread(
+        db.create_google_chat_binding,
         agent_name=agent_name,
         credentials={
             "service_account_key": service_account_key.strip(),
@@ -162,7 +165,7 @@ async def bind(agent_name: str, *, service_account_key: str, project_id: str, su
     )
     logger.info("[google-chat] binding configured for agent %s (sa=%s, %d space(s))",
                 agent_name, key.client_email, len(spaces))
-    return describe(agent_name)
+    return await asyncio.to_thread(describe, agent_name)
 
 
 def update_settings(agent_name: str, *, allowed_spaces=None, allowed_emails=None,
@@ -200,12 +203,12 @@ def _key_for(agent_name: str):
 
 
 async def check_binding(agent_name: str, space: Optional[str], message: str) -> dict:
-    key, creds = _key_for(agent_name)
+    key, creds = await asyncio.to_thread(_key_for, agent_name)
     await _check_credentials(key, creds["subscription"])
     if not space:
         return {"ok": True, "message": f"Credentials work: {key.client_email} can read the subscription."}
     target = normalize_space(space)
-    binding = db.get_google_chat_binding(agent_name) or {}
+    binding = await asyncio.to_thread(db.get_google_chat_binding, agent_name) or {}
     if target not in binding.get("allowed_spaces", []):
         raise GoogleChatBindingError(400, f"{target} is not in this binding's allowed spaces.")
     token = await token_cache.get_token(key)
@@ -240,7 +243,7 @@ async def post_agent_message(agent_name: str, *, space: str, message: str, threa
         raise GoogleChatBindingError(400, "Message cannot be empty")
     if len(text) > MESSAGE_MAX:
         raise GoogleChatBindingError(400, f"Message exceeds {MESSAGE_MAX} character limit")
-    binding = db.get_google_chat_binding(agent_name)
+    binding = await asyncio.to_thread(db.get_google_chat_binding, agent_name)
     if not binding or not binding["enabled"]:
         raise GoogleChatBindingError(404, "No enabled Google Chat binding for this agent (not bound).")
     target = normalize_space(space)
@@ -277,7 +280,7 @@ async def post_agent_message(agent_name: str, *, space: str, message: str, threa
         rate_limiter.enforce(f"gchat_proactive:{agent_name}", PROACTIVE_PER_AGENT, PROACTIVE_WINDOW_SECONDS,
                              detail=f"Too many proactive messages from this agent (cap {PROACTIVE_PER_AGENT}/hour).")
 
-        key, _creds = _key_for(agent_name)
+        key, _creds = await asyncio.to_thread(_key_for, agent_name)
         try:
             token = await token_cache.get_token(key)
             from adapters.google_chat_adapter import GoogleChatAdapter
