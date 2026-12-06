@@ -2504,7 +2504,13 @@ def _stage_config_files(
     try:
         bedrock_config()
     except ModelProviderConfigError as e:
-        raise HTTPException(status_code=503, detail=f"Model provider misconfigured: {e}")
+        # #4284: the reason names backend env vars, so it goes to the log and
+        # the 503 carries fixed words plus the class name.
+        logger.error("Agent create refused, model provider misconfigured: %s", e)
+        raise HTTPException(
+            status_code=503,
+            detail=f"Model provider misconfigured ({type(e).__name__} — details in backend logs)",
+        )
 
     try:
         config.resources['cpu'] = normalize_cpu(

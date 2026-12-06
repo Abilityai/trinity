@@ -58,7 +58,7 @@ Routers: the pressure batch reads runtimes with one `agent_container_runtimes()`
 | Condition | Result |
 |---|---|
 | Broken config at boot | `ModelProviderConfigError` from the lifespan: the backend does not start; the message names the variable |
-| Broken config at create | `503 Model provider misconfigured: <reason>` from `_stage_config_files`, before the MCP key, subscription or container |
+| Broken config at create | `503 Model provider misconfigured (ModelProviderConfigError — details in backend logs)` from `_stage_config_files`, before the MCP key, subscription or container; the reason is logged (#4284) |
 | Broken config at recreate / rebuild | `ModelProviderConfigError` propagates (unreachable once boot has validated, since the env is fixed for the process) |
 | Docker unreadable on an auth-mode read | Runtime falls back to `claude-code` (the documented `get_agent_runtime` default) |
 

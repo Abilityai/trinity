@@ -313,17 +313,22 @@ class TestCreate:
         assert sub_id is None
         picker.assert_not_called()
 
-    def test_a_broken_config_refuses_the_create_before_side_effects(self, monkeypatch, tmp_path):
+    def test_a_broken_config_refuses_the_create_before_side_effects(self, monkeypatch, tmp_path, caplog):
+        import logging
         from fastapi import HTTPException
         from models import AgentConfig
         import services.agent_service.crud as crud
 
         monkeypatch.setattr(crud, "_STAGING_ROOT", str(tmp_path))
         monkeypatch.setenv("TRINITY_MODEL_PROVIDER", "bedrock")  # no region
-        with pytest.raises(HTTPException) as exc:
+        with caplog.at_level(logging.ERROR, logger=crud.logger.name), \
+                pytest.raises(HTTPException) as exc:
             crud._stage_config_files(AgentConfig(name=AGENT), {}, None)
         assert exc.value.status_code == 503
-        assert "TRINITY_BEDROCK_REGION" in exc.value.detail
+        # #4284: fixed words + class name in the answer, the reason in the log.
+        assert "ModelProviderConfigError" in exc.value.detail
+        assert "TRINITY_BEDROCK_REGION" not in exc.value.detail
+        assert "TRINITY_BEDROCK_REGION" in caplog.text
 
     def test_a_good_config_passes_the_create_gate(self, monkeypatch, tmp_path):
         from models import AgentConfig
