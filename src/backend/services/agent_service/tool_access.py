@@ -245,11 +245,14 @@ async def set_read_only_shortcut_logic(agent_name: str, enabled: bool, config, c
 def apply_guardrails_put(agent_name: str, cleaned: dict) -> dict:
     """`PUT /guardrails` — write the validated overrides, keeping the stored
     profile (and its tool list). Returns what was stored."""
+    from utils import run_limits
     row = _row_or_404(agent_name)
     try:
         merged = tap.merge_guardrails_put(row["guardrails"], cleaned)
     except tap.ToolAccessError as e:
         raise _http(e)
+    # trinity-enterprise#1512: only a limit this save changes reads set by hand.
+    merged = run_limits.carry_declared(row["guardrails"], merged)
     ok = db.write_tool_access_row(
         agent_name,
         expected_guardrails_raw=row["guardrails_raw"],

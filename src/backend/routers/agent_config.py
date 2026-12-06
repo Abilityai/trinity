@@ -868,6 +868,7 @@ async def set_agent_guardrails(
 async def set_agent_run_limits(
     agent_name: str,
     body: dict,
+    request: Request,
     current_user: User = Depends(require_person_or_capability("agents.manage", self_person_only=True)),
 ):
     """Set an agent's run limits alone (trinity-enterprise#1512): turns for a
@@ -888,7 +889,28 @@ async def set_agent_run_limits(
     except run_limits.RunLimitsError as e:
         raise HTTPException(status_code=422, detail={"code": e.code, "message": e.message})
     raised = run_limits.raised(limits)
-    stored = apply_run_limits_put(agent_name, run_limits.floored(limits))
+    applied = run_limits.floored(limits)
+    before = await asyncio.to_thread(db.get_guardrails_config, agent_name)
+    before = before if isinstance(before, dict) else {}
+    stored = apply_run_limits_put(agent_name, applied)
+    # The route a granted agent key and the assistant also reach: say who
+    # changed which limit, from what (trinity-enterprise#1512).
+    await platform_audit_service.log(
+        event_type=AuditEventType.CONFIGURATION,
+        event_action="run_limits",
+        source="api",
+        actor_user=current_user,
+        actor_ip=request.client.host if request.client else None,
+        target_type="agent",
+        target_id=agent_name,
+        endpoint=request.scope["path"],
+        request_id=getattr(request.state, "request_id", None),
+        details={
+            "set": applied,
+            "previous": {f: before.get(f) for f in applied},
+            "raised": raised,
+        },
+    )
     labels = (getattr(container, "attrs", None) or {}).get("Config", {}).get("Labels") or {}
     message = "Run limits updated. They apply when the agent next restarts."
     if raised:

@@ -10829,6 +10829,17 @@
         "backend"
       ],
       "description": "trinity-enterprise#1512: a run stopped by its turn limit (bare or [max_turns]-prefixed) reads to a person as TURN_LIMIT_FAILURE, which names the turn limit and the one step that helps, with no number and no field name; the result mail says it through person_text; timeouts and other failures keep their own sentence."
+    },
+    {
+      "file": "unit/test_ent1512_run_limits_followups.py",
+      "feature": "trinity-enterprise#1512",
+      "added": "2026-12-05",
+      "categories": [
+        "unit",
+        "backend",
+        "api"
+      ],
+      "description": "trinity-enterprise#1512 follow-ups: PUT /run-limits writes one CONFIGURATION/run_limits audit row (set, previous, raised), none when refused; a Settings › Guardrails save that echoes every stored key keeps unchanged declared run limits declared, so only a changed or cleared limit reads set_by_hand. Real router over the real DB (db_harness)."
     }
   ]
 }
