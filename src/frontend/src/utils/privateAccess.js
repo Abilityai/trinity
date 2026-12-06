@@ -241,6 +241,9 @@ function ownTailnetWords(record, invite, check) {
   } else if (invited && !host) {
     invite.status = 'current'
     invite.text = 'The sign-in link is no longer waiting. Ask for a new one.'
+  } else if (host === 'waiting' && signingIn(record)) {
+    invite.status = 'current'
+    invite.text = `${SIGNING_IN} ${KEY_EXPIRY_NOTE}`
   } else if (host === 'waiting') {
     invite.status = 'current'
     invite.text = `Open the link, sign in to your own Tailscale account and press Connect. It works for 30 minutes. ${KEY_EXPIRY_NOTE}`
@@ -254,6 +257,17 @@ function ownTailnetWords(record, invite, check) {
       ? 'With Tailscale on, open this instance at its new address in this browser, sign in there and press Check. The first visit can take 10 to 20 seconds.'
       : ''
   }
+}
+
+/**
+ * trinity-enterprise#1510: the host waits on a sign-in link this instance has already handed out
+ * (`invitation: 'read'`). The sign-in is under way on the Tailscale page the person opened; a page that does not
+ * hold the link says so instead of offering it again.
+ */
+export const SIGNING_IN = 'Signing in: finish it on the Tailscale page you opened. This updates by itself once you have signed in.'
+export const SIGNING_IN_LOST = 'Closed that page? Go back to the public address below, then ask again for a new sign-in link.'
+export function signingIn(record) {
+  return switchState(record) === 'waiting' && record?.invitation === 'read'
 }
 
 /** A failed pool step, in words, from the record's `reason`; '' when none. */
