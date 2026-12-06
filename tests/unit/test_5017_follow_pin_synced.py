@@ -278,6 +278,7 @@ def boot_check(service, monkeypatch):
         return asyncio.run(cycle.sync_sources_behind())
 
     run.sweep = sweep
+    run.cycle = cycle
     return run
 
 
@@ -447,6 +448,140 @@ class TestNeverSyncedSourceIsBehind:
         conn.close()
 
         assert service.sources_behind() == []
+
+
+# =============================================================================
+# A start-up sync that fails (no network at boot) is retried in the process
+# =============================================================================
+
+class TestStartupRetry:
+    @pytest.fixture
+    def offline(self, db_path, pin, upstream, tmp_path):
+        """A fresh install whose upstream cannot be reached at boot.
+
+        The catalog is moved aside; `restore()` brings it back, as the
+        network coming up would.
+        """
+        url = f"file://{upstream}"
+        sid = _seed(db_path, "v0.5.0", url)
+        pin("v0.5.0", url=url)
+        aside = tmp_path / "upstream-offline"
+        upstream.rename(aside)
+
+        def restore():
+            aside.rename(upstream)
+
+        return sid, restore
+
+    @pytest.fixture
+    def no_wait(self, boot_check):
+        """Record each backoff delay instead of sleeping through it."""
+        delays = []
+
+        async def fake_sleep(seconds):
+            delays.append(seconds)
+
+        boot_check.cycle._sleep = fake_sleep
+        return delays
+
+    def _entry(self, service, sid):
+        return next(
+            s for s in service.get_library_status()["sources"] if s["id"] == sid
+        )
+
+    def test_failed_then_retried_once_the_upstream_is_back(
+        self, db_path, service, boot_check, offline, no_wait
+    ):
+        sid, restore = offline
+        cycle = boot_check.cycle
+
+        async def scenario():
+            await cycle.sync_sources_behind()
+
+            # Between attempts: failed, and still owed a sync.
+            entry = self._entry(service, sid)
+            assert (entry["last_sync_status"], entry["sync_pending"]) == ("failed", True)
+            assert _names(service) == []
+            task = cycle._startup_retry_task
+            assert task is not None and not task.done()
+
+            restore()
+            await asyncio.wait_for(task, timeout=120)
+
+        asyncio.run(scenario())
+
+        assert no_wait[0] == 60                   # first retry about a minute out
+        assert _names(service) == ["alpha", "update-status"]
+        assert service.get_skill("update-status") is not None
+        entry = self._entry(service, sid)
+        assert (entry["last_sync_status"], entry["sync_pending"]) == ("success", False)
+
+    def test_backoff_is_one_five_fifteen_sixty_minutes_then_capped(
+        self, service, boot_check, offline, no_wait, monkeypatch
+    ):
+        sid, restore = offline
+        cycle = boot_check.cycle
+        real = service.sync_library
+        attempts = []
+
+        def counted(*a, **k):
+            attempts.append(a)
+            if len(attempts) == 7:            # boot + six retries, then back up
+                restore()
+            return real(*a, **k)
+
+        monkeypatch.setattr(service, "sync_library", counted)
+
+        async def scenario():
+            await cycle.sync_sources_behind()
+            await asyncio.wait_for(cycle._startup_retry_task, timeout=120)
+
+        asyncio.run(scenario())
+
+        assert no_wait == [60, 300, 900, 3600, 3600, 3600]
+        assert len(attempts) == 7
+        assert self._entry(service, sid)["last_sync_status"] == "success"
+
+    def test_busy_is_not_a_failure(self, db_path, service, boot_check, upstream,
+                                   pin, monkeypatch):
+        """Another worker holds the sync lock: it is syncing, nothing to retry."""
+        _seed(db_path, "v0.5.0", f"file://{upstream}")
+        monkeypatch.setattr(service, "sync_library", lambda *a, **k: {
+            "success": False, "busy": True, "error": "already running",
+        })
+
+        boot_check()
+
+        assert boot_check.cycle._startup_retry_task is None
+
+    def test_a_successful_start_up_sync_schedules_no_retry(
+        self, db_path, service, boot_check, upstream, pin
+    ):
+        _seed(db_path, "v0.5.0", f"file://{upstream}")
+        pin("v0.5.0", url=f"file://{upstream}")
+
+        boot_check()
+
+        assert boot_check.cycle._startup_retry_task is None
+
+    def test_the_retry_does_not_hold_back_the_loop_and_stop_cancels_it(
+        self, service, boot_check, offline, monkeypatch
+    ):
+        """The boot coroutine returns while the retry waits; `stop()` ends it."""
+        cycle = boot_check.cycle
+        import services.skills_sync_service as sss
+
+        monkeypatch.setattr(sss, "get_breaker_redis", lambda: None)
+
+        async def scenario():
+            await asyncio.wait_for(cycle.sync_sources_behind(), timeout=60)
+            task = cycle._startup_retry_task
+            assert task is not None and not task.done()   # waiting ~1 minute
+            cycle.stop()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+        asyncio.run(scenario())
 
 
 # =============================================================================
