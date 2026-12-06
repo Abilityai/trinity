@@ -272,6 +272,23 @@ explains the colors once — never repeated per tile.
   anchored at the layout's own top-left, clamped to the coordinate bound.
   **Reset** restores the deterministic default (system agent first,
   reading-order grid) and drops stale saved entries.
+- **Saved board fit** (`FleetGrid.fitView` → `gridLayout.contentBBox` +
+  `fitTransform`, pure, `tests/unit/gridFit.spec.js`): frames the tiles,
+  the 28px avatar overhang and the department frames (their 34px header band
+  sat under the toolbar when only tiles were framed), centred on both axes,
+  zoom capped at 110%. `refitIfUntouched` redoes it while `viewTouched` is
+  false: on `layoutGeneration` (the server record replaced the cached
+  first-paint layout, which the mount-time fit had framed), on a resize, and
+  on a roster change. A pan or zoom sets `viewTouched`, after which nothing
+  but the person and the explicit Fit / arrange actions moves the view.
+  The automatic first-load board keeps `fitIfAutomatic` (ent#1416).
+  Pinned by `tests/unit/fleetGridSavedBoardFit.mount.spec.js`.
+- **One compact block**: an info tile seeded onto a saved board goes into the
+  row directly above the topmost agent, centred over the fleet's columns
+  (`gridWidgets.seedWidgetCells`; it previously started three rows up at
+  column 0). "Group by dept" (`arrangeByDept`) moves its packing as one rigid
+  block centred directly under the info tiles (`gridOrg.blockOrigin`); with
+  no tiles it is byte-identical to before.
 
 ## Interaction constants (design of record)
 
