@@ -1,6 +1,7 @@
 # Feature: Local Agent Deployment via MCP
 
-> **Updated**: 2026-09-02 - #2060 integrity contract: embedded `.trinity-manifest.json` verified post-extract AND post-copy (fail-closed `MANIFEST_DRIFT`), symlink preservation contract (`copytree(symlinks=True)`, `extractall(filter='tar')`), observed-vs-limit caps + decompressed-size cap + AppleDouble skip, evidence-bearing response (`verified`/counts/`compatibility_hard_count`), `Idempotency-Key` + per-base-name deploy lock, residue/compensation fixes. See requirements `core-agent.md` §4.1.2.
+> **Updated**: 2026-12-06 - update in place: `POST /api/agents/{agent_name}/update-local` and `trinity deploy --update` keep the agent's name and records (see [Update in place](#update-in-place-update-local)).
+> **Earlier**: 2026-09-02 - #2060 integrity contract: embedded `.trinity-manifest.json` verified post-extract AND post-copy (fail-closed `MANIFEST_DRIFT`), symlink preservation contract (`copytree(symlinks=True)`, `extractall(filter='tar')`), observed-vs-limit caps + decompressed-size cap + AppleDouble skip, evidence-bearing response (`verified`/counts/`compatibility_hard_count`), `Idempotency-Key` + per-base-name deploy lock, residue/compensation fixes. See requirements `core-agent.md` §4.1.2.
 
 ## Overview
 
@@ -17,6 +18,7 @@ As a developer working with a Trinity-compatible local agent, I want to deploy i
 - **CLI**: `trinity deploy .` — packages and uploads local directory (`src/cli/trinity_cli/commands/deploy.py`)
 - **MCP Tool**: `deploy_local_agent` via Trinity MCP server
 - **API**: `POST /api/agents/deploy-local`
+- **Update in place**: `trinity deploy . --update --name <agent>` / `POST /api/agents/{agent_name}/update-local` — see [Update in place](#update-in-place-update-local) below
 
 ---
 
@@ -38,6 +40,21 @@ As a developer working with a Trinity-compatible local agent, I want to deploy i
 |  +-- .env                           |                     |  Agent container created    |
 +-------------------------------------+                     +-----------------------------+
 ```
+
+---
+
+## Update in place (update-local)
+
+`deploy-local` versions a redeploy: deploying `my-agent` when it exists creates `my-agent-2` and stops the old one. Everything keyed by agent name stays with the old version (permission edges, schedules, event subscriptions, autonomy, credentials, shared folders, channel bindings), renaming back is refused by the volume pin, and deleting reserves the name. `POST /api/agents/{agent_name}/update-local` is the in-place path.
+
+- **Who**: owner tier (`OwnedAgentByName`: owner or admin) and a person only (`require_person`: an agent key cannot replace an agent's files), `require_role("creator")`, `capability_fence("agents.manage")`, and the ent#591 upload policy. System and ephemeral agents are refused. The agent must have been deployed from a local archive (container label `trinity.template = local:<slug>`), else 409 `NOT_A_LOCAL_AGENT`.
+- **Body**: `{archive, require_manifest?}`. `credentials` is refused (400 `CREDENTIALS_NOT_ACCEPTED`): an update keeps the agent's credentials.
+- **Verification**: the same band as deploy-local (`_unpack_verified_archive`: base64, size caps, safe extraction, manifest post-extract, Trinity compatibility), then a post-copy manifest check on the staged copy. All before the agent is touched.
+- **What changes**: every file the archive carries is written into the agent's own workspace volume (resolved through the ownership row, so a renamed agent works), and every file the previous deploy carried that the archive no longer does is removed. Files that were never part of the template (memory, logs, state, git history) stay. Top-level `.env`, `.mcp.json`, `.credentials.enc`, `.git`, `.trinity`, `.claude.json` and `.trinity-initialized` are never written or removed (`files_ignored` + a warning). The deploy-store copy (`/data/deployed-templates/<slug>`) is swapped for the new tree, so `local:<slug>` stays truthful.
+- **Restart**: a running agent is stopped, written from a throwaway helper container (no network), recreated through `recreate_container_with_updated_config` (labels, env, mounts, ports, resources carried forward), and started through `start_agent_internal` (credential import, skills, read-only hooks). A stopped agent is updated and left stopped. Name, volumes and every DB record are untouched.
+- **Failure**: anything before the volume write leaves the agent and the store as they were and restarts a container it stopped; a failure after the write returns `files_applied: true` in the error detail.
+- **Response**: `UpdateLocalResponse` — `agent_name`, `template`, `restarted`, `files_written`, `files_removed`, `files_ignored`, `verified`, `files_expected`, `warnings`. Audited as `AGENT_LIFECYCLE / update_from_archive`.
+- **Code**: `src/backend/services/agent_service/update_local.py`, route in `src/backend/routers/agents.py`, tests `tests/unit/test_update_local_agent.py`, CLI `tests/unit/test_cli_deploy_update.py`.
 
 ---
 

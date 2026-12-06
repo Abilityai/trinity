@@ -23,6 +23,9 @@ from .lifecycle import (
 from .crud import (
     create_agent_internal,
 )
+from .update_local import (
+    update_local_agent_logic,
+)
 from .deploy import (
     deploy_local_agent_logic,
     MAX_ARCHIVE_SIZE,
@@ -106,6 +109,7 @@ __all__ = [
     "create_agent_internal",
     # Deploy
     "deploy_local_agent_logic",
+    "update_local_agent_logic",
     "MAX_ARCHIVE_SIZE",
     "MAX_FILES",
     # Terminal
