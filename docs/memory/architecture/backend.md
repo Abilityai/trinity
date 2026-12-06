@@ -202,7 +202,7 @@
 
 *Monitoring & Activities:*
 - `activity_service.py` - Activity tracking and timeline; owns `close_execution_activity` / `spawn_close_execution_activity`, the single closer every CAS-won terminal writer calls (#1804) — see [Terminal-Activity Close Contract](execution.md#terminal-activity-close-contract-1804)
-- `monitoring_service.py` - Fleet-wide health monitoring, 30s loop — authoritative for aggregate status; lifespan-resumed from persisted `monitoring_config`, default OFF (MON-001, #1121)
+- `monitoring_service.py` - Fleet-wide health monitoring, 30s loop — authoritative for aggregate status; a supervisor in every worker that follows the saved `monitoring_config` each cycle (#4893), default OFF (MON-001, #1121)
 - `monitoring_alerts.py` - Alert threshold configuration
 - `health_service.py` - What `/health` (PostgreSQL schema at the shipped Alembic head) and `/health/ready` (database, Redis, Docker, loop ticks) answer; bounded probes, one shared probe set at a time (#4407) — see [API endpoints](api-endpoints.md)
 - `heartbeat_service.py` - Agent push-heartbeat liveness layer — see [Heartbeat Liveness](reliability.md#heartbeat-liveness-reliability-004-307)

@@ -142,6 +142,73 @@ describe("ent#707 get_fleet_health carries sync health", () => {
   });
 });
 
+const OFF_NOTICE =
+  "Monitoring is off (new installs start with it off), so agents are not checked" +
+  " on a schedule. An admin can turn it on in Operations › Health.";
+
+describe("#4893 the monitoring tools say when monitoring is off", () => {
+  it("get_fleet_health passes monitoring_notice through, null from an older backend", async () => {
+    const off = { ...FLEET, enabled: false, monitoring_notice: OFF_NOTICE };
+    const out = JSON.parse(
+      await (tools({ getFleetHealth: async () => off as any }).getFleetHealth.execute as any)({}, {}),
+    );
+    assert.equal(out.enabled, false);
+    assert.equal(out.monitoring_notice, OFF_NOTICE);
+    const legacy = JSON.parse(await (tools().getFleetHealth.execute as any)({}, {}));
+    assert.ok(Object.prototype.hasOwnProperty.call(legacy, "monitoring_notice"));
+    assert.equal(legacy.monitoring_notice, null);
+  });
+
+  it("get_fleet_health passes each agent's reading_note through, null when absent", async () => {
+    const note = "Last checked 3d ago (reported healthy). Monitoring is off, so this reading is not refreshed.";
+    const off = {
+      ...FLEET, enabled: false, monitoring_notice: OFF_NOTICE,
+      agents: [{ name: "alpha", status: "healthy", issues: [], reading_note: note }],
+    };
+    const out = JSON.parse(
+      await (tools({ getFleetHealth: async () => off as any }).getFleetHealth.execute as any)({}, {}),
+    );
+    assert.equal(out.agents[0].reading_note, note);
+    assert.equal(out.agents[0].issues_count, 0); // the note is not an issue
+    const legacy = JSON.parse(await (tools().getFleetHealth.execute as any)({}, {}));
+    assert.ok(Object.prototype.hasOwnProperty.call(legacy.agents[0], "reading_note"));
+    assert.equal(legacy.agents[0].reading_note, null);
+  });
+
+  it("get_agent_health passes monitoring_enabled and monitoring_notice through", async () => {
+    const detail = {
+      agent_name: "alpha", aggregate_status: "healthy", last_check_at: "2026-09-27T10:00:00Z",
+      stale_after_seconds: null, issues: [], recent_alerts: [],
+      monitoring_enabled: false, monitoring_notice: OFF_NOTICE,
+      reading_note: "Last checked 3d ago (reported healthy). Monitoring is off, so this reading is not refreshed.",
+    };
+    const run = (body: any) => (tools({ getAgentHealth: async () => body }).getAgentHealth.execute as any)(
+      { agent_name: "alpha" }, {});
+    const out = JSON.parse(await run(detail));
+    assert.equal(out.monitoring_enabled, false);
+    assert.equal(out.monitoring_notice, OFF_NOTICE);
+    assert.equal(out.aggregate_status, "healthy");
+    assert.equal(out.reading_note, detail.reading_note);
+    const { monitoring_enabled: _e, monitoring_notice: _n, reading_note: _r, ...older } = detail;
+    const legacy = JSON.parse(await run(older));
+    assert.ok(Object.prototype.hasOwnProperty.call(legacy, "monitoring_enabled"));
+    assert.equal(legacy.monitoring_enabled, null);
+    assert.equal(legacy.monitoring_notice, null);
+    assert.equal(legacy.reading_note, null);
+  });
+
+  it("trigger_health_check passes monitoring_notice through", async () => {
+    const result = {
+      agent_name: "alpha", aggregate_status: "healthy", last_check_at: "2026-09-27T10:00:00Z",
+      issues: [], monitoring_enabled: false, monitoring_notice: OFF_NOTICE,
+    };
+    const tool = tools({ triggerAgentHealthCheck: async () => result as any }).triggerHealthCheck;
+    const out = JSON.parse(await (tool.execute as any)({ agent_name: "alpha" }, {}));
+    assert.equal(out.monitoring_notice, OFF_NOTICE);
+    assert.doesNotMatch(tool.description, /Admin only/);
+  });
+});
+
 describe("ent#707 get_fleet_sync_audit", () => {
   it("is registered in the monitoring group with no parameters", () => {
     const tool = (tools() as any).getFleetSyncAudit;
