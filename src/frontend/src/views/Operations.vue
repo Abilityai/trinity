@@ -31,6 +31,13 @@
         <p class="mt-1 text-sm text-gray-500 dark:text-gray-400" data-testid="ops-subtitle">
           {{ subtitle }}
         </p>
+        <!-- GCHAT-WEBHOOK: where a deep-linked item went when it is not open. -->
+        <p
+          v-if="deepLinkNote"
+          role="status"
+          class="mt-1 text-xs text-status-info-700 dark:text-status-info-400"
+          data-testid="ops-deeplink-note"
+        >{{ deepLinkNote }}</p>
         <!-- #2915: the visible escalation — counts from the list response, never
              a queue item about queue items. -->
         <p
@@ -245,7 +252,7 @@
 
 <script setup>
 import OverflowTabs from '../components/OverflowTabs.vue'
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import NavBar from '../components/NavBar.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
@@ -511,5 +518,39 @@ onUnmounted(() => {
 // fired `toggleExpand` on EVERY length delta.
 watch(() => operatorQueueStore.openItems, () => {
   operatorQueueStore.maybeAutoExpand()
+}, { immediate: true })
+
+// GCHAT-WEBHOOK: `?item=<id>` (the "Answer in Trinity" link in a Google Chat
+// post) opens that one item, once per visit, after the first load: an open
+// item is expanded and scrolled into view on Needs Response; an ended one is
+// shown on Resolved; a missing one gets a one-line note instead of a guess.
+const deepLinkId = typeof route.query.item === 'string' ? route.query.item : ''
+const deepLinkNote = ref('')
+let deepLinkHandled = !deepLinkId
+
+async function revealItem(id) {
+  await nextTick()
+  const safe = globalThis.CSS?.escape ? globalThis.CSS.escape(id) : String(id).replace(/["\\]/g, '\\$&')
+  const el = document.querySelector(`[data-item-id="${safe}"]`)
+  if (!el) return
+  el.scrollIntoView?.({ block: 'center' })
+  if (!el.hasAttribute('tabindex')) el.setAttribute('tabindex', '-1')
+  el.focus?.({ preventScroll: true })
+}
+
+watch(() => [operatorQueueStore.hasLoaded, operatorQueueStore.items], async ([loaded]) => {
+  if (deepLinkHandled || !loaded) return
+  deepLinkHandled = true
+  const where = operatorQueueStore.focusItem(deepLinkId)
+  if (where === 'open') {
+    if (activeTab.value !== 'needs-response') switchTab('needs-response')
+    await revealItem(deepLinkId)
+  } else if (where === 'resolved') {
+    switchTab('resolved')
+    deepLinkNote.value = 'That item has already been answered or closed. It is shown below.'
+    await revealItem(deepLinkId)
+  } else {
+    deepLinkNote.value = "That item isn't in the queue any more. It may have been answered, cancelled or removed."
+  }
 }, { immediate: true })
 </script>

@@ -1,0 +1,27 @@
+{
+  "type": "MESSAGE",
+  "eventTime": "2026-12-01T15:05:00Z",
+  "space": {
+    "name": "spaces/AAAAalerts",
+    "type": "ROOM",
+    "spaceType": "SPACE",
+    "displayName": "Alerts"
+  },
+  "message": {
+    "name": "spaces/AAAAalerts/messages/msg-0002.msg-0002",
+    "sender": {
+      "name": "users/app-0001",
+      "displayName": "Ops Agent",
+      "type": "BOT"
+    },
+    "text": "Verdict changed: degraded",
+    "thread": {
+      "name": "spaces/AAAAalerts/threads/thread-0001"
+    }
+  },
+  "user": {
+    "name": "users/app-0001",
+    "displayName": "Ops Agent",
+    "type": "BOT"
+  }
+}

@@ -6359,6 +6359,55 @@ def _migrate_guardrail_events_table(cursor, conn):
     )
 
 
+def _migrate_google_chat_webhooks(cursor, conn):
+    """GCHAT-WEBHOOK — per-agent named Google Chat incoming-webhook bindings;
+    the URL is stored only envelope-encrypted (Invariant #12). Schema is also
+    in db/schema.py for fresh installs; mirrored by Alembic revision
+    0128_google_chat_webhooks.
+    """
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS google_chat_webhooks (
+            id TEXT PRIMARY KEY,
+            agent_name TEXT NOT NULL,
+            name TEXT NOT NULL,
+            space TEXT NOT NULL,
+            webhook_url_encrypted TEXT NOT NULL,
+            token_hint TEXT,
+            message_prefix TEXT,
+            notify_min_priority TEXT,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            last_error TEXT,
+            last_posted_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(agent_name, name)
+        )
+    """)
+
+
+def _migrate_google_chat_bindings(cursor, conn):
+    """GCHAT-001 — one Google Chat app binding per agent. The service-account
+    key, project id and subscription live only in the AES-256-GCM envelope in
+    `credentials_encrypted` (Invariant #12). Schema is also in db/schema.py for
+    fresh installs; mirrored by Alembic revision 0129_google_chat_bindings.
+    """
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS google_chat_bindings (
+            agent_name TEXT PRIMARY KEY,
+            credentials_encrypted TEXT NOT NULL,
+            allowed_spaces TEXT,
+            allowed_emails TEXT,
+            allow_direct_messages INTEGER DEFAULT 1,
+            allow_proactive INTEGER DEFAULT 0,
+            enabled INTEGER DEFAULT 1,
+            last_error TEXT,
+            last_event_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT
+        )
+    """)
+
+
 def run_mcp_external_access_backfill(run, *, now_iso: str) -> bool:
     """abilityai/trinity-enterprise#1101 — an install that already has users
     was serving `/mcp` to off-box clients before the switch existed, so it
@@ -6613,4 +6662,6 @@ MIGRATIONS = [
     ("guardrail_events_table", _migrate_guardrail_events_table),
     ("schedule_email_results", _migrate_schedule_email_results),
     ("operator_queue_raise_history", _migrate_operator_queue_raise_history),
+    ("google_chat_webhooks", _migrate_google_chat_webhooks),
+    ("google_chat_bindings", _migrate_google_chat_bindings),
 ]

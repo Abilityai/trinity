@@ -5470,6 +5470,85 @@ class SlackChannelMessageRequest(IntentKeyFields):
     execution_id: Optional[str] = Field(default=None, max_length=200)
 
 
+class GoogleChatWebhookSetRequest(BaseModel):
+    """GCHAT-WEBHOOK — create a binding (needs webhook_url), replace its URL, or
+    change its settings. The URL is a credential: it is never echoed back."""
+    webhook_url: Optional[str] = Field(default=None, max_length=2048)
+    message_prefix: Optional[str] = Field(default=None, max_length=200)
+    enabled: Optional[bool] = None
+    # low | medium | high | critical; "" turns operator-queue notifications off.
+    notify_min_priority: Optional[str] = Field(default=None, max_length=20)
+
+
+class GoogleChatWebhookMessageRequest(IntentKeyFields):
+    """GCHAT-WEBHOOK — an agent's post through a named webhook binding."""
+    message: str = Field(max_length=8000)
+    thread_key: Optional[str] = Field(default=None, max_length=128)
+    # A pending operator-queue item of this agent: the post gets an
+    # "Answer in Trinity" button deep-linking it.
+    answer_item_id: Optional[str] = Field(default=None, max_length=200)
+    # A run of this agent: the post gets an "Open in Trinity" button.
+    run_execution_id: Optional[str] = Field(default=None, max_length=200)
+    # Recorded as the first sender of an idempotency_key (ent#665); not a dedup key here.
+    execution_id: Optional[str] = Field(default=None, max_length=200)
+
+
+# =============================================================================
+# Google Chat Models (routers/google_chat.py) — GCHAT-001
+# =============================================================================
+
+
+class GoogleChatConfigureRequest(BaseModel):
+    """Bind a Google Chat app to an agent. The key is write-only."""
+    service_account_key: SecretStr = Field(..., description="The service-account key JSON file contents")
+    project_id: str = Field(..., max_length=64)
+    subscription: str = Field(..., max_length=300, description="Pub/Sub subscription id or full path")
+    allowed_spaces: List[str] = Field(default_factory=list, max_length=200)
+    allowed_emails: List[str] = Field(default_factory=list, max_length=1000)
+    allow_direct_messages: bool = True
+    allow_proactive: bool = False
+
+
+class GoogleChatSettingsRequest(BaseModel):
+    """Change a binding's allow-lists and switches without re-entering the key."""
+    allowed_spaces: Optional[List[str]] = Field(default=None, max_length=200)
+    allowed_emails: Optional[List[str]] = Field(default=None, max_length=1000)
+    allow_direct_messages: Optional[bool] = None
+    allow_proactive: Optional[bool] = None
+    enabled: Optional[bool] = None
+
+
+class GoogleChatBindingResponse(BaseModel):
+    agent_name: str
+    configured: bool
+    service_account_email: Optional[str] = None
+    project_id: Optional[str] = None
+    subscription: Optional[str] = None
+    allowed_spaces: List[str] = []
+    allowed_emails: List[str] = []
+    allow_direct_messages: bool = True
+    allow_proactive: bool = False
+    enabled: bool = True
+    last_error: Optional[str] = None
+    last_event_at: Optional[str] = None
+    transport_running: bool = False
+
+
+class GoogleChatTestRequest(BaseModel):
+    """Re-check the credentials; with a space, also post a test message there."""
+    space: Optional[str] = Field(default=None, max_length=200)
+    message: str = Field(default="Hello from Trinity. This Google Chat app is connected.", max_length=1000)
+
+
+class GoogleChatMessageRequest(IntentKeyFields):
+    """An agent post into one of its binding's allowed spaces."""
+    space: str = Field(..., max_length=200)
+    message: str
+    thread_name: Optional[str] = Field(default=None, max_length=300)
+    # Recorded as the first sender of an idempotency_key (ent#665); not a dedup key here.
+    execution_id: Optional[str] = Field(default=None, max_length=200)
+
+
 # =============================================================================
 # Users Models (routers/users.py)
 # =============================================================================

@@ -1,0 +1,16 @@
+{
+  "type": "ADDED_TO_SPACE",
+  "eventTime": "2026-12-01T14:00:00Z",
+  "space": {
+    "name": "spaces/AAAAalerts",
+    "type": "ROOM",
+    "spaceType": "SPACE",
+    "displayName": "Alerts"
+  },
+  "user": {
+    "name": "users/111111111111111111111",
+    "displayName": "Dana Example",
+    "email": "dana@example.com",
+    "type": "HUMAN"
+  }
+}
