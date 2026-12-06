@@ -10851,6 +10851,16 @@
         "security"
       ],
       "description": "A manifest's permissions.external declares edges from a member to agents outside the manifest. Parse refuses a wrong shape by name and collapses duplicates; validate refuses an unknown or declared-only source, an invalid target name and a target that is a member (under either naming). Authority mirrors POST /api/agents/{a}/permissions/{t}: a person (an agent key is refused), a manageable source, a target that exists and the caller may access, with one uniform text for absent and inaccessible targets. Apply: a dry run shows external_permission_missing and writes nothing; a real run writes and audits permission_grant (via system_manifest) and a re-run is unchanged; a created member gets its edge; nothing undeclared is removed or reported; a failed target read is retryable. Deploy: the dry run shows the edges and refusals (invalid), a refused edge is a 403 before any create, edges are written after the matrix so preset none does not clear them."
+      },
+      {
+      "file": "unit/test_5017_follow_pin_synced.py",
+      "feature": "#5017",
+      "added": "2026-12-06",
+      "categories": [
+        "backend",
+        "unit"
+      ],
+      "description": "The default skills source is synced after it follows the bundled pin, even with scheduled auto-sync off. Over a file:// upstream with annotated tags v0.2.0 (alpha) and v0.5.0 (adds update-status): after an install synced on v0.2.0 follows to v0.5.0, the start-up check (skills_sync_service.sync_sources_behind) syncs it, and update-status is listed and found by get_skill (the assign route's library check); an install stranded by an earlier follow is synced at its next start; the fleet re-inject runs only with automatic re-inject on; a source already at its target is not synced again; the check never raises. Status: a cloned checkout with no commit for the row's current target reads last_sync_status 'pending' with sync_pending true, through the public SkillsLibraryStatus projection too; after the sync it reads success; a never-cloned source still reads never. Boot wiring pinned by AST: follow, then the check, then skills_sync_service.start(). Mutation-proved: dropping the sync call in the check turns 4 red."
     }
   ]
 }
