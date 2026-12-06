@@ -910,6 +910,41 @@ if [ -f "/home/developer/.trinity/setup.sh" ]; then
         mv -f /home/developer/.trinity/setup-status.json.tmp /home/developer/.trinity/setup-status.json 2>/dev/null || true
     fi
     unset _setup_started _setup_rc
+
+    # #4886: a setup hook can replace the server with a process Bash cannot
+    # wait on. Stop that replacement before starting a new supervised child.
+    if [ -n "$AGENT_SERVER_PID" ] && ! kill -0 "$AGENT_SERVER_PID" 2>/dev/null; then
+        is_agent_server() {
+            local -a args
+            mapfile -d '' -t args 2>/dev/null < "/proc/$1/cmdline" &&
+                [ "${#args[@]}" -eq 2 ] &&
+                [ "${args[0]}" = python3 ] && [ "${args[1]}" = /app/agent-server.py ]
+        }
+
+        replacements=()
+        for proc in /proc/[0-9]*; do
+            if is_agent_server "${proc##*/}"; then
+                replacements+=("${proc##*/}")
+            fi
+        done
+
+        if [ "${#replacements[@]}" -eq 1 ]; then
+            replacement_pid=${replacements[0]}
+            echo "Warning: setup.sh replaced the agent server (pid $replacement_pid); restoring startup supervision"
+            if is_agent_server "$replacement_pid" && kill -TERM "$replacement_pid" 2>/dev/null; then
+                for ((attempt = 0; attempt < 50; attempt++)); do
+                    is_agent_server "$replacement_pid" || break
+                    sleep 0.1
+                done
+                if is_agent_server "$replacement_pid"; then
+                    echo "Warning: replacement agent server did not stop; startup will exit"
+                else
+                    python3 /app/agent-server.py &
+                    AGENT_SERVER_PID=$!
+                fi
+            fi
+        fi
+    fi
 else
     # #4002: no hook, no run — drop a stale status so the report does not show an old one.
     rm -f /home/developer/.trinity/setup-status.json 2>/dev/null || true
