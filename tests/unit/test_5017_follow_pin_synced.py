@@ -19,8 +19,14 @@ release tags, the second adding a skill):
   start.
 * **The usual fleet re-inject rules** — the sweep runs when the commit moved and
   automatic re-inject is on, and not otherwise.
-* **Honest status** — a checkout that is not at the row's current target reads
-  `pending` with `sync_pending: true`, through the public projection too.
+* **A fresh install** (empty data directory, the seeded source never cloned,
+  0 skills) is synced by the same start-up check, with auto-sync OFF.
+* **No network at boot** — the failed start-up sync reads `failed` with
+  `sync_pending: true` and is retried with backoff on its own task until the
+  upstream is back; `busy` is not a failure.
+* **Honest status** — a source with no commit for its row's current target
+  (never synced, or a checkout still on an earlier target) reads `pending`
+  with `sync_pending: true`, through the public projection too.
 * **Wiring** — `main.py` runs the check after the follow and before the loop.
 """
 
@@ -448,6 +454,35 @@ class TestNeverSyncedSourceIsBehind:
         conn.close()
 
         assert service.sources_behind() == []
+
+
+# =============================================================================
+# A fresh install: empty data directory, seeded source never cloned
+# =============================================================================
+
+class TestFreshInstall:
+    def test_the_boot_check_syncs_the_seed_with_auto_sync_off(
+        self, db_path, pin, service, upstream, boot_check, tmp_path
+    ):
+        """The second engineer's read: booted from an empty data directory, the
+        library held 0 skills and nothing ran the first sync."""
+        assert not (tmp_path / "clones").exists()     # nothing on disk yet
+        url = f"file://{upstream}"
+        sid = _seed(db_path, "v0.5.0", url)           # the real fresh-install seed
+        pin("v0.5.0", url=url)
+        assert _names(service) == []
+
+        assert _follow() is None                      # already on the pin: no move
+        boot_check()
+
+        # `update-status` exists at the pinned tag (it was added there).
+        assert _names(service) == ["alpha", "update-status"]
+        assert service.get_skill("update-status") is not None
+        entry = next(
+            s for s in service.get_library_status()["sources"] if s["id"] == sid
+        )
+        assert (entry["last_sync_status"], entry["sync_pending"]) == ("success", False)
+        assert boot_check.cycle._startup_retry_task is None
 
 
 # =============================================================================
