@@ -326,6 +326,60 @@ remote host, add-on-provided icons or styles.
 
 Feature flow: [addon-surface.md](../feature-flows/addon-surface.md).
 
+### 8.15 Add-on Framework — versioned hooks and integration points (ADDON-002)
+
+**Why.** ADDON-001 gave an add-on a page. Guardrail add-ons also need to see what the platform does, to stop
+something before it happens, to give agents a governed tool, to publish findings where operators already look, and
+to pull an emergency stop — each through a contract Trinity versions and an admin grants, not through log scraping,
+Docker wrappers or shared admin keys.
+
+**Status:** In progress.
+
+**Requirements**
+
+1. **Manifest v2.** `manifest_version` 2 accepts every v1 field plus `trinity_version`, `health`, `events`,
+   `policy_hooks`, `agent_tools`, `agent_panels`, `reports` and `platform`. v1 stays accepted unchanged; a v1
+   manifest carrying a v2 field, or a manifest version higher than Trinity knows, is refused with the reason.
+2. **Admin grant bound to a fingerprint.** A v2 add-on that declares any capability (`events`, `policy_hooks`,
+   `agent_tools`, `reports`, `platform`) starts `pending_approval` and does nothing until an admin enables it.
+   The grant records a fingerprint of the declared capabilities; a manifest that changes them is `approval_stale`
+   (inert) until re-approved. v1 and capability-free v2 add-ons are enabled by default; an admin can disable any
+   add-on. Grants live in one reserved `system_settings` row (no table); every grant change is audited.
+3. **Compatibility.** `trinity_version` (comparators over `MAJOR.MINOR.PATCH`) outside the running version makes
+   the add-on `incompatible`: listed with the reason, cannot be enabled. An unknown running version is compatible.
+4. **Health.** An add-on may declare a health path; Trinity polls it on demand (cached per interval) and shows
+   `ok` / `degraded` / `down` and an optional compliance status. Health never changes whether a hook is consulted.
+5. **Add-on identity.** An add-on calls Trinity only on `/api/addon-api/v1/*`, as `addon:<id>`, with a key derived
+   from its token file (HMAC, constant-time compare). Scopes come only from granted capabilities
+   (`reports.publish`, `platform.emergency_stop`). The add-on principal never passes `get_current_user`, so no
+   user, owner or admin gate can accept it. Every inbound call is audited with the add-on id.
+6. **Events.** An enabled add-on subscribed to catalogue types (`audit.recorded`, `agent.started`,
+   `execution.finished`; `ask.created` and `attention.raised` are contract-only) receives signed POSTs
+   (HMAC-SHA256 over timestamp and body, derived key). Publishing never blocks or raises; each add-on has a bounded
+   queue (oldest dropped), 3 retries with backoff, 5 s per attempt, counters shown to admins. Best-effort, not
+   durable; the audit log is the record.
+7. **Policy hooks.** Named sites: `agent.start` and `channel.outbound` are wired; `execution.dispatch` and
+   `credentials.inject` are contract-only and the dispatcher answers `no_hook_site` for them. Each hook declares a
+   timeout (≤ 3 s) and a failure mode; security sites default to fail-closed unless an admin explicitly sets
+   fail-open. Decisions are `allow` / `deny` / `annotate` (no mutation); the first deny wins. Denies, failures,
+   annotations and every `agent.start` decision are audited.
+8. **Agent tools.** An add-on may declare tools; an agent principal lists and calls them through
+   `/api/addon-tools` and the MCP tools `list_addon_tools` / `call_addon_tool`. Arguments are validated against
+   the declared schema; the add-on receives the verified agent name; the agent's tool access profile applies; every
+   call is audited (no argument values).
+9. **Per-agent panels.** An add-on may declare agent panels; admins see them in an Add-ons tab on the agent page.
+   The agent name travels as a header, never in the URL.
+10. **Reports and emergency stop.** With `reports.publish` an add-on publishes a report onto an existing agent
+    (`report_type` prefixed `addon.<id>.`). With `platform.emergency_stop` it runs the same emergency stop as the
+    admin route, rate-limited to one per 60 s, audited with its reason; there is no inbound resume.
+11. **ADDON-001 properties hold.** Every outbound call uses the ADDON-001 proxy (manifest-built URL, private
+    single-label host, pinned address, no redirects, 5 s, 1 MiB); no add-on code reaches the browser.
+
+**Out of scope:** durable event delivery, a mutate decision for hooks, Operations/Dashboard widgets (no widget host
+exists), add-on-contributed skill or template sources (skill sources already cover it), add-ons on remote hosts.
+
+Feature flow: [addon-framework.md](../feature-flows/addon-framework.md).
+
 ## 12. Platform Operations
 
 ### 12.1 Internal System Agent
