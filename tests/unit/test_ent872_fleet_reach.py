@@ -810,8 +810,10 @@ _ALLOW = {
         "startup: no principal",
     ("services/agent_service/helpers.py", "get_agents_by_prefix"):
         "global name-namespace lookup for deploy version numbering; returns no rows to the caller",
-    ("services/fleet_ops_service.py", "emergency_stop_impl"):
-        "routers/ops.py gates it with assert_admin, which refuses agent keys",
+    ("services/fleet_ops_service.py", "emergency_stop_core"):
+        "the fleet stop itself, two callers: emergency_stop_impl (routers/ops.py gates it with "
+        "assert_admin, which refuses agent keys) and the add-on principal's emergency-stop "
+        "(routers/addon_api.py, scope platform.emergency_stop granted by an admin; never an agent key)",
     ("services/fleet_ops_service.py", "get_fleet_health_impl"):
         "routers/ops.py gates it with assert_admin (ops scope opted in), which refuses agent keys",
     ("services/fleet_ops_service.py", "stop_fleet_impl"):
