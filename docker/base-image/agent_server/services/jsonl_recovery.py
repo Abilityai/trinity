@@ -58,6 +58,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ..model_context import pick_context_window
 from ..models import CompactEvent, ExecutionMetadata
+from .stream_parser import prompt_tokens_from_usage
 
 logger = logging.getLogger(__name__)
 
@@ -817,7 +818,7 @@ def _recover_metadata_from_jsonl(
     # be overwritten by cumulative result.usage (would double-count
     # cached tokens — see stream_parser.py:10-27).
     if last_assistant_usage is not None:
-        metadata.input_tokens = last_assistant_usage.get("input_tokens", 0) or 0
+        metadata.input_tokens = prompt_tokens_from_usage(last_assistant_usage)
         metadata.output_tokens = last_assistant_usage.get("output_tokens", 0) or 0
         metadata.cache_creation_tokens = last_assistant_usage.get("cache_creation_input_tokens", 0) or 0
         metadata.cache_read_tokens = last_assistant_usage.get("cache_read_input_tokens", 0) or 0
