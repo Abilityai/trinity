@@ -524,3 +524,141 @@ def test_the_missing_dashboard_wording_matches_the_agent_server():
     src = (_BACKEND.parent.parent / "docker" / "base-image" / "agent_server"
            / "routers" / "dashboard.py").read_text()
     assert f'"error": "{svc._NO_DASHBOARD_PREFIX}' in src
+
+
+# ---------------------------------------------------------------------------
+# a revive under another type (#4585)
+# ---------------------------------------------------------------------------
+# The registry keeps a metric's stored type for good (points are stored by
+# name), so a declaration under another type is recorded as `type_conflict`
+# and never applied. The form must not write a type the platform will refuse,
+# every write that reconciles a refusal says so, and the declarations read
+# shows the kept type beside the file's.
+
+GAUGE = {"name": "close_rate", "type": "gauge", "label": "Close rate",
+         "cadence": "1w", "direction": "up_good"}
+
+
+def _audit_calls():
+    import importlib
+    return importlib.import_module("services.platform_audit_service").platform_audit_service.log.await_count
+
+
+def _conflict(fake):
+    """Hand-edit close_rate into `gauge` and refresh: the platform keeps `percentage`."""
+    fake.text = fake.text.replace("type: percentage", "type: gauge", 1)
+    asyncio.run(metric_registry.refresh_from_running_agent(AGENT, source="refresh"))
+    assert _active()["close_rate"]["type_conflict"] == "gauge"
+
+
+def _declarations():
+    return {d["name"]: d for d in asyncio.run(svc.read_editor(AGENT))["declarations"]}
+
+
+def test_a_revive_under_another_type_is_refused_and_writes_nothing(agent):
+    _retire(agent)
+    writes, audits = list(agent.writes), _audit_calls()
+
+    e = _refused(lambda: _declare(agent, GAUGE))
+
+    assert (e.code, e.status) == ("metric_invalid", 422)
+    (error,) = e.extra["errors"]
+    assert (error["field"], error["code"]) == ("type", "metric_type_immutable")
+    assert "percentage" in error["message"] and "gauge" in error["message"]
+    assert "before it was retired" in error["message"]
+    assert agent.writes == writes and _audit_calls() == audits
+    assert "close_rate" not in agent.text
+    row = _active()["close_rate"]
+    assert (row["status"], row["type"], row["type_conflict"]) == ("retired", "percentage", None)
+
+
+def test_a_revive_under_the_same_type_still_revives(agent):
+    _retire(agent)
+    out = _declare(agent, {**GAUGE, "type": "percentage"})
+    assert out["registry"]["revived"] == ["close_rate"]
+    assert out["registry"]["type_change_refused"] == []
+    assert out["message"] is None
+    assert _active()["close_rate"]["status"] == "active"
+
+
+def test_a_write_that_reconciles_a_refused_type_change_says_so(agent):
+    _conflict(agent)
+    out = asyncio.run(svc.update(AGENT, "close_rate", {**GAUGE, "label": "Win rate"}, _hash(agent),
+                                 current_user=USER, request=_req()))
+    assert out["registry"]["type_change_refused"] == [
+        {"name": "close_rate", "from": "percentage", "to": "gauge"}]
+    message = out["message"] or ""
+    assert message.startswith("Saved to template.yaml. ")
+    assert "close_rate" in message and "percentage" in message and "gauge" in message
+
+
+def test_the_declarations_read_shows_the_stored_type_beside_a_refused_one(agent):
+    _declare(agent)                       # proposals_sent, counter: file and registry agree
+    _conflict(agent)
+    agent.text += "  - name: not_refreshed\n    type: duration\n    cadence: 1d\n"
+
+    got = {name: (d["type"], d.get("stored_type", "<missing>"), d.get("type_change_refused", "<missing>"))
+           for name, d in _declarations().items()}
+
+    assert got == {
+        "close_rate": ("gauge", "percentage", True),
+        "proposals_sent": ("counter", "counter", False),
+        "not_refreshed": ("duration", None, False),
+    }
+
+
+def test_an_unreconciled_restoration_reads_as_no_conflict(agent):
+    _conflict(agent)
+    agent.text = agent.text.replace("type: gauge", "type: percentage", 1)
+    assert _active()["close_rate"]["type_conflict"] == "gauge"   # the column still says so
+
+    decl = _declarations()["close_rate"]
+    assert decl.get("stored_type") == "percentage"
+    assert decl.get("type_change_refused") is False
+
+
+def test_a_registry_outage_is_a_named_503_and_writes_nothing(agent, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    def down(*args, **kwargs):
+        raise OperationalError("SELECT", {}, Exception("database is locked"))
+
+    monkeypatch.setattr(metric_registry, "list_metric_definitions", down)
+
+    e = _refused(lambda: asyncio.run(svc.read_editor(AGENT)))
+    assert (e.code, e.status) == ("metric_store_unavailable", 503)
+    assert "Nothing was changed" in e.message
+
+    e = _refused(lambda: _declare(agent))
+    assert (e.code, e.status) == ("metric_store_unavailable", 503)
+    assert agent.writes == []
+
+
+def test_a_revive_refusal_reaches_the_client_as_a_field_error(agent):
+    from models import MetricDeclarationRequest
+
+    _retire(agent)
+    body = MetricDeclarationRequest(**GAUGE, base_hash=_hash(agent))
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(agent_files.declare_metric(AGENT, body, _req(), current_user=USER))
+    assert e.value.status_code == 422
+    assert e.value.detail["code"] == "metric_invalid"
+    assert e.value.detail["errors"][0]["code"] == "metric_type_immutable"
+
+
+def test_a_name_the_stale_registry_still_holds_active_is_refused_without_claiming_a_retire(agent):
+    """The file no longer lists close_rate but no refresh ran, so its row is
+    still ACTIVE. The refusal must not say it was retired."""
+    agent.text = "name: declare-agent\n# keep me\nmetrics: []\n"
+    assert _active()["close_rate"]["status"] == "active"
+
+    e = _refused(lambda: _declare(agent, GAUGE))
+
+    assert (e.code, e.status) == ("metric_invalid", 422)
+    (error,) = e.extra["errors"]
+    assert (error["field"], error["code"]) == ("type", "metric_type_immutable")
+    assert error["message"] == (
+        "close_rate is still in the metric list as percentage, although template.yaml no "
+        "longer declares it, and a metric's type can't change. Choose percentage to declare "
+        "it again, or use a new name for a gauge metric. Nothing was written to template.yaml.")
+    assert agent.writes == []
