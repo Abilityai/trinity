@@ -11,6 +11,7 @@ Feature flow: docs/memory/feature-flows/addon-framework.md (§b, §g, §h).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 
@@ -59,7 +60,7 @@ async def publish_report(body: AddonReportPublish, request: Request,
                              detail="Report rate limit exceeded for this add-on.")
         if len(json.dumps(body.payload).encode("utf-8")) > REPORT_PAYLOAD_MAX_BYTES:
             raise HTTPException(status_code=413, detail=f"payload exceeds {REPORT_PAYLOAD_MAX_BYTES} bytes")
-        if not db.get_agent_owner(body.agent_name):
+        if not await asyncio.to_thread(db.get_agent_owner, body.agent_name):
             raise HTTPException(status_code=404, detail="agent not found")
         report = await report_service.create_report(
             agent_name=body.agent_name,
@@ -82,7 +83,7 @@ async def publish_report(body: AddonReportPublish, request: Request,
             actor_external_id=principal.actor,
             target_type="agent",
             target_id=body.agent_name,
-            endpoint=request.url.path,
+            endpoint=request.scope.get("path"),  # #3102: the routed path
             details={"addon": principal.id, "scope": "reports.publish", "report_type": report_type, "status": status},
         )
 
@@ -114,7 +115,7 @@ async def emergency_stop(body: AddonEmergencyStop, request: Request,
             actor_external_id=principal.actor,
             target_type="addon",
             target_id=principal.id,
-            endpoint=request.url.path,
+            endpoint=request.scope.get("path"),  # #3102: the routed path
             details={
                 "addon": principal.id,
                 "scope": "platform.emergency_stop",

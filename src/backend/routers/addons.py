@@ -10,6 +10,7 @@ keys (Invariant #8). Settings writes and actions are audited with the keys
 written (never the values) or the action id, and the status the add-on gave.
 """
 
+import asyncio
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -138,7 +139,7 @@ async def get_addon_agent_panel(addon_id: str, panel_id: str, agent: str = Query
                                 current_user: User = Depends(require_admin)):
     """ADDON-002 §c: a per-agent panel. The agent must exist; its name goes as a header."""
     loaded = _enabled_addon(addon_id)
-    if not db.get_agent_owner(agent):
+    if not await asyncio.to_thread(db.get_agent_owner, agent):
         raise HTTPException(status_code=404, detail="agent not found")
     try:
         return await addon_service.fetch_agent_panel(loaded, panel_id, agent, actor=current_user.username)
