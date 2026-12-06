@@ -36,6 +36,7 @@ reported or revoked, as apply already treats every edge leaving the system.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -205,7 +206,7 @@ async def deploy(agent_names: Dict[str, str], permissions, system_name: str, cur
     count, warnings = 0, []
     for source, target in edges(agent_names, permissions):
         try:
-            stored, added = grant(source, target, current_user.username)
+            stored, added = await asyncio.to_thread(grant, source, target, current_user.username)
         except Exception as e:  # noqa: BLE001 — best-effort once agents exist (ent#125)
             warnings.append(f"Failed to grant '{source}' -> '{target}' (permissions.external): "
                             f"{type(e).__name__}")
