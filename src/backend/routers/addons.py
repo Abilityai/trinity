@@ -27,7 +27,7 @@ from models import (
     AddonSettingsWrite,
     User,
 )
-from services import addon_registry_state, addon_service
+from services import addon_events, addon_registry_state, addon_service
 from services.platform_audit_service import AuditEventType, platform_audit_service
 
 logger = logging.getLogger(__name__)
@@ -56,7 +56,7 @@ def _enabled_addon(addon_id: str) -> addon_service.LoadedAddon:
 
 
 def _event_stats(addon_id: str) -> dict:
-    return {}
+    return addon_events.stats(addon_id)
 
 
 @router.get("", response_model=AddonListResponse)

@@ -65,10 +65,13 @@ _ERROR_TEXT_MAX = 300
 class AddonError(Exception):
     """A refusal the router turns into an HTTP status with a readable detail."""
 
-    def __init__(self, status_code: int, detail: str):
+    def __init__(self, status_code: int, detail: str, upstream_status: Optional[int] = None):
         super().__init__(detail)
         self.status_code = status_code
         self.detail = detail[:_ERROR_TEXT_MAX]
+        # ADDON-002: the add-on's own HTTP status when it answered >= 400 (None for
+        # a network fault or timeout), so event delivery can tell retryable apart.
+        self.upstream_status = upstream_status
 
 
 @dataclass(frozen=True)
@@ -372,12 +375,12 @@ async def _call(loaded: LoadedAddon, method: str, path: str, actor: str,
         reason = data.get("error") if isinstance(data, dict) else None
         reason = reason if isinstance(reason, str) and reason else f"status {status}"
         if status in (400, 422):
-            raise AddonError(422, f"the add-on refused it: {reason}")
+            raise AddonError(422, f"the add-on refused it: {reason}", upstream_status=status)
         if status == 409:
-            raise AddonError(409, f"the add-on refused it: {reason}")
+            raise AddonError(409, f"the add-on refused it: {reason}", upstream_status=status)
         # #4284: an upstream 5xx body is never relayed; the reason goes to the log.
         logger.warning("add-on %s answered %s: %s", loaded.manifest.id, status, reason[:300])
-        raise AddonError(502, f"the add-on failed (status {status}) — details in backend logs")
+        raise AddonError(502, f"the add-on failed (status {status}) — details in backend logs", upstream_status=status)
     return status, data
 
 
