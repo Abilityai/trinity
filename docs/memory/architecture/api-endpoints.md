@@ -492,6 +492,26 @@ All four require `X-Internal-Secret` **AND** `MCP_INLINE_AUTH_ENABLED`; with the
 | GET | `/api/agents/{name}/reminders` | JWT/MCP (self-gate) | List reminders (`?status=pending` default; `all` for every status), soonest fire first |
 | POST | `/api/agents/{name}/reminders/{id}/cancel` | JWT/MCP (self-gate) | CAS `pending → cancelled`, tenant-scoped; already-cancelled → 200 no-op; firing/fired/failed → 409; foreign/unknown id → uniform 404 |
 
+### Add-ons (ADDON-001)
+
+All `require_admin`; `routers/addons.py` → `services/addon_service.py`. Upstream URL built from the manifest only — see [addon-surface.md](../feature-flows/addon-surface.md).
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/api/addons` | Installed add-ons from `TRINITY_ADDONS_DIR` manifests (no `base_url`, no token) + refused manifests `{file, error}` |
+| GET | `/api/addons/{id}/panels/{panel_id}` | Proxy a declared panel; answer validated as canvas blocks (no `html`/`image`); 404 undeclared, 502 add-on fault |
+| GET | `/api/addons/{id}/settings` | `{schema, values, note}`; values narrowed to declared keys |
+| PUT | `/api/addons/{id}/settings` | `{values}` validated against the schema (422 naming the field) then forwarded; audited `addon_settings_change` (keys only) |
+| POST | `/api/addons/{id}/actions/{action_id}` | `{confirm?}`; a `danger` action needs its exact `confirm_text`; audited `addon_action` |
+| PUT | `/api/addons/{id}/state` | ADDON-002: `{enabled, hook_failure_modes?, hook_modes?}` — approve (bound to the capability fingerprint and each hook's enforce/observe mode, observe by default) or disable; 409 incompatible; audited `addon_state_change` |
+| GET | `/api/addons/{id}/health` | ADDON-002: re-read the add-on's declared health now |
+
+ADDON-002 add-on principal (`routers/addon_api.py`, key derived from the add-on's token file, never `get_current_user` — see [addon-framework.md](../feature-flows/addon-framework.md)):
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/api/addon-api/v1/whoami` | `{id, scopes}` for the calling add-on |
+
 ### Platform Settings
 | Method | Path | Description |
 |--------|------|-------------|
