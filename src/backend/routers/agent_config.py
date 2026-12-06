@@ -890,7 +890,7 @@ async def set_agent_run_limits(
         raise HTTPException(status_code=422, detail={"code": e.code, "message": e.message})
     raised = run_limits.raised(limits)
     applied = run_limits.floored(limits)
-    before = db.get_guardrails_config(agent_name)
+    before = await asyncio.to_thread(db.get_guardrails_config, agent_name)
     before = before if isinstance(before, dict) else {}
     stored = apply_run_limits_put(agent_name, applied)
     # The route a granted agent key and the assistant also reach: say who
