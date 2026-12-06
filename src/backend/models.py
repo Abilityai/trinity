@@ -246,11 +246,21 @@ class AgentConfig(BaseModel):
     # Ephemeral "ghost" agent (trinity-enterprise#69): budgeted, volume-less,
     # hard-discarded at budget. Entitlement-gated at the creation path.
     ephemeral: Optional[EphemeralConfig] = None
+    # trinity-enterprise#1512: run limits to create the agent with (a manifest
+    # member's `run_limits:`, or the caller's). Field by field over the
+    # template's own `run_limits:`; None → the template's, else the default.
+    run_limits: Optional[Dict[str, int]] = None
 
     @field_validator("display_label")
     @classmethod
     def _normalize_display_label(cls, v: Optional[str]) -> Optional[str]:
         return normalize_display_label(v)
+
+    @field_validator("run_limits", mode="before")
+    @classmethod
+    def _validate_run_limits(cls, v):
+        from utils import run_limits
+        return run_limits.parse(v, "Agent")
 
 
 # ent#181/#1640 — the human-facing display label. Shared normalization + a
@@ -334,6 +344,10 @@ class AgentStatus(BaseModel):
     # answer. `pushes` (ent#704) is whether it auto-pushes; fork-to-own is
     # source_mode AND pushes, so the UI must never infer it from source_mode.
     git_mode: Optional[dict] = None
+    # trinity-enterprise#1512: on a create, each declared turn limit raised to
+    # the platform default — [{field, declared, applied}] (operator ruling
+    # 2026-12-05: a declaration never sets one below it). Create response only.
+    run_limits_raised: Optional[List[Dict[str, Any]]] = None
     # trinity-enterprise#1007: the create-time kind, read from the `trinity.kind`
     # label. None = unknown (created before the label, rebuilt by
     # recreate_missing_container, or the system agent) — never a default.
@@ -1381,6 +1395,9 @@ class SystemAgentConfig(BaseModel):
     # (never values). Parsed, validated and previewed; the platform prompts
     # for nothing — the agent reading the manifest asks for each missing one.
     credentials: Optional[List[str]] = None
+    # trinity-enterprise#1512: turns for a task, turns for a chat, time limit
+    # (`utils/run_limits.py` bounds). None → the platform default.
+    run_limits: Optional[Dict[str, int]] = None
 
 
 class SystemPermissions(BaseModel):
