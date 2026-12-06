@@ -6,8 +6,8 @@ The seam between the operator queue and Google Chat webhook bindings whose
 - a new pending item at or above that priority is posted as a card with ONE
   "Answer in Trinity" button deep-linking THAT item (`trinity_links`), plus a
   plain-text fallback carrying the URL, in thread `trinity-oq-<id>`;
-- when the item ends, a follow-up in the same thread says who answered it, or
-  that it was resolved / expired. No button: nothing is left to answer.
+- when the item ends, a follow-up in the same thread says it was answered,
+  resolved or expired, never by whom (#715). No button: nothing is left to answer.
 
 Every entry point is fire-and-forget: a Chat failure is recorded on the
 binding (`last_error`) and never reaches the caller, which has already stored
@@ -96,7 +96,8 @@ async def _post(agent_name: str, hook: dict, text: str, item_id: str, card: Opti
     except Exception as e:  # noqa: BLE001 — never reaches the queue writer
         logger.warning("Google Chat notify for %s/%s failed (%s)", agent_name, hook["name"], type(e).__name__)
         try:
-            db.record_google_chat_webhook_error(agent_name, hook["name"], f"Notify failed ({type(e).__name__})")
+            await asyncio.to_thread(db.record_google_chat_webhook_error, agent_name, hook["name"],
+                                    f"Notify failed ({type(e).__name__})")
         except Exception:  # noqa: BLE001
             pass
 
@@ -108,7 +109,7 @@ async def deliver_raised(item: Mapping[str, Any]) -> None:
         item_id = str(item.get("id") or "")
         if not item_id or (item.get("status") or "pending") != "pending":
             return
-        hooks = _subscribed(agent_name, item)
+        hooks = await asyncio.to_thread(_subscribed, agent_name, item)  # #4674: db off the loop
         if not hooks:
             return
         title = (item.get("title") or "An item needs a response").strip()
@@ -135,25 +136,29 @@ async def deliver_raised(item: Mapping[str, Any]) -> None:
         logger.warning("Google Chat notify (raised) skipped (%s)", type(e).__name__)
 
 
-def _ending_text(disposition: str, actor_email: Optional[str]) -> str:
+def _ending_text(disposition: str) -> str:
+    # #715: who ended an item never leaves Trinity; the space may hold people
+    # who are not Trinity users, so the follow-up names the outcome only.
     if disposition == "answered":
-        return f"Answered by {actor_email} in Trinity." if actor_email else "Answered in Trinity."
+        return "Answered in Trinity."
     if disposition == "expired":
         return "Expired without an answer."
     return "Resolved in Trinity."
 
 
-async def deliver_ended(disposition: str, rows: Iterable[Mapping[str, Any]], *,
-                        actor_email: Optional[str] = None) -> None:
+async def deliver_ended(disposition: str, rows: Iterable[Mapping[str, Any]]) -> None:
     """Follow up in each ended item's thread. Same subscription rule as raise."""
     try:
-        text = _ending_text(disposition, actor_email)
+        from services.operator_queue_service import is_about_a_person
+
+        text = _ending_text(disposition)
         for row in rows or ():
             item_id = str(row.get("id") or "")
             agent_name = row.get("agent_name") or ""
-            if not item_id:
+            # A row about a person (#715) was never posted: no thread to follow up.
+            if not item_id or is_about_a_person(row):
                 continue
-            for hook in _subscribed(agent_name, row):
+            for hook in await asyncio.to_thread(_subscribed, agent_name, row):
                 await _post(agent_name, hook, text, item_id, None)
     except Exception as e:  # noqa: BLE001
         logger.warning("Google Chat notify (ended) skipped (%s)", type(e).__name__)
@@ -176,9 +181,7 @@ def on_ending(event) -> None:
         from services import operator_resume_service
         rows = [dict(r) for r in (event.rows or ())]
         disposition = event.disposition
-        actor_email = event.actor_email
-        operator_resume_service.spawn_on_loop(
-            lambda: deliver_ended(disposition, rows, actor_email=actor_email))
+        operator_resume_service.spawn_on_loop(lambda: deliver_ended(disposition, rows))
     except Exception:  # noqa: BLE001
         logger.warning("Google Chat notify (ended) could not be scheduled", exc_info=True)
 

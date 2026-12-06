@@ -10,8 +10,9 @@ queue and a webhook binding whose `notify_min_priority` is set:
 - below the threshold, on a binding with notifications off, or a disabled
   binding: nothing is posted;
 - an item addressed to people links to their Workspace inbox item;
-- when the item ends, a follow-up in the same thread says who answered, or
-  that it was cancelled / expired, with no button;
+- when the item ends, a follow-up in the same thread says it was answered,
+  cancelled or expired, never by whom (#715), with no button; a row about a
+  person gets no follow-up;
 - `trinity_links` builds every URL from FRONTEND_URL and never invents a host;
   with it unset, posts carry no button and say where to answer instead.
 
@@ -177,23 +178,42 @@ class TestRaised:
 class TestEnded:
     async def test_answered_follow_up_in_the_same_thread_without_button(self, world):
         _, _, notify, posts = world
-        await notify.deliver_ended("answered", [_item(status="responded")], actor_email="dana@example.com")
+        await notify.deliver_ended("answered", [_item(status="responded")])
         assert len(posts) == 1
         assert posts[0]["thread_key"] == "trinity-oq-oq-7"
-        assert posts[0]["text"] == f"{PREFIX} Answered by dana@example.com in Trinity."
+        assert posts[0]["text"] == f"{PREFIX} Answered in Trinity."
         assert _buttons(posts[0]["card"]) == []
 
     @pytest.mark.parametrize("disposition, words", [("cancelled", "Resolved"), ("expired", "Expired"),
                                                     ("dismissed", "Resolved")])
     async def test_other_endings(self, world, disposition, words):
         _, _, notify, posts = world
-        await notify.deliver_ended(disposition, [_item(status=disposition)], actor_email=None)
+        await notify.deliver_ended(disposition, [_item(status=disposition)])
         assert words in posts[0]["text"]
 
     async def test_items_below_threshold_get_no_follow_up(self, world):
         _, _, notify, posts = world
-        await notify.deliver_ended("answered", [_item(priority="low")], actor_email="dana@example.com")
+        await notify.deliver_ended("answered", [_item(priority="low")])
         assert posts == []
+
+    async def test_a_row_about_a_person_gets_no_follow_up(self, world):
+        from services.operator_queue_service import is_about_a_person
+        _, _, notify, posts = world
+        row = _item(status="responded", request_id="workspace-problem-dana")
+        assert is_about_a_person(row)
+        await notify.deliver_ended("answered", [row])
+        assert posts == []
+
+    async def test_the_observer_never_passes_who_ended(self, world, monkeypatch):
+        from types import SimpleNamespace
+        from services import operator_resume_service
+        _, _, notify, posts = world
+        scheduled = []
+        monkeypatch.setattr(operator_resume_service, "spawn_on_loop", lambda fn: scheduled.append(fn))
+        notify.on_ending(SimpleNamespace(rows=[_item(status="responded")], disposition="answered",
+                                         actor_email="dana@example.com"))
+        await scheduled[0]()
+        assert posts and all("dana" not in p["text"] for p in posts)
 
     def test_the_observer_is_registered_with_the_ask_sink(self, world):
         from services import ask_service

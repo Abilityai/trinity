@@ -19,6 +19,7 @@ replies in Chat never reach Trinity. Rules this service owns:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from typing import Optional
@@ -167,13 +168,15 @@ async def send(agent_name: str, hook: dict, text: str, *, thread_key: Optional[s
     final = labelled(hook.get("message_prefix"), text)
     if len(final) > client.TEXT_LIMIT:
         raise _err(400, f"The message is longer than Google Chat accepts ({client.TEXT_LIMIT} characters).")
-    url = db.get_google_chat_webhook_url(agent_name, name)
+    # #4674: every db call in this async path hops off the event loop.
+    url = await asyncio.to_thread(db.get_google_chat_webhook_url, agent_name, name)
     if not url:
         raise _err(502, "The stored webhook URL could not be read; set it again.")
     try:
         resource = await client.post_message(url, final, thread_key=thread_key, card=card)
     except client.GoogleChatWebhookRateLimited as e:
-        db.record_google_chat_webhook_error(agent_name, name, "Rate limited by Google Chat (HTTP 429)")
+        await asyncio.to_thread(db.record_google_chat_webhook_error, agent_name, name,
+                                "Rate limited by Google Chat (HTTP 429)")
         raise _err(429, "Google Chat is rate limiting this space; try again shortly.",
                    {"Retry-After": str(e.retry_after)}) from None
     except client.GoogleChatWebhookError as e:
@@ -184,17 +187,18 @@ async def send(agent_name: str, hook: dict, text: str, *, thread_key: Optional[s
                        agent_name, name, e, e.status, e.reason)
         if e.status:
             detail = f"Google Chat refused the message (HTTP {e.status})"
-            db.record_google_chat_webhook_error(agent_name, name, detail)
+            reason = detail
         else:
             detail = "Could not deliver the message to Google Chat; details in backend logs."
-            db.record_google_chat_webhook_error(agent_name, name, str(e))
+            reason = str(e)
+        await asyncio.to_thread(db.record_google_chat_webhook_error, agent_name, name, reason)
         raise _err(502, detail) from None
-    db.record_google_chat_webhook_posted(agent_name, name)
+    await asyncio.to_thread(db.record_google_chat_webhook_posted, agent_name, name)
     return resource or {}
 
 
 async def test_webhook(agent_name: str, name: str) -> dict:
-    hook = db.get_google_chat_webhook(agent_name, name)
+    hook = await asyncio.to_thread(db.get_google_chat_webhook, agent_name, name)
     if not hook:
         raise _err(404, "Google Chat webhook not found.")
     await send(agent_name, hook, TEST_MESSAGE)
@@ -202,8 +206,13 @@ async def test_webhook(agent_name: str, name: str) -> dict:
 
 
 def _answer_item(agent_name: str, item_id: str) -> dict:
+    """The agent's own pending row a post may deep-link (sync: called through
+    `asyncio.to_thread`). Another agent's row and a row about a person (#715)
+    are one uniform 404: only this agent's own asks get a Chat card."""
+    from services.operator_queue_service import is_about_a_person
+
     item = db.get_operator_queue_item(item_id)
-    if not item or item.get("agent_name") != agent_name:
+    if not item or item.get("agent_name") != agent_name or is_about_a_person(item):
         raise _err(404, "Operator-queue item not found for this agent.")
     if item.get("status") != "pending":
         raise _err(409, "That operator-queue item is no longer waiting for an answer.")
@@ -222,13 +231,13 @@ async def post_agent_message(agent_name: str, name: str, *, message: str, thread
     body = text
     if thread_key is not None and not client.is_valid_thread_key(thread_key):
         raise _err(400, "thread_key must be 1-128 letters, digits or . _ : @ -")
-    hook = db.get_google_chat_webhook(agent_name, name)
+    hook = await asyncio.to_thread(db.get_google_chat_webhook, agent_name, name)
     if not hook or not hook.get("enabled"):
         raise _err(404, "No enabled Google Chat webhook with that name on this agent.")
 
     card = None
     if answer_item_id:
-        item = _answer_item(agent_name, answer_item_id)
+        item = await asyncio.to_thread(_answer_item, agent_name, answer_item_id)
         link = trinity_links.operator_item_url(item)
         if link:
             text = f"{text}\n\nAnswer in Trinity: {link}"

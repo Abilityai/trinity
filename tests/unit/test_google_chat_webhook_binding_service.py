@@ -232,9 +232,12 @@ class TestAgentPost:
         db, svc, _, calls = world
         _set(svc)
         rows = {"theirs": {"id": "theirs", "agent_name": "other", "status": "pending"},
-                "done": {"id": "done", "agent_name": AGENT, "status": "responded"}}
+                "done": {"id": "done", "agent_name": AGENT, "status": "responded"},
+                # #715: a row about a person is the same uniform 404, even on this agent
+                "person": {"id": "person", "agent_name": AGENT, "status": "pending",
+                           "request_id": "workspace-problem-dana"}}
         monkeypatch.setattr(db, "get_operator_queue_item", lambda i: rows.get(i))
-        for item_id, status in (("theirs", 404), ("done", 409), ("nope", 404)):
+        for item_id, status in (("theirs", 404), ("done", 409), ("nope", 404), ("person", 404)):
             with pytest.raises(svc.GoogleChatWebhookBindingError) as e:
                 await svc.post_agent_message(AGENT, "alerts", message="hi", answer_item_id=item_id)
             assert e.value.status_code == status
