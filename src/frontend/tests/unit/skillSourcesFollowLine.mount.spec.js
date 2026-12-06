@@ -100,6 +100,14 @@ describe('ent#529 — the bundled default source shows its latest follow', () =>
     expect(at).toBe(lines.length - 1)
   })
 
+  it('#5017: a checkout still on the old tag says so, not "Never synced"', async () => {
+    const w = await mountPanel([{ ...followed, last_sync_status: 'pending', sync_pending: true }])
+    const lines = rowOf(w, 'Trinity Community Skills').findAll('p')
+    const at = lines.findIndex(p => p.attributes('data-testid') === 'skill-source-followed')
+
+    expect(lines[at - 1].text()).toBe('Not yet synced to v0.5.0 — syncs at the next start, or now with Sync')
+  })
+
   it('shows nothing for a source that never followed', async () => {
     const w = await mountPanel([
       { ...followed, followed_from_ref: null, followed_at: null },

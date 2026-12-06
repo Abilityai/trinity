@@ -76,6 +76,8 @@ interface SkillsLibraryStatus {
     is_default: boolean;
     enabled: boolean;
     last_sync_status: string | null;
+    // #5017: the checkout is from an earlier target than `ref` (status `pending`).
+    sync_pending?: boolean;
     skill_count: number;
   }>;
   source_count?: number;
