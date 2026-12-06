@@ -1471,29 +1471,28 @@ class SkillService:
     # =========================================================================
 
     @staticmethod
-    def _checkout_behind(src, clone: Optional["SkillSourceClone"]) -> bool:
-        """Is this source's checkout content from a target it no longer has? (#5017)
+    def _checkout_behind(src) -> bool:
+        """Does this enabled source owe a sync to its row's current target? (#5017)
 
-        A retarget — an admin ref edit, or the ent#529 boot follow — voids
-        `last_commit_sha` but leaves the old checkout on disk, so the listing
-        keeps serving the previous tag's skills until a sync. A checkout with
-        no commit recorded for the row's current target is that state. A source
-        never cloned is not behind: nothing stale is being served, and `never`
-        is the truth there.
+        No commit recorded for the row's target means one of two things, and
+        both are behind:
+
+        * a retarget — an admin ref edit, or the ent#529 boot follow — voided
+          `last_commit_sha` but left the old checkout on disk, so the listing
+          keeps serving the previous tag's skills until a sync;
+        * the source was never synced at all — the seeded default on a fresh
+          install, or an admin-added source — so it contributes no skills, and
+          anything that assigns library skills by name assigns none of them.
+
+        A disabled source owes nothing: it is out of the listing either way.
         """
-        return bool(
-            src.enabled
-            and not src.last_commit_sha
-            and clone is not None
-            and (clone.path / ".git").exists()
-        )
+        return bool(src.enabled and not src.last_commit_sha)
 
     def sources_behind(self) -> List[str]:
-        """Ids of enabled sources whose checkout is behind their row (#5017)."""
-        clones = {c.source_id: c for c in self._clones(enabled_only=True)}
+        """Ids of enabled sources that owe a sync to their row's target (#5017)."""
         return [
             src.id for src in db.list_skill_sources(enabled_only=True)
-            if self._checkout_behind(src, clones.get(src.id))
+            if self._checkout_behind(src)
         ]
 
     def get_library_status(self) -> Dict[str, Any]:
@@ -1519,9 +1518,11 @@ class SkillService:
             clone = clones.get(src.id)
             cloned = bool(clone and (clone.path / ".git").exists())
             # #5017: `never` beside a ref that looks current hid a checkout
-            # still on the previous target. `failed` stays as it is — the
-            # error is the more useful thing to show — with the flag beside it.
-            sync_pending = self._checkout_behind(src, clone)
+            # still on the previous target, and on a fresh install a library
+            # with no skills that nothing was going to sync. `failed` stays as
+            # it is — the error is the more useful thing to show — with the
+            # flag beside it (the start-up retry is still trying).
+            sync_pending = self._checkout_behind(src)
             sync_status = src.last_sync_status
             if sync_pending and sync_status in (None, "never"):
                 sync_status = "pending"

@@ -405,13 +405,48 @@ class TestStatusSaysBehind:
         assert entry["sync_pending"] is False
         assert entry["last_sync_status"] == "success"
 
-    def test_a_never_cloned_source_still_reads_never(self, db_path, pin, service, upstream):
-        """Nothing on disk to be stale: `never` is the truth there."""
+    def test_a_never_cloned_source_reads_pending_not_never(self, db_path, pin, service, upstream):
+        """A fresh install's seeded source: nothing on disk, nothing synced, and
+        the library lists no skills — that is a sync owed, not a resting state
+        (the 2026-12-06 comment on #5017)."""
         sid = _seed(db_path, "v0.5.0", f"file://{upstream}")
 
         entry, _ = self._entry(service, sid)
-        assert entry["sync_pending"] is False
-        assert entry["last_sync_status"] == "never"
+        assert entry["cloned"] is False
+        assert entry["sync_pending"] is True
+        assert entry["last_sync_status"] == "pending"
+
+
+# =============================================================================
+# The fresh-install half — a source never synced is owed its first sync
+# =============================================================================
+
+class TestNeverSyncedSourceIsBehind:
+    def test_the_seeded_default_on_a_fresh_install_is_behind(
+        self, db_path, service, upstream
+    ):
+        sid = _seed(db_path, "v0.5.0", f"file://{upstream}")
+        assert not (service.library_root / sid).exists()
+
+        assert service.sources_behind() == [sid]
+
+    def test_an_admin_added_source_never_synced_is_behind(
+        self, ops, service, upstream, installed_on_old_pin
+    ):
+        added = ops.create_source(
+            name="custom", url=f"file://{upstream}", ref="main", ref_type="branch",
+        )
+
+        assert service.sources_behind() == [added.id]
+
+    def test_a_disabled_source_is_not_behind(self, db_path, service, upstream):
+        sid = _seed(db_path, "v0.5.0", f"file://{upstream}")
+        conn = sqlite3.connect(db_path)
+        conn.execute("UPDATE skill_sources SET enabled = 0 WHERE id = ?", (sid,))
+        conn.commit()
+        conn.close()
+
+        assert service.sources_behind() == []
 
 
 # =============================================================================
