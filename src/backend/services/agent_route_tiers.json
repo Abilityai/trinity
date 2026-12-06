@@ -690,6 +690,11 @@
   "reason": "ent#875 ruling: stays open to share holders",
   "tier": "accessor"
  },
+ "agents.py::update_local_agent": {
+  "method": "POST",
+  "path": "/api/agents/{agent_name}/update-local",
+  "tier": "owner"
+ },
  "analytics.py::get_agent_analytics": {
   "method": "GET",
   "path": "/api/agents/{name}/analytics",

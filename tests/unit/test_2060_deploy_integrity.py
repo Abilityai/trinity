@@ -1102,7 +1102,12 @@ def test_security_validation_stays_pre_extraction_in_source_order():
 def test_post_extract_verification_precedes_version_side_effects():
     src = Path(deploy_mod.__file__).read_text()
     body = src.split("async def deploy_local_agent_logic", 1)[1]
-    assert body.index("_verify_manifest(") < body.index("get_next_version_name(")
+    # The post-extract band lives in _unpack_verified_archive (shared with
+    # update-local); it must run before the first versioning side effect and
+    # must itself verify the manifest.
+    assert body.index("_unpack_verified_archive(") < body.index("get_next_version_name(")
+    helper = src.split("def _unpack_verified_archive", 1)[1].split("\ndef ", 1)[0]
+    assert "_verify_manifest(" in helper
 
 
 def test_post_copy_verification_precedes_credentials_merge():

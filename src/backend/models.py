@@ -1758,6 +1758,29 @@ class DeployLocalRequest(BaseModel):
 MAX_DEPLOY_CREDENTIALS = 100
 
 
+class UpdateLocalRequest(BaseModel):
+    """Update an existing local agent in place from an archive (update-local)."""
+    archive: str  # Base64-encoded tar.gz of the agent directory
+    # Refused when set: an update keeps the agent's credentials (400
+    # CREDENTIALS_NOT_ACCEPTED). Declared so the refusal is explicit, not a 422.
+    credentials: Optional[Dict[str, str]] = None
+    require_manifest: Optional[bool] = False
+
+
+class UpdateLocalResponse(BaseModel):
+    """Result of an in-place update from an archive."""
+    status: str
+    agent_name: str
+    template: Optional[str] = None
+    restarted: bool = False
+    files_written: int = 0
+    files_removed: List[str] = []
+    files_ignored: List[str] = []   # top-level credential/platform entries in the archive, not applied
+    verified: bool = False
+    files_expected: Optional[int] = None
+    warnings: List[str] = []
+
+
 class DeployLocalResponse(BaseModel):
     """Response from local agent deployment."""
     status: str  # "success" or "error"

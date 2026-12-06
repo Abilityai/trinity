@@ -27,6 +27,7 @@ from models import (
     SubscriptionPressureResponse,
     CircuitBreakerConfigUpdate,
     DeployLocalRequest,
+    UpdateLocalRequest,
     ExecutionResultEnvelope,
     HeartbeatPayload,
     AgentLabelUpdate,
@@ -67,6 +68,7 @@ from services.agent_service import (
     create_agent_internal as _create_agent_internal,
     # Deploy
     deploy_local_agent_logic,
+    update_local_agent_logic,
     # Terminal
     TerminalSessionManager,
     # Queue
@@ -768,6 +770,49 @@ async def deploy_local_agent(
     if idem is not None:
         new_version = result.versioning.new_version if result.versioning else None
         idempotency_service.complete(idem, new_version, jsonable_encoder(result))
+    return result
+
+
+@router.post(
+    "/{agent_name}/update-local",
+    dependencies=[Depends(require_person), Depends(capability_fence("agents.manage"))],
+)
+async def update_local_agent(
+    agent_name: OwnedAgentByName,
+    body: UpdateLocalRequest,
+    request: Request,
+    current_user: User = Depends(require_role("creator")),
+):
+    """Update an agent deployed from a local archive IN PLACE: replace its
+    template-managed files from a new archive and restart it.
+
+    Unlike deploy-local, the agent keeps its name, so everything the platform
+    keys by name stays: permissions, schedules, subscriptions, autonomy,
+    credentials, shared folders, channel bindings. Owner tier
+    (OwnedAgentByName: the agent's owner or an admin) and a person only
+    (require_person): replacing an agent's instructions and code is a
+    person's action, never an agent key's.
+    """
+    # trinity-enterprise#591: an upload is never on the allowlist.
+    await template_source_policy.enforce(request, current_user, upload=True)
+    result = await update_local_agent_logic(agent_name, body, current_user)
+    await platform_audit_service.log(
+        event_type=AuditEventType.AGENT_LIFECYCLE,
+        event_action="update_from_archive",
+        source="api",
+        actor_user=current_user,
+        actor_ip=request.client.host if request.client else None,
+        target_type="agent",
+        target_id=agent_name,
+        endpoint=request.scope["path"],
+        details={
+            "template": result.template,
+            "files_written": result.files_written,
+            "files_removed": len(result.files_removed),
+            "restarted": result.restarted,
+            "verified": result.verified,
+        },
+    )
     return result
 
 
