@@ -97,9 +97,9 @@ case "$1" in
         fi
         echo "Success." >&2; exit 0
       fi
-      if [ -n "${GO_HOME_S:-}" ] && awk -v s="$start" -v n="$(date +%s.%N)" -v l="$GO_HOME_S" 'BEGIN{exit !(n-s>=l)}'; then
+      if [ -n "${GO_HOME_S:-}" ] && [ ! -f "$TS/went-home" ] && awk -v s="$start" -v n="$(date +%s.%N)" -v l="$GO_HOME_S" 'BEGIN{exit !(n-s>=l)}'; then
         [ -z "${PRE_NETMAP_S:-}" ] || awk -v n="$(date +%s.%N)" -v l="$PRE_NETMAP_S" 'BEGIN{printf "%.3f\n", n+l}' > "$TS/netmap-at"
-        echo ours > "$TS/current"; rm -f "$TS/authurl"
+        echo ours > "$TS/current"; rm -f "$TS/authurl"; touch "$TS/went-home"
       fi
       /bin/sleep 0.1
     done ;;
@@ -204,7 +204,7 @@ def test_a_host_put_back_home_before_its_netmap_is_not_named_a_same_network_sign
     """Second read of #5016: identity() read the moment the profile is home, before tailscaled has a netmap, is
     UserID 0 and no tags — not the host's own — so a host nobody signed in on was named "same network" with
     tags_lost. The wait now follows the netmap (or the login's "Success.") before comparing who the node is."""
-    h = host_of(TAILNET_LOGIN_WAIT_S=60, GO_HOME_S=1, PRE_NETMAP_S=2)
+    h = host_of(TAILNET_LOGIN_WAIT_S=60, GO_HOME_S=1, PRE_NETMAP_S=2, TAILNET_NETMAP_WAIT_S=10)
     _walk_to_link(h)
     s = h.poll_until(lambda s: s["state"] != "waiting", 20)
     err = h.finish()
