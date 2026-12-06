@@ -360,7 +360,9 @@ async def _call(loaded: LoadedAddon, method: str, path: str, actor: str,
             raise AddonError(422, f"the add-on refused it: {reason}")
         if status == 409:
             raise AddonError(409, f"the add-on refused it: {reason}")
-        raise AddonError(502, f"the add-on failed: {reason}")
+        # #4284: an upstream 5xx body is never relayed; the reason goes to the log.
+        logger.warning("add-on %s answered %s: %s", loaded.manifest.id, status, reason[:300])
+        raise AddonError(502, f"the add-on failed (status {status}) — details in backend logs")
     return status, data
 
 
