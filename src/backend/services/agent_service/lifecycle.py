@@ -738,6 +738,17 @@ async def start_agent_internal(agent_name: str, *, allow_key_mint: bool = True) 
             e,
         )
 
+    # ADDON-002 §d: `agent.started` for subscribed add-ons. Queues only; never raises.
+    try:
+        from services import addon_events
+        addon_events.publish("agent.started", {
+            "agent_name": agent_name,
+            "recreated": bool(needs_recreation),
+            "recreate_reason": recreate_reason if needs_recreation else None,
+        })
+    except Exception as e:  # noqa: BLE001
+        logger.debug("[ADDON-002] agent.started not queued for %s: %s", agent_name, e)
+
     return {
         "message": f"Agent {agent_name} started",
         "credentials_injection": credentials_status,

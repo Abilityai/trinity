@@ -17,9 +17,9 @@ from models import ADDON_EVENT_TYPES, ADDON_HOOK_SITES
 
 # event type -> wired in this build
 EVENT_TYPES: Dict[str, bool] = {
-    "audit.recorded": False,
-    "agent.started": False,
-    "execution.finished": False,
+    "audit.recorded": True,      # PlatformAuditService.log, after the row is written
+    "agent.started": True,       # end of lifecycle.start_agent_internal
+    "execution.finished": True,  # event_dispatch_service._terminal_side_effects
     "ask.created": False,
     "attention.raised": False,
 }

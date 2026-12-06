@@ -7239,6 +7239,16 @@ class AddonManifest(BaseModel):
             used = [f for f in ADDON_V2_FIELDS if f in self.model_fields_set]
             if used:
                 raise ValueError(f"{', '.join(used)}: needs manifest_version 2")
+        # Events are signed and inbound calls are authenticated with keys derived
+        # from the token file, so those capabilities cannot work without one.
+        needs_token = [n for n, on in (
+            ("events", self.events is not None),
+            ("reports", self.reports is not None and self.reports.publish),
+            ("platform", bool(self.platform)),
+        ) if on]
+        if needs_token and not self.token_file:
+            raise ValueError(f"{', '.join(needs_token)}: needs a token_file (events are signed and "
+                             "inbound calls are authenticated with keys derived from it)")
         return self
 
     @model_validator(mode="after")

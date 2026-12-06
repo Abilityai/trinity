@@ -429,10 +429,10 @@ class TestInboundIdentity:
         assert kw["source"] == "addon"
 
     def test_an_addon_without_a_token_file_has_no_identity(self, inbound_api, addons_dir, svc, st):
-        m = _v2()
-        m.pop("token_file")
+        m = {k: v for k, v in _v2().items()
+             if k not in ("token_file", "events", "reports", "platform", "policy_hooks", "agent_tools")}
         _put(addons_dir, "guard.json", m)
-        st.set_state(_loaded(svc, "guard"), enabled=True, actor="alice")
+        assert st.state_of(_loaded(svc, "guard"))[0] == "enabled"
         r = inbound_api("GET", "/api/addon-api/v1/whoami", key=inbound_api.key)
         assert r.status_code == 401
 
