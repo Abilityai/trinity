@@ -10840,6 +10840,17 @@
         "api"
       ],
       "description": "trinity-enterprise#1512 follow-ups: PUT /run-limits writes one CONFIGURATION/run_limits audit row (set, previous, raised), none when refused; a Settings › Guardrails save that echoes every stored key keeps unchanged declared run limits declared, so only a changed or cleared limit reads set_by_hand. Real router over the real DB (db_harness)."
+    },
+    {
+      "file": "unit/test_system_external_permissions.py",
+      "feature": "system manifest permissions.external",
+      "added": "2026-12-05",
+      "categories": [
+        "backend",
+        "systems",
+        "security"
+      ],
+      "description": "A manifest's permissions.external declares edges from a member to agents outside the manifest. Parse refuses a wrong shape by name and collapses duplicates; validate refuses an unknown or declared-only source, an invalid target name and a target that is a member (under either naming). Authority mirrors POST /api/agents/{a}/permissions/{t}: a person (an agent key is refused), a manageable source, a target that exists and the caller may access, with one uniform text for absent and inaccessible targets. Apply: a dry run shows external_permission_missing and writes nothing; a real run writes and audits permission_grant (via system_manifest) and a re-run is unchanged; a created member gets its edge; nothing undeclared is removed or reported; a failed target read is retryable. Deploy: the dry run shows the edges and refusals (invalid), a refused edge is a 403 before any create, edges are written after the matrix so preset none does not clear them."
     }
   ]
 }
