@@ -31,7 +31,8 @@ export const useAddonsStore = defineStore('addons', {
   getters: {
     hasAny: (s) => s.addons.length > 0 || s.errors.length > 0,
     byId: (s) => (id) => s.addons.find((a) => a.id === id) || null,
-    navAddons: (s) => s.addons.filter((a) => a.nav),
+    // ADDON-002: only an enabled add-on gets pages (a v1 summary has no state).
+    navAddons: (s) => s.addons.filter((a) => a.nav && (!a.state || a.state === 'enabled')),
   },
 
   actions: {
@@ -50,6 +51,35 @@ export const useAddonsStore = defineStore('addons', {
 
     reset() {
       this.$reset()
+    },
+
+    _replace(summary) {
+      const i = this.addons.findIndex((a) => a.id === summary?.id)
+      if (i >= 0) this.addons.splice(i, 1, summary)
+    },
+
+    /** ADDON-002: enable (approve) or disable. Resolves the new summary or throws with the detail. */
+    async setAddonState(addonId, enabled, hookFailureModes = null) {
+      try {
+        const body = hookFailureModes ? { enabled, hook_failure_modes: hookFailureModes } : { enabled }
+        const r = await api.put(`/api/addons/${encodeURIComponent(addonId)}/state`, body)
+        this._replace(r.data)
+        return r.data
+      } catch (e) {
+        throw new Error(detailOf(e))
+      }
+    },
+
+    /** ADDON-002: re-read health now; the last good value stays on failure. */
+    async refreshHealth(addonId) {
+      try {
+        const r = await api.get(`/api/addons/${encodeURIComponent(addonId)}/health`)
+        const a = this.addons.find((x) => x.id === addonId)
+        if (a) this._replace({ ...a, health: r.data })
+        return r.data
+      } catch (e) {
+        throw new Error(detailOf(e))
+      }
     },
 
     panelState(addonId, panelId) {

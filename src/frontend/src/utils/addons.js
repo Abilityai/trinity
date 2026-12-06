@@ -110,10 +110,92 @@ export function changedValues(fields, values = {}, draft = {}) {
 export function addonNavLinks(addons = [], path = '/') {
   return (Array.isArray(addons) ? addons : [])
     .filter((a) => a && a.nav && a.nav.label && /^[a-z][a-z0-9-]{1,31}$/.test(a.id))
+    .filter((a) => !a.state || a.state === 'enabled')
     .map((a) => ({
       id: `addon:${a.id}`,
       label: a.nav.label,
       to: `/addons/${a.id}`,
       active: path === `/addons/${a.id}`,
     }))
+}
+
+
+// --- ADDON-002: state, capabilities, hooks ---------------------------------
+
+/** One badge per state (a badge answers one question). */
+export function addonStateBadge(state) {
+  switch (state) {
+    case 'enabled': return { label: 'Enabled', variant: 'success' }
+    case 'disabled': return { label: 'Disabled', variant: 'neutral' }
+    case 'pending_approval': return { label: 'Needs approval', variant: 'warning' }
+    case 'approval_stale': return { label: 'Re-approval needed', variant: 'warning' }
+    case 'incompatible': return { label: 'Incompatible', variant: 'danger' }
+    default: return { label: 'Enabled', variant: 'success' } // a v1 summary carries no state
+  }
+}
+
+export function addonHealthBadge(health) {
+  if (!health) return null
+  switch (health.status) {
+    case 'ok': return { label: 'Healthy', variant: 'success' }
+    case 'degraded': return { label: 'Degraded', variant: 'warning' }
+    case 'down': return { label: 'Down', variant: 'danger' }
+    default: return null
+  }
+}
+
+export function isAddonEnabled(addon) {
+  return !addon?.state || addon.state === 'enabled'
+}
+
+/** Whether the admin control should read "Approve" rather than "Enable". */
+export function needsApproval(addon) {
+  return addon?.state === 'pending_approval' || addon?.state === 'approval_stale'
+}
+
+const EVENT_WORDS = {
+  'audit.recorded': 'every audit log entry',
+  'agent.started': 'agent starts',
+  'execution.finished': 'finished executions',
+  'ask.created': 'new asks',
+  'attention.raised': 'attention events',
+}
+
+const SITE_WORDS = {
+  'agent.start': 'starting an agent',
+  'channel.outbound': 'sending an outbound channel message',
+  'execution.dispatch': 'dispatching a task',
+  'credentials.inject': 'injecting credentials',
+}
+
+export function siteLabel(site) {
+  return SITE_WORDS[site] || site
+}
+
+/** What granting this add-on lets it do, in plain words — shown before approval. */
+export function capabilityLines(addon) {
+  const out = []
+  const ev = addon?.events?.types || []
+  if (ev.length) out.push(`Receives ${ev.map((e) => EVENT_WORDS[e.type] || e.type).join(', ')} (signed, asynchronous).`)
+  for (const h of addon?.policy_hooks || []) {
+    out.push(`Can refuse ${siteLabel(h.site)}; if it does not answer within ${h.timeout_ms} ms, the action is ${h.effective_failure_mode === 'fail_open' ? 'allowed' : 'refused'}.`)
+  }
+  const tools = addon?.agent_tools || []
+  if (tools.length) out.push(`Offers ${tools.length} tool${tools.length === 1 ? '' : 's'} to agents: ${tools.map((t) => t.name).join(', ')}.`)
+  const scopes = addon?.capabilities || []
+  if (scopes.includes('reports')) out.push('Publishes reports onto agents.')
+  if (scopes.includes('platform')) out.push('Can trigger an emergency stop: pauses schedules and stops every non-system agent.')
+  return out
+}
+
+/** Rows for the hook table; a fail-open security hook is flagged. */
+export function hookRows(addon) {
+  return (addon?.policy_hooks || []).map((h) => ({
+    site: h.site,
+    label: siteLabel(h.site),
+    timeoutMs: h.timeout_ms,
+    mode: h.effective_failure_mode,
+    risky: h.security && h.effective_failure_mode === 'fail_open',
+    wired: !!h.wired,
+  }))
 }
