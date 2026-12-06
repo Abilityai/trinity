@@ -1136,7 +1136,8 @@ async def trusted_header_sso_login(request: Request):
     if not config.enabled:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
 
-    if not is_setup_completed():
+    # Every db read and write below runs in a thread (#4674).
+    if not await asyncio.to_thread(is_setup_completed):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="setup_required"
@@ -1149,13 +1150,13 @@ async def trusted_header_sso_login(request: Request):
         await _sso_login_refused(request, client_ip, refusal)
 
     peer = trusted_header_auth.socket_peer(request)
-    if not _email_allow_listed(email):
+    if not await asyncio.to_thread(_email_allow_listed, email):
         await _sso_login_refused(request, client_ip, trusted_header_auth.TrustedHeaderRefused(
             trusted_header_auth.REASON_NOT_ALLOW_LISTED, email=email, peer=peer))
 
     try:
-        existing = db.get_user_by_email(email)
-        allow_listed_role = db.get_whitelist_default_role(email) or "user"
+        existing = await asyncio.to_thread(db.get_user_by_email, email)
+        allow_listed_role = await asyncio.to_thread(db.get_whitelist_default_role, email) or "user"
     except Exception as e:
         logger.error("Account lookup failed during SSO sign-in (%s) — refusing", type(e).__name__)
         await _sso_login_refused(request, client_ip, trusted_header_auth.TrustedHeaderRefused(
@@ -1172,7 +1173,7 @@ async def trusted_header_sso_login(request: Request):
     if existing:
         target = trusted_header_auth.role_upgrade(existing.get("role"), allow_listed_role)
         if target:
-            updated = db.update_user_role(existing["username"], target)
+            updated = await asyncio.to_thread(db.update_user_role, existing["username"], target)
             if updated:
                 live_connections.notify_account_changed(updated["username"])
                 await platform_audit_service.log(
