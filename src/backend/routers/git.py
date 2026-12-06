@@ -43,6 +43,7 @@ from dependencies import (
     OwnedAgentByName,
 )
 from services import git_service
+from utils import git_host_settings
 from services.platform_audit_service import platform_audit_service, AuditEventType
 from utils.log_masking import masked_traceback
 
@@ -104,6 +105,20 @@ async def _audit_git(
     )
 
 
+def _stored_base_url(git_config) -> Optional[str]:
+    value = getattr(git_config, "git_base_url", None)
+    return value if isinstance(value, str) else None
+
+
+def _agent_provider(git_config) -> str:
+    """Which host the agent's repository is on, for the UI's host mark and
+    wording: ``github`` | ``gitlab``. No binding yet = the platform host,
+    where Initialize would put it (the rule ``get_provider_for_agent`` uses)."""
+    if git_config is None:
+        return git_host_settings.provider()
+    return git_host_settings.agent_provider(_stored_base_url(git_config))
+
+
 @router.get("/{agent_name}/git/status")
 async def get_git_status(
     agent_name: AuthorizedAgentByName,
@@ -122,6 +137,7 @@ async def get_git_status(
     """
     # Get database config
     git_config = git_service.get_agent_git_config(agent_name)
+    provider = _agent_provider(git_config)
 
     # Get live status from agent
     status = await git_service.get_git_status(agent_name)
@@ -132,6 +148,7 @@ async def get_git_status(
             return {
                 "git_enabled": True,
                 "agent_running": False,
+                "provider": provider,
                 "message": "Agent must be running to get git status",
                 "config": {
                     "github_repo": git_config.github_repo,
@@ -142,8 +159,12 @@ async def get_git_status(
             }
         return {
             "git_enabled": False,
+            # Where Initialize would put the repository: the platform host.
+            "provider": provider,
             "message": "Git sync not enabled for this agent"
         }
+
+    status["provider"] = provider
 
     # Merge with database info
     if git_config:
@@ -474,6 +495,7 @@ async def get_git_config(
         "working_branch": config.working_branch,
         "source_branch": config.source_branch,
         "source_mode": config.source_mode,
+        "provider": _agent_provider(config),
         "instance_id": config.instance_id,
         "created_at": config.created_at.isoformat(),
         "last_sync_at": config.last_sync_at.isoformat() if config.last_sync_at else None,
@@ -512,7 +534,9 @@ async def initialize_github_sync(
       is INTERACTIVE (`bind-to-own-repo`).
     """
     from services.docker_service import get_agent_container
-    from services.github_service import GitHubService, GitHubError
+    from services.github_service import GitHubError
+    from services import git_providers
+    from utils import git_host_settings
 
     # Check if agent exists and is running
     container = get_agent_container(agent_name)
@@ -537,28 +561,58 @@ async def initialize_github_sync(
             print(f"Warning: Found orphaned git config for {agent_name}. Cleaning up and allowing re-initialization.")
             db.delete_git_config(agent_name)
 
-    # Get GitHub PAT: per-agent PAT first, then platform PAT (DB then env var)
-    github_pat = get_github_pat_for_agent(agent_name)
+    # §11.22: the platform provider. On GitLab the owner may be a nested group
+    # path (`group/sub/team`), so the full path is validated as one value.
+    gitlab = git_host_settings.is_gitlab()
+
+    # Get GitHub PAT: per-agent PAT first, then platform PAT (DB then env var).
+    # On a GitLab platform the repository goes to the platform host, so the
+    # platform tier is the GitLab token (`gitlab_pat`), §11.22.
+    if gitlab:
+        from services.settings_service import get_platform_git_token
+
+        github_pat = db.get_agent_github_pat(agent_name) or get_platform_git_token()
+    else:
+        github_pat = get_github_pat_for_agent(agent_name)
     if not github_pat:
         raise HTTPException(
             status_code=400,
-            detail="GitHub Personal Access Token not configured. Set a per-agent PAT or configure the platform PAT in Settings."
+            detail=(
+                "GitLab token not configured. Set a per-agent token or the platform "
+                "GitLab token in Settings → Integrations."
+                if gitlab else
+                "GitHub Personal Access Token not configured. Set a per-agent PAT or configure the platform PAT in Settings."
+            ),
         )
 
     repo_full_name = f"{body.repo_owner}/{body.repo_name}"
+    if gitlab and not git_host_settings.is_valid_repo_path(repo_full_name):
+        raise HTTPException(
+            status_code=400,
+            detail=f"'{repo_full_name}' is not a GitLab group/project path.",
+        )
 
     try:
-        gh = GitHubService(github_pat)
+        provider = git_providers.get_provider(github_pat)
 
         # Step 1: Check repository existence and handle create_repo flag
-        repo_info = await gh.check_repo_exists(body.repo_owner, body.repo_name)
+        repo_info = await provider.check_repo(repo_full_name)
 
         if body.create_repo:
             # Create repository if it doesn't exist
             if not repo_info.exists:
-                create_result = await gh.create_repository(
-                    owner=body.repo_owner,
-                    name=body.repo_name,
+                if not git_host_settings.allow_repo_create():
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(
+                            f"Repository '{repo_full_name}' does not exist and repository "
+                            "creation is disabled on this platform "
+                            "(TRINITY_GIT_ALLOW_REPO_CREATE=false). Create it first, "
+                            "then initialize with create_repo=false."
+                        ),
+                    )
+                create_result = await provider.create_repo(
+                    repo_full_name,
                     private=body.private,
                     description=body.description
                 )
@@ -574,6 +628,25 @@ async def initialize_github_sync(
                     status_code=400,
                     detail=f"Repository '{repo_full_name}' does not exist. Set create_repo=true to create it, or use an existing repository."
                 )
+        # GitLab reports the token's own access level; GitHub's role field is
+        # not what a fine-grained token was granted (#2107), so it is None there.
+        if repo_info.exists and repo_info.can_push is False:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"The token cannot push to '{repo_full_name}': it needs at least "
+                    "the Developer role (access level 30) on the project or its group."
+                ),
+            )
+
+        # §11.22: only a GitLab platform passes the host and default branch on;
+        # a GitHub install makes exactly the calls it made before.
+        base_kwargs = {"git_base_url": git_host_settings.platform_base_url()} if gitlab else {}
+        init_kwargs = {}
+        if gitlab:
+            init_kwargs["base_url"] = git_host_settings.platform_base_url()
+        if git_host_settings.never_push_default_branch():
+            init_kwargs["default_branch"] = repo_info.default_branch or "main"
 
         # Step 2: Reserve the working branch BEFORE touching the container.
         # S7 Layer 0 (#382): goes through the single-entry helper so the
@@ -583,6 +656,7 @@ async def initialize_github_sync(
         instance_id, reserved_branch = await git_service.reserve_and_generate_instance_id(
             agent_name=agent_name,
             github_repo=repo_full_name,
+            **base_kwargs,
         )
 
         try:
@@ -595,6 +669,7 @@ async def initialize_github_sync(
                 github_pat=github_pat,
                 create_working_branch=False,
                 working_branch=reserved_branch,
+                **init_kwargs,
             )
 
             if not init_result.success:
@@ -655,7 +730,7 @@ async def initialize_github_sync(
             "github_repo": repo_full_name,
             "working_branch": reserved_branch,
             "instance_id": instance_id,
-            "repo_url": f"https://github.com/{repo_full_name}"
+            "repo_url": repo_info.web_url or f"{git_host_settings.platform_base_url()}/{repo_full_name}"
         }
 
     except HTTPException:
@@ -731,20 +806,28 @@ async def set_agent_github_pat(
     Body:
     - pat: GitHub Personal Access Token
     """
-    from services.github_service import GitHubService, GitHubError
+    from services.github_service import GitHubError
+    from services import git_providers
 
     pat = body.pat.strip()
     if not pat:
         raise HTTPException(status_code=400, detail="PAT cannot be empty")
 
-    # Validate PAT against GitHub API
+    # Validate the PAT against the API of the host the agent's repo is on
+    # (§11.22): GitHub for a github.com repo, GitLab for a GitLab one.
     try:
-        gh = GitHubService(pat)
-        is_valid, username = await gh.validate_token()
+        provider = git_providers.get_provider_for_agent(pat, agent_name)
+        is_valid, username = await provider.validate_token()
         if not is_valid:
             raise HTTPException(
                 status_code=400,
-                detail="Invalid GitHub PAT. Token was rejected by GitHub API."
+                detail=(
+                    "Invalid GitHub PAT. Token was rejected by GitHub API."
+                    if provider.name == "github" else
+                    "Invalid GitLab token. GitLab rejected it on GET /api/v4/user "
+                    "(it needs the read_api scope as well as read_repository and "
+                    "write_repository)."
+                )
             )
     except GitHubError as e:
         raise HTTPException(status_code=400, detail=f"GitHub API error: {str(e)}")
@@ -1205,7 +1288,9 @@ async def bind_agent_to_own_repo(
         created_repo=outcome.created_repo,
         reused_existing=outcome.reused_existing,
         recreated=outcome.recreated,
-        repo_url=f"https://github.com/{outcome.github_repo}",
+        # A bind always lands on the platform host (GitLab binds record it).
+        repo_url=f"{git_host_settings.platform_base_url()}/{outcome.github_repo}",
+        provider=git_host_settings.provider(),
         message=(
             f"This agent is now bound to {outcome.github_repo}. Its workspace "
             f"history was pushed to the '{outcome.default_branch}' branch, and "
@@ -1247,6 +1332,9 @@ async def get_bind_to_own_repo_status(agent_name: AuthorizedAgentByName):
         "agent_name": agent_name,
         "bound": True,
         "github_repo": configured,
+        "provider": _agent_provider(config),
+        "repo_url": git_host_settings.agent_repo_web_url(
+            configured, _stored_base_url(config)) if configured else None,
         "container_origin": observed,
         "branch": state.branch,
         "has_agent_pat": db.has_agent_github_pat(agent_name),
@@ -1301,6 +1389,23 @@ async def get_git_token(agent_name: str, current_user: User = Depends(get_curren
         {"token": token, "expires_at": expires_at},
         headers={"Cache-Control": "no-store"},
     )
+
+
+@router.get(
+    "/{agent_name}/git/bind-to-own-repo/destination-shape",
+    dependencies=[Depends(require_interactive)],
+)
+async def get_bind_destination_shape(agent_name: OwnedAgentByName):
+    """The destination shape a bind on this platform accepts (§11.22).
+
+    The bind form pre-validates the destination before a token is sent; it
+    reads the rule from here instead of carrying its own copy, so a GitLab
+    platform's nested group paths pass the form exactly when the bind accepts
+    them. Read-only, and gated like the bind it serves: owner-only
+    (OwnedAgentByName; only the owner can bind) and INTERACTIVE (only a
+    signed-in session fills in that form).
+    """
+    return {"agent_name": agent_name, **git_host_settings.destination_shape()}
 
 
 # ============================================================================

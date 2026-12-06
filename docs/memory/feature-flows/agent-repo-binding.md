@@ -47,7 +47,7 @@ code than special-casing the already-writable state.
 |---|---|
 | UI | `src/frontend/src/components/BindRepoPanel.vue`, mounted by `GitPanel.vue` |
 | Store | `src/frontend/src/stores/agents.js` → `bindAgentToOwnRepo` / `getBindToOwnRepoStatus` |
-| Router | `src/backend/routers/git.py` → `POST /{name}/git/bind-to-own-repo`, `GET .../status`, `_bind_locks` |
+| Router | `src/backend/routers/git.py` → `POST /{name}/git/bind-to-own-repo`, `GET .../status`, `GET .../destination-shape` (the form's pre-validation rule, §11.22), `_bind_locks` |
 | Service | `src/backend/services/agent_service/repo_binding.py` (orchestration) |
 | Shared | `src/backend/services/agent_service/fork_to_own.py` → `inspect_or_create_destination_repo`, `validate_destination_pat` |
 | Container | `src/backend/services/git_service.py` → `rebind_origin_and_push`, `inspect_container_git` |

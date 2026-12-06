@@ -1,6 +1,79 @@
 {
   "test_files": [
     {
+      "file": "unit/test_git_provider_field.py",
+      "feature": "GitLab git provider: provider field for the UI host mark",
+      "added": "2026-12-05",
+      "categories": [
+        "git",
+        "gitlab",
+        "frontend"
+      ],
+      "description": "requirements/github.md §11.22. git status (every branch), git config, bind response and bind-status carry provider (github | gitlab) and the fleet list carries git_provider, decided by git_host_settings.provider_for_base, the same rule git_providers.get_provider_for_base routes API calls by; an unbound agent reads the platform provider; a GitHub install reads github everywhere; the bind response repo_url is on the platform host."
+    },
+    {
+      "file": "unit/test_gitlab_provider.py",
+      "feature": "GitLab git provider: settings leaf and REST client",
+      "added": "2026-12-05",
+      "categories": [
+        "git",
+        "gitlab"
+      ],
+      "description": "requirements/github.md §11.22. git_host_settings: unset is GitHub exactly as before, an empty value is unset, provider inferred from gitlab.com / gitlab.* hosts, a GitHub-compatible self-hosted host stays GitHub, explicit TRINITY_GIT_PROVIDER wins, explicit gitlab without a base means gitlab.com, templates and the GitHub API stay on GitHub on a GitLab platform, never-push-default-branch defaults on for GitLab, allow-repo-create flag, NULL per-agent host is the template host, the nested repo-path rule. GitLabProvider against a mocked httpx transport: the full path is one URL-encoded segment, push needs access level 30 on project or group, 404 is absent, other statuses raise with status, network errors never echo httpx text, create resolves the namespace first and posts namespace_id, an unknown namespace is named and posts nothing, validate_token reads username, list_branches. Factory: GitHub adapter by default, GitLab with <base>/api/v4 on a GitLab platform."
+    },
+    {
+      "file": "unit/test_gitlab_git_sync.py",
+      "feature": "GitLab git sync: initialize, host pin, per-agent host",
+      "added": "2026-12-05",
+      "categories": [
+        "git",
+        "gitlab"
+      ],
+      "description": "requirements/github.md §11.22. Initialize without pushing the default branch: a remote default is the base of the working branch and only the working branch is pushed, an empty remote gets only the working branch and never --force, a failed working-branch push fails the init, GitHub default still pushes main. The first commit message survives the docker-py shlex split of the bash -c wrapper. A non-github.com host is pinned as root in /etc/trinity/git-base-url before the token sweep and a default GitHub install writes no pin; an unexpected pin value is refused. update_remote_pat repoints origin at the agent's own host; nested GitLab origin paths and base-URL path prefixes parse correctly; reserve records and probes a non-default host. Recreate env: GitHub unchanged, a GitHub-bound agent on a GitLab platform keeps github.com, a GitLab-bound agent gets its host even when the introduce-guard returns early. The real credential helper reads the pin before the env."
+    },
+    {
+      "file": "unit/test_gitlab_bind_and_init.py",
+      "feature": "GitLab git provider through the router, bind and token tiers",
+      "added": "2026-12-05",
+      "categories": [
+        "git",
+        "gitlab",
+        "security"
+      ],
+      "description": "requirements/github.md §11.22. POST /git/initialize on a GitLab platform: nested group path, provider lookup, push-permission gate before anything is reserved, creation switch, host and default branch handed on; the same handler on GitHub makes the old calls. Bind to an existing GitLab project: history accepted, the row's host moves in the CAS, the rebind push targets the platform host and keeps github.com for upstream, creation only when allowed. Token tiers: a GitHub install never reads the GitLab token or the git row for a token; the GitLab platform host uses gitlab_pat (the skills-library setting) and other hosts the GitHub PAT; a per-agent token wins; Initialize on GitLab uses the GitLab token; git_username_for gives oauth2 only on the GitLab host. Propagation: a GitHub PAT rotation skips GitLab-bound agents (skipped_other_git_host), a GitLab token save reaches only them, a GitHub install reaches every agent."
+    },
+    {
+      "file": "unit/test_gitlab_db_facade.py",
+      "feature": "GitLab git provider: git_base_url through the database facade",
+      "added": "2026-12-05",
+      "categories": [
+        "git",
+        "gitlab",
+        "database"
+      ],
+      "description": "requirements/github.md §11.22. DatabaseManager forwards git_base_url to create_git_config, rebind_git_config and restore_git_config_binding, and leaves the GitHub call shape unchanged when it is not passed; the db mixin accepts the keyword; an unbound agent's per-agent token is checked against the platform provider."
+    },
+    {
+      "file": "unit/test_git_provider_seam.py",
+      "feature": "git provider seam (GitHub)",
+      "added": "2026-12-05",
+      "categories": [
+        "git",
+        "github"
+      ],
+      "description": "requirements/github.md §11.22, first step: utils/git_host_settings answers what the scattered TRINITY_GIT_BASE_URL / TRINITY_GIT_API_BASE reads answered (an empty compose value reads as unset); git_providers.get_provider / get_provider_for_base / get_provider_for_agent return the GitHub adapter; the adapter makes exactly the GitHubService calls the router made (owner/name split, GitHubService looked up on its module so existing patches reach it, web_url None so the router keeps its github.com repo_url); GitProviderError subclasses GitHubError; the #2107 write probe moved to git_service/push_probe.py and keeps its package-level names."
+    },
+    {
+      "file": "unit/test_skills_gitlab_sources.py",
+      "feature": "skills library: gitlab.com sources",
+      "added": "2026-12-05",
+      "categories": [
+        "skills",
+        "security"
+      ],
+      "description": "Skills-library sources on gitlab.com. validate_skills_library_url admits exactly https://gitlab.com/<group>[/<subgroup>...]/<project>(.git) (scheme-less gitlab.com/... reads as https) and refuses lookalikes, subdomains, www., http, ports, embedded credentials (without echoing them), UI routes (/-/), traversal, empty segments, query/fragment and private resolution; TRINITY_SKILLS_GITLAB_GROUPS narrows by whole-segment, case-insensitive group prefix and never narrows GitHub. skills_library_host_kind classifies github/gitlab/None. SkillService._auth_pat_for sends the GitHub PAT only to github.com and the GitLab token only to gitlab.com, nothing to other hosts; _git_username_for gives oauth2 for GitLab; _clone_target strips stored userinfo when sending the GitLab token. git_auth_env keeps its default username and carries oauth2 for GitLab. SkillSourceClone.sync keeps the token out of argv and the URL, carries it only as http.extraHeader in the child env, masks it in returned errors, and clears auth after. gitlab_token_error refuses blank/short/long/whitespace/non-ASCII without echo. gitlab_pat is a SECRET_SETTING_KEYS member: the sink refuses a cleartext write, set_secret_setting stores an envelope under gitlab_pat_encrypted, a legacy row migrates on read, GITLAB_PAT is the env fallback, clear removes it, and rotate-credential-key.py covers gitlab_pat_encrypted."
+    },
+    {
       "file": "unit/test_ent1384_opencode_turn_scope.py",
       "feature": "abilityai/trinity-enterprise#1384",
       "added": "2026-11-26",

@@ -2262,11 +2262,13 @@ class DatabaseManager:
         instance_id: str,
         sync_paths=None,
         source_branch: str = "main",
-        source_mode: bool = False
+        source_mode: bool = False,
+        **kwargs,
     ):
+        # kwargs: optional git_base_url (§11.22); passed only for non-default hosts.
         return self._schedule_ops.create_git_config(
             agent_name, github_repo, working_branch, instance_id, sync_paths,
-            source_branch=source_branch, source_mode=source_mode
+            source_branch=source_branch, source_mode=source_mode, **kwargs
         )
 
     def get_git_config(self, agent_name: str):
@@ -2311,12 +2313,15 @@ class DatabaseManager:
         new_github_repo: str,
         expected_github_repo: str,
         source_branch: str,
+        **kwargs,
     ):
+        # kwargs: optional git_base_url (§11.22), moved in the same CAS.
         return self._schedule_ops.rebind_git_config(
             agent_name,
             new_github_repo=new_github_repo,
             expected_github_repo=expected_github_repo,
             source_branch=source_branch,
+            **kwargs,
         )
 
     def restore_git_config_binding(
@@ -2326,12 +2331,14 @@ class DatabaseManager:
         github_repo: str,
         source_branch: str,
         auto_sync_enabled: bool,
+        **kwargs,
     ):
         return self._schedule_ops.restore_git_config_binding(
             agent_name,
             github_repo=github_repo,
             source_branch=source_branch,
             auto_sync_enabled=auto_sync_enabled,
+            **kwargs,
         )
 
     def delete_git_config(self, agent_name: str):

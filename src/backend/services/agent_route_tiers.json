@@ -1056,6 +1056,11 @@
   "reason": "legacy",
   "tier": "accessor"
  },
+ "git.py::get_bind_destination_shape": {
+  "method": "GET",
+  "path": "/api/agents/{agent_name}/git/bind-to-own-repo/destination-shape",
+  "tier": "owner"
+ },
  "git.py::get_bind_to_own_repo_status": {
   "method": "GET",
   "path": "/api/agents/{agent_name}/git/bind-to-own-repo/status",

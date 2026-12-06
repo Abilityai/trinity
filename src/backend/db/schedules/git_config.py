@@ -21,6 +21,10 @@ from utils.helpers import utc_now_iso, parse_iso_timestamp
 # global so tests can monkeypatch it to exercise the multi-chunk path.
 _SQLITE_MAX_IN_VARS = 900
 
+# "Leave the column alone" for the optional `git_base_url` keyword below; None
+# is a real value (NULL = the template host, requirements/github.md §11.22).
+_UNSET = object()
+
 class ScheduleGitConfigMixin:
     """Git-config CRUD, sync flags, duplicate-binding audit."""
 
@@ -49,6 +53,8 @@ class ScheduleGitConfigMixin:
                 if "freeze_schedules_if_sync_failing" in row_keys else False,
             pull_sync_enabled=bool(row["pull_sync_enabled"])  # trinity-enterprise#703
                 if "pull_sync_enabled" in row_keys and row["pull_sync_enabled"] is not None else False,
+            # §11.22 per-agent git host; NULL (and pre-migration rows) = template host.
+            git_base_url=row["git_base_url"] if "git_base_url" in row_keys else None,
         )
 
     # =========================================================================
@@ -63,7 +69,8 @@ class ScheduleGitConfigMixin:
         instance_id: str,
         sync_paths: List[str] = None,
         source_branch: str = "main",
-        source_mode: bool = False
+        source_mode: bool = False,
+        git_base_url: Optional[str] = None,
     ) -> Optional[AgentGitConfig]:
         """Create git configuration for an agent.
 
@@ -75,6 +82,8 @@ class ScheduleGitConfigMixin:
             sync_paths: Paths to sync (default: memory/, outputs/, etc.)
             source_branch: Branch to pull updates from (default: "main")
             source_mode: If True, track source_branch directly without creating a working branch
+            git_base_url: The host the repository lives on when it is not the
+                template host (requirements/github.md §11.22); None otherwise.
         """
         config_id = self._generate_id()
         now = utc_now_iso()
@@ -94,6 +103,7 @@ class ScheduleGitConfigMixin:
                         created_at=now,
                         sync_enabled=1,
                         sync_paths=sync_paths_json,
+                        git_base_url=git_base_url,
                     )
                 )
 
@@ -107,7 +117,8 @@ class ScheduleGitConfigMixin:
                 source_mode=source_mode,
                 created_at=datetime.fromisoformat(now),
                 sync_enabled=True,
-                sync_paths=sync_paths_json
+                sync_paths=sync_paths_json,
+                git_base_url=git_base_url,
             )
         except IntegrityError:
             # Already exists
@@ -289,6 +300,7 @@ class ScheduleGitConfigMixin:
         new_github_repo: str,
         expected_github_repo: str,
         source_branch: str,
+        git_base_url=_UNSET,
     ) -> bool:
         """Compare-and-swap an agent's git binding onto a repo the user owns
         (trinity-enterprise#109).
@@ -322,8 +334,18 @@ class ScheduleGitConfigMixin:
         and move the row *into* ``idx_git_config_repo_branch_unique``) and
         ``working_branch`` (untouched for the same reason).
 
+        ``git_base_url`` (§11.22), when passed, moves the row's host in the same
+        statement, so the repo and the host it lives on cannot disagree.
+
         Returns True when exactly the intended row was updated.
         """
+        values = dict(
+            github_repo=new_github_repo,
+            source_branch=source_branch,
+            auto_sync_enabled=1,
+        )
+        if git_base_url is not _UNSET:
+            values["git_base_url"] = git_base_url
         with get_engine().begin() as conn:
             result = conn.execute(
                 update(agent_git_config)
@@ -333,11 +355,7 @@ class ScheduleGitConfigMixin:
                         agent_git_config.c.github_repo == expected_github_repo,
                     )
                 )
-                .values(
-                    github_repo=new_github_repo,
-                    source_branch=source_branch,
-                    auto_sync_enabled=1,
-                )
+                .values(**values)
             )
             return result.rowcount == 1
 
@@ -348,6 +366,7 @@ class ScheduleGitConfigMixin:
         github_repo: str,
         source_branch: str,
         auto_sync_enabled: bool,
+        git_base_url=_UNSET,
     ) -> bool:
         """Compensating UPDATE that puts a rebind's captured previous values back
         (trinity-enterprise#109).
@@ -365,15 +384,18 @@ class ScheduleGitConfigMixin:
         Unconditional by design: it runs only when the caller has already
         established it lost, and the values it writes are the ones it read.
         """
+        values = dict(
+            github_repo=github_repo,
+            source_branch=source_branch,
+            auto_sync_enabled=1 if auto_sync_enabled else 0,
+        )
+        if git_base_url is not _UNSET:
+            values["git_base_url"] = git_base_url
         with get_engine().begin() as conn:
             result = conn.execute(
                 update(agent_git_config)
                 .where(agent_git_config.c.agent_name == agent_name)
-                .values(
-                    github_repo=github_repo,
-                    source_branch=source_branch,
-                    auto_sync_enabled=1 if auto_sync_enabled else 0,
-                )
+                .values(**values)
             )
             return result.rowcount > 0
 
