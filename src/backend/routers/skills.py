@@ -1037,7 +1037,8 @@ async def update_skill_source(
             raise HTTPException(status_code=400, detail=f"Invalid repository URL: {e}")
 
     before = (
-        db.get_skill_source(source_id) if "url" in fields and not cred_kwargs else None
+        await asyncio.to_thread(db.get_skill_source, source_id)
+        if "url" in fields and not cred_kwargs else None
     )
     try:
         source = db.update_skill_source(source_id, **fields, **cred_kwargs)

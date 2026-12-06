@@ -486,6 +486,8 @@ _STUBS = {
         # is this" answer that routes each token to its own host.
         "GITLAB_SKILLS_LIBRARY_HOST": "gitlab.com",
         "skills_library_host_kind": lambda url: None,
+        # Per-source credentials: the host a source's credential is bound to.
+        "skills_library_credential_host": lambda url: None,
         # ent#334 added this import to skill_service. Identity here, matching
         # `validate_skills_library_url` above: nothing in this module renders a
         # source URL, so the real stripping is exercised by
