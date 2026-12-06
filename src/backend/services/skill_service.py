@@ -809,9 +809,17 @@ class SkillService:
         """The git half of `sync_library`, run under the cross-worker lock.
 
         `sources` arrives already resolved and filtered by the caller —
-        re-reading it here would re-query rows that may have changed after the
+        re-listing it here would re-query rows that may have changed after the
         lock was taken, so the set that is synced would not be the set that was
         admitted (ent#236's rationale, kept per-source by ent#237).
+
+        Each admitted row IS re-read by id once the lock is held (#5017): its
+        commit is the comparison base, and a row read before the lock can be a
+        sync behind. Two workers that both found a never-synced source at
+        start-up would otherwise both clone it, the second against a stale
+        `None` commit, and report the library moved twice — two audit rows and
+        two fleet sweeps. The set stays the admitted one; only each member's
+        bookkeeping is fresh.
 
         `single_source` is the caller's INTENT, not `len(sources) == 1`: a
         full sweep of an install that happens to have one source is still a
@@ -829,6 +837,7 @@ class SkillService:
             self._reclaim_orphan_checkouts()
 
         for src in sources:
+            src = self._reread_source(src)
             try:
                 clone = SkillSourceClone(
                     src.id, src.url, src.ref, src.ref_type, self.library_root
@@ -951,6 +960,18 @@ class SkillService:
             "last_sync": self._last_sync.isoformat() if self._last_sync else None,
             "error": error,
         }
+
+    @staticmethod
+    def _reread_source(src):
+        """The row as it is now, under the sync lock (#5017). Falls back to the
+        admitted row when the read fails or the row is gone (a deleted source's
+        checkout is reclaimed by `_reclaim_orphan_checkouts`)."""
+        try:
+            fresh = db.get_skill_source(src.id)
+        except Exception:  # noqa: BLE001 — the admitted row is still usable
+            logger.warning("could not re-read skill source %s", src.id, exc_info=True)
+            return src
+        return fresh if getattr(fresh, "id", None) == src.id else src
 
     @staticmethod
     def _normalized_url(url: str) -> str:

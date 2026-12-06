@@ -620,6 +620,49 @@ class TestStartupRetry:
 
 
 # =============================================================================
+# Two workers: the second reads the row again under the lock
+# =============================================================================
+
+class TestSecondWorkerRereadsUnderTheLock:
+    def test_a_sync_admitted_on_a_stale_row_does_not_report_a_move_again(
+        self, db_path, pin, service, upstream, facade, boot_check,
+        tmp_path, monkeypatch,
+    ):
+        """Worker B read the rows (no commit yet) before taking the lock;
+        worker A then synced. B must compare against A's commit, not the stale
+        None — otherwise it reports the library moved a second time, which
+        means a second audit row and a second fleet sweep."""
+        url = f"file://{upstream}"
+        sid = _seed(db_path, "v0.5.0", url)
+        pin("v0.5.0", url=url)
+        stale = facade.list_skill_sources(enabled_only=True)
+        assert stale[0].last_commit_sha is None
+
+        first = service.sync_library(sid)                       # worker A
+        assert first["sources"][0]["commit_changed"] is True
+        sha = _row(db_path, sid)["last_commit_sha"]
+
+        # Worker B: its pre-lock read returns the stale rows.
+        real = facade.list_skill_sources
+        reads = []
+
+        def pre_lock_read(enabled_only=False):
+            reads.append(enabled_only)
+            return stale if len(reads) == 1 else real(enabled_only)
+
+        monkeypatch.setattr(facade, "list_skill_sources", pre_lock_read)
+        worker_b = _new_service(tmp_path, monkeypatch)
+        import services.skills_sync_service as sss
+
+        monkeypatch.setattr(sss, "skill_service", worker_b)
+        second = asyncio.run(boot_check.cycle.run_cycle(source_id=sid))
+
+        assert second == {"synced": True, "commit_changed": False, "fleet": None}
+        boot_check.sweep.assert_not_awaited()
+        assert _row(db_path, sid)["last_commit_sha"] == sha
+
+
+# =============================================================================
 # Wiring
 # =============================================================================
 
