@@ -177,8 +177,17 @@ async def send(agent_name: str, hook: dict, text: str, *, thread_key: Optional[s
         raise _err(429, "Google Chat is rate limiting this space; try again shortly.",
                    {"Retry-After": str(e.retry_after)}) from None
     except client.GoogleChatWebhookError as e:
-        detail = f"Google Chat refused the message (HTTP {e.status})" if e.status else str(e)
-        db.record_google_chat_webhook_error(agent_name, name, detail)
+        # #4284: the 502 answer is fixed words (plus Google's HTTP status when it
+        # answered), never exception text. The client's messages carry no URL or
+        # token, so the binding's last_error and the log line keep the reason.
+        logger.warning("[google-chat-webhook] post for %s/%s failed: %s (status=%s, reason=%s)",
+                       agent_name, name, e, e.status, e.reason)
+        if e.status:
+            detail = f"Google Chat refused the message (HTTP {e.status})"
+            db.record_google_chat_webhook_error(agent_name, name, detail)
+        else:
+            detail = "Could not deliver the message to Google Chat; details in backend logs."
+            db.record_google_chat_webhook_error(agent_name, name, str(e))
         raise _err(502, detail) from None
     db.record_google_chat_webhook_posted(agent_name, name)
     return resource or {}

@@ -151,6 +151,18 @@ class TestTestButton:
         assert e.value.status_code == 502 and "403" in e.value.detail
         assert svc.describe(AGENT)["webhooks"][0]["last_error"]
 
+    async def test_a_failure_without_a_status_is_502_with_fixed_words(self, world):
+        # #4284: no exception text in a 5xx body; the reason stays on the binding.
+        _, svc, client, calls = world
+        _set(svc)
+        calls["fail"] = client.GoogleChatWebhookError("Could not reach Google Chat (ConnectError) sentinel-xyz")
+        with pytest.raises(svc.GoogleChatWebhookBindingError) as e:
+            await svc.test_webhook(AGENT, "alerts")
+        assert e.value.status_code == 502
+        assert e.value.detail == "Could not deliver the message to Google Chat; details in backend logs."
+        assert "sentinel-xyz" not in e.value.detail and "ConnectError" not in e.value.detail
+        assert "sentinel-xyz" in svc.describe(AGENT)["webhooks"][0]["last_error"]
+
 
 class TestAgentPost:
     async def test_plain_post_with_thread_key_and_prefix(self, world):
