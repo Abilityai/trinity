@@ -2,8 +2,9 @@
  * Channel Group Tools (Issue #349)
  *
  * MCP tools for agents to discover and send proactive messages to
- * Telegram groups, Slack channels and Google Chat incoming webhooks
- * (one-way: posts reach the space, replies never come back).
+ * Telegram groups, Slack channels, Google Chat spaces (two-way Chat app,
+ * GCHAT-001) and Google Chat incoming webhooks (one-way: posts reach the
+ * space, replies never come back).
  */
 
 import { z } from "zod";
@@ -65,14 +66,18 @@ export function createChannelTools(
     listChannelGroups: {
       name: "list_channel_groups",
       description:
-        "List channel groups (Telegram groups, Slack channels, Google Chat webhooks) that this agent is connected to. " +
+        "List channel groups (Telegram groups, Slack channels, Google Chat spaces, Google Chat webhooks) that this agent is connected to. " +
         "Returns group IDs, names, and configuration for each group. " +
         "Use this to discover which groups you can send proactive messages to. " +
         "For 'google_chat_webhook', chat_id is the webhook binding name; those spaces are one-way " +
-        "(nobody's reply reaches you).",
+        "(nobody's reply reaches you). For 'google_chat', chat_id is the space resource name (spaces/<id>) " +
+        "of the agent's two-way Chat app; replies in its threads come back to you.",
       parameters: z.object({
-        channel_type: z.enum(["telegram", "slack", "google_chat_webhook"])
-          .describe("Channel type to list groups for: 'telegram' groups, 'slack' channels, or 'google_chat_webhook' bindings."),
+        channel_type: z.enum(["telegram", "slack", "google_chat", "google_chat_webhook"])
+          .describe(
+            "Channel type to list groups for: 'telegram' groups, 'slack' channels, 'google_chat' spaces, " +
+            "or 'google_chat_webhook' bindings."
+          ),
         agent_name: z.string().optional()
           .describe(
             "Agent name to list groups for. Required for user-scoped API keys. " +
@@ -81,7 +86,7 @@ export function createChannelTools(
       }),
       execute: async (
         params: {
-          channel_type: "telegram" | "slack" | "google_chat_webhook";
+          channel_type: "telegram" | "slack" | "google_chat" | "google_chat_webhook";
           agent_name?: string;
         },
         context?: { session?: McpAuthContext }
@@ -158,6 +163,26 @@ export function createChannelTools(
             }, null, 2);
           }
 
+          if (params.channel_type === "google_chat") {
+            // GCHAT-001: a space is the group; its resource name is the chat_id.
+            const result = await apiClient.listGoogleChatSpaces(agentName);
+            const groups = result.spaces.map(s => ({
+              channel_type: "google_chat",
+              chat_id: s.space,
+              chat_title: s.space,
+              allow_proactive: s.allow_proactive,
+            }));
+
+            return JSON.stringify({
+              success: true,
+              agent_name: agentName,
+              channel_type: params.channel_type,
+              configured: result.configured,
+              groups,
+              count: groups.length,
+            }, null, 2);
+          }
+
           return JSON.stringify({
             success: false,
             error: `Unsupported channel type: ${params.channel_type}`,
@@ -179,7 +204,7 @@ export function createChannelTools(
     sendGroupMessage: {
       name: "send_group_message",
       description:
-        "Send a proactive message to a channel group (Telegram group, Slack channel, Google Chat webhook). " +
+        "Send a proactive message to a channel group (Telegram group, Slack channel, Google Chat space, Google Chat webhook). " +
         "Use this to broadcast updates, alerts, or information to groups you're connected to. " +
         "Rate limited to prevent spam: 10 messages/hour/group, 100 messages/hour/agent. " +
         "Google Chat webhooks are one-way: thread_ts is the thread key (same key, same thread); " +
@@ -187,16 +212,21 @@ export function createChannelTools(
         "answer_item_id so the post carries an 'Answer in Trinity' button to that item." +
         INTENT_KEY_TEACHING,
       parameters: z.object({
-        channel_type: z.enum(["telegram", "slack", "google_chat_webhook"])
-          .describe("Channel type: 'telegram' group, 'slack' channel, or 'google_chat_webhook' binding."),
+        channel_type: z.enum(["telegram", "slack", "google_chat", "google_chat_webhook"])
+          .describe("Channel type: 'telegram' group, 'slack' channel, 'google_chat' space, or 'google_chat_webhook' binding."),
         chat_id: z.string()
           .describe("The group/channel ID to send the message to. Get this from list_channel_groups."),
         message: z.string().max(4096)
-          .describe("Message text to send (max 4096 characters). Telegram supports HTML; Slack supports mrkdwn."),
+          .describe(
+            "Message text to send (max 4096 characters). Telegram supports HTML; Slack supports mrkdwn; " +
+            "Google Chat gets Markdown converted to Chat formatting."
+          ),
         thread_ts: z.string().max(128).optional()
           .describe(
             "Slack: post in an existing thread (the parent message's ts). Google Chat webhook: the thread key " +
-            "(letters, digits, . _ : @ -; reuse it to keep posting in one thread). Ignored for Telegram."
+            "(letters, digits, . _ : @ -; reuse it to keep posting in one thread). Google Chat space: the thread " +
+            "resource name (spaces/<space>/threads/<thread>) returned by an earlier post; omit to start a new thread. " +
+            "Ignored for Telegram."
           ),
         answer_item_id: z.string().max(200).optional()
           .describe(
@@ -214,7 +244,7 @@ export function createChannelTools(
       }),
       execute: async (
         params: {
-          channel_type: "telegram" | "slack" | "google_chat_webhook";
+          channel_type: "telegram" | "slack" | "google_chat" | "google_chat_webhook";
           chat_id: string;
           message: string;
           thread_ts?: string;
@@ -321,6 +351,28 @@ export function createChannelTools(
             }, null, 2);
           }
 
+          if (params.channel_type === "google_chat") {
+            const result = await apiClient.sendGoogleChatMessage(
+              agentName,
+              params.chat_id,
+              params.message.trim(),
+              params.thread_ts,
+              intent
+            );
+
+            return JSON.stringify({
+              success: result.sent || Boolean(result.suppressed_by),
+              agent_name: agentName,
+              channel_type: params.channel_type,
+              chat_id: result.space,
+              // Pass either back as thread_ts to post a follow-up in the same thread.
+              thread_ts: result.thread_name,
+              thread_name: result.thread_name,
+              message_name: result.message_name,
+              ...intentResultFields(result as Record<string, unknown>),
+            }, null, 2);
+          }
+
           return JSON.stringify({
             success: false,
             error: `Unsupported channel type: ${params.channel_type}`,
@@ -353,7 +405,7 @@ export function createChannelTools(
               consent_required: true,
               hint:
                 "Proactive posting is off for this channel. The agent owner can enable " +
-                "'Allow proactive messages' on the channel binding (agent → Channels → Slack). " +
+                "'Allow proactive messages' on the channel binding (agent → Channels → Slack or Google Chat). " +
                 "Replying to a user's message does not require this.",
             }, null, 2);
           }

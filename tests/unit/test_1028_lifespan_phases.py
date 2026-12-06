@@ -69,6 +69,7 @@ STARTUP_PHASES = [
     "_start_slack_transport",
     "_start_telegram_transport",
     "_start_whatsapp_transport",
+    "_start_google_chat_transport",  # GCHAT-001
 ]
 
 SHUTDOWN_PHASES = [

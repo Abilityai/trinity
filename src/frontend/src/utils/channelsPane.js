@@ -29,6 +29,13 @@ export const googleChatStatus = (d) => {
     warn: hooks.some(h => h.last_error),
   }
 }
+// GCHAT-001: the two-way Chat app. The label is the first allowed space; warn
+// when the binding is paused or its last reply or pull failed.
+export const googleChatAppStatus = (d) => ({
+  connected: !!d?.configured,
+  label: d?.configured ? ((d.allowed_spaces || [])[0] || 'no spaces allowed') : '',
+  warn: !!d?.configured && (d.enabled === false || !!d.last_error),
+})
 
 export const whatsappStatus = (d) => ({
   connected: !!d?.configured,

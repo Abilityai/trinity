@@ -848,6 +848,23 @@ CREATE TABLE whatsapp_chat_links (
 CREATE INDEX idx_whatsapp_chat_links_binding ON whatsapp_chat_links(binding_id);
 ```
 
+**google_chat_bindings** (GCHAT-001 — one Chat app per agent; Alembic `0129_google_chat_bindings`; `credentials_encrypted` is an AES-256-GCM envelope over the service-account key JSON, project id and subscription path, Invariant #12; the subscription is unique across bindings, enforced in the service):
+```sql
+CREATE TABLE google_chat_bindings (
+    agent_name TEXT PRIMARY KEY,
+    credentials_encrypted TEXT NOT NULL,
+    allowed_spaces TEXT,                       -- JSON list of spaces/<id>
+    allowed_emails TEXT,                       -- JSON list; empty = any sender in an allowed space
+    allow_direct_messages INTEGER DEFAULT 1,
+    allow_proactive INTEGER DEFAULT 0,         -- agent posting consent (send_group_message)
+    enabled INTEGER DEFAULT 1,
+    last_error TEXT,
+    last_event_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT
+);
+```
+
 **operator_queue** (OPS-001):
 ```sql
 CREATE TABLE operator_queue (

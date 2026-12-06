@@ -251,6 +251,7 @@
 | OpenCode Runtime | [opencode-runtime.md](feature-flows/opencode-runtime.md) | Fourth agent runtime (#2981) — `opencode run` over any `provider/model`: OpenRouter, a local Ollama, or any OpenAI-compatible endpoint configured by `OPENCODE_PROVIDER_<ID>_*`; per-turn config, env-delivered share/read-only controls, prompt on stdin |
 | Nevermined x402 Payments | [nevermined-payments.md](feature-flows/nevermined-payments.md) | Per-agent paid API via x402 payment protocol (NVM-001) |
 | WhatsApp Integration | [whatsapp-integration.md](feature-flows/whatsapp-integration.md) | Per-agent WhatsApp via Twilio (WHATSAPP-001) |
+| Google Chat Integration | [google-chat-integration.md](feature-flows/google-chat-integration.md) | Per-agent Google Chat app over an outbound Pub/Sub pull; thread → session, space/sender allow-lists, agent posting via `send_group_message` (GCHAT-001) |
 
 ### Mobile & PWA
 

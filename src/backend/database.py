@@ -164,6 +164,7 @@ from db.whatsapp_channels import WhatsAppChannelOperations
 from db.voip import VoipOperations
 from db.access_requests import AccessRequestOperations
 from db.channel_client_blocks import ChannelClientBlockOperations
+from db.google_chat_channels import GoogleChatChannelOperations  # GCHAT-001
 from db.audit import PlatformAuditOperations
 from db.canary import CanaryOperations
 from db.compatibility import CompatibilityOperations
@@ -1099,6 +1100,7 @@ class DatabaseManager:
         self._voip_ops = VoipOperations()
         self._access_request_ops = AccessRequestOperations()
         self._channel_client_block_ops = ChannelClientBlockOperations()
+        self._google_chat_ops = GoogleChatChannelOperations()  # GCHAT-001
         self._audit_ops = PlatformAuditOperations()
         self._canary_ops = CanaryOperations()
         self._compatibility_ops = CompatibilityOperations()  # #668 agent compatibility
@@ -4666,6 +4668,39 @@ class DatabaseManager:
 
     def list_channel_client_blocks(self, agent_name):
         return self._channel_client_block_ops.list_for_agent(agent_name)
+
+    # =========================================================================
+    # Google Chat bindings (GCHAT-001) — credentials encrypted (Invariant #12)
+    # =========================================================================
+
+    def create_google_chat_binding(self, agent_name, credentials, allowed_spaces=None, allowed_emails=None,
+                                   allow_direct_messages=True, allow_proactive=False):
+        return self._google_chat_ops.upsert_binding(
+            agent_name, credentials, allowed_spaces, allowed_emails, allow_direct_messages, allow_proactive)
+
+    def get_google_chat_binding(self, agent_name):
+        return self._google_chat_ops.get_binding(agent_name)
+
+    def get_all_google_chat_bindings(self, enabled_only=False):
+        return self._google_chat_ops.list_bindings(enabled_only=enabled_only)
+
+    def get_google_chat_credentials(self, agent_name):
+        return self._google_chat_ops.get_credentials(agent_name)
+
+    def find_google_chat_agent_by_subscription(self, subscription):
+        return self._google_chat_ops.find_agent_by_subscription(subscription)
+
+    def update_google_chat_settings(self, agent_name, **fields):
+        return self._google_chat_ops.update_settings(agent_name, **fields)
+
+    def record_google_chat_event(self, agent_name):
+        return self._google_chat_ops.record_event(agent_name)
+
+    def record_google_chat_error(self, agent_name, error):
+        return self._google_chat_ops.record_error(agent_name, error)
+
+    def delete_google_chat_binding(self, agent_name):
+        return self._google_chat_ops.delete_binding(agent_name)
 
     # =========================================================================
     # Platform Audit Log (SEC-001 / Issue #20 — Phase 1)

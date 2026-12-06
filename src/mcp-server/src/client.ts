@@ -4000,6 +4000,24 @@ export class TrinityClient {
   }
 
   /**
+   * List the Google Chat spaces an agent's binding may post into (GCHAT-001)
+   */
+  async listGoogleChatSpaces(agentName: string): Promise<{
+    spaces: Array<{
+      channel_type: string;
+      space: string;
+      allow_proactive: boolean;
+    }>;
+    count: number;
+    configured: boolean;
+  }> {
+    return this.request(
+      "GET",
+      `/api/agents/${encodeURIComponent(agentName)}/google-chat/spaces`
+    );
+  }
+
+  /**
    * GCHAT-WEBHOOK: post through a named Google Chat webhook binding.
    */
   async sendGoogleChatWebhookMessage(
@@ -4018,6 +4036,29 @@ export class TrinityClient {
       "POST",
       `/api/agents/${encodeURIComponent(agentName)}/google-chat-webhooks/${encodeURIComponent(webhookName)}/messages`,
       { message, ...definedOnly(extras), ...definedOnly(intent) }
+    );
+  }
+
+  /**
+   * Post a message into a Google Chat space, optionally into a thread (GCHAT-001)
+   */
+  async sendGoogleChatMessage(
+    agentName: string,
+    space: string,
+    message: string,
+    threadName?: string,
+    intent?: GroupIntentFields
+  ): Promise<{
+    sent: boolean;
+    channel_type: string;
+    space: string;
+    thread_name?: string | null;
+    message_name?: string | null;
+  } & IntentResult> {
+    return this.request(
+      "POST",
+      `/api/agents/${encodeURIComponent(agentName)}/google-chat/messages`,
+      { space, message, ...(threadName ? { thread_name: threadName } : {}), ...definedOnly(intent) }
     );
   }
 

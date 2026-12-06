@@ -56,6 +56,19 @@
       <GoogleChatWebhooksPanel :agent-name="agentName" />
     </ChannelConfigRow>
 
+    <!-- GCHAT-001: two-way Google Chat app (Pub/Sub pull); replies come back. -->
+    <ChannelConfigRow
+      title="Google Chat app"
+      :agent-name="agentName"
+      :status-url="`/api/agents/${agentName}/google-chat`"
+      :derive-status="googleChatAppStatus"
+      :open="openChannel === 'google-chat-app'"
+      @status="report('Google Chat app', $event)"
+      @closed="$emit('channel-closed')"
+    >
+      <GoogleChatChannelPanel :agent-name="agentName" />
+    </ChannelConfigRow>
+
     <!-- VoIP (#28) is gated on the platform `voip_available` flag. -->
     <ChannelConfigRow
       v-if="sessionsStore.voipAvailable"
@@ -76,12 +89,13 @@
 import { computed, onMounted, ref } from 'vue'
 import { useEnterpriseStore } from '../../../stores/enterprise'
 import { useSessionsStore } from '../../../stores/sessions'
-import { slackStatus, telegramStatus, whatsappStatus, voipStatus, googleChatStatus } from '../../../utils/channelsPane'
+import { slackStatus, telegramStatus, whatsappStatus, voipStatus, googleChatStatus, googleChatAppStatus } from '../../../utils/channelsPane'
 import ChannelConfigRow from '../../ChannelConfigRow.vue'
 import OverflowTabs from '../../OverflowTabs.vue'
 import SlackAgentBotPanel from '../../SlackAgentBotPanel.vue'
 import SlackChannelPanel from '../../SlackChannelPanel.vue'
 import GoogleChatWebhooksPanel from '../../GoogleChatWebhooksPanel.vue'
+import GoogleChatChannelPanel from '../../GoogleChatChannelPanel.vue'
 import TelegramChannelPanel from '../../TelegramChannelPanel.vue'
 import VoipChannelPanel from '../../VoipChannelPanel.vue'
 import WhatsAppChannelPanel from '../../WhatsAppChannelPanel.vue'

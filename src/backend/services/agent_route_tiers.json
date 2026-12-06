@@ -1135,6 +1135,42 @@
   "path": "/api/agents/{agent_name}/git/sync",
   "tier": "owner"
  },
+ "google_chat.py::configure_google_chat": {
+  "method": "PUT",
+  "path": "/api/agents/{agent_name}/google-chat",
+  "tier": "owner"
+ },
+ "google_chat.py::delete_google_chat_binding": {
+  "method": "DELETE",
+  "path": "/api/agents/{agent_name}/google-chat",
+  "tier": "owner"
+ },
+ "google_chat.py::get_google_chat_binding": {
+  "method": "GET",
+  "path": "/api/agents/{agent_name}/google-chat",
+  "tier": "owner"
+ },
+ "google_chat.py::list_google_chat_spaces": {
+  "method": "GET",
+  "path": "/api/agents/{agent_name}/google-chat/spaces",
+  "reason": "GCHAT-001: the allowed space names and the proactive switch, for the agent itself (list_channel_groups), owner, shared and admin (AuthorizedAgentByName), the Telegram list_telegram_groups precedent; no credential is returned",
+  "tier": "accessor"
+ },
+ "google_chat.py::send_google_chat_message": {
+  "method": "POST",
+  "path": "/api/agents/{agent_name}/google-chat/messages",
+  "tier": "owner"
+ },
+ "google_chat.py::test_google_chat_binding": {
+  "method": "POST",
+  "path": "/api/agents/{agent_name}/google-chat/test",
+  "tier": "owner"
+ },
+ "google_chat.py::update_google_chat_settings": {
+  "method": "PUT",
+  "path": "/api/agents/{agent_name}/google-chat/settings",
+  "tier": "owner"
+ },
  "google_chat_webhooks.py::delete_google_chat_webhook": {
   "method": "DELETE",
   "path": "/api/agents/{agent_name}/google-chat-webhooks/{webhook_name}",

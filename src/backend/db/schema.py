@@ -2188,6 +2188,25 @@ TABLES = {
     """,
 
     # -------------------------------------------------------------------------
+    # Google Chat bindings (GCHAT-001) — credentials only inside the envelope
+    # -------------------------------------------------------------------------
+    "google_chat_bindings": """
+        CREATE TABLE IF NOT EXISTS google_chat_bindings (
+            agent_name TEXT PRIMARY KEY,
+            credentials_encrypted TEXT NOT NULL,
+            allowed_spaces TEXT,
+            allowed_emails TEXT,
+            allow_direct_messages INTEGER DEFAULT 1,
+            allow_proactive INTEGER DEFAULT 0,
+            enabled INTEGER DEFAULT 1,
+            last_error TEXT,
+            last_event_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT
+        )
+    """,
+
+    # -------------------------------------------------------------------------
     # Platform Audit Log (SEC-001 / Issue #20) — Phase 1
     # -------------------------------------------------------------------------
     # Cross-cutting append-only audit trail for agent lifecycle, auth, MCP,

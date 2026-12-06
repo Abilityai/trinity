@@ -1905,6 +1905,25 @@ google_chat_webhooks = Table(
     UniqueConstraint("agent_name", "name"),
 )
 
+# GCHAT-001 — one Google Chat app binding per agent. The service-account key,
+# project id and Pub/Sub subscription live only inside the AES-256-GCM envelope
+# in `credentials_encrypted` (Invariant #12). Allow-lists are JSON text lists.
+google_chat_bindings = Table(
+    "google_chat_bindings",
+    metadata,
+    Column("agent_name", Text, primary_key=True),
+    Column("credentials_encrypted", Text, nullable=False),
+    Column("allowed_spaces", Text),
+    Column("allowed_emails", Text),
+    Column("allow_direct_messages", Integer),
+    Column("allow_proactive", Integer),
+    Column("enabled", Integer),
+    Column("last_error", Text),
+    Column("last_event_at", Text),
+    Column("created_at", Text, nullable=False),
+    Column("updated_at", Text),
+)
+
 audit_log = Table(
     "audit_log",
     metadata,

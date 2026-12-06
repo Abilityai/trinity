@@ -112,6 +112,7 @@ Trinity is the operating system for the AI-native company — open source, self-
 - [GitHub Sync](integrations/github-sync.md) — Agent vs pull-only repositories, source and working-branch modes, auto-sync and pull sync
 - [Slack Integration](integrations/slack-integration.md) — Multi-agent channels, DMs, thread routing
 - [Google Chat Webhooks](integrations/google-chat-webhooks.md) — One-way posts into Chat spaces, Answer in Trinity links, operator-queue alerts
+- [Google Chat App](integrations/google-chat-app.md) — Two-way Chat app over Pub/Sub pull: thread replies, @mentions, DMs, agent posts
 - [Telegram Integration](integrations/telegram-integration.md) — Bot setup, group chats, privacy mode, trigger modes
 - [WhatsApp Integration](integrations/whatsapp-integration.md) — Twilio binding, sandbox setup, email verification
 - [MCP Server](integrations/mcp-server.md) — 176 MCP tools, API keys, inline email sign-in, dedicated per-agent tools
