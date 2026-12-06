@@ -380,6 +380,49 @@ def _refuse_key_mint(reason: str) -> None:
     )
 
 
+def _container_image(container) -> Optional[str]:
+    try:
+        image = ((getattr(container, "attrs", None) or {}).get("Config") or {}).get("Image")
+        if image:
+            return str(image)
+        tags = getattr(getattr(container, "image", None), "tags", None) or []
+        return str(tags[0]) if tags else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+async def _addon_start_gate(agent_name: str, container) -> None:
+    """ADDON-002 §e: the `agent.start` policy hook, before any recreate or start.
+
+    Skipped for a running container (that start is an idempotent no-op) and
+    free when no enabled add-on hooks the site (`has_hooks` does no I/O
+    beyond the registry). A deny is a 403 with the add-on and its reason.
+    """
+    from services import addon_policy
+    if container is not None and getattr(container, "status", None) == "running":
+        return
+    if not addon_policy.has_hooks("agent.start"):
+        return
+    owner = None
+    try:
+        owner = (db.get_agent_owner(agent_name) or {}).get("owner_username")
+    except Exception:  # noqa: BLE001
+        owner = None
+    decision = await addon_policy.evaluate("agent.start", {
+        "agent_name": agent_name,
+        "image": _container_image(container) if container is not None else None,
+        "container_exists": container is not None,
+        "owner": owner,
+    })
+    if decision.outcome == "deny":
+        raise HTTPException(status_code=403, detail={
+            "code": "addon_policy_denied",
+            "addon": decision.addon_id,
+            "site": "agent.start",
+            "reason": decision.reason,
+        })
+
+
 @agent_run_state.marks_starting  # #4891: never read as stopped mid-start
 async def start_agent_internal(agent_name: str, *, allow_key_mint: bool = True) -> dict:
     """
@@ -403,6 +446,7 @@ async def start_agent_internal(agent_name: str, *, allow_key_mint: bool = True) 
         HTTPException: If agent not found or start fails
     """
     container = get_agent_container(agent_name)
+    await _addon_start_gate(agent_name, container)
     if not container:
         # #1559: no container, but a live (non-soft-deleted) agent_ownership row
         # means this is a recovered agent whose container was removed at

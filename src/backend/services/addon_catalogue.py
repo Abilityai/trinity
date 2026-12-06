@@ -26,8 +26,8 @@ EVENT_TYPES: Dict[str, bool] = {
 
 # hook site -> {security, wired}
 HOOK_SITES: Dict[str, Dict[str, bool]] = {
-    "agent.start": {"security": True, "wired": False},
-    "channel.outbound": {"security": False, "wired": False},
+    "agent.start": {"security": True, "wired": True},        # lifecycle.start_agent_internal, before any side effect
+    "channel.outbound": {"security": False, "wired": True},  # ProactiveMessageService.send_message, before delivery
     "execution.dispatch": {"security": True, "wired": False},
     "credentials.inject": {"security": True, "wired": False},
 }
