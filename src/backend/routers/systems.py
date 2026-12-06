@@ -3,6 +3,7 @@ System deployment routes for the Trinity backend.
 
 Provides endpoints for deploying multi-agent systems from YAML manifests.
 """
+import asyncio
 import logging
 from typing import Optional
 
@@ -214,7 +215,7 @@ async def list_systems(current_user: User = Depends(get_current_user)):
                 groups.setdefault(tag, []).append(agent)
 
         try:
-            proven = set(db.get_recorded_systems(list(groups)) or ())
+            proven = set(await asyncio.to_thread(db.get_recorded_systems, list(groups)) or ())
             # Legacy fallback for systems deployed before the record: two or more
             # prefixed carriers. One is the shape of a role tag that equals an
             # agent-name prefix, so it proves nothing.

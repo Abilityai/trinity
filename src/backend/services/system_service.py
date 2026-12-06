@@ -2858,7 +2858,8 @@ async def deploy_manifest(
         # tag alone cannot say it is a system (a role tag equal to an agent-name
         # prefix looks the same), and a bare system has no other trace.
         if created_map:
-            record_warning = record_system(manifest.name, manifest.naming, current_user.username)
+            record_warning = await asyncio.to_thread(
+                record_system, manifest.name, manifest.naming, current_user.username)
             if record_warning:
                 all_warnings.append(record_warning)
 
@@ -5331,7 +5332,8 @@ async def apply_manifest(
             status = "partial"
         if status in ("applied", "partial"):
             # The evidence GET /api/systems lists the system by (see deploy's 10b).
-            record_warning = record_system(manifest.name, manifest.naming, current_user.username)
+            record_warning = await asyncio.to_thread(
+                record_system, manifest.name, manifest.naming, current_user.username)
             if record_warning:
                 warnings = [*warnings, record_warning]
         return _apply_report(plan, warnings, dry_run=False, status=status, outcome=outcome)
