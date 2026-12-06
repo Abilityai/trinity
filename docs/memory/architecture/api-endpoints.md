@@ -251,12 +251,13 @@ Token lifecycle: `secrets.token_urlsafe(32)` stored in `agent_schedules.webhook_
 
 The four `terms_*` keys are refused on `PUT` and `DELETE /api/settings/{key}` (422) so the validated route is the only writer; an identical text+title save stamps no version.
 
-### Auth, Users & MCP (21 endpoints)
+### Auth, Users & MCP (22 endpoints)
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/api/auth/mode` | Auth mode config (unauthenticated) |
 | POST | `/api/token` | Admin login — `username` accepts `admin` OR the admin's registered email + password (#82); form-encoded. `client=web` (the SPA) mints `interactive: true`, the claim the terms gate asks (ent#1107); the CLI sends nothing |
 | POST | `/api/auth/email/request` / `/verify` | Request email code / verify and login |
+| POST | `/api/auth/sso` | Trusted-header SSO (unauthenticated; 404 unless `TRUSTED_HEADER_AUTH_ENABLED`). Signs in the allow-listed email an authenticating proxy asserted, believed only from a socket peer in `TRUSTED_HEADER_AUTH_PROXY_CIDRS`; same response as email verify. `requirements/auth.md` §2.14 |
 | POST | `/api/auth/logout` | Revoke the caller's JWT — blacklists its `jti` in Redis until the token's own expiry, so an exfiltrated 7-day token dies on logout (#187). Idempotent; MCP-key callers are a no-op (keys revoke via key management) |
 | GET | `/api/auth/validate` | Validate JWT (for nginx auth_request) — also rejects a `jti` revoked via logout (#187) |
 | GET | `/api/users/me` | Current user |

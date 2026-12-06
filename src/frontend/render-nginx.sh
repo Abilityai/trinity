@@ -87,5 +87,30 @@ fi
 grep -v '^[[:space:]]*add_header Referrer-Policy ' "$HEADERS_OUTPUT" > "${NOREFERRER_OUTPUT}.tmp"
 mv -f "${NOREFERRER_OUTPUT}.tmp" "$NOREFERRER_OUTPUT"
 
+# --- the trusted-header SSO proxy (nginx.conf, $sso_proxy_peer) --------------
+# The one TCP peer whose X-Forwarded-Email / -User / -Preferred-Username nginx
+# passes to the backend: the authenticating reverse proxy (oauth2-proxy) on the
+# ingress network, at an address pinned in its own compose file. Unset (the
+# default) writes an empty list, and nginx then strips those headers from every
+# request. The value must be one literal IPv4 address and may not be the bridge
+# gateway (the address every caller of a published port arrives from), so an
+# environment value can never inject configuration or trust the world.
+SSO_PROXY_ADDR="${TRINITY_SSO_PROXY_ADDR:-}"
+SSO_OUTPUT="${TRINITY_SSO_PROXY_OUTPUT:-$(dirname "$OUTPUT")/sso-proxy.conf}"
+if [ -n "$SSO_PROXY_ADDR" ]; then
+    if ! valid_ipv4 "$SSO_PROXY_ADDR"; then
+        echo "render-nginx: TRINITY_SSO_PROXY_ADDR='${SSO_PROXY_ADDR}' is not an IPv4 address; refusing to start" >&2
+        exit 1
+    fi
+    if [ "$SSO_PROXY_ADDR" = "$GATEWAY" ]; then
+        echo "render-nginx: TRINITY_SSO_PROXY_ADDR must not be the bridge gateway ${GATEWAY}; refusing to start" >&2
+        exit 1
+    fi
+    printf '%s 1;\n' "$SSO_PROXY_ADDR" > "${SSO_OUTPUT}.tmp"
+else
+    : > "${SSO_OUTPUT}.tmp"
+fi
+mv -f "${SSO_OUTPUT}.tmp" "$SSO_OUTPUT"
+
 [ "$#" -gt 0 ] || set -- nginx -g "daemon off;"
 exec "$@"
