@@ -1914,6 +1914,25 @@ def get_queue_stall_alert_minutes() -> int:
     return parsed
 
 
+# Settings with a dedicated range-validated route. The generic
+# PUT /api/settings/{key} refuses these with a 422 naming the route (#506,
+# #4257): it takes an unvalidated string, and a junk value here is not cosmetic.
+RANGE_VALIDATED_SETTING_ROUTES = {
+    MAX_PARALLEL_TASKS_CEILING_KEY: (
+        "PUT /api/settings/max-parallel-tasks-ceiling (range-validated "
+        f"{MAX_PARALLEL_TASKS_CEILING_MIN}–{MAX_PARALLEL_TASKS_CEILING_MAX})"
+    ),
+    QUEUE_STALL_ALERT_MINUTES_KEY: (
+        "PUT /api/settings/queue-stall-alert-minutes (range-validated "
+        f"{QUEUE_STALL_ALERT_MINUTES_MIN}–{QUEUE_STALL_ALERT_MINUTES_MAX})"
+    ),
+    MAX_EXECUTION_TIMEOUT_KEY: (
+        "PUT /api/settings/max-execution-timeout (range-validated "
+        f"{MAX_EXECUTION_TIMEOUT_MIN}–{MAX_EXECUTION_TIMEOUT_MAX})"
+    ),
+}
+
+
 # ============================================================================
 # Proactive channel-message rate limits (#1609)
 # ============================================================================

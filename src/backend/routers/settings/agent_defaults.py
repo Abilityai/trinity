@@ -506,7 +506,7 @@ async def get_max_execution_timeout_setting(
 ):
     """Get the fleet-wide ceiling on per-agent execution timeouts. Admin-only."""
     assert_admin(current_user)
-    return _max_execution_timeout_body()
+    return await asyncio.to_thread(_max_execution_timeout_body)
 
 
 @router.put("/max-execution-timeout")
@@ -536,7 +536,7 @@ async def update_max_execution_timeout_setting(
             ),
         )
 
-    db.set_setting(MAX_EXECUTION_TIMEOUT_KEY, str(body.value))
+    await asyncio.to_thread(db.set_setting, MAX_EXECUTION_TIMEOUT_KEY, str(body.value))
 
     await platform_audit_service.log(
         event_type=AuditEventType.CONFIGURATION,
@@ -553,4 +553,4 @@ async def update_max_execution_timeout_setting(
         },
     )
 
-    return {"success": True, **_max_execution_timeout_body()}
+    return {"success": True, **(await asyncio.to_thread(_max_execution_timeout_body))}
