@@ -92,8 +92,10 @@ main._schedule_staggered_services → _start_skills_sync_delayed (+11s, every wo
    │   winner only → platform_audit_service.log(CONFIGURATION,
    │                  skill_source_follow_bundled_pin, source=system, {from_ref, to_ref})
    │ await skills_sync_service.sync_sources_behind()   #5017, never raises, auto-sync ON or OFF
-   │   skill_service.sources_behind() — enabled · checkout .git exists · last_commit_sha empty
+   │   skill_service.sources_behind() — enabled · last_commit_sha empty (never synced, or retargeted)
    │   per source → run_cycle(source_id) → sync_library(source_id)
+   │     under the lock: _reread_source(src) — the row's commit as it is now
+   │   any failure (not busy) → own task _retry_startup_sync: +1, +5, +15, +60 min, then hourly
    │     expected_sha None → no moved_tag · previous_sha None → commit_changed
    │     → _audit_sync · run_fleet_reinject (when auto re-inject is on)
    ▼
@@ -104,11 +106,16 @@ skills_sync_service.start()   the scheduled loop (default-OFF), unchanged
   next sync", and the scheduled loop is default-OFF, so an upgraded install kept
   serving the old tag's checkout under the new `ref` — the row read `never`, and
   skills added in between were neither listed nor assignable. The start-up check
-  syncs every enabled source whose checkout exists but has no commit recorded for
-  its current target (the follow, or an admin retarget never synced), through the
-  scheduled cycle's own path, so the audit row and the re-inject rules are the
-  same. Not leader-gated: the library sync lock serializes workers. A source never
-  cloned is left alone (nothing stale is served). Until it syncs, the status reads
+  syncs every enabled source with no commit recorded for its current target (the
+  follow, an admin retarget never synced, and — the more severe case — a fresh
+  install's seeded source that was never cloned, which otherwise left the library
+  with 0 skills), through the scheduled cycle's own path, so the audit row and the
+  re-inject rules are the same. Not leader-gated: the library sync lock serializes
+  workers, and the locked sync re-reads each row so a second worker compares
+  against the first one's commit instead of reporting a second move. A failed
+  attempt (no network at boot; `busy` is not a failure) is retried on its own task
+  after about 1, 5, 15 and 60 minutes, then hourly, until nothing is owed, so the
+  auto-sync loop is not held behind it; `stop()` cancels it. Until it syncs, the status reads
   `last_sync_status: "pending"` with `sync_pending: true` (also on the public
   `GET /api/skills/library/status` projection; a `failed` status is kept as is, with
   the flag), and the panel's status line reads "Not yet synced to <ref> — syncs at
@@ -140,13 +147,15 @@ skills_sync_service.start()   the scheduled loop (default-OFF), unchanged
   carries `follows_bundled_pin`, `followed_from_ref`, `followed_at`;
   `SkillSourcesPanel.vue` renders "Followed bundled pin vA → vB on <date>" under
   the row's status line, after the error line when a sync failed (`data-testid="skill-source-followed"`). Until the next
-  sync the status line reads "Not yet synced to <ref>…" when an old checkout is on
-  disk (#5017), "Never synced" when none is.
+  sync the status line reads "Not yet synced to <ref>…" (#5017), or "Last sync
+  failed" with its error while the start-up retry is still trying.
 
 Tests: `tests/unit/test_ent529_follow_bundled_pin.py` (real git, annotated tags,
 both clone paths, the in-flight race, the backfill), `tests/unit/test_5017_follow_pin_synced.py`
 (an upgrade across a pin move with auto-sync off, a skill only at the new tag listed
-and assignable, the pending status, the boot order), and
+and assignable, a fresh install from an empty data directory, the retry after an
+unreachable upstream, the re-read under the lock, the pending status, the boot
+order), and
 `src/frontend/tests/unit/skillSourcesFollowLine.mount.spec.js`.
 
 ---
@@ -793,7 +802,7 @@ CREATE TABLE IF NOT EXISTS system_settings (
 
 | Date | Changes |
 |------|---------|
-| 2026-12-06 | **#5017**: the start-up check `skills_sync_service.sync_sources_behind()` syncs a source whose checkout is behind its row (the bundled-pin follow above all) even with auto-sync off; status reads `pending` + `sync_pending` until then. |
+| 2026-12-06 | **#5017**: the start-up check `skills_sync_service.sync_sources_behind()` syncs every enabled source with no commit for its target (a fresh install's never-cloned seed, the bundled-pin follow, a retarget) even with auto-sync off, retries a failed attempt with backoff on its own task, and re-reads each row under the sync lock; status reads `pending` + `sync_pending` until then (`failed` + `sync_pending` between retries). |
 | 2026-10-29 | **ent#529**: the untouched seeded default follows the bundled pin on upgrade (boot, forward only, CAS, system audit row) — see *Bundled Pin Follow on Upgrade*. `follows_bundled_pin` / `followed_from_ref` / `followed_at` on `skill_sources` (SQLite migration + Alembic 0107); `record_sync` scoped to the synced target; Settings → Agents → Skills Library shows the latest follow. |
 | 2026-10-15 | **#3430**: bundled community-catalog pin bumped to `trinity-skills` **v0.5.0** (fresh-install seed only). v0.4.0 adds `project-status`; v0.5.0 adds `update-status` and brings `project-status` and `add-pipeline` onto the platform's current ask-id and 120-char escalation-title contracts (both failed on `dev` at v0.3.0). 40 skills, none dropped since v0.3.0. The guard floor rises to v0.5.0; existing instances keep their row (ent#529) and move with the user-doc steps. |
 | 2026-10-10 | **ent#692**: source management over MCP for admin principals (`src/mcp-server/src/tools/skill_sources.ts`) — fenced by principal, not transport. New idempotent `POST /api/skills/sources/apply` (keyed on the repo URL; `created`/`updated`/`unchanged`, 409 `ambiguous_source`); create accepts `priority`. `GET /api/skills/library/status` now carries `last_fleet_reinject` (counts only — the per-agent `failures` map stays on the admin routes), so whoever ran a sync can read its consequence. Sync tools report `ran` / `refused_busy` / `failed`. |

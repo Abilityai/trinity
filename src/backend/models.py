@@ -5765,9 +5765,10 @@ class SkillsLibrarySourceStatus(BaseModel):
     layout_conflict: bool = False
     last_sync: Optional[str] = None
     last_sync_status: Optional[str] = None
-    # #5017: the checkout on disk is from an earlier target than `ref` (a
-    # retarget or the bundled-pin follow, not yet synced); `last_sync_status`
-    # then reads `pending` rather than `never`.
+    # #5017: no commit has been synced for `ref` yet — the source was never
+    # synced (a fresh install's seed), or its checkout is from an earlier
+    # target (a retarget or the bundled-pin follow). `last_sync_status` then
+    # reads `pending` rather than `never` (`failed` is kept, with the flag).
     sync_pending: bool = False
     commit_sha: Optional[str] = None
     skill_count: int = 0

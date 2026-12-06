@@ -744,8 +744,10 @@ async def _schedule_staggered_services() -> None:
             from services.skills_sync_service import skills_sync_service
             # ent#529: before the first cycle, so it fetches the new pin. Never raises.
             await _skill_service_boot.follow_bundled_pin()
-            # #5017: complete the move (and any retarget left unsynced) even
-            # with the scheduled auto-sync off. Never raises.
+            # #5017: sync every source that owes one — the move above, a
+            # retarget left unsynced, a fresh install's never-cloned seed —
+            # even with the scheduled auto-sync off. A failure is retried on
+            # its own task. Never raises.
             await skills_sync_service.sync_sources_behind()
             skills_sync_service.start()
             logger.info("Skills library sync service started (staggered +11s)")

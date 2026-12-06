@@ -76,7 +76,8 @@ interface SkillsLibraryStatus {
     is_default: boolean;
     enabled: boolean;
     last_sync_status: string | null;
-    // #5017: the checkout is from an earlier target than `ref` (status `pending`).
+    // #5017: no commit synced for `ref` yet — never synced, or a checkout from an
+    // earlier target (status `pending`, or `failed` while the start-up retry runs).
     sync_pending?: boolean;
     skill_count: number;
   }>;
