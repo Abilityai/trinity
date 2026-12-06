@@ -108,6 +108,17 @@ def test_a_process_outside_the_session_cgroup_is_refused_and_recorded():
     assert len(refused) == 1 and "os.kill(1, " in refused[0]
 
 
+def test_pid_1_is_refused_even_inside_the_session_cgroup(monkeypatch):
+    """In a CI job container PID 1 is the job shell and shares the session's
+    cgroup, so rule 2 alone lets the signal through. It is still the
+    session's last ancestor, and a test never signals it."""
+    monkeypatch.setattr(sg, "_in_session_cgroup", lambda pid: True)
+    with pytest.raises(sg.ForeignProcessSignal):
+        os.kill(1, signal.SIGTERM)
+    refused = sg.consume_violations()
+    assert len(refused) == 1 and "ancestor" in refused[0]
+
+
 def test_our_own_process_group_is_refused():
     """The historical failure: `killpg` on the session's own group kills the
     pytest worker, xdist controller, and the runner/terminal above them."""
