@@ -5173,6 +5173,14 @@ class OpsSettingsUpdate(BaseModel):
     settings: Dict[str, str]
 
 
+class NavSubtitleUpdate(BaseModel):
+    """The navbar subtitle (NAV-SUBTITLE-001). The real rules (trim, 40-char cap,
+    single line of plain text) live in `services.branding_service`, which names
+    them in the 422; this bound only keeps an absurd body off the validator.
+    An empty value clears the setting."""
+    value: str = Field("", max_length=1000)
+
+
 class AutonomyDialUpdate(BaseModel):
     """The instance autonomy level (trinity-enterprise#641, P12).
 

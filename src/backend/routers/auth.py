@@ -443,8 +443,18 @@ async def get_auth_mode():
           backend log. True only on a development install (`console` provider
           with `EMAIL_CONSOLE_LOG_BODY`); the Login page names the log only then.
         - setup_completed: Whether first-time setup is complete
+        - nav_subtitle: The admin-set line under the "Trinity" name in the top
+          bar (NAV-SUBTITLE-001) — setting, else TRINITY_NAV_SUBTITLE, else "".
+          Plain text; a fault resolving it answers "" and never fails this read.
     """
     from services.email_service import email_service
+    from services import branding_service
+
+    try:
+        nav_subtitle = branding_service.get_nav_subtitle()
+    except Exception:
+        logger.exception("Failed to resolve the navbar subtitle")
+        nav_subtitle = ""
 
     # Check if email auth is enabled (can be overridden via settings)
     email_auth_setting = db.get_setting_value("email_auth_enabled", str(EMAIL_AUTH_ENABLED).lower())
@@ -456,7 +466,8 @@ async def get_auth_mode():
         "email_code_login_enabled": email_auth_enabled and login_policy_gate.email_code_allowed(),
         "email_delivery_available": email_service.can_deliver(),
         "email_code_in_log": email_service.code_is_logged(),
-        "setup_completed": is_setup_completed()
+        "setup_completed": is_setup_completed(),
+        "nav_subtitle": nav_subtitle,
     }
 
 
