@@ -80,7 +80,7 @@ Unsharing the other agent from the calling agent's owner has the same effect as 
 | `/api/agents/{name}/permissions` | PUT | Replace the whole set (owner or admin; human only) |
 | `/api/agents/{name}/permissions/{target}` | POST | Grant one target (owner or admin; human only) |
 | `/api/agents/{name}/permissions/{target}` | DELETE | Withdraw one target (owner or admin; human only) |
-| `/api/agents/permissions-edges` | GET | Every permission edge between agents you can access, in one call |
+| `/api/agents/permissions-edges` | GET | Every permission edge between agents you can access, in one call. An edge from an agent you own (or any agent, for an admin) also says `owner_has_access`: false when that agent's owner can't open the target, so the permission has no effect. A shared folder already mounted from the target stays until that agent restarts |
 | `/api/agents/{name}/peer-skills` | GET | For each agent `name` may call: the library skills on it, and whether `name` may run each |
 | `/api/agents/{name}/peer-skills/{target}/{skill}` | PUT | Let `name` run the library skill `skill` on `target` (admin; human only) |
 | `/api/agents/{name}/peer-skills/{target}/{skill}` | DELETE | Take that grant back (admin; human only) |

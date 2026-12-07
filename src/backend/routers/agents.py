@@ -79,6 +79,8 @@ from services.agent_service import (
     invalidate_context_stats_cache,
     # Autonomy (global view)
     get_all_autonomy_status_logic,
+    # Permissions (bulk edge read)
+    get_permission_edges_logic,
 )
 from utils.helpers import sanitize_agent_name, utc_now_iso
 
@@ -444,19 +446,18 @@ async def get_all_permission_edges(
     current_user: User = Depends(get_current_user)
 ):
     """
-    Get all permission edges for dashboard graph visualization (bulk endpoint).
+    Get all permission edges (bulk endpoint, #359).
 
     Returns all agent-to-agent permission edges in a single query,
     filtered to only include edges where the user can access both agents.
+    An edge whose source the caller may manage also carries
+    `owner_has_access` (trinity#4984): false when the source's owner cannot
+    open the target, so the edge has no effect. A shared folder already
+    mounted from the target stays until the source restarts.
 
     This replaces N per-agent permission calls with 1 bulk call.
     """
-    # Get accessible agents once (not N times)
-    accessible = {a['name'] for a in get_accessible_agents(current_user)}
-    # Single DB query filtered at SQL level
-    edges = db.get_all_permission_edges(accessible)
-
-    return {"edges": edges}
+    return await asyncio.to_thread(get_permission_edges_logic, current_user)
 
 
 @router.get("/{agent_name}")

@@ -91,7 +91,7 @@ An ordinary turn that already answered inline is never reported a second time. E
 |------|-------------|
 | `emit_event(event_type, payload)` | Emit a named event with data |
 | `subscribe_to_event(source_agent, event_type, target_message)` | Create a subscription. Needs an agent-scoped key: the caller is the subscriber |
-| `list_event_subscriptions(direction?)` | List the calling agent's subscriptions: `subscriber` (events it listens for), `source` (others listening to it), or `both` (default) |
+| `list_event_subscriptions(direction?)` | List the calling agent's subscriptions: `subscriber` (events it listens for), `source` (others listening to it), or `both` (default). The agent's own subscriptions say `permission_block_reason` (see the list endpoint below) |
 | `delete_event_subscription(subscription_id)` | Remove a subscription (the subscribing agent's owner only) |
 
 ### API Endpoints
@@ -99,7 +99,7 @@ An ordinary turn that already answered inline is never reported a second time. E
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/api/agents/{name}/event-subscriptions` | POST | Create subscription |
-| `/api/agents/{name}/event-subscriptions` | GET | List subscriptions |
+| `/api/agents/{name}/event-subscriptions` | GET | List subscriptions. If you own the subscribing agent (or are an admin), each row also says `permission_block_reason`: `owner_has_no_access` (the agent's owner can't open the source, so deliveries are refused), `no_permission` (the permission to call the source was withdrawn), `unreadable` (the permission couldn't be checked), or null (permissions don't block delivery). The subscription is kept either way and delivery resumes once access returns |
 | `/api/event-subscriptions/{id}` | GET | Get by ID |
 | `/api/event-subscriptions/{id}` | PUT | Update |
 | `/api/event-subscriptions/{id}` | DELETE | Delete |
