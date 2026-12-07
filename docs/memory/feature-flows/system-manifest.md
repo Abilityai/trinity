@@ -655,7 +655,8 @@ cannot open its target is the blocker `permission_owner_cannot_use` (names both 
 run is refused before any write, dry run alike), a stored declared one is reported
 `permission_no_effect` with a warning and kept. `read_apply_snapshot` reads it into
 `ApplyMemberState.owner_usable` (`_read_owner_bound`, `db.owner_usable_targets` with the recorded
-owner, fails closed); a target the run will create is predicted usable only when the member's
+owner, fails closed), judging only targets the caller manages or will create (any other target
+already refuses the run as `member_name_unavailable`, and no claim is made about it); a target the run will create is predicted usable only when the member's
 owner is the caller or an admin (create makes the caller its owner); edges from a member to create
 always pass;
 folders only the declared keys; resources a declared key that differs from the effective value

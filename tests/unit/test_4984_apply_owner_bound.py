@@ -87,6 +87,8 @@ def test_b1_an_admin_dry_run_over_two_owners_is_refused_naming_both(world):
     assert _owner_blockers(dry.blockers) == [
         ("permission_owner_cannot_use", A, DETAIL, REMEDY, False)]
     assert _member(dry, "a").verdict == "blocked"
+    # A new edge is refused, never also reported as a stored one with no effect.
+    assert [c.code for c in _member(dry, "a").changes if c.code == "permission_no_effect"] == []
     w.assert_no_fleet_write()
     assert db.get_permitted_agents(A) == []
 
@@ -191,6 +193,29 @@ def test_b8_an_unreadable_share_refuses_rather_than_writes(world, monkeypatch):
     assert result.status == "refused"
     assert [b.code for b in result.blockers] == ["permission_owner_cannot_use"]
     w.assert_no_fleet_write()
+
+
+def _codes(blockers):
+    return [(b.code, b.member) for b in blockers]
+
+
+def test_a_non_admin_applying_over_an_agent_she_cannot_manage_sees_only_that(world):
+    """alice's `a`, bob's unshared `b`: the run is refused because alice
+    cannot manage `b` — and nothing more. The owner bound is a fact about an
+    agent the caller manages, so it says nothing about `b` here."""
+    world.seed_agent(A, owner=W.ALICE)
+    world.seed_agent(B, owner=W.BOB)
+    plan = _plan(world, EXPLICIT, username=W.ALICE)
+    assert _codes(plan.blockers) == [("member_name_unavailable", B)]
+
+
+def test_a_target_that_is_not_an_agent_gets_no_owner_bound_claim(world):
+    """`b` is a bare container with no ownership row: the run is refused as
+    an unavailable name, with no sentence about who can open it."""
+    world.seed_agent(A, owner=W.ALICE)
+    world.docker.add(B)
+    plan = _plan(world, EXPLICIT, username=W.ADMIN)
+    assert _codes(plan.blockers) == [("member_name_unavailable", B)]
 
 
 def _second_admin(world):

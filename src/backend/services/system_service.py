@@ -3092,8 +3092,9 @@ class ApplyMemberState:
     # (`name_claims`); the sentence the plan's warnings carry. None otherwise.
     name_notice: Optional[str] = None
     # trinity#4985: for a `managed` member, which of its declared permission
-    # targets its owner can open (`_read_owner_bound`); an edge to any other
-    # has no effect. None = not read, and the plan then checks nothing.
+    # targets the owner bound does not refuse (`_read_owner_bound`); an edge
+    # to any other has no effect. None = not read, and the plan then checks
+    # nothing.
     owner_usable: Optional[Set[str]] = None
 
 
@@ -3225,6 +3226,12 @@ def _read_owner_bound(manifest: SystemManifest, snapshot: ApplySnapshot,
     owner can open it exactly when that owner is the caller or an admin. An
     edge FROM a member to create always passes (its owner, the caller, manages
     every declared existing member), so only managed members are read.
+
+    Only targets that are agents the caller manages, or members to create,
+    are judged. Any other target (a name held by an agent the caller cannot
+    manage, a bare container, a reserved name) already refuses the run as
+    `member_name_unavailable`; saying what its owner can open would be a
+    claim about something the caller cannot see, or that is not an agent.
     """
     desired = _desired_edges(
         {s: n for s, n in declared.items() if manifest.agents[s].deploy}, manifest.permissions)
@@ -3235,8 +3242,8 @@ def _read_owner_bound(manifest: SystemManifest, snapshot: ApplySnapshot,
         owner = state.owner_username
         targets = desired.get(state.name, [])
         created = [t for t in targets if t in by_name and by_name[t].status == "absent"]
-        existing = [t for t in targets if t not in created]
-        usable: Set[str] = set()
+        existing = [t for t in targets if t in by_name and by_name[t].status == "managed"]
+        usable: Set[str] = {t for t in targets if t not in created and t not in existing}
         if owner and existing:
             usable |= set(db.owner_usable_targets(state.name, existing, owner_username=owner))
         if owner and created and (owner == snapshot.caller_username or _owner_is_admin(owner)):
