@@ -598,15 +598,14 @@ def test_a_request_held_before_the_upgrade_is_answered_in_its_room(env):
 
 def test_a_messaging_channel_request_never_touches_the_room(env):
     """A Slack or Telegram request is told in its own chat under that chat's
-    consent rules (trinity#4977; a record held before its hold-time read was
-    kept is answered as told whenever its chat accepts posts), never in a
-    room, even when its chat id equals a room's id."""
+    consent rules (trinity#4977), never in a room, even when its chat id equals
+    a room's id. This chat has no binding, so nothing is promised."""
     rec, _ = db.create_gate_request(
         request_id="gate-slack-4549", agent_name=FIN, skills=["pay-invoice"],
         request_text="/pay-invoice", requester_kind="channel", requester_key="channel:slack:x",
         dispatch={"triggered_by": "slack", "source_channel": "slack",
                   "source_channel_chat_id": env.room})
-    assert _GATE._pending_from_record(rec, "primary").detail()["outcome_delivery"] == "channel"
+    assert _GATE._pending_from_record(rec, "primary").detail()["outcome_delivery"] == "none"
     before = _top(env)
     _run(_GATE._notify(rec, "denied", decider=OWNER_EMAIL))
     assert _rows(env, before) == []

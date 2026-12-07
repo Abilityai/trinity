@@ -792,8 +792,10 @@ def _pending_from_record(record: Dict[str, Any], role: str) -> SkillApprovalRequ
         expires_at = (row or {}).get("expires_at")
     # trinity#4977: a retry says what the hold said — the chat's read then, not
     # now. A promise to post is conditional on the chat still accepting posts,
-    # and every post reads that again.
-    delivery = _record_delivery(record, read_chat=False)
+    # and every post reads that again. A record held before that read was kept
+    # has nothing to repeat, so its retry reads the chat now.
+    held_read = CHAT_REACHABLE in (record.get("dispatch") or {})
+    delivery = _record_delivery(record, read_chat=not held_read)
     return SkillApprovalRequired(request_id=record["request_id"], agent_name=record["agent_name"],
                                  skills=record.get("skills") or [], approver_role=role,
                                  approver_label=role_addressing.role_label(role),

@@ -512,6 +512,20 @@ def test_a_slack_record_held_before_this_change_is_told_its_rejection(chat):
     assert len(chat.slack) == 1
 
 
+@pytest.mark.parametrize("accepts_now", [True, False])
+def test_a_retry_of_a_record_held_before_this_change_reads_the_chat_now(chat, accepts_now):
+    """A record held before the hold-time read was kept has no answer to repeat:
+    its retry reads the chat, so it promises a post only where one will land."""
+    pending, dispatch = _ask_from()
+    _set_dispatch(pending.request_id, dispatch)
+    chat.consent["C123"] = accepts_now
+    again = _GATE._pending_from_record(db.get_gate_request(pending.request_id), "primary")
+    assert again.outcome_delivery == ("channel" if accepts_now else "none")
+    assert again.message.endswith(REACHABLE if accepts_now else UNREACHABLE)
+    _bdecide(pending.request_id, _GATE.REJECT)
+    assert len(chat.slack) == (1 if accepts_now else 0)
+
+
 def test_consent_revoked_before_the_decision_posts_nothing_and_raises_nothing(chat):
     pending, _ = _ask_from()
     assert pending.outcome_delivery == "channel"
