@@ -10819,6 +10819,18 @@
         "rooms"
       ],
       "description": "trinity#4549: a gated request held in a room is answered in that room through the real room engine, gate, ask sink, dispatch and terminal fan-out: each decision is one line naming the decider only when seated (never the reason, the email or an internal error), the approved run is framed for the room at approval (also when queued, also when lifted to the owner), and its reply lands once as the agent's own message with its mentions held to the moderator's reach, or one person-safe line for any other ending, a departed agent or a closed room. Dropping the room rule in outcome_delivery turns 36 red."
+    },
+    {
+      "file": "unit/test_4977_gate_outcome_reach.py",
+      "feature": "trinity#4977",
+      "added": "2026-12-05",
+      "categories": [
+        "unit",
+        "backend",
+        "skill-gate",
+        "rooms"
+      ],
+      "description": "trinity#4977: the one who asked for a gated skill gets the outcome. An agent that asked from its room turn is continued in that room as a room turn through the real engine on a room-safe outcome (never the reason, an execution id or a raw error; the turn names no person), its reply lands as its message and the room reads one line per decision and one for the run's ending, naming only who asked, also when the continuation turn fails; declines, a never-seated child and a turn its own gate holds (approved and rejected) behave. A Slack/Telegram request gets one conditional promise and is told each decision in its chat when the chat accepts the agent's posts at the decision, the approved run is reported exactly once, a lifted run's ending is posted once. A run the lease reaper or the stale-slot cleanup failed and whose late result succeeded is told once more as a success, by its terminal, by the sweep (a success older than a day is corrected silently), and in both orderings against the failure notice."
     }
   ]
 }
