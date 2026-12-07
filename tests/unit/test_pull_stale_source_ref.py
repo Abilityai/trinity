@@ -211,7 +211,80 @@ class TestManualPullAfterRepoint:
             asyncio.run(git_router.pull_from_github(
                 git_router.GitPullRequest(strategy=strategy)))
 
-        assert exc.value.status_code == 409
+        assert exc.value.status_code == 400
         assert "trinity/agent/unpushed" in exc.value.detail
         assert "no branch" in exc.value.detail
         assert _out(agent, "rev-parse", "HEAD") == before
+
+
+class TestBackendProxyDoesNotReadItAsAConflict:
+    """The backend proxy turns every agent 409 into a conflict (X-Conflict-Type
+    defaults to "unknown") and the UI opens the merge-conflict modal on
+    409 + conflict type. "origin has no branch" is not a conflict: drive the
+    proxy and the backend route with the agent's real response."""
+
+    @pytest.mark.parametrize("strategy", ("clean", "stash_reapply", "force_reset"))
+    def test_missing_remote_branch_reaches_the_ui_as_a_plain_error(
+            self, repointed, strategy, monkeypatch):
+        import json
+        from types import SimpleNamespace
+        from contextlib import asynccontextmanager
+
+        from services.git_service import sync as backend_sync
+        import routers.git as backend_git
+
+        agent, _ = repointed
+        _git(agent, "checkout", "-q", "-b", "trinity/agent/unpushed")
+
+        # The agent's real answer, as the HTTP layer would send it.
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(git_router.pull_from_github(
+                git_router.GitPullRequest(strategy=strategy)))
+        agent_status = exc.value.status_code
+        agent_headers = exc.value.headers or {}
+        agent_body = {"detail": exc.value.detail}
+
+        class _Reply:
+            status_code = agent_status
+            headers = agent_headers
+
+            def json(self):
+                return json.loads(json.dumps(agent_body))
+
+        class _Client:
+            async def post(self, url, json=None):
+                return _Reply()
+
+        @asynccontextmanager
+        async def _factory(_name, timeout=10.0):
+            yield _Client()
+
+        monkeypatch.setattr(backend_sync, "agent_httpx_client", _factory)
+        monkeypatch.setattr(backend_sync, "get_agent_container",
+                            lambda name: SimpleNamespace(status="running"))
+
+        result = asyncio.run(backend_sync.pull_from_github("acme", strategy))
+        assert result["success"] is False
+        assert not result.get("conflict_type"), result
+        assert "no branch" in result["message"]
+
+        # The backend route: no conflict type => 400 without X-Conflict-Type.
+        async def _noop(*a, **k):
+            return None
+
+        async def _fake_pull(name, strategy="clean"):
+            return result
+
+        monkeypatch.setattr(backend_git, "_audit_git", _noop)
+        monkeypatch.setattr(backend_git, "assert_agent_owner", lambda *a, **k: None)
+        monkeypatch.setattr(backend_git.git_service, "pull_from_github", _fake_pull)
+        monkeypatch.setattr("services.docker_service.get_agent_container",
+                            lambda name: SimpleNamespace(status="running"))
+
+        with pytest.raises(HTTPException) as route_exc:
+            asyncio.run(backend_git.pull_from_github(
+                "acme", SimpleNamespace(), backend_git.GitPullRequest(strategy=strategy),
+                SimpleNamespace(username="admin")))
+        assert route_exc.value.status_code == 400
+        assert not (route_exc.value.headers or {}).get("X-Conflict-Type")
+        assert "no branch" in route_exc.value.detail

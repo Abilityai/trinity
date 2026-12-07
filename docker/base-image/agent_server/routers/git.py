@@ -2858,8 +2858,12 @@ async def pull_from_github(request: GitPullRequest = GitPullRequest()):
             timeout=10
         )
         if remote_ref.returncode != 0:
+            # 400, not 409: the backend proxy reads every agent 409 as a merge
+            # conflict (X-Conflict-Type defaults to "unknown") and the UI opens
+            # the conflict modal. This is a plain refusal, like the pinned-tag
+            # one above: the UI shows the message and offers no conflict options.
             raise HTTPException(
-                status_code=409,
+                status_code=400,
                 detail=(
                     f"origin has no branch '{pull_branch}' to pull from. Push the "
                     "branch first, or check the agent's git remote. Nothing was changed."
