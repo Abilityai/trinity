@@ -1,4 +1,4 @@
-# mcp: agents.ts (list_agents, get_agent, get_agent_info, create_agent, delete_agent, start_agent, stop_agent, deploy_local_agent); monitoring.ts and chat.ts cover the health/log/queue reads; the per-agent switches (label, mcp-exposed, circuit-breaker, operator-resume, voice-replies PUTs) are person-only grants, deliberately unexposed (Invariant #8); heartbeat and execution result are the agent runtime surface, not tools
+# mcp: agents.ts (list_agents, get_agent, get_agent_info, create_agent, delete_agent, start_agent, stop_agent, restart_agent, deploy_local_agent); monitoring.ts and chat.ts cover the health/log/queue reads; the per-agent switches (label, mcp-exposed, circuit-breaker, operator-resume, voice-replies PUTs) are person-only grants, deliberately unexposed (Invariant #8); heartbeat and execution result are the agent runtime surface, not tools
 """
 Agent management routes for the Trinity backend.
 
@@ -38,7 +38,7 @@ from models import (
     User,
 )
 from database import db
-from dependencies import get_current_user, decode_token, require_role, AuthorizedAgentByName, OwnedAgentByName, CurrentUser, enforce_agent_spawn_scope, reject_agent_principal, agent_may_reach, assert_own_agent, capability_fence, ops_write_route, require_admin_allowing, assert_not_share_viewer, OPS_WRITE_SCOPE, require_admin, require_person
+from dependencies import get_current_user, decode_token, require_role, AuthorizedAgentByName, OwnedAgentByName, CurrentUser, enforce_agent_spawn_scope, reject_agent_principal, agent_may_reach, agent_edge_reach, agent_principal_name, assert_own_agent, capability_fence, ops_write_route, require_admin_allowing, assert_not_share_viewer, OPS_WRITE_SCOPE, require_admin, require_person
 from services.tool_access_guard import assert_tool_allowed
 from services.docker_service import (
     get_agent_container,
@@ -54,7 +54,9 @@ from services import template_source_policy
 from services.platform_audit_service import (
     platform_audit_service,
     AuditEventType,
+    principal_actor,
 )
+from services.agent_service import restart as restart_service
 
 # Import service layer functions
 from services.agent_service import (
@@ -1072,6 +1074,73 @@ async def stop_agent_endpoint(agent_name: AuthorizedAgentByName, request: Reques
                 f"({e.__class__.__name__} — details in backend logs)"
             ),
         )
+
+
+@router.post("/{agent_name}/restart", dependencies=[Depends(capability_fence("agents.restart"))])
+async def restart_agent_endpoint(
+    agent_name: AuthorizedAgentByName,
+    request: Request,
+    current_user: CurrentUser,
+    dry_run: bool = Query(False, description="Only read the agent (image, executions, changes outside /home/developer); restart nothing"),
+    only_if_stale: bool = Query(False, description="Refuse (409 not_stale) unless the container runs an older image than its tag resolves to"),
+    if_idle: bool = Query(False, description="Refuse (409 agent_busy) while the agent has running or queued executions"),
+):
+    """Restart one agent onto the current base image (stop, then the full start path).
+
+    People: the same access tier as start and stop. Agent keys: the
+    `agents.restart` capability, and only the caller itself or an agent it holds
+    a permission edge to; the grant never widens reach past the edges. Never the
+    system agent or an ephemeral agent. A self-restart is scheduled after the
+    response, because the caller's own container is the one stopped.
+    """
+    if not agent_edge_reach(current_user, agent_name):
+        raise HTTPException(status_code=404, detail="Agent not found")
+    try:
+        restart_service.refuse_protected_target(agent_name)
+        if dry_run:
+            return {"dry_run": True, **await restart_service.preflight(agent_name)}
+        is_self = agent_principal_name(current_user) == agent_name
+        if is_self:
+            # Its own running turn is the caller: `if_idle` cannot hold for itself.
+            reading = await restart_service.check_conditions(
+                agent_name, only_if_stale=only_if_stale, if_idle=False)
+            restart_service.schedule_restart(agent_name, only_if_stale=only_if_stale)
+            result = {"agent": agent_name, "restarted": False, "scheduled": True,
+                      "image_before": reading.get("image")}
+        else:
+            result = await restart_service.restart(
+                agent_name, only_if_stale=only_if_stale, if_idle=if_idle)
+    except restart_service.AgentRestartRefused as e:
+        raise HTTPException(status_code=e.status_code, detail=e.as_detail())
+    invalidate_context_stats_cache()  # PERF-269
+
+    await platform_audit_service.log(
+        event_type=AuditEventType.AGENT_LIFECYCLE,
+        event_action="restart",
+        source="api",
+        **principal_actor(current_user),
+        actor_ip=request.client.host if request.client else None,
+        target_type="agent",
+        target_id=agent_name,
+        endpoint=request.scope["path"],
+        details={
+            "scheduled": bool(result.get("scheduled")),
+            "recreated": bool(result.get("recreated")),
+            "recreate_reason": result.get("recreate_reason"),
+            "only_if_stale": only_if_stale,
+            "if_idle": if_idle,
+            "image_before": (result.get("image_before") or {}).get("running_id"),
+            "image_after": (result.get("image_after") or {}).get("running_id"),
+        },
+    )
+    if not result.get("scheduled"):
+        event = {"event": "agent_started", "type": "agent_started", "name": agent_name,
+                 "data": {"name": agent_name}}
+        if manager:
+            await manager.broadcast(json.dumps(event))
+        if filtered_manager:
+            await filtered_manager.broadcast_filtered(event)
+    return result
 
 
 # ============================================================================

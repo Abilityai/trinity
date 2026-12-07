@@ -958,6 +958,13 @@ _SIB_SUBSCRIPTION = (
 # Reviewed uses an agent key may make WITHOUT a recognised self-gate.
 # key -> ("METHOD /full/path", reason, sibling)
 AGENT_CALLABLE_ANY: Dict[str, Tuple[str, str, str]] = {
+    "routers/agents.py::restart_agent_endpoint": (
+        "POST /api/agents/{agent_name}/restart",
+        "a USE of the platform's own cold restart, never a grant: an agent key needs the agents.restart "
+        "capability (capability_fence, an admin grants it), the system agent and ephemeral agents are "
+        "refused for every principal, and it changes nothing about what any agent may do",
+        "a sibling only inside its edges: itself, an agent_permissions edge target or an agent it spawned "
+        "(agent_edge_reach); the capability never widens reach to the owner's other agents"),
     # The agent's own runtime surface (#2996 §3.4 regression set).
     "routers/agents.py::agent_heartbeat": (
         "POST /api/agents/{agent_name}/heartbeat",

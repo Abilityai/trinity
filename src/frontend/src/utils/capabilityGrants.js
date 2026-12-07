@@ -34,6 +34,12 @@ export const SELF_CHANGE_CAPABILITIES = [
     without: 'Without it, it can still spawn short-lived helpers. It can never lift its own read-only mode or guardrails.',
   },
   {
+    id: 'agents.restart',
+    label: 'Restart agents',
+    can: 'Restart itself, or an agent it may call, onto the current agent image. Never the system agent.',
+    without: 'Without it, a restart it attempts is refused, its own included.',
+  },
+  {
     id: 'projects.manage',
     label: 'Start projects',
     can: "Create a Workspace project on its owner's behalf, and bring in one of its own folder projects.",

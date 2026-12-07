@@ -1211,6 +1211,24 @@ export class TrinityClient {
   }
 
   /**
+   * Restart an agent onto the current base image (agents.restart)
+   */
+  async restartAgent(
+    name: string,
+    opts: { dry_run: boolean; only_if_stale: boolean; if_idle: boolean }
+  ): Promise<Record<string, unknown>> {
+    const q = new URLSearchParams({
+      dry_run: String(opts.dry_run),
+      only_if_stale: String(opts.only_if_stale),
+      if_idle: String(opts.if_idle),
+    });
+    return this.request<Record<string, unknown>>(
+      "POST",
+      `/api/agents/${encodeURIComponent(name)}/restart?${q.toString()}`
+    );
+  }
+
+  /**
    * Rename an agent
    */
   async renameAgent(

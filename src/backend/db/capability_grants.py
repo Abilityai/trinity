@@ -45,13 +45,18 @@ CAPABILITY_AGENTS_MANAGE = "agents.manage"
 #: projects. Members and visibility stay person-only; nothing here adds a person
 #: or widens who can see a project.
 CAPABILITY_PROJECTS_MANAGE = "projects.manage"
+#: Restart an agent onto the current base image (stop, then the full start path):
+#: itself, or an agent the holder holds an `agent_permissions` edge to, and only
+#: agents its owner owns. Never the system agent or an ephemeral agent. A USE of
+#: the platform's own restart, not a reconfigure, so it is not in agents.manage.
+CAPABILITY_AGENTS_RESTART = "agents.restart"
 
 #: The closed set. A grant for anything else is refused at the sink, so a typo
 #: can never persist a capability nothing checks.
 CAPABILITIES = frozenset({
     CAPABILITY_SKILLS_MANAGE, CAPABILITY_SCHEDULES_MANAGE,
     CAPABILITY_INSTRUCTIONS_MANAGE, CAPABILITY_AGENTS_MANAGE,
-    CAPABILITY_PROJECTS_MANAGE,
+    CAPABILITY_PROJECTS_MANAGE, CAPABILITY_AGENTS_RESTART,
 })
 
 

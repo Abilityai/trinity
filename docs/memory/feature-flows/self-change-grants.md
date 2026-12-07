@@ -33,6 +33,7 @@ agent's key, as `require_person` does.
 | `instructions.manage` | `CLAUDE.md`, `AGENTS.md`, `.claude/**` except `.claude/skills/**` through the file routes; `git/reset-to-main-preserve-state` | — |
 | `agents.manage` | create a durable agent, delete, `deploy-local`, `systems/deploy`, `PUT /model`, and `read-only` / `resources` / `timeout` / `public-channel-model` / `guardrails` | spawning or discarding an **ephemeral** agent (ent#69) |
 | `projects.manage` (ent#588) | start a Workspace project for its owner (owner = creator and first member, agent = steward, members-only) and import one of its own folder projects — MCP `create_project` / `import_project`; as any agent active on a project, REQUEST members and agents to add or remove and task owners, applied once when the agent's primary contact approves — its owner when none is assigned (ent#980, trinity-enterprise#1089, MCP `propose_project_changes`) — checked by the projects module before any read | working on a project it is already active on; adding or removing people or changing visibility directly is never granted — only requested |
+| `agents.restart` | `POST /api/agents/{name}/restart` (MCP `restart_agent`): restart onto the current base image, `dry_run` read, `only_if_stale` / `if_idle` conditions; reach is itself or a permission-edge target only (`agent_edge_reach`), never widened by the grant | the system agent and ephemeral agents are refused for every principal, not exempt |
 
 Bounds on a holder:
 - **Reach** (every capability): on every fenced route that names a target —
