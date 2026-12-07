@@ -776,8 +776,10 @@ next — turn-taking is mechanical: **you are woken iff you were @mentioned**.
   another agent for a gated skill from a room turn, the outcome continues it in that
   room through the same turn as the ask return (`return_gate_to_room`, sharing
   `_room_return`'s declines) under a `Waker(kind="gate")` that names nobody, on a
-  room-safe outcome block; one line per decision names who asked (`post_agent_gate_line`,
-  only for an agent seated there). An agent never seated there is declined silently.
+  room-safe outcome block; one line per decision, and one when the approved run ends,
+  names who asked (`post_agent_gate_line`, only for an agent seated there), so a
+  continuation turn that fails still leaves the ending in the room. An agent never
+  seated there is declined silently.
 - **Turn engine** (`service.py::post_message` → `_wake_agent`): mentions resolve against
   participants; each woken agent runs an **ordinary** `execute_task(triggered_by="room")`,
   so slots, the circuit breaker, cost and observability come for free, and its reply is

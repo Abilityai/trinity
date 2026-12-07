@@ -13,16 +13,17 @@ Three requesters were told less than the gate promised, or nothing:
 
 (b) A Slack/Telegram request was told "Nothing will be sent back", then the
     approved run's reply was posted into its chat, while a rejection or expiry
-    was told nowhere. Now the chat's consent is read when the request is held
-    and the pending text says what is true; each decision is one post in the
-    chat/thread (room wording, the decider never named, no reason); a run
-    lifted to its approver (no channel stamp) has its ending posted once.
+    was told nowhere. Now the pending text is one conditional sentence for
+    every Slack/Telegram request; each decision is one post in the chat/thread
+    (room wording, the decider never named, no reason) when the chat accepts
+    the agent's posts at the decision; a run lifted to its approver (no channel
+    stamp) has its ending posted once.
 
 (c) A run the lease reaper failed, whose own late result then won the row as a
     success, was reported failed and never again. Now the record follows the
     row: a separate `failed -> succeeded` compare-and-set tells the requester
     once more, as a success, through the same delivery; the sweep finds a
-    correction whose terminal hook never ran.
+    correction whose terminal hook never ran, and records an old one silently.
 
 Harness: the real per-test database, the real gate, ask sink, `resolve`, room
 engine, terminal fan-out, generic completion report, lease reaper park and
@@ -242,6 +243,53 @@ def test_a_failed_run_reaches_the_room_turn_without_the_raw_error_or_the_executi
         assert leak not in ending["message"]
 
 
+ENDED = {
+    "success": f"Finished successfully — a request {REQ} made for a skill that needs approval "
+               "ran and finished.",
+    "failed": f"Failed — a request {REQ} made for a skill that needs approval ran but did not "
+              "succeed.",
+}
+
+
+@pytest.mark.parametrize("status", ["success", "failed"])
+def test_the_runs_ending_is_one_room_line_naming_only_who_asked(env, status):
+    if status == "failed":
+        env.ending = (TaskExecutionStatus.FAILED, None, RAW_ERROR)
+    _room_turn(env)
+    rid = _ask_from_room_turn().request_id
+    _decide(FIN, rid, _GATE.APPROVE)
+    before = _top(env)
+    _terminal(db.get_gate_request(rid)["dispatched_execution_id"])
+    lines = _lines(_rows(env, before))
+    assert lines.count(ENDED[status]) == 1
+    assert not any(FIN in m or "pay-invoice" in m for m in lines)
+    assert any(_row_of(t).triggered_by == "room" for t in _turns_of(env))   # the turn stays
+
+
+@pytest.mark.parametrize("status", ["success", "failed"])
+def test_the_ending_line_lands_when_the_continuation_turn_fails(env, monkeypatch, status):
+    """The room's only other trace of a failed continuation is "could not
+    respond": the line is what tells the room how the approved run ended."""
+    import services.task_execution_service as tes
+    if status == "failed":
+        env.ending = (TaskExecutionStatus.FAILED, None, RAW_ERROR)
+    _room_turn(env)
+    rid = _ask_from_room_turn().request_id
+    _decide(FIN, rid, _GATE.APPROVE)
+    real = tes.TaskExecutionService._admission_gate
+
+    async def _turn_fails(self, **kw):
+        if kw["agent_name"] == REQ:
+            raise RuntimeError("the turn failed")
+        return await real(self, **kw)
+    monkeypatch.setattr(tes.TaskExecutionService, "_admission_gate", _turn_fails)
+    before = _top(env)
+    _terminal(db.get_gate_request(rid)["dispatched_execution_id"])
+    new = _rows(env, before)
+    assert ENDED[status] in _lines(new)
+    assert not _agent_rows(new, REQ)
+
+
 def test_a_requester_that_left_continues_outside_the_room_unstamped(env):
     _room_turn(env)
     rid = _ask_from_room_turn().request_id
@@ -413,11 +461,8 @@ def _ask_from(channel="slack", chat_id="C123", thread="171.5"):
     return _go(_ask()), dispatch
 
 
-REACHABLE = (f"The decision will be posted here, and if it is approved, {DFIN}'s reply will be "
-             f"posted here when it finishes, as long as this chat still accepts messages from {DFIN}.")
-UNREACHABLE = (f"Nothing will be posted here when it is decided, because when the request was "
-               f"made this chat did not let {DFIN} post here on its own: if it is approved, it "
-               f"runs as a new execution on {DFIN}; if not, nothing runs.")
+PROMISE = (f"The decision and, if it is approved, the run's ending will be posted here if this "
+           f"chat accepts messages from {DFIN} when each is ready.")
 NOTHING_BACK = (f"Nothing will be sent back when it is decided: if it is approved, it runs as a "
                 f"new execution on {DFIN}; if not, nothing runs.")
 
@@ -431,10 +476,10 @@ def _end(eid, response="Paid INV-7."):
                                       result=ExecutionResult(response=response))
 
 
-def test_a_reachable_slack_chat_is_promised_the_decision_and_the_reply(chat):
+def test_a_slack_request_is_promised_both_posts_on_one_condition(chat):
     pending, _ = _ask_from()
     assert pending.outcome_delivery == "channel"
-    assert pending.message.endswith(REACHABLE)
+    assert pending.message.endswith(PROMISE)
 
 
 def test_a_rejection_is_one_post_in_the_thread_with_no_reason_or_person(chat):
@@ -500,7 +545,7 @@ def test_a_telegram_group_with_consent_is_told_and_a_muted_one_is_not(chat):
 
     chat.tg_groups[TG_GROUP] = {"is_active": True, "allow_proactive": False}
     muted, _ = _ask_from("telegram", TG_GROUP, "43")
-    assert muted.outcome_delivery == "none" and muted.message.endswith(UNREACHABLE)
+    assert muted.outcome_delivery == "channel" and muted.message.endswith(PROMISE)
     _bdecide(muted.request_id, _GATE.REJECT)
     assert len(chat.telegram) == 1
 
@@ -512,16 +557,20 @@ def test_a_slack_record_held_before_this_change_is_told_its_rejection(chat):
     assert len(chat.slack) == 1
 
 
+@pytest.mark.parametrize("held_before_this_change", [False, True])
 @pytest.mark.parametrize("accepts_now", [True, False])
-def test_a_retry_of_a_record_held_before_this_change_reads_the_chat_now(chat, accepts_now):
-    """A record held before the hold-time read was kept has no answer to repeat:
-    its retry reads the chat, so it promises a post only where one will land."""
+def test_a_retry_repeats_the_one_sentence_and_the_decision_follows_the_chat(
+        chat, accepts_now, held_before_this_change):
+    """The sentence is conditional, so it is true whatever the chat accepts
+    when the request is retried; the decision is posted iff the chat accepts
+    the agent's posts when it is made."""
+    chat.consent["C123"] = not accepts_now
     pending, dispatch = _ask_from()
-    _set_dispatch(pending.request_id, dispatch)
+    if held_before_this_change:
+        _set_dispatch(pending.request_id, dispatch)
     chat.consent["C123"] = accepts_now
     again = _GATE._pending_from_record(db.get_gate_request(pending.request_id), "primary")
-    assert again.outcome_delivery == ("channel" if accepts_now else "none")
-    assert again.message.endswith(REACHABLE if accepts_now else UNREACHABLE)
+    assert again.outcome_delivery == "channel" and again.message.endswith(PROMISE)
     _bdecide(pending.request_id, _GATE.REJECT)
     assert len(chat.slack) == (1 if accepts_now else 0)
 
@@ -535,40 +584,31 @@ def test_consent_revoked_before_the_decision_posts_nothing_and_raises_nothing(ch
 
 
 @pytest.mark.parametrize("flip", ["consent", "token"])
-def test_a_chat_that_was_unreachable_when_held_is_told_nothing_when_decided(chat, flip):
-    """The pending text said nothing would be posted at the decision; a chat
-    that starts accepting posts before the decision does not make it false."""
+def test_a_chat_that_starts_accepting_posts_after_the_hold_is_told_the_decision(chat, flip):
+    """Each post reads the chat when it is made: a chat that accepts the
+    agent's posts by the decision is told it, as the run's ending already is."""
     if flip == "consent":
         chat.consent["C123"] = False
     else:
         chat.token = None
     pending, _ = _ask_from()
-    assert pending.outcome_delivery == "none" and pending.message.endswith(UNREACHABLE)
+    assert pending.outcome_delivery == "channel" and pending.message.endswith(PROMISE)
     chat.consent["C123"], chat.token = True, "xoxb-test"
     _bdecide(pending.request_id, _GATE.REJECT)
-    assert chat.slack == []
-
-
-@pytest.mark.parametrize("held_reachable", [True, False])
-def test_a_retry_of_the_held_request_says_what_the_hold_said(chat, held_reachable):
-    """The chat's settings change after the hold: a retry repeats the hold's
-    answer, which stays true either way — a promise to post is conditional
-    on the chat still accepting posts, and "did not let" is about the hold."""
-    chat.consent["C123"] = held_reachable
-    pending, _ = _ask_from()
-    chat.consent["C123"] = not held_reachable
-    again = _GATE._pending_from_record(db.get_gate_request(pending.request_id), "primary")
-    assert again.outcome_delivery == pending.outcome_delivery
-    assert again.message.endswith(REACHABLE if held_reachable else UNREACHABLE)
+    (post,) = chat.slack
+    assert post["text"].startswith(f"Rejected — the request {pending.request_id}")
 
 
 @pytest.mark.parametrize("shape", ["dm", "unreadable"])
-def test_a_slack_dm_or_an_unreadable_consent_is_told_nothing_will_be_posted(chat, shape):
+def test_a_slack_dm_or_an_unreadable_consent_is_promised_on_the_condition_and_sent_nothing(
+        chat, shape):
+    """The sentence is conditional, so it is true here too: the chat does not
+    accept the agent's posts (or cannot be read), and nothing is posted."""
     if shape == "unreadable":
         chat.consent_raises = True
     pending, _ = _ask_from(chat_id="D999" if shape == "dm" else "C123")
-    assert pending.outcome_delivery == "none" and pending.message.endswith(UNREACHABLE)
-    _bdecide(pending.request_id, _GATE.REJECT)
+    assert pending.outcome_delivery == "channel" and pending.message.endswith(PROMISE)
+    assert _bdecide(pending.request_id, _GATE.REJECT) == "denied"
     assert chat.slack == []
 
 
@@ -651,23 +691,37 @@ def test_a_correction_whose_fan_out_was_lost_is_found_by_the_sweep(run):
     _fanout(eid)
     _late_success(eid)
     _go(_GATE.sweep())
-    assert len(_succeeded(run)) == 1
+    assert len(_succeeded(run)) == 1 and db.get_gate_request(rid)["state"] == "succeeded"
     _go(_GATE.sweep())
     assert len(_succeeded(run)) == 1
 
 
-def test_a_correction_that_landed_long_ago_is_left_alone_by_the_sweep(run):
+@pytest.mark.parametrize("ended", ["2000-01-01T00:00:00Z", None])
+def test_a_correction_that_landed_long_ago_is_recorded_silently_by_the_sweep(run, monkeypatch,
+                                                                              ended):
     """An upgraded install: a run told `failed` before this change whose row
-    a late result overturned long ago. The sweep's correction pass is bounded
-    by when the success landed, so the requester is not woken months later."""
+    a late result overturned long ago. The sweep corrects the record (a person
+    reads its state in the chat that asked) but announces only a success within
+    `CORRECTION_WINDOW_HOURS`, so nobody is woken months later. Once: the
+    correction's own compare-and-set, never a notice on a later terminal. A
+    success row with no end time is corrected the same way."""
     rid, eid = run.approve()
     run.end(eid, TaskExecutionStatus.FAILED, error="lease_expired")
     _fanout(eid)
     _late_success(eid)
-    _hrun("UPDATE schedule_executions SET completed_at = '2000-01-01T00:00:00Z' WHERE id = :e",
-          e=eid)
+    _hrun("UPDATE schedule_executions SET completed_at = :t WHERE id = :e", t=ended, e=eid)
+    real, landed = db.correct_gate_request_failure, []
+
+    def _count(request_id):
+        landed.append(real(request_id))
+        return landed[-1]
+    monkeypatch.setattr(db, "correct_gate_request_failure", _count)
+    told = len(_completions(run))
     _go(_GATE.sweep())
-    assert _succeeded(run) == [] and db.get_gate_request(rid)["state"] == "failed"
+    assert db.get_gate_request(rid)["state"] == "succeeded"
+    _go(_GATE.sweep())
+    _fanout(eid)
+    assert landed == [True] and _succeeded(run) == [] and len(_completions(run)) == told
 
 
 def test_two_reporters_of_one_correction_send_one_notice(run):

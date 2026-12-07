@@ -241,26 +241,23 @@ def _slack_destination(
     chat_id: str,
     thread: Optional[str],
     execution_id: Optional[str],
-    quiet: bool = False,
 ) -> Optional[_Sender]:
     """The Slack destination step: consent + token against the BINDING agent,
     a sender posting as ``executing_agent`` in the originating thread; None when
-    suppressed (logged, unless ``quiet`` — a reachability probe)."""
+    suppressed (logged)."""
     from database import db
     from services.slack_service import slack_service
 
     allowed, team_id = _channel_allows_proactive(binding_agent, chat_id)
     if not allowed:
-        if not quiet:
-            logger.info(
-                "[ent#224] completion report suppressed for %s: channel %s has no "
-                "proactive consent (or no binding)", binding_agent, chat_id)
+        logger.info(
+            "[ent#224] completion report suppressed for %s: channel %s has no "
+            "proactive consent (or no binding)", binding_agent, chat_id)
         return None
 
     bot_token = db.get_slack_workspace_bot_token(team_id) if team_id else None
     if not bot_token:
-        if not quiet:
-            logger.warning("[ent#224] no Slack bot token for team %s; cannot report", team_id)
+        logger.warning("[ent#224] no Slack bot token for team %s; cannot report", team_id)
         return None
 
     async def _send(text: str) -> bool:
@@ -315,20 +312,18 @@ def _telegram_destination(
     chat_id: str,
     thread: Optional[str],
     execution_id: Optional[str],
-    quiet: bool = False,
 ) -> Optional[_Sender]:
     """The Telegram destination step: binding, consent unit and bot token of
     the BINDING agent, and a sender that renders, caps and threads one text;
-    None when suppressed (logged, unless ``quiet`` — a reachability probe)."""
+    None when suppressed (logged)."""
     from adapters.telegram_adapter import TelegramAdapter
     from database import db
 
     binding = db.get_telegram_binding(binding_agent)
     if not binding:
-        if not quiet:
-            logger.warning(
-                "[ent#265] no Telegram binding for binding agent '%s'; cannot "
-                "report %s", binding_agent, execution_id)
+        logger.warning(
+            "[ent#265] no Telegram binding for binding agent '%s'; cannot "
+            "report %s", binding_agent, execution_id)
         return None
 
     # Destination discrimination — deterministic: group configs exist only for
@@ -337,24 +332,21 @@ def _telegram_destination(
     group_cfg = db.get_telegram_group_config(binding["id"], chat_id)
     if group_cfg is not None:
         if not group_cfg.get("is_active") or not group_cfg.get("allow_proactive"):
-            if not quiet:
-                logger.info(
-                    "[ent#265] completion report suppressed for %s: group %s is "
-                    "inactive or has completion reports muted", binding_agent, chat_id)
+            logger.info(
+                "[ent#265] completion report suppressed for %s: group %s is "
+                "inactive or has completion reports muted", binding_agent, chat_id)
             return None
     elif db.get_telegram_chat_link(binding["id"], chat_id) is None:
-        if not quiet:
-            logger.info(
-                "[ent#265] completion report suppressed for %s: %s is neither a "
-                "known group nor a known DM chat link", binding_agent, chat_id)
+        logger.info(
+            "[ent#265] completion report suppressed for %s: %s is neither a "
+            "known group nor a known DM chat link", binding_agent, chat_id)
         return None
 
     bot_token = db.get_telegram_bot_token(binding_agent)
     if not bot_token:
-        if not quiet:
-            logger.warning(
-                "[ent#265] no Telegram bot token for binding agent '%s'; cannot "
-                "report %s", binding_agent, execution_id)
+        logger.warning(
+            "[ent#265] no Telegram bot token for binding agent '%s'; cannot "
+            "report %s", binding_agent, execution_id)
         return None
 
     adapter = TelegramAdapter()
@@ -746,35 +738,18 @@ SUPPORTED_CHANNELS = frozenset(_CHANNEL_RESOLVERS)
 # trinity#4977: the chats a gated request's decision can be told in — the legs
 # whose destination is a chat on another server, behind a consent unit.
 def _chat_destination(channel: Optional[str], *, binding_agent: str, executing_agent: str,
-                      chat_id: str, thread: Optional[str], execution_id: Optional[str],
-                      quiet: bool = False) -> Optional[_Sender]:
+                      chat_id: str, thread: Optional[str],
+                      execution_id: Optional[str]) -> Optional[_Sender]:
     if channel == "slack":
         return _slack_destination(binding_agent=binding_agent, executing_agent=executing_agent,
-                                  chat_id=chat_id, thread=thread, execution_id=execution_id,
-                                  quiet=quiet)
+                                  chat_id=chat_id, thread=thread, execution_id=execution_id)
     if channel == "telegram":
         return _telegram_destination(binding_agent=binding_agent, chat_id=chat_id,
-                                     thread=thread, execution_id=execution_id, quiet=quiet)
+                                     thread=thread, execution_id=execution_id)
     return None
 
 
 NOTICE_CHANNELS = frozenset({"slack", "telegram"})
-
-
-def chat_reachable(channel: Optional[str], *, binding_agent: str, chat_id: Optional[str]) -> bool:
-    """Whether a post into this Slack/Telegram chat would be sent now, by the
-    exact consent, destination and token checks a completion report makes
-    (trinity#4977). Sends nothing. False on any error. Never raises."""
-    if channel not in NOTICE_CHANNELS or not chat_id or not binding_agent:
-        return False
-    try:
-        return _chat_destination(channel, binding_agent=binding_agent,
-                                 executing_agent=binding_agent, chat_id=chat_id, thread=None,
-                                 execution_id=None, quiet=True) is not None
-    except Exception:  # noqa: BLE001 — unreadable reads as "not reachable"
-        logger.warning("[#4977] reachability of %s chat %s unreadable", channel, chat_id,
-                       exc_info=True)
-        return False
 
 
 async def post_to_chat(channel: Optional[str], *, binding_agent: str, executing_agent: str,

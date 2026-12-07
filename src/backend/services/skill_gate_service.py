@@ -316,14 +316,9 @@ async def enforce(
     hours = min((gates[n].deadline_hours for n in names if gates[n].deadline_hours),
                 default=DEFAULT_DEADLINE_HOURS)
     expires_at = to_utc_iso(utc_now() + timedelta(hours=hours))
-    # trinity#4977: a Slack/Telegram request is told the decision in its chat
-    # only if the chat accepts the agent's posts NOW — read once, here, and kept
-    # on the record, so the promise and every later post agree.
+    # trinity#4977: a Slack/Telegram request is told in its chat, each post
+    # under the chat's consent when it is made — never read here.
     chat = _record_channel({"requester_kind": requester.kind, "dispatch": dispatch or {}})
-    reach: Dict[str, bool] = {}
-    if chat is not None:
-        import asyncio
-        reach = {CHAT_REACHABLE: await asyncio.to_thread(_chat_reachable, agent_name, chat)}
     record, created = db.create_gate_request(
         request_id=request_id,
         agent_name=agent_name,
@@ -339,7 +334,7 @@ async def enforce(
         origin_execution_id=origin_execution_id,
         triggered_by=triggered_by,
         dispatch={**dict(dispatch or {}), **_requester_chat(requester),
-                  **_requester_continues(requester), **reach},
+                  **_requester_continues(requester)},
     )
     if not created:   # a concurrent call for the same occurrence won
         raise _answer_for_record(record, role)
@@ -367,8 +362,7 @@ async def enforce(
                                 outcome_delivery=outcome_delivery(
                                     requester.kind, agent_name=requester.agent_name,
                                     email=requester.email, room_id=requester.room_id,
-                                    channel_reachable=bool(reach.get(CHAT_REACHABLE))),
-                                chat_unreachable=chat is not None and not reach.get(CHAT_REACHABLE))
+                                    in_chat=chat is not None))
 
 
 # ---------------------------------------------------------------------------
@@ -790,19 +784,11 @@ def _pending_from_record(record: Dict[str, Any], role: str) -> SkillApprovalRequ
     if record.get("ask_item_id"):
         row = db.get_operator_queue_item_for_agent_by_request_id(record["agent_name"], record["request_id"])
         expires_at = (row or {}).get("expires_at")
-    # trinity#4977: a retry says what the hold said — the chat's read then, not
-    # now. A promise to post is conditional on the chat still accepting posts,
-    # and every post reads that again. A record held before that read was kept
-    # has nothing to repeat, so its retry reads the chat now.
-    held_read = CHAT_REACHABLE in (record.get("dispatch") or {})
-    delivery = _record_delivery(record, read_chat=not held_read)
     return SkillApprovalRequired(request_id=record["request_id"], agent_name=record["agent_name"],
                                  skills=record.get("skills") or [], approver_role=role,
                                  approver_label=role_addressing.role_label(role),
                                  expires_at=expires_at,
-                                 outcome_delivery=delivery,
-                                 chat_unreachable=(delivery == OUTCOME_DELIVERY_NONE
-                                                   and _record_channel(record) is not None))
+                                 outcome_delivery=_record_delivery(record))
 
 
 # ---------------------------------------------------------------------------
@@ -1596,11 +1582,6 @@ REQUESTER_CHAT = "requester_chat"
 # requester when the request is decided (`skill_gate`) continues that turn and
 # is rated as it. Never a dispatch field: the approved run is another agent's.
 REQUESTER_CONTINUES = "requester_continues"
-# trinity#4977: whether the Slack/Telegram chat a request came from accepted
-# the agent's posts when it was held — what its pending answer promised. Kept
-# in the record's `dispatch` beside the frozen fields, never replayed. A record
-# held before this key existed has none, and its chat is read when it is told.
-CHAT_REACHABLE = "chat_reachable"
 
 
 def _requester_continues(requester) -> Dict[str, str]:
@@ -1720,11 +1701,12 @@ def frozen_replay(message: Optional[str], system_prompt: Optional[str] = None) -
 # endings are acknowledgements, never decisions.
 NOTE_PREFIX = "gate-note-"
 LOST_IN_DISPATCH_MINUTES = 5
-# trinity#4977: how recent a late success must be for the sweep to correct
-# the failure it overturned. The sweep runs every operator-queue poll cycle,
-# so a fan-out lost to a restart is found within minutes; a day covers a
-# backend that stayed down. Older ones landed before this build could report
-# them (an upgrade), or were already told: never a fresh notice months later.
+# trinity#4977: how recent a late success must be for the sweep to ANNOUNCE
+# the correction of the failure it overturned. The sweep runs every
+# operator-queue poll cycle, so a fan-out lost to a restart is found within
+# minutes; a day covers a backend that stayed down. An older one landed before
+# this build could report it (an upgrade): its record is corrected silently,
+# because a person reads the record's state, but nobody is woken months later.
 CORRECTION_WINDOW_HOURS = 24
 
 _inflight: set = set()   # strong refs to spawned approved runs (asyncio GC footgun)
@@ -1800,12 +1782,19 @@ async def sweep() -> None:
         await report_completion_on_terminal(record.get("dispatched_execution_id"))
     # 6. A run reported failed whose row now reads `success` (trinity#4977): a
     #    late result overturned the failure and its terminal hook never reached
-    #    the gate, within `CORRECTION_WINDOW_HOURS` of that success. The
-    #    correction's own compare-and-set makes this once.
+    #    the gate. Every one is corrected; only a success within
+    #    `CORRECTION_WINDOW_HOURS` is announced, an older one is recorded
+    #    silently. The correction's own compare-and-set makes each once.
     import asyncio
     recent = to_utc_iso(utc_now() - timedelta(hours=CORRECTION_WINDOW_HOURS))
-    for record in await asyncio.to_thread(db.list_gate_requests_failed_now_succeeded, recent):
+    for record in await asyncio.to_thread(db.list_gate_requests_failed_now_succeeded,
+                                          succeeded_after=recent):
         await report_completion_on_terminal(record.get("dispatched_execution_id"))
+    for record in await asyncio.to_thread(db.list_gate_requests_failed_now_succeeded,
+                                          succeeded_before=recent):
+        if await asyncio.to_thread(db.correct_gate_request_failure, record["request_id"]):
+            logger.info("[SkillGate] %s: a success older than %sh corrected its failure, "
+                        "not announced", record["request_id"], CORRECTION_WINDOW_HOURS)
 
 
 def _decider_of(record: Dict[str, Any]) -> Optional[str]:
@@ -2408,13 +2397,13 @@ _SELF_EVIDENT_OUTCOMES = frozenset({"approved", "denied", "cancelled"})
 
 def outcome_delivery(kind: Optional[str], *, agent_name: Optional[str] = None,
                      email: Optional[str] = None, room_id: Optional[str] = None,
-                     channel_reachable: bool = False) -> str:
+                     in_chat: bool = False) -> str:
     """How `_notify` tells a requester the outcome — the ONE rule, read by
     `_notify` and by the pending answer, so the answer never promises what is
     not sent (trinity#3233): a platform task to a requesting agent, an Inbox
     notice to a person, lines in the room a room conversation asked in
-    (trinity#4549), posts in the Slack/Telegram chat a request came from when
-    that chat accepts the agent's posts (`channel_reachable`, trinity#4977).
+    (trinity#4549), posts in the Slack/Telegram chat a request came from
+    (`in_chat`, trinity#4977), each when that chat accepts the agent's posts.
     Schedules, other messaging channels, public visitors, paid callers,
     connectors and system keys get nothing after the request — their record
     and the executor's Executions carry it."""
@@ -2424,7 +2413,7 @@ def outcome_delivery(kind: Optional[str], *, agent_name: Optional[str] = None,
         return OUTCOME_DELIVERY_INBOX
     if kind == KIND_CHANNEL and room_id:
         return OUTCOME_DELIVERY_ROOM
-    if kind == KIND_CHANNEL and channel_reachable:
+    if kind == KIND_CHANNEL and in_chat:
         return OUTCOME_DELIVERY_CHANNEL
     return OUTCOME_DELIVERY_NONE
 
@@ -2459,28 +2448,16 @@ def _record_channel(record: Mapping[str, Any]) -> Optional[Dict[str, Optional[st
             "thread": thread if isinstance(thread, str) and thread else None}
 
 
-def _chat_reachable(agent_name: str, chat: Mapping[str, Optional[str]]) -> bool:
-    """Whether the chat accepts `agent_name`'s posts now — the gated agent,
-    which is the approved run's executing (and binding) agent. Never raises."""
-    return channel_completion_report.chat_reachable(chat.get("channel"), binding_agent=agent_name,
-                                                    chat_id=chat.get("chat_id"))
-
-
-def _record_delivery(record: Mapping[str, Any], *, read_chat: bool = True) -> str:
+def _record_delivery(record: Mapping[str, Any]) -> str:
     """`outcome_delivery` for a stored request — what the pending answer
     promised it and what `_notify` and `_notify_completion` send.
 
-    A Slack/Telegram request (trinity#4977) is `channel` only if its chat
-    accepted the agent's posts when it was held (a record held before that was
-    kept is read as if it did) and accepts them now. With `read_chat=False` the
-    second read is left to the post, which makes it again (`_spawn_chat_post`)."""
-    reachable = False
-    chat = _record_channel(record)
-    if chat is not None and (record.get("dispatch") or {}).get(CHAT_REACHABLE) is not False:
-        reachable = _chat_reachable(record["agent_name"], chat) if read_chat else True
+    A Slack/Telegram request (trinity#4977) is `channel`; whether its chat
+    accepts the agent's posts is read by each post when it is made
+    (`_spawn_chat_post`), never here."""
     return outcome_delivery(record.get("requester_kind"), agent_name=record.get("source_agent"),
                             email=record.get("requester_email"), room_id=_record_room(record),
-                            channel_reachable=reachable)
+                            in_chat=_record_channel(record) is not None)
 
 
 def _spawn_chat_post(record: Mapping[str, Any], chat: Mapping[str, Optional[str]], text: str,
@@ -2553,6 +2530,21 @@ def agent_room_outcome_text(record: Mapping[str, Any], outcome: str, *,
                                                    f"ended ({outcome})"))
     body = body.replace("{by}", f" by {decider}" if decider else "")
     return f"{head} — a request {record['source_agent']} made for a skill that needs approval {body}."
+
+
+def agent_room_ending_text(record: Mapping[str, Any], status: str, *,
+                           corrected: bool = False) -> str:
+    """The room's line for how the approved run ended, for a gated request an
+    agent seated in it made from its room turn (trinity#4977). Shaped like the
+    decision line: it names who asked, never the agent asked, the skill, the
+    reply or the error — so a continuation turn that fails still leaves the
+    room with the ending."""
+    if status == "success":
+        head, body = _HEADLINE["succeeded"], "ran and finished"
+    else:
+        head, body = _FAILED_HEADLINE.get(status, "Failed"), "ran but did not succeed"
+    text = f"{head} — a request {record['source_agent']} made for a skill that needs approval {body}."
+    return f"{text} {CORRECTED_CLAUSE}." if corrected else text
 
 
 def gate_room_ending_text(record: Mapping[str, Any], status: str, execution, *,
@@ -2826,7 +2818,7 @@ async def _notify(record: Dict[str, Any], outcome: str, *, decider: Optional[str
     await _audit_outcome(record, outcome, decider=decider, execution_id=execution_id)
     text = outcome_text(record, outcome, decider=_decider_label(record, decider),
                         execution_id=execution_id, detail=detail, for_person=True, reason=reason)
-    delivery = _record_delivery(record, read_chat=False)
+    delivery = _record_delivery(record)
     asker = (record.get("requester_email") or "").strip().casefold() \
         if delivery == OUTCOME_DELIVERY_INBOX else ""
     decided_own = bool(asker) and asker == (decider or "").strip().casefold()
@@ -2898,7 +2890,9 @@ async def _notify_completion(record: Dict[str, Any], outcome: str, *, execution_
             await _wake_requester_agent(record, outcome_text(
                 record, outcome, execution_id=execution_id, detail=detail, headline=headline),
                 room_text=lambda _room_id: gate_room_ending_text(
-                    record, status or "", execution, corrected=corrected))
+                    record, status or "", execution, corrected=corrected),
+                room_line=lambda _room_id: agent_room_ending_text(
+                    record, status or "", corrected=corrected))
         elif delivery == OUTCOME_DELIVERY_INBOX:
             _note_to_person(record, record["requester_email"], outcome, outcome_text(
                 record, outcome, execution_id=execution_id, detail=detail, for_person=True,
