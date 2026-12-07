@@ -10885,6 +10885,29 @@
         "rooms"
       ],
       "description": "trinity#4549: a gated request held in a room is answered in that room through the real room engine, gate, ask sink, dispatch and terminal fan-out: each decision is one line naming the decider only when seated (never the reason, the email or an internal error), the approved run is framed for the room at approval (also when queued, also when lifted to the owner), and its reply lands once as the agent's own message with its mentions held to the moderator's reach, or one person-safe line for any other ending, a departed agent or a closed room. Dropping the room rule in outcome_delivery turns 36 red."
+    },
+    {
+      "file": "unit/test_ent1436_public_execution_reads.py",
+      "feature": "abilityai/trinity-enterprise#1436",
+      "added": "2026-12-07",
+      "categories": [
+        "backend",
+        "auth",
+        "public-links",
+        "unit"
+      ],
+      "description": "abilityai/trinity-enterprise#1436: what the public link's execution routes require, over HTTP with the real routers.public router. status and stream answer only for a turn the public link started (triggered_by public, no source_channel): any other origin, a turn recorded for another surface, another agent's turn and an unknown id are the same 404 Execution not found, and a refused stream reads no container and opens no agent connection. On a link whose agent requires an email: no session_token is 401, an invalid one is 401 (no WWW-Authenticate), both before the execution is read and the same for every id; another visitor's turn and a turn with no verified visitor are 404; the visitor's own turn polls and streams, with the email compared trimmed and lower-cased. An open link's own turn polls and streams with no session. The row the real run_public_chat records reads for the session that started it. A stopped agent answers 503 only for a readable turn. GET /api/public/sessions/{token}/{session_id} answers one 404 Session not found for a missing session, a session on another agent and another person's session (admin included); the owner's own session opens."
+    },
+    {
+      "file": "../src/frontend/tests/unit/publicChatExecutionSession.spec.js",
+      "feature": "abilityai/trinity-enterprise#1436",
+      "added": "2026-12-07",
+      "categories": [
+        "frontend",
+        "public-links",
+        "unit"
+      ],
+      "description": "abilityai/trinity-enterprise#1436: PublicChat.vue, mounted, with axios stubbed by URL and fetch stubbed for the stream. On an email link the status poll and the stream fetch carry the visitor's session as a URL-encoded session_token query parameter; an open link sends none. A 401 on the poll, or on the stream, mid-turn shows the verify card with the #3406 notice, clears the stored session, stops the poll (no status request is sent without a session) and leaves the sent words out of the input; the same on a link whose policy changed after the page loaded. Any other failed poll is retried and the reply still arrives; a stream refused for another reason leaves the turn on the poll."
     }
   ]
 }

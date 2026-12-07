@@ -707,17 +707,31 @@ const closeSSE = () => {
   labelTimer = null
 }
 
+// The turn's two reads (`status`, `stream`). On an email link the routes take
+// the visitor's own session as a query parameter, the way Stop sends it.
+const executionReadUrl = (executionId, read) => {
+  let url = `/api/public/executions/${token.value}/${executionId}/${read}`
+  if (linkInfo.value?.require_email && sessionToken.value) {
+    url += `?session_token=${encodeURIComponent(sessionToken.value)}`
+  }
+  return url
+}
+
+// What `pollExecution` returns when the session ended while the turn ran.
+const SESSION_ENDED = 'session_ended'
+
 // THINK-001: Subscribe to public execution SSE stream for status updates
 const subscribeToStream = (executionId) => {
   closeSSE()
   lastLabelTime = 0
   resetHeartbeat()
 
-  const url = `/api/public/executions/${token.value}/${executionId}/stream`
-
-  fetch(url, {
+  fetch(executionReadUrl(executionId, 'stream'), {
     headers: { 'Accept': 'text/event-stream' }
   }).then(response => {
+    // The session ended while the turn ran (#3406): same reaction as every
+    // other route that checks it. The poll sees the card and stops.
+    if (response.status === 401) endPublicSession()
     if (!response.ok) return
 
     const reader = response.body.getReader()
@@ -783,10 +797,12 @@ const pollExecution = async (executionId) => {
     attempts++
     await new Promise(resolve => setTimeout(resolve, 5000))
 
+    // The session ended while the turn ran (#3406) and the verify card is up:
+    // a status request without it could only 401 and reset the form mid-entry.
+    if (!isVerified.value) return { status: SESSION_ENDED }
+
     try {
-      const response = await axios.get(
-        `/api/public/executions/${token.value}/${executionId}/status`
-      )
+      const response = await axios.get(executionReadUrl(executionId, 'status'))
 
       const execution = response.data
       // `skipped` (trinity#3274): the skill gate held the turn — it will not
@@ -795,6 +811,13 @@ const pollExecution = async (executionId) => {
         return execution
       }
     } catch (err) {
+      if (err.response?.status === 401) {
+        // The session ended while the turn ran (#3406). The turn finishes
+        // server-side and its reply is in the transcript the next time it
+        // loads, so there is nothing more to wait for here.
+        endPublicSession()
+        return { status: SESSION_ENDED }
+      }
       console.error('Poll error:', err)
     }
   }
