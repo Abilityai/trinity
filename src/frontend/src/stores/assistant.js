@@ -138,6 +138,8 @@ const MADE_BEFORE_RELOAD = 'It was made before the page reloaded.'
 // (b): a card confirmed in another tab of this browser, on the same conversation, is not sent again from this one.
 const OTHER_TAB = 'This was confirmed in another tab, so it may already have run. Check before doing it again.'
 const MADE_IN_OTHER_TAB = 'It was made in another tab.'
+// Check again pressed while the other tab's request has not answered: nothing is read or sent, and it says why.
+const OTHER_TAB_WAITING = "The other tab hasn't had its answer yet. Check again in a moment."
 // (c): a Build whose agent list could not be read when its time ran out.
 const BUILD_UNKNOWN = "Couldn't read this instance's agents when the build should have finished, so the result is unknown. Press Check again, or look on the Agents page."
 // (d): the person's own message whose answer was lost, sent again as itself inside the same window as a press.
@@ -288,6 +290,16 @@ function turnWords(error, { offered = false } = {}) {
   }
   if (!error?.isAxiosError) return 'Something went wrong in this page while handling the answer. Reload the page and try again; the conversation is kept.'
   return "Couldn't reach the assistant. Check your connection and try again."
+}
+// trinity-enterprise#1528: why the person's own message lost its answer, said beside Send again. Only the
+// cause: advice to try again or to ask first would send a new turn, where Send again repeats this one.
+function lostCause(error) {
+  if (stillRunning(error)) return 'This panel stopped waiting while Trinity was still working on it.'
+  const status = error?.response?.status
+  if (status && TIMED_OUT.has(status)) return `Trinity took too long to answer (error ${status}), so the answer was lost on the way.`
+  if (status) return `Trinity answered with an error (error ${status}) instead of a reply.`
+  if (['ECONNABORTED', 'ETIMEDOUT'].includes(error?.code)) return `The assistant didn't answer within ${STEP_MINUTES} minutes, so this panel stopped waiting.`
+  return 'The connection dropped before the answer arrived.'
 }
 
 // The conversation is kept in this browser so a reload does not lose it, or the
@@ -882,7 +894,7 @@ export const useAssistantStore = defineStore('assistant', {
         const lost = answerLost(error)
         // ent#1528: only a request whose answer never reached the page; a fault in this page had the answer.
         const offer = lost && record && Boolean(error?.isAxiosError)
-        this.sendError = offer ? MESSAGE_LOST : turnWords(error, { offered: this.messages.some((m) => m.lost) })
+        this.sendError = offer ? `${lostCause(error)} ${MESSAGE_LOST}` : turnWords(error, { offered: this.messages.some((m) => m.lost) })
         if (offer) ended = 'lost'
         if (lost) return 'lost'
       } finally {
@@ -1426,6 +1438,7 @@ export const useAssistantStore = defineStore('assistant', {
         for (const c of m.cards || []) {
           nextId = Math.max(nextId, (parseInt(String(c.id).slice(1), 10) || 0) + 1)
           if (c.checking) c.checking = false      // ent#1528: a check the reload cut short can be asked again
+          if (c.checkNote) c.checkNote = ''        // ...and what that check said is no longer known
           // ent#1419: a switch the reload interrupted ran on the instance: followed, never offered again.
           if (c.state === 'running' && c.card?.action === 'use-claude') Object.assign(c, { state: 'making', since: c.since || Date.now() })
           // ent#1449: a build the reload interrupted carries on on the instance: read back, never offered again while it may be made.
@@ -1608,6 +1621,7 @@ export const useAssistantStore = defineStore('assistant', {
       const entry = this.messages.find((m) => m.id === messageId)?.cards?.find((c) => c.id === cardId)
       if (!entry?.recheck || entry.state !== 'unsure' || entry.checking || offOf(this)) return
       entry.checking = true
+      entry.checkNote = ''
       let line = ''
       try {
         if (entry.card.action === 'build') {
@@ -1619,10 +1633,13 @@ export const useAssistantStore = defineStore('assistant', {
           line = outcome.line
           return
         }
-        // Confirmed in another tab whose request is still running: nothing to read yet, so it stays as it is.
+        // Confirmed in another tab whose request is still running: nothing to read yet, so nothing is read and the card says why.
         const key = cardKey(this.messages.find((m) => m.id === messageId), entry)
         const shared = key ? readShared(key) : null
-        if (runningElsewhere(shared, tabOf(this))) return
+        if (runningElsewhere(shared, tabOf(this))) {
+          entry.checkNote = OTHER_TAB_WAITING
+          return
+        }
         let held = null
         try {
           held = await CARD_ACTIONS[entry.card.action].held(api, entry.card)

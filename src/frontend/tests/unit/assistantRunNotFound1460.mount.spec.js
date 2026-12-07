@@ -12,6 +12,8 @@
  *    the fallback for every error that carried no message of its own: the
  *    panel's own time limit, a proxy's error page, a page-side throw, as well
  *    as a real network drop. Only the last one is about the connection now.
+ *    For a person's own message whose answer was lost (ent#1528) the cause
+ *    stays, beside Send again, without advice that would send a new turn.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
@@ -259,6 +261,39 @@ describe('a message that got no answer says why (ent#1460)', () => {
     const said = await sendWith(() => { throw new TypeError("Cannot read properties of undefined (reading 'map')") })
     expect(said).toContain('this page')
     expect(said).not.toMatch(/connection/i)
+  })
+
+  // ent#1528: the person's own message whose answer was lost keeps its cause beside Send again. No advice to
+  // try again or to ask first: Send again is the safe repeat, and a typed repeat would be a new turn.
+  const LOST = 'Trinity may already have your message. Send it again to get its answer.'
+  const UNSAFE = /try again|before sending that again|check your connection|ask what it did/i
+  it.each([
+    ["the panel's own time limit", () => { throw axiosError({ code: 'ECONNABORTED' }) }, "The assistant didn't answer within 4 minutes, so this panel stopped waiting."],
+    ['a gateway time-out page from a proxy', () => { throw axiosError({ response: { status: 504, data: '<html>Gateway Time-out</html>' } }) }, 'Trinity took too long to answer (error 504), so the answer was lost on the way.'],
+  ])("a person's own message lost to %s keeps its cause beside Send again", async (_, answer, cause) => {
+    const said = await sendWith(answer)
+    expect(said).toBe(`${cause} ${LOST}`)
+    expect(said).not.toMatch(UNSAFE)
+    expect(wrapper.find('[data-testid="assistant-send-again"]').exists()).toBe(true)
+  })
+
+  it("a person's own message that got no answer at all says the connection dropped, beside Send again", async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    let said
+    try {
+      turnAnswer = () => { throw axiosError({ code: 'ERR_NETWORK' }) }
+      await wrapper.get('[data-testid="assistant-input"]').setValue('run it through the front door')
+      wrapper.get('[data-testid="assistant-input"]').trigger('keydown', { key: 'Enter' })
+      for (let i = 0; i < 40; i++) {
+        await flushPromises()
+        await vi.advanceTimersByTimeAsync(1000)
+      }
+      said = useAssistantStore().sendError
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(said).toBe(`The connection dropped before the answer arrived. ${LOST}`)
+    expect(said).not.toMatch(UNSAFE)
   })
 
   it('only a request that got no answer at all is about the connection', async () => {

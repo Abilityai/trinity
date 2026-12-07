@@ -45,6 +45,7 @@ let agentsDown   // GET /api/agents unreadable
 let agentsDelay  // GET /api/agents answers after this long
 let readBack     // what GET /api/agents/mine/autonomy answers: true / false / 'down' / 'null' / 'bad' / 'hang'
 let emailOn      // email_results_to_me on schedule s1
+let schedulesDown // GET /api/agents/mine/schedules unreadable
 let emailRefused // the email-me request is refused
 let emailHang    // the email-me request never answers
 let finishEmail  // lets a hanging email-me request answer
@@ -141,6 +142,7 @@ vi.mock('@/api', () => {
       emailOn = true
       return { ok: true }
     }
+    if (url === '/api/agents/mine/schedules' && schedulesDown) return UNAVAILABLE
     if (url === '/api/agents/mine/schedules') return [{ id: 's1', name: 'Morning', enabled: true, email_results_to_me: emailOn }]
     if (url === '/api/agents/autonomy-status') return {}
     if (url === '/api/ops/schedules') return { schedules: [{ agent_name: 'mine', id: 's1', name: 'Morning', enabled: true, cron_expression: '0 8 * * *' }] }
@@ -185,6 +187,7 @@ const BUILD_MS = 10 * 60000
 const UNREADABLE = "The page reloaded before this answered and couldn't read whether it took, so it may already have run."
 const TOO_LATE = 'Too long has passed to press that choice again safely. Ask what happened before choosing again.'
 const OTHER_TAB = 'This was confirmed in another tab, so it may already have run. Check before doing it again.'
+const OTHER_TAB_WAITING = "The other tab hasn't had its answer yet. Check again in a moment."
 const UNKNOWN = "Couldn't read this instance's agents when the build should have finished, so the result is unknown. Press Check again, or look on the Agents page."
 const MESSAGE_LOST = 'Trinity may already have your message. Send it again to get its answer.'
 const MESSAGE_TOO_LATE = 'Too long has passed to send that message again safely. Ask what happened before sending it again.'
@@ -247,7 +250,7 @@ beforeEach(() => {
   sessionStorage.clear()
   calls.length = 0
   script = []; more = []; holds = new Map(); drops = []; dropContinue = false; ran = 0
-  present = []; agentsDown = false; agentsDelay = 0; readBack = true; emailOn = false; emailRefused = false; emailHang = false; finishEmail = null; off = false; agentsBad = false; jobDone = false; buildMode = 'report'; buildProblem = {}
+  present = []; agentsDown = false; agentsDelay = 0; readBack = true; emailOn = false; schedulesDown = false; emailRefused = false; emailHang = false; finishEmail = null; off = false; agentsBad = false; jobDone = false; buildMode = 'report'; buildProblem = {}
 })
 afterEach(() => {
   while (mounted.length) mounted.pop().unmount()
@@ -523,16 +526,58 @@ describe('(b) the same card pressed in two tabs', () => {
     await click(card(a, 'Email each result'), 'Email it to me')
     await click(card(b, 'Email each result'), 'Email it to me')
     expect(card(b, 'Email each result').text()).toContain(OTHER_TAB)
+    expect(card(b, 'Email each result').text()).not.toContain(OTHER_TAB_WAITING)
+    const before = reads('/api/agents/mine/schedules')
     await check(card(b, 'Email each result')).trigger('click')
     await flushPromises()
     expect(button(card(b, 'Email each result'), 'Email it to me')).toBeUndefined()   // not asked again while it runs there
     expect(card(b, 'Email each result').text()).toContain(OTHER_TAB)
+    // Nothing read and nothing sent, and the press says why nothing happened.
+    expect(card(b, 'Email each result').text()).toContain(OTHER_TAB_WAITING)
+    expect(reads('/api/agents/mine/schedules')).toBe(before)
     expect(posts('/api/agents/mine/schedules/s1/email-me')).toHaveLength(1)
     finishEmail()
     await flushPromises()
     await check(card(b, 'Email each result')).trigger('click')
     await flushPromises()
     expect(card(b, 'Email each result').text()).toContain('Done. It was made in another tab.')
+    expect(card(b, 'Email each result').text()).not.toContain(OTHER_TAB_WAITING)
+    expect(posts('/api/agents/mine/schedules/s1/email-me')).toHaveLength(1)
+  })
+
+  it('the other tab answered but its change still cannot be read: Check again reads, and no longer says the other tab is waiting', async () => {
+    const { a, b } = await offerInTwoTabs([EMAIL])
+    emailHang = true
+    await click(card(a, 'Email each result'), 'Email it to me')
+    await click(card(b, 'Email each result'), 'Email it to me')
+    await check(card(b, 'Email each result')).trigger('click')
+    await flushPromises()
+    expect(card(b, 'Email each result').text()).toContain(OTHER_TAB_WAITING)
+    finishEmail()
+    await flushPromises()
+    schedulesDown = true
+    const before = reads('/api/agents/mine/schedules')
+    await check(card(b, 'Email each result')).trigger('click')
+    await flushPromises()
+    expect(reads('/api/agents/mine/schedules')).toBe(before + 1)
+    const c = card(b, 'Email each result')
+    expect(c.text()).toContain(OTHER_TAB)
+    expect(c.text()).not.toContain(OTHER_TAB_WAITING)
+    expect(check(c).exists()).toBe(true)
+  })
+
+  it('a reload of the second tab does not bring back the line about the other tab waiting', async () => {
+    const { a, b } = await offerInTwoTabs([EMAIL])
+    emailHang = true
+    await click(card(a, 'Email each result'), 'Email it to me')
+    await click(card(b, 'Email each result'), 'Email it to me')
+    await check(card(b, 'Email each result')).trigger('click')
+    await flushPromises()
+    expect(card(b, 'Email each result').text()).toContain(OTHER_TAB_WAITING)
+    const r = await reload(b)
+    const c = card(r, 'Email each result')
+    expect(c.text()).toContain(OTHER_TAB)
+    expect(c.text()).not.toContain(OTHER_TAB_WAITING)
     expect(posts('/api/agents/mine/schedules/s1/email-me')).toHaveLength(1)
   })
 
@@ -766,19 +811,21 @@ describe('(c) a Build offered again at its 10-minute deadline', () => {
 
 describe('(d) a message whose answer was lost', () => {
   it.each([
-    ['a proxy error (bare 502)', () => { drops = [BAD_GATEWAY] }, 0],
-    ['a proxy timeout (504)', () => { drops = [GATEWAY_TIMEOUT] }, 0],
-    ['a browser timeout', () => { drops = [TIMEOUT] }, 0],
-    ['no response after the automatic re-sends', () => { drops = Array.from({ length: 6 }, () => NO_RESPONSE) }, 31000],
-    ['still running when the panel stopped waiting', () => { script = ['running'] }, 270000],
-  ])('%s: Send again re-sends it under its turn id, and the instance runs it once', async (_, arrange, wait) => {
+    ['a proxy error (bare 502)', () => { drops = [BAD_GATEWAY] }, 0, 'Trinity answered with an error (error 502) instead of a reply.'],
+    ['a proxy timeout (504)', () => { drops = [GATEWAY_TIMEOUT] }, 0, 'Trinity took too long to answer (error 504), so the answer was lost on the way.'],
+    ['a browser timeout', () => { drops = [TIMEOUT] }, 0, "The assistant didn't answer within 4 minutes, so this panel stopped waiting."],
+    ['no response after the automatic re-sends', () => { drops = Array.from({ length: 6 }, () => NO_RESPONSE) }, 31000, 'The connection dropped before the answer arrived.'],
+    ['still running when the panel stopped waiting', () => { script = ['running'] }, 270000, 'This panel stopped waiting while Trinity was still working on it.'],
+  ])('%s: says why, then Send again re-sends it under its turn id, and the instance runs it once', async (_, arrange, wait, cause) => {
     const w = await panel()
     arrange()
     await say(w, 'how many agents do I have?')
     await vi.advanceTimersByTimeAsync(wait)
     await flushPromises()
     expect(sendAgain(w).exists()).toBe(true)
-    expect(w.text()).toContain(MESSAGE_LOST)
+    // The known cause stays beside Send again; no advice that would send a new turn or contradict it.
+    expect(useAssistantStore().sendError).toBe(`${cause} ${MESSAGE_LOST}`)
+    expect(useAssistantStore().sendError).not.toMatch(/try again|before sending that again|check your connection|ask what it did/i)
     expect(w.text()).not.toContain(NEW_MESSAGE)
     const id = posts(TURN)[0].turn_id
     finish(id, final('You have one agent.'))

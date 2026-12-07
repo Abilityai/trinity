@@ -113,8 +113,9 @@ describe('a reply lost on the way to the browser is fetched again (ent#1463)', (
     expect(store.sending).toBe(false)
     expect(posted().length).toBeLessThan(201)                 // it stopped asking
     expect(new Set(posted().map((b) => b.turn_id)).size).toBe(1)
-    // ent#1528: the person's message may be sent again as itself, under the same turn id.
-    expect(store.sendError).toBe('Trinity may already have your message. Send it again to get its answer.')
+    // ent#1528: the person's message may be sent again as itself, under the same turn id; why it was lost stays.
+    expect(store.sendError).toBe('This panel stopped waiting while Trinity was still working on it. '
+      + 'Trinity may already have your message. Send it again to get its answer.')
     expect(store.sendError).not.toContain('will show here')
     expect(wrapper.find('[data-testid="assistant-send-again"]').exists()).toBe(true)
   })
@@ -139,7 +140,8 @@ describe('a reply lost on the way to the browser is fetched again (ent#1463)', (
     const store = await send()
     expect(posted()).toHaveLength(6)
     // ent#1528: it may have reached Trinity on any of those tries, so it is offered again as itself.
-    expect(store.sendError).toBe('Trinity may already have your message. Send it again to get its answer.')
+    expect(store.sendError).toBe('The connection dropped before the answer arrived. '
+      + 'Trinity may already have your message. Send it again to get its answer.')
     expect(wrapper.find('[data-testid="assistant-send-again"]').exists()).toBe(true)
   })
 })

@@ -462,6 +462,13 @@
                 data-testid="assistant-card-check"
                 @click="store.checkAgain(m.id, c.id, route)"
               >Check again</BaseButton>
+              <!-- Why a Check again read nothing: the other tab's request has not answered yet (ent#1528) -->
+              <p
+                v-if="c.recheck && c.state === 'unsure' && c.checkNote"
+                role="status"
+                class="text-[12px] text-gray-500 dark:text-gray-400"
+                data-testid="assistant-card-check-note"
+              >{{ c.checkNote }}</p>
             </div>
             </template>
           </template>
