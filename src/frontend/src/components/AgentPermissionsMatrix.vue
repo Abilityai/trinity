@@ -29,8 +29,10 @@
     </div>
 
     <div v-else>
-      <!-- Toolbar: filter + summary -->
-      <div class="flex flex-wrap items-center gap-3 mb-4">
+      <!-- Toolbar: filter + summary + the last write's result. The result has a
+           reserved slot at the end of this row, so it appearing or clearing never
+           moves the grid, and no empty band sits between the filter and the grid. -->
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-2 mb-3">
         <div class="relative">
           <input
             v-model="filter"
@@ -58,25 +60,27 @@
         <span v-if="visibleAgents.length !== agents.length" class="text-xs text-gray-400">
           showing {{ visibleAgents.length }} of {{ agents.length }}
         </span>
-      </div>
 
-      <!-- Toast: reserved fixed-height slot so appear/disappear never shifts the grid -->
-      <div class="min-h-[2.5rem] mb-3">
-        <div v-if="message" :class="[
-          'text-sm rounded-md px-3 py-2',
-          message.type === 'error'
-            ? 'bg-status-danger-50 dark:bg-status-danger-900/30 text-status-danger-700 dark:text-status-danger-300'
-            : 'bg-status-success-50 dark:bg-status-success-900/30 text-status-success-700 dark:text-status-success-300'
-        ]">{{ message.text }}</div>
+        <div class="flex-1 min-w-[16rem] h-10 flex items-center" role="status" aria-live="polite">
+          <div v-if="message" :title="message.text" :class="[
+            'text-xs rounded-md px-2.5 py-1 line-clamp-2',
+            message.type === 'error'
+              ? 'bg-status-danger-50 dark:bg-status-danger-900/30 text-status-danger-700 dark:text-status-danger-300'
+              : 'bg-status-success-50 dark:bg-status-success-900/30 text-status-success-700 dark:text-status-success-300'
+          ]">{{ message.text }}</div>
+        </div>
       </div>
 
       <div v-if="visibleAgents.length === 0" class="text-sm text-gray-500 dark:text-gray-400 py-6">
         No agents match “{{ filter }}”.
       </div>
 
-      <div v-else class="flex gap-4 items-start">
+      <!-- The grid's box hugs the table (scrolling inside it once the fleet is
+           wider or taller than the room), and the rail is stretched to the same
+           height, so neither box carries an empty band. -->
+      <div v-else class="flex gap-4 items-stretch">
         <!-- The grid -->
-        <div class="overflow-auto max-h-[70vh] border border-gray-200 dark:border-gray-700 rounded-lg flex-1">
+        <div class="overflow-auto max-h-[70vh] min-w-0 flex-initial border border-gray-200 dark:border-gray-700 rounded-lg">
           <table class="border-collapse text-sm" @mouseleave="hoverRow = hoverCol = -1">
             <thead>
               <!-- Target axis band -->
@@ -175,8 +179,8 @@
         </div>
 
         <!-- Selected-pair rail -->
-        <div class="w-72 shrink-0" v-if="selected">
-          <div class="border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-800 p-4 sticky top-4">
+        <div class="w-72 shrink-0 flex flex-col" v-if="selected">
+          <div class="flex-1 border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-800 p-4">
             <div class="flex items-center justify-between mb-2">
               <h4 class="text-sm font-semibold text-gray-900 dark:text-white">Selected pair</h4>
               <button class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200" @click="selected = null" aria-label="Close">×</button>
