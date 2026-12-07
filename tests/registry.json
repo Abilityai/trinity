@@ -489,6 +489,18 @@
       "description": "A caller that waits is not woken, through the real /task dispatch and the real wake hook: wake:false on an async or sync call starts no wake and the receipt answers source 'call'; a sync run that ends inside the caller's declared wait (caller_wait_ms, less a 10 s margin that covers the sync waiter's poll) starts no wake and one that outlives it keeps its wake; a call that declares nothing, a person's call, a self-task, unreadable, half-written or unparsable terms all wake as before; a declined ending is never parked behind a running wake and still drains a wake parked for the callee; the sync long-poll that gives up moves the deadline before it re-reads the row; three tests on real threads."
     },
     {
+      "file": "unit/test_4818_public_link_no_return_path.py",
+      "feature": "#4818",
+      "added": "2026-12-05",
+      "categories": [
+        "unit",
+        "backend",
+        "agent-collaboration",
+        "reliability"
+      ],
+      "description": "A delegation from a turn whose caller nothing reaches after the turn (a public-link visitor's, a paid x402 call's, an inbound A2A call's) is told so and its wake is not run, through the real /task dispatch, the real pulled /chat turn and the real wake hook: the accepted, queued, sync-backlog queued_timeout and pulled /chat queued_timeout receipts and a replay all answer wake_on_ending source 'conversation'; the ending is audited skipped_no_return_path (not skipped_declined); a wake or other continuation of a visitor's turn reads as the visitor's; the owner's switch off still answers 'conversation'. A Workspace turn (public + portal), an agent chat, room or schedule turn, and a REST call with no turn header keep their receipt and wake; wake:false still answers caller_declined. Best-effort in one direction: a terms write that fails, terms purged after 24 h, unreadable terms and an unreadable link all wake. The contract names the reason and the public-link header."
+    },
+    {
       "file": "unit/test_4538_parked_wake_release.py",
       "feature": "#4538",
       "added": "2026-11-24",
