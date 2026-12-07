@@ -325,14 +325,14 @@ PLATFORM_INSTRUCTIONS = PLATFORM_INSTRUCTIONS.replace(
 # inside Claude Code's 2,048-char cap on an MCP tool description.
 DELEGATION_CONTRACT = """\
 **The delegation contract: a receipt means the work is running. Never re-send on silence.**
-- A `chat_with_*` or `fan_out` call answers with the reply or with a receipt: an `execution_id` (a `fan_out_id` for a batch) in place of the reply, whatever its status (`accepted`, `queued`, `queued_timeout`, `fan_out_timeout`). The work arrived and is queued, running or done, even if your call timed out.
-- Never re-send because a call timed out or its delivery could not be confirmed. An exact repeat is normally answered with the original; a reworded one can run the work twice.
+- A `chat_with_*` or `fan_out` call answers with the reply or a receipt: an `execution_id` (`fan_out_id` for a batch), whatever its status (`accepted`, `queued`, `queued_timeout`, `fan_out_timeout`). The work arrived and is queued, running or done, even if your call timed out.
+- Never re-send because a call timed out or its delivery could not be confirmed. An exact repeat normally gets the original back; a reworded one can run the work twice.
 - Read the result with `get_execution_result(agent_name, execution_id)` (`get_fan_out_result` for a batch); `running` is not stuck. A receipt is not a result: never report the work as done.
 - Confirmed `failed` or `cancelled`: re-send word for word to retry; same `execution_id` back: `set_reminder`, end your turn.
-- An error without an `execution_id` is not proof that nothing ran. Look for your exact message in `list_recent_executions(agent_name)`: one match is your receipt; otherwise re-send it word for word, same options. On `agent_busy` nothing ran: re-send after `retry_after_seconds`.
+- An error without an `execution_id` does not prove nothing ran: find your exact message in `list_recent_executions(agent_name)`; one match is your receipt, else re-send word for word, same options. On `agent_busy` nothing ran: re-send after `retry_after_seconds`.
 - `pending_approval`: nothing ran. Do not retry or route it through another agent; its `message` says whether you will hear the outcome. On `retryable: false`, do what it says.
-- For long work use `parallel=true, async=true`: the receipt comes back at once, and the run's end fires the target's `agent.task.completed` / `agent.task.failed` to any `subscribe_to_event` subscription.
-- The receipt's `wake` field says who brings you the ending. `on_ending`: a turn is started on you when the run ends, so end your turn and never set a reminder for it. `none`: nobody will, and `wake_reason` says why — `set_reminder` to finish later."""
+- For long work use `parallel=true, async=true`: the receipt comes back at once; the run's end fires the target's `agent.task.completed` / `agent.task.failed` to any `subscribe_to_event` subscription.
+- The receipt's `wake` field says who brings you the ending. `on_ending`: a turn starts on you when the run ends; end your turn, set no reminder for it. `none`: nobody will (`wake_reason` says why); `set_reminder` to finish later, but never on `no_return_path`: read the result before your turn ends instead."""
 PLATFORM_INSTRUCTIONS = PLATFORM_INSTRUCTIONS.replace("__DELEGATION_CONTRACT__", DELEGATION_CONTRACT)
 
 # The canvas ceilings the same way (ent#536): four numbers the platform already
@@ -570,10 +570,9 @@ _CODEX_RUNTIMES = frozenset({"codex"})
 
 # Runtimes that run the agent-image file guardrail (trinity-enterprise#945). An
 # empty label is the default runtime, Claude Code; `claude` is its alias in the
-# agent server (runtime_adapter, execution_env). OpenCode runs the same hook
-# through its guard bridge (trinity-enterprise#1382). Every other value — Codex,
+# agent server (runtime_adapter, execution_env). Every other value — Codex,
 # Gemini, anything new — is told nothing blocks the protected paths.
-_GUARDRAIL_HOOK_RUNTIMES = frozenset({"claude-code", "claude", "", "opencode"})
+_GUARDRAIL_HOOK_RUNTIMES = frozenset({"claude-code", "claude", ""})
 
 # Runtimes with the `Agent`/`Task` subagent launcher (trinity-enterprise#643).
 # Claude Code only: agent_service/helpers.py `CLAUDE_RUNTIME_NAMES` plus the

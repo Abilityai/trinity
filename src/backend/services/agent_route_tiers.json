@@ -199,6 +199,11 @@
   "path": "/api/agents/{agent_name}/resources",
   "tier": "owner"
  },
+ "agent_config.py::set_agent_run_limits": {
+  "method": "PUT",
+  "path": "/api/agents/{agent_name}/run-limits",
+  "tier": "owner"
+ },
  "agent_config.py::set_agent_timeout": {
   "method": "PUT",
   "path": "/api/agents/{agent_name}/timeout",
