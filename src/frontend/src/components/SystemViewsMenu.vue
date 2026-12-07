@@ -148,7 +148,7 @@ const onOutside = (e) => {
 }
 onMounted(async () => {
   document.addEventListener('mousedown', onOutside)
-  systemViewsStore.initialize()
+  // The Dashboard owns the selection reset on entry (systemViewsStore.initialize).
   await systemViewsStore.fetchViews()
 })
 onBeforeUnmount(() => document.removeEventListener('mousedown', onOutside))

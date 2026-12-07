@@ -910,10 +910,10 @@ function applyDeepLinkFilters() {
   // An explicit ?tags= wins over a PERSISTED view selection, exactly as picking a
   // tag chip does (`toggleQuickTag` clears the selection for the same reason).
   // Bailing out instead would silently no-op the post-deploy "View this fleet"
-  // link for anyone who happens to have a view selected from a previous session —
-  // `initialize()` above restores it from localStorage before this runs, and the
-  // `activeFilterTags` watcher would then overwrite these tags once the views
-  // load. That is a dead end for AC #5, not deference.
+  // link for anyone who still has a view selected — the store keeps a selection
+  // for the rest of the visit, and the `activeFilterTags` watcher would then
+  // overwrite these tags once the views load. That is a dead end for AC #5, not
+  // deference.
   systemViewsStore.clearSelection()
 
   selectedQuickTags.value = tags
@@ -943,7 +943,7 @@ onMounted(async () => {
   document.addEventListener('click', handleClickOutside) // tag dropdown dismiss
   document.addEventListener('keydown', handleDashboardKeydown) // ent#261 type-to-filter + Esc backstop; #2536 `v` view cycle
 
-  // Initialize system views store (restores persisted view selection)
+  // Every Dashboard visit starts on All Agents (no persisted view selection)
   systemViewsStore.initialize()
 
   // Apply persisted time range to network store
