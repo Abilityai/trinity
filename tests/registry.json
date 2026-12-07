@@ -10866,6 +10866,18 @@
         "email"
       ],
       "description": "The Schedules tab, mounted: a schedule that is not emailed offers 'Email each result to me' exactly when the server says can_email_results, naming the viewer's own address before it is pressed; it posts { enabled: true } to the email-me route and the row says it is on only after the list is read again (never by a local flip, even while that read is held); a refusal shows its own sentence and changes nothing; the control is busy while sending and a second press posts nothing; the server's own sentence shows after a switch; a failed re-read keeps the last read; a switch still sending when the agent changes leaves nothing on the next agent; after Stop emailing the start control is back and the switch's sentence is gone; a schedule emailed to someone else keeps Stop only."
+    },
+    {
+      "file": "unit/test_4969_undeliverable_result_email.py",
+      "feature": "#4969",
+      "added": "2026-12-05",
+      "categories": [
+        "unit",
+        "backend",
+        "schedules",
+        "email"
+      ],
+      "description": "#4969: a schedule kept as emailed on an instance that cannot deliver (the real can_deliver on the console provider, no relay) reads email_results_undeliverable true to every viewer on list, get and a response built outside a handler, and keeps the setting; a finished run, through the real terminal chokepoint or the dropped-retry route, sends nothing (no console mail), records NO_PROVIDER and returns not mailed; once a provider exists the read clears with no restart, the same run reported again is mailed once and clears the note; a run already mailed gets no note when reported after the provider went; a lost access is still cleared and a retried failure leaves the note alone; a check that raises claims nothing and still sends, a relay that cannot answer counts as none; the read asks can_deliver once per request in a thread, only when needed, with a query count flat in emailed rows. Dropping the in-guard skip or the response field turns tests red."
     }
   ]
 }
