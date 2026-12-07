@@ -1025,7 +1025,7 @@
                         Failed: {{ githubPatPropagation.failed.map(a => a.agent_name).join(', ') }}
                       </div>
                       <div v-if="githubPatPropagation.skipped.length" class="mt-1 text-gray-500 dark:text-gray-400">
-                        Skipped: {{ githubPatPropagation.skipped.map(a => `${a.agent_name} (${a.status === 'skipped_per_agent_pat' ? 'per-agent PAT' : a.status === 'skipped_env_unreadable' ? '.env not readable as text — not rewritten' : a.status === 'skipped_token_broker' ? 'fetches its own token' : 'no GITHUB_PAT'})`).join(', ') }}
+                        Skipped: {{ githubPatPropagation.skipped.map(a => `${a.agent_name} (${a.status === 'skipped_per_agent_pat' ? 'per-agent PAT' : a.status === 'skipped_env_unreadable' ? '.env not readable as text — not rewritten' : a.status === 'skipped_token_broker' ? 'fetches its own token' : a.status === 'skipped_app_working_branch' ? 'GitHub App working branch, never gets the platform PAT' : 'no GITHUB_PAT'})`).join(', ') }}
                       </div>
                     </template>
                   </div>

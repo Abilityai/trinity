@@ -1007,6 +1007,11 @@ short-lived token per git operation, so the platform PAT is never written to it.
 A container that cannot be read may be one of these: it is listed under `failed`
 and gets no token.
 
+**`skipped_app_working_branch`** (trinity-enterprise#1279): a working branch
+created through the GitHub App (`agent_git_config.via_token_provider`) never
+holds the platform PAT, including while its repo is not covered. A running agent
+whose git config cannot be read is listed under `failed` and gets no token.
+
 **`skipped_env_unreadable`** (trinity-enterprise#1073): the agent did not hand
 `.env` back as text (non-UTF-8 bytes, a read error, or an image too old to
 report the file absent), so step 3's whole-file write is skipped rather than

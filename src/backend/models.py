@@ -1905,6 +1905,7 @@ class AgentPropagationStatus(BaseModel):
     # "updated", "skipped_per_agent_pat", "skipped_no_pat", "failed",
     # "skipped_env_unreadable" (trinity-enterprise#1073: .env not readable as text, left untouched),
     # "skipped_token_broker" (trinity-enterprise#1278: fetches its own token per git operation)
+    # "skipped_app_working_branch" (trinity-enterprise#1279: a working branch created through the GitHub App never holds the platform PAT)
     status: str
     error: Optional[str] = None
     # #1967: whether the LIVE git remote was re-templated. The `.env` write only

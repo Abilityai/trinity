@@ -54,6 +54,7 @@ import services.agent_service.crud as crud  # noqa: E402
 import services.agent_service.fork_to_own as fork_to_own  # noqa: E402
 import services.agent_service.helpers as helpers_mod  # noqa: E402
 import services.agent_service.lifecycle as lc  # noqa: E402
+import services.github_pat_propagation_service as prop  # noqa: E402
 import services.skill_service as skill_service  # noqa: E402
 from services import github_token_provider as gtp  # noqa: E402
 from services import settings_service as ss  # noqa: E402
@@ -357,6 +358,29 @@ def test_a_provider_that_reports_no_selection_gives_the_pat_ladders_answer(monke
     assert asyncio.run(crud._create_time_token(REPO, 7)) == ladder
 
 
+def test_an_app_tier_read_whose_grant_vanished_gives_the_pat_ladders_answer(monkeypatch):
+    """The ladder answered tier `app`, then the grant read found the repo
+    uncovered. Neither selection check can run, so the app's token is not used."""
+    class _Vanishing(_Provider):
+        async def token_for_repo(self, repo, permissions=None):
+            self.calls.append((repo, permissions))
+            return None
+
+    gtp.register_provider(_Vanishing())
+    monkeypatch.setattr(ss, "resolve_github_token",
+                        lambda repo, owner_id=None: _async((APP_TOKEN, "app", "2026-11-25T12:00:00Z")))
+    monkeypatch.setattr(crud, "resolve_github_pat", lambda owner_id: ("ghp_platform", "global"))
+    assert asyncio.run(crud._create_time_token(REPO, 7)) == ("ghp_platform", "global")
+
+
+async def _coro(value):
+    return value
+
+
+def _async(value):
+    return _coro(value)
+
+
 def test_an_app_switched_to_all_repositories_keeps_serving_existing_agents(monkeypatch):
     """The refusal is at creation. A running agent's token still covers its own
     repo only, so its git keeps working."""
@@ -656,3 +680,63 @@ def test_the_sweep_records_a_covered_source_whose_mint_failed_and_moves_on(monke
     assert "GitHub App" in recorded[0][1]["error"]
     assert cloned == []          # never cloned with the platform PAT instead
     assert out is not None
+
+
+# --- platform PAT rotation ---------------------------------------------------------
+
+def test_rotation_never_writes_the_platform_pat_into_an_app_created_working_branch(monkeypatch):
+    """An app-created working branch whose repo is uncovered runs with no
+    credential and no broker flag. A rotation must not hand it the platform PAT
+    (FR-6). Pull-only and unmarked rows get it as before."""
+    rows = {
+        "app_wb": {"github_repo": REPO, "source_mode": False, "via_token_provider": True},
+        "app_pull": {"github_repo": REPO, "source_mode": True, "via_token_provider": True},
+        "legacy_wb": {"github_repo": REPO, "source_mode": False},
+    }
+    agents = [SimpleNamespace(name=n, status="running") for n in rows]
+    applied = []
+    monkeypatch.setattr(prop, "list_all_agents_fast", lambda: agents)
+    monkeypatch.setattr(prop, "get_agent_container", lambda n: _container(GIT_SYNC_ENABLED="true"))
+    monkeypatch.setattr(prop.db, "has_agent_github_pat", lambda n: False)
+    monkeypatch.setattr(prop.db, "get_git_config", rows.get)
+
+    async def _propagate(agent_name, new_pat, client):
+        applied.append(agent_name)
+        return prop.AgentPropagationStatus(agent_name=agent_name, status="updated")
+
+    monkeypatch.setattr(prop, "_propagate_to_agent", _propagate)
+    result = asyncio.run(prop.propagate_github_pat("ghp_new"))
+    assert sorted(applied) == ["app_pull", "legacy_wb"]
+    assert [(s.agent_name, s.status) for s in result.skipped] == [
+        ("app_wb", "skipped_app_working_branch")]
+
+
+def test_rotation_fails_closed_when_the_git_config_cannot_be_read(monkeypatch):
+    """The row decides whether the agent may hold the platform PAT. An agent
+    whose row cannot be read gets nothing and is reported by name."""
+    agents = [SimpleNamespace(name="a1", status="running")]
+    applied = []
+    monkeypatch.setattr(prop, "list_all_agents_fast", lambda: agents)
+    monkeypatch.setattr(prop, "get_agent_container", lambda n: _container(GIT_SYNC_ENABLED="true"))
+    monkeypatch.setattr(prop.db, "has_agent_github_pat", lambda n: False)
+
+    def _boom(n):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(prop.db, "get_git_config", _boom)
+
+    async def _propagate(agent_name, new_pat, client):
+        applied.append(agent_name)
+        return prop.AgentPropagationStatus(agent_name=agent_name, status="updated")
+
+    monkeypatch.setattr(prop, "_propagate_to_agent", _propagate)
+    result = asyncio.run(prop.propagate_github_pat("ghp_new"))
+    assert applied == []
+    assert [(s.agent_name, s.status) for s in result.failed] == [("a1", "failed")]
+    assert "git config could not be read" in result.failed[0].error
+
+
+def test_the_settings_page_names_the_app_working_branch_skip():
+    """Source pin on top of the executed rotation tests: the Settings page labels
+    the new status instead of falling through to 'no GITHUB_PAT'."""
+    assert "skipped_app_working_branch" in (_ROOT / "src/frontend/src/views/Settings.vue").read_text()

@@ -404,6 +404,30 @@ async def propagate_github_pat(new_pat: str) -> GithubPatPropagationResult:
                 AgentPropagationStatus(agent_name=agent.name, status="skipped_token_broker")
             )
             continue
+        # trinity-enterprise#1279: a working branch created through the GitHub
+        # App never holds the platform PAT, including while its repo is not
+        # covered and its container has neither the PAT nor the broker flag.
+        # The row decides, so a row that cannot be read gets nothing.
+        from services.agent_service.lifecycle import _app_working_branch
+        try:
+            app_working_branch = _app_working_branch(db.get_git_config(agent.name))
+        except Exception:  # noqa: BLE001 — one agent must not break the rotation
+            logger.warning(
+                "GITHUB_PAT not propagated to %s: its git config could not be read",
+                agent.name, exc_info=True,
+            )
+            unreadable.append(
+                AgentPropagationStatus(
+                    agent_name=agent.name, status="failed",
+                    error="git config could not be read; token not written",
+                )
+            )
+            continue
+        if app_working_branch:
+            pre_skipped.append(
+                AgentPropagationStatus(agent_name=agent.name, status="skipped_app_working_branch")
+            )
+            continue
         targets.append(agent.name)
 
     updated: List[str] = []
