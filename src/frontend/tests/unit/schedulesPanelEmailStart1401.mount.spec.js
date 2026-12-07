@@ -93,8 +93,11 @@ describe('switching result mail on from a schedule row', () => {
     const start = startOf(w, 'a')
     expect(start.exists()).toBe(true)
     expect(start.text()).toBe('Email each result to me')
-    // Who gets it, before it is pressed: the viewer's own address.
-    expect(rowOf(w, 'a').find('[data-testid="schedule-email-start-note"]').text()).toContain(`Sent to ${VIEWER}.`)
+    // Who gets it, before it is pressed: the viewer's own address, in words
+    // that do not read as if a mail already went.
+    expect(rowOf(w, 'a').find('[data-testid="schedule-email-start-note"]').text()).toBe(
+      `Will be sent to ${VIEWER}. Its latest result goes now, or a confirmation if it has not finished a run yet.`,
+    )
     const readsBefore = listReads()
     await start.trigger('click')
     await flush()
@@ -104,6 +107,17 @@ describe('switching result mail on from a schedule row', () => {
     expect(row.find('[data-testid="schedule-email-results"]').text()).toContain("Each run's result is emailed to you")
     expect(row.find('[data-testid="schedule-email-stop"]').exists()).toBe(true)
     expect(startOf(w, 'a').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('names no address it does not have, and still says nothing has gone yet', async () => {
+    useAuthStore().user = { role: 'creator' }
+    lists = [[schedule('a')]]
+    const w = mountPanel()
+    await flush()
+    expect(rowOf(w, 'a').find('[data-testid="schedule-email-start-note"]').text()).toBe(
+      'Will be sent to your own email address. Its latest result goes now, or a confirmation if it has not finished a run yet.',
+    )
     w.unmount()
   })
 

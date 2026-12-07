@@ -561,7 +561,7 @@
                 <p
                   v-if="offersEmailStart(schedule)"
                   data-testid="schedule-email-start-note"
-                >Sent to {{ authStore.userEmail || 'your own email address' }}. Its latest result goes now, or a confirmation if it has not finished a run yet.</p>
+                >Will be sent to {{ authStore.userEmail || 'your own email address' }}. Its latest result goes now, or a confirmation if it has not finished a run yet.</p>
                 <p
                   v-if="emailReceipts[schedule.id]"
                   role="status"
