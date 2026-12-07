@@ -10135,6 +10135,17 @@
       "description": "PROV-020: /setup and /setup/ get their own nginx location with access_log off, no-store, try_files /index.html =404 (served in place) and exactly one Referrer-Policy: no-referrer from the header copy render-nginx.sh writes."
     },
     {
+      "file": "unit/test_frontend_client_header_buffers.py",
+      "feature": "HOST-024",
+      "added": "2026-12-05",
+      "categories": [
+        "frontend",
+        "nginx",
+        "security"
+      ],
+      "description": "HOST-024: render-nginx.sh writes large_client_header_buffers 4 x 32k by default, or 8k/16k/32k/64k from TRINITY_CLIENT_HEADER_BUFFER_SIZE, and refuses to start on any other value without writing the file; nginx-server.conf includes it once at server level before any location; prod and hosted compose pass the setting to the frontend. The render script is executed, not read."
+    },
+    {
       "file": "../src/frontend/tests/unit/setupPasswordLink.spec.js",
       "feature": "trinity-enterprise#1312",
       "added": "2026-11-20",
