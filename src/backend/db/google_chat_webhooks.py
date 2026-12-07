@@ -34,6 +34,8 @@ _PUBLIC_COLUMNS = (
     google_chat_webhooks.c.last_posted_at,
     google_chat_webhooks.c.created_at,
     google_chat_webhooks.c.updated_at,
+    google_chat_webhooks.c.requires_approval,
+    google_chat_webhooks.c.approval_notice,
 )
 
 
@@ -42,6 +44,8 @@ def _row(row) -> dict:
     out["enabled"] = bool(out.get("enabled"))
     out["message_prefix"] = out.get("message_prefix") or ""
     out["notify_min_priority"] = out.get("notify_min_priority") or None
+    out["requires_approval"] = bool(out.get("requires_approval"))
+    out["approval_notice"] = out.get("approval_notice") or None
     return out
 
 
@@ -119,7 +123,7 @@ class GoogleChatWebhookOperations:
         return len(self.list_for_agent(agent_name))
 
     def update_settings(self, agent_name: str, name: str, *, message_prefix=_UNSET, enabled=_UNSET,
-                        notify_min_priority=_UNSET) -> bool:
+                        notify_min_priority=_UNSET, requires_approval=_UNSET, approval_notice=_UNSET) -> bool:
         """Change settings only; the URL stays. `""` clears the prefix or the
         notification threshold. False when the binding does not exist."""
         values = {"updated_at": utc_now_iso()}
@@ -129,6 +133,10 @@ class GoogleChatWebhookOperations:
             values["enabled"] = 1 if enabled else 0
         if notify_min_priority is not _UNSET and notify_min_priority is not None:
             values["notify_min_priority"] = notify_min_priority or None
+        if requires_approval is not _UNSET and requires_approval is not None:
+            values["requires_approval"] = 1 if requires_approval else 0
+        if approval_notice is not _UNSET and approval_notice is not None:
+            values["approval_notice"] = approval_notice or None
         with get_engine().begin() as conn:
             result = conn.execute(update(google_chat_webhooks).where(_where(agent_name, name)).values(**values))
         return result.rowcount > 0

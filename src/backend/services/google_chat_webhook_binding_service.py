@@ -10,7 +10,9 @@ replies in Chat never reach Trinity. Rules this service owns:
 - every post carries the binding's optional message prefix;
 - a post that needs a person (`answer_item_id`) is a card with ONE "Answer in
   Trinity" button deep-linking that operator-queue item (built from
-  FRONTEND_URL by `trinity_links`), plus a plain-text fallback with the URL;
+  FRONTEND_URL by `trinity_links`); the short line rides as the card's
+  notification text, without the URL (the button carries it, and Chat would
+  otherwise show it twice);
   an informational post has no answer button, but may link its run;
 - Google's 1 msg/s per-space pacing and 429 backoff live in the client; here a
   persistent 429 becomes 429 with Retry-After, any other failure a 502 whose
@@ -26,12 +28,14 @@ from typing import Optional
 
 from database import db
 from services import google_chat_webhook as client
-from services import rate_limiter, trinity_links
+from services import google_chat_cards, rate_limiter, trinity_links
 
 logger = logging.getLogger(__name__)
 
 MAX_WEBHOOKS_PER_AGENT = 10
 MESSAGE_MAX = 4000
+# last_error after a post Google accepted only without its thread (the client retried unthreaded).
+THREAD_REFUSED_NOTE = "Posted without a thread: Google Chat refused threading (HTTP 403)"
 PREFIX_MAX = 100
 PRIORITIES = ("low", "medium", "high", "critical")
 PRIORITY_RANK = {p: i for i, p in enumerate(PRIORITIES)}
@@ -88,6 +92,47 @@ def labelled(prefix: Optional[str], text: str) -> str:
     return f"{prefix} {text}" if prefix else text
 
 
+_NOTICE_RE = re.compile(r"^([a-z0-9][a-z0-9-]{0,63})/([a-z0-9][a-z0-9-]{0,39})$")
+
+
+def _check_notice(agent_name: str, name: str, notice: Optional[str], may_use_source=None) -> Optional[str]:
+    """`<agent>/<binding>` that gets the "Approval needed" card, "" to clear, None to keep.
+    A binding on another agent posts into that agent's space, so the person must
+    own it (`may_use_source`); unknown and not-owned read alike."""
+    if notice is None:
+        return None
+    notice = notice.strip()
+    if not notice:
+        return ""
+    m = _NOTICE_RE.match(notice)
+    if not m:
+        raise _err(400, "Approval notice must name another binding as <agent>/<webhook>.")
+    if (m.group(1), m.group(2)) == (agent_name, name):
+        raise _err(400, "Approval notices cannot go to the binding that needs the approval.")
+    other = m.group(1) != agent_name
+    if (other and not (may_use_source is not None and may_use_source(m.group(1)))) \
+            or not db.get_google_chat_webhook(m.group(1), m.group(2)):
+        raise _err(400, "Approval notice binding not found.")
+    return notice
+
+
+def _copied_url(agent_name: str, name: str, ref: str, may_use_source) -> str:
+    """The stored URL of another binding the person owns, read server-side so it
+    never passes through their hands. Unknown and not-owned answer alike (404)."""
+    m = _NOTICE_RE.match((ref or "").strip())
+    if not m:
+        raise _err(400, "copy_url_from must name a binding as <agent>/<webhook>.")
+    src_agent, src_name = m.group(1), m.group(2)
+    if (src_agent, src_name) == (agent_name, name):
+        raise _err(400, "A binding cannot copy its own URL.")
+    url = None
+    if may_use_source is not None and may_use_source(src_agent):
+        url = db.get_google_chat_webhook_url(src_agent, src_name)
+    if not url:
+        raise _err(404, "Source Google Chat webhook not found.")
+    return url
+
+
 def _public(hook: dict) -> dict:
     return {
         "name": hook["name"],
@@ -95,6 +140,8 @@ def _public(hook: dict) -> dict:
         "masked_url": client.mask(hook["space"], hook.get("token_hint")),
         "message_prefix": hook.get("message_prefix") or "",
         "notify_min_priority": hook.get("notify_min_priority"),
+        "requires_approval": bool(hook.get("requires_approval")),
+        "approval_notice": hook.get("approval_notice"),
         "enabled": bool(hook.get("enabled")),
         "last_error": hook.get("last_error"),
         "last_posted_at": hook.get("last_posted_at"),
@@ -112,20 +159,37 @@ def list_targets(agent_name: str) -> dict:
     hooks = [h for h in db.list_google_chat_webhooks(agent_name) if h.get("enabled")]
     return {
         "count": len(hooks),
-        "webhooks": [{"name": h["name"], "space": h["space"], "message_prefix": h.get("message_prefix") or ""}
+        "webhooks": [{"name": h["name"], "space": h["space"], "message_prefix": h.get("message_prefix") or "",
+                      "requires_approval": bool(h.get("requires_approval"))}
                      for h in hooks],
     }
 
 
 def set_webhook(agent_name: str, name: str, webhook_url: Optional[str] = None,
                 message_prefix: Optional[str] = None, enabled: Optional[bool] = None,
-                notify_min_priority: Optional[str] = None) -> dict:
+                notify_min_priority: Optional[str] = None, requires_approval: Optional[bool] = None,
+                approval_notice: Optional[str] = None, copy_url_from: Optional[str] = None,
+                may_use_source=None) -> dict:
     """Create a binding (needs `webhook_url`), replace its URL, or change its
-    settings. Returns `describe(agent_name)`."""
+    settings. Returns `describe(agent_name)`.
+
+    `copy_url_from` (`<agent>/<webhook>`) takes the URL of another binding
+    instead of `webhook_url`, read server-side; `may_use_source(agent)` is the
+    caller's ownership check on the source agent (absent: refused).
+
+    `requires_approval` (GCHAT-APPROVAL) holds every post for a person's
+    approval; `approval_notice` names the binding (`<agent>/<webhook>`) that
+    gets an "Approval needed" card for each held post. Both are grants, set
+    only through the person-only PUT route."""
     _check_name(name)
     prefix = _check_prefix(message_prefix)
     priority = _check_priority(notify_min_priority)
+    notice = _check_notice(agent_name, name, approval_notice, may_use_source)
     existing = db.get_google_chat_webhook(agent_name, name)
+    if copy_url_from:
+        if webhook_url:
+            raise _err(400, "Give either webhook_url or copy_url_from, not both.")
+        webhook_url = _copied_url(agent_name, name, copy_url_from, may_use_source)
 
     if webhook_url:
         try:
@@ -140,14 +204,18 @@ def set_webhook(agent_name: str, name: str, webhook_url: Optional[str] = None,
             message_prefix=prefix if prefix is not None else (existing or {}).get("message_prefix", ""),
             notify_min_priority=priority if priority is not None else (existing or {}).get("notify_min_priority"),
         )
-        if enabled is not None:
-            db.update_google_chat_webhook(agent_name, name, enabled=enabled)
+        if enabled is not None or requires_approval is not None or notice is not None:
+            db.update_google_chat_webhook(agent_name, name, enabled=enabled, requires_approval=requires_approval,
+                                          approval_notice=notice)
         logger.info("Google Chat webhook %s/%s bound to %s", agent_name, name, parsed.space)
     else:
         if not existing:
             raise _err(400, "A new Google Chat webhook needs its webhook URL.")
         db.update_google_chat_webhook(agent_name, name, message_prefix=prefix, enabled=enabled,
-                                      notify_min_priority=priority)
+                                      notify_min_priority=priority, requires_approval=requires_approval,
+                                      approval_notice=notice)
+    if requires_approval is not None:
+        logger.info("Google Chat webhook %s/%s requires_approval=%s", agent_name, name, bool(requires_approval))
     return describe(agent_name)
 
 
@@ -162,10 +230,23 @@ async def send(agent_name: str, hook: dict, text: str, *, thread_key: Optional[s
                card: Optional[dict] = None) -> dict:
     """Post through one binding (prefix applied here), with bookkeeping.
 
+    A binding with `requires_approval` refuses with 409: its posts go only
+    through `google_chat_webhook_approval` after a person approves them.
+
     Raises GoogleChatWebhookBindingError: 429 (+Retry-After) on a persistent
     rate limit, 502 with the HTTP status only on any other failure."""
+    if hook.get("requires_approval"):
+        raise _err(409, "This Google Chat webhook requires approval: posts wait for a person in Trinity, "
+                        "and Test is off.")
+    return await deliver(agent_name, hook, labelled(hook.get("message_prefix"), text),
+                         thread_key=thread_key, card=card)
+
+
+async def deliver(agent_name: str, hook: dict, final: str, *, thread_key: Optional[str] = None,
+                  card: Optional[dict] = None) -> dict:
+    """Post the FINAL text (prefix already applied) through one binding, with
+    bookkeeping. No approval gate: callers are `send` and an approved held post."""
     name = hook["name"]
-    final = labelled(hook.get("message_prefix"), text)
     if len(final) > client.TEXT_LIMIT:
         raise _err(400, f"The message is longer than Google Chat accepts ({client.TEXT_LIMIT} characters).")
     # #4674: every db call in this async path hops off the event loop.
@@ -194,6 +275,8 @@ async def send(agent_name: str, hook: dict, text: str, *, thread_key: Optional[s
         await asyncio.to_thread(db.record_google_chat_webhook_error, agent_name, name, reason)
         raise _err(502, detail) from None
     await asyncio.to_thread(db.record_google_chat_webhook_posted, agent_name, name)
+    if (resource or {}).get("thread_refused"):
+        await asyncio.to_thread(db.record_google_chat_webhook_error, agent_name, name, THREAD_REFUSED_NOTE)
     return resource or {}
 
 
@@ -219,10 +302,25 @@ def _answer_item(agent_name: str, item_id: str) -> dict:
     return item
 
 
+def _check_card_links(card) -> None:
+    """A card's buttons may only open pages of this Trinity (FRONTEND_URL)."""
+    if not card.links:
+        return
+    base = trinity_links.base_url()
+    if not base:
+        raise _err(400, "Card links need FRONTEND_URL to be set on this Trinity.")
+    for link in card.links:
+        if link.url != base and not link.url.startswith(base + "/") and not link.url.startswith(base + "?"):
+            raise _err(400, "Card links must point into this Trinity (under FRONTEND_URL).")
+
+
 async def post_agent_message(agent_name: str, name: str, *, message: str, thread_key: Optional[str] = None,
                              answer_item_id: Optional[str] = None,
-                             run_execution_id: Optional[str] = None) -> dict:
-    """The agent-facing post: text, optional thread, optional deep link."""
+                             run_execution_id: Optional[str] = None, card=None) -> dict:
+    """The agent-facing post: text, optional thread, optional deep link or structured card.
+
+    With `card` (a GoogleChatCard) the post is that card rendered to
+    cardsV2, and `message` is the short notification text that rides with it."""
     text = (message or "").strip()
     if not text:
         raise _err(400, "Message is empty.")
@@ -235,12 +333,16 @@ async def post_agent_message(agent_name: str, name: str, *, message: str, thread
     if not hook or not hook.get("enabled"):
         raise _err(404, "No enabled Google Chat webhook with that name on this agent.")
 
-    card = None
-    if answer_item_id:
+    card_block, card = card, None
+    if card_block is not None:
+        if answer_item_id or run_execution_id:
+            raise _err(400, "A card carries its own links; send it without answer_item_id or run_execution_id.")
+        _check_card_links(card_block)
+        card = google_chat_cards.render(card_block)
+    elif answer_item_id:
         item = await asyncio.to_thread(_answer_item, agent_name, answer_item_id)
         link = trinity_links.operator_item_url(item)
         if link:
-            text = f"{text}\n\nAnswer in Trinity: {link}"
             card = client.link_card(f"oq-{item['id']}", title=item.get("title") or "Needs your answer",
                                     subtitle=f"{agent_name} is waiting", body=labelled(hook.get("message_prefix"), (message or "").strip()),
                                     button_label="Answer in Trinity", url=link)
@@ -249,7 +351,6 @@ async def post_agent_message(agent_name: str, name: str, *, message: str, thread
     elif run_execution_id:
         link = trinity_links.execution_url(agent_name, run_execution_id)
         if link:
-            text = f"{text}\n\nRun: {link}"
             card = client.link_card(f"run-{run_execution_id}", title=agent_name, subtitle="Run update",
                                     body=labelled(hook.get("message_prefix"), (message or "").strip()),
                                     button_label="Open in Trinity", url=link)
@@ -264,6 +365,11 @@ async def post_agent_message(agent_name: str, name: str, *, message: str, thread
                          detail="Google Chat post limit for this agent reached.")
     rate_limiter.enforce(f"gchat_webhook_post:{agent_name}:{name}", BINDING_POSTS_PER_MINUTE, 60,
                          detail="Google Chat post limit for this webhook reached.")
+    if hook.get("requires_approval"):
+        from services import google_chat_webhook_approval
+        return await google_chat_webhook_approval.hold(
+            agent_name, hook, labelled(hook.get("message_prefix"), text), card=card, thread_key=thread_key,
+            card_block=card_block, message=body)
     resource = await send(agent_name, hook, text, thread_key=thread_key, card=card)
     return {
         "sent": True,
@@ -272,4 +378,5 @@ async def post_agent_message(agent_name: str, name: str, *, message: str, thread
         "thread_key": thread_key,
         "message_name": resource.get("name"),
         "thread_name": (resource.get("thread") or {}).get("name"),
+        "thread_refused": bool(resource.get("thread_refused")),
     }

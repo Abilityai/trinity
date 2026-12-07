@@ -5461,6 +5461,84 @@ class GoogleChatWebhookSetRequest(BaseModel):
     enabled: Optional[bool] = None
     # low | medium | high | critical; "" turns operator-queue notifications off.
     notify_min_priority: Optional[str] = Field(default=None, max_length=20)
+    # GCHAT-APPROVAL: hold every post for a person's approval (a grant: person-only route).
+    requires_approval: Optional[bool] = None
+    # GCHAT-APPROVAL: "<agent>/<webhook>" that gets the "Approval needed" card; "" clears.
+    approval_notice: Optional[str] = Field(default=None, max_length=110)
+    # "<agent>/<webhook>": take the URL of another binding the same person owns,
+    # read server-side (instead of webhook_url; the URL never passes through the caller).
+    copy_url_from: Optional[str] = Field(default=None, max_length=110)
+
+
+# GCHAT-CARDS — a structured card for a webhook post, rendered to cardsV2 by
+# services/google_chat_cards.py. Every string is plain text: the renderer escapes it.
+GOOGLE_CHAT_CARD_ICONS = (
+    "error", "warning", "info", "check_circle", "schedule", "event", "timer", "tag", "list", "smart_toy",
+    "dns", "storage", "cloud", "person", "group", "link", "task_alt", "bar_chart", "notifications", "bolt",
+)
+GoogleChatCardIcon = Literal[GOOGLE_CHAT_CARD_ICONS]  # type: ignore[valid-type]
+
+
+class _ChatCardPart(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class GoogleChatCardField(_ChatCardPart):
+    label: str = Field(min_length=1, max_length=40)
+    value: str = Field(min_length=1, max_length=200)
+    icon: Optional[GoogleChatCardIcon] = None
+
+
+class GoogleChatCardLink(_ChatCardPart):
+    label: str = Field(min_length=1, max_length=30)
+    # Scheme checked here; the service also requires the link to sit under FRONTEND_URL.
+    url: str = Field(min_length=1, max_length=1000, pattern=r"^https?://[^\s<>\"']+$")
+
+
+class GoogleChatCardMetric(_ChatCardPart):
+    label: str = Field(min_length=1, max_length=40)
+    value: str = Field(min_length=1, max_length=20)
+    tone: Literal["alert", "warn", "ok", "info"] = "info"
+
+
+class GoogleChatCardItem(_ChatCardPart):
+    title: str = Field(min_length=1, max_length=160)
+    detail: Optional[str] = Field(default=None, max_length=160)
+    severity: Optional[Literal["P1", "P2", "P3", "info"]] = None
+
+
+class GoogleChatCard(_ChatCardPart):
+    """An alert, digest, resolved or announcement card. `links[0]` is the primary button.
+
+    An announcement is a team's post to the people who use a service (planned
+    maintenance, done, disruption, back to normal): it carries a `tone`, an
+    optional `signature`, and never an agent name."""
+    kind: Literal["alert", "digest", "resolved", "announcement"] = "alert"
+    severity: Literal["P1", "P2", "P3", "info"] = "P1"
+    title: str = Field(min_length=1, max_length=120)
+    agent: Optional[str] = Field(default=None, max_length=64, pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")
+    environment: Optional[str] = Field(default=None, max_length=40)
+    summary: Optional[str] = Field(default=None, max_length=1000)
+    fields: List[GoogleChatCardField] = Field(default_factory=list, max_length=8)
+    recommendation: Optional[str] = Field(default=None, max_length=300)
+    actor: Optional[str] = Field(default=None, max_length=120)
+    metrics: List[GoogleChatCardMetric] = Field(default_factory=list, max_length=4)
+    items: List[GoogleChatCardItem] = Field(default_factory=list, max_length=10)
+    links: List[GoogleChatCardLink] = Field(default_factory=list, max_length=2)
+    test: bool = False
+    # The muted closing line of a test card (default: "Test message from Trinity. No action needed.").
+    test_note: Optional[str] = Field(default=None, max_length=80)
+    tone: Optional[Literal["scheduled", "complete", "incident", "all_clear"]] = None
+    signature: Optional[str] = Field(default=None, max_length=60)
+
+    @model_validator(mode="after")
+    def _announcement_shape(self):
+        if self.kind == "announcement":
+            if not self.tone:
+                raise ValueError("an announcement needs a tone")
+            if self.agent:
+                raise ValueError("an announcement does not name an agent")
+        return self
 
 
 class GoogleChatWebhookMessageRequest(IntentKeyFields):
@@ -5472,6 +5550,8 @@ class GoogleChatWebhookMessageRequest(IntentKeyFields):
     answer_item_id: Optional[str] = Field(default=None, max_length=200)
     # A run of this agent: the post gets an "Open in Trinity" button.
     run_execution_id: Optional[str] = Field(default=None, max_length=200)
+    # GCHAT-CARDS: a structured card; `message` is then the short notification text.
+    card: Optional[GoogleChatCard] = None
     # Recorded as the first sender of an idempotency_key (ent#665); not a dedup key here.
     execution_id: Optional[str] = Field(default=None, max_length=200)
 

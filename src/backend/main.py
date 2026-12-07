@@ -669,6 +669,11 @@ async def _start_maintenance_services() -> None:
     try:
         from services import google_chat_webhook_notify
         google_chat_webhook_notify.register()
+        # GCHAT-APPROVAL: deliver approved held posts; settle any that ended while down.
+        from services import google_chat_webhook_approval
+        google_chat_webhook_approval.register()
+        from services import operator_resume_service
+        operator_resume_service.spawn_on_loop(lambda: google_chat_webhook_approval.reconcile())
     except Exception as e:
         logger.error(f"Error registering the Google Chat webhook ending observer: {e}")
 

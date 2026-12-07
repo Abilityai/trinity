@@ -9,8 +9,11 @@ test reaches Google. Proves:
   fragments and stray query parameters are refused, and the stored URL is
   rebuilt from the parsed parts (nothing the caller typed survives verbatim);
 - the masked form names the space and never carries the key or the token;
-- a post sends `{"text": ...}` and, with a thread key, `threadKey` plus
-  `messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD`;
+- a post sends `{"text": ...}` and, with a thread key, `thread.threadKey` in
+  the body (the `threadKey` query parameter is deprecated and Google answers
+  it with 403 PERMISSION_DENIED) plus `messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD`;
+- a threaded post that Google still refuses with 403 is sent once more with no
+  thread, and the result says threading was refused;
 - 429 is retried with backoff (Retry-After honoured, capped) and, when it
   persists, surfaces as a rate-limit error with a retry hint;
 - other failures raise with the HTTP status only: no upstream body and no URL
@@ -30,6 +33,7 @@ SPACE = "spaces/AAAAexample1"
 KEY = "AIzaFAKEkey-not-real_0123456789"
 TOKEN = "fakeTokenValue-not-real%3D"
 URL = f"https://chat.googleapis.com/v1/{SPACE}/messages?key={KEY}&token={TOKEN}"
+TOKEN_DECODED = TOKEN.replace("%3D", "=")  # httpx's url.params percent-decodes
 
 
 @pytest.fixture
@@ -46,6 +50,10 @@ def _time_passes():
     """A fake sleep lets the one-second pacing window pass."""
     from services import rate_limiter
     rate_limiter.clear_inprocess()
+
+
+async def _fake_sleep(_s):
+    _time_passes()
 
 
 def _client(handler):
@@ -132,8 +140,12 @@ class TestPost:
         assert req.url.path == f"/v1/{SPACE}/messages"
         assert json.loads(req.content) == {"text": "hello"}
         assert "threadKey" not in req.url.params
+        assert req.url.params["key"] == KEY and req.url.params["token"] == TOKEN_DECODED
 
-    async def test_card_post_keeps_the_text_fallback(self, wh):
+    async def test_card_post_sends_the_line_as_fallback_text_not_as_a_second_bubble(self, wh):
+        # Chat shows a message's `text` as its own bubble above the card; `fallbackText`
+        # is the plain-text description Chat uses only where the card can't render
+        # (mobile notifications), so nothing is shown twice.
         seen = []
 
         def handler(request):
@@ -144,7 +156,8 @@ class TestPost:
         async with _client(handler) as c:
             await wh.post_message(URL, "fallback text", card=card, client=c)
         body = json.loads(seen[0].content)
-        assert body["text"] == "fallback text"
+        assert "text" not in body
+        assert body["fallbackText"] == "fallback text"
         assert body["cardsV2"] == card["cardsV2"]
 
     async def test_thread_key_post(self, wh):
@@ -155,10 +168,82 @@ class TestPost:
             return httpx.Response(200, json={"name": "m"})
 
         async with _client(handler) as c:
-            await wh.post_message(URL, "hi", thread_key="deploy-42", client=c)
+            out = await wh.post_message(URL, "hi", thread_key="deploy-42", client=c)
         params = seen[0].url.params
-        assert params["threadKey"] == "deploy-42"
+        assert "threadKey" not in params  # the thread rides in the body
         assert params["messageReplyOption"] == "REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD"
+        # The webhook's own credentials must survive adding the reply option: httpx
+        # replaces (does not merge) a URL's query when given `params=`, which sent
+        # every threaded post without key/token and got 403 PERMISSION_DENIED.
+        assert params["key"] == KEY and params["token"] == TOKEN_DECODED
+        assert json.loads(seen[0].content) == {"text": "hi", "thread": {"threadKey": "deploy-42"}}
+        assert "thread_refused" not in out
+
+    async def test_a_threaded_card_post_keeps_credentials_card_and_thread(self, wh):
+        seen = []
+
+        def handler(request):
+            seen.append(request)
+            return httpx.Response(200, json={"name": "m", "thread": {"name": f"{SPACE}/threads/t9"}})
+
+        card = {"cardsV2": [{"cardId": "c1", "card": {"sections": [{"widgets": []}]}}]}
+        async with _client(handler) as c:
+            out = await wh.post_message(URL, "P1 x", thread_key="p1-7", card=card, client=c)
+        req = seen[0]
+        assert req.url.params["key"] == KEY and req.url.params["token"] == TOKEN_DECODED
+        assert req.url.params["messageReplyOption"] == "REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD"
+        assert json.loads(req.content) == {"fallbackText": "P1 x", "cardsV2": card["cardsV2"],
+                                           "thread": {"threadKey": "p1-7"}}
+        assert out["thread"]["name"].endswith("/t9") and "thread_refused" not in out
+
+    async def test_a_refused_thread_is_posted_once_without_it(self, wh, caplog):
+        seen = []
+
+        def handler(request):
+            seen.append(request)
+            if len(seen) == 1:
+                return httpx.Response(403, json={"error": {"code": 403, "status": "PERMISSION_DENIED"}})
+            return httpx.Response(200, json={"name": f"{SPACE}/messages/m2"})
+
+        caplog.set_level(logging.WARNING)
+        async with _client(handler) as c:
+            out = await wh.post_message(URL, "hi", thread_key="deploy-42", client=c, sleep=_fake_sleep)
+        assert len(seen) == 2
+        assert "messageReplyOption" not in seen[1].url.params and "threadKey" not in seen[1].url.params
+        assert seen[1].url.params["key"] == KEY and seen[1].url.params["token"] == TOKEN_DECODED
+        assert json.loads(seen[1].content) == {"text": "hi"}
+        assert out["thread_refused"] is True and out["name"].endswith("/m2")
+        # Logged clearly: what was refused, Google's reason, the thread key, and what happened instead.
+        refusal = [r for r in caplog.records if "refused the threaded post" in r.getMessage()]
+        assert len(refusal) == 1 and refusal[0].levelno == logging.WARNING
+        line = refusal[0].getMessage()
+        assert "PERMISSION_DENIED" in line and "deploy-42" in line and "without a thread" in line
+        assert KEY not in caplog.text and TOKEN not in caplog.text
+
+    async def test_a_refused_thread_that_fails_again_raises_the_second_status(self, wh):
+        seen = []
+
+        def handler(request):
+            seen.append(request)
+            return httpx.Response(403 if len(seen) == 1 else 404, json={"error": {"status": "NOT_FOUND"}})
+
+        async with _client(handler) as c:
+            with pytest.raises(wh.GoogleChatWebhookError) as e:
+                await wh.post_message(URL, "hi", thread_key="deploy-42", client=c, sleep=_fake_sleep)
+        assert len(seen) == 2 and e.value.status == 404
+
+    @pytest.mark.parametrize("status", [400, 404, 500])
+    async def test_only_a_403_on_a_threaded_post_is_retried(self, wh, status):
+        seen = []
+
+        def handler(request):
+            seen.append(request)
+            return httpx.Response(status, json={})
+
+        async with _client(handler) as c:
+            with pytest.raises(wh.GoogleChatWebhookError):
+                await wh.post_message(URL, "hi", thread_key="deploy-42", client=c, sleep=_fake_sleep)
+        assert len(seen) == 1
 
     async def test_a_bad_thread_key_never_reaches_the_wire(self, wh):
         async with _client(lambda r: pytest.fail("sent")) as c:

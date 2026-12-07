@@ -4,8 +4,9 @@ The seam between the operator queue and Google Chat webhook bindings whose
 `notify_min_priority` is set (off by default):
 
 - a new pending item at or above that priority is posted as a card with ONE
-  "Answer in Trinity" button deep-linking THAT item (`trinity_links`), plus a
-  plain-text fallback carrying the URL, in thread `trinity-oq-<id>`;
+  "Answer in Trinity" button deep-linking THAT item (`trinity_links`), with a
+  short notification line (no URL: the button carries it), in thread
+  `trinity-oq-<id>`;
 - when the item ends, a follow-up in the same thread says it was answered,
   resolved or expired, never by whom (#715). No button: nothing is left to answer.
 
@@ -66,8 +67,8 @@ def _subscribed(agent_name: str, item: Mapping[str, Any]) -> list:
     out = []
     for hook in db.list_google_chat_webhooks(agent_name):
         threshold = hook.get("notify_min_priority")
-        if not hook.get("enabled") or not threshold:
-            continue
+        if not hook.get("enabled") or not threshold or hook.get("requires_approval"):
+            continue  # an approval binding posts only what a person approved
         if _rank(item.get("priority")) < _rank(threshold):
             continue
         created = item.get("created_at")
@@ -120,7 +121,7 @@ async def deliver_raised(item: Mapping[str, Any]) -> None:
         lead = f"{agent_name} needs a response ({priority} {kind}): {title}"
         link = trinity_links.operator_item_url(item)
         if link:
-            fallback = f"{lead}\n\nAnswer in Trinity: {link}"
+            fallback = lead  # the card's button carries the link
         elif _addressed_to_people(item):
             fallback = f"{lead}\n\nAnswer it in Trinity, in your Workspace inbox."
         else:

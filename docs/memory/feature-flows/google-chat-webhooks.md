@@ -26,6 +26,12 @@ services/google_chat_webhook_notify.py                 operator-queue notices + 
 - Grant vs use: binding CRUD and Test are human-only; the agent may list targets and post (census: `_route_census.py`, `_grant_guard_scan.py`, `agent_route_tiers.json`).
 - A card's text is HTML-escaped (Chat renders a subset of HTML in card text).
 
+## Cards, threads, approval
+- **Threads** (GCHAT-WEBHOOK): `thread.threadKey` goes in the message body with `messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD` (the `threadKey` query parameter is deprecated and answered 403). On a 403 the client re-posts once unthreaded and `last_error` records it.
+- **Cards** (GCHAT-CARDS): `card` on `…/messages` / `send_group_message` is a `GoogleChatCard` (alert, digest, resolved, announcement) rendered by `services/google_chat_cards.py` to cardsV2; `message` becomes the short notification text. Links must sit under `FRONTEND_URL`. Snapshots: `tests/unit/fixtures/google_chat_cards/`.
+- **Approval** (GCHAT-APPROVAL): a binding with `requires_approval` (person-only PUT) holds every agent post in `google_chat_webhook_held_posts` and raises an operator-queue approval ask (`gate-chatpost-…`, Approve/Reject, 24 h expiry). `approval_notice` (`<agent>/<webhook>`) gets an "Approval needed" card with a "Review in Trinity" button. The ask-ending observer delivers an approved post exactly once (status CAS pending → sending → sent|failed); reject, cancel or expiry never posts; `reconcile()` runs at startup and before each hold. Test and operator-queue notices are off for such a binding. Audit: `platform_audit` rows `gchat_post_<held|approved|rejected|expired|sent|failed>`.
+- **Copy a URL** (GCHAT-WEBHOOK): `copy_url_from: "<agent>/<webhook>"` on PUT reuses another binding's URL, read server-side; the person must own (and, for an agent key, reach) the source agent; unknown and not-owned both answer 404.
+
 ## Limits
 - 1 message/second per space (paced via `rate_limiter`, waits up to 5 s), 429 → up to 3 attempts with `Retry-After` or 2^n backoff (max 8 s), then 429 to the caller.
 - Agent posts: 100/hour/agent, 20/minute/binding; 4000 characters. Notices: 30/hour/binding.
@@ -35,5 +41,7 @@ services/google_chat_webhook_notify.py                 operator-queue notices + 
 - `tests/unit/test_google_chat_webhook_client.py` — parsing/SSRF, masking, payload, threads, cards, 429, redirects, log redaction
 - `tests/unit/test_google_chat_webhook_storage.py` — encryption at rest, replace, settings, bookkeeping, delete
 - `tests/unit/test_google_chat_webhook_binding_service.py` — set/describe/delete, prefix, Test text, agent post, deep-link cards
+- `tests/unit/test_google_chat_cards.py` — cardsV2 shape against Google's limits, snapshots, escaping, announcements, approval notice
+- `tests/unit/test_google_chat_webhook_approval.py` — hold, notice, approve once, reject/expire/cancel, replay, bypass, flag flips, reconcile
 - `tests/unit/test_google_chat_webhook_notify.py` — URL building, which posts get a button, fallback text, follow-ups
 - `src/mcp-server/src/tools/channels_google_chat.test.ts`; `src/frontend/tests/unit/googleChatWebhooksPanel.mount.spec.js`, `operationsDeepLink.mount.spec.js`

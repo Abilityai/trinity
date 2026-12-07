@@ -12,6 +12,41 @@ import type { McpAuthContext } from "../types.js";
 import { resolveExecutionId } from "./execution_id.js";
 import { INTENT_KEY_TEACHING, intentKeyParams, intentResultFields, type IntentKeyParams } from "./intent_key.js";
 
+// GCHAT-CARDS: mirrors models.GoogleChatCard (the backend validates again and renders it).
+const GOOGLE_CHAT_CARD_ICONS = [
+  "error", "warning", "info", "check_circle", "schedule", "event", "timer", "tag", "list", "smart_toy",
+  "dns", "storage", "cloud", "person", "group", "link", "task_alt", "bar_chart", "notifications", "bolt",
+] as const;
+const SEVERITIES = ["P1", "P2", "P3", "info"] as const;
+const googleChatCardSchema = z.object({
+  kind: z.enum(["alert", "digest", "resolved", "announcement"]).optional(),
+  severity: z.enum(SEVERITIES).optional(),
+  title: z.string().min(1).max(120),
+  agent: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/).optional(),
+  environment: z.string().max(40).optional(),
+  summary: z.string().max(1000).optional(),
+  fields: z.array(z.object({
+    label: z.string().min(1).max(40), value: z.string().min(1).max(200), icon: z.enum(GOOGLE_CHAT_CARD_ICONS).optional(),
+  }).strict()).max(8).optional(),
+  recommendation: z.string().max(300).optional(),
+  actor: z.string().max(120).optional(),
+  metrics: z.array(z.object({
+    label: z.string().min(1).max(40), value: z.string().min(1).max(20),
+    tone: z.enum(["alert", "warn", "ok", "info"]).optional(),
+  }).strict()).max(4).optional(),
+  items: z.array(z.object({
+    title: z.string().min(1).max(160), detail: z.string().max(160).optional(), severity: z.enum(SEVERITIES).optional(),
+  }).strict()).max(10).optional(),
+  links: z.array(z.object({
+    label: z.string().min(1).max(30), url: z.string().max(1000).regex(/^https?:\/\/[^\s<>"']+$/),
+  }).strict()).max(2).optional(),
+  test: z.boolean().optional(),
+  test_note: z.string().max(80).optional(),
+  tone: z.enum(["scheduled", "complete", "incident", "all_clear"]).optional(),
+  signature: z.string().max(60).optional(),
+}).strict();
+type GoogleChatCard = z.infer<typeof googleChatCardSchema>;
+
 /**
  * Create channel tools with the given client
  * @param client - Base Trinity client (provides base URL)
@@ -127,6 +162,7 @@ export function createChannelTools(
               chat_id: w.name,
               chat_title: w.space,
               message_prefix: w.message_prefix,
+              requires_approval: Boolean(w.requires_approval),
               one_way: true,
             }));
 
@@ -205,6 +241,12 @@ export function createChannelTools(
           ),
         run_execution_id: z.string().max(200).optional()
           .describe("Google Chat webhook only: a run of this agent to link with an 'Open in Trinity' button."),
+        card: googleChatCardSchema.optional()
+          .describe(
+            "Google Chat webhook only: post a styled card instead of bare text (kind alert, digest or resolved). " +
+            "message is then the short notification line, e.g. 'P1 <agent>: <title>'. Buttons (links) must open " +
+            "pages of this Trinity. Set test: true for a test post. Not combined with answer_item_id or run_execution_id."
+          ),
         agent_name: z.string().optional()
           .describe(
             "Agent name to send as. Required for user-scoped API keys. " +
@@ -220,6 +262,7 @@ export function createChannelTools(
           thread_ts?: string;
           answer_item_id?: string;
           run_execution_id?: string;
+          card?: GoogleChatCard;
           agent_name?: string;
         } & IntentKeyParams,
         context?: { session?: McpAuthContext }
@@ -284,18 +327,24 @@ export function createChannelTools(
                 thread_key: params.thread_ts,
                 answer_item_id: params.answer_item_id,
                 run_execution_id: params.run_execution_id,
+                card: params.card,
               },
               intent
             );
 
             return JSON.stringify({
               // A suppressed post (ent#665) is a successful call that sent nothing.
-              success: result.sent || Boolean(result.suppressed_by),
+              // A held post (GCHAT-APPROVAL) is a successful call that waits for a person.
+              success: result.sent || Boolean(result.held) || Boolean(result.suppressed_by),
               agent_name: agentName,
               channel_type: params.channel_type,
               chat_id: params.chat_id,
               group_title: result.space,
               thread_ts: result.thread_key,
+              ...(result.held ? {
+                held: true, status: result.status, ask_id: result.ask_id,
+                note: "Held for approval: a person approves it in Trinity before it is posted, exactly once.",
+              } : {}),
               ...intentResultFields(result as Record<string, unknown>),
             }, null, 2);
           }

@@ -6385,6 +6385,38 @@ def _migrate_google_chat_webhooks(cursor, conn):
     """)
 
 
+def _migrate_google_chat_webhook_approval(cursor, conn):
+    """GCHAT-APPROVAL — `requires_approval` and `approval_notice` on
+    google_chat_webhooks, and the held-posts table. Schema is also in
+    db/schema.py for fresh installs; mirrored by Alembic revision
+    0131_google_chat_webhook_approval.
+    """
+    cursor.execute("PRAGMA table_info(google_chat_webhooks)")
+    columns = {row[1] for row in cursor.fetchall()}
+    if "requires_approval" not in columns:
+        cursor.execute("ALTER TABLE google_chat_webhooks ADD COLUMN requires_approval INTEGER NOT NULL DEFAULT 0")
+    if "approval_notice" not in columns:
+        cursor.execute("ALTER TABLE google_chat_webhooks ADD COLUMN approval_notice TEXT")
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS google_chat_webhook_held_posts (
+            id TEXT PRIMARY KEY,
+            agent_name TEXT NOT NULL,
+            webhook_name TEXT NOT NULL,
+            ask_id TEXT,
+            request_id TEXT NOT NULL UNIQUE,
+            text TEXT NOT NULL,
+            card_json TEXT,
+            thread_key TEXT,
+            status TEXT NOT NULL,
+            detail TEXT,
+            decided_by TEXT,
+            message_name TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+    """)
+
+
 def run_mcp_external_access_backfill(run, *, now_iso: str) -> bool:
     """abilityai/trinity-enterprise#1101 — an install that already has users
     was serving `/mcp` to off-box clients before the switch existed, so it
@@ -6640,4 +6672,6 @@ MIGRATIONS = [
     ("schedule_email_results", _migrate_schedule_email_results),
     ("operator_queue_raise_history", _migrate_operator_queue_raise_history),
     ("google_chat_webhooks", _migrate_google_chat_webhooks),
+    # After google_chat_webhooks, whose table it alters.
+    ("google_chat_webhook_approval", _migrate_google_chat_webhook_approval),
 ]

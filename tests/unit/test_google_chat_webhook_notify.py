@@ -106,7 +106,7 @@ class TestRaised:
         link = f"{BASE}/operations?tab=needs-response&item=oq-7"
         assert post["thread_key"] == "trinity-oq-oq-7"
         assert post["text"].startswith(PREFIX + " ")
-        assert "Which window for the db1 restart?" in post["text"] and link in post["text"]
+        assert "Which window for the db1 restart?" in post["text"] and "http" not in post["text"]
         buttons = _buttons(post["card"])
         assert [b["text"] for b in buttons] == ["Answer in Trinity"]
         assert buttons[0]["onClick"]["openLink"]["url"] == link
@@ -156,11 +156,12 @@ class TestRaised:
         assert sorted(state["posted"]) == sorted(f"trinity-oq-oq-b{i}" for i in range(8))
         assert state["peak"] == 1
 
-    async def test_a_long_title_is_shortened_but_the_link_stays(self, world):
+    async def test_a_long_title_is_shortened_but_the_button_keeps_the_link(self, world):
         _, _, notify, posts = world
         await notify.deliver_raised(_item(title="t" * 5000))
-        assert posts[0]["text"].endswith(f"{BASE}/operations?tab=needs-response&item=oq-7")
-        assert len(posts[0]["text"]) < 1000
+        assert len(posts[0]["text"]) < 1000 and "http" not in posts[0]["text"]
+        link = f"{BASE}/operations?tab=needs-response&item=oq-7"
+        assert _buttons(posts[0]["card"])[0]["onClick"]["openLink"]["url"] == link
 
     async def test_a_failed_post_never_raises(self, world, monkeypatch):
         db, _, notify, _ = world

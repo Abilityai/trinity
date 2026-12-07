@@ -2183,7 +2183,29 @@ TABLES = {
             last_posted_at TEXT,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
+            requires_approval INTEGER NOT NULL DEFAULT 0,
+            approval_notice TEXT,
             UNIQUE(agent_name, name)
+        )
+    """,
+
+    # GCHAT-APPROVAL — posts held for a person's approval (see db/tables.py).
+    "google_chat_webhook_held_posts": """
+        CREATE TABLE IF NOT EXISTS google_chat_webhook_held_posts (
+            id TEXT PRIMARY KEY,
+            agent_name TEXT NOT NULL,
+            webhook_name TEXT NOT NULL,
+            ask_id TEXT,
+            request_id TEXT NOT NULL UNIQUE,
+            text TEXT NOT NULL,
+            card_json TEXT,
+            thread_key TEXT,
+            status TEXT NOT NULL,
+            detail TEXT,
+            decided_by TEXT,
+            message_name TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
         )
     """,
 

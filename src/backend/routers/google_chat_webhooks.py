@@ -19,11 +19,13 @@ from fastapi import APIRouter, Depends, HTTPException
 from dependencies import (
     AuthorizedAgentByName,
     OwnedAgentByName,
+    agent_may_reach,
     get_current_user,
     require_interactive,
     require_person,
 )
 from models import GoogleChatWebhookMessageRequest, GoogleChatWebhookSetRequest, User
+from database import db
 from services import channel_history, idempotency_service
 from services import google_chat_webhook_binding_service as svc
 from services.tool_access_guard import assert_tool_allowed
@@ -51,13 +53,23 @@ async def list_google_chat_webhook_targets(agent_name: AuthorizedAgentByName):
 
 @router.put("/{agent_name}/google-chat-webhooks/{webhook_name}", dependencies=[Depends(require_interactive)])
 async def set_google_chat_webhook(agent_name: OwnedAgentByName, webhook_name: str,
-                                  request: GoogleChatWebhookSetRequest):
+                                  request: GoogleChatWebhookSetRequest,
+                                  current_user: User = Depends(get_current_user)):
     """Owner grant: bind (or rebind) a webhook URL, or change its settings.
-    A person at an interactive session only (the Telegram/WhatsApp precedent)."""
+    A person at an interactive session only (the Telegram/WhatsApp precedent).
+    `copy_url_from` reuses the URL of a binding on another agent the same person
+    owns, read server-side."""
+    def may_use_source(source_agent: str) -> bool:
+        return bool(db.can_user_share_agent(current_user.username, source_agent)
+                    and agent_may_reach(current_user, source_agent, manage=True))
+
     try:
         return svc.set_webhook(agent_name, webhook_name, webhook_url=request.webhook_url,
                                message_prefix=request.message_prefix, enabled=request.enabled,
-                               notify_min_priority=request.notify_min_priority)
+                               notify_min_priority=request.notify_min_priority,
+                               requires_approval=request.requires_approval,
+                               approval_notice=request.approval_notice,
+                               copy_url_from=request.copy_url_from, may_use_source=may_use_source)
     except svc.GoogleChatWebhookBindingError as e:
         raise _http(e) from None
 
@@ -107,7 +119,8 @@ async def send_google_chat_webhook_message(
             try:
                 out = await svc.post_agent_message(
                     agent_name, webhook_name, message=request.message, thread_key=request.thread_key,
-                    answer_item_id=request.answer_item_id, run_execution_id=request.run_execution_id)
+                    answer_item_id=request.answer_item_id, run_execution_id=request.run_execution_id,
+                    card=request.card)
             except svc.GoogleChatWebhookBindingError as e:
                 raise _http(e) from None
             return {**out, **intent.result_fields()}

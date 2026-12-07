@@ -16,6 +16,19 @@ authorise posting. So this module:
   repr; failures carry the HTTP status only (the upstream body can echo
   request detail, so it is dropped);
 - does not follow redirects;
+- sends a thread key as `thread.threadKey` in the body, with
+  `messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD` on the URL (Google's
+  documented form: the first post with a key starts the thread, later ones
+  reply in it). The request URL is built here as one string. Do NOT hand the
+  reply option to httpx as `params=`: httpx 0.28 REPLACES a URL's query with
+  `params`, which dropped `key` and `token` and made Google answer every
+  threaded post with 403 PERMISSION_DENIED. A threaded post Google still
+  refuses with 403 is sent once more with no thread (the message matters more
+  than its thread), logged as a warning with Google's reason, and the result
+  carries `thread_refused: True` so the caller can say so;
+- with a card, sends the short line as `fallbackText` (what Chat shows where
+  the card can't render, e.g. a phone notification), not as `text`: Chat
+  draws `text` as a separate bubble above the card;
 - paces posts to one space at Google's documented one message per second
   (the shared Redis sliding-window limiter, so every worker agrees), and
   retries a 429 with capped backoff. A 5xx is NOT retried: Google may already
@@ -34,7 +47,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Optional
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 
@@ -52,6 +65,8 @@ MAX_BACKOFF_SECONDS = 8
 # Google: one message per second per space for webhooks / Chat apps.
 PACE_PER_SECOND = 1
 PACE_MAX_WAIT_SECONDS = 5
+# The thread goes in the body (thread.threadKey); only the reply option rides the URL.
+THREAD_PARAMS = {"messageReplyOption": "REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD"}
 
 _PATH_RE = re.compile(r"^/v1/(spaces/[A-Za-z0-9_-]{1,128})/messages$")
 _PARAM_VALUE_RE = re.compile(r"^[A-Za-z0-9._~%-]{1,512}$")
@@ -251,52 +266,77 @@ async def post_message(
 ) -> dict:
     """Post `text` through the webhook; with `thread_key`, into that thread.
 
-    `card` is `{"cardsV2": [...]}` (see `link_card`); `text` is always sent
-    too, as the notification and the fallback where cards do not render.
+    `card` is `{"cardsV2": [...]}` (see `link_card`); with a card, `text` is
+    sent as `fallbackText` (notification / no-card fallback), never as a
+    second visible bubble.
     Returns Google's message resource (`name`, `thread.name`, ...).
     """
     hook = parse_webhook_url(url)
     if thread_key is not None and not is_valid_thread_key(thread_key):
         raise GoogleChatWebhookError("thread key must be 1-128 letters, digits or . _ : @ -")
-    payload: dict = {"text": text}
     if card and card.get("cardsV2"):
-        payload["cardsV2"] = card["cardsV2"]
-    params = None
-    if thread_key:
-        params = {"threadKey": thread_key, "messageReplyOption": "REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD"}
+        payload: dict = {"fallbackText": text, "cardsV2": card["cardsV2"]}
+    else:
+        payload = {"text": text}
 
     owns = client is None
     http = client or _new_client()
     try:
-        for attempt in range(MAX_ATTEMPTS):
-            await _pace(hook.space, sleep)
-            try:
-                resp = await http.post(
-                    hook.url, params=params, json=payload,
-                    headers={"Content-Type": "application/json; charset=UTF-8"},
-                )
-            except httpx.TimeoutException:
-                raise GoogleChatWebhookError("Google Chat did not answer in time") from None
-            except httpx.HTTPError as e:
-                raise GoogleChatWebhookError(f"Could not reach Google Chat ({e.__class__.__name__})") from None
-            if resp.status_code == 429:
-                wait = _retry_after(resp, attempt)
-                if attempt + 1 < MAX_ATTEMPTS:
-                    logger.info("[gchat-webhook] 429 from %s, retrying in %ss", hook.space, min(wait, MAX_BACKOFF_SECONDS))
-                    await sleep(min(wait, MAX_BACKOFF_SECONDS))
-                    continue
-                raise GoogleChatWebhookRateLimited(wait)
-            if resp.status_code >= 300:
-                reason = _reason(resp)
-                logger.warning("[gchat-webhook] post to %s failed: HTTP %s %s", hook.space, resp.status_code, reason or "")
-                raise GoogleChatWebhookError(f"Google Chat answered HTTP {resp.status_code}",
-                                             status=resp.status_code, reason=reason)
-            try:
-                body = resp.json()
-            except ValueError:
-                body = {}
-            return body if isinstance(body, dict) else {}
-        raise GoogleChatWebhookError("Google Chat kept rate limiting this space", status=429)  # pragma: no cover
+        if not thread_key:
+            return await _post(http, hook, payload, None, sleep)
+        threaded = {**payload, "thread": {"threadKey": thread_key}}
+        try:
+            return await _post(http, hook, threaded, THREAD_PARAMS, sleep)
+        except GoogleChatWebhookError as e:
+            if e.status != 403 or isinstance(e, GoogleChatWebhookRateLimited):
+                raise
+            reason = e.reason or "no reason given"
+        logger.warning("[gchat-webhook] Google Chat refused the threaded post to %s (HTTP 403 %s, thread key %s); "
+                       "sending it once more without a thread", hook.space, reason, thread_key)
+        resource = await _post(http, hook, payload, None, sleep)
+        return {**resource, "thread_refused": True}
     finally:
         if owns:
             await http.aclose()
+
+
+def _request_url(hook: ParsedWebhook, params: Optional[dict]) -> str:
+    """The webhook URL plus any extra query parameters, as ONE string.
+
+    Never pass extra parameters to httpx as `params=`: httpx replaces the URL's
+    existing query with them, which drops the webhook's key and token."""
+    return f"{hook.url}&{urlencode(params)}" if params else hook.url
+
+
+async def _post(http: httpx.AsyncClient, hook: ParsedWebhook, payload: dict, params: Optional[dict],
+                sleep: Sleep) -> dict:
+    """One message: paced, 429 retried with capped backoff, any other failure raised with its status."""
+    for attempt in range(MAX_ATTEMPTS):
+        await _pace(hook.space, sleep)
+        try:
+            resp = await http.post(
+                _request_url(hook, params), json=payload,
+                headers={"Content-Type": "application/json; charset=UTF-8"},
+            )
+        except httpx.TimeoutException:
+            raise GoogleChatWebhookError("Google Chat did not answer in time") from None
+        except httpx.HTTPError as e:
+            raise GoogleChatWebhookError(f"Could not reach Google Chat ({e.__class__.__name__})") from None
+        if resp.status_code == 429:
+            wait = _retry_after(resp, attempt)
+            if attempt + 1 < MAX_ATTEMPTS:
+                logger.info("[gchat-webhook] 429 from %s, retrying in %ss", hook.space, min(wait, MAX_BACKOFF_SECONDS))
+                await sleep(min(wait, MAX_BACKOFF_SECONDS))
+                continue
+            raise GoogleChatWebhookRateLimited(wait)
+        if resp.status_code >= 300:
+            reason = _reason(resp)
+            logger.warning("[gchat-webhook] post to %s failed: HTTP %s %s", hook.space, resp.status_code, reason or "")
+            raise GoogleChatWebhookError(f"Google Chat answered HTTP {resp.status_code}",
+                                         status=resp.status_code, reason=reason)
+        try:
+            body = resp.json()
+        except ValueError:
+            body = {}
+        return body if isinstance(body, dict) else {}
+    raise GoogleChatWebhookError("Google Chat kept rate limiting this space", status=429)  # pragma: no cover
