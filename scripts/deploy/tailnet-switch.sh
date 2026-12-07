@@ -54,6 +54,7 @@
 #          while the link waits gives it TAILNET_LOGIN_WAIT_S from then, once; the `waiting` answer is
 #          written again with the new `expires_at` and the same `issued_at`, so the instance still knows
 #          that link as the one it handed out.
+#          A `shown` with no wait running (after a restart, or while the host settles) changes nothing.
 #   leave  stop serving, log out of the owner's tailnet, switch back to the starting profile (`left`).
 #   check  write the `joined` answer again with what Tailscale says now (its key expiry, ent#1537);
 #          nothing changes on the host, and nothing is written off the owner's tailnet.
@@ -495,7 +496,7 @@ main() {
     [ "$(pwd -P)" = "$data/tailnet-state" ] || { echo "tailnet-state moved while entering it: refused" >&2; exit 1; }
     verb="$(take_request "$data")"
     [ -n "$verb" ] || exit 0
-    if ! command -v tailscale >/dev/null 2>&1; then
+    if [ "$verb" != shown ] && ! command -v tailscale >/dev/null 2>&1; then
         state error --arg reason "tailscale is not installed on this host"
         exit 0
     fi
@@ -503,6 +504,9 @@ main() {
         join)   join ;;
         leave)  leave ;;
         check)  check ;;
+        # ent#1548: the instance writes `shown` whenever the link is read; only a running wait takes it. Arriving
+        # here (no wait running: after a restart, or during the settle wait) it changes nothing and writes nothing.
+        shown)  ;;
         linked) state error --arg reason "the request was a link: refused" ;;
         *)      state error --arg reason "unknown request" ;;
     esac

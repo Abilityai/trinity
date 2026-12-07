@@ -401,6 +401,24 @@ def test_a_link_shown_while_it_waits_gets_its_window_from_then_with_the_same_iss
     assert not req.exists()
 
 
+@needs_jq
+@pytest.mark.parametrize("before", ["joined", "none"])
+def test_a_stray_shown_with_no_wait_running_writes_nothing(tmp_path, before):
+    """The instance writes `shown` whenever the link is read (ent#1548). With no wait running to take it (after a
+    restart, or during the settle wait) a fresh run gets it: it must leave the host's answer as it was."""
+    state_file = tmp_path / "data" / "tailnet-state" / "state.json"
+    if before == "joined":
+        _switch_run(tmp_path, "join")
+        first = state_file.read_bytes()
+    proc, state, ts = _switch_run(tmp_path, "shown")
+    assert proc.returncode == 0, proc.stderr
+    if before == "joined":
+        assert state_file.read_bytes() == first, state
+    else:
+        assert state is None
+    assert not (tmp_path / "data" / "tailnet-request" / "request").exists()
+
+
 def test_the_panel_reads_the_reasons_this_script_writes():
     """Source-text pin across two languages: the panel's words (src/frontend/src/utils/privateAccess.js,
     driven by privateAccess1420.mount.spec.js) depend on these exact reasons, and nothing else joins them."""
