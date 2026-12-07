@@ -72,6 +72,7 @@ describe('the first message after setup is sent or visibly waiting, never droppe
     calls.length = 0
     turns = []
     statuses = [STATUS]
+    useAuthStore().isAuthenticated = true      // an admin signed in, as the panel is only shown to one
     wrapper = mount(AssistantWidget, { attachTo: document.body })
     await wrapper.get('[data-testid="assistant-launcher"]').trigger('click')
     await flushPromises()
@@ -79,8 +80,10 @@ describe('the first message after setup is sent or visibly waiting, never droppe
   })
   afterEach(() => {
     vi.useRealTimers()
-    wrapper.unmount()
+    if (!unmounted) wrapper.unmount()
+    unmounted = false
   })
+  let unmounted = false
 
   const type = async (text = TEXT) => {
     await wrapper.get('[data-testid="assistant-input"]').setValue(text)
@@ -151,5 +154,29 @@ describe('the first message after setup is sent or visibly waiting, never droppe
     await pass(10)
     expect(posted()).toHaveLength(1)
     expect(store.messages.at(-1)).toMatchObject({ role: 'assistant', content: ANSWER.text })
+  })
+
+  // Fix round on trinity#5028: a shown send replaces what is held; the retry never doubles it.
+  it('the same words typed again while held go once: one bubble, one turn after the refused one', async () => {
+    turns = [NOT_YET]
+    await type()
+    const store = useAssistantStore()
+    expect(store.waiting).toBe(TEXT)
+    await type()                                        // the person types it again before the retry
+    await pass(40)
+    expect(posted().map((b) => b.message)).toEqual([TEXT, TEXT])
+    expect(store.messages.filter((m) => m.role === 'user').map((m) => m.content)).toEqual([TEXT])
+    expect(store.waiting).toBe('')
+  })
+
+  it('different words typed while held replace the held ones: the old message never goes after the new one', async () => {
+    turns = [NOT_YET]
+    await type()
+    const store = useAssistantStore()
+    await type('Actually, start with my calendar')
+    await pass(40)
+    expect(posted().map((b) => b.message)).toEqual([TEXT, 'Actually, start with my calendar'])
+    expect(store.waiting).toBe('')
+    expect(wrapper.find('[data-testid="assistant-held"]').exists()).toBe(false)
   })
 })
