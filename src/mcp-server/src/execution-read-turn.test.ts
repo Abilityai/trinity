@@ -33,6 +33,15 @@ const RUN = {
   id: "run-1", agent_name: "atlas", status: "success", message: "work", response: "the answer",
   started_at: "2026-11-27T10:00:00Z", triggered_by: "agent",
 };
+// #4818: a later turn of the person reads an earlier turn's run as its result
+// only: the detail read answers the backend's allowlisted view and the log
+// read answers 404 in the narrowed view.
+const RESULT_ONLY = {
+  id: "run-2", schedule_id: "__manual__", agent_name: "atlas", status: "success", message: "",
+  response: "the answer", error: null, started_at: "2026-11-27T10:00:00Z",
+  completed_at: "2026-11-27T10:01:00Z", duration_ms: 60000, triggered_by: "agent",
+  execution_log: null, tool_calls: null, cost: null, model_used: null,
+};
 const BATCH = { agent_name: "atlas", fan_out_id: "fo_abc", status: "completed", total: 1, completed: 1, failed: 0, running: 0, results: [] };
 
 describe("#4173 by-id execution reads send the turn id (real transport)", () => {
@@ -62,6 +71,11 @@ describe("#4173 by-id execution reads send the turn id (real transport)", () => 
           return send({ execution_id: "run-1", agent_name: "atlas", log: [{ type: "result" }] }, true);
         }
         if (req.url === "/api/agents/atlas/fan-out/fo_abc") return send(BATCH, true);
+        if (req.url === "/api/agents/atlas/executions/run-2") return send(RESULT_ONLY, true);
+        if (req.url === "/api/agents/atlas/executions/run-2/log") {
+          res.writeHead(404, { "Content-Type": "application/json", "X-Trinity-Read-Narrowed": "turn_person" });
+          return res.end(JSON.stringify({ detail: "Execution not found" }));
+        }
         return send({});
       });
     });
@@ -121,6 +135,19 @@ describe("#4173 by-id execution reads send the turn id (real transport)", () => 
     const out = await call("get_execution_result", { agent_name: "atlas", execution_id: "run-1" });
     assert.equal(out.status, "success");
     assert.deepEqual(out.narrowed, { code: "turn_person", message: READ_NARROWED_MESSAGES.turn_person });
+  });
+
+  it("#4818: a later turn's result-only read keeps the result and reports the refused log", async () => {
+    const out = await call("get_execution_result", { agent_name: "atlas", execution_id: "run-2", include_log: true });
+    assert.equal(out.status, "success");
+    assert.equal(out.response, "the answer");
+    assert.equal(out.duration_ms, 60000);
+    assert.equal(out.execution_log, null);
+    assert.match(out.log_error, /^Failed to retrieve log: /);
+    assert.equal(out.cost, null);
+    assert.equal(out.model_used, null);
+    assert.deepEqual(out.narrowed, { code: "turn_person", message: READ_NARROWED_MESSAGES.turn_person });
+    assert.deepEqual(turnOf("/api/agents/atlas/executions/run-2/log"), [TURN]);
   });
 
   it("get_fan_out_result sends it on the batch read", async () => {

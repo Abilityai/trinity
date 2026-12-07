@@ -791,7 +791,9 @@ def check_guardrails_env_matches(container, agent_name: str) -> bool:
     # trinity-enterprise#341: `tool_access` records the owner's profile choice;
     # what it enforces is already in `disallowed_tools` and the read-only layer
     # (live), so a change to the record alone must not recreate the container.
-    live = {"visitor_shell", "tool_access"}
+    # trinity-enterprise#1512: `run_limits_declared` records what a template or
+    # manifest wrote; the limits themselves are the keys beside it.
+    live = {"visitor_shell", "tool_access", "run_limits_declared"}
     desired = {k: v for k, v in (db.get_guardrails_config(agent_name) or {}).items() if k not in live}
 
     if not desired and not current:

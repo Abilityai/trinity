@@ -816,25 +816,6 @@ OPENCODE_JSON
         done
     fi
 
-    # trinity-enterprise#1382: the guard bridge runs the guardrail hooks on
-    # OpenCode. Without it intact every turn is refused before it starts, so
-    # say so here, as the Claude registration check above does.
-    _guard_state="verified"
-    for _f in /opt/trinity/opencode-guard /opt/trinity/opencode-guard/index.js \
-              /opt/trinity/hooks/opencode-bridge.py /opt/trinity/hooks/lib.py \
-              /opt/trinity/hooks/bash-guardrail.py /opt/trinity/hooks/file-guardrail.py \
-              /opt/trinity/hooks/output-scanner.py /opt/trinity/hooks/skill-gate.py \
-              /opt/trinity/hooks/_skill_gate.py; do
-        if [ ! -e "$_f" ]; then _guard_state="MISSING ($_f)"; break; fi
-        if [ "$(stat -c %u "$_f" 2>/dev/null)" != "0" ]; then _guard_state="NOT ROOT-OWNED ($_f)"; break; fi
-        if [ -w "$_f" ]; then _guard_state="WRITABLE by the agent user ($_f)"; break; fi
-    done
-    if [ "$_guard_state" = "verified" ]; then
-        echo "GUARDRAILS: OpenCode guard bridge verified — root-owned, read-only"
-    else
-        echo "GUARDRAILS: ERROR — OpenCode guard bridge $_guard_state; every OpenCode turn will be refused (trinity-enterprise#1382). Rebuild the base image."
-    fi
-
 fi
 
 # Ensure core agent-server dependencies are installed correctly

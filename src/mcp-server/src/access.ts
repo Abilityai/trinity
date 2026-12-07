@@ -366,6 +366,11 @@ export const TOOL_ACCESS_POLICY: Readonly<Record<string, ToolAccessPolicy>> = {
   // --- agents.ts ---
   list_agents: { kind: "in-tool", how: AGENTS_INLINE },
   get_agent: { kind: "enforce", param: "name" },
+  // trinity-enterprise#1512: run limits. The read is the GET /guardrails access tier;
+  // the set's route keeps the guardrails gate (a person, or an agent holding
+  // agents.manage on a sibling), and the tool is listed to a person's user key only.
+  get_agent_run_limits: { kind: "enforce", param: "agent_name" },
+  set_agent_run_limits: { kind: "baselined", owner: PERSON_ONLY },
   get_agent_info: { kind: "in-tool", how: AGENTS_INLINE },
   get_agent_compatibility_report: { kind: "in-tool", how: AGENTS_INLINE },
   create_agent: { kind: "none", why: "creates the agent; `name` is the new agent's name, not a target" },

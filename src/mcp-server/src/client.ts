@@ -22,6 +22,9 @@ import type {
   ScheduleExecution,
   ScheduleToggleResult,
   AgentAutonomyStatus,
+  AgentRunLimits,
+  AgentRunLimitsUpdate,
+  AgentRunLimitsSetResult,
   ScheduleTriggerResult,
   ActivityTimelineResponse,
   OperatorQueueAskReadback,
@@ -1217,6 +1220,7 @@ export class TrinityClient {
     message: string;
     old_name: string;
     new_name: string;
+    status: string;
     was_running: boolean;
     note?: string;
   }> {
@@ -1224,6 +1228,7 @@ export class TrinityClient {
       message: string;
       old_name: string;
       new_name: string;
+      status: string;
       was_running: boolean;
       note?: string;
     }>("PUT", `/api/agents/${encodeURIComponent(name)}/rename`, {
@@ -2387,6 +2392,27 @@ export class TrinityClient {
     return this.request<AgentAutonomyStatus>(
       "GET",
       `/api/agents/${encodeURIComponent(agentName)}/autonomy`
+    );
+  }
+
+  /** An agent's run limits: the `run_limits` block of GET /guardrails (trinity-enterprise#1512). */
+  async getAgentRunLimits(agentName: string): Promise<{ agent_name: string } & AgentRunLimits> {
+    const res = await this.request<{ agent_name: string; run_limits: AgentRunLimits }>(
+      "GET",
+      `/api/agents/${encodeURIComponent(agentName)}/guardrails`
+    );
+    return { agent_name: res.agent_name ?? agentName, ...res.run_limits };
+  }
+
+  /**
+   * Set an agent's run limits alone (trinity-enterprise#1512): PUT /run-limits
+   * keeps every other guardrail, where PUT /guardrails would replace them.
+   */
+  async setAgentRunLimits(agentName: string, limits: AgentRunLimitsUpdate): Promise<AgentRunLimitsSetResult> {
+    return this.request<AgentRunLimitsSetResult>(
+      "PUT",
+      `/api/agents/${encodeURIComponent(agentName)}/run-limits`,
+      limits
     );
   }
 

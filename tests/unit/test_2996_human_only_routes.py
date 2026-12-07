@@ -190,6 +190,8 @@ class TestTheRoutesThisChangeGates:
         "routers/agent_config.py::set_agent_guardrails",
         # trinity-enterprise#341: the profile composes read-only + guardrails, same gate.
         "routers/agent_config.py::set_agent_tool_access",
+        # trinity-enterprise#1512: the run limits alone, same gate as guardrails.
+        "routers/agent_config.py::set_agent_run_limits",
     ]
     INTERACTIVE = [
         "routers/agent_config.py::set_agent_capability_grant",
