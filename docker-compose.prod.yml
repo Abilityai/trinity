@@ -635,6 +635,9 @@ services:
       - BUG_REPORTING_ENABLED=${BUG_REPORTING_ENABLED:-true}
       - ASK_TRINITY_ENABLED=${ASK_TRINITY_ENABLED:-true}
       - DO_NOT_TRACK=${DO_NOT_TRACK:-0}
+      # Request-header buffer size (render-nginx.sh): 8k, 16k, 32k or 64k. The
+      # default fits the chunked cookies of a sign-in proxy in front of Trinity.
+      - TRINITY_CLIENT_HEADER_BUFFER_SIZE=${TRINITY_CLIENT_HEADER_BUFFER_SIZE:-32k}
     depends_on:
       backend:
         condition: service_healthy
