@@ -102,6 +102,10 @@ def test_an_ip_literal_lookup_and_a_documentation_udp_connect_are_allowed(guard)
     udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         udp.connect(("192.0.2.1", 9))                 # sends nothing
+    except guard.ConnectRefused:
+        raise
+    except OSError:
+        pass                                          # no route on this host: the OS answered, not the guard
     finally:
         udp.close()
     assert guard.consume_violations() == []
