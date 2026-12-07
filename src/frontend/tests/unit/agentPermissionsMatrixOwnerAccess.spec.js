@@ -209,6 +209,15 @@ describe('AgentPermissionsMatrix — grants the owner cannot use (mounted)', () 
     expect(wrapper.text()).not.toContain('with no effect')
   })
 
+  it('an edge marked on its own is enough to mark its cell', async () => {
+    // The edge field alone, with no row list (each is read on its own).
+    const data = marked()
+    data.agents.forEach(a => { delete a.owner_cannot_open })
+    const { wrapper } = await mountMatrix(data)
+    expect(cell(wrapper, 'carol-a', 'admin-x').find('[aria-label]').attributes('aria-label')).toBe('granted, but has no effect')
+    expect(wrapper.text()).toContain('2 grants / 6 possible · 1 with no effect')
+  })
+
   it('a response without the fields renders and grants as before', async () => {
     const { wrapper, add } = await mountMatrix(plain())
     expect(cell(wrapper, 'carol-a', 'admin-x').find('[aria-label]').attributes('aria-label')).toBe('granted')
