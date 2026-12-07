@@ -304,6 +304,7 @@ class ScheduleExecutionsMixin:
                 schedule_executions.c.source_user_email,
                 schedule_executions.c.source_agent_name,
                 schedule_executions.c.continues_execution_id,
+                schedule_executions.c.source_mcp_key_id,
             )
             .where(and_(
                 schedule_executions.c.agent_name == agent_name,
@@ -974,7 +975,7 @@ class ScheduleExecutionsMixin:
         stmt = select(
             c.id, c.agent_name, c.source_user_id, c.schedule_id, c.triggered_by,
             c.source_channel, c.source_user_email, c.source_agent_name,
-            c.continues_execution_id, c.status,
+            c.continues_execution_id, c.source_mcp_key_id, c.status,
         ).where(c.id == execution_id)
         with get_engine().connect() as conn:
             row = conn.execute(stmt).mappings().first()

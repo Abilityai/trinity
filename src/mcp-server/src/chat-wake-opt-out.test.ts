@@ -38,7 +38,7 @@ const AGENT_KEY = "trinity_mcp_test_agent_key";
 const TURN = "exec-header-turn";
 
 type Mode = "ok" | "queued" | "gate" | "depth" | "error" | "busy" | "replay409" | "chat504"
-  | "armRefused" | "slow" | "policyOnReply";
+  | "armRefused" | "slow" | "policyOnReply" | "noReturnPath";
 
 interface Dispatch {
   route: "task" | "chat";
@@ -171,9 +171,13 @@ async function boot(opts: { pull?: boolean; reportBackEnabled?: boolean } = {}):
       lastChatMessage = String(body.message ?? "");
       // What `_wake_on_ending_receipt` stamps on a receipt (#4538: a declined
       // call is its own layer, `source: "call"`).
+      // #4818: a call from a turn with no return path is its own layer too,
+      // `source: "conversation"`, after the caller's own decline.
       const verdict = body.wake === false
         ? { effective: false, source: "call" }
-        : { effective: true, source: "instance" };
+        : mode === "noReturnPath"
+          ? { effective: false, source: "conversation" }
+          : { effective: true, source: "instance" };
       switch (mode) {
         case "chat504":
           if (route === "chat") {
@@ -360,6 +364,10 @@ describe("#4538 wake opt-out leaves the MCP server (real transport)", () => {
       const props = off.tools.get(tool)?.inputSchema?.properties ?? {};
       assert.ok("wake" in props, `${tool} does not declare wake`);
       assert.match(String(props.wake.description), /caller_declined/);
+      // #4818: a Slack/Telegram DM turn carries the public-link header too and
+      // has a report-back; the parameter must not tell it to decline its wake.
+      assert.doesNotMatch(String(props.wake.description), /Public Link/);
+      assert.doesNotMatch(String(off.tools.get(tool)?.description), /Public Link/);
     }
   });
 
@@ -452,6 +460,23 @@ describe("#4538 wake opt-out leaves the MCP server (real transport)", () => {
     const plain = await pull.call("chat_with_agent", { agent_name: TARGET, message: "ping" }, TURN);
     assert.equal("wake" in (plain.rec?.body ?? {}), false);
     assert.equal(plain.out.wake, "on_ending");
+  });
+
+  it("#4818: a call from a turn with no return path prints no_return_path, on both tools", async () => {
+    for (const [tool, args] of [
+      ["chat_with_agent", { agent_name: TARGET, message: "ping", ...PA }],
+      [DEDICATED, { message: "ping", ...PA }],
+    ] as [string, Record<string, unknown>][]) {
+      off.setMode("noReturnPath");
+      const r = await off.call(tool, args, TURN);
+      assert.equal(r.out.status, "accepted");
+      assert.equal(r.out.wake, "none", `${tool} promised a wake that reaches nobody`);
+      assert.equal(r.out.wake_reason, "no_return_path", `${tool} printed ${r.out.wake_reason}`);
+    }
+    // The caller's own decline still names itself.
+    off.setMode("noReturnPath");
+    const declined = await off.call("chat_with_agent", { agent_name: TARGET, message: "ping", ...PA, wake: false }, TURN);
+    assert.equal(declined.out.wake_reason, "caller_declined");
   });
 
   it("a sync call that outlives this server's wait declares the shortened wait and its own receipt stays silent", async () => {

@@ -25,7 +25,26 @@
 #          state (`said`, with `fix` naming the setting) and the host goes back to its starting
 #          profile, so the owner can ask for a new link once the setting is on. A `leave` asked
 #          while the join waits ends it at once: the host goes back and answers `left`.
+#          The wait follows tailscaled, not the `tailscale login` process (abilityai/trinity-enterprise#1510):
+#          the CLI only watches a login tailscaled runs, and it can end early (on a pool host it ended within
+#          seconds of the person using the link, one to two minutes in). While tailscaled still waits on the
+#          link, and whatever else it shows once the CLI is gone, the host keeps following it up to
+#          TAILNET_LOGIN_WAIT_S; once it runs on the new profile the join goes on to serve. A sign-in tailscaled
+#          has saved as a new profile, but is not yet running, when the window ends gets TAILNET_SIGNIN_GRACE_S
+#          more before the host decides; still not running then, the reason says the sign-in went through. When the window
+#          ends with tailscaled no longer offering a link, the reason says so, with what the CLI printed
+#          (`said`). Every step, and every change in tailscaled's state, goes to the journal (stderr).
+#          A sign-in with an account on the tailnet the host already starts on lands on the starting profile:
+#          tailscaled reuses a saved profile with the same node ID (ipn/ipnlocal/profiles.go, SetPrefs), writes
+#          the login's prefs over it, and the node is now the person's, its tags gone. That is named as what it
+#          is (join_failed, "you signed in to the network this instance was already on; ..."), never "went
+#          back"; the host stays on that profile (no logout: that would take it off the tailnet), its prefs are
+#          put back with `tailscale set` (Tailscale SSH excepted while the node is a person's and untagged: it stays off and
+#          the state says so, `ssh_left_off`), and the tags Tailscale took are named (`tags_lost`): the host cannot
+#          give them back itself, only the tailnet's admin console or a tagged auth key can.
 #   leave  stop serving, log out of the owner's tailnet, switch back to the starting profile (`left`).
+#   check  write the `joined` answer again with what Tailscale says now (its key expiry, ent#1537);
+#          nothing changes on the host, and nothing is written off the owner's tailnet.
 #
 # The profile the host was on before its first join is kept in /var/lib/trinity-tailnet-switch,
 # outside anything the backend can write.
@@ -33,7 +52,16 @@ set -euo pipefail
 
 DATA="${1:?usage: tailnet-switch.sh <data-dir>}"
 HOME_FILE=/var/lib/trinity-tailnet-switch/home-profile
-LOGIN_WAIT="${TAILNET_LOGIN_WAIT:-30m}"
+# How long a login link is waited on, in seconds: what the panel tells the person (expires_at).
+LOGIN_WAIT_S="${TAILNET_LOGIN_WAIT_S:-1800}"
+# A sign-in tailscaled has saved, but not yet runs, when the window ends is waited on this much longer, in
+# seconds, before the host decides. Link (30s) + window + this + SERVE_WAIT_S stays under the unit's 40 minutes.
+SIGNIN_GRACE_S="${TAILNET_SIGNIN_GRACE_S:-60}"
+# Back on the starting profile, who the node is can only be read once tailscaled has its netmap (or the login said
+# "Success."): waited on this much, in seconds, before deciding whether someone signed in (ent#1510).
+NETMAP_WAIT_S="${TAILNET_NETMAP_WAIT_S:-30}"
+# How often the wait reads tailscaled and the request folder.
+POLL_S="${TAILNET_POLL_S:-2}"
 # Caddy's loopback site for `tailscale serve`, written by start.sh's Caddyfile render.
 SERVE_TARGET="http://127.0.0.1:${TAILNET_SERVE_PORT:-18090}"
 # How long `tailscale serve` may wait for the owner to allow HTTPS certificates on their tailnet.
@@ -53,8 +81,15 @@ state() {   # state <name> [--arg key value]...  Written whole into the current 
 
 current_profile() { tailscale switch --list | awk '$NF ~ /\*$/ {print $1}'; }
 self_dns()        { tailscale status --json | jq -r '.Self.DNSName // "" | rtrimstr(".")'; }
-running()         { [ "$(tailscale status --json 2>/dev/null | jq -r '.BackendState // ""')" = "Running" ]; }
+backend_state()   { tailscale status --json 2>/dev/null | jq -r '.BackendState // ""' 2>/dev/null || true; }
+auth_url()        { tailscale status --json 2>/dev/null | jq -r '.AuthURL // ""' 2>/dev/null || true; }
+running()         { [ "$(backend_state)" = "Running" ]; }
+log()             { echo "tailnet-switch: $*" >&2; }   # the journal: what the host saw, for the next walk
 home_profile()    { cat "$HOME_FILE" 2>/dev/null || true; }
+# Who the node is: "<user id>|<tags>". Before tailscaled has a netmap (just switched, or restarted) Self carries no
+# user (0) and no tags: the user id is then empty, read as unknown, never as someone else (ent#1510).
+identity()        { tailscale status --json 2>/dev/null | jq -r '"\(if (.Self.UserID // 0) == 0 then "" else .Self.UserID end)|\((.Self.Tags // []) | join(","))"' 2>/dev/null || true; }
+in_netmap()       { [ "$(tailscale status --json 2>/dev/null | jq -r '.Self.InNetworkMap // false' 2>/dev/null)" = true ]; }
 serving()         { tailscale serve status --json 2>/dev/null | jq -e '.TCP["443"] // empty' >/dev/null 2>&1; }
 
 # What a tailscale command printed, as the owner may read it: control characters but newlines out,
@@ -76,7 +111,7 @@ await_child() {
             kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
             return 3
         fi
-        sleep 2
+        sleep "$POLL_S"
     done
     wait "$pid" && return 0 || return 1
 }
@@ -108,39 +143,187 @@ join() {
     name="$(self_dns)"; name="${name%%.*}"
     [ -n "$name" ] || { state error --arg reason "this host has no tailnet name"; return 1; }
 
+    # Who the host is on its starting profile, and its prefs, before the login can write over them (ent#1510).
+    local who prefs
+    who="$(identity)"
+    prefs="$(mktemp)"
+    # Only the fields put back are kept: the full prefs carry the node's keys (Persist).
+    { tailscale debug prefs 2>/dev/null || true; } \
+        | jq '{RunSSH, CorpDNS, RouteAll, ShieldsUp, Hostname, AdvertiseRoutes}' > "$prefs" 2>/dev/null || : > "$prefs"
+
     out="$(mktemp)"
     # No DNS from the owner's tailnet: the host keeps resolving the internet as it always has.
-    tailscale login --hostname="$name" --accept-dns=false --timeout="$LOGIN_WAIT" > "$out" 2>&1 &
+    tailscale login --hostname="$name" --accept-dns=false --timeout="${LOGIN_WAIT_S}s" > "$out" 2>&1 &
     pid=$!
+    log "join: login started (pid $pid), home profile $home"
     for _ in $(seq 1 30); do
         url="$(grep -o 'https://login\.tailscale\.com/a/[A-Za-z0-9]*' "$out" | head -1 || true)"
         [ -n "$url" ] && break
         sleep 1
     done
     if [ -z "$url" ]; then
+        log "join: no login link; login said: $(said_of "$out" | tr '\n' ' ')"
         kill "$pid" 2>/dev/null || true
         go_home || true
-        state join_failed --arg reason "tailscale gave no login link"
-        rm -f "$out"
+        state join_failed --arg reason "tailscale gave no login link" --arg said "$(said_of "$out")"
+        rm -f "$out" "$prefs"
         return 1
     fi
+    local deadline=$((SECONDS + LOGIN_WAIT_S))
     state waiting --arg login_url "$url" \
-        --arg expires_at "$(date -u -d "+${LOGIN_WAIT%m} minutes" +%FT%TZ)"
+        --arg expires_at "$(date -u -d "@$(( $(date +%s) + LOGIN_WAIT_S ))" +%FT%TZ)"
+    log "join: waiting on the login link for ${LOGIN_WAIT_S}s"
     local rc=0
-    await_child "$pid" 0 || rc=$?
-    if [ "$rc" = 2 ]; then
-        go_home || true
-        state left
-        rm -f "$out"
+    await_login "$pid" "$home" "$deadline" "$out" || rc=$?
+    case "$rc" in
+        0) log "join: signed in on profile $(current_profile)"
+           kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true   # tailscaled runs on without it
+           rm -f "$prefs"; serve_here "$out"; return 0 ;;
+        2) log "join: leave asked while the link waited"; go_home || true; state left ;;
+        3) log "join: the link was not used in ${LOGIN_WAIT_S}s"; go_home || true
+           state join_failed --arg reason "the login link was not used in time" ;;
+        4) local now
+           settle_home "$pid" "$out"
+           now="$(identity)"
+           # Someone signed in when the login said so, or when the node is now someone else: both user ids known.
+           if grep -q 'Success\.' "$out" || { [ -n "${now%%|*}" ] && [ -n "${who%%|*}" ] && [ "$now" != "$who" ]; }; then
+               same_tailnet "$who" "$prefs" "$out"
+           else
+               log "join: the host went back to its starting profile while the link waited"; go_home || true
+               state join_failed --arg reason "the host went back to its starting tailnet while the link waited" \
+                   --arg said "$(said_of "$out")"
+           fi ;;
+        5) log "join: signed in, but tailscaled was not running on the new profile ${SIGNIN_GRACE_S}s after the window ended"
+           go_home || true
+           state join_failed --arg reason "the sign-in went through but tailscale did not start on the new tailnet in time" \
+               --arg said "$(said_of "$out")" ;;
+        *) log "join: the window ended and tailscale had stopped waiting for the sign-in (state $(backend_state))"; go_home || true
+           state join_failed --arg reason "tailscale stopped waiting for the sign-in" --arg said "$(said_of "$out")" ;;
+    esac
+    rm -f "$out" "$prefs"
+    return 0
+}
+
+# The person signed in with an account on the tailnet the host starts on (ent#1510). tailscaled kept the starting
+# profile (same node), now under the person, with the login's prefs. Leave it on that profile, put its prefs back,
+# and say what could not be put back: the node's tags (and with them, its key no longer exempt from expiry).
+same_tailnet() {
+    local who="$1" prefs="$2" out="$3" before_tags now_tags lost="" ssh_off="" extra=()
+    before_tags="${who#*|}"
+    now_tags="$(identity)"; now_tags="${now_tags#*|}"
+    log "join: the sign-in landed on the starting profile $(current_profile): an account on the tailnet this host is already on"
+    tailscale serve --https=443 off >/dev/null 2>&1 || true
+    # Tailscale SSH is not turned back on while the node is a person's and no tag covers it (an unknown tag set
+    # counts as none): the tailnet's default policy lets a node's owner SSH into it (ruling on trinity#5016).
+    if [ -z "$now_tags" ] && [ "$(jq -r '.RunSSH // false' "$prefs" 2>/dev/null)" = true ]; then
+        ssh_off="Tailscale SSH was left off: this machine now belongs to the account that signed in and has no tags, so that account could SSH into it; the pool's owner turns it on (tailscale set --ssh) after re-tagging it"
+        log "join: $ssh_off"
+    fi
+    restore_prefs "$prefs" "$([ -n "$ssh_off" ] && echo off || echo as-was)"
+    [ -z "$ssh_off" ] || extra+=(--arg ssh_left_off "$ssh_off")
+    if [ -n "$before_tags" ] && [ "$now_tags" != "$before_tags" ]; then
+        lost="$before_tags"
+        log "join: tags $lost were NOT restored: the node is now owned by the account that signed in. Tailscale gives a machine its tags back only from the tailnet's admin console (Machines, Edit ACL tags) or a new login with a tagged auth key; this host holds neither"
+    fi
+    if [ -n "$lost" ]; then
+        state join_failed --arg reason "you signed in to the network this instance was already on; sign in with your own Tailscale account" \
+            --arg said "$(said_of "$out")" --arg tags_lost "$lost" "${extra[@]}"
+    else
+        state join_failed --arg reason "you signed in to the network this instance was already on; sign in with your own Tailscale account" \
+            --arg said "$(said_of "$out")" "${extra[@]}"
+    fi
+}
+
+# The host is back on its starting profile (await_login answered 4, the login CLI still running): waits up to
+# NETMAP_WAIT_S for the login to print "Success." or for tailscaled to have its netmap, since until then Self
+# names no user and no tags, and a host merely put back (a tailscaled restart) would read as someone else's.
+# Then stops the login CLI.
+settle_home() {
+    local pid="$1" out="$2" end=$((SECONDS + NETMAP_WAIT_S))
+    while [ "$SECONDS" -lt "$end" ]; do
+        grep -q 'Success\.' "$out" && break
+        in_netmap && break
+        sleep "$POLL_S"
+    done
+    kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+    log "join: back on the starting profile; login said Success: $(grep -q 'Success\.' "$out" && echo yes || echo no), netmap: $(in_netmap && echo yes || echo no), node $(identity)"
+}
+
+# Puts back the prefs `tailscale debug prefs` printed before the login (<file>), as far as `tailscale set` reaches.
+# <ssh>: `as-was` puts Tailscale SSH back as it was; `off` leaves it off (see same_tailnet).
+restore_prefs() {
+    local file="$1" ssh="${2:-as-was}" args
+    if ! jq -e 'type == "object"' "$file" >/dev/null 2>&1; then
+        log "join: the starting prefs were not readable before the login; nothing put back"
         return 0
     fi
-    if [ "$rc" != 0 ] || ! running || [ "$(current_profile)" = "$home" ]; then
-        go_home || true
-        state join_failed --arg reason "the login link was not used in time"
-        rm -f "$out"
-        return 0
+    mapfile -t args < <(jq -r --arg ssh "$ssh" '
+        "--ssh=\(if $ssh == "off" then false else (.RunSSH // false) end)", "--accept-dns=\(.CorpDNS // false)", "--accept-routes=\(.RouteAll // false)",
+        "--shields-up=\(.ShieldsUp // false)", "--hostname=\(.Hostname // "")",
+        "--advertise-routes=\((.AdvertiseRoutes // []) | map(select(. != "0.0.0.0/0" and . != "::/0")) | join(","))",
+        "--advertise-exit-node=\((.AdvertiseRoutes // []) | any(. == "0.0.0.0/0" or . == "::/0"))"' "$file")
+    if tailscale set "${args[@]}" >/dev/null 2>&1; then
+        log "join: the starting prefs put back: ${args[*]}"
+    else
+        log "join: could not put the starting prefs back (${args[*]})"
     fi
-    serve_here "$out"
+}
+
+# Waits for the owner to use the login link: on tailscaled's own state, never on the login CLI's lifetime
+# (abilityai/trinity-enterprise#1510). Answers 0 once tailscaled runs on a profile other than <home>, 2 when
+# `leave` was asked, 4 when the host is back on <home>; at <deadline> (in $SECONDS) 3, or 1 when the CLI had
+# ended and tailscaled no longer waited on a link by then. Why the CLI ended early on a pool host is not known
+# yet, so nothing here depends on it: whatever tailscaled shows once the CLI is gone, the host follows it until
+# the window ends, and every change it sees goes to the journal. A new profile tailscaled has saved but does not
+# yet run (and no longer needs a login) at <deadline> gets SIGNIN_GRACE_S more; still not running then: 5. The login CLI is stopped on every
+# answer but 0 and 4 (on 4, settle_home stops it once it has had its chance to say "Success.").
+await_login() {
+    local pid="$1" home="$2" deadline="$3" out="$4" verb st cli=running prof url seen="" now grace_end=""
+    while :; do
+        verb="$(take_request "$DATA_REAL")"
+        [ -z "$verb" ] || log "join: request '$verb' taken while the link waits"
+        if [ "$verb" = leave ]; then
+            kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+            return 2
+        fi
+        if [ "$cli" = running ] && ! kill -0 "$pid" 2>/dev/null; then
+            local crc=0
+            wait "$pid" 2>/dev/null || crc=$?
+            cli=ended
+            log "join: login exited $crc after $((LOGIN_WAIT_S - (deadline - SECONDS)))s; it said: $(said_of "$out" | tr '\n' ' ')"
+        fi
+        st="$(backend_state)"
+        prof="$(current_profile)"
+        url="$(auth_url)"
+        now="$st|${prof:-<new>}|${url:+link}"
+        if [ "$now" != "$seen" ]; then
+            log "join: tailscaled ${st:-<no answer>}, profile ${prof:-<new, unsaved>}, $([ -n "$url" ] && echo "a link pending" || echo "no link pending"), login CLI $cli, $((deadline - SECONDS))s left"
+            seen="$now"
+        fi
+        if [ "$st" = Running ] && [ -n "$prof" ] && [ "$prof" != "$home" ]; then
+            return 0
+        fi
+        if [ -n "$prof" ] && [ "$prof" = "$home" ]; then
+            return 4   # the CLI keeps running: its "Success." is what settle_home waits on
+        fi
+        if [ "$SECONDS" -ge "$deadline" ] && [ -z "$grace_end" ] && [ -n "$prof" ] && [ "$st" != NeedsLogin ]; then
+            # Signed in at the last moment: the new profile is saved and past NeedsLogin, tailscaled is still
+            # bringing it up. A profile still on NeedsLogin was never signed in to: no grace.
+            grace_end=$((SECONDS + SIGNIN_GRACE_S))
+            log "join: the window ended with the sign-in saved on profile $prof, tailscaled ${st:-<no answer>}; waiting up to ${SIGNIN_GRACE_S}s for it to run"
+        fi
+        if [ -n "$grace_end" ] && [ "$SECONDS" -ge "$grace_end" ]; then
+            kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+            return 5
+        fi
+        if [ "$SECONDS" -ge "$deadline" ] && [ -z "$grace_end" ]; then
+            kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+            # The true reason: a link tailscaled still offered went unused; one it had dropped could not be used.
+            if [ "$cli" = ended ] && { [ "$st" != NeedsLogin ] || [ -z "$url" ]; }; then return 1; fi
+            return 3
+        fi
+        sleep "$POLL_S"
+    done
 }
 
 # On the owner's tailnet now: publish the instance there. Whatever serve prints is kept, never thrown
@@ -158,8 +341,7 @@ serve_here() {
         return 0
     fi
     if [ "$rc" = 0 ] && serving; then
-        state joined --arg tailnet "$(tailscale status --json | jq -r '.CurrentTailnet.Name // ""')" \
-            --arg url "https://$(self_dns)"
+        joined_state
         rm -f "$out"
         return 0
     fi
@@ -174,6 +356,30 @@ serve_here() {
             --arg said "$said" --arg fix "https_certificates"
     else
         state join_failed --arg reason "tailscale could not serve this instance on the tailnet" --arg said "$said"
+    fi
+}
+
+# The `joined` answer, with the node key's expiry (abilityai/trinity-enterprise#1537): the host signed
+# in interactively, so its key expires on the owner's tailnet's schedule unless they turn expiry off
+# for this machine in their admin console. `key_expiry` is Tailscale's Self.KeyExpiry, "" when the key
+# does not expire (Tailscale leaves the field out then).
+joined_state() {
+    local st
+    st="$(tailscale status --json)"
+    state joined --arg tailnet "$(printf '%s' "$st" | jq -r '.CurrentTailnet.Name // ""')" \
+        --arg url "https://$(printf '%s' "$st" | jq -r '.Self.DNSName // "" | rtrimstr(".")')" \
+        --arg key_expiry "$(printf '%s' "$st" | jq -r '.Self.KeyExpiry // ""')"
+}
+
+# `check`: the `joined` answer again, with what Tailscale says now. Changes nothing on the host, and
+# writes nothing unless the host is still on the owner's tailnet, running and serving: any other
+# answer (left, a failure, an expired key that needs a login) stays as it was.
+check() {
+    local home cur
+    home="$(home_profile)"
+    cur="$(current_profile)"
+    if [ -n "$home" ] && [ -n "$cur" ] && [ "$cur" != "$home" ] && running && serving; then
+        joined_state
     fi
 }
 
@@ -221,6 +427,7 @@ main() {
     case "$verb" in
         join)   join ;;
         leave)  leave ;;
+        check)  check ;;
         linked) state error --arg reason "the request was a link: refused" ;;
         *)      state error --arg reason "unknown request" ;;
     esac

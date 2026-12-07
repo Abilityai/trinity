@@ -16,7 +16,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-import os
 import re
 from typing import Optional
 
@@ -112,15 +111,18 @@ def _inviter_label(username: str) -> str:
     return label[:MAX_INVITER_LABEL_CHARS]
 
 
-def _workspace_url() -> str:
+async def _workspace_url() -> str:
     # ent#1255: FRONTEND_URL only. The public chat host serves only chat, so a
-    # link there lands the invitee on a 403.
-    base = (os.getenv("FRONTEND_URL") or "").rstrip("/")
+    # link there lands the invitee on a 403. ent#1537: through instance_address,
+    # which answers FRONTEND_URL unless the instance answers somewhere else.
+    from services import instance_address
+
+    base = await instance_address.link_base_url()
     return f"{base}/workspace" if base else ""
 
 
 async def _deliver(agent_name: str, email: str, username: str) -> bool:
-    url = _workspace_url()
+    url = await _workspace_url()
     where = f" at {url}" if url else " on your Trinity sign-in page, in the Workspace"
     send = email_service.send_html(
         email,

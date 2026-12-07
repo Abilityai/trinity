@@ -122,7 +122,9 @@ case "$1" in
   status)
     net=$(awk -v c="$cur" '$1==c {print $2}' "$TS/profiles")
     st=Running; [ -f "$TS/loggedout-$cur" ] && st=NeedsLogin
-    printf '{"BackendState":"%s","Self":{"DNSName":"trinity-ss-test.%s.ts.net."},"CurrentTailnet":{"Name":"%s"}}\n' "$st" "$net" "$net" ;;
+    # KEY_EXPIRY=<iso>: the node key expires then (ent#1537); unset, it does not expire (no field).
+    ke=""; [ -n "${KEY_EXPIRY:-}" ] && ke=",\"KeyExpiry\":\"$KEY_EXPIRY\""
+    printf '{"BackendState":"%s","Self":{"DNSName":"trinity-ss-test.%s.ts.net."%s},"CurrentTailnet":{"Name":"%s"}}\n' "$st" "$net" "$ke" "$net" ;;
   login)
     grep -q "^new " "$TS/profiles" || echo "new owner" >> "$TS/profiles"; echo new > "$TS/current"; rm -f "$TS/loggedout-new"
     # SWAP=<data dir>: the backend moves tailnet-state aside and links it elsewhere mid-join.
@@ -205,7 +207,7 @@ def test_join_shows_the_link_then_serves_on_the_owners_tailnet(tmp_path):
     assert state["state"] == "joined" and state["tailnet"] == "owner"
     assert state["url"] == "https://trinity-ss-test.owner.ts.net"
     calls = (ts / "calls").read_text()
-    assert "tailscale login --hostname=trinity-ss-test --accept-dns=false --timeout=30m" in calls
+    assert "tailscale login --hostname=trinity-ss-test --accept-dns=false --timeout=1800s" in calls
     assert "tailscale serve --bg --https=443 http://127.0.0.1:18090" in calls
     assert (tmp_path / "varlib" / "home-profile").read_text().strip() == "ours"
     assert not (tmp_path / "data" / "tailnet-request" / "request").exists()
@@ -213,7 +215,8 @@ def test_join_shows_the_link_then_serves_on_the_owners_tailnet(tmp_path):
 
 @needs_jq
 def test_an_unused_link_switches_back_to_our_tailnet(tmp_path):
-    proc, state, ts = _switch_run(tmp_path, "join", env={"LOGIN_UNUSED": "1"})
+    # The host follows tailscaled to the end of the window, whatever the login CLI does (trinity-enterprise#1510).
+    proc, state, ts = _switch_run(tmp_path, "join", env={"LOGIN_UNUSED": "1", "TAILNET_LOGIN_WAIT_S": "2"})
     assert state["state"] == "join_failed"
     assert (ts / "current").read_text().strip() == "ours"
     assert "serve --bg" not in (ts / "calls").read_text()
@@ -332,7 +335,8 @@ def test_the_panel_reads_the_reasons_this_script_writes():
     script = (_DEPLOY / "tailnet-switch.sh").read_text()
     panel = (_DEPLOY.parents[1] / "src/frontend/src/utils/privateAccess.js").read_text()
     for reason in ("the login link was not used in time", "tailscale gave no login link",
-                   "tailscale could not serve this instance on the tailnet"):
+                   "tailscale could not serve this instance on the tailnet",
+                   "the sign-in went through but tailscale did not start on the new tailnet in time"):
         assert f'--arg reason "{reason}"' in script
         assert f"'{reason}'" in panel
 
