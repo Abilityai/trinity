@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { CARD_ACTIONS, MAX_CARDS_PER_REPLY, acceptCards, buildOutcome, cardButton, cardLabel, cardNote, cronWords, outcomeLine, runCard, irreversibleTool, toolWords, validBuild, validCard, validChoice, validFeedback, validJob, validTool, webLink } from '@/utils/assistantCards'
+import { CARD_ACTIONS, MAX_CARDS_PER_REPLY, Unreadable, acceptCards, buildOutcome, cardButton, cardLabel, cardNote, cronWords, outcomeLine, runCard, irreversibleTool, toolWords, validBuild, validCard, validChoice, validFeedback, validJob, validTool, webLink } from '@/utils/assistantCards'
 
 const fleet = [
   { name: 'issue-digest', schedules: [{ id: 's1', name: 'Mondays 09:00' }] },
@@ -134,6 +134,57 @@ describe('assistant cards: making a confirmed change', () => {
     const h = http({ get: vi.fn(async () => ({ data: { status: 'running' } })) })
     await runCard(h, { action: 'start-agent', agent: 'a/b' }, odd)
     expect(h.post.mock.calls[0][0]).toBe('/api/agents/a%2Fb/start')
+  })
+
+  it('a read-back that cannot be read after the change answered is unsure, never done (ent#1528)', async () => {
+    const h = http({ get: vi.fn(async () => { throw { response: { status: 503 } } }) })
+    expect(await runCard(h, card, fleet)).toEqual({ kind: 'unsure', reason: "The page couldn't confirm it took." })
+  })
+
+  describe('a read-back tells "unreadable" from "did not take" (ent#1528)', () => {
+    const get = (data) => ({ get: vi.fn(async () => (typeof data === 'function' ? data() : { data })) })
+    const failed = () => { throw { response: { status: 503 } } }
+    const cards = {
+      'schedule-on': { action: 'schedule-on', agent: 'a', schedule_id: 's1' },
+      'schedule-off': { action: 'schedule-off', agent: 'a', schedule_id: 's1' },
+      'email-results': { action: 'email-results', agent: 'a', schedule_id: 's1' },
+      'autonomy-on': { action: 'autonomy-on', agent: 'a' },
+      'autonomy-off': { action: 'autonomy-off', agent: 'a' },
+      'start-agent': { action: 'start-agent', agent: 'a' },
+      'stop-agent': { action: 'stop-agent', agent: 'a' },
+      share: { action: 'share', agent: 'a', email: 'x@y.co' },
+      unshare: { action: 'unshare', agent: 'a', email: 'x@y.co' },
+      'allow-call': { action: 'allow-call', from: 'a', to: 'b' },
+      'stop-call': { action: 'stop-call', from: 'a', to: 'b' },
+    }
+
+    it('covers every action in the catalog', () => {
+      expect(Object.keys(cards).sort()).toEqual(Object.keys(CARD_ACTIONS).sort())
+    })
+
+    it.each(Object.keys(cards))('%s: a failed read, an empty answer and an answer of another shape are unreadable', async (action) => {
+      for (const data of [failed, null, undefined, 'html', { unexpected: true }, 42]) {
+        await expect(CARD_ACTIONS[action].held(get(data), cards[action]), JSON.stringify(data ?? null)).rejects.toBeInstanceOf(Unreadable)
+      }
+    })
+
+    it.each([
+      ['schedule-on', [{ id: 'other', enabled: true }], false],
+      ['schedule-on', [{ id: 's1', enabled: true }], true],
+      ['email-results', [{ id: 's1', email_results_to_me: false }], false],
+      ['autonomy-on', { autonomy_enabled: false }, false],
+      ['autonomy-off', { autonomy_enabled: false }, true],
+      ['start-agent', { status: 'stopped' }, false],
+      ['stop-agent', { status: 'stopped' }, true],
+      ['stop-agent', { status: 'running' }, false],
+      ['share', [], false],
+      ['unshare', [], true],
+      ['allow-call', { permitted_agents: [] }, false],
+      ['stop-call', { permitted_agents: [] }, true],
+      ['stop-call', { permitted_agents: [{ name: 'b' }] }, false],
+    ])('%s: a readable answer is read as it says (%j -> %s)', async (action, data, held) => {
+      expect(await CARD_ACTIONS[action].held(get(data), cards[action])).toBe(held)
+    })
   })
 
   it('every action in the catalog has a route, a label and a read-back', () => {
