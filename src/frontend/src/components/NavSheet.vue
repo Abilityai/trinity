@@ -30,13 +30,16 @@
 
   <!-- BaseModal owns Esc, the focus trap, focus return and the scroll lock;
        the classes on it only move the panel to the bottom edge (a sheet: the
-       phone idiom, and within thumb reach). The panel scrolls on its own so
+       phone idiom, and within thumb reach). BaseModal centres its panel with
+       `my-auto` (#3571), which beats the overlay's `items-end`, so the
+       panel overrides its own margins: no top/bottom auto margin, then
+       `mt-auto` to push it down. The panel scrolls on its own so
        every row stays reachable on a short landscape screen. -->
   <BaseModal
     :model-value="open"
     labelledby="nav-sheet-title"
     class="!items-end !p-0"
-    panel-class="w-full max-h-[100dvh] overflow-y-auto rounded-t-lg bg-white dark:bg-gray-800 shadow-xl dark:shadow-gray-900"
+    panel-class="!my-0 !mt-auto w-full max-h-[100dvh] overflow-y-auto rounded-t-lg bg-white dark:bg-gray-800 shadow-xl dark:shadow-gray-900"
     data-nav-sheet
     @close="open = false"
   >

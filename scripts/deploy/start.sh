@@ -851,8 +851,9 @@ After=tailscaled.service caddy.service
 Type=oneshot
 Environment=TAILNET_SERVE_PORT=${TAILNET_SERVE_PORT}
 ExecStart="${PWD}/scripts/deploy/tailnet-switch.sh" "${data}"
-# A join waits up to 30 minutes for the owner to use the login link.
-TimeoutStartSec=40min
+# A join waits up to 30 minutes for the owner to use the login link, 30 more once it is shown to them, and
+# 30 more for HTTPS certificates to be switched on (trinity-enterprise#1548).
+TimeoutStartSec=110min
 UNIT
     systemctl daemon-reload
     systemctl enable --now trinity-tailnet-switch.path >/dev/null \
