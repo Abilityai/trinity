@@ -233,8 +233,10 @@ def test_a_failed_run_reaches_the_room_turn_without_the_raw_error_or_the_executi
     _decide(FIN, rid, _GATE.APPROVE)
     eid = db.get_gate_request(rid)["dispatched_execution_id"]
     _terminal(eid)
-    ending = _turns_of(env)[-1]
-    assert _row_of(ending).triggered_by == "room"
+    # One room turn carries the ending. (The run's own delegation wake,
+    # ent#1102, may also run when the caller's wake policy is on; it is not
+    # posted to the room.)
+    (ending,) = [t for t in _turns_of(env) if _row_of(t).triggered_by == "room"]
     assert "did not succeed: The agent couldn't finish this." in ending["message"]
     for leak in ("sk-live", "acct-a", "Tried:", eid):
         assert leak not in ending["message"]
