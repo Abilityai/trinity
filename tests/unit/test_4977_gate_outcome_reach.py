@@ -180,7 +180,8 @@ def test_a_rejection_continues_the_agent_in_its_room_and_its_reply_lands_there(e
     (turn,) = _turns_of(env)
     row = _row_of(turn)
     assert row.triggered_by == "room" and row.source_channel_chat_id == env.room
-    assert GATE_LEAD in turn["message"]
+    assert turn["message"].count(GATE_LEAD) == 1
+    assert "Your reply is posted to the room, where every participant reads it" in turn["message"]
     assert f"Rejected — the request {rid} to run the skill pay-invoice on {FIN}" in turn["message"]
     assert "SECRET-REASON-4977" not in turn["message"]
     assert _gate_wakes() == []                                  # no out-of-room wake
@@ -412,9 +413,9 @@ def _ask_from(channel="slack", chat_id="C123", thread="171.5"):
 
 REACHABLE = (f"The decision will be posted here, and if it is approved, {DFIN}'s reply will be "
              f"posted here when it finishes, as long as this chat still accepts messages from {DFIN}.")
-UNREACHABLE = (f"Nothing will be posted here when it is decided, because this chat does not "
-               f"accept messages from {DFIN} now: if it is approved, it runs as a new execution "
-               f"on {DFIN}; if not, nothing runs.")
+UNREACHABLE = (f"Nothing will be posted here when it is decided, because when the request was "
+               f"made this chat did not let {DFIN} post here on its own: if it is approved, it "
+               f"runs as a new execution on {DFIN}; if not, nothing runs.")
 NOTHING_BACK = (f"Nothing will be sent back when it is decided: if it is approved, it runs as a "
                 f"new execution on {DFIN}; if not, nothing runs.")
 
@@ -532,11 +533,17 @@ def test_a_chat_that_was_unreachable_when_held_is_told_nothing_when_decided(chat
     assert chat.slack == []
 
 
-def test_a_retry_of_the_held_request_says_what_is_true_now(chat):
-    pending, dispatch = _ask_from()
-    chat.consent["C123"] = False
+@pytest.mark.parametrize("held_reachable", [True, False])
+def test_a_retry_of_the_held_request_says_what_the_hold_said(chat, held_reachable):
+    """The chat's settings change after the hold: a retry repeats the hold's
+    answer, which stays true either way — a promise to post is conditional
+    on the chat still accepting posts, and "did not let" is about the hold."""
+    chat.consent["C123"] = held_reachable
+    pending, _ = _ask_from()
+    chat.consent["C123"] = not held_reachable
     again = _GATE._pending_from_record(db.get_gate_request(pending.request_id), "primary")
-    assert again.outcome_delivery == "none" and again.message.endswith(UNREACHABLE)
+    assert again.outcome_delivery == pending.outcome_delivery
+    assert again.message.endswith(REACHABLE if held_reachable else UNREACHABLE)
 
 
 @pytest.mark.parametrize("shape", ["dm", "unreadable"])
@@ -631,6 +638,20 @@ def test_a_correction_whose_fan_out_was_lost_is_found_by_the_sweep(run):
     assert len(_succeeded(run)) == 1
     _go(_GATE.sweep())
     assert len(_succeeded(run)) == 1
+
+
+def test_a_correction_that_landed_long_ago_is_left_alone_by_the_sweep(run):
+    """An upgraded install: a run told `failed` before this change whose row
+    a late result overturned long ago. The sweep's correction pass is bounded
+    by when the success landed, so the requester is not woken months later."""
+    rid, eid = run.approve()
+    run.end(eid, TaskExecutionStatus.FAILED, error="lease_expired")
+    _fanout(eid)
+    _late_success(eid)
+    _hrun("UPDATE schedule_executions SET completed_at = '2000-01-01T00:00:00Z' WHERE id = :e",
+          e=eid)
+    _go(_GATE.sweep())
+    assert _succeeded(run) == [] and db.get_gate_request(rid)["state"] == "failed"
 
 
 def test_two_reporters_of_one_correction_send_one_notice(run):

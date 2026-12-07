@@ -395,13 +395,18 @@ class SkillGateRequestOperations:
         with get_engine().connect() as conn:
             return [_row(r) for r in conn.execute(stmt)]
 
-    def list_gate_requests_failed_now_succeeded(self, limit: int = 200) -> List[Dict]:
-        """`failed` records whose approved run now reads `success`
-        (trinity#4977) — a late result overturned the failure and its terminal
-        fan-out never reached the gate (the worker died). The sweep corrects them."""
+    def list_gate_requests_failed_now_succeeded(self, succeeded_after: str,
+                                                limit: int = 200) -> List[Dict]:
+        """`failed` records whose approved run now reads `success`, written at
+        or after `succeeded_after` (trinity#4977) — a late result overturned the
+        failure and its terminal fan-out never reached the gate (the worker
+        died). The sweep corrects them. Bounded by when the success landed, so a
+        run corrected long ago (before an upgrade brought this read) is never
+        told now."""
         succeeded = exists().where(and_(
             schedule_executions.c.id == skill_gate_requests.c.dispatched_execution_id,
-            schedule_executions.c.status == "success"))
+            schedule_executions.c.status == "success",
+            schedule_executions.c.completed_at >= succeeded_after))
         stmt = (select(skill_gate_requests)
                 .where(and_(skill_gate_requests.c.state == FAILED, succeeded))
                 .order_by(skill_gate_requests.c.decided_at)

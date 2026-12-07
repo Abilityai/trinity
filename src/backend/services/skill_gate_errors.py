@@ -77,12 +77,12 @@ class SkillApprovalRequired(SkillGateError):
         text = (f"Not run: {names} on {self.agent_name} needs approval before it "
                 f"can run. Request {self.request_id} is waiting for a decision.")
         if self.outcome_delivery == OUTCOME_DELIVERY_NONE and self.chat_unreachable:
-            # trinity#4977: the chat's consent is read again later, and a run's
-            # reply follows it, so this says what is true now and why.
-            text += (" Nothing will be posted here when it is decided, because this chat "
-                     f"does not accept messages from {self.agent_name} now: if it is "
-                     f"approved, it runs as a new execution on {self.agent_name}; if not, "
-                     "nothing runs.")
+            # trinity#4977: decided when the request was made, and kept — a
+            # retry after the chat's settings changed reads the same.
+            text += (" Nothing will be posted here when it is decided, because when the "
+                     f"request was made this chat did not let {self.agent_name} post here on "
+                     f"its own: if it is approved, it runs as a new execution on "
+                     f"{self.agent_name}; if not, nothing runs.")
         elif self.outcome_delivery == OUTCOME_DELIVERY_NONE:
             text += (" Nothing will be sent back when it is decided: if it is approved, "
                      f"it runs as a new execution on {self.agent_name}; if not, nothing runs.")

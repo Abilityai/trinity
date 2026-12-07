@@ -2648,8 +2648,9 @@ class DatabaseManager:
     def list_gate_requests_dispatched_unrecorded(self, claimed_before: str, limit: int = 200):
         return self._skill_gate_request_ops.list_gate_requests_dispatched_unrecorded(claimed_before, limit)
 
-    def list_gate_requests_failed_now_succeeded(self, limit: int = 200):
-        return self._skill_gate_request_ops.list_gate_requests_failed_now_succeeded(limit)
+    def list_gate_requests_failed_now_succeeded(self, succeeded_after: str, limit: int = 200):
+        return self._skill_gate_request_ops.list_gate_requests_failed_now_succeeded(
+            succeeded_after, limit)
 
     def list_gate_requests_without_live_ask(self, created_before: str, limit: int = 200):
         return self._skill_gate_request_ops.list_gate_requests_without_live_ask(created_before, limit)
