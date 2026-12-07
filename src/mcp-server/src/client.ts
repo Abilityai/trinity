@@ -2667,6 +2667,7 @@ export class TrinityClient {
     priority?: string;
     category?: string;
     metadata?: Record<string, unknown>;
+    thread_key?: string;
   }): Promise<{
     id: string;
     agent_name: string;
@@ -2678,12 +2679,26 @@ export class TrinityClient {
     metadata?: Record<string, unknown>;
     status: string;
     created_at: string;
+    thread_key?: string | null;
+    superseded_ids?: string[] | null;
   }> {
     return this.request(
       "POST",
       "/api/notifications",
       data
     );
+  }
+
+  /**
+   * Resolve the calling agent's own notifications by id or thread_key. The
+   * backend scopes the match to the agent of the key; a non-agent key is 403.
+   */
+  async resolveNotifications(data: {
+    notification_id?: string;
+    thread_key?: string;
+    reason: string;
+  }): Promise<{ resolved: number; notification_ids: string[] }> {
+    return this.request("POST", "/api/notifications/resolve", data);
   }
 
   /**
