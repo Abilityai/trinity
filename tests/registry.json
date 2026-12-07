@@ -10862,6 +10862,18 @@
         "unit"
       ],
       "description": "The default skills source is synced after it follows the bundled pin, even with scheduled auto-sync off. Over a file:// upstream with annotated tags v0.2.0 (alpha) and v0.5.0 (adds update-status): after an install synced on v0.2.0 follows to v0.5.0, the start-up check (skills_sync_service.sync_sources_behind) syncs it, and update-status is listed and found by get_skill (the assign route's library check); an install stranded by an earlier follow is synced at its next start; the fleet re-inject runs only with automatic re-inject on; a source already at its target is not synced again; the check never raises. Status: a cloned checkout with no commit for the row's current target reads last_sync_status 'pending' with sync_pending true, through the public SkillsLibraryStatus projection too; after the sync it reads success; a never-cloned source still reads never. Boot wiring pinned by AST: follow, then the check, then skills_sync_service.start(). Mutation-proved: dropping the sync call in the check turns 4 red."
+    },
+    {
+      "file": "unit/test_4549_room_gate_outcome.py",
+      "feature": "trinity#4549",
+      "added": "2026-12-05",
+      "categories": [
+        "unit",
+        "backend",
+        "skill-gate",
+        "rooms"
+      ],
+      "description": "trinity#4549: a gated request held in a room is answered in that room through the real room engine, gate, ask sink, dispatch and terminal fan-out: each decision is one line naming the decider only when seated (never the reason, the email or an internal error), the approved run is framed for the room at approval (also when queued, also when lifted to the owner), and its reply lands once as the agent's own message with its mentions held to the moderator's reach, or one person-safe line for any other ending, a departed agent or a closed room. Dropping the room rule in outcome_delivery turns 36 red."
     }
   ]
 }
