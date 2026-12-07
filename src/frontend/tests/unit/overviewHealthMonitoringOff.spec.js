@@ -53,3 +53,52 @@ describe('#4893 a reading kept while monitoring is off says how old it is', () =
     expect(wrapper.findAll('[data-testid="turn-on"]')).toHaveLength(1)
   })
 })
+
+// The windowed figures come from whatever checks happen to fall in the last
+// 24h; with monitoring off that is often one manual check, and "100%
+// reachable" alone reads like a day of watching.
+const HOUR = 60 * 60 * 1000
+const check = (hoursAgo, latency_ms = 18, reachable = true) =>
+  ({ checked_at: new Date(NOW - hoursAgo * HOUR).toISOString(), reachable, latency_ms })
+// The value and its label are sibling spans; read them as one line.
+const line = (w, id) => [...t(w, id).element.parentElement.children].map((e) => e.textContent.trim()).join(' ')
+
+describe('#4893 with monitoring off the windowed figures say how many checks they come from', () => {
+  it('one check in the window (an older one outside it does not count)', () => {
+    const w = card(
+      { monitoring_enabled: false, last_check_at: THREE_DAYS_AGO, avg_latency_24h_ms: 18 },
+      { checks: [check(2), check(72)] },
+    )
+    expect(line(w, 'overview-health-uptime')).toBe('100% reachable · 1 check in the last 24h')
+    expect(line(w, 'overview-health-latency')).toBe('18 ms avg latency over those checks')
+  })
+
+  it('says checks in the plural, and how many of them timed a reply', () => {
+    const w = card(
+      { monitoring_enabled: false, last_check_at: THREE_DAYS_AGO, uptime_percent_24h: 66.7, avg_latency_24h_ms: 20 },
+      { checks: [check(1, 18), check(5, 22), check(9, null, false)] },
+    )
+    expect(line(w, 'overview-health-uptime')).toBe('66.7% reachable · 3 checks in the last 24h')
+    expect(line(w, 'overview-health-latency')).toBe('20 ms avg latency over 2 of those checks')
+  })
+
+  it('keeps the wording unchanged while monitoring is on', () => {
+    const w = card({ monitoring_enabled: true, last_check_at: THREE_DAYS_AGO, avg_latency_24h_ms: 18 }, { checks: [check(2)] })
+    expect(line(w, 'overview-health-uptime')).toBe('100% reachable, last 24h')
+    expect(line(w, 'overview-health-latency')).toBe('18 ms avg latency, 24h')
+  })
+
+  it('keeps "—" when no check falls in the window', () => {
+    const w = card(
+      { monitoring_enabled: false, last_check_at: THREE_DAYS_AGO, uptime_percent_24h: null, avg_latency_24h_ms: null },
+      { checks: [check(72)] },
+    )
+    expect(line(w, 'overview-health-uptime')).toBe('— reachable, last 24h')
+    expect(line(w, 'overview-health-latency')).toBe('— avg latency, 24h')
+  })
+
+  it('a check under a second old reads "just now", not "now ago"', () => {
+    const w = card({ monitoring_enabled: false, last_check_at: new Date(NOW - 300).toISOString() })
+    expect(t(w, 'overview-health-age').text()).toMatch(/^Last checked just now\. Monitoring is off/)
+  })
+})
