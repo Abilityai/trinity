@@ -71,6 +71,13 @@ const CLAUDE_STILL_MS = 30000    // nothing restarting and nothing moved on for 
 const SETTLE_DELAYS_MS = [500, 1000, 2000, 4000]
 const reportPending = (status) => status?.bind?.state === 'pending'
 let settleRun = 0   // bumped by stopSettling(): a loop from an earlier run reads nothing more
+// trinity-enterprise#1463: right after setup this instance has the registration on record while
+// Trinity may not have received it yet, and refuses a turn (terms_required). A message refused so
+// is shown waiting and sent again after each of these waits; then the panel says so and keeps it.
+const HELD_RETRY_MS = [2000, 3000, 5000, 8000, 12000]
+const HELD_STUCK = "Trinity hasn't finished setting up this instance yet, so your message wasn't sent. Send it again in a minute."
+let heldTry = 0
+let heldRun = 0
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -634,6 +641,7 @@ export const useAssistantStore = defineStore('assistant', {
           counted,
         })
         reached = true
+        heldTry = 0
 
         for (let step = 0; data.status === 'working' && step < MAX_STEPS; step++) {
           this.conversationId = data.conversation_id
@@ -702,6 +710,10 @@ export const useAssistantStore = defineStore('assistant', {
           this.waiting = shown ? message : this.waiting
           this.messages = this.messages.filter((m) => !(m.role === 'user' && m.content === message))
           await this.loadStatus()
+          // ent#1463: agreed here, so the terms box (the only place that showed `waiting`) stays
+          // away. The panel shows it waiting and sends it again; while the status is being read
+          // again, the settle watch sends it instead.
+          if (shown && this.waiting && this.agreed && !this.settling) this._resendHeld(route)
           return
         }
         if (turnedOff(error)) {
@@ -1103,6 +1115,27 @@ export const useAssistantStore = defineStore('assistant', {
       } catch (error) {
         this.termsError = words(error, "The terms couldn't be loaded. Check your connection and try again.")
       }
+    },
+
+    /**
+     * trinity-enterprise#1463: a message Trinity refused only because it has not received
+     * this instance's registration yet. Sent again after a wait; after the last wait the
+     * panel says so and the words stay on screen with a button to send them.
+     */
+    async _resendHeld(route) {
+      const run = ++heldRun
+      if (heldTry >= HELD_RETRY_MS.length) {
+        heldTry = 0
+        this.sendError = HELD_STUCK
+        return
+      }
+      await wait(HELD_RETRY_MS[heldTry++])
+      // Sent by hand meanwhile, a newer wait took over, or the terms box / settle watch has it now.
+      if (run !== heldRun || !this.waiting || offOf(this) || !this.agreed || this.settling) return
+      if (this.sending) return this._resendHeld(route)
+      const message = this.waiting
+      this.waiting = ''
+      await this.send(message, route)
     },
 
     /** What the person wrote before agreeing: kept, and sent the moment they agree. */
