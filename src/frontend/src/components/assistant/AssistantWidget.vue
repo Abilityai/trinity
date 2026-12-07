@@ -690,6 +690,18 @@
         </div>
 
         <!-- Composer -->
+        <!-- trinity-enterprise#1463: a message that has not gone yet is on screen while it waits, never only in memory.
+             Before agreeing, the terms box below shows it instead. -->
+        <div
+          v-if="store.waiting && !needsAgreement"
+          class="mx-3 mb-1 mt-3 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-3 space-y-1.5 shrink-0"
+          aria-live="polite"
+          data-testid="assistant-held"
+        >
+          <p class="text-[12.5px] text-gray-900 dark:text-gray-100 line-clamp-3">You wrote: {{ store.waiting }}</p>
+          <p v-if="!store.sendError" class="text-[12px] text-gray-500 dark:text-gray-400">Waiting for Trinity to finish setting up. It is sent by itself.</p>
+          <BaseButton size="sm" variant="secondary" :disabled="store.sending" data-testid="assistant-held-send" @click="sendHeld">Send now</BaseButton>
+        </div>
         <!-- The status is being read again before the terms are offered (trinity-enterprise#1330) -->
         <p
           v-if="store.settling && !store.agreed"
@@ -789,6 +801,7 @@ import { maskAddress, useAssistantStore } from '../../stores/assistant'
 import { useOnboardingStore } from '../../stores/onboarding'
 import { useFirstRunStore } from '../../stores/firstRun'
 import { useNetworkStore } from '../../stores/network'
+import { useAuthStore } from '../../stores/auth'
 import { irreversibleTool, toolWords, webLink } from '../../utils/assistantCards'
 import { describePage } from '../../utils/assistantContext'
 import { starterGroups } from '../../utils/assistantStarters'
@@ -1142,6 +1155,13 @@ function send(text) {
   store.send(message, route)
 }
 
+// trinity-enterprise#1463: the waiting message, sent by the person's own press.
+function sendHeld() {
+  const held = store.waiting
+  store.waiting = ''
+  send(held)
+}
+
 // A starter: sent as it stands, or put in the box for the person to finish.
 function pick(starter) {
   if (!starter.fill) return send(starter.text)
@@ -1207,7 +1227,11 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKey)
   store.setOpen(false)
   store.stopSettling()
+  store.stopHeld()       // ent#1463: a held message's retry dies with the panel
 })
+
+// ent#1463: signed out, a held message is neither retried nor left for the next session.
+watch(() => useAuthStore().isAuthenticated, (on) => { if (!on) store.stopHeld() })
 
 // The re-read settled and the terms were already accepted: what was held goes now.
 watch(() => store.settling, (on, was) => {

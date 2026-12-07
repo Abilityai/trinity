@@ -71,6 +71,23 @@ const CLAUDE_STILL_MS = 30000    // nothing restarting and nothing moved on for 
 const SETTLE_DELAYS_MS = [500, 1000, 2000, 4000]
 const reportPending = (status) => status?.bind?.state === 'pending'
 let settleRun = 0   // bumped by stopSettling(): a loop from an earlier run reads nothing more
+// trinity-enterprise#1463: right after setup this instance has the registration on record while
+// Trinity may not have received it yet, and refuses a turn (terms_required). A message refused so
+// is shown waiting and sent again after each of these waits; then the panel says so and keeps it.
+const HELD_RETRY_MS = [2000, 3000, 5000, 8000, 12000]
+const HELD_STUCK = "Trinity hasn't finished setting up this instance yet, so your message wasn't sent. Send it again in a minute."
+// The status says no hand-over is under way (none is due: DO_NOT_TRACK, for one), so a minute changes nothing.
+const HELD_NOT_HANDED = "Trinity doesn't have this instance's registration, so your message wasn't sent. This instance isn't sending it to Trinity, so sending again won't help until it does."
+// What is true once the tries run out, by the last status read: a hand-over under way, one refused, or none.
+const heldStuck = (status) => {
+  const bind = status?.bind
+  if (bind?.state === 'pending') return HELD_STUCK
+  if (typeof bind?.message === 'string' && bind.message.trim()) return bind.message
+  return HELD_NOT_HANDED
+}
+const HELD_STOPPED = "Your message wasn't sent yet. Press Send now to send it."
+let heldTry = 0
+let heldRun = 0
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -694,34 +711,42 @@ export const useAssistantStore = defineStore('assistant', {
      * One turn. `shown` false sends a line the page wrote (a card's outcome):
      * it shows as a short note, not as something the person said, and it is
      * not counted against their messages. `press` (ent#1415): a recorded choice
-     * press, sent as recorded (its id, message and conversation). `again`
+     * press, sent as recorded (its id, message and conversation). `resend`
      * (ent#1528): the person's own message whose answer was lost, sent again
-     * as recorded. Returns 'lost' when no answer came back and the turn may
+     * as recorded (Send again). `again` (ent#1463): the retry of a message
+     * held until Trinity has the registration. Returns 'lost' when no answer came back and the turn may
      * have arrived, 'late' when its window ended before it could be posted.
      */
-    async send(text, route, { shown = true, counted = shown, press = null, again = null } = {}) {
+    async send(text, route, { shown = true, counted = shown, press = null, again = false, resend = null } = {}) {
       const message = String(text || '').trim()
       if (!message || this.sending || offOf(this)) return
+      // ent#1463: what the person sends replaces what is held. The pending retry is cancelled and
+      // `waiting` cleared, so the same words never go twice and older words never go after newer ones.
+      // `again` is the retry itself sending: it keeps its count of tries.
+      if (shown && !again) {
+        this.cancelHeld()
+        this.waiting = ''
+      }
       this.sendError = ''
       this.limit = null
       // ent#1528: the person moved on, so an earlier message whose answer was lost is not offered again.
-      if (shown) this.closeLostMessages(again?.id)
+      if (shown) this.closeLostMessages(resend?.id)
       // "yes, build it" said in words, with one design waiting: that is them pressing its button.
-      const waitingBuild = shown && !again && SAID_YES.test(message.trim()) ? this.openBuilds() : []
+      const waitingBuild = shown && !resend && SAID_YES.test(message.trim()) ? this.openBuilds() : []
       if (waitingBuild.length === 1) {
         this.messages.push({ id: newId(), role: 'user', content: message })
         return this.answerCard(waitingBuild[0].messageId, waitingBuild[0].cardId, true, route)
       }
       // Answers already clicked on questions they then chose to write about go along
       // (a press carries them in its recorded message).
-      const clicked = shown && !press && !again ? this.clickedAnswers() : []
+      const clicked = shown && !press && !resend ? this.clickedAnswers() : []
       if (shown) this.closeChoices()
       // ent#1528: the person's own message is recorded, exactly as it is sent, before it is sent, so a
       // lost answer can send this same message again under its turn id. A note and a press are not.
-      let sentId = again?.id
-      let record = again?.record || null
-      if (again) {
-        again.lost = false
+      let sentId = resend?.id
+      let record = resend?.record || null
+      if (resend) {
+        resend.lost = false
       } else {
         sentId = newId()
         if (shown && !press) {
@@ -759,6 +784,7 @@ export const useAssistantStore = defineStore('assistant', {
           counted: record ? record.counted : counted,
         }, recorded ? recorded.pressedAt + PRESS_REPLAY_MS : Infinity)
         reached = true
+        heldTry = 0
 
         for (let step = 0; data.status === 'working' && step < MAX_STEPS; step++) {
           this.conversationId = data.conversation_id
@@ -833,6 +859,10 @@ export const useAssistantStore = defineStore('assistant', {
           this.waiting = shown ? message : this.waiting
           this.messages = this.messages.filter((m) => !(m.role === 'user' && m.content === message))
           await this.loadStatus()
+          // ent#1463: agreed here, so the terms box (the only place that showed `waiting`) stays
+          // away. The panel shows it waiting and sends it again; while the status is being read
+          // again, the settle watch sends it instead.
+          if (shown && this.waiting && this.agreed && !this.settling) this._resendHeld(route)
           return
         }
         if (turnedOff(error)) {
@@ -1239,6 +1269,46 @@ export const useAssistantStore = defineStore('assistant', {
       } catch (error) {
         this.termsError = words(error, "The terms couldn't be loaded. Check your connection and try again.")
       }
+    },
+
+    /**
+     * trinity-enterprise#1463: a message Trinity refused only because it has not received
+     * this instance's registration yet. Sent again after a wait; after the last wait the
+     * panel says so and the words stay on screen with a button to send them.
+     */
+    async _resendHeld(route) {
+      const run = ++heldRun
+      if (heldTry >= HELD_RETRY_MS.length) {
+        heldTry = 0
+        this.sendError = heldStuck(this.status)
+        return
+      }
+      await wait(HELD_RETRY_MS[heldTry++])
+      // Sent by hand meanwhile, a newer wait took over, or the terms box / settle watch has it now.
+      if (run !== heldRun || !this.waiting || offOf(this) || !this.agreed || this.settling) return
+      // Signed out meanwhile, as _settle checks: nothing goes without the session it was written in.
+      if (!useAuthStore().isAuthenticated) return
+      if (this.sending) return this._resendHeld(route)
+      const message = this.waiting
+      this.waiting = ''
+      await this.send(message, route, { again: true })
+    },
+
+    /** ent#1463: the pending retry of a held message, if one waits, sends nothing more. */
+    cancelHeld() {
+      heldRun++
+      heldTry = 0
+    },
+
+    /**
+     * ent#1463: the panel is going away. Signed out, the held words go too: they are not left
+     * on screen for whoever signs in next. Signed in, they stay with Send now, and the panel
+     * no longer says they are sent by themselves.
+     */
+    stopHeld() {
+      this.cancelHeld()
+      if (!useAuthStore().isAuthenticated) this.waiting = ''
+      else if (this.waiting && !this.sendError) this.sendError = HELD_STOPPED
     },
 
     /** What the person wrote before agreeing: kept, and sent the moment they agree. */
@@ -1751,7 +1821,7 @@ export const useAssistantStore = defineStore('assistant', {
       const m = this.messages.find((x) => x.id === messageId)
       if (!m?.lost || !m.record || this.sending || offOf(this)) return Promise.resolve()
       if (Date.now() >= m.record.pressedAt + PRESS_REPLAY_MS) return Promise.resolve(this.closeMessage(messageId))
-      return this.send(m.content, route, { again: m })
+      return this.send(m.content, route, { resend: m })
     },
 
     armMessage(m) {

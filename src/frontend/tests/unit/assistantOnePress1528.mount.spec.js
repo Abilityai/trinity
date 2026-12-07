@@ -64,6 +64,7 @@ const RUNNING = () => failure({ response: { status: 409, data: { detail: { code:
 const CODED_502 = () => failure({ response: { status: 502, data: { detail: { code: 'gateway_interrupted', message: "Trinity didn't finish answering." } } } })
 const SERVER_ERROR = () => failure({ response: { status: 500, data: 'Internal Server Error' } })
 const NAMED_403 = () => failure({ response: { status: 403, data: { detail: { code: 'not_allowed', message: 'Not for you.' } } } })
+const NOT_YET = () => failure({ response: { status: 403, data: { detail: { code: 'terms_required', message: 'Agree to the terms to start.' } } } })
 const BUILD_RUNNING = () => failure({ response: { status: 409, data: { detail: { code: 'build_running', message: 'That design is still being built.' } } } })
 
 vi.mock('@/api', () => {
@@ -95,7 +96,8 @@ vi.mock('@/api', () => {
         holds.set(id, { at: Date.now(), answer: next })
         out = next
       }
-      return drops.length ? drops.shift() : out
+      const drop = drops.length ? drops.shift() : null
+      return drop || out
     }
     if (url === '/api/enterprise/assistant/turn/continue') {
       const out = more.length ? more.shift() : final('Ok.')
@@ -171,6 +173,7 @@ vi.mock('@/stores/agents', () => ({ useAgentsStore: () => ({ fetchAgents: async 
 
 import AssistantWidget from '@/components/assistant/AssistantWidget.vue'
 import { useAssistantStore } from '@/stores/assistant'
+import { useAuthStore } from '@/stores/auth'
 
 const KEEP_KEY = 'trinity-assistant-conversation'
 const PRESS_KEY = 'trinity-assistant-press:'
@@ -983,6 +986,26 @@ describe('(d) a message whose answer was lost', () => {
     script = [refusal]
     await say(w, 'hello there')
     expect(sendAgain(w).exists()).toBe(false)
+  })
+
+  it('a message held until Trinity has the registration, whose retry is then lost: Send again re-sends the retry under its id', async () => {
+    const w = await panel()
+    useAuthStore().isAuthenticated = true          // an admin signed in: a held message goes again only for one
+    script = [NOT_YET, final('Hi.')]                // refused before Trinity has the registration: held, then sent again
+    drops = [null, BAD_GATEWAY]                     // the retry runs, and its answer is lost on the way back
+    await say(w, 'hello there')
+    expect(sendAgain(w).exists()).toBe(false)       // held, not lost: nothing to send again yet
+    await vi.advanceTimersByTimeAsync(2500)
+    await flushPromises()
+    expect(sendAgain(w).exists()).toBe(true)
+    const [refused, retry] = posts(TURN)
+    expect(retry.turn_id).not.toBe(refused.turn_id)  // the refused turn never ran: the retry is a turn of its own
+    await sendAgain(w).trigger('click')
+    await flushPromises()
+    expect(posts(TURN).at(-1).turn_id).toBe(retry.turn_id)
+    expect(ran).toBe(2)                              // the refusal and the retry; the re-send ran nothing
+    expect(w.text()).toContain('Hi.')
+    expect(bubbles('hello there')).toBe(1)
   })
 
   it('a fault in this page while handling the answer is not offered again: the answer reached the page', async () => {
