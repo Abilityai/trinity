@@ -595,7 +595,7 @@ Product name, short name, sign-in tagline, help link, footer line, accent colour
 
 **Accent:** `utils/brand_color.derive_scale` keeps the picked hue/saturation and matches the stock indigo luminance step for step (bisection on HSL lightness, monotonic for fixed hue/saturation), so WCAG ratios against every ground are the stock ones ± rounding (`test_branding.py::TestAccentScale`).
 
-**SVG gate** (`utils/brand_assets.py`): refuse DOCTYPE/ENTITY, any PI but the XML declaration, non-SVG root, elements outside a static-drawing allowlist, `on*` attributes, `xml:base`, non-`#` hrefs, non-`#` `url()`, `javascript:`/`vbscript:`/`data:` values, and SVG/XHTML elements inside `<metadata>`.
+**SVG gate** (`utils/brand_assets.py`): refuse DOCTYPE/ENTITY, any PI but the XML declaration, non-SVG root, elements outside a static-drawing allowlist, `on*` attributes, `xml:base`, a backslash (CSS escape) in any attribute value, non-`#` hrefs, non-`#` `url()`, `javascript:`/`vbscript:`/`data:` values, and SVG/XHTML elements inside `<metadata>`.
 
 **Frontend:** see [frontend.md § Instance branding](../architecture/frontend.md). Asset URLs carry no file extension because the frontend nginx's static-file regex location (`\.(svg|png|ico|…)$`) wins over `/api/`.
 

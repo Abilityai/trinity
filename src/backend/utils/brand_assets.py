@@ -76,6 +76,10 @@ def _check_attributes(el: ET.Element) -> None:
             raise ValueError(f"SVG logos may not carry event handlers (found the {local} attribute).")
         if ns == _XML_NS and low == "base":
             raise ValueError("SVG logos may not set xml:base.")
+        if "\\" in value:
+            # A CSS escape spells url( or data: without the literal text the
+            # checks below look for (u\72l(...)); no plain drawing needs one.
+            raise ValueError("SVG logos may not contain backslash escapes in attribute values.")
         if low == "href" and not value.strip().startswith("#"):
             raise ValueError(
                 "SVG logos may only reference their own elements (href=\"#id\"); "

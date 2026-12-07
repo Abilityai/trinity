@@ -1110,7 +1110,9 @@
   DOCTYPE/entity, a processing instruction, a non-allowlisted element
   (`script`, `foreignObject`, `image`, `a`, `style`, animation elements, …),
   an event-handler attribute, an `href` that is not a same-document `#`
-  fragment, or a `url(...)` that is not `url(#...)`.
+  fragment, a `url(...)` that is not `url(#...)`, or a backslash in an
+  attribute value (a CSS escape can spell `url(` or `data:` without the
+  literal text).
 - **Accent handling (accessibility)**: the chosen colour is not used verbatim.
   Trinity derives an 11-step scale (50…950) with the chosen hue and saturation
   whose **relative luminance matches the stock palette step for step**. WCAG

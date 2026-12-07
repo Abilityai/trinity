@@ -81,7 +81,8 @@ step your colour is closest to.
 - Raster images are checked to be what they claim to be.
 - SVG logos must be plain drawings. A file is **refused** (not cleaned up) if it
   has scripts, event handlers, links to other files or sites, embedded images,
-  `<style>` blocks, animation elements, a DOCTYPE or entities. Most design tools
+  `<style>` blocks, animation elements, a DOCTYPE or entities, or backslash
+  (CSS) escapes in attribute values. Most design tools
   can export a "plain" or "optimised" SVG that passes.
 - Upload separate logos for light and dark backgrounds if your mark does not
   read on both. A wide wordmark is fine: it keeps its aspect ratio.
