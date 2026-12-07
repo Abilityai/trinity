@@ -14,6 +14,7 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -121,17 +122,53 @@ def _sendto_documentation():
         s.sendto(b"x", ("192.0.2.1", 9))
 
 
+def _tcp_connect_documentation():
+    """Only a UDP connect to a documentation address is allowed: a TCP one sends a SYN."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(1)
+        s.connect(("192.0.2.1", 9))
+
+
+def _sendto_ipv6():
+    with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as s:
+        s.sendto(b"x", ("2001:db8::1", 9))
+
+
+def _sendmsg_documentation():
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.sendmsg([b"x"], [], 0, ("192.0.2.1", 9))
+
+
 @pytest.mark.parametrize("call, what", [
     (_udp_connect_public, "a connect to 8.8.8.8:53"),
     (_sendto_documentation, "a sendto to 192.0.2.1:9"),
+    (_tcp_connect_documentation, "a connect to 192.0.2.1:9"),
+    (_sendto_ipv6, "a sendto to 2001:db8::1:9"),
+    (_sendmsg_documentation, "a sendmsg to 192.0.2.1:9"),
     (lambda: socket.gethostbyaddr("8.8.8.8"), "a reverse lookup of 8.8.8.8"),
     (lambda: socket.getnameinfo(("8.8.8.8", 53), 0), "a reverse lookup of 8.8.8.8:53"),
     (lambda: socket.gethostbyname("api.github.com"), "a lookup of api.github.com"),
-], ids=["udp connect", "sendto", "gethostbyaddr", "getnameinfo", "gethostbyname"])
+], ids=["udp connect", "sendto", "tcp connect documentation", "ipv6 sendto", "sendmsg",
+        "gethostbyaddr", "getnameinfo", "gethostbyname"])
 def test_traffic_the_guard_cannot_let_through_is_refused_and_recorded(guard, call, what):
     with pytest.raises(OSError):
         call()
     _one_record(guard, what)
+
+
+def test_a_refusal_from_a_background_thread_names_the_thread(guard, request):
+    """Charged to the test running when it fires (here the same one), and says
+    which thread made it, since that test need not be the one that started it."""
+    def lookup():
+        try:
+            socket.getaddrinfo("bg-thread.github.com", 443)
+        except OSError:
+            pass
+
+    worker = threading.Thread(target=lookup, name="ng-background")
+    worker.start()
+    worker.join()
+    _one_record(guard, "bg-thread.github.com", request.node.nodeid, "in thread 'ng-background'")
 
 
 def test_the_record_names_the_backend_call_to_stub(guard):
@@ -201,3 +238,36 @@ def test_a_refusal_at_collection_fails_that_module(tmp_path):
     rc, out, _ = _run_sample(tmp_path, "_network_guard_collect_sample.py", "--collect-only")
     assert rc != 0, out[-3000:]
     assert "tests/network_guard.py" in out and "collect-time.github.com" in out, out[-3000:]
+
+
+_SESSION_END_PLUGIN = """
+import socket
+import pytest
+
+@pytest.hookimpl(wrapper=True)
+def pytest_sessionfinish(session):
+    # After the last teardown report; under xdist, on the workers only.
+    if hasattr(session.config, "workerinput") or not getattr(session.config.option, "numprocesses", None):
+        try:
+            socket.getaddrinfo("session-end.github.com", 443)
+        except OSError:
+            pass
+    return (yield)
+"""
+
+
+@pytest.mark.parametrize("dist", ["single process", "xdist"])
+def test_a_refusal_at_session_end_fails_the_run_and_reaches_junit(tmp_path, dist):
+    """CI runs under pytest-xdist and diffs JUnit ids, not the exit status: a
+    record made after the last teardown report must reach both."""
+    extra = []
+    if dist == "xdist":
+        pytest.importorskip("xdist")
+        extra = ["-n", "2"]
+    (tmp_path / "ng_session_end_plugin.py").write_text(_SESSION_END_PLUGIN)
+    rc, out, verdicts = _run_sample(tmp_path, "_network_guard_session_end_sample.py",
+                                    "-p", "ng_session_end_plugin", *extra)
+    assert rc != 0, out[-3000:]
+    [(tag, text)] = verdicts["session_end"]
+    assert tag == "error", (tag, text)
+    assert "tests/network_guard.py" in text and "session-end.github.com" in text, text

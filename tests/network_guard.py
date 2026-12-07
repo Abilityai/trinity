@@ -42,7 +42,11 @@ What happens to a call, before any packet leaves:
 
 Every refusal raises inside the audited call. Records are attributed by
 tests/unit/conftest.py: to the test whose setup, call or teardown made them
-(an ERROR at teardown), to the module being collected, or at session end.
+(an ERROR at teardown), to the module being collected, or at session end (one
+ERROR entry named `network_guard.py::session_end`; under pytest-xdist a
+worker hands its records to the controller, which reports them). A refusal
+from a background thread is charged to the test running when it fires, which
+need not be the test that started the thread; its record names the thread.
 
 Known limits: subprocesses are not seen (audit hooks are per process; a `git`
 or `curl` a test spawns can still reach the network), nor are sockets opened
@@ -150,6 +154,9 @@ def _refuse(what: str, error: type) -> None:
     seam = _caller()
     if seam:
         where = f"{where} ({seam})"
+    thread = threading.current_thread()
+    if thread is not threading.main_thread():
+        where = f"{where} in thread {thread.name!r} (the test named is the one running when it fired)"
     msg = MESSAGE.format(what=what, where=where)
     with _lock:
         violations.append(msg)

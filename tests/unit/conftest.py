@@ -499,12 +499,38 @@ def pytest_make_collect_report(collector):
     return report
 
 
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node, error):
+    """pytest-xdist, on the controller: a worker's session-end records (see
+    pytest_sessionfinish) arrive in its workeroutput; xdist ignores a worker's
+    exit status, so the controller reports them."""
+    refused = getattr(node, "workeroutput", None) or {}
+    for record in refused.get("network_guard_refused", ()):
+        with _network_guard._lock:
+            _network_guard.violations.append(f"[{getattr(getattr(node, 'gateway', None), 'id', 'worker')}] {record}")
+
+
+@pytest.hookimpl(tryfirst=True)  # before junitxml writes its file
 def pytest_sessionfinish(session, exitstatus):
+    """Records made after the last teardown report (a session-scoped hook, a
+    background thread outliving the last test). On an xdist worker they go to
+    the controller; elsewhere they become one ERROR entry, so the JUnit diff CI
+    runs sees them, and the exit status is failed."""
     _network_guard.current = "<session end>"
     refused = _network_guard.consume_violations()
-    if refused:
-        sys.stderr.write("\n" + _network_guard.report(refused, "session end") + "\n")
-        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+    if not refused:
+        return
+    workeroutput = getattr(session.config, "workeroutput", None)
+    if workeroutput is not None:
+        workeroutput["network_guard_refused"] = refused
+        return
+    text = _network_guard.report(refused, "session end")
+    sys.stderr.write("\n" + text + "\n")
+    session.config.hook.pytest_runtest_logreport(report=pytest.TestReport(
+        nodeid="network_guard.py::session_end", location=("network_guard.py", None, "session_end"),
+        keywords={}, outcome="failed", longrepr=text, when="teardown",
+    ))
+    session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
 # ---------------------------------------------------------------------------
