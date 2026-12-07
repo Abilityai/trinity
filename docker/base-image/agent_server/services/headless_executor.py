@@ -39,6 +39,7 @@ from ..state import agent_state
 from ..utils.credential_sanitizer import sanitize_dict, sanitize_subprocess_line, sanitize_text
 from ._runtime_config import (
     _DEFAULT_MAX_TURNS_TASK,
+    TURN_LIMIT_REMEDY,
     _load_guardrails,
     merged_disallowed_tools,
 )
@@ -1460,7 +1461,7 @@ def _finalize_headless_result(
                 "(it may not exceed the guardrail) or break the work into smaller subtasks."
             )
         else:
-            remedy = "Consider increasing max_turns_task in guardrails or breaking into smaller subtasks."
+            remedy = TURN_LIMIT_REMEDY  # trinity-enterprise#1512
         raise HTTPException(
             status_code=422,
             # #2887: structured, like the 502 and 504 bodies — the transcript,

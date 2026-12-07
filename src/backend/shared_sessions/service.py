@@ -2853,3 +2853,125 @@ async def return_ask_to_room(room_id: str, agent_name: str, *, ask_block: str,
     if out is None:
         return RoomReturn(RETURN_DECLINED)
     return RoomReturn(RETURN_RAN, out)
+
+
+# --- a gated request made in a room (trinity#4549) ----------------------------
+#
+# A room turn the skill gate held is decided later, by an approver outside the
+# room, and the approved run is a separate execution. The gate tells the room
+# through these: a line per decision, and the run's ending — its reply as the
+# agent's own message, or one line. The room may hold external clients, so
+# nothing here names a non-member or carries an internal error.
+
+# Told to the approved run, beside the request (never inside it).
+GATE_RUN_REPLY_LINE = ("This run carries out a request that was made in a room and approved. "
+                       "Your final reply is posted into that room as your message, where every "
+                       "participant reads it.")
+
+
+def gate_run_framing(room_id: str) -> str:
+    """The approved run's framing, derived from the room as it is now: the
+    user-facing block when a client is seated (an unreadable room counts as
+    one, the abilityai/trinity-enterprise#363 direction), plus the reply line. "" for a room that is
+    gone — nothing will be posted. Never raises."""
+    try:
+        if not db.get_room(room_id):
+            return ""
+        user_facing = room_is_user_facing(db.list_participants(room_id))
+    except Exception as e:  # noqa: BLE001
+        logger.warning("room %s: read for the approved run's framing failed (%s) — "
+                       "assuming a person is reading", room_id, e)
+        user_facing = True
+    parts = [build_user_facing_room_prompt()] if user_facing else []
+    return "\n\n".join([*parts, GATE_RUN_REPLY_LINE])
+
+
+def gate_decider(room_id: str, email: Optional[str]) -> Optional[str]:
+    """Who decided a gated request, as the room may name them: their
+    participant identity when seated here now, else None (the caller's role
+    word). Never raises."""
+    try:
+        return _seated_identity(room_id, email)
+    except Exception:  # noqa: BLE001
+        logger.warning("room %s: could not read the decider's seat", room_id, exc_info=True)
+        return None
+
+
+def post_gate_line(room_id: str, text: str) -> bool:
+    """One system line about a gated request, iff the room still exists (open
+    or not: a decision is a record of what happened). Never raises."""
+    try:
+        if not db.get_room(room_id):
+            return False
+        _post_system(room_id, text)
+        return True
+    except Exception:  # noqa: BLE001
+        logger.warning("room %s: could not post the gated request's line", room_id,
+                       exc_info=True)
+        return False
+
+
+def gate_run_ending(room_id: str, agent_name: str, *, status: str, reply: str,
+                    error: Optional[str]) -> Optional[Waker]:
+    """The approved run ended. Returns the `Waker` to post ``reply`` under (as
+    ``agent_name``'s message, `post_gate_run_reply`) when it should land in the
+    room; otherwise posts the one line that says why it does not and returns
+    None. A room that is gone gets nothing. Never raises."""
+    try:
+        room = db.get_room(room_id)
+        if not room:
+            return None
+        if status == "success" and reply:
+            participant = db.get_participant(room_id, "agent", agent_name)
+            if not participant or participant.get("left_at"):
+                _post_system(room_id, f"{agent_name}'s approved run finished, but {agent_name} "
+                                      "has left the room; its reply was not posted.")
+                return None
+            # `post_message` checks the status only; the ask return checks
+            # the clock too, and so does this.
+            expires_at = room.get("expires_at")
+            if room["status"] != "open" or (expires_at and expires_at <= utc_now_iso()):
+                _post_system(room_id, f"{agent_name}'s reply arrived after the room closed "
+                                      "and was not posted.")
+                return None
+            # The ent#1135 seam: the reply lands under the agent's own
+            # membership; its @mentions are held to the moderator's reach.
+            return Waker(kind="gate", identity=agent_name,
+                         reach_principal=_reach_principal(room_id))
+        if status == "cancelled":
+            _post_system(room_id, f"{agent_name}'s approved run was stopped.")
+            return None
+        from services.channel_completion_report import person_safe_failure
+        err = (error or "").strip()
+        _post_system(room_id, f"{agent_name} could not complete the approved request"
+                              + (f": {person_safe_failure(status, err)}" if err
+                                 else " (no response)."))
+    except Exception:  # noqa: BLE001
+        logger.warning("room %s: could not report how %s's approved run ended", room_id,
+                       agent_name, exc_info=True)
+    return None
+
+
+async def post_gate_run_reply(waker: Waker, room_id: str, agent_name: str, reply: str, *,
+                              execution_id: Optional[str]) -> None:
+    """Post the approved run's reply as ``agent_name``'s message, with what any
+    engine reply sets in motion (the budget, the mention wakes, the chain depth).
+    Run as its own task: a mention chain takes minutes. Never raises."""
+    try:
+        await post_message(waker, room_id, reply, _chain_depth=0,
+                           _sender_override=("agent", agent_name), _execution_id=execution_id)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("room %s: the approved reply of %s (execution %s) could not be posted",
+                       room_id, agent_name, execution_id, exc_info=True)
+        # `_post_system_safe`, with the insert off the loop (#4674) and the
+        # broadcast on it (`_broadcast` needs the running loop).
+        try:
+            seq = await asyncio.to_thread(
+                db.append_message, uuid.uuid4().hex, room_id, "system", None,
+                f"{agent_name}'s reply could not be posted ({type(e).__name__}).", [], "system",
+                None, utc_now_iso())
+        except Exception:  # noqa: BLE001
+            logger.warning("room %s: could not write the line for it either", room_id,
+                           exc_info=True)
+            return
+        _broadcast("room_message", {"room_id": room_id, "seq": seq})
