@@ -462,7 +462,7 @@ def _ask_from(channel="slack", chat_id="C123", thread="171.5"):
 
 
 PROMISE = (f"The decision and, if it is approved, the run's ending will be posted here if this "
-           f"chat accepts messages from {DFIN} when each is ready.")
+           f"chat lets {DFIN} post on its own when each is ready.")
 NOTHING_BACK = (f"Nothing will be sent back when it is decided: if it is approved, it runs as a "
                 f"new execution on {DFIN}; if not, nothing runs.")
 

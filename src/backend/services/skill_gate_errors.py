@@ -79,7 +79,7 @@ class SkillApprovalRequired(SkillGateError):
             # trinity#4977: each is posted only if the chat accepts the agent's
             # posts when it is ready, so the sentence is true for any chat.
             text += (" The decision and, if it is approved, the run's ending will be posted "
-                     f"here if this chat accepts messages from {self.agent_name} when each "
+                     f"here if this chat lets {self.agent_name} post on its own when each "
                      "is ready.")
         elif self.outcome_delivery == OUTCOME_DELIVERY_ROOM:
             # trinity#4549: read by everyone in the room, where both arrive.
