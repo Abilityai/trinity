@@ -122,7 +122,9 @@ case "$1" in
   status)
     net=$(awk -v c="$cur" '$1==c {print $2}' "$TS/profiles")
     st=Running; [ -f "$TS/loggedout-$cur" ] && st=NeedsLogin
-    printf '{"BackendState":"%s","Self":{"DNSName":"trinity-ss-test.%s.ts.net."},"CurrentTailnet":{"Name":"%s"}}\n' "$st" "$net" "$net" ;;
+    # KEY_EXPIRY=<iso>: the node key expires then (ent#1537); unset, it does not expire (no field).
+    ke=""; [ -n "${KEY_EXPIRY:-}" ] && ke=",\"KeyExpiry\":\"$KEY_EXPIRY\""
+    printf '{"BackendState":"%s","Self":{"DNSName":"trinity-ss-test.%s.ts.net."%s},"CurrentTailnet":{"Name":"%s"}}\n' "$st" "$net" "$ke" "$net" ;;
   login)
     grep -q "^new " "$TS/profiles" || echo "new owner" >> "$TS/profiles"; echo new > "$TS/current"; rm -f "$TS/loggedout-new"
     # SWAP=<data dir>: the backend moves tailnet-state aside and links it elsewhere mid-join.
@@ -333,7 +335,8 @@ def test_the_panel_reads_the_reasons_this_script_writes():
     script = (_DEPLOY / "tailnet-switch.sh").read_text()
     panel = (_DEPLOY.parents[1] / "src/frontend/src/utils/privateAccess.js").read_text()
     for reason in ("the login link was not used in time", "tailscale gave no login link",
-                   "tailscale could not serve this instance on the tailnet"):
+                   "tailscale could not serve this instance on the tailnet",
+                   "the sign-in went through but tailscale did not start on the new tailnet in time"):
         assert f'--arg reason "{reason}"' in script
         assert f"'{reason}'" in panel
 

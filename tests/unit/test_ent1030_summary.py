@@ -47,7 +47,7 @@ pytestmark = pytest.mark.unit
 
 SYSTEM = W.SYSTEM
 LEAD, CANON = f"{SYSTEM}-lead", f"{SYSTEM}-canon"
-GROUPS = ("skills", "grants", "gates", "roles", "members")
+GROUPS = ("skills", "grants", "gates", "roles", "run_limits", "members")
 LIBRARY = {"research", "deploy"}
 
 
@@ -109,6 +109,7 @@ agents:
     grants: [agents.manage]
     seat: lead-role
     person_seats: [{{role: fleet-owner, kind: approver}}]
+    run_limits: {{max_turns_task: 300}}
   canon:
     template: local:plain
     deploy: false
@@ -158,6 +159,7 @@ class TestMatrix:
             "grants": {"write": 1, "report": 0, "unobserved": 0},
             "gates": {"write": 1, "report": 0, "unobserved": 0},
             "roles": {"write": 0, "report": 0, "unobserved": 2},
+            "run_limits": {"write": 1, "report": 0, "unobserved": 0},  # trinity-enterprise#1512
             "members": {"write": 1, "report": 1, "unobserved": 1},
         }
         assert _member(res).unobserved == ["roles"]
@@ -186,7 +188,7 @@ class TestMatrix:
         assert _counts(real) == _counts(dry)
         again = _apply(world, FULL, world.user(W.ADMIN), dry_run=True)
         assert {g: again.summary[g]["write"] for g in GROUPS} == {
-            "skills": 0, "grants": 0, "gates": 0, "roles": 0, "members": 0}
+            "skills": 0, "grants": 0, "gates": 0, "roles": 0, "run_limits": 0, "members": 0}
 
 
 # ===========================================================================

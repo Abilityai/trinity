@@ -90,6 +90,7 @@
                 data-testid="private-access-show-invitation"
                 @click="store.readInvitation()"
               >{{ own ? 'Show my Tailscale sign-in link' : 'Show my invitation' }}</BaseButton>
+              <p v-else-if="signingIn(record)" class="text-gray-600 dark:text-gray-300" data-testid="private-access-signin-in-progress">{{ SIGNING_IN_LOST }}</p>
               <div v-else class="space-y-1">
                 <p v-if="!own" class="text-gray-600 dark:text-gray-300">The invitation was already shown. If you did not accept it, ask for a new one. The earlier link then stops working.</p>
                 <BaseButton size="sm" variant="secondary" :loading="store.busy === 'ask'" loading-label="Asking…" data-testid="private-access-ask-again" @click="ask">
@@ -129,6 +130,12 @@
           </div>
         </li>
       </ol>
+      <p
+        v-if="keyWarning"
+        class="rounded-md border px-3 py-2 font-medium border-status-warning-200 dark:border-status-warning-500/30 bg-status-warning-50 dark:bg-status-warning-500/16 text-status-warning-700 dark:text-status-warning-300"
+        role="note"
+        data-testid="private-access-key-expiry"
+      >{{ keyWarning }}</p>
       <p v-if="failed" class="text-gray-600 dark:text-gray-300" data-testid="private-access-failed">{{ failed }}</p>
       <div v-if="canStayPublic(record)" class="space-y-1" data-testid="private-access-stay-public">
         <p class="text-gray-600 dark:text-gray-300">The public door is still open, so this instance works at its usual address. Going back stops joining your Tailscale network.</p>
@@ -168,7 +175,7 @@ import InlineError from '../InlineError.vue'
 import AssistantLocalMove from '../assistant/AssistantLocalMove.vue'
 import { OWN_AGENT_NOTE, OWN_AGENT_TITLE } from '../../utils/localMove'
 import { usePrivateAccessStore } from '../../stores/privateAccess'
-import { COSTS, MARK, TAILSCALE_DOWNLOAD, canClose, canStayPublic, failedWords, inUseWarning, isClosed, offerable, ownTailnet, shown, stillMoving, steps, tailnetAddress, tailscaleSaid, unavailableWords } from '../../utils/privateAccess'
+import { COSTS, MARK, SIGNING_IN_LOST, TAILSCALE_DOWNLOAD, canClose, canStayPublic, failedWords, inUseWarning, isClosed, keyExpiryWarning, offerable, ownTailnet, shown, signingIn, stillMoving, steps, tailnetAddress, tailscaleSaid, unavailableWords } from '../../utils/privateAccess'
 
 const props = defineProps({
   // The assistant's card offers "Not now"; Settings offers reopen.
@@ -185,6 +192,8 @@ const failed = computed(() => failedWords(record.value))
 const own = computed(() => ownTailnet(record.value))
 const address = computed(() => tailnetAddress(record.value))
 const said = computed(() => tailscaleSaid(record.value))
+// trinity-enterprise#1537: ahead of the host's Tailscale key expiry, where the host reports it.
+const keyWarning = computed(() => keyExpiryWarning(record.value))
 const pastAsking = computed(() => !['not_asked', 'asked'].includes(record.value?.state))
 
 const TONE = {
