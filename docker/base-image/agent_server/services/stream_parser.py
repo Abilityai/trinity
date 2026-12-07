@@ -37,7 +37,11 @@ from typing import Dict, List, Optional
 from ..model_context import pick_context_window
 from ..models import CompactEvent, ExecutionLogEntry, ExecutionMetadata
 from .activity_tracking import complete_tool_execution, start_tool_execution
-from .error_classifier import _NO_ERROR_DETAIL, _is_rate_limit_message
+from .error_classifier import (
+    _NO_ERROR_DETAIL,
+    _is_rate_limit_message,
+    prompt_tokens_from_usage,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -119,22 +123,6 @@ def _split_claude_errors(raw: object) -> tuple[List[str], List[str]]:
         else:
             real.append(text)
     return real, diagnostics
-
-
-def prompt_tokens_from_usage(usage: dict) -> int:
-    """Total prompt size of one Claude API call, from its ``usage`` block.
-
-    Anthropic reports the prompt in DISJOINT buckets: ``input_tokens`` is
-    only the uncached part, while ``cache_read_input_tokens`` and
-    ``cache_creation_input_tokens`` cover the rest. With prompt caching on,
-    ``input_tokens`` alone is often 1-2 tokens, so all three are summed to
-    get the context the call actually used.
-    """
-    return (
-        (usage.get("input_tokens") or 0)
-        + (usage.get("cache_read_input_tokens") or 0)
-        + (usage.get("cache_creation_input_tokens") or 0)
-    )
 
 
 def parse_stream_json_output(output: str) -> tuple[str, List[ExecutionLogEntry], ExecutionMetadata]:

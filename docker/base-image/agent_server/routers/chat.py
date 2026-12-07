@@ -158,7 +158,7 @@ async def chat(request: ChatRequest, response: Response = None):
                     agent_state.session_total_cost += metadata.cost_usd
                 agent_state.session_total_output_tokens += metadata.output_tokens
                 # Context window usage: metadata.input_tokens should contain the complete total
-                # (from modelUsage.inputTokens which includes all turns and cached tokens)
+                # (the latest API call's usage: uncached + cache read + cache creation)
                 # However, on a resumed session Claude Code may sometimes report only new tokens
                 # (a fresh session resets the counter first — claude_code.py, #2958)
                 # Fix: Context should monotonically increase during a session, so keep the max

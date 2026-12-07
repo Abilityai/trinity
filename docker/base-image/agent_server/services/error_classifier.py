@@ -34,6 +34,22 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def prompt_tokens_from_usage(usage: dict) -> int:
+    """Total prompt size of one Claude API call, from its ``usage`` block.
+
+    Anthropic reports the prompt in DISJOINT buckets: ``input_tokens`` is
+    only the uncached part, while ``cache_read_input_tokens`` and
+    ``cache_creation_input_tokens`` cover the rest. With prompt caching on,
+    ``input_tokens`` alone is often 1-2 tokens, so all three are summed to
+    get the context the call actually used.
+    """
+    return (
+        (usage.get("input_tokens") or 0)
+        + (usage.get("cache_read_input_tokens") or 0)
+        + (usage.get("cache_creation_input_tokens") or 0)
+    )
+
+
 def _is_rate_limit_message(text: str) -> bool:
     """Check if a message indicates a subscription usage/rate limit error."""
     if not text:
@@ -389,7 +405,7 @@ def _recover_metadata_from_raw_messages(
             usage = asst_msg.get("usage")
             if not isinstance(usage, dict) or not usage:
                 continue
-            metadata.input_tokens = usage.get("input_tokens", 0) or 0
+            metadata.input_tokens = prompt_tokens_from_usage(usage)
             metadata.output_tokens = usage.get("output_tokens", 0) or 0
             metadata.cache_creation_tokens = usage.get("cache_creation_input_tokens", 0) or 0
             metadata.cache_read_tokens = usage.get("cache_read_input_tokens", 0) or 0

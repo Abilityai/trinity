@@ -58,7 +58,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ..model_context import pick_context_window
 from ..models import CompactEvent, ExecutionMetadata
-from .stream_parser import prompt_tokens_from_usage
+from .error_classifier import prompt_tokens_from_usage
 
 logger = logging.getLogger(__name__)
 

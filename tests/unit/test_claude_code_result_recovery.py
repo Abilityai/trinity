@@ -26,6 +26,7 @@ JSON line it sees and the result line eventually wins.
 
 from __future__ import annotations
 
+import json
 import sys
 import types
 from pathlib import Path
@@ -69,6 +70,15 @@ def _result_msg(**overrides):
 # ── _recover_metadata_from_raw_messages ─────────────────────────────────────
 
 class TestRecoverMetadata:
+
+    def test_recovered_context_counts_cached_tokens(self):
+        fixture = Path(__file__).parent / "fixtures" / "issue_1870_captured_tail.jsonl"
+        assistant = json.loads(fixture.read_text().splitlines()[6])
+        m = ExecutionMetadata()
+        assert _recover_metadata_from_raw_messages(m, [assistant, _result_msg()]) is True
+        assert m.input_tokens == 1 + 137_217 + 1_844
+        assert m.cache_read_tokens == 137_217
+        assert m.cache_creation_tokens == 1_844
 
     def test_no_op_when_metadata_already_populated(self):
         m = ExecutionMetadata(cost_usd=0.5, duration_ms=100)
@@ -178,7 +188,7 @@ class TestRecoverMetadata:
         assert m.context_window == 200_000
 
         # Tokens come from the per-call assistant usage, NOT result.usage cumulative
-        assert m.input_tokens == 120_000, "result.usage cumulative tokens leaked into metadata"
+        assert m.input_tokens == 230_000, "result.usage cumulative tokens leaked into metadata"
         assert m.cache_read_tokens == 110_000
         assert m.output_tokens == 4_000
         assert m.cache_creation_tokens == 0
