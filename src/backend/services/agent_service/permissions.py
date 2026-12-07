@@ -69,6 +69,16 @@ def agents_caller_may_manage(current_user: User, names) -> set:
         return set()
 
 
+#: The source name the bulk read asks the owner bound about (trinity#4984).
+#: The bound for a non-self target depends only on (owner, target), so one
+#: read per owner covers every source of that owner. Asking about a REAL
+#: source would let the bound's "itself: yes" answer for that source leak
+#: into an edge from a sibling source pointing at it, including when the
+#: read fails and every other answer is "no". No agent can be named this
+#: (agent names are `[a-zA-Z0-9][a-zA-Z0-9_.-]*`), so nothing is "itself".
+_OWNER_PROBE_SOURCE = "#owner-bound-probe"
+
+
 def mark_owner_access_on_edges(edges: list, current_user: User) -> list:
     """Add `owner_has_access` to each edge whose SOURCE the caller may manage
     (trinity#4984) — the Permissions tab's field, meaning and audience
@@ -79,7 +89,8 @@ def mark_owner_access_on_edges(edges: list, current_user: User) -> list:
     The number of queries does not grow with the edges: the helper's answer
     for a non-self target depends only on (owner, target), so it is asked once
     per distinct source OWNER. Fails closed like the helper: an owner that
-    cannot be read marks that source's edges false.
+    cannot be read, or a bound read that fails, marks that owner's edges
+    false.
     """
     try:
         managed, owners = _managed_and_owners(current_user, [e["source"] for e in edges])
@@ -99,14 +110,12 @@ def mark_owner_access_on_edges(edges: list, current_user: User) -> list:
         return (owners.get(source) or {}).get("owner_username")
 
     targets_by_owner: dict = {}
-    first_source: dict = {}
     for edge in edges:
         source, owner = edge["source"], owner_of(edge["source"])
         if source in managed and owner and edge["target"] != source:
-            first_source.setdefault(owner, source)
             targets_by_owner.setdefault(owner, []).append(edge["target"])
     usable = {
-        owner: db.owner_usable_targets(first_source[owner], targets, owner_username=owner)
+        owner: db.owner_usable_targets(_OWNER_PROBE_SOURCE, targets, owner_username=owner)
         for owner, targets in targets_by_owner.items()
     }
     for edge in edges:

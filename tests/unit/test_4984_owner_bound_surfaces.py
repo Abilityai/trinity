@@ -268,6 +268,26 @@ def test_a7_an_unreadable_share_marks_the_edge_unusable_and_the_read_still_answe
     assert rows[(S, T)]["owner_has_access"] is False
 
 
+def test_a7_a_failed_bound_read_marks_every_edge_of_that_owner_unusable(fleet, monkeypatch):
+    """Two sources of one owner point at each other. When the owner-bound read
+    fails (here: its user read), no edge of that owner may read usable —
+    including the edge INTO whichever source the read was asked about."""
+    fleet.add_agent_permission(S, U, created_by=ALICE)
+    fleet.add_agent_permission(U, S, created_by=ALICE)
+
+    class _NoUsers:
+        def __getattr__(self, name):
+            def boom(*a, **k):
+                raise RuntimeError("db down")
+            return boom
+
+    # Only the bound's own reads fail; the audience and owner reads succeed.
+    monkeypatch.setattr(fleet._permission_ops, "_user_ops", _NoUsers())
+    rows = _edges(_admin)
+    assert rows[(S, U)]["owner_has_access"] is False
+    assert rows[(U, S)]["owner_has_access"] is False
+
+
 def test_a7_an_unreadable_owner_read_fails_closed_on_both_sides(fleet, monkeypatch):
     """The owners read decides two things. For an admin (who manages every
     agent without it) a failed read marks the edge unusable, like the helper;

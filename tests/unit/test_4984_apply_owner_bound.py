@@ -218,6 +218,17 @@ def test_a_target_that_is_not_an_agent_gets_no_owner_bound_claim(world):
     assert _codes(plan.blockers) == [("member_name_unavailable", B)]
 
 
+def test_a_managed_target_blocked_for_another_reason_is_still_judged(world):
+    """bob's `b` has an ownership row but no container: the admin manages it,
+    and it is refused as `member_container_missing`. It is still an agent the
+    caller manages, so the edge `a -> b` is judged too — alice cannot open it."""
+    world.seed_agent(A, owner=W.ALICE)
+    world.seed_agent(B, owner=W.BOB, container=False)
+    plan = _plan(world, EXPLICIT, username=W.ADMIN)
+    assert sorted(_codes(plan.blockers)) == [
+        ("member_container_missing", B), ("permission_owner_cannot_use", A)]
+
+
 def _second_admin(world):
     db.create_user(UserCreate(username="admin2", role="admin", email="admin2@example.com"))
     row = db.get_user_by_username("admin2")
