@@ -185,6 +185,19 @@ def test_a_turn_recorded_for_another_surface_is_not_found(link, route, source_ch
 
 
 @pytest.mark.parametrize("route", ROUTES)
+def test_a_row_that_cannot_say_which_surface_it_is_for_is_never_served(link, route):
+    """The channel is read directly: a missing field is an error, not "none"."""
+    row = _row(source_user_email="anonymous (1.2.3.4)")
+    del row.source_channel
+    link.rows["e1"] = row
+
+    with pytest.raises(AttributeError):
+        _read(link, route)
+    assert link.agent.opened == 0
+    assert link.terminated == []
+
+
+@pytest.mark.parametrize("route", ROUTES)
 def test_the_refusal_is_the_same_as_for_an_unknown_id_and_for_another_agents_turn(link, route):
     link.rows["other-origin"] = _row(id="other-origin", triggered_by="schedule")
     link.rows["other-agent"] = _row(id="other-agent", agent_name="someone-elses-agent")

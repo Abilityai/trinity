@@ -228,7 +228,7 @@ def test_a_public_link_can_only_cancel_what_a_public_link_produced():
     def _row(triggered_by):
         return SimpleNamespace(
             id="exec-1", agent_name="scribe", triggered_by=triggered_by,
-            status="running", source_user_email=None,
+            source_channel=None, status="running", source_user_email=None,
         )
 
     def _arrange(monkeypatch, row, *, terminated):
@@ -358,7 +358,8 @@ def test_public_terminate_is_not_weaker_than_the_route_that_creates_the_turn():
     from routers import public as mod
 
     row = SimpleNamespace(id="exec-1", agent_name="scribe", triggered_by="public",
-                          status="running", source_user_email="visitor@example.com")
+                          source_channel=None, status="running",
+                          source_user_email="visitor@example.com")
     sessions = {"S-visitor": "visitor@example.com", "S-other": "second-visitor@example.com"}
 
     def _call(mp, *, requires_email, session_token):

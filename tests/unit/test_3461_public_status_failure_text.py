@@ -39,7 +39,8 @@ def _status(monkeypatch, *, status, error, triggered_by="public", record=None):
     import routers.public as pub
 
     row = SimpleNamespace(id="e1", agent_name="finance", status=status,
-                          triggered_by=triggered_by, response=None, error=error)
+                          triggered_by=triggered_by, source_channel=None,
+                          response=None, error=error)
     monkeypatch.setattr(pub, "_get_client_ip", lambda request: "1.2.3.4")
     monkeypatch.setattr(pub, "check_public_link_rate_limit", lambda ip: None)
     monkeypatch.setattr(pub, "_validate_public_link", lambda token: {"agent_name": "finance"})

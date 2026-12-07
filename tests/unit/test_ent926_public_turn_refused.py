@@ -55,7 +55,8 @@ def test_a_typed_code_is_enough_and_other_failures_are_not_refusals():
 
 def _status(monkeypatch, error):
     import routers.public as pub
-    row = SimpleNamespace(id="e1", agent_name="g", status="failed", triggered_by="public", response=None, error=error)
+    row = SimpleNamespace(id="e1", agent_name="g", status="failed", triggered_by="public",
+                          source_channel=None, response=None, error=error)
     monkeypatch.setattr(pub, "_get_client_ip", lambda request: "1.2.3.4")
     monkeypatch.setattr(pub, "check_public_link_rate_limit", lambda ip: None)
     monkeypatch.setattr(pub, "_validate_public_link", lambda token: {"agent_name": "g"})

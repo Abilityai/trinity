@@ -58,7 +58,7 @@
     "src/backend/routers/ops.py": 18,
     "src/backend/routers/paid.py": 3,
     "src/backend/routers/product_events.py": 1,
-    "src/backend/routers/public.py": 39,
+    "src/backend/routers/public.py": 38,
     "src/backend/routers/public_links.py": 16,
     "src/backend/routers/public_memory.py": 3,
     "src/backend/routers/reminders.py": 10,

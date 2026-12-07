@@ -833,7 +833,9 @@ def _visitor_execution(link: dict, execution_id: str, session_token: str = None)
         not execution
         or execution.agent_name != agent_name
         or getattr(execution, "triggered_by", None) != "public"
-        or getattr(execution, "source_channel", None)
+        # Read directly, not with a default: a row that cannot say which
+        # surface it belongs to is an error, never a public link's turn.
+        or execution.source_channel
     ):
         raise HTTPException(status_code=404, detail="Execution not found")
 
