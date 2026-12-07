@@ -489,6 +489,18 @@
       "description": "A caller that waits is not woken, through the real /task dispatch and the real wake hook: wake:false on an async or sync call starts no wake and the receipt answers source 'call'; a sync run that ends inside the caller's declared wait (caller_wait_ms, less a 10 s margin that covers the sync waiter's poll) starts no wake and one that outlives it keeps its wake; a call that declares nothing, a person's call, a self-task, unreadable, half-written or unparsable terms all wake as before; a declined ending is never parked behind a running wake and still drains a wake parked for the callee; the sync long-poll that gives up moves the deadline before it re-reads the row; three tests on real threads."
     },
     {
+      "file": "unit/test_4818_public_link_no_return_path.py",
+      "feature": "#4818",
+      "added": "2026-12-05",
+      "categories": [
+        "unit",
+        "backend",
+        "agent-collaboration",
+        "reliability"
+      ],
+      "description": "A delegation from a turn whose caller nothing reaches after the turn (a public-link visitor's, a paid x402 call's, an inbound A2A call's) is told so and its wake is not run, through the real /task dispatch, the real pulled /chat turn and the real wake hook: the accepted, queued, sync-backlog queued_timeout and pulled /chat queued_timeout receipts and a replay all answer wake_on_ending source 'conversation'; the ending is audited skipped_no_return_path (not skipped_declined); a wake or other continuation of a visitor's turn reads as the visitor's; the owner's switch off still answers 'conversation'. A Workspace turn (public + portal), an agent chat, room or schedule turn, and a REST call with no turn header keep their receipt and wake; wake:false still answers caller_declined. Best-effort in one direction: a terms write that fails, terms purged after 24 h, unreadable terms and an unreadable link all wake. The contract names the reason and the public-link header."
+    },
+    {
       "file": "unit/test_4538_parked_wake_release.py",
       "feature": "#4538",
       "added": "2026-11-24",
@@ -10007,72 +10019,6 @@
       "description": "Agent-side OpenCode runtime (Abilityai/lilu#257 step 1), mirroring the Codex suite over the pure pieces of opencode_runtime.py; the subprocess is stubbed and `opencode` is never spawned. Load-bearing cases: an EMPTY FINAL TEXT IS A FAILED TURN (#520) — live on qwen3.6:27b via Ollama, which answers in a non-standard `reasoning` field with `content: \"\"` while reporting success, so exit 0 is not proof of a completed turn; the reasoning is never promoted into the response (a scratchpad is not an answer, and promoting it launders a failed turn into a plausible success), while a tool-only turn stays a success at \"(Task completed)\" for Codex parity. No cost double-count: `tokens.reasoning` ⊂ `tokens.output` and `tokens.cache.read` ⊂ `tokens.input`, both recorded separately and added to nothing; cost is NATIVE so a static check asserts no pricing table or `calculate_*` exists at all (#2207). Final text is the LAST step's text, not every text emitted. Error mapping: auth 503, rate 429, generic 500 (NOT 503 — that is the backend's AUTH signal and the dispatch breaker counts AUTH only), pipe drop 502, timeout 504, with anchored auth patterns so an incidental 401 in tool output is not read as the agent's credential failing. Factory resolves `opencode` case-insensitively (#1187 casing trap) and still RAISES on an unknown value. `provider/model` shape validated with a named 400 at the runtime boundary. Per-turn XDG_CONFIG_HOME carries the system prompt via `instructions:` (there is no system-prompt flag on `opencode run`, verified against the real --help), turn configs do not collide under parallel /api/task, cleanup unlinks rather than recursing into the symlinked provider tree, and a traversal-shaped execution_id cannot escape the turn root."
     },
     {
-      "file": "unit/test_ent1382_opencode_guard_bridge.py",
-      "feature": "trinity-enterprise#1382",
-      "added": "2026-11-29",
-      "categories": [
-        "agents",
-        "docker",
-        "security"
-      ],
-      "description": "The OpenCode guard bridge (`hooks/opencode-bridge.py`) run through the REAL Claude hooks with OpenCode's own tool ids and argument names: bash deny with `workdir` folded in, protected paths on `edit`/`write`/every `apply_patch` header kind, output and failed-call scans (every MCP content item, its base64 payloads put back unchanged; `trinity` skipped, `trinity_ops` scanned), the skill gate and the peer check against a stub platform, a gated skill found outside `.claude/skills` refused, a `task` prompt naming an existing file with `@` refused (JavaScript's `\\w`/`\\s` in the pattern, resolved from the worktree the plugin passes, every parent folder only when none is passed; a folder such as `@dev` from `/` runs), unknown and named-refused tools refused, fail-closed input, one shared budget for an `apply_patch`'s checks (real timing and a fake clock), the (event, matcher, script) registry over every managed-settings file with exemptions keyed the same way, the OpenCode version pin, and the fresh-install agent."
-    },
-    {
-      "file": "unit/test_ent1382_opencode_guard_plugin.py",
-      "feature": "trinity-enterprise#1382",
-      "added": "2026-11-29",
-      "categories": [
-        "agents",
-        "docker",
-        "security"
-      ],
-      "description": "The OpenCode guard plugin's JavaScript under node against a stub bridge: throws the bridge's words, fails closed on anything else, async spawn with its own deadline, output and the whole MCP content array replaced, every scanner failure withheld (only the notice left), the `config` hook lifting `\"*\": \"deny\"` only from the turn agent named in `TRINITY_TURN_AGENT` and only with the bridge intact, never touching a config `permission` (an owner's own `\"*\": \"deny\"` stays), lifting nothing and writing `turn_agent_missing` when that agent or its gate is not there, the marker (left alone by a plugin started without a nonce, as an opencode a tool runs inside a turn is), the messages transform once per call id, the module shape and constant parity; one case through the real bridge and `bash-guardrail.py`. Fails, not skips, on CI without node."
-    },
-    {
-      "file": "unit/test_ent1382_opencode_unhooked_paths.py",
-      "feature": "trinity-enterprise#1382",
-      "added": "2026-12-04",
-      "categories": [
-        "agents",
-        "docker",
-        "security"
-      ],
-      "description": "What OpenCode runs or reads with no tool call, against the REAL pinned binary (1.18.32) with the real guard plugin and bridge, each case once with the check off (showing the binary really runs or reads it) and once as shipped: a command's `!`...`` line, a file a command names with `@` (resolved from the git repository's top folder, or `/` outside one: a bare name in the home goes in only in a repo; `@dev` from `/` is listed, not read, and runs; `@etc/hosts` from `/` is read and refused), a colon-named skill an MCP prompt replaces, a workspace `instructions` file or address and a `{file:...}` in a subagent's description are refused before the spawn; a workspace `shell` program does not run the bash tool's command; a `task` prompt naming a file is refused by the bridge. Skipped unless OPENCODE_BIN is set."
-    },
-    {
-      "file": "unit/test_ent1382_opencode_guard_liveness.py",
-      "feature": "trinity-enterprise#1382",
-      "added": "2026-11-29",
-      "categories": [
-        "agents",
-        "docker",
-        "security"
-      ],
-      "description": "No guard, no tools on OpenCode: every turn agent starts with `\"*\": \"deny\"` ahead of its own denies and no config-level `*`, the plugin is told the agent's name, which a `.env` value does not replace, a model of OpenCode 1.18.32's rule order shows no workspace `permission`/`tools` allow offers a tool before the lift and the turn's and an owner's denies survive it, the guard is the turn's only plugin, a fresh nonce per attempt beats `.env`, a broken bridge is refused before the spawn, a missing/wrong-nonce/bridge_missing/turn_agent_missing marker ends the turn with `guardrails_not_loaded` plus one `opencode_guard` event and `/health` `not_loaded`, an OpenCode exit before its first step is reported as its own error, a started turn ended by the timeout or the turn limit keeps its 504 or 422 and still records a missing marker, a stall retry's old marker does not count, the failure is one no delivery path redelivers, its message is the one the user guide quotes, and the event ships as `opencode`. Real-binary cases (no plugin, a broken bridge, a workspace `permission` or `tools` allow with no plugin, an owner's `*` deny, read-only and guardrail denies past a workspace allow, a plugin that cannot find the turn agent) run when OPENCODE_BIN is set."
-    },
-    {
-      "file": "unit/test_ent1382_opencode_health.py",
-      "feature": "trinity-enterprise#1382",
-      "added": "2026-11-29",
-      "categories": [
-        "agents",
-        "docker",
-        "security"
-      ],
-      "description": "`/health` on OpenCode: `guardrails_registration` and `skill_gate_hook` check the guard bridge's files per state and read `not_loaded` after a turn whose guard did not load; `guardrail_controls` names every control with enum values only (bridge-carried ones `hook`, `off` when the bridge is broken; read-only and denied tools `config`), and the allowed words are the requirement's; Codex and Gemini read `unsupported_runtime` with every other key as on dev; Claude Code unchanged."
-    },
-    {
-      "file": "unit/test_ent1382_opencode_seeded_plugin_dep.py",
-      "feature": "trinity-enterprise#1382",
-      "added": "2026-11-29",
-      "categories": [
-        "agents",
-        "docker",
-        "security"
-      ],
-      "description": "The seeded OpenCode provider tree declares `@opencode-ai/plugin` at exactly the Dockerfile's OPENCODE_VERSION in package.json and the lockfile, the image installs the tree with no package scripts and checks it was installed; without it every turn that declares the guard plugin fetches it from npm."
-    },
-    {
       "file": "unit/test_lilu257_runtime_seam_hygiene.py",
       "feature": "Abilityai/lilu#257",
       "added": "2026-09-23",
@@ -10133,6 +10079,17 @@
         "security"
       ],
       "description": "PROV-020: /setup and /setup/ get their own nginx location with access_log off, no-store, try_files /index.html =404 (served in place) and exactly one Referrer-Policy: no-referrer from the header copy render-nginx.sh writes."
+    },
+    {
+      "file": "unit/test_frontend_client_header_buffers.py",
+      "feature": "HOST-024",
+      "added": "2026-12-05",
+      "categories": [
+        "frontend",
+        "nginx",
+        "security"
+      ],
+      "description": "HOST-024: render-nginx.sh writes large_client_header_buffers 4 x 32k by default, or 8k/16k/32k/64k from TRINITY_CLIENT_HEADER_BUFFER_SIZE, and refuses to start on any other value without writing the file; nginx-server.conf includes it once at server level before any location; prod and hosted compose pass the setting to the frontend. The render script is executed, not read."
     },
     {
       "file": "../src/frontend/tests/unit/setupPasswordLink.spec.js",
@@ -10783,6 +10740,96 @@
         "execution"
       ],
       "description": "trinity-enterprise#1480: terminate ends a scheduled run waiting on its retry (pending_retry with retry_scheduled_at set) itself, without the agent, so a stopped agent's waiting retry can be ended; the row reads cancelled with retry_scheduled_at cleared. A retry the scheduler already took is left alone, another agent's is the uniform 404. The scheduler re-reads the failed row when the retry trigger fires and runs nothing for a row no longer pending_retry. Removing the service arm or the scheduler check turns a test red."
+    },
+    {
+      "file": "unit/test_ent1512_run_limits.py",
+      "feature": "trinity-enterprise#1512",
+      "added": "2026-12-05",
+      "categories": [
+        "unit",
+        "backend",
+        "systems",
+        "guardrails"
+      ],
+      "description": "trinity-enterprise#1512: a manifest member's run_limits (max_turns_task, max_turns_chat, execution_timeout_sec) are parsed onto the member; a value outside the guardrails route's bounds, a wrong shape or an unknown field refuses the manifest with a named code (run_limits_out_of_range / run_limits_invalid / run_limits_unknown_field) naming member, field and range. The route, the manifest and the agent image's clamp share one set of bounds (utils/run_limits.py). Removing the parser wiring turns a test red. Create path (cases in unit/test_1484_create_agent_characterization.py, ent1512_*): a template's run_limits are baked into AGENT_GUARDRAILS and stored with the run_limits_declared record; the caller's (manifest member's) win field by field; an out-of-range template refuses with a named 400 before any container; an agent key without agents.manage gets the defaults."
+    },
+    {
+      "file": "unit/test_ent1512_apply_run_limits.py",
+      "feature": "trinity-enterprise#1512",
+      "added": "2026-12-05",
+      "categories": [
+        "unit",
+        "backend",
+        "systems",
+        "guardrails"
+      ],
+      "description": "trinity-enterprise#1512: apply_system reconciles a member's run_limits. A field is written only when unset or still the value in the run_limits_declared record (compare-and-set at write time, so a hand edit after the plan wins); a limit set by hand is reported as run_limit_set_by_hand and never overwritten; a caller the guardrails route refuses gets run_limits_held_back, summary.run_limits.held_back and one warning line; a created member starts with its limits; restart_required stays true until the container runs them; create-mode deploy warns in the preview and after. Removing the executor dispatch or the deploy warning turns a test red."
+    },
+    {
+      "file": "unit/test_ent1512_run_limits_read.py",
+      "feature": "trinity-enterprise#1512",
+      "added": "2026-12-05",
+      "categories": [
+        "unit",
+        "backend",
+        "api",
+        "guardrails"
+      ],
+      "description": "trinity-enterprise#1512: GET /api/agents/{name}/guardrails carries run_limits: per field the value (the agent image's baseline when unset, parity-pinned against guardrails-baseline.json) and its source (default / declared / set_by_hand; a PUT /guardrails save makes a declared limit set_by_hand), the runtime from the container label, and turn_limit_enforced false with a note naming Gemini or Codex (true for Claude Code and OpenCode). Real router over the real DB."
+    },
+    {
+      "file": "unit/test_ent1512_run_limits_set.py",
+      "feature": "trinity-enterprise#1512",
+      "added": "2026-12-05",
+      "categories": [
+        "unit",
+        "backend",
+        "api"
+      ],
+      "description": "trinity-enterprise#1512: PUT /api/agents/{name}/run-limits changes the three run limits and keeps every other guardrail (extra_bash_deny, visitor_shell, the tool-access profile); the written fields read set_by_hand while other declared ones stay declared; a turn limit below the platform default is raised to it and named in `raised` (operator ruling 2026-12-05); out of range, unknown field, empty or malformed bodies are named; a non-owner person and the agent itself are refused. Real router over the real DB (db_harness)."
+    },
+    {
+      "file": "unit/test_ent1512_turn_limit_person_words.py",
+      "feature": "trinity-enterprise#1512",
+      "added": "2026-12-05",
+      "categories": [
+        "unit",
+        "backend"
+      ],
+      "description": "trinity-enterprise#1512: a run stopped by its turn limit (bare or [max_turns]-prefixed) reads to a person as TURN_LIMIT_FAILURE, which names the turn limit and the one step that helps, with no number and no field name; the result mail says it through person_text; timeouts and other failures keep their own sentence."
+    },
+    {
+      "file": "unit/test_ent1512_run_limits_followups.py",
+      "feature": "trinity-enterprise#1512",
+      "added": "2026-12-05",
+      "categories": [
+        "unit",
+        "backend",
+        "api"
+      ],
+      "description": "trinity-enterprise#1512 follow-ups: PUT /run-limits writes one CONFIGURATION/run_limits audit row (set, previous, raised), none when refused; a Settings › Guardrails save that echoes every stored key keeps unchanged declared run limits declared, so only a changed or cleared limit reads set_by_hand. Real router over the real DB (db_harness)."
+    },
+    {
+      "file": "unit/test_5017_follow_pin_synced.py",
+      "feature": "#5017",
+      "added": "2026-12-06",
+      "categories": [
+        "backend",
+        "unit"
+      ],
+      "description": "The default skills source is synced after it follows the bundled pin, even with scheduled auto-sync off. Over a file:// upstream with annotated tags v0.2.0 (alpha) and v0.5.0 (adds update-status): after an install synced on v0.2.0 follows to v0.5.0, the start-up check (skills_sync_service.sync_sources_behind) syncs it, and update-status is listed and found by get_skill (the assign route's library check); an install stranded by an earlier follow is synced at its next start; the fleet re-inject runs only with automatic re-inject on; a source already at its target is not synced again; the check never raises. Status: a cloned checkout with no commit for the row's current target reads last_sync_status 'pending' with sync_pending true, through the public SkillsLibraryStatus projection too; after the sync it reads success; a never-cloned source still reads never. Boot wiring pinned by AST: follow, then the check, then skills_sync_service.start(). Mutation-proved: dropping the sync call in the check turns 4 red."
+    },
+    {
+      "file": "unit/test_4549_room_gate_outcome.py",
+      "feature": "trinity#4549",
+      "added": "2026-12-05",
+      "categories": [
+        "unit",
+        "backend",
+        "skill-gate",
+        "rooms"
+      ],
+      "description": "trinity#4549: a gated request held in a room is answered in that room through the real room engine, gate, ask sink, dispatch and terminal fan-out: each decision is one line naming the decider only when seated (never the reason, the email or an internal error), the approved run is framed for the room at approval (also when queued, also when lifted to the owner), and its reply lands once as the agent's own message with its mentions held to the moderator's reach, or one person-safe line for any other ending, a departed agent or a closed room. Dropping the room rule in outcome_delivery turns 36 red."
     }
   ]
 }

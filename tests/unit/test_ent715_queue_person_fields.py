@@ -1075,6 +1075,9 @@ _ROW_READERS = {
     ("services/sync_health_service.py", "SyncHealthService._divergence_reported"): (
         "internal", "the agent's pending `sync_diverged` row: whether its `diverged_since` is this "
                     "episode (#3254); a boolean, nothing leaves"),
+    ("services/sync_health_service.py", "SyncHealthService._row_to_end"): (
+        "internal", "whether a recovered condition still has a pending row to end (#4509); "
+                    "a boolean, nothing leaves"),
 }
 
 

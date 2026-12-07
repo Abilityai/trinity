@@ -61,6 +61,7 @@ from services.github_service import GitHubService, GitHubError, github_error_wor
 from services.agent_auth import derive_agent_token
 from utils.helpers import parse_iso_timestamp, sanitize_agent_name, to_utc_iso, utc_now_iso
 from utils.safe_yaml import HardenedYamlError, load_template_yaml
+from utils import run_limits as run_limits_policy  # trinity-enterprise#1512
 from utils import avatar_paths
 from utils.log_masking import masked_traceback
 from .fork_to_own import (
@@ -437,6 +438,9 @@ class _TemplateResolution:
     # `github:` path, so its agents' wakes ran on the platform default; since
     # #4723 that path also gives the container the same model.
     declared_model: Optional[str] = None
+    # trinity-enterprise#1512: the template's `run_limits:` (validated, named
+    # 400 on a bad one), fed by every resolver branch. None = not declared.
+    declared_run_limits: Optional[dict] = None
     # trinity-enterprise#15: staged backend-materialized snapshot for the
     # "copy" import intent. When set, `github_repo_for_agent` stays None by
     # design — the container gets NO GitHub env, no git-config row, no PAT.
@@ -2121,6 +2125,7 @@ async def _resolve_template(
                 # #4723: a copy of a `github:` source is a `github:` create too.
                 _snapshot_template = _template_for_snapshot(tr.copy_snapshot)
                 tr.declared_model = agent_model_seed.declared_model(_snapshot_template)
+                tr.declared_run_limits = _template_run_limits(_snapshot_template)  # ent#1512
                 _apply_template_runtime(config, _snapshot_template)
                 _check_runtime(config)
                 return tr
@@ -2198,6 +2203,7 @@ async def _resolve_template(
                 source_metadata.get("library_skills")
             )
             tr.declared_model = agent_model_seed.declared_model(source_metadata)
+            tr.declared_run_limits = _template_run_limits(source_metadata)  # ent#1512
             # #4723: the container's runtime and model, from the same read. A
             # `github:` create used to set neither, so a Gemini, Codex or
             # OpenCode template got a Claude Code container, and a Claude one
@@ -2305,6 +2311,7 @@ async def _resolve_template(
                 tr.template_data.get("library_skills")
             )
             tr.declared_model = agent_model_seed.declared_model(tr.template_data)
+            tr.declared_run_limits = _template_run_limits(tr.template_data)  # ent#1512
     return tr
 
 
@@ -2549,6 +2556,11 @@ def _build_base_env(config: AgentConfig) -> dict:
     # GUARD-001: per-agent guardrails overrides (empty by default; baseline
     # is always applied inside the container).
     _guardrails = db.get_guardrails_config(config.name)
+    # trinity-enterprise#1512: a new agent has no row yet; its declared run
+    # limits are baked here and stored by `_store_declared_run_limits`, so the
+    # first start already runs with them (and the drift check agrees).
+    if not _guardrails and config.run_limits:
+        _guardrails = dict(config.run_limits)
     if _guardrails:
         import json as _json
         env_vars['AGENT_GUARDRAILS'] = _json.dumps(_guardrails)
@@ -3188,6 +3200,46 @@ def _install_bundled_avatar_bytes(agent_name: str, data: bytes) -> bool:
         f.write(out)
     logger.info(f"[AVATAR-003] Installed GitHub bundled avatar for {agent_name}")
     return True
+
+
+def _template_run_limits(metadata) -> Optional[dict]:
+    """A template's `run_limits:` (trinity-enterprise#1512), validated against
+    the guardrails route's bounds. A bad one refuses the create with its
+    named code: an agent built without the limits its template declares
+    would run with the wrong ones and nobody would know."""
+    from utils import run_limits
+    if not isinstance(metadata, dict):
+        return None
+    try:
+        return run_limits.parse(metadata.get("run_limits"), "The template's")
+    except run_limits.RunLimitsError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+def _run_limits_admitted(current_user) -> bool:
+    """trinity-enterprise#1512: may this caller write the new agent's run
+    limits? The guardrails route's own gate (`require_person_or_capability(
+    "agents.manage")` + owner). The creator owns what it creates, so the owner
+    half holds by construction; an agent key needs the grant."""
+    from dependencies import _is_capability_agent_key, capability_refusal, is_person_principal
+    if _is_capability_agent_key(current_user):
+        return capability_refusal(current_user, "agents.manage") is None
+    return is_person_principal(current_user) and not getattr(
+        current_user, "vouched_source_agent", None)
+
+
+def _store_declared_run_limits(agent_name: str, limits: dict) -> None:
+    """Store the declared run limits on the row `_register_agent` just made,
+    with the record of what was declared (trinity-enterprise#1512).
+    Best-effort like the other post-registration writes: the container
+    already runs with them (baked into AGENT_GUARDRAILS), so a failed write
+    is logged, never a failed create."""
+    try:
+        db.set_guardrails_config(
+            agent_name,
+            run_limits_policy.stored_with_declared(db.get_guardrails_config(agent_name), limits))
+    except Exception as e:
+        logger.warning("Could not store run limits for %s: %s", agent_name, e)
 
 
 def _register_agent(
@@ -4517,6 +4569,26 @@ async def create_agent_internal(
         would_bake_pat=bool(tr.github_pat_for_agent),
         has_own_pat=False,
     )
+    # trinity-enterprise#1512: the run limits this agent is created with — the
+    # caller's (a manifest member's) over the template's, field by field —
+    # written only for a caller the guardrails route would let set them.
+    _declared_limits = run_limits_policy.merge_declared(tr.declared_run_limits, config.run_limits)
+    if _declared_limits and not _run_limits_admitted(current_user):
+        logger.warning(
+            "run_limits_held_back: %s is created with the default run limits; the "
+            "declared ones need the guardrails route's gate (a person, or an agent "
+            "holding agents.manage)", config.name)
+        _declared_limits = {}
+    # Operator ruling 2026-12-05: a declared turn limit below the platform
+    # default is raised to it (never refused: a refused build blocks the
+    # client), and the create answer says so. Every create — a template, a
+    # manifest member, a caller's body — passes this one funnel.
+    _limits_raised = run_limits_policy.raised(_declared_limits)
+    if _limits_raised:
+        logger.info("run_limit_raised_to_default: %s — %s", config.name,
+                    run_limits_policy.raised_listing(_limits_raised))
+    config.run_limits = run_limits_policy.floored(_declared_limits) or None
+
     env_vars, auto_assigned_subscription_id = _build_env_vars(
         config, agent_mcp_key, trinity_mcp_url, tr
     )
@@ -4642,6 +4714,7 @@ async def create_agent_internal(
             # Set after the broadcast on purpose: /ws is unfiltered (#918) and the
             # reason names the repo, so it rides the create response only.
             agent_status.git_mode = tr.git_mode_decision
+            agent_status.run_limits_raised = _limits_raised or None  # ent#1512
             _register_agent(
                 config,
                 current_user,
@@ -4650,6 +4723,8 @@ async def create_agent_internal(
                 auto_assigned_subscription_id,
                 declared_model=tr.declared_model,
             )
+            if config.run_limits:
+                await asyncio.to_thread(_store_declared_run_limits, config.name, config.run_limits)
             # Nothing is assigned to an ephemeral agent, so the fence is not
             # run for one: it would leave a capability audit row for a
             # capability that was neither used nor refused.

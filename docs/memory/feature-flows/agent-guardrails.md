@@ -253,6 +253,58 @@ The send tools (`services/tool_access_profiles.py::SEND_TOOLS`, closed at seven)
 
 **Tests.** `tests/unit/test_ent341_tool_access_profiles.py` (policy + name pins), `test_ent341_tool_access_routes.py` (real routes, CAS, shortcut, guardrails PUT, drift, payloads), `test_ent341_send_block.py` (helper + all nine routes + AST pin); frontend `toolAccess.spec.js`, `toolAccessSection.mount.spec.js`, `readOnlyShortcut.mount.spec.js`, `agentHeaderIdentityEdit.mount.spec.js`.
 
+## Run limits (GUARD-009, trinity-enterprise#1512)
+
+Three of the guardrail numbers — `max_turns_task`, `max_turns_chat`, `execution_timeout_sec` — are the agent's **run limits**, and they can be declared with the agent instead of only set by a person. Requirement: `requirements/security.md` §28.11.
+
+**One policy module — `src/backend/utils/run_limits.py`.** `BOUNDS` (turns 1–500, time 60–7200 s; `PUT /guardrails` reads its bounds from here and a parity test pins the image clamp in `write-runtime-config.py`), `parse` (the named refusals `run_limits_out_of_range` / `run_limits_invalid` / `run_limits_unknown_field`), `FLOOR` / `floored` / `raised` (operator ruling 2026-12-05: every path #1512 adds raises a turn limit below 200 to 200 and says so, never refuses it; the hand-set `PUT /guardrails` keeps 1–500), and the `run_limits_declared` record.
+
+**Where a limit comes from.** Each limit has a source, read by `source_of` and shown by `view` (`GET /guardrails` → `run_limits`):
+
+| Source | Means | Written by |
+|---|---|---|
+| `default` | nothing stored; the image baseline (200 / 200 / 1800 s) | — |
+| `declared` | the stored value equals the `run_limits_declared` record | create (template / manifest member / caller body), `apply_system` |
+| `set_by_hand` | stored, and not the declared value | `PUT /guardrails` when it **changes** the value, `PUT /run-limits` |
+
+`apply_system` rewrites only an unset or `declared` limit (`services/system_apply/run_limits.py::_eligible`); a `set_by_hand` one is reported as `run_limit_set_by_hand` and left alone.
+
+**Flow.**
+
+```
+template.yaml run_limits: ─┐
+manifest member run_limits:─┼─ crud.create_agent_internal (one funnel)
+caller body run_limits ────┘     merge_declared (caller over template, per field)
+                                 _run_limits_admitted? (guardrails gate) — else held back, logged
+                                 floored / raised  → create answer run_limits_raised
+                                 _build_env_vars: AGENT_GUARDRAILS (first start runs with them)
+                                 _store_declared_run_limits: limits + run_limits_declared
+
+apply_system ── system_apply/run_limits.plan: write if unset or still declared,
+                report run_limit_set_by_hand / run_limits_held_back / run_limit_raised_to_default
+                run: re-read + compare-and-set
+
+Settings › Guardrails ── PUT /guardrails ── tool_access.apply_guardrails_put
+                         merge_guardrails_put, then run_limits.carry_declared:
+                         the record is kept for each limit the save leaves unchanged,
+                         dropped for one it changes or clears
+
+MCP set_agent_run_limits / the assistant ── PUT /run-limits ── tool_access.apply_run_limits_put
+                         stored_with_set: merge the named limits, keep every other
+                         guardrail + the tool-access profile, drop their declared entries
+                         audit CONFIGURATION/run_limits {set, previous, raised}
+```
+
+**Why `carry_declared`.** `GuardrailsPanel.vue` echoes every stored key on a save (and the visitor-shell toggle does too), so each declared limit comes back in the body. Without carrying the record, any save — even one that only flipped `visitor_shell` — turned every declared limit into `set_by_hand`, and later re-applies stopped updating limits the person never touched. A person who re-enters the declared value itself cannot be told apart from one who left it alone; it stays `declared`.
+
+**Two write routes, one gate.** `PUT /guardrails` replaces the whole override set (the Settings form); `PUT /run-limits` changes only the three limits. Both take `require_person_or_capability("agents.manage", self_person_only=True)` + `assert_agent_owner` — an agent never lifts its own limits. Only `PUT /run-limits` writes an audit row: it is the route an agent key and the assistant reach, while `PUT /guardrails` was never in the audit catalogue (`requirements/security.md` §20.1). Both apply on the next restart; `run_limits_declared` is in the drift check's `live` set, so a change to the record alone never recreates the container.
+
+**MCP.** `get_agent_run_limits` returns the `run_limits` block only (any key that reaches the agent); `set_agent_run_limits` calls `PUT /run-limits` and is listed to a person's user key only (`src/mcp-server/src/tools/agents.ts`).
+
+**Runtime.** Gemini and Codex have no turn cap: `view` says the turn limits are stored but not enforced; the time limit applies everywhere. A run stopped at its turn limit says so in plain words with the one step that helps (agent image: `headless_executor.py`, `opencode_runtime.py`; a person's mail, Workspace list and channel report: `channel_completion_report.TURN_LIMIT_FAILURE`).
+
+**Tests.** `tests/unit/test_ent1512_run_limits.py` (policy, bounds, floor), `test_ent1512_run_limits_read.py` (`GET` view and sources), `test_ent1512_run_limits_set.py` (`PUT /run-limits` merge, floor, gate), `test_ent1512_run_limits_followups.py` (the audit row; a Settings save keeps unchanged limits declared), `test_ent1512_apply_run_limits.py` (`apply_system`), `test_1484_create_agent_characterization.py` (create funnel), `test_ent1512_turn_limit_person_words.py`; MCP `agents.run-limits.test.ts`.
+
 ---
 
 ## Agent-Side Enforcement (`docker/base-image/`)
@@ -376,17 +428,6 @@ Runs as **root** via `sudo` from `startup.sh`. Reads baseline + `$AGENT_GUARDRAI
 - **KEPT is data**: `PLATFORM_KEPT_TOOLS` (19 names, reasons in prose) + `AUDIT_CLI_VERSION` ("2.1.235"); DENIED ∪ KEPT exactly covers the measured init list (11+19=30). `scripts/dev/audit_headless_tools.py` is the living half — it probes a live agent WITH the container's own merged deny (exactly as the spawn sites pass it, comma-joined) and diffs offered built-ins against the audit; run it at every base-image CLI bump, because `--disallowedTools` treats an unknown name as a **silent no-op** (a CLI rename re-offers the false promise unseen) and no PR workflow builds the base image.
 - **Deny semantics (measured, 2.1.220 and 2.1.235)**: the tool is removed from the advertised set — a prompted call yields *"no tool named X exists"*, an **absence** in the transcript, never a visible error. The prompt-side counterweight lives in `platform_prompt_service` (see [system-wide-trinity-prompt.md](system-wide-trinity-prompt.md)): the family paragraph in "Repeating Work and Deferred Ticks" (capability-first phrasing, true on both sides of the image cut) + the always-tier "Nothing survives the end of your turn" section for the one promise that cannot be denied (Bash's own "You will be notified when it completes").
 - Guards: `tests/unit/test_2454_loop_routing.py` (spawn-site discovery + forward vocabulary) and `tests/unit/test_2468_headless_tool_audit.py` (reasons recorded, fragments verbatim, KEPT named, CORE never denied, exact-cover snapshot, reverse vocabulary, guardrails merge). **Release ordering**: the deny is agent-side — inert on the fleet until base-image rebuild + cold agent recreate; the prompt half reaches the fleet on backend deploy alone.
-
-### OpenCode guard bridge (trinity-enterprise#1382)
-
-OpenCode has no Claude-style hooks; it loads plugins. The same root-owned hooks run on it through two files and no second copy of any rule:
-
-- `docker/base-image/opencode-guard/index.js` (root:root 0444, the turn's only `plugin:` entry): an ES module importing node built-ins only. It spawns the bridge with `/usr/bin/env -i … python3 -I -S` (asynchronously, with its own 30 s deadline), throws the bridge's words on a refusal (`Guardrail blocked: …`; anything else is `Guardrail: internal error (fail-closed)`), replaces `output.output`, or an MCP result's whole `content` array (every item of every type is scanned; only the base64 `data`/`blob` payloads OpenCode turns into attachments are skipped, as Claude Code's scanner skips base64), with what the scanner returned, and rewrites a failed call's `state.error` in `experimental.chat.messages.transform` (a tool that throws skips `tool.execute.after`), once per call id. A scanner failure of any kind withholds the output with the scanner's own withheld sentence; for an MCP result that sentence is the only item left.
-- `docker/base-image/hooks/opencode-bridge.py`: every mapping and decision. `before` routes `bash` (the `workdir` folded in as `cd -- <dir> &&`), `edit`/`write` (OpenCode's `filePath`, `oldString`, `newString`, `content`, relative paths read from the turn's directory), `apply_patch` (each target of each header kind, read with the pinned parser's grammar; an unreadable patch is refused) and `skill` (on a gated agent, a name that also matches a SKILL.md outside the gate's `.claude/skills` roots is refused: OpenCode's last-found skill wins a name). `after`/`failure` send `bash`, `read`, `grep`, `webfetch`, `read_mcp_resource` and MCP tools (`<sanitized server>_<tool>`, longest declared server first; the platform's own `trinity` server skipped, as on Claude) to `output-scanner.py` as `PostToolUse`. Tools that need no hook (`read`, `glob`, `todowrite`, `task`, …) pass by name; `execute`, `lsp`, `plan_enter`, `plan_exit` and `question` are refused by name, and so is any id with no row. The bridge `exec`s the hook (payload on a memfd), so the hook's parent is still the OpenCode process and the skill gate reads the turn's environment as on Claude. Deny events are `hook: opencode_guard`.
-- **Liveness**: every turn's own agent (the per-attempt `trinity-…` primary agent, trinity-enterprise#1385) starts with `"*": "deny"` as its first rule. OpenCode evaluates an agent's rules after every config `permission` and `tools` rule (the last match wins), so no workspace setting offers a tool past it. The plugin's `config` hook lifts that one rule from the agent named in `TRINITY_TURN_AGENT` (set by the agent server after the `.env` is read, and removed from the plugin's own environment), only with every bridge file root-owned and unwritable; it touches no config `permission`, so an owner's own `"*": "deny"` and the agent's other denies stay. It writes `{nonce, state}` to `$XDG_CONFIG_HOME/trinity-guard-loaded`: `loaded`, `bridge_missing`, or `turn_agent_missing` when the agent or its gate is not there (the gate then stays). The agent server refuses a turn whose bridge is not intact before the spawn and fails one without this attempt's marker with `guardrails_not_loaded` once the turn started or OpenCode exited cleanly; an OpenCode exit before its first step (no model request, no tool) is reported as OpenCode's own error, and a started turn that the timeout or the turn limit ends keeps its 504 or 422 but still records a missing marker ([opencode-runtime.md](opencode-runtime.md)).
-- **Coverage is tested, not listed**: `CLAUDE_HOOK_COVERAGE` names, per `(event, matcher alternative, script)` in `managed-settings.json` and every drop-in, the bridge route that carries it, or an exemption with its reason (`read-only-guard.py`: read-only is OpenCode's own permission deny, reported `config`; `turn-tier-guard.py`: a turn below owner tier is refused on OpenCode before it starts, trinity-enterprise#1384). A new Claude hook fails CI until OpenCode routes it or says why not. `OPENCODE_BRIDGE_VERIFIED` pins the OpenCode version the mappings were read from.
-- **Status**: `/health` `guardrails_registration` / `skill_gate_hook` check the bridge's files on OpenCode (and read `not_loaded` after a turn whose guard did not load); `guardrail_controls` names each control's delivery. The bridge-carried controls read `hook`: the agent's own OpenCode settings do not get past the gate, and what OpenCode would run or read with no tool call is refused on every turn or pinned (RT-OPENCODE-GUARD FR-15: a command's shell line, `@` files and colon name, workspace `instructions` and `{file:…}`, a `task` prompt's `@` file, the shell program). Stated limits: a workspace MCP server starts its own program, and traces go to an endpoint the agent's `.env` sets. Read-only and denied tools read `config`: deny rules on the turn's own agent, which the agent's own OpenCode settings cannot re-allow and the guard's lift leaves in place.
-- **Build**: the image runs `opencode-bridge.py --self-test` against the installed hooks and imports the plugin under node; `startup.sh` logs `GUARDRAILS:` when a bridge file is missing.
 
 ### Guardrail event spool and forwarder (trinity-enterprise#165)
 
@@ -552,11 +593,6 @@ See [read-only-mode.md](read-only-mode.md).
 | `tests/unit/test_ent165_scanner_other_tools.py` | The scanner on Read, Grep, WebFetch and MCP (S5), each case run only when a port of the CLI's matcher rule says the registration selects it: what is and is not reached, per-tool redaction with the shape kept (own `.env`/`.mcp.json`/credentials, a background `tasks/*.output`, notebook, Grep, WebFetch, MCP blocks and error string), binary payloads untouched and outside the cap, the platform server skipped by turn-tier's predicate, per-tool withhold shapes, the write-back refusal steering to Edit, and the build smoke's new checks |
 | `tests/unit/test_ent1492_skill_shell_off.py` | The skill-shell drop-in's exact content, root-owned COPY and chmod, no other managed file setting the key, its path write-denied, nothing else in the tree naming the key, `--settings` on both spawn sites (headless executed, chat by AST) and only those two `claude --print` spawns, the CLI-pin gate (trinity-enterprise#1492) |
 | `tests/unit/test_ent1002_nested_cli_guardrail.py` | `gated_bash_deny`: the real hook under its registered flags with the marker on and off, refuse and pass tables run on the pinned CLIs, known-limit tables, adversarial commands to 512 KB, the image smoke's marker case |
-| `tests/unit/test_ent1382_opencode_guard_bridge.py` | The OpenCode bridge through the real hooks: each control (bash deny, `workdir` fold, protected paths on `edit`/`write`/every `apply_patch` header, output and failure scans, every MCP content item type (text, resource text and blob, image, an unknown type), the `trinity` server skipped and `trinity_ops` scanned, the skill gate and the peer check against a stub platform, the outside-roots rule), unknown and named-refused tools, fail-closed input, the `(event, matcher, script)` registry, the version pin, the fresh-install case (trinity-enterprise#1382) |
-| `tests/unit/test_ent1382_opencode_guard_plugin.py` | The plugin JS under node against a stub bridge (throw, replace, withhold, async spawn, the `config` hook's lift and marker, the messages transform) and once through the real bridge and `bash-guardrail.py` |
-| `tests/unit/test_ent1382_opencode_guard_liveness.py` | The `"*"` deny on every turn, the guard-only plugin entry, the per-attempt nonce, refusal before the spawn, `guardrails_not_loaded` and its event and `/health` state, the stall retry, no redelivery; real-binary cases when `OPENCODE_BIN` is set |
-| `tests/unit/test_ent1382_opencode_health.py` | `/health` on OpenCode per bridge state, `guardrail_controls`, Codex/Gemini `unsupported_runtime`, Claude unchanged |
-| `tests/unit/test_ent1382_opencode_unhooked_paths.py` | Against the real binary, with the check off and as shipped: a command's shell line, `@` file and colon name (an MCP prompt replacing it), a workspace `instructions` file or address and `{file:…}` refused; a workspace `shell` program not used; a `task` prompt's `@` file refused by the bridge (`OPENCODE_BIN`) |
 
 ---
 
@@ -598,9 +634,6 @@ See [read-only-mode.md](read-only-mode.md).
 | Bash hook | `docker/base-image/hooks/bash-guardrail.py` | 1-66 |
 | File hook | `docker/base-image/hooks/file-guardrail.py` | 1-89 |
 | Output scanner | `docker/base-image/hooks/output-scanner.py` | 1-539 |
-| OpenCode guard plugin | `docker/base-image/opencode-guard/index.js` (trinity-enterprise#1382) | — |
-| OpenCode guard bridge | `docker/base-image/hooks/opencode-bridge.py` (trinity-enterprise#1382) | — |
-| OpenCode liveness | `docker/base-image/agent_server/services/opencode_runtime.py` (`GUARD_*`, `guard_files_state`, `guard_marker_state`) | — |
 | Runtime merge | `docker/base-image/hooks/write-runtime-config.py` | 1-83 |
 | CLI loader | `docker/base-image/agent_server/services/_runtime_config.py` | 1-33 |
 | CLI consumer (chat) | `docker/base-image/agent_server/services/claude_code.py` | 209-222 |

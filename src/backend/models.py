@@ -246,11 +246,21 @@ class AgentConfig(BaseModel):
     # Ephemeral "ghost" agent (trinity-enterprise#69): budgeted, volume-less,
     # hard-discarded at budget. Entitlement-gated at the creation path.
     ephemeral: Optional[EphemeralConfig] = None
+    # trinity-enterprise#1512: run limits to create the agent with (a manifest
+    # member's `run_limits:`, or the caller's). Field by field over the
+    # template's own `run_limits:`; None → the template's, else the default.
+    run_limits: Optional[Dict[str, int]] = None
 
     @field_validator("display_label")
     @classmethod
     def _normalize_display_label(cls, v: Optional[str]) -> Optional[str]:
         return normalize_display_label(v)
+
+    @field_validator("run_limits", mode="before")
+    @classmethod
+    def _validate_run_limits(cls, v):
+        from utils import run_limits
+        return run_limits.parse(v, "Agent")
 
 
 # ent#181/#1640 — the human-facing display label. Shared normalization + a
@@ -334,6 +344,10 @@ class AgentStatus(BaseModel):
     # answer. `pushes` (ent#704) is whether it auto-pushes; fork-to-own is
     # source_mode AND pushes, so the UI must never infer it from source_mode.
     git_mode: Optional[dict] = None
+    # trinity-enterprise#1512: on a create, each declared turn limit raised to
+    # the platform default — [{field, declared, applied}] (operator ruling
+    # 2026-12-05: a declaration never sets one below it). Create response only.
+    run_limits_raised: Optional[List[Dict[str, Any]]] = None
     # trinity-enterprise#1007: the create-time kind, read from the `trinity.kind`
     # label. None = unknown (created before the label, rebuilt by
     # recreate_missing_container, or the system agent) — never a default.
@@ -1381,6 +1395,9 @@ class SystemAgentConfig(BaseModel):
     # (never values). Parsed, validated and previewed; the platform prompts
     # for nothing — the agent reading the manifest asks for each missing one.
     credentials: Optional[List[str]] = None
+    # trinity-enterprise#1512: turns for a task, turns for a chat, time limit
+    # (`utils/run_limits.py` bounds). None → the platform default.
+    run_limits: Optional[Dict[str, int]] = None
 
 
 class SystemPermissions(BaseModel):
@@ -4675,8 +4692,7 @@ class SkillGateMapResponse(BaseModel):
     reach and whether the caller fills it. `hook` is the in-agent gate check's
     state (`ok`, `missing`, `not_root_owned`, `writable`, `unsupported_runtime`,
     `skipped` — Claude Code is not applying the managed hooks,
-    trinity-enterprise#1176 — `not_loaded` — an OpenCode turn's guard did not
-    load, trinity-enterprise#1382 — `predates` or `unknown`), read only on `?probe=true` by a person who may
+    trinity-enterprise#1176 — `predates` or `unknown`), read only on `?probe=true` by a person who may
     manage the agent's skills; null otherwise."""
     agent_name: str
     gates: List[SkillGateEntry]
@@ -5748,6 +5764,11 @@ class SkillsLibrarySourceStatus(BaseModel):
     layout_conflict: bool = False
     last_sync: Optional[str] = None
     last_sync_status: Optional[str] = None
+    # #5017: no commit has been synced for `ref` yet — the source was never
+    # synced (a fresh install's seed), or its checkout is from an earlier
+    # target (a retarget or the bundled-pin follow). `last_sync_status` then
+    # reads `pending` rather than `never` (`failed` is kept, with the flag).
+    sync_pending: bool = False
     commit_sha: Optional[str] = None
     skill_count: int = 0
     # `last_error` is deliberately NOT here (ent#334, found by /cso).
