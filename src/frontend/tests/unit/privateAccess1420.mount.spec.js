@@ -48,7 +48,8 @@ vi.mock('@/api', () => {
         return { invitation_url: INVITE }
       }
       const next = { ask: 'asked', check: 'proven', close: 'closing', reopen: 'reopening', 'stay-public': 'not_asked' }[step]
-      record = RECORD(next, step === 'check' ? { invitation: 'read', proof: { method: 'tailnet_address', at: 't' } } : {})
+      record = RECORD(next, { ...(record?.method ? { method: record.method } : {}),   // the gateway's answer keeps its method
+        ...(step === 'check' ? { invitation: 'read', proof: { method: 'tailnet_address', at: 't' } } : {}) })
       return record
     }
     if (url === '/api/onboarding/first-run') return { first_run: false, seeded_agents: [], own_agent_count: 1, brain_agent: null, core_agents: [] }
@@ -197,6 +198,36 @@ describe('the offer in the assistant (when the person asks to connect their own 
       .toContain('Private access is not offered on this instance right now')
   })
 
+  // trinity-enterprise#1510: the line the page tells the assistant is shown to the person as a note (its first
+  // sentence). That sentence is for the person; the narration meant for the model never shows.
+  it('asking shows the person a short note, never the narration meant for the assistant', async () => {
+    await asksForIt()
+    await button(offerCards()[0], 'private-access-ask').trigger('click')
+    await vi.runAllTimersAsync()
+    await flushPromises()
+    const notes = wrapper.findAll('[data-testid="assistant-note"]').map((n) => n.text())
+    expect(notes).toContain('Asked: make this instance private.')
+    expect(notes.join(' ')).not.toContain('The person asked')
+    expect(notes.join(' ')).not.toContain('walks them through')
+  })
+
+  // trinity-enterprise#1510: on the own-tailnet method the person opens a sign-in link, not an invitation, and the
+  // assistant says what it is told.
+  it.each([
+    ['own_tailnet', 'Tailscale sign-in link', 'invitation'],
+    [undefined, 'invitation', 'sign-in link'],
+  ])('the assistant is told what the person opens on the %s method', async (method, says, never) => {
+    record = { ...RECORD('not_asked'), ...(method ? { method } : {}) }
+    await asksForIt()
+    await button(offerCards()[0], 'private-access-ask').trigger('click')
+    await vi.runAllTimersAsync()
+    await flushPromises()
+    const told = calls.filter((c) => c.url.includes('/turn')).map((c) => c.body?.message || '').filter((m) => m.startsWith('Asked: make'))
+    expect(told).toHaveLength(1)
+    expect(told[0]).toContain(says)
+    expect(told[0]).not.toContain(never)
+  })
+
   it('the invitation never enters the conversation or anything kept', async () => {
     await asksForIt()
     await button(offerCards()[0], 'private-access-ask').trigger('click')
@@ -306,7 +337,7 @@ describe('the steps, read from the record', () => {
     await button(w, 'private-access-show-invitation').trigger('click')
     await flushPromises()
     expect(w.get('[data-testid="private-access-invitation"] a').text()).toBe('Open the Tailscale sign-in')
-    expect(w.text()).toContain('It works for 30 minutes.')
+    expect(w.text()).toContain('It works for 30 minutes from now.')   // ent#1548: the clock starts when shown
     expect(w.find('[data-testid="private-access-tailnet-address"]').exists()).toBe(false)
 
     const before = reads()
@@ -595,6 +626,88 @@ describe('after a failed join the old link is gone and a new one can be asked fo
     w.unmount()
   })
 
+  // trinity-enterprise#1510: the login ended before the person signed in. Tailscale's words come with it, and
+  // that must not read as "You signed in" (the `said` of a serve failure).
+  it('a login tailscale stopped waiting on says so, with what it said, and never that the person signed in', async () => {
+    record = own('invited', { state: 'join_failed', reason: 'tailscale stopped waiting for the sign-in',
+      said: 'backend error: the IPN bus closed', at: '2026-11-28T10:05:00Z' })
+    const w = await flow()
+    const text = w.get('[data-testid="private-access-step-invitation"]').text()
+    expect(text).toContain('The sign-in did not finish: Tailscale on this instance stopped waiting for it. You can ask for a new sign-in link.')
+    expect(text).not.toContain('You signed in')
+    expect(text).not.toContain('not used in time')
+    expect(w.get('[data-testid="private-access-tailscale-said"]').text()).toContain('backend error: the IPN bus closed')
+    w.unmount()
+  })
+
+  // trinity-enterprise#1510: signed in at the window's end, and tailscale never ran on the new profile in the
+  // grace. Serving never ran, so the `said` it carries (the login command's text) must not read as a serve failure.
+  it('a sign-in that went through but never started says so, and never that serving failed', async () => {
+    record = own('invited', { state: 'join_failed', reason: 'the sign-in went through but tailscale did not start on the new tailnet in time',
+      said: 'To authenticate, visit:\n\n\thttps://login.tailscale.com/a/abc123', at: '2026-11-28T10:05:00Z' })
+    const w = await flow()
+    const text = w.get('[data-testid="private-access-step-invitation"]').text()
+    expect(text).toContain('You signed in, but Tailscale on this instance did not start on your tailnet in time. You can ask for a new sign-in link.')
+    expect(text).not.toContain('could not serve')
+    expect(text).not.toContain('did not finish')
+    w.unmount()
+  })
+
+  it('a host that went back to its starting tailnet while the link waited says so', async () => {
+    record = own('invited', { state: 'join_failed', reason: 'the host went back to its starting tailnet while the link waited',
+      said: '', at: '2026-11-28T10:05:00Z' })
+    const w = await flow()
+    const text = w.get('[data-testid="private-access-step-invitation"]').text()
+    expect(text).toContain('The sign-in did not finish: this instance went back to its own network while the link waited. You can ask for a new sign-in link.')
+    expect(text).not.toContain('You signed in')
+    w.unmount()
+  })
+
+  // trinity-enterprise#1510 (walk of 2026-12-06): the person signed in with an account on the network the instance
+  // already starts on. Tailscale said "Success.", so it is neither "went back" nor a serve failure.
+  it('a sign-in to the network the instance was already on says so, and asks for their own account', async () => {
+    record = own('invited', { state: 'join_failed',
+      reason: 'you signed in to the network this instance was already on; sign in with your own Tailscale account',
+      said: 'To authenticate, visit:\n\n\thttps://login.tailscale.com/a/abc123\n\nSuccess.', tags_lost: 'tag:pool',
+      at: '2026-11-28T10:05:00Z' })
+    const w = await flow()
+    const text = w.get('[data-testid="private-access-step-invitation"]').text()
+    expect(text).toContain('You signed in to the network this instance was already on. Sign in with your own Tailscale account: ask for a new sign-in link.')
+    expect(text).not.toContain('went back')
+    expect(text).not.toContain('could not serve')
+    expect(button(w, 'private-access-ask-again').exists()).toBe(true)
+    w.unmount()
+  })
+
+  // trinity-enterprise#1510 (walk of 2026-12-06): the link was opened and the host still waits on it. A page that
+  // does not hold the link (a reload, the other surface) used to offer "Show my Tailscale sign-in link" again.
+  it('a waiting link already opened reads as a sign-in in progress, never as a link to show', async () => {
+    record = own('invited', { state: 'waiting', expires_at: '2999-01-01T00:00:00Z', at: '2026-11-28T10:05:00Z' }, { invitation: 'read' })
+    const w = await flow()
+    const step = w.get('[data-testid="private-access-step-invitation"]')
+    expect(step.text()).toContain('Signing in: finish it on the Tailscale page you opened. This updates by itself once you have signed in.')
+    expect(w.find('[data-testid="private-access-show-invitation"]').exists()).toBe(false)
+    expect(w.find('[data-testid="private-access-ask-again"]').exists()).toBe(false)
+    expect(w.find('[data-testid="private-access-signin-in-progress"]').exists()).toBe(true)
+    expect(step.text()).not.toContain('Show my Tailscale sign-in link')
+    // The way out stays: the public address.
+    expect(w.find('[data-testid="private-access-stay-public-button"]').exists()).toBe(true)
+    w.unmount()
+  })
+
+  it('a page that still holds the opened link keeps it to open again', async () => {
+    record = own('invited', { state: 'waiting', expires_at: '2999-01-01T00:00:00Z' }, { invitation: 'ready' })
+    const w = await flow()
+    await button(w, 'private-access-show-invitation').trigger('click')
+    await flushPromises()
+    record = { ...record, invitation: 'read' }
+    await usePrivateAccessStore().load()
+    await flushPromises()
+    expect(w.find('[data-testid="private-access-invitation"]').exists()).toBe(true)
+    expect(w.find('[data-testid="private-access-show-invitation"]').exists()).toBe(false)
+    w.unmount()
+  })
+
   it('a host-side error is not called a sign-in', async () => {
     record = own('invited', { state: 'error', reason: 'could not switch back to the starting tailnet', at: '2026-11-28T10:05:00Z' })
     const w = await flow()
@@ -602,6 +715,103 @@ describe('after a failed join the old link is gone and a new one can be asked fo
     expect(text).not.toContain('sign-in did not finish')
     expect(text).toContain('Connecting did not work: could not switch back to the starting tailnet.')
     expect(button(w, 'private-access-ask-again').exists()).toBe(true)
+    w.unmount()
+  })
+})
+
+// trinity-enterprise#1548 (first walk as a brand-new Tailscale user, 2026-12-07): what the person needs is said
+// before any link is issued, from the gateway's one source (`prepare`); the missing setting is a button; a host that
+// waits for HTTPS certificates on the person's network asks for no new sign-in; the link's clock starts when shown.
+describe('what a person needs, in order, and the steps a new Tailscale user meets (ent#1548)', () => {
+  const PREPARE = [
+    { key: 'account', title: 'A Tailscale account of your own', how: 'It is free. Sign up with a personal login.', link: 'https://login.tailscale.com/start', link_label: 'Create a Tailscale account' },
+    { key: 'device', title: 'Tailscale on this computer, signed in with that same login', how: 'Install it and sign in.', link: 'https://tailscale.com/download', link_label: 'Get Tailscale' },
+    { key: 'https', title: 'HTTPS certificates switched on for that network', how: 'Open DNS, Enable HTTPS.', link: 'https://console.tailscale.com/admin/dns', link_label: 'Open DNS in the admin console' },
+  ]
+  const FIX = 'https://login.tailscale.com/f/serve?node=nAbC123'
+  const own = (state, sw, extra = {}) => RECORD(state, { method: 'own_tailnet', switch: sw, prepare: PREPARE, ...extra })
+  const flow = async () => {
+    const w = mount(PrivateAccessFlow, { attachTo: document.body })
+    await flushPromises()
+    return w
+  }
+
+  it('before anything is asked, the card lists each step with how and a direct link, then when the clock starts', async () => {
+    record = own('not_asked', null)
+    const w = await flow()
+    const list = w.get('[data-testid="private-access-prepare"]')
+    for (const p of PREPARE) {
+      const item = list.get(`[data-testid="private-access-prepare-${p.key}"]`)
+      expect(item.text()).toContain(p.title)
+      expect(item.text()).toContain(p.how)
+      const a = item.get('a')
+      expect(a.attributes('href')).toBe(p.link)
+      expect(a.text()).toBe(p.link_label)
+      expect(a.attributes('target')).toBe('_blank')
+    }
+    expect(w.get('[data-testid="private-access-prepare-then"]').text()).toContain('30 minutes from when it is shown')
+    expect(button(w, 'private-access-ask').exists()).toBe(true)
+    expect(calls.filter((c) => c.method === 'post')).toHaveLength(0)
+    w.unmount()
+  })
+
+  it('a record without steps (an older gateway) shows no list, and a step linking anywhere but https is left out', async () => {
+    record = own('not_asked', null, { prepare: [{ ...PREPARE[0], link: 'javascript:alert(1)' }] })
+    const w = await flow()
+    expect(w.find('[data-testid="private-access-prepare"]').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('a link waiting to be shown says its 30 minutes start when it is shown', async () => {
+    record = own('invited', { state: 'waiting', expires_at: '2999-01-01T00:00:00Z' }, { invitation: 'ready' })
+    const w = await flow()
+    expect(w.get('[data-testid="private-access-link-clock"]').text()).toBe('The link works for 30 minutes from when it is shown.')
+    await button(w, 'private-access-show-invitation').trigger('click')
+    await flushPromises()
+    expect(w.get('[data-testid="private-access-invitation"]').text()).toContain('30 minutes from now')
+    w.unmount()
+  })
+
+  it('signed in with HTTPS certificates off: a button to the setting, no new sign-in asked for, and the page keeps reading', async () => {
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+    record = own('invited', { state: 'needs_https', fix: 'https_certificates', fix_url: FIX, expires_at: '2999-01-01T00:00:00Z',
+      at: '2026-11-28T10:05:00Z' })
+    const w = await flow()
+    const step = w.get('[data-testid="private-access-step-invitation"]')
+    expect(step.text()).toContain('You do not sign in again')
+    expect(button(w, 'private-access-ask-again').exists()).toBe(false)
+    expect(button(w, 'private-access-show-invitation').exists()).toBe(false)
+    const fix = button(w, 'private-access-fix')
+    expect(fix.element.tagName).toBe('BUTTON')
+    expect(fix.text()).toBe('Switch on HTTPS certificates')
+    await fix.trigger('click')
+    expect(open).toHaveBeenCalledWith(FIX, '_blank', 'noopener,noreferrer')
+    const before = reads()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(reads()).toBeGreaterThan(before)
+    open.mockRestore()
+    w.unmount()
+  })
+
+  it('the wait for HTTPS ran out: the setting is still a button, beside a new link to ask for', async () => {
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+    record = own('invited', { state: 'join_failed', reason: 'this tailnet does not allow HTTPS certificates', fix: 'https_certificates',
+      fix_url: FIX, said: `Serve is not enabled on your tailnet.\nTo enable, visit:\n\n  ${FIX}`, at: '2026-11-28T10:05:00Z' })
+    const w = await flow()
+    await button(w, 'private-access-fix').trigger('click')
+    expect(open).toHaveBeenCalledWith(FIX, '_blank', 'noopener,noreferrer')
+    expect(button(w, 'private-access-ask-again').exists()).toBe(true)
+    open.mockRestore()
+    w.unmount()
+  })
+
+  it('no link from Tailscale: the button opens the DNS page from the steps', async () => {
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+    record = own('invited', { state: 'needs_https', fix: 'https_certificates', fix_url: null, expires_at: '2999-01-01T00:00:00Z' })
+    const w = await flow()
+    await button(w, 'private-access-fix').trigger('click')
+    expect(open).toHaveBeenCalledWith('https://console.tailscale.com/admin/dns', '_blank', 'noopener,noreferrer')
+    open.mockRestore()
     w.unmount()
   })
 })

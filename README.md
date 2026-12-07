@@ -44,6 +44,8 @@ Apache 2.0 &middot; independently pentested, UnderDefense Grade A &middot; we ru
 > - **Direct voice calls**, systems that reconcile to their manifest, and one `trinity update` command
 > - **closed to the network by default** - external MCP access and agent SSH stay on the host until an admin opens them
 >
+> **Latest patch: 1.0.6** (2026-12-05, [release notes](docs/releases/1.0.6.md)) - 1.0.5 plus security fixes; upgrading is recommended.
+>
 > [What's new →](https://docs.ability.ai/whats-new) · [Release notes →](docs/releases/1.0.5.md) · Previous: [v1.0.0](docs/releases/1.0.0.md)
 
 ## See it move
