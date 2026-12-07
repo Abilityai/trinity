@@ -58,9 +58,11 @@ def plain_text(value: str, *, max_chars: int) -> str:
 
 def _limit(value: Any) -> int:
     low, high = LIMIT_RANGE
+    if isinstance(value, bool):  # a bool is an int in Python; it is not a count
+        return 5
     try:
         number = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # OverflowError: infinity
         return 5
     return max(low, min(high, number))
 
@@ -68,13 +70,13 @@ def _limit(value: Any) -> int:
 def normalise_tool_request(body: bytes) -> bytes:
     """The request body the hook is sent, rebuilt from scratch.
 
-    Only a JSON object with a text `query` is a search request. Every other
+    Only a JSON object with a text `query` (not empty once cleaned) is a search request. Every other
     top-level text field is cleaned the same way; numbers, booleans and null
     pass; nested values are dropped, because nothing can be said about what a
     hook does with them. Raises `InvalidToolRequest` otherwise."""
     try:
         payload = json.loads(body) if body else None
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, RecursionError):  # RecursionError: nested too deep
         raise InvalidToolRequest("The search request must be a JSON object.") from None
     if not isinstance(payload, dict):
         raise InvalidToolRequest("The search request must be a JSON object.")
@@ -83,6 +85,8 @@ def normalise_tool_request(body: bytes) -> bytes:
         raise InvalidToolRequest('The search request needs a text "query".')
 
     clean: Dict[str, Any] = {"query": plain_text(query, max_chars=MAX_QUERY_CHARS)}
+    if not clean["query"]:
+        raise InvalidToolRequest('The search request needs a text "query".')
     for key, value in payload.items():
         if key == "query" or len(clean) >= MAX_FIELDS:
             continue

@@ -217,8 +217,8 @@ async def post_brain_orb_tool(agent_name: AuthorizedAgentByName, request: Reques
     body = await request.body()
     if len(body) > _MAX_TOOL_BODY:
         raise HTTPException(status_code=413, detail="Request too large")
-    # This is the one hook reachable at read tier, and the hook is the agent
-    # repository's own script: it is sent plain search text, never the raw body.
+    # This is the one read-tier hook that takes request input, and the hook is
+    # the agent repository's own script: it is sent plain search text, never the raw body.
     try:
         body = brain_orb_query.normalise_tool_request(body)
     except brain_orb_query.InvalidToolRequest as exc:

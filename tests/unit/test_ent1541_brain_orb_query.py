@@ -41,7 +41,11 @@ def _sent(body) -> dict:
     ("nul\x00byte\x1b[31m", "nul byte [31m"),
     ("--json", "json"),
     ("- -- — --limit 99", "limit 99"),
-    ("zero​width‮", "zero width"),
+    ("zero\u200bwidth\u202e", "zero width"),
+    ("$--json", "json"),             # the dash is stripped AFTER the cleaning
+    ("a\ud800b", "a b"),            # Cs: a lone surrogate
+    ("a\ue000b", "a b"),            # Co: private use
+    ("a\u0378b", "a b"),            # Cn: unassigned
     ("café über 日本語", "café über 日本語"),
     ("a-b - c", "a-b - c"),          # only a LEADING dash is an option
     ("C++ (notes) [draft] #tag @me 50% a/b a=b", "C++ (notes) [draft] #tag @me 50% a/b a=b"),
@@ -50,10 +54,15 @@ def test_text_is_reduced_to_plain_search_text(raw, clean):
     assert q.plain_text(raw, max_chars=q.MAX_QUERY_CHARS) == clean
 
 
-@pytest.mark.parametrize("ch", ["'", '"', "`", "\\", "$", "\n", "\r", "\x00", "\x1b", " ", " "])
+@pytest.mark.parametrize("ch", ["'", '"', "`", "\\", "$", "\n", "\r", "\x00", "\x1b", "\u2028", "\u2029",
+                                "\u200b", "\u202e", "\ud800", "\ue000", "\u0378"])
 def test_no_quote_escape_or_control_character_survives(ch):
     out = q.plain_text(f"a{ch}b{ch}", max_chars=q.MAX_QUERY_CHARS)
     assert ch not in out
+
+
+def test_the_caps_are_the_documented_ones():
+    assert (q.MAX_QUERY_CHARS, q.MAX_FIELD_CHARS, q.MAX_FIELDS, q.LIMIT_RANGE) == (512, 256, 16, (1, 50))
 
 
 def test_text_is_cut_at_the_cap():
@@ -70,8 +79,28 @@ def test_a_plain_request_passes_through_unchanged():
 
 @pytest.mark.parametrize("body", [b"", b"not json", b"[]", b'"text"', b"42", b"null", b"\xff\xfe",
                                   b'{"limit": 5}', b'{"query": 5}', b'{"query": null}',
-                                  b'{"query": ["a"]}', b'{"query": {"a": 1}}'])
+                                  b'{"query": ["a"]}', b'{"query": {"a": 1}}',
+                                  b'{"query": ""}', b'{"query": "  \\n "}', b'{"query": "--"}', b'{"query": "$`"}',
+                                  pytest.param(b"[" * 5000 + b"]" * 5000, id="nested-past-the-parser")])
 def test_anything_that_is_not_a_search_request_is_refused(body):
+    with pytest.raises(q.InvalidToolRequest):
+        q.normalise_tool_request(body)
+
+
+def test_a_body_the_parser_gives_up_on_is_refused_not_an_error(monkeypatch):
+    """How deep is too deep depends on the interpreter and its stack, so the
+    parser's refusal is forced here; the depth rows above cover what this
+    machine's parser does on its own."""
+    def too_deep(_):
+        raise RecursionError("maximum recursion depth exceeded")
+    monkeypatch.setattr(q.json, "loads", too_deep)
+    with pytest.raises(q.InvalidToolRequest):
+        q.normalise_tool_request(b'{"query": "x"}')
+
+
+@pytest.mark.parametrize("body", [b"[" * 16000, b"[" * 8000 + b"]" * 8000, b'{"a":' * 2500 + b"1" + b"}" * 2500], ids=["open-only", "arrays", "objects"])
+def test_deeply_nested_bodies_under_the_size_cap_are_refused(body):
+    assert len(body) <= 16 * 1024
     with pytest.raises(q.InvalidToolRequest):
         q.normalise_tool_request(body)
 
@@ -88,9 +117,27 @@ def test_nested_values_and_odd_keys_are_dropped():
 
 
 @pytest.mark.parametrize("given,sent", [(5, 5), (0, 1), (-3, 1), (10**9, 50), ("7", 7), ("x'", 5),
-                                         (None, 5), ([1], 5), (2.9, 2), (True, 1)])
+                                         (None, 5), ([1], 5), (2.9, 2), (True, 5), (False, 5)])
 def test_limit_is_a_small_whole_number(given, sent):
     assert _sent({"query": "x", "limit": given})["limit"] == sent
+
+
+@pytest.mark.parametrize("literal", [b"1e999", b"-1e999", b"Infinity", b"-Infinity", b"NaN"])
+def test_a_limit_that_is_not_a_finite_number_falls_back(literal):
+    out = json.loads(q.normalise_tool_request(b'{"query": "x", "limit": ' + literal + b"}"))
+    assert out == {"query": "x", "limit": 5}
+
+
+def test_a_lone_surrogate_in_the_body_is_cleaned_and_the_result_still_encodes():
+    assert json.loads(q.normalise_tool_request(b'{"query": "a\\ud800b"}')) == {"query": "a b"}
+
+
+def test_a_value_nested_deep_under_another_key_is_dropped_or_refused_never_an_error():
+    body = b'{"query": "x", "a": ' + b"[" * 5000 + b"]" * 5000 + b"}"
+    try:
+        assert json.loads(q.normalise_tool_request(body)) == {"query": "x"}
+    except q.InvalidToolRequest:
+        pass  # a parser that gives up on the depth: refused, which is as good
 
 
 def test_non_finite_numbers_are_dropped():
@@ -111,7 +158,7 @@ def test_the_field_count_is_bounded():
 
 MISTAKES = {
     "python -c, single-quoted inside a shell double-quote":
-        """QUERY="$1"; python3 -c "import urllib.parse; print(urllib.parse.quote('$QUERY'))" """,
+        """QUERY="$1"; python3 -c "print(len('$QUERY'))" """,
     "python -c, double-quoted inside a shell single-quote splice":
         """QUERY="$1"; python3 -c 'print("'"$QUERY"'")' """,
     "sh -c, double-quoted":
@@ -194,7 +241,17 @@ def test_the_route_forwards_the_rebuilt_body_not_the_raw_one(route):
     assert b"'" not in call.kwargs["content"]
 
 
-@pytest.mark.parametrize("body", [b"not json", b"[]", b'{"limit": 1}', b'{"query": 7}'])
+@pytest.mark.parametrize("literal", [b"1e999", b"Infinity"])
+def test_the_route_answers_a_non_finite_limit_with_a_search_not_an_error(route, literal):
+    r = route.client.post(URL, content=b'{"query": "x", "limit": ' + literal + b"}",
+                          headers={"Content-Type": "application/json"})
+    assert r.status_code == 200
+    (call,) = route.sent.await_args_list
+    assert json.loads(call.kwargs["content"]) == {"query": "x", "limit": 5}
+
+
+@pytest.mark.parametrize("body", [b"not json", b"[]", b'{"limit": 1}', b'{"query": 7}', b'{"query": "--"}',
+                                  pytest.param(b"[" * 5000 + b"]" * 5000, id="nested-past-the-parser")])
 def test_the_route_refuses_what_is_not_a_search_request_before_the_agent_is_called(route, body):
     r = route.client.post(URL, content=body, headers={"Content-Type": "application/json"})
     assert r.status_code == 400
