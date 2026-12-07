@@ -130,6 +130,14 @@ USAGE_LIMIT_FAILURE = "The agent reached its usage limit, so it couldn't finish 
 TIMEOUT_FAILURE = "The agent ran out of time before it finished this."
 CANCELLED_FAILURE = "This was stopped before it finished."
 GENERIC_FAILURE = "The agent couldn't finish this."
+# trinity-enterprise#1512: the agent's turn-limit answer, said to a person with
+# the one step that helps. No number (the auth classifier matches 401/403 as
+# substrings) and no field name.
+TURN_LIMIT_FAILURE = (
+    "The agent used every turn it is allowed and stopped before it finished. To let it "
+    "finish, raise its turn limit in the agent's settings (or ask its owner to), or "
+    "split the work into smaller tasks."
+)
 
 TIMEOUT_RE = re.compile(r"timed?\s*-?\s*out|timeout", re.IGNORECASE)
 # The subscription walk trail (`subscription_auto_switch` `trail_text`: " Tried:
@@ -139,6 +147,16 @@ TIMEOUT_RE = re.compile(r"timed?\s*-?\s*out|timeout", re.IGNORECASE)
 # exceeded", "403") is not the agent running out of usage, and a misread only
 # costs the generic sentence.
 _USAGE_LIMIT_RE = re.compile(r" Tried: [^;]+;")
+
+
+def _is_turn_limit_stop(raw: str) -> bool:
+    """The agent's turn-limit answer, bare or behind the pull sink's
+    `[max_turns]` prefix (trinity-enterprise#1512)."""
+    from services.failure_classifier import is_turn_limit
+    text = raw.lstrip()
+    if text.lower().startswith("[max_turns]"):
+        return True
+    return is_turn_limit(text)
 
 
 def person_safe_failure(status: str, error: Optional[str]) -> str:
@@ -153,6 +171,8 @@ def person_safe_failure(status: str, error: Optional[str]) -> str:
     raw = error or ""
     if _USAGE_LIMIT_RE.search(raw):  # before the refusal pass-through: it would carry the trail
         return USAGE_LIMIT_FAILURE
+    if _is_turn_limit_stop(raw):  # trinity-enterprise#1512
+        return TURN_LIMIT_FAILURE
     try:
         from services import public_chat_service
         from services.task_execution_service import _split_error_code

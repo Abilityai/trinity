@@ -94,7 +94,7 @@ def monitoring_service(monkeypatch):
             agent_name=name, reachable=False, latency_ms=0.0, checked_at=now
         )
 
-    async def fake_business(name, _timeout):
+    async def fake_business(name, _timeout, stuck_threshold_s=1800):
         return BusinessHealthCheck(agent_name=name, status="unknown", checked_at=now)
 
     def fake_docker_check(name):

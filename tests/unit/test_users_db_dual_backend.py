@@ -6,10 +6,10 @@ SQLite and PostgreSQL from one codebase. The same ``UserOperations`` CRUD
 suite is parametrized over both engines:
 
   * SQLite — always runs (ephemeral file, zero-config).
-  * PostgreSQL — runs only when a server is reachable via ``TEST_POSTGRES_URL``
-    (or ``postgresql://trinity:trinity@localhost:5432/trinity`` if a local
-    postgres is up); otherwise that parametrization is skipped, so the suite
-    stays green in environments without postgres.
+  * PostgreSQL — runs only when ``TEST_POSTGRES_URL`` names a test database
+    (its name must mark it for tests, see ``tests/pg_test_target.py``); unset,
+    that parametrization is skipped, so the suite stays green in environments
+    without postgres. A named database that cannot be reached fails the module.
 
 Tables are created with ``metadata.create_all`` from ``db/tables.py`` — the
 dialect-agnostic schema registry that emits AUTOINCREMENT on SQLite and SERIAL
@@ -19,7 +19,6 @@ on PostgreSQL.
 from __future__ import annotations
 
 import importlib.util
-import os
 import sys
 import types
 from pathlib import Path
@@ -51,9 +50,11 @@ pytestmark = pytest.mark.unit
 # sqlalchemy is a hard dep of the migrated module; skip cleanly if absent.
 sqlalchemy = pytest.importorskip("sqlalchemy")
 
-DEFAULT_PG_URL = os.getenv(
-    "TEST_POSTGRES_URL", "postgresql://trinity:trinity@localhost:5432/trinity"
-)
+from pg_test_target import postgres_test_url, probe_postgres, skip_reason  # noqa: E402
+
+# abilityai/trinity-enterprise#1130: no default URL. Unset -> the postgres leg is
+# skipped without connecting; a database not marked for tests refuses the run.
+PG_URL = postgres_test_url("TEST_POSTGRES_URL")
 
 # Synthetic package: load engine/tables/users from db/ WITHOUT importing the
 # real `db` package (db/__init__.py pulls heavy modules — pytz, etc.). A unique
@@ -87,34 +88,20 @@ def _load_pilot(monkeypatch):
     return engine_mod, tables_mod, users_mod
 
 
-def _pg_reachable(url: str) -> bool:
-    try:
-        from sqlalchemy import create_engine, text
-
-        engine = create_engine(url)
-        with engine.connect() as conn:
-            conn.execute(text("SELECT 1"))
-        engine.dispose()
-        return True
-    except Exception:
-        return False
-
-
 def _backend_params():
     params = [pytest.param("sqlite", id="sqlite")]
-    if _pg_reachable(DEFAULT_PG_URL):
-        params.append(pytest.param("postgres", id="postgres"))
-    else:
+    if PG_URL is None:
         params.append(
             pytest.param(
                 "postgres",
                 id="postgres",
-                marks=pytest.mark.skip(
-                    reason=f"no PostgreSQL reachable at {DEFAULT_PG_URL} "
-                    "(set TEST_POSTGRES_URL to run the postgres leg)"
-                ),
+                marks=pytest.mark.skip(reason=skip_reason("TEST_POSTGRES_URL")),
             )
         )
+    else:
+        # Named, so a server that is down fails the module instead of skipping.
+        probe_postgres(PG_URL, "TEST_POSTGRES_URL")
+        params.append(pytest.param("postgres", id="postgres"))
     return params
 
 
@@ -127,7 +114,7 @@ def user_ops(request, tmp_path, monkeypatch):
         db_file = tmp_path / "trinity.db"
         monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file}")
     else:
-        monkeypatch.setenv("DATABASE_URL", DEFAULT_PG_URL)
+        monkeypatch.setenv("DATABASE_URL", PG_URL)
 
     engine_mod, tables_mod, users_mod = _load_pilot(monkeypatch)
     engine = engine_mod.get_engine()  # cached per-URL → fresh for this backend

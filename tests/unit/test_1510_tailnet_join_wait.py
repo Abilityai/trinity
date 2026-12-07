@@ -39,13 +39,15 @@ LINK = "https://login.tailscale.com/a/abc123"
 # A tailscale that waits. State in $TS: `current` (the profile id, empty while on login's new empty profile),
 # `profiles` ("id tailnet" per line, saved profiles only), `authurl` (tailscaled's pending link), `signed-in`
 # (the person used the link), `backend` (a BackendState tailscaled reports, without a link, after the CLI ended
-# with AFTER_CLI_STATE set; the link itself still works). CLI_ENDS_S: the login CLI ends that many seconds after printing the link, with
+# with AFTER_CLI_STATE set; the link itself still works). STARTING_S: once the person signs in, the new profile is
+# saved at once but tailscaled says Starting for that many seconds before Running. CLI_ENDS_S: the login CLI ends that many seconds after printing the link, with
 # an error, as it ended on the pool host; tailscaled keeps waiting unless LINK_DIES=1.
 _FAKE = r'''#!/bin/bash
 echo "$(date +%s.%N) tailscale $*" >> "$TS/calls"
 # tailscaled finishes a login when the person uses the link, whether or not a CLI still watches it.
 if [ -f "$TS/signed-in" ] && [ -z "$(cat "$TS/current")" ] && [ -f "$TS/authurl" ]; then
   echo "new owner" >> "$TS/profiles"; echo new > "$TS/current"; rm -f "$TS/authurl" "$TS/backend"
+  [ -n "${STARTING_S:-}" ] && awk -v n="$(date +%s.%N)" -v d="$STARTING_S" 'BEGIN{printf "%.3f\n", n+d}' > "$TS/starting-until"
 fi
 cur=$(cat "$TS/current")
 case "$1" in
@@ -59,6 +61,8 @@ case "$1" in
       printf '{"BackendState":"%s","AuthURL":"","Self":{"DNSName":""}}\n' "$(cat "$TS/backend")"
     elif [ -z "$cur" ]; then
       printf '{"BackendState":"NeedsLogin","AuthURL":"%s","Self":{"DNSName":""}}\n' "$(cat "$TS/authurl" 2>/dev/null)"
+    elif [ "$cur" = new ] && [ -f "$TS/starting-until" ] && awk -v u="$(cat "$TS/starting-until")" -v n="$(date +%s.%N)" 'BEGIN{exit !(n<u)}'; then
+      printf '{"BackendState":"Starting","AuthURL":"","Self":{"DNSName":""}}\n'
     else
       net=$(awk -v c="$cur" '$1==c {print $2}' "$TS/profiles")
       printf '{"BackendState":"Running","Self":{"DNSName":"trinity-ss-test.%s.ts.net."},"CurrentTailnet":{"Name":"%s"}}\n' "$net" "$net"
@@ -70,7 +74,10 @@ case "$1" in
     start=$(date +%s.%N)
     while :; do
       if [ -f "$TS/signed-in" ]; then
-        if [ -f "$TS/authurl" ]; then echo "new owner" >> "$TS/profiles"; echo new > "$TS/current"; rm -f "$TS/authurl"; fi
+        if [ -f "$TS/authurl" ]; then
+          echo "new owner" >> "$TS/profiles"; echo new > "$TS/current"; rm -f "$TS/authurl"
+          [ -n "${STARTING_S:-}" ] && awk -v n="$(date +%s.%N)" -v d="$STARTING_S" 'BEGIN{printf "%.3f\n", n+d}' > "$TS/starting-until"
+        fi
         echo "Success." >&2; exit 0
       fi
       if [ -n "${CLI_ENDS_S:-}" ] && awk -v s="$start" -v n="$(date +%s.%N)" -v l="$CLI_ENDS_S" 'BEGIN{exit !(n-s>=l)}'; then
@@ -293,3 +300,89 @@ def test_leave_while_the_link_waits_still_ends_it(host_of):
     h.finish()
     assert s["state"] == "left"
     assert (h.ts / "current").read_text().strip() == "ours"
+
+
+# --- the last seconds of the window (validation -z0AX56ddQk1BewQvVcUzw, finding 1) ---
+
+def test_a_sign_in_in_the_last_seconds_of_the_window_joins(host_of):
+    """The person signs in just before the window ends; tailscaled has saved the new profile but is still
+    Starting when the deadline passes. That sign-in is not dropped: the host gives it a short grace."""
+    h = host_of(TAILNET_LOGIN_WAIT_S=4, CLI_ENDS_S=1, STARTING_S=2, TAILNET_SIGNIN_GRACE_S=10)
+    t0 = time.monotonic()
+    _walk_to_link(h)
+    while time.monotonic() - t0 < 3.4:
+        time.sleep(0.05)
+    h.sign_in()                # ~0.6 s left; Running only ~1.4 s after the deadline
+    s = h.poll_until(lambda s: s["state"] != "waiting", 20)
+    err = h.finish()
+    assert s["state"] == "joined", (s, err)   # before: join_failed, "the login link was not used in time"
+    assert "tailscaled Starting" in err, err
+
+
+def test_a_saved_profile_that_never_runs_in_the_grace_gets_its_own_reason(host_of):
+    """Saved but still not Running when the grace ends: the host goes home, and the reason says the sign-in
+    happened, not that the link went unused."""
+    h = host_of(TAILNET_LOGIN_WAIT_S=4, CLI_ENDS_S=1, STARTING_S=60, TAILNET_SIGNIN_GRACE_S=2)
+    t0 = time.monotonic()
+    _walk_to_link(h)
+    while time.monotonic() - t0 < 3.4:
+        time.sleep(0.05)
+    h.sign_in()
+    s = h.poll_until(lambda s: s["state"] != "waiting", 20)
+    h.finish()
+    assert time.monotonic() - t0 >= 4 + 2
+    assert s["state"] == "join_failed", s
+    assert s["reason"] == "the sign-in went through but tailscale did not start on the new tailnet in time", s
+    assert (h.ts / "current").read_text().strip() == "ours"
+
+
+def test_no_grace_without_a_saved_profile(host_of):
+    """An unused link ends at the deadline, as before: the grace is only for a sign-in tailscaled has saved."""
+    h = host_of(TAILNET_LOGIN_WAIT_S=3, TAILNET_SIGNIN_GRACE_S=30)
+    t0 = time.monotonic()
+    _walk_to_link(h)
+    s = h.poll_until(lambda s: s["state"] != "waiting", 20)
+    h.finish()
+    assert s["reason"] == "the login link was not used in time", s
+    assert time.monotonic() - t0 < 3 + 10
+
+
+def test_the_whole_join_still_fits_under_the_units_timeout():
+    """Pin: the unit kills the script at TimeoutStartSec, so link + window + grace + serve, at their defaults,
+    must end before it. Read from the script and the unit start.sh writes: those two are the live consumers."""
+    import re
+    src = (_DEPLOY / "tailnet-switch.sh").read_text()
+
+    def default(var):
+        return int(re.search(r"\$\{" + var + r":-(\d+)\}", src).group(1))
+
+    unit = (_DEPLOY / "start.sh").read_text()
+    timeout_s = int(re.search(r"TimeoutStartSec=(\d+)min", unit).group(1)) * 60
+    link_s = int(re.search(r"for _ in \$\(seq 1 (\d+)\)", src).group(1))
+    grace = default("TAILNET_SIGNIN_GRACE_S")
+    assert 0 < grace
+    window = default("TAILNET_LOGIN_WAIT_S")
+    # ent#1548: a `shown` at the window's end gives the link a second window, and HTTPS certificates switched on
+    # afterwards get a third, with a second serve; the netmap wait on the way home is the last piece.
+    worst = (link_s + 2 * window + grace + default("TAILNET_NETMAP_WAIT_S") + default("TAILNET_SERVE_WAIT_S")
+             + window + default("TAILNET_SERVE_WAIT_S"))
+    assert worst + 60 < timeout_s, (worst, timeout_s)
+
+
+# --- the journal line (validation -z0AX56ddQk1BewQvVcUzw, finding 2) ---
+
+def test_the_journal_says_a_link_pending_without_printing_the_link_again(host_of):
+    """Each change in tailscaled's state is one readable journal line: "a link pending," then the CLI, never the
+    link glued on after it (it is in state.json for the panel, and the journal need not repeat it)."""
+    h = host_of(TAILNET_LOGIN_WAIT_S=60)
+    _walk_to_link(h)
+    time.sleep(0.6)
+    h.sign_in()
+    s = h.poll_until(lambda s: s["state"] != "waiting", 15)
+    err = h.finish()
+    assert s["state"] == "joined", (s, err)
+    lines = [l for l in err.splitlines() if "join: tailscaled " in l]
+    pending = [l for l in lines if "NeedsLogin" in l]
+    assert pending and all(", a link pending, login CLI running," in l for l in pending), lines
+    assert any(", no link pending, login CLI" in l for l in lines), lines
+    assert all(LINK not in l and "login.tailscale.com" not in l for l in lines), lines
