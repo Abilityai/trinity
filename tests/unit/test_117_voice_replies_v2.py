@@ -317,3 +317,12 @@ async def test_service_replay_returns_snapshot_without_resend():
     assert res.delivered is True
     # A replay must NOT re-resolve credentials / re-send.
     tok.assert_not_called()
+
+
+@pytest.fixture(autouse=True)
+def _stt_probe_offline(monkeypatch):
+    """#4971: reading the ElevenLabs settings asks the provider whether the key
+    may transcribe. The answer is the one an unreachable provider gives."""
+    from _offline_network import stub_stt_probe
+    from services import stt_capability_service
+    stub_stt_probe(monkeypatch, stt_capability_service)

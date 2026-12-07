@@ -314,3 +314,11 @@ def test_the_alarm_never_blocks_a_sync(monkeypatch):
     service = svc_mod.SkillService.__new__(svc_mod.SkillService)
     service.library_root = Path(tempfile.mkdtemp())
     assert service._adopt_legacy_clone() is None      # returns, does not raise
+
+
+@pytest.fixture(autouse=True)
+def _github_resolves_without_dns(monkeypatch):
+    """#4971: the skills-URL check resolves github.com to refuse an internal
+    address. The answer comes from here, never from DNS."""
+    from _offline_network import github_resolves_public
+    github_resolves_public(monkeypatch)

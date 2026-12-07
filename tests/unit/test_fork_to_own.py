@@ -620,6 +620,8 @@ def _patch_repo_validation(monkeypatch, crud, default_branch="main"):
             return _FakeRepoInfo(True, default_branch)
 
     monkeypatch.setattr(crud, "GitHubService", _CrudFakeGH)
+    from _offline_network import stub_github_reads
+    stub_github_reads(monkeypatch, crud)
 
 
 @pytest.mark.asyncio

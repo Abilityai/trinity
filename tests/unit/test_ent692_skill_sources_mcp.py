@@ -457,3 +457,11 @@ class TestStatusSurvivesATypeMalformedReport:
 
         assert resp.status_code == 200, resp.text
         assert resp.json()["last_fleet_reinject"] is None
+
+
+@pytest.fixture(autouse=True)
+def _github_resolves_without_dns(monkeypatch):
+    """#4971: the skills-URL check resolves github.com to refuse an internal
+    address. The answer comes from here, never from DNS."""
+    from _offline_network import github_resolves_public
+    github_resolves_public(monkeypatch)
