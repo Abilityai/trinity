@@ -35,6 +35,36 @@ export const COSTS = [
 
 export const TAILSCALE_DOWNLOAD = 'https://tailscale.com/download'
 
+/**
+ * What the person needs before any link is issued (trinity-enterprise#1548), in order, each with how and a direct
+ * link: the gateway's one source (trinity-gateway private_steps.py), carried on the record as `prepare` and passed
+ * on by the instance only well formed. The assistant is given the same steps. [] when the record carries none.
+ */
+export function prepareSteps(record) {
+  if (!ownTailnet(record) || !Array.isArray(record?.prepare)) return []
+  return record.prepare.filter((s) => s && typeof s.title === 'string' && typeof s.how === 'string'
+    && typeof s.link === 'string' && s.link.startsWith('https://') && typeof s.link_label === 'string')
+}
+/** Said under the list: what comes after it, and when the link's 30 minutes start. */
+export const PREPARE_THEN = 'Then press Make it private, open the sign-in link it shows and sign in with that same login. The link works for 30 minutes from when it is shown.'
+
+/**
+ * The setting HTTPS certificates are switched on at (ent#1548): Tailscale's own link from what `serve` printed
+ * (`switch.fix_url`), else the admin console's DNS page from the steps; '' when neither.
+ */
+export function httpsFixLink(record) {
+  const sw = ownTailnet(record) ? record?.switch : null
+  if (!sw || sw.fix !== 'https_certificates') return ''
+  if (typeof sw.fix_url === 'string' && sw.fix_url.startsWith('https://login.tailscale.com/f/')) return sw.fix_url
+  return prepareSteps(record).find((s) => s.key === 'https')?.link || ''
+}
+export const HTTPS_FIX_LABEL = 'Switch on HTTPS certificates'
+/**
+ * The host signed in and stays on the person's network, waiting for HTTPS certificates (ent#1548): Tailscale's
+ * serve waits for them itself (cmd/tailscale/cli/serve_v2.go), so no new sign-in is needed.
+ */
+export const NEEDS_HTTPS = 'You signed in, and this instance is on your Tailscale network. Tailscale serves it there only once HTTPS certificates are on for that network: switch them on with the button below (in the admin console, DNS, HTTPS Certificates, Enable HTTPS). This instance waits up to 30 minutes and goes on by itself. You do not sign in again.'
+
 const NAMES = { chat: ['chat connection', 'chat connections'], webhooks: ['webhook', 'webhooks'], public_links: ['public chat link', 'public chat links'] }
 
 /** The warning when something here uses the public door now, or '' when nothing does. */
@@ -69,7 +99,7 @@ export function tailnetAddress(record) {
 }
 /** Whether the page keeps reading the record: the pool is working, or the sign-in link waits to be used. */
 export function stillMoving(record) {
-  return WORKING.includes(record?.state) || switchState(record) === 'waiting'
+  return WORKING.includes(record?.state) || ['waiting', 'needs_https'].includes(switchState(record))
 }
 const ON_RECORD = ['not_asked', 'asked', 'invited', 'accepted', 'proven', 'closing', 'closed', 'reopening']
 
@@ -102,7 +132,7 @@ export function canStayPublic(record) {
 }
 
 /** The one setting to change when Tailscale would not serve the instance (the host's `fix`). */
-export const HTTPS_FIX = 'Your Tailscale network does not allow HTTPS certificates yet, so Tailscale would not serve this instance there. In the Tailscale admin console, open DNS and turn on HTTPS Certificates, then ask for a new sign-in link.'
+export const HTTPS_FIX = 'Your Tailscale network did not allow HTTPS certificates in time, so Tailscale would not serve this instance there and it went back to its public address. Switch them on (in the Tailscale admin console, open DNS and turn on HTTPS Certificates), then ask for a new sign-in link.'
 
 /** The host's failed join, when it answered after the latest ask (an older failure is not this one). */
 export function hostFailure(record) {
@@ -215,21 +245,28 @@ export function steps(record) {
     text: state === 'closing' ? 'Closing. In about a minute this address works only with Tailscale on.'
       : state === 'reopening' ? 'Reopening to the internet. This takes about a minute.'
         : state === 'closed' ? MARK : '' }
-  if (ownTailnet(record)) ownTailnetWords(record, invite, check)
+  if (ownTailnet(record)) ownTailnetWords(record, install, invite, check)
   return [install, invite, check, close]
 }
 
 /** The invitation and check steps on the own-tailnet method: a sign-in link, then a new address. */
-function ownTailnetWords(record, invite, check) {
+function ownTailnetWords(record, install, invite, check) {
   const state = record.state
   const host = switchState(record)
   const address = tailnetAddress(record)
   const proven = ['proven', 'closing', 'closed', 'reopening'].includes(state)
   const invited = state === 'invited' || state === 'accepted'
+  // ent#1548: the person's own computer on the same network, with the same login (Tailscale keeps one account
+  // signed in on a device at a time, kb/1225).
+  install.title = 'Tailscale on this computer, signed in'
+  if (install.text) install.text = 'With the same personal login you use on the sign-in link below. While it is signed in, this computer is on no other Tailscale network.'
   invite.title = 'Connect this instance to your tailnet'
   if (proven || host === 'joined') {
     invite.status = 'done'
     invite.text = ''
+  } else if (host === 'needs_https') {
+    invite.status = 'current'
+    invite.text = NEEDS_HTTPS
   } else if (hostFailure(record)) {
     // trinity-enterprise#1505: never a "preparing" that does not end. The host said why; a new link can be asked for.
     const failure = hostFailure(record)
@@ -246,7 +283,7 @@ function ownTailnetWords(record, invite, check) {
     invite.text = `${SIGNING_IN} ${KEY_EXPIRY_NOTE}`
   } else if (host === 'waiting') {
     invite.status = 'current'
-    invite.text = `Open the link, sign in to your own Tailscale account and press Connect. It works for 30 minutes. ${KEY_EXPIRY_NOTE}`
+    invite.text = `Open the link and sign in with your personal login, the same one as on this computer, then press Connect. If you have no Tailscale account yet, signing in there creates one. The link works for 30 minutes from when it is shown. ${KEY_EXPIRY_NOTE}`
   } else if (invited) {
     invite.status = 'current'
     invite.text = 'The sign-in link was not used in time.'
