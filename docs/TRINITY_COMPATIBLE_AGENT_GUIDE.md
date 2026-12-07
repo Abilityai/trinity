@@ -1434,8 +1434,6 @@ Summarize this pull request...
 
 Commands execute immediately; output replaces the placeholder. Claude only sees the final rendered content.
 
-> **On OpenCode agents** a skill run as a command (`/name`) is refused if its text, with its arguments put in, holds a `` !`…` `` line: OpenCode runs it before any guardrail check. Write `` ! `cmd` `` with a space when the line is an example, or have the skill tell the agent to run the command with its shell tool. A skill that names a file with `@` or has a colon in its name is refused on OpenCode for the same reason; have the skill tell the agent to read the file with its read tool. OpenCode looks the name up from the top folder of the agent's git repository, or from `/` when there is none; a folder is only listed, so `@dev` alone is not refused. Remaining limits on OpenCode: an MCP server set in the agent's workspace starts its own program, and the agent's `.env` can set where OpenCode exports telemetry traces.
-
 #### Description Best Practices
 
 The description is critical — Claude uses it to decide whether to apply the skill. A good description:
