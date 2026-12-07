@@ -7654,6 +7654,18 @@
       "description": "#3443: an anonymous public-chat session finds its own row. get_session_by_identifier (behind GET /api/public/history and DELETE /api/public/session) matches the identifier verbatim, as get_or_create_session stores it, so a mixed-case anonymous token restores its history after a reload; two tokens differing only in case stay separate sessions; only an email row is reachable through its lowercased form. PublicChatOperations driven against an ephemeral DB (db_harness). No Docker."
     },
     {
+      "file": "unit/test_ent1559_public_session_kind.py",
+      "feature": "trinity-enterprise#1559",
+      "added": "2026-12-07",
+      "categories": [
+        "backend",
+        "database",
+        "public-links",
+        "unit"
+      ],
+      "description": "A public chat session is looked up by its identifier and its kind. Through the real history, chat and clear paths over a real database: the anonymous branch resolves only anonymous rows and the email branch only email rows; an anonymous id is 1-128 characters of the alphabet the server mints from and any other id is answered as an id nobody holds (empty history, a fresh session under a server-minted id, nothing cleared); a create whose key another kind holds never returns that row (the anonymous branch starts a session under a fresh id, sync and async; the email branch retires an anonymous row under the address, messages kept, and creates its own; two concurrent creators converge on one row); uploads go into a folder named after the session row; a reload and a new conversation on an open link work as before; Slack, Telegram and WhatsApp callers get the row they got before. Mutation-proved: 18 single-line mutations across the db layer, the facade, the service and the two routes each turn tests red. No Docker."
+    },
+    {
       "file": "unit/test_ent849_email_code_policy.py",
       "feature": "trinity-enterprise#849",
       "added": "2026-10-09",

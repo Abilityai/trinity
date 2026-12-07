@@ -689,10 +689,9 @@ async def get_public_chat_history(
             )
         session_identifier = session_id
 
-    # Look up session
-    chat_session = db.get_public_chat_session_by_identifier(
-        link_id=link["id"],
-        session_identifier=session_identifier
+    # Look up session, by identifier and kind
+    chat_session = public_chat_service.find_chat_session(
+        link["id"], session_identifier, "email" if require_email else "anonymous"
     )
 
     if not chat_session:
@@ -765,10 +764,9 @@ async def clear_public_session(
             )
         session_identifier = session_id
 
-    # Look up and delete session
-    chat_session = db.get_public_chat_session_by_identifier(
-        link_id=link["id"],
-        session_identifier=session_identifier
+    # Look up and delete session, by identifier and kind
+    chat_session = public_chat_service.find_chat_session(
+        link["id"], session_identifier, "email" if require_email else "anonymous"
     )
 
     if chat_session:

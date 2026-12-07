@@ -118,7 +118,7 @@ def public(db_backend, gated, monkeypatch):
         return asyncio.run(pcs.run_public_chat(link, req, "203.0.113.7"))
 
     def rows(include_held=True):
-        session = db.get_public_chat_session_by_identifier(link["id"], "anon-3402")
+        session = db.get_public_chat_session_by_identifier(link["id"], "anon-3402", "anonymous")
         return db.get_recent_public_chat_messages(session.id, limit=50, include_held=include_held)
 
     return SimpleNamespace(db=db, pcs=pcs, link=link, send=send, sent=sent, rows=rows)
