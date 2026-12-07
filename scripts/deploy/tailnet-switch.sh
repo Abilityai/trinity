@@ -42,6 +42,20 @@
 #          put back with `tailscale set` (Tailscale SSH excepted while the node is a person's and untagged: it stays off and
 #          the state says so, `ssh_left_off`), and the tags Tailscale took are named (`tags_lost`): the host cannot
 #          give them back itself, only the tailnet's admin console or a tagged auth key can.
+#          A tailnet that will not serve because HTTPS certificates are off (abilityai/trinity-enterprise#1548):
+#          Tailscale's own `serve` prints a link to the setting and then waits for the node to be given the
+#          `https` capability, or exits (cmd/tailscale/cli/serve_v2.go, enableFeatureInteractive). The node is
+#          on the owner's tailnet throughout; nothing about the refusal takes it off. So the host stays there,
+#          answers `needs_https` (with `fix_url`, Tailscale's link to the setting), waits up to
+#          TAILNET_LOGIN_WAIT_S for the capability (`tailscale status --json`: Self.CapMap.https, or
+#          CertDomains), then serves again: no second sign-in. Not switched on in that time, it goes back
+#          (`join_failed`, `fix`), as before.
+#          The link's window starts again when the owner is shown it (ent#1548): a `shown` request taken
+#          while the link waits gives it TAILNET_LOGIN_WAIT_S from then, once; the `waiting` answer is
+#          written again with the new `expires_at` and the same `issued_at`, so the instance still knows
+#          that link as the one it handed out.
+#          A `shown` with no wait running (after a restart, or while the host settles) changes nothing. A `join`
+#          whose last answer was a wait (`waiting`, `needs_https`) the host's restart cut short goes home first.
 #   leave  stop serving, log out of the owner's tailnet, switch back to the starting profile (`left`).
 #   check  write the `joined` answer again with what Tailscale says now (its key expiry, ent#1537);
 #          nothing changes on the host, and nothing is written off the owner's tailnet.
@@ -55,7 +69,8 @@ HOME_FILE=/var/lib/trinity-tailnet-switch/home-profile
 # How long a login link is waited on, in seconds: what the panel tells the person (expires_at).
 LOGIN_WAIT_S="${TAILNET_LOGIN_WAIT_S:-1800}"
 # A sign-in tailscaled has saved, but not yet runs, when the window ends is waited on this much longer, in
-# seconds, before the host decides. Link (30s) + window + this + SERVE_WAIT_S stays under the unit's 40 minutes.
+# seconds, before the host decides. Link (30s) + two windows (a `shown` at the end of the first, ent#1548) + this
+# + netmap + SERVE_WAIT_S + a window for HTTPS certificates + SERVE_WAIT_S stays under the unit's 110 minutes.
 SIGNIN_GRACE_S="${TAILNET_SIGNIN_GRACE_S:-60}"
 # Back on the starting profile, who the node is can only be read once tailscaled has its netmap (or the login said
 # "Success."): waited on this much, in seconds, before deciding whether someone signed in (ent#1510).
@@ -68,6 +83,8 @@ SERVE_TARGET="http://127.0.0.1:${TAILNET_SERVE_PORT:-18090}"
 SERVE_WAIT_S="${TAILNET_SERVE_WAIT_S:-120}"
 SAID_MAX=600
 DATA_REAL=""   # the real data folder, set by main
+LOGIN_URL=""   # the waiting login link, and when it was issued (ent#1548: the `shown` restatement keeps both)
+ISSUED_AT=""
 
 state() {   # state <name> [--arg key value]...  Written whole into the current folder (main enters
             # tailnet-state once), then moved into place.
@@ -91,30 +108,20 @@ home_profile()    { cat "$HOME_FILE" 2>/dev/null || true; }
 identity()        { tailscale status --json 2>/dev/null | jq -r '"\(if (.Self.UserID // 0) == 0 then "" else .Self.UserID end)|\((.Self.Tags // []) | join(","))"' 2>/dev/null || true; }
 in_netmap()       { [ "$(tailscale status --json 2>/dev/null | jq -r '.Self.InNetworkMap // false' 2>/dev/null)" = true ]; }
 serving()         { tailscale serve status --json 2>/dev/null | jq -e '.TCP["443"] // empty' >/dev/null 2>&1; }
+# The node may get HTTPS certificates on this tailnet: the `https` node capability Tailscale's serve waits for
+# (tailcfg/nodecap: HTTPS = "https"), or the cert domains control sends once the setting is on (ent#1548).
+https_on()        { tailscale status --json 2>/dev/null | jq -e '((.Self.CapMap // {}) | has("https")) or ((.CertDomains // []) | length > 0)' >/dev/null 2>&1; }
+# Tailscale's printed refusal when HTTPS certificates are off, on its own wording only (never the bare word https).
+https_refusal()   { grep -qiE 'serve is not enabled on your tailnet|login\.tailscale\.com/f/serve|does not support getting TLS certs' "$1" 2>/dev/null; }
+# The host's last answer (in the current folder, tailnet-state) was a wait: a new run only starts once none runs, so
+# a `waiting` or `needs_https` left behind is a wait a host restart cut short (ent#1548).
+last_was_a_wait() { [ -f ./state.json ] && [ ! -L ./state.json ] \
+                        && jq -e '.state == "waiting" or .state == "needs_https"' ./state.json >/dev/null 2>&1; }
+iso_in()          { date -u -d "@$(( $(date +%s) + $1 ))" +%FT%TZ; }
 
 # What a tailscale command printed, as the owner may read it: control characters but newlines out,
 # at most SAID_MAX bytes.
 said_of() { tr -d '\000-\011\013-\037\177' < "$1" | head -c "$SAID_MAX"; }
-
-# Waits for child <pid>, taking any request the backend writes meanwhile. Answers 0 when the child
-# ended well, 1 when it failed, 2 when `leave` was asked (the child is stopped), 3 when <seconds>
-# passed first (the child is stopped; 0 seconds: no limit).
-await_child() {
-    local pid="$1" limit="$2" start=$SECONDS verb
-    while kill -0 "$pid" 2>/dev/null; do
-        verb="$(take_request "$DATA_REAL")"
-        if [ "$verb" = leave ]; then
-            kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
-            return 2
-        fi
-        if [ "$limit" -gt 0 ] && [ $((SECONDS - start)) -ge "$limit" ]; then
-            kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
-            return 3
-        fi
-        sleep "$POLL_S"
-    done
-    wait "$pid" && return 0 || return 1
-}
 
 go_home() {
     local home
@@ -136,6 +143,12 @@ join() {
         install -d -m 0700 "$(dirname "$HOME_FILE")"
         echo "$cur" > "$HOME_FILE"
         home="$cur"
+    elif [ "$cur" != "$home" ] && last_was_a_wait; then
+        # ent#1548: the host restarted inside a join (the link's wait or the HTTPS wait) and is still on the person's
+        # profile, not serving. Nothing waits any more, so asking for a new link goes home and starts over.
+        log "join: the last answer was a wait cut short ($(jq -r '.state // ""' ./state.json 2>/dev/null)); going home first"
+        go_home || { state error --arg reason "could not switch back to the starting tailnet"; return 1; }
+        cur="$(current_profile)"
     elif [ "$cur" != "$home" ]; then
         state error --arg reason "already on another tailnet: leave first"
         return 1
@@ -153,7 +166,8 @@ join() {
 
     out="$(mktemp)"
     # No DNS from the owner's tailnet: the host keeps resolving the internet as it always has.
-    tailscale login --hostname="$name" --accept-dns=false --timeout="${LOGIN_WAIT_S}s" > "$out" 2>&1 &
+    # Twice the window: a `shown` taken at its very end gives the link one more window (ent#1548).
+    tailscale login --hostname="$name" --accept-dns=false --timeout="$((2 * LOGIN_WAIT_S))s" > "$out" 2>&1 &
     pid=$!
     log "join: login started (pid $pid), home profile $home"
     for _ in $(seq 1 30); do
@@ -170,8 +184,8 @@ join() {
         return 1
     fi
     local deadline=$((SECONDS + LOGIN_WAIT_S))
-    state waiting --arg login_url "$url" \
-        --arg expires_at "$(date -u -d "@$(( $(date +%s) + LOGIN_WAIT_S ))" +%FT%TZ)"
+    LOGIN_URL="$url"; ISSUED_AT="$(date -u +%FT%TZ)"
+    state waiting --arg login_url "$url" --arg issued_at "$ISSUED_AT" --arg expires_at "$(iso_in "$LOGIN_WAIT_S")"
     log "join: waiting on the login link for ${LOGIN_WAIT_S}s"
     local rc=0
     await_login "$pid" "$home" "$deadline" "$out" || rc=$?
@@ -278,10 +292,17 @@ restore_prefs() {
 # yet run (and no longer needs a login) at <deadline> gets SIGNIN_GRACE_S more; still not running then: 5. The login CLI is stopped on every
 # answer but 0 and 4 (on 4, settle_home stops it once it has had its chance to say "Success.").
 await_login() {
-    local pid="$1" home="$2" deadline="$3" out="$4" verb st cli=running prof url seen="" now grace_end=""
+    local pid="$1" home="$2" deadline="$3" out="$4" verb st cli=running prof url seen="" now grace_end="" shown=""
     while :; do
         verb="$(take_request "$DATA_REAL")"
         [ -z "$verb" ] || log "join: request '$verb' taken while the link waits"
+        if [ "$verb" = shown ] && [ -z "$shown" ] && [ -z "$grace_end" ]; then
+            # ent#1548: the owner sees the link now; its window starts now, once.
+            shown=1
+            deadline=$((SECONDS + LOGIN_WAIT_S))
+            state waiting --arg login_url "$LOGIN_URL" --arg issued_at "$ISSUED_AT" --arg expires_at "$(iso_in "$LOGIN_WAIT_S")"
+            log "join: the link was shown; it waits ${LOGIN_WAIT_S}s from now"
+        fi
         if [ "$verb" = leave ]; then
             kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
             return 2
@@ -329,11 +350,30 @@ await_login() {
 # On the owner's tailnet now: publish the instance there. Whatever serve prints is kept, never thrown
 # away: on a tailnet that does not allow HTTPS certificates it is the owner's only way to learn why.
 serve_here() {
-    local out="$1" pid rc=0 said
-    : > "$out"
-    tailscale serve --bg --https=443 "$SERVE_TARGET" > "$out" 2>&1 &
-    pid=$!
-    await_child "$pid" "$SERVE_WAIT_S" || rc=$?
+    local out="$1" rc=0 said
+    serve_once "$out" || rc=$?
+    if [ "$rc" = 6 ]; then
+        # ent#1548: HTTPS certificates are off. The node is still on the owner's tailnet: stay, say what to
+        # switch on (with Tailscale's own link), wait for it, and serve again. No second sign-in.
+        said="$(said_of "$out")"
+        local fix_url end=$((SECONDS + LOGIN_WAIT_S))
+        fix_url="$(printf '%s' "$said" | grep -o 'https://login\.tailscale\.com/f/[A-Za-z0-9?=&_.-]*' | head -1 || true)"
+        state needs_https --arg reason "this tailnet does not allow HTTPS certificates" --arg fix "https_certificates" \
+            --arg fix_url "$fix_url" --arg said "$said" --arg url "https://$(self_dns)" --arg expires_at "$(iso_in "$LOGIN_WAIT_S")"
+        log "join: HTTPS certificates are off on this tailnet; staying on it and waiting ${LOGIN_WAIT_S}s for them"
+        rc=0
+        await_https "$end" || rc=$?
+        case "$rc" in
+            0) log "join: HTTPS certificates are on now; serving again"
+               rc=0; serve_once "$out" || rc=$? ;;
+            2) log "join: leave asked while waiting for HTTPS certificates"; go_home || true; state left
+               rm -f "$out"; return 0 ;;
+            *) log "join: HTTPS certificates were not switched on in ${LOGIN_WAIT_S}s"; go_home || true
+               state join_failed --arg reason "this tailnet does not allow HTTPS certificates" \
+                   --arg said "$said" --arg fix "https_certificates" --arg fix_url "$fix_url"
+               rm -f "$out"; return 0 ;;
+        esac
+    fi
     if [ "$rc" = 2 ]; then
         go_home || true
         state left
@@ -357,6 +397,53 @@ serve_here() {
     else
         state join_failed --arg reason "tailscale could not serve this instance on the tailnet" --arg said "$said"
     fi
+}
+
+# One `tailscale serve` into <out>, taking any request meanwhile. Answers 0 when it ended well, 1 when it failed
+# or SERVE_WAIT_S passed, 2 when `leave` was asked, 6 when it printed Tailscale's HTTPS-certificates refusal and
+# the node does not have them (it is stopped then: it would only wait or exit, ent#1548). On a refusal the
+# `https` capability is read before deciding: a serve that printed the refusal and is now serving is not one.
+serve_once() {
+    local out="$1" pid start=$SECONDS verb
+    : > "$out"
+    tailscale serve --bg --https=443 "$SERVE_TARGET" > "$out" 2>&1 &
+    pid=$!
+    while kill -0 "$pid" 2>/dev/null; do
+        verb="$(take_request "$DATA_REAL")"
+        if [ "$verb" = leave ]; then
+            kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+            return 2
+        fi
+        if https_refusal "$out" && ! https_on; then
+            kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+            return 6
+        fi
+        if [ $((SECONDS - start)) -ge "$SERVE_WAIT_S" ]; then
+            kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+            return 1
+        fi
+        sleep "$POLL_S"
+    done
+    if wait "$pid"; then
+        { https_refusal "$out" && ! serving; } && return 6
+        return 0
+    fi
+    https_refusal "$out" && ! https_on && return 6
+    return 1
+}
+
+# Waits until the node may get HTTPS certificates (answers 0), `leave` is asked (2) or <end> (in $SECONDS) passes
+# (3), on the owner's tailnet (ent#1548).
+await_https() {
+    local end="$1" verb
+    while :; do
+        verb="$(take_request "$DATA_REAL")"
+        [ -z "$verb" ] || log "join: request '$verb' taken while waiting for HTTPS certificates"
+        [ "$verb" = leave ] && return 2
+        https_on && return 0
+        [ "$SECONDS" -ge "$end" ] && return 3
+        sleep "$POLL_S"
+    done
 }
 
 # The `joined` answer, with the node key's expiry (abilityai/trinity-enterprise#1537): the host signed
@@ -420,7 +507,7 @@ main() {
     [ "$(pwd -P)" = "$data/tailnet-state" ] || { echo "tailnet-state moved while entering it: refused" >&2; exit 1; }
     verb="$(take_request "$data")"
     [ -n "$verb" ] || exit 0
-    if ! command -v tailscale >/dev/null 2>&1; then
+    if [ "$verb" != shown ] && ! command -v tailscale >/dev/null 2>&1; then
         state error --arg reason "tailscale is not installed on this host"
         exit 0
     fi
@@ -428,6 +515,9 @@ main() {
         join)   join ;;
         leave)  leave ;;
         check)  check ;;
+        # ent#1548: the instance writes `shown` whenever the link is read; only a running wait takes it. Arriving
+        # here (no wait running: after a restart, or during the settle wait) it changes nothing and writes nothing.
+        shown)  ;;
         linked) state error --arg reason "the request was a link: refused" ;;
         *)      state error --arg reason "unknown request" ;;
     esac

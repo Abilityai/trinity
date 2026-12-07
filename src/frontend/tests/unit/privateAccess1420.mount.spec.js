@@ -337,7 +337,7 @@ describe('the steps, read from the record', () => {
     await button(w, 'private-access-show-invitation').trigger('click')
     await flushPromises()
     expect(w.get('[data-testid="private-access-invitation"] a').text()).toBe('Open the Tailscale sign-in')
-    expect(w.text()).toContain('It works for 30 minutes.')
+    expect(w.text()).toContain('It works for 30 minutes from now.')   // ent#1548: the clock starts when shown
     expect(w.find('[data-testid="private-access-tailnet-address"]').exists()).toBe(false)
 
     const before = reads()
@@ -715,6 +715,103 @@ describe('after a failed join the old link is gone and a new one can be asked fo
     expect(text).not.toContain('sign-in did not finish')
     expect(text).toContain('Connecting did not work: could not switch back to the starting tailnet.')
     expect(button(w, 'private-access-ask-again').exists()).toBe(true)
+    w.unmount()
+  })
+})
+
+// trinity-enterprise#1548 (first walk as a brand-new Tailscale user, 2026-12-07): what the person needs is said
+// before any link is issued, from the gateway's one source (`prepare`); the missing setting is a button; a host that
+// waits for HTTPS certificates on the person's network asks for no new sign-in; the link's clock starts when shown.
+describe('what a person needs, in order, and the steps a new Tailscale user meets (ent#1548)', () => {
+  const PREPARE = [
+    { key: 'account', title: 'A Tailscale account of your own', how: 'It is free. Sign up with a personal login.', link: 'https://login.tailscale.com/start', link_label: 'Create a Tailscale account' },
+    { key: 'device', title: 'Tailscale on this computer, signed in with that same login', how: 'Install it and sign in.', link: 'https://tailscale.com/download', link_label: 'Get Tailscale' },
+    { key: 'https', title: 'HTTPS certificates switched on for that network', how: 'Open DNS, Enable HTTPS.', link: 'https://console.tailscale.com/admin/dns', link_label: 'Open DNS in the admin console' },
+  ]
+  const FIX = 'https://login.tailscale.com/f/serve?node=nAbC123'
+  const own = (state, sw, extra = {}) => RECORD(state, { method: 'own_tailnet', switch: sw, prepare: PREPARE, ...extra })
+  const flow = async () => {
+    const w = mount(PrivateAccessFlow, { attachTo: document.body })
+    await flushPromises()
+    return w
+  }
+
+  it('before anything is asked, the card lists each step with how and a direct link, then when the clock starts', async () => {
+    record = own('not_asked', null)
+    const w = await flow()
+    const list = w.get('[data-testid="private-access-prepare"]')
+    for (const p of PREPARE) {
+      const item = list.get(`[data-testid="private-access-prepare-${p.key}"]`)
+      expect(item.text()).toContain(p.title)
+      expect(item.text()).toContain(p.how)
+      const a = item.get('a')
+      expect(a.attributes('href')).toBe(p.link)
+      expect(a.text()).toBe(p.link_label)
+      expect(a.attributes('target')).toBe('_blank')
+    }
+    expect(w.get('[data-testid="private-access-prepare-then"]').text()).toContain('30 minutes from when it is shown')
+    expect(button(w, 'private-access-ask').exists()).toBe(true)
+    expect(calls.filter((c) => c.method === 'post')).toHaveLength(0)
+    w.unmount()
+  })
+
+  it('a record without steps (an older gateway) shows no list, and a step linking anywhere but https is left out', async () => {
+    record = own('not_asked', null, { prepare: [{ ...PREPARE[0], link: 'javascript:alert(1)' }] })
+    const w = await flow()
+    expect(w.find('[data-testid="private-access-prepare"]').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('a link waiting to be shown says its 30 minutes start when it is shown', async () => {
+    record = own('invited', { state: 'waiting', expires_at: '2999-01-01T00:00:00Z' }, { invitation: 'ready' })
+    const w = await flow()
+    expect(w.get('[data-testid="private-access-link-clock"]').text()).toBe('The link works for 30 minutes from when it is shown.')
+    await button(w, 'private-access-show-invitation').trigger('click')
+    await flushPromises()
+    expect(w.get('[data-testid="private-access-invitation"]').text()).toContain('30 minutes from now')
+    w.unmount()
+  })
+
+  it('signed in with HTTPS certificates off: a button to the setting, no new sign-in asked for, and the page keeps reading', async () => {
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+    record = own('invited', { state: 'needs_https', fix: 'https_certificates', fix_url: FIX, expires_at: '2999-01-01T00:00:00Z',
+      at: '2026-11-28T10:05:00Z' })
+    const w = await flow()
+    const step = w.get('[data-testid="private-access-step-invitation"]')
+    expect(step.text()).toContain('You do not sign in again')
+    expect(button(w, 'private-access-ask-again').exists()).toBe(false)
+    expect(button(w, 'private-access-show-invitation').exists()).toBe(false)
+    const fix = button(w, 'private-access-fix')
+    expect(fix.element.tagName).toBe('BUTTON')
+    expect(fix.text()).toBe('Switch on HTTPS certificates')
+    await fix.trigger('click')
+    expect(open).toHaveBeenCalledWith(FIX, '_blank', 'noopener,noreferrer')
+    const before = reads()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(reads()).toBeGreaterThan(before)
+    open.mockRestore()
+    w.unmount()
+  })
+
+  it('the wait for HTTPS ran out: the setting is still a button, beside a new link to ask for', async () => {
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+    record = own('invited', { state: 'join_failed', reason: 'this tailnet does not allow HTTPS certificates', fix: 'https_certificates',
+      fix_url: FIX, said: `Serve is not enabled on your tailnet.\nTo enable, visit:\n\n  ${FIX}`, at: '2026-11-28T10:05:00Z' })
+    const w = await flow()
+    await button(w, 'private-access-fix').trigger('click')
+    expect(open).toHaveBeenCalledWith(FIX, '_blank', 'noopener,noreferrer')
+    expect(button(w, 'private-access-ask-again').exists()).toBe(true)
+    open.mockRestore()
+    w.unmount()
+  })
+
+  it('no link from Tailscale: the button opens the DNS page from the steps', async () => {
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+    record = own('invited', { state: 'needs_https', fix: 'https_certificates', fix_url: null, expires_at: '2999-01-01T00:00:00Z' })
+    const w = await flow()
+    await button(w, 'private-access-fix').trigger('click')
+    expect(open).toHaveBeenCalledWith('https://console.tailscale.com/admin/dns', '_blank', 'noopener,noreferrer')
+    open.mockRestore()
     w.unmount()
   })
 })
