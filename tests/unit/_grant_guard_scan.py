@@ -207,13 +207,24 @@ NOT_GRANT_GUARDS: Dict[str, Tuple[str, FrozenSet[str]]] = {
         "only for a sender's own tags (`if tags and not is_agent_reply`). The "
         "path is the room wake: an ask that ends returns to its room on the "
         "agent's next start (trinity-enterprise#1135), and a paused chain is "
-        "continued (trinity#4302). The person routes that do tag are in "
-        "REVIEWED_CREDITS",
+        "continued (trinity#4302). A gated request held in a room posts its "
+        "approved run's reply the same way (`post_gate_run_reply`, an agent "
+        "reply under a gate `Waker`, no `tags`), from the run's terminal on any "
+        "route that runs a turn (trinity#4549). The person routes that do tag "
+        "are in REVIEWED_CREDITS",
         frozenset(
             {
+                "client_portal/router.py::portal_chat",
+                "client_portal/router.py::portal_chat_stream",
+                "routers/a2a.py::a2a_jsonrpc",
                 "routers/agents.py::start_agent_endpoint",
                 "routers/chat.py::chat_with_agent",
+                "routers/internal.py::execute_task_internal",
                 "routers/internal.py::internal_task_result",
+                "routers/mcp_auth.py::inline_chat",
+                "routers/paid.py::paid_chat",
+                "routers/public.py::public_chat",
+                "routers/sessions.py::send_session_message",
                 "routers/systems.py::deploy_system",
                 "routers/systems.py::restart_system",
                 "shared_sessions/router.py::continue_chain",

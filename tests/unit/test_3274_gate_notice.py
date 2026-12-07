@@ -90,19 +90,40 @@ _KINDS = [
     dict(requester_kind="schedule"), dict(requester_kind="channel", requester_email="c@example.com"),
     dict(requester_kind="public", requester_email="v@example.com"), dict(requester_kind="paid"),
     dict(requester_kind="connector"), dict(requester_kind="other"),
+    # trinity#4549: a room conversation is told in its room.
+    dict(requester_kind="channel", requester_email="r@example.com", room=True),
 ]
 
 
-@pytest.mark.parametrize("kind", _KINDS, ids=[k["requester_kind"] for k in _KINDS])
+def _room_lines(room_id):
+    from shared_sessions import db as room_db
+    return [m for m in room_db.get_messages(room_id) if m["sender_kind"] == "system"]
+
+
+@pytest.mark.parametrize("kind", _KINDS, ids=[k["requester_kind"] + ("-room" if k.get("room") else "")
+                                              for k in _KINDS])
 def test_notify_tells_exactly_the_requesters_the_rule_names(world, kind):
-    rid = f"gate-kind-{kind['requester_kind']}"
+    kind = dict(kind)
+    room_id = None
+    dispatch = {"triggered_by": "agent"}
+    if kind.pop("room", False):
+        from shared_sessions import db as room_db
+        from utils.helpers import utc_now_iso
+        room_id = "room-3274-kinds"
+        room_db.create_room(room_id, "Ops", None, W.OWNER, 200, None, None, utc_now_iso())
+        dispatch = {"triggered_by": "room", "source_channel": "room",
+                    "source_channel_chat_id": room_id}
+    rid = f"gate-kind-{kind['requester_kind']}{'-room' if room_id else ''}"
     rec, _ = db.create_gate_request(request_id=rid, agent_name=W.FIN, skills=["pay-invoice"],
                                     request_text="/pay-invoice", requester_key="k:" + rid,
-                                    dispatch={"triggered_by": "agent"}, **kind)
+                                    dispatch=dispatch, **kind)
+    before = len(_room_lines(room_id)) if room_id else 0
     asyncio.run(_GATE._notify(rec, "denied", decider=W.OWNER_EMAIL))
-    told = bool(world.woken) or bool(_notes())
+    told = bool(world.woken) or bool(_notes()) or (
+        bool(room_id) and len(_room_lines(room_id)) > before)
     rule = _GATE.outcome_delivery(rec["requester_kind"], agent_name=rec.get("source_agent"),
-                                  email=rec.get("requester_email"))
+                                  email=rec.get("requester_email"),
+                                  room_id=_GATE._record_room(rec))
     assert told == (rule != "none"), (rule, world.woken, _notes())
 
 
