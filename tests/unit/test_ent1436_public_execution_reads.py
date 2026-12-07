@@ -1,12 +1,13 @@
 """
-abilityai/trinity-enterprise#1436 — what a public link's execution reads require.
+abilityai/trinity-enterprise#1436 — what a public link's execution routes require.
 
-`GET /api/public/executions/{token}/{execution_id}/status` and `.../stream`
-answer for a turn the public link itself started (`triggered_by == "public"`
-and no `source_channel`), and for nothing else on the agent. On a link whose
-agent requires an email they also take the visitor's session (the
-`session_token` query parameter) and answer only for that visitor's own turn.
-The same two requirements as `POST .../terminate`.
+`GET /api/public/executions/{token}/{execution_id}/status`, `.../stream` and
+`POST .../terminate` answer for a turn the public link itself started
+(`triggered_by == "public"` and no `source_channel`), and for nothing else on
+the agent. On a link whose agent requires an email they also take the
+visitor's session (the `session_token` query parameter) and answer only for
+that visitor's own turn. One function, `_visitor_execution`, decides for all
+three.
 
 Every refusal that depends on the execution id is the one
 `404 Execution not found`. The `401` for a missing or invalid session is
@@ -46,6 +47,7 @@ SESSION_REQUIRED = {"detail": "Session token required for this link"}
 SESSION_INVALID = {"detail": "Invalid or expired session. Please verify your email again."}
 
 READS = ["status", "stream"]
+ROUTES = READS + ["terminate"]
 
 
 def _row(**over):
@@ -103,8 +105,12 @@ def link(monkeypatch):
 
     state = SimpleNamespace(
         rows={}, requires_email=False, row_reads=[], session_checks=[],
-        container_reads=0, agent=_AgentClient(), pub=pub,
+        container_reads=0, agent=_AgentClient(), terminated=[], pub=pub,
     )
+
+    async def _terminate(**kwargs):
+        state.terminated.append(kwargs["execution_id"])
+        return {"status": "terminated", "execution_id": kwargs["execution_id"]}
 
     def _get_execution(execution_id):
         state.row_reads.append(execution_id)
@@ -131,6 +137,7 @@ def link(monkeypatch):
     monkeypatch.setattr(pub, "get_agent_container", _container)
     monkeypatch.setattr(pub, "agent_httpx_client", state.agent)
     monkeypatch.setattr(pub, "pull_queue_allowance", lambda name: 0)
+    monkeypatch.setattr(pub, "_terminate_execution", _terminate)
 
     app = FastAPI()
     app.include_router(pub.router)
@@ -140,15 +147,17 @@ def link(monkeypatch):
 
 
 def _read(link, route, execution_id="e1", session_token=None):
+    """One of the three routes over HTTP (`terminate` is the POST)."""
     params = {"session_token": session_token} if session_token is not None else None
-    return link.http.get(f"/api/public/executions/tok/{execution_id}/{route}", params=params)
+    send = link.http.post if route == "terminate" else link.http.get
+    return send(f"/api/public/executions/tok/{execution_id}/{route}", params=params)
 
 
 # ---------------------------------------------------------------------------
 # Origin: only a turn the public link started
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("route", READS)
+@pytest.mark.parametrize("route", ROUTES)
 @pytest.mark.parametrize("triggered_by", ["manual", "schedule", "loop", "agent", "session", "mcp", None])
 def test_an_execution_the_link_did_not_start_is_not_found(link, route, triggered_by):
     link.rows["e1"] = _row(triggered_by=triggered_by, source_user_email=None, status="success",
@@ -158,9 +167,10 @@ def test_an_execution_the_link_did_not_start_is_not_found(link, route, triggered
 
     assert answer.status_code == 404
     assert answer.json() == NOT_FOUND
+    assert link.terminated == []
 
 
-@pytest.mark.parametrize("route", READS)
+@pytest.mark.parametrize("route", ROUTES)
 @pytest.mark.parametrize("source_channel", ["portal", "room", "telegram"])
 def test_a_turn_recorded_for_another_surface_is_not_found(link, route, source_channel):
     """The Workspace records its turns with the same origin and stamps its
@@ -171,9 +181,10 @@ def test_a_turn_recorded_for_another_surface_is_not_found(link, route, source_ch
 
     assert (answer.status_code, answer.json()) == (404, NOT_FOUND)
     assert link.agent.opened == 0
+    assert link.terminated == []
 
 
-@pytest.mark.parametrize("route", READS)
+@pytest.mark.parametrize("route", ROUTES)
 def test_the_refusal_is_the_same_as_for_an_unknown_id_and_for_another_agents_turn(link, route):
     link.rows["other-origin"] = _row(id="other-origin", triggered_by="schedule")
     link.rows["other-agent"] = _row(id="other-agent", agent_name="someone-elses-agent")
@@ -197,7 +208,7 @@ def test_a_refused_stream_reads_no_container_and_opens_no_agent_connection(link)
 # Visitor: on a link whose agent requires an email
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("route", READS)
+@pytest.mark.parametrize("route", ROUTES)
 def test_an_email_link_requires_the_session(link, route):
     link.requires_email = True
     link.rows["e1"] = _row()
@@ -210,7 +221,7 @@ def test_an_email_link_requires_the_session(link, route):
     assert "www-authenticate" not in answer.headers
 
 
-@pytest.mark.parametrize("route", READS)
+@pytest.mark.parametrize("route", ROUTES)
 def test_an_email_link_refuses_a_session_that_is_not_valid(link, route):
     link.requires_email = True
     link.rows["e1"] = _row()
@@ -222,7 +233,7 @@ def test_an_email_link_refuses_a_session_that_is_not_valid(link, route):
     assert "www-authenticate" not in answer.headers
 
 
-@pytest.mark.parametrize("route", READS)
+@pytest.mark.parametrize("route", ROUTES)
 @pytest.mark.parametrize("session_token, expected", [
     (None, SESSION_REQUIRED),
     ("expired-or-made-up", SESSION_INVALID),
@@ -238,9 +249,10 @@ def test_the_session_answer_is_the_same_for_every_execution_id(link, route, sess
 
     assert [(a.status_code, a.json()) for a in answers] == [(401, expected)] * 3
     assert link.row_reads == []
+    assert link.terminated == []
 
 
-@pytest.mark.parametrize("route", READS)
+@pytest.mark.parametrize("route", ROUTES)
 def test_another_visitors_turn_is_not_found(link, route):
     link.requires_email = True
     link.rows["e1"] = _row(source_user_email=VISITOR)
@@ -251,9 +263,10 @@ def test_another_visitors_turn_is_not_found(link, route):
     assert (theirs.status_code, theirs.json()) == (404, NOT_FOUND)
     assert (unknown.status_code, unknown.json()) == (404, NOT_FOUND)
     assert link.agent.opened == 0
+    assert link.terminated == []
 
 
-@pytest.mark.parametrize("route", READS)
+@pytest.mark.parametrize("route", ROUTES)
 @pytest.mark.parametrize("recorded", [None, "", "anonymous (1.2.3.4)"])
 def test_a_turn_with_no_verified_visitor_is_not_found_on_an_email_link(link, route, recorded):
     link.requires_email = True
@@ -404,6 +417,69 @@ def test_a_turn_started_on_an_open_link_reads_with_no_session(link, monkeypatch,
     link.rows["started-1"] = _start_turn(link, monkeypatch)
 
     assert _read(link, route, execution_id="started-1").status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# Stop: the same turns, and only those, reach the terminator
+# ---------------------------------------------------------------------------
+
+def test_the_visitors_own_turn_stops_on_an_email_link(link):
+    link.requires_email = True
+    link.rows["e1"] = _row()
+
+    answer = _read(link, "terminate", session_token="S-visitor")
+
+    assert (answer.status_code, answer.json()["status"]) == (200, "terminated")
+    assert link.terminated == ["e1"]
+
+
+def test_an_open_links_own_turn_stops_with_no_session(link):
+    link.rows["e1"] = _row(source_user_email="anonymous (1.2.3.4)")
+
+    answer = _read(link, "terminate")
+
+    assert (answer.status_code, answer.json()["status"]) == (200, "terminated")
+    assert link.terminated == ["e1"]
+
+
+def test_a_finished_turn_of_the_visitors_own_is_a_no_op(link):
+    link.rows["e1"] = _row(status="success", source_user_email="anonymous (1.2.3.4)")
+
+    answer = _read(link, "terminate")
+
+    assert (answer.status_code, answer.json()["status"]) == (200, "already_terminal")
+    assert link.terminated == []
+
+
+def test_every_execution_route_of_the_link_goes_through_the_one_function():
+    """Structural: a route under `/executions/{token}/{execution_id}/` that
+    read the execution itself would have its own, separate requirements."""
+    import ast
+
+    source = (_BACKEND / "routers" / "public.py").read_text()
+    tree = ast.parse(source)
+
+    def _calls(fn, name):
+        return [n for n in ast.walk(fn) if isinstance(n, ast.Call)
+                and ((isinstance(n.func, ast.Name) and n.func.id == name)
+                     or (isinstance(n.func, ast.Attribute) and n.func.attr == name))]
+
+    def _is_execution_route(fn):
+        for dec in fn.decorator_list:
+            if (isinstance(dec, ast.Call) and dec.args and isinstance(dec.args[0], ast.Constant)
+                    and "{execution_id}" in str(dec.args[0].value)):
+                return True
+        return False
+
+    functions = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    routes = [fn for fn in functions if _is_execution_route(fn)]
+
+    assert sorted(fn.name for fn in routes) == [
+        "public_execution_status", "public_stream_execution", "public_terminate_execution"]
+    for fn in routes:
+        assert _calls(fn, "_visitor_execution"), f"{fn.name} does not call _visitor_execution"
+    readers = sorted(fn.name for fn in functions if _calls(fn, "get_execution"))
+    assert readers == ["_visitor_execution"]
 
 
 # ---------------------------------------------------------------------------

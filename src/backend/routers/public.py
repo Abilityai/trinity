@@ -791,15 +791,15 @@ async def clear_public_session(
 
 
 def _visitor_execution(link: dict, execution_id: str, session_token: str = None):
-    """The execution a public link's visitor may read, or the refusal.
+    """The execution a public link's visitor may read or stop, or the refusal.
 
-    `status` and `stream` answer for a turn this agent's public link started,
-    and for no other execution on the agent. Such a turn is recorded with
-    `triggered_by == "public"` and no `source_channel`: the Workspace records
-    its turns with the same origin and stamps its channel, so a row that
-    carries one is not a public link's. On a link whose agent requires an
-    email the routes also take the visitor's session and answer only for that
-    visitor's own turn. `terminate` has the same two requirements.
+    `status`, `stream` and `terminate` answer for a turn this agent's public
+    link started, and for no other execution on the agent. Such a turn is
+    recorded with `triggered_by == "public"` and no `source_channel`: the
+    Workspace records its turns with the same origin and stamps its channel,
+    so a row that carries one is not a public link's. On a link whose agent
+    requires an email the routes also take the visitor's session and answer
+    only for that visitor's own turn.
 
     The order is part of the contract (Invariant #8):
 
@@ -1006,22 +1006,17 @@ async def public_terminate_execution(
 ):
     """Cancel a public-chat turn the visitor started (ent#155).
 
-    Same access scoping as every other public execution route: rate limit,
-    token validation, and the execution must belong to the agent behind THIS
-    link. There is no JWT and no `users` row — the token is the credential, and
-    it is the same one that was required to start the turn.
+    The same requirements as the turn's `status` and `stream`, through the
+    same function (`_visitor_execution`): rate limit, token validation, and
+    the execution must be a turn a public link started on the agent behind
+    THIS link. There is no JWT and no `users` row — the token is the
+    credential, and it is the same one that was required to start the turn.
 
     Scoping is per-link on an OPEN link, where there genuinely is no
     per-visitor identity to check. On a `require_email` link there IS one —
     `source_user_email` is populated for a verified visitor, and `POST /chat`
-    already demands a `session_token` there — so this route demands the same and
-    additionally requires the turn to be the CALLER'S OWN.
-
-    That asymmetry was the review finding: without it, terminate was weaker than
-    the route that creates the thing it destroys, and one visitor on a
-    verified-email link could stop another's turn with the link token alone.
-    The earlier docstring claimed the identity did not exist; on exactly these
-    links it does.
+    already demands a `session_token` there — so this route demands the same
+    and requires the turn to be the CALLER'S OWN.
 
     Cancellation semantics are the platform's existing ones — CANCELLED, not
     FAILED (#679/#1332), and CAS-guarded, so a cancel that arrives after the
@@ -1033,37 +1028,12 @@ async def public_terminate_execution(
 
     agent_name = link["agent_name"]
 
-    execution = db.get_execution(execution_id)
-    if not execution or execution.agent_name != agent_name:
-        raise HTTPException(status_code=404, detail="Execution not found")
-
     # Every execution on the agent shares the agent name: the owner's own Agent
-    # Detail turn, a scheduled run, a loop iteration. A public link therefore
-    # acts only on what a public link started, and anything else answers the
-    # same 404 as an unknown id. `status` and `stream` apply the same rule
-    # (`_visitor_execution`).
-    if getattr(execution, "triggered_by", None) != "public":
-        raise HTTPException(status_code=404, detail="Execution not found")
-
-    # Per-VISITOR gate, on the links that have a visitor identity: the
-    # visitor's own session, and the turn must be this visitor's own. The same
-    # requirement as `status` and `stream`.
-    if public_chat_service.agent_requires_email(agent_name):
-        if not session_token:
-            raise HTTPException(
-                status_code=401, detail="Session token required for this link"
-            )
-        session_valid, email = db.validate_session(link["id"], session_token)
-        if not session_valid:
-            raise HTTPException(
-                status_code=401,
-                detail="Invalid or expired session. Please verify your email again.",
-            )
-        owner = (getattr(execution, "source_user_email", None) or "").strip().lower()
-        # Uniform 404, not 403: a distinguishable refusal would confirm that
-        # this execution id exists on this link (Invariant #8).
-        if not owner or owner != (email or "").strip().lower():
-            raise HTTPException(status_code=404, detail="Execution not found")
+    # Detail turn, a scheduled run, a loop iteration. A public link acts only
+    # on a turn a public link started, and on an email link only on the
+    # visitor's own: the same checks, in the same order, as `status` and
+    # `stream`.
+    execution = _visitor_execution(link, execution_id, session_token)
 
     # Already finished: a no-op success, never a 4xx. The client races its own
     # poll, and a cancel that lost that race is not an error the visitor did
