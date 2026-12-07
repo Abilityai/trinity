@@ -2320,3 +2320,132 @@ async def test_4890_materialize_defers_the_skill_delivery_only_when_asked(
 
     assert owed is defer
     assert spawned == ([] if defer else ["lib-agent"])
+
+
+# ===========================================================================
+# trinity-enterprise#1512 — run limits declared by the template / the caller
+# ===========================================================================
+
+
+def _person(**kw):
+    """A real person's session: the MagicMock user reads every identity
+    attribute as truthy, which the person predicate rightly refuses."""
+    u = _user(**kw)
+    u.connector_agent = None
+    u.portal_delegate = False
+    u.is_event_loopback = False
+    u.vouched_source_agent = None
+    return u
+
+
+def _template_root_with(monkeypatch, crud, yaml_text):
+    root = Path(tempfile.mkdtemp(prefix="trinity_1512_templates_")).resolve()
+    (root / "scout").mkdir()
+    (root / "scout" / "template.yaml").write_text(yaml_text)
+    monkeypatch.setattr(crud, "_LOCAL_TEMPLATE_ROOTS", (root, root))
+
+
+def _baked_guardrails(ctx):
+    import json as _json
+    raw = _agent_run_kwargs(ctx)["environment"].get("AGENT_GUARDRAILS")
+    return _json.loads(raw) if raw else None
+
+
+def _stored_guardrails(ctx):
+    calls = ctx["db"].set_guardrails_config.call_args_list
+    return calls[-1].args[1] if calls else None
+
+
+_TEMPLATE_LIMITS = ("type: business-assistant\n"
+                    "run_limits:\n  max_turns_task: 500\n  execution_timeout_sec: 7200\n")
+
+
+@pytest.mark.asyncio
+async def test_ent1512_template_run_limits_are_baked_and_stored(crud_env, monkeypatch):
+    crud, ctx = crud_env
+    _template_root_with(monkeypatch, crud, _TEMPLATE_LIMITS)
+    await crud.create_agent_internal(_local_config("rl-tpl"), _person(), None)
+
+    want = {"max_turns_task": 500, "execution_timeout_sec": 7200}
+    assert _baked_guardrails(ctx) == want  # the first start runs with them
+    stored = _stored_guardrails(ctx)
+    assert {k: stored[k] for k in want} == want
+    assert stored["run_limits_declared"] == want  # what was declared, for apply
+
+
+@pytest.mark.asyncio
+async def test_ent1512_caller_limits_win_field_by_field(crud_env, monkeypatch):
+    crud, ctx = crud_env
+    _template_root_with(monkeypatch, crud, _TEMPLATE_LIMITS)
+    await crud.create_agent_internal(
+        _local_config("rl-over", run_limits={"max_turns_task": 300}), _person(), None)
+    assert _baked_guardrails(ctx) == {"max_turns_task": 300, "execution_timeout_sec": 7200}
+
+
+@pytest.mark.asyncio
+async def test_ent1512_caller_turn_limit_below_the_default_is_raised_and_said(crud_env):
+    """Operator ruling 2026-12-05: a create never sets a turn limit below 200."""
+    crud, ctx = crud_env
+    status = await crud.create_agent_internal(
+        _local_config("rl-low", run_limits={"max_turns_task": 50}), _person(), None)
+    assert _baked_guardrails(ctx) == {"max_turns_task": 200}
+    stored = _stored_guardrails(ctx)
+    assert stored["max_turns_task"] == 200
+    assert stored["run_limits_declared"] == {"max_turns_task": 200}
+    assert status.run_limits_raised == [
+        {"field": "max_turns_task", "declared": 50, "applied": 200}]
+
+
+@pytest.mark.asyncio
+async def test_ent1512_template_turn_limit_below_the_default_is_raised_and_said(
+        crud_env, monkeypatch):
+    crud, ctx = crud_env
+    _template_root_with(monkeypatch, crud, "run_limits:\n  max_turns_chat: 40\n")
+    status = await crud.create_agent_internal(_local_config("rl-tlow"), _person(), None)
+    assert _baked_guardrails(ctx) == {"max_turns_chat": 200}
+    assert _stored_guardrails(ctx)["max_turns_chat"] == 200
+    assert status.run_limits_raised == [
+        {"field": "max_turns_chat", "declared": 40, "applied": 200}]
+
+
+@pytest.mark.asyncio
+async def test_ent1512_template_out_of_range_refuses_before_any_container(crud_env, monkeypatch):
+    crud, ctx = crud_env
+    _template_root_with(monkeypatch, crud, "run_limits:\n  max_turns_task: 900\n")
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as e:
+        await crud.create_agent_internal(_local_config("rl-bad"), _person(), None)
+    assert e.value.status_code == 400
+    assert "run_limits_out_of_range" in e.value.detail and "1 and 500" in e.value.detail
+    assert not any(c.kwargs.get("detach")
+                   for c in ctx["docker_utils"].containers_run.call_args_list)
+
+
+def test_ent1512_caller_limits_out_of_range_are_a_named_validation_error():
+    with pytest.raises(ValueError) as e:
+        _local_config("rl-422", run_limits={"execution_timeout_sec": 10})
+    assert "run_limits_out_of_range" in str(e.value)
+
+
+@pytest.mark.asyncio
+async def test_ent1512_agent_key_without_agents_manage_gets_the_defaults(crud_env, monkeypatch):
+    crud, ctx = crud_env
+    _template_root_with(monkeypatch, crud, _TEMPLATE_LIMITS)
+    import dependencies
+    monkeypatch.setattr(dependencies.db, "agent_has_capability", lambda a, c: False)
+    # The ent#591 template-source bound is its own suite's subject.
+    monkeypatch.setattr(crud.template_source_policy, "enforce", AsyncMock())
+    caller = _person(agent_name="parent")
+    caller.mcp_scope = "agent"
+    caller.vouched_source_agent = None
+    await crud.create_agent_internal(_local_config("rl-held"), caller, None)
+    assert _baked_guardrails(ctx) is None
+    assert _stored_guardrails(ctx) is None
+
+
+@pytest.mark.asyncio
+async def test_ent1512_no_declaration_changes_nothing(crud_env):
+    crud, ctx = crud_env
+    await crud.create_agent_internal(_local_config("rl-none"), _person(), None)
+    assert _baked_guardrails(ctx) is None
+    assert _stored_guardrails(ctx) is None

@@ -450,7 +450,11 @@ def test_the_whole_join_still_fits_under_the_units_timeout():
     link_s = int(re.search(r"for _ in \$\(seq 1 (\d+)\)", src).group(1))
     grace = default("TAILNET_SIGNIN_GRACE_S")
     assert 0 < grace
-    worst = link_s + default("TAILNET_LOGIN_WAIT_S") + grace + default("TAILNET_SERVE_WAIT_S")
+    window = default("TAILNET_LOGIN_WAIT_S")
+    # ent#1548: a `shown` at the window's end gives the link a second window, and HTTPS certificates switched on
+    # afterwards get a third, with a second serve; the netmap wait on the way home is the last piece.
+    worst = (link_s + 2 * window + grace + default("TAILNET_NETMAP_WAIT_S") + default("TAILNET_SERVE_WAIT_S")
+             + window + default("TAILNET_SERVE_WAIT_S"))
     assert worst + 60 < timeout_s, (worst, timeout_s)
 
 

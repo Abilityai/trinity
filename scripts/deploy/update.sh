@@ -355,8 +355,16 @@ published_attempt() {
     else
         asset="$(grep -oE '(src|href)="[^"]*/assets/[^"]+-[A-Za-z0-9_-]{6,}\.(js|css)"' "$tmp/index" \
             | head -1 | sed -E 's/^(src|href)="//; s/"$//' || true)"
+        # The dev shape's frontend is the Vite dev server: no hashed bundle, but the
+        # module entry /src/main.js it serves unbuilt (#4934).
+        if [ -z "$asset" ] && [ "${SHAPE:-}" = dev ]; then
+            asset="$(grep -oE 'src="[^"]*/src/main\.(js|ts)"' "$tmp/index" \
+                | head -1 | sed -E 's/^src="//; s/"$//' || true)"
+        fi
         case "$asset" in http*) ;; /*) asset="$base$asset" ;; ?*) asset="$base/$asset" ;; esac
-        if [ -z "$asset" ]; then
+        if [ -z "$asset" ] && [ "${SHAPE:-}" = dev ]; then
+            PUBLISHED_ERR="$base/ is HTML but references neither a hashed /assets/ bundle nor the dev server's /src/main.js — not the Trinity UI."
+        elif [ -z "$asset" ]; then
             PUBLISHED_ERR="$base/ is HTML but references no hashed /assets/ bundle — not the Trinity UI build."
         elif ! curl -fsS -m 15 -o /dev/null "$asset" 2>/dev/null; then
             PUBLISHED_ERR="the UI bundle $asset did not answer 200."
@@ -389,7 +397,11 @@ verify_published() {
     done
     rm -rf "$tmp"
     if [ "$ok" = 1 ]; then
-        say "✓ $base serves the UI (HTML + hashed asset) and the API through the same origin"
+        if [ "${SHAPE:-}" = dev ]; then
+            say "✓ $base serves the UI (HTML + dev server entry module) and the API through the same origin"
+        else
+            say "✓ $base serves the UI (HTML + hashed asset) and the API through the same origin"
+        fi
         return 0
     fi
     printf '❌ %s\n' "$PUBLISHED_ERR" >&2
@@ -973,6 +985,7 @@ main() {
     load_start_sh_helpers
 
     if [ "$OPT_VERIFY" = 1 ]; then
+        SHAPE="${OPT_SHAPE:-$(shape_from_config_files "$(running_config_files)")}"
         verify_published
     elif [ "$OPT_ROLLBACK" = 1 ]; then
         do_rollback

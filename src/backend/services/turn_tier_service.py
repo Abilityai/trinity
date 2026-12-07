@@ -126,14 +126,15 @@ VISITOR = "visitor"
 MEMBER = "member"
 DELEGATED = "delegated"
 
-# Every execution-row column `turn_actor` reads. `db.get_running_turn_attribution`
-# (the ledger path) must select each of them, or a turn rates differently from
-# the ledger than from its own row; `test_ent1148_ledger_columns_guard.py` holds
-# the SELECT to this tuple.
+# Every execution-row column `turn_actor` and `persons_conversation_turn` read.
+# `db.get_running_turn_attribution` (the ledger path) must select each of them,
+# or a turn rates differently from the ledger than from its own row;
+# `test_ent1148_ledger_columns_guard.py` holds the SELECT to this tuple.
+# `db.get_turn_attribution` selects them too.
 LEDGER_COLUMNS = (
     "id", "agent_name", "source_user_id", "schedule_id", "triggered_by",
     "source_channel", "source_user_email", "source_agent_name",
-    "continues_execution_id",
+    "continues_execution_id", "source_mcp_key_id",
 )
 
 # Platform turns that continue another turn's work and are rated as it
@@ -687,6 +688,53 @@ def rated_turn(db, agent_name: str, execution):
             return None
         execution = origin
     return None
+
+
+# The triggers of a person's own conversation with the agent, the turns whose
+# next message that person writes (#4818): agent chat (`chat`
+# from `/chat`, `manual` from the Chat tab's `/task`) and the Session tab
+# (`session`). The Workspace is `public` with the portal stamp
+# (`persons_conversation_turn`).
+PERSON_CONVERSATION_TRIGGERS = frozenset({"chat", "manual", "session"})
+
+
+def persons_conversation_turn(execution) -> bool:
+    """Whether `execution`, the row a turn is rated as (`rated_turn`: the turn
+    itself, or the turn a continuation stands as), is a turn of a person's own
+    conversation with the agent: their agent chat, their Session tab, their
+    Workspace (#4818).
+
+    The person started it: a row that records the MCP key its request came
+    through (`source_mcp_key_id`, written by `/chat`, `/task` and the session
+    route) is never one, whatever its trigger. The trigger is what the request
+    chose: the agent's own key, sending neither `X-Source-Agent` nor
+    `X-Via-MCP`, writes `manual` on `/task`, `chat` on `/chat` and `session` on
+    a session message, each carrying the acting turn's person.
+
+    Read from the row's columns, with no lookup. Everything else the platform
+    may rate as a person is outside: a room (every participant reads its
+    replies), a channel thread, a schedule-backed run (`manual` is also the
+    run-now of a schedule), a reminder, a loop, voice and phone turns, the
+    person's own MCP call (`mcp`), a turn an agent dispatched (`agent`,
+    `self_task`, `fan_out`), a continuation that is not followed to its root,
+    and a `public` row without the portal stamp (a public link, a Workspace
+    feedback filing)."""
+    if execution is None:
+        return False
+    if _field(execution, "source_mcp_key_id"):
+        return False
+    trigger = (_field(execution, "triggered_by") or "").lower()
+    channel = _field(execution, "source_channel")
+    if trigger == "public":
+        if channel != PORTAL_SOURCE_CHANNEL:
+            return False
+        return True
+    if trigger not in PERSON_CONVERSATION_TRIGGERS or channel:
+        return False
+    sid = _field(execution, "schedule_id")
+    if sid is not None and not (isinstance(sid, str) and sid in _NO_SCHEDULE_IDS):
+        return False
+    return True
 
 
 def continuation_origin(db, agent_name: str, execution_id: Optional[str]) -> Optional[str]:

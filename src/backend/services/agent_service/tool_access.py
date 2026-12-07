@@ -245,16 +245,42 @@ async def set_read_only_shortcut_logic(agent_name: str, enabled: bool, config, c
 def apply_guardrails_put(agent_name: str, cleaned: dict) -> dict:
     """`PUT /guardrails` — write the validated overrides, keeping the stored
     profile (and its tool list). Returns what was stored."""
+    from utils import run_limits
     row = _row_or_404(agent_name)
     try:
         merged = tap.merge_guardrails_put(row["guardrails"], cleaned)
     except tap.ToolAccessError as e:
         raise _http(e)
+    # trinity-enterprise#1512: only a limit this save changes reads set by hand.
+    merged = run_limits.carry_declared(row["guardrails"], merged)
     ok = db.write_tool_access_row(
         agent_name,
         expected_guardrails_raw=row["guardrails_raw"],
         expected_read_only=row["read_only"],
         guardrails=merged or None,
+        read_only=row["read_only"],
+    )
+    if not ok:
+        raise HTTPException(
+            status_code=409,
+            detail="Another change to this agent's guardrails was saved at the same moment. "
+                   "Reload and try again.",
+        )
+    return merged
+
+
+def apply_run_limits_put(agent_name: str, limits: dict) -> dict:
+    """`PUT /run-limits` (trinity-enterprise#1512) — write the validated run
+    limits over the stored row, keeping every other guardrail and the
+    tool-access profile. Returns what was stored."""
+    from utils import run_limits
+    row = _row_or_404(agent_name)
+    merged = run_limits.stored_with_set(row["guardrails"], limits)
+    ok = db.write_tool_access_row(
+        agent_name,
+        expected_guardrails_raw=row["guardrails_raw"],
+        expected_read_only=row["read_only"],
+        guardrails=merged,
         read_only=row["read_only"],
     )
     if not ok:
