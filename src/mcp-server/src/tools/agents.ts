@@ -507,7 +507,7 @@ export function createAgentTools(
         "Rename an agent in the Trinity platform. " +
         "Changes the agent name across all references (database, container, UI). " +
         "System agents cannot be renamed. " +
-        "The agent will be briefly stopped during the rename operation. " +
+        "If the agent is running, it is stopped during the rename and left stopped afterwards; call start_agent with the new name to start it again. " +
         HUMAN_ONLY_WHO_MAY_CALL.person,
       canAccess: humanOnlyToolAccess("person"),
       parameters: z.object({
@@ -1001,6 +1001,7 @@ export function createAgentTools(
             "(files carry sha256, symlinks carry link_target, dirs omitted; the manifest never lists itself). " +
             "2. Create the archive with the SAME excludes: `COPYFILE_DISABLE=1 tar -czf agent.tar.gz --exclude='.git' --exclude='node_modules' --exclude='__pycache__' --exclude='.venv' -C /path/to agent-dir` " +
             "(COPYFILE_DISABLE=1 prevents macOS '._*' AppleDouble pollution; such members are skipped server-side with a warning). " +
+            "Hard links are refused (400 INVALID_ARCHIVE): if two names in the directory are the same file, add --hard-dereference with GNU tar; with a tar that has no such option (e.g. macOS bsdtar), replace the second name with a copy of the file first. " +
             "3. Base64 encode: `base64 -i agent.tar.gz` (macOS) or `base64 agent.tar.gz` (Linux). " +
             "4. Pass the base64 string here. " +
             "Exclude .git, node_modules, __pycache__, and .venv from the archive."

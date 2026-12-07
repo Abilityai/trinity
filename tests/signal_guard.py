@@ -112,7 +112,15 @@ def _ppid(pid: int) -> Optional[int]:
 
 def _is_self_or_ancestor(pid: int) -> bool:
     """`pid` is this process or one of its parents — killing it ends the
-    session (pytest, the xdist controller, the runner shell)."""
+    session (pytest, the xdist controller, the runner shell).
+
+    PID 1 always counts: it is every process's last ancestor, and the walk
+    below stops before reaching it. On a host PID 1 sits in another cgroup and
+    rule 2 refuses it anyway; in a CI job container it is the job shell, in
+    the session's own cgroup, so without this the real signal was sent (and
+    failed with EPERM as a non-root test user, or killed the job as root)."""
+    if pid == 1:
+        return True
     me = os.getpid()
     seen: Set[int] = set()
     cur: Optional[int] = me
