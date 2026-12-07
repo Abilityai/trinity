@@ -169,7 +169,14 @@ async def fetch_turn(agent: str, run: str):
     try:
         async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_SECONDS) as client:
             response = await client.get(url, headers={"Authorization": f"Bearer {key}"})
-    except httpx.HTTPError:
+    except Exception as exc:
+        # Any failure to ask is no answer, as in the hook's request loop (`ask_turn`): httpx also
+        # raises outside `httpx.HTTPError` (`InvalidURL` for a backend URL that does
+        # not parse, an encoding error for a key that cannot go in a header, an
+        # httpcore error it failed to map), and an escape would reach the caller as
+        # a bare 500 instead of the typed 502 (#4396). Cancellation still propagates.
+        # The class only: the message can carry the URL or a piece of the key.
+        logger.warning(f"event=turn_scope_unreachable error={type(exc).__name__}")
         return "unreachable", False, None, None
     if response.status_code == 404:
         return "unknown", False, None, None

@@ -19,11 +19,11 @@
 import { formatLocalDateTime, formatRelativeTime } from './timestamps'
 
 /** The runtimes Trinity registers guardrail hooks on (mirrors the backend). */
-export const HOOKED_RUNTIMES = Object.freeze(['claude-code', 'claude', 'opencode'])
+export const HOOKED_RUNTIMES = Object.freeze(['claude-code', 'claude'])
 
 export const NO_EVENTS_COPY = 'No guardrail events in the last 24 h'
 export const NEVER_COPY = "This agent isn't reporting guardrail events (older image)"
-export const NO_HOOKS_COPY = 'Guardrail hooks run on the Claude Code and OpenCode runtimes only'
+export const NO_HOOKS_COPY = 'Guardrail hooks run on the Claude Code runtime only'
 // The system agent is started without the backend address on purpose (#1816),
 // so its reporter never runs: by design, not an older image.
 export const SYSTEM_NEVER_COPY = "The system agent doesn't report guardrail events"

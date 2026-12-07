@@ -506,7 +506,8 @@ async def check_network_health(
 
 async def check_business_health(
     agent_name: str,
-    timeout: float = 10.0
+    timeout: float = 10.0,
+    stuck_threshold_s: int = 1800
 ) -> BusinessHealthCheck:
     """
     Perform Business logic health check.
@@ -572,7 +573,7 @@ async def check_business_health(
                 active_execution_count = len(executions)
 
                 # Check for stuck executions (running > 30 min)
-                stuck_threshold = datetime.utcnow() - timedelta(minutes=30)
+                stuck_threshold = datetime.utcnow() - timedelta(seconds=stuck_threshold_s)
                 for ex in executions:
                     started_at = ex.get("started_at", "")
                     try:
@@ -800,7 +801,7 @@ async def perform_health_check(
     # Run network and business checks concurrently
     network_check, business_check = await asyncio.gather(
         check_network_health(agent_name, config.http_timeout),
-        check_business_health(agent_name, config.http_timeout)
+        check_business_health(agent_name, config.http_timeout, stuck_threshold_s=config.stuck_execution_threshold)
     )
 
     # Aggregate results
