@@ -10821,6 +10821,17 @@
       "description": "trinity#4549: a gated request held in a room is answered in that room through the real room engine, gate, ask sink, dispatch and terminal fan-out: each decision is one line naming the decider only when seated (never the reason, the email or an internal error), the approved run is framed for the room at approval (also when queued, also when lifted to the owner), and its reply lands once as the agent's own message with its mentions held to the moderator's reach, or one person-safe line for any other ending, a departed agent or a closed room. Dropping the room rule in outcome_delivery turns 36 red."
     },
     {
+      "file": "unit/test_4971_network_guard.py",
+      "feature": "#4971",
+      "added": "2026-12-07",
+      "categories": [
+        "unit",
+        "reliability",
+        "guard"
+      ],
+      "description": "#4971: no unit test reaches the network. tests/network_guard.py (an audit hook on the socket events, installed by tests/unit/conftest.py) refuses a lookup of a public name (str or bytes host), a connect, sendto or sendmsg to a non-loopback address and a reverse lookup, before any packet leaves, as an ordinary OSError (httpx sees ConnectError), and records it; loopback, localhost, AF_UNIX, IP-literal lookups and a UDP connect to a documentation address are allowed; a single-label or reserved name fails like no network and is not recorded. Sample files run in a subprocess show a swallowed refusal becomes a teardown ERROR naming the guard, refusals in module-fixture setup and teardown and in session-fixture teardown are each reported, and a refusal at collection fails that module. The record names the backend frame to stub, and the template registry is off for the unit suite."
+      },
+      {
       "file": "unit/test_4977_gate_outcome_reach.py",
       "feature": "trinity#4977",
       "added": "2026-12-05",
