@@ -179,4 +179,37 @@ describe('the first message after setup is sent or visibly waiting, never droppe
     expect(store.waiting).toBe('')
     expect(wrapper.find('[data-testid="assistant-held"]').exists()).toBe(false)
   })
+
+  it('signed out while held: the retry sends nothing, and the words are not left for whoever signs in next', async () => {
+    turns = [NOT_YET]
+    await type()
+    const store = useAssistantStore()
+    useAuthStore().isAuthenticated = false             // signed out before the first retry (2 s)
+    await flushPromises()
+    await pass(1)
+    useAuthStore().isAuthenticated = true            // another admin signs in within the window
+    await pass(40)
+    expect(posted()).toHaveLength(1)
+    expect(store.waiting).toBe('')
+  })
+
+  it('the panel torn down while held: the retry sends nothing', async () => {
+    turns = [NOT_YET]
+    await type()
+    wrapper.unmount()
+    unmounted = true
+    await pass(40)
+    expect(posted()).toHaveLength(1)
+  })
+
+  it('a retry that wakes signed out sends nothing, whoever started it', async () => {
+    wrapper.unmount()
+    unmounted = true
+    const store = useAssistantStore()
+    useAuthStore().isAuthenticated = false             // no panel left to watch the sign-out
+    store.waiting = TEXT
+    store._resendHeld({ path: '/' })
+    await pass(5)
+    expect(posted()).toHaveLength(0)
+  })
 })

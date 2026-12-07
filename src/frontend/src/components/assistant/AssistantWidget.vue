@@ -781,6 +781,7 @@ import { maskAddress, useAssistantStore } from '../../stores/assistant'
 import { useOnboardingStore } from '../../stores/onboarding'
 import { useFirstRunStore } from '../../stores/firstRun'
 import { useNetworkStore } from '../../stores/network'
+import { useAuthStore } from '../../stores/auth'
 import { irreversibleTool, toolWords, webLink } from '../../utils/assistantCards'
 import { describePage } from '../../utils/assistantContext'
 import { starterGroups } from '../../utils/assistantStarters'
@@ -1205,7 +1206,11 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKey)
   store.setOpen(false)
   store.stopSettling()
+  store.stopHeld()       // ent#1463: a held message's retry dies with the panel
 })
+
+// ent#1463: signed out, a held message is neither retried nor left for the next session.
+watch(() => useAuthStore().isAuthenticated, (on) => { if (!on) store.stopHeld() })
 
 // The re-read settled and the terms were already accepted: what was held goes now.
 watch(() => store.settling, (on, was) => {

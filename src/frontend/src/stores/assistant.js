@@ -76,6 +76,7 @@ let settleRun = 0   // bumped by stopSettling(): a loop from an earlier run read
 // is shown waiting and sent again after each of these waits; then the panel says so and keeps it.
 const HELD_RETRY_MS = [2000, 3000, 5000, 8000, 12000]
 const HELD_STUCK = "Trinity hasn't finished setting up this instance yet, so your message wasn't sent. Send it again in a minute."
+const HELD_STOPPED = "Your message wasn't sent yet. Press Send now to send it."
 let heldTry = 0
 let heldRun = 0
 
@@ -1139,6 +1140,8 @@ export const useAssistantStore = defineStore('assistant', {
       await wait(HELD_RETRY_MS[heldTry++])
       // Sent by hand meanwhile, a newer wait took over, or the terms box / settle watch has it now.
       if (run !== heldRun || !this.waiting || offOf(this) || !this.agreed || this.settling) return
+      // Signed out meanwhile, as _settle checks: nothing goes without the session it was written in.
+      if (!useAuthStore().isAuthenticated) return
       if (this.sending) return this._resendHeld(route)
       const message = this.waiting
       this.waiting = ''
@@ -1149,6 +1152,17 @@ export const useAssistantStore = defineStore('assistant', {
     cancelHeld() {
       heldRun++
       heldTry = 0
+    },
+
+    /**
+     * ent#1463: the panel is going away. Signed out, the held words go too: they are not left
+     * on screen for whoever signs in next. Signed in, they stay with Send now, and the panel
+     * no longer says they are sent by themselves.
+     */
+    stopHeld() {
+      this.cancelHeld()
+      if (!useAuthStore().isAuthenticated) this.waiting = ''
+      else if (this.waiting && !this.sendError) this.sendError = HELD_STOPPED
     },
 
     /** What the person wrote before agreeing: kept, and sent the moment they agree. */
