@@ -2,9 +2,16 @@
 
 Swallowed lookups in a module fixture's setup and teardown and in a session
 fixture's teardown: each is reported, none is lost between tests."""
-import socket
+import os
 
 import pytest
+
+if os.environ.get("TRINITY_NETWORK_GUARD_SAMPLE") != "1":
+    # Named on a pytest command line by hand or by a tool that runs every
+    # changed file: these samples fail on purpose, so only the harness runs them.
+    pytest.skip("a network-guard sample; test_4971_network_guard.py runs it", allow_module_level=True)
+
+import socket
 
 
 def _swallowed_lookup(host):

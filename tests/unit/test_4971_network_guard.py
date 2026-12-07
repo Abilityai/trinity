@@ -200,6 +200,7 @@ def _run_sample(tmp_path, sample, *extra):
         "TRINITY_DB_PATH": str(tmp_path / "trinity.db"),
         "TRINITY_RETAINED_RESULTS_DIR": str(tmp_path / "retained"),
         "TRINITY_CHAT_SESSION_FILE": str(tmp_path / "chat-session.json"),
+        "TRINITY_NETWORK_GUARD_SAMPLE": "1",
     })
     result = subprocess.run(
         [sys.executable, "-m", "pytest", str(_UNIT / sample), "-c", str(_UNIT / "pytest.ini"),
