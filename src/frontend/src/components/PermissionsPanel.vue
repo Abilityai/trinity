@@ -172,7 +172,7 @@ const ownerAccessNote = (targetAgent) => {
     return `No effect: this agent's owner can't open ${name}. Share ${name} with them first.`
   }
   if (grantedWithoutEffect(targetAgent)) {
-    return `Granted, but has no effect: this agent's owner can't open ${name}. Share it with them, or remove this permission.`
+    return `Granted, but has no effect: this agent's owner can't open ${name}. Share it with them, or remove this permission. A shared folder already mounted from ${name} stays until this agent restarts.`
   }
   return null
 }

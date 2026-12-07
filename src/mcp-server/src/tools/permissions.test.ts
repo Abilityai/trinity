@@ -145,6 +145,7 @@ describe("ent#991 get_agent_capability_grants", () => {
     const d = makeTools([]).getAgentPermissions.description;
     assert.match(d, /owner_has_access: false/);
     assert.match(d, /no effect/);
+    assert.match(d, /A shared folder already mounted from that target stays until the agent restarts\./);
     assert.match(d, /agent's own key, its owner or an admin/);
     assert.match(d, /shared viewer gets no such field/);
   });
