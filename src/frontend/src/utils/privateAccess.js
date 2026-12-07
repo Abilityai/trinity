@@ -124,6 +124,14 @@ export function tailscaleSaid(record) {
 export const LINK_NOT_USED = 'the login link was not used in time'
 export const NO_LOGIN_LINK = 'tailscale gave no login link'
 export const NOT_SERVED = 'tailscale could not serve this instance on the tailnet'
+// trinity-enterprise#1510: the login ended before the person signed in, and the two ways it can.
+export const LOGIN_STOPPED = 'tailscale stopped waiting for the sign-in'
+export const WENT_HOME = 'the host went back to its starting tailnet while the link waited'
+// Signed in at the window's end, and tailscale never ran on the new profile in the grace: serving never ran.
+export const NOT_STARTED = 'the sign-in went through but tailscale did not start on the new tailnet in time'
+// The sign-in went through, with an account on the network the instance already starts on (walk of 2026-12-06):
+// Tailscale kept it there under that account. Not "went back", and serving never ran.
+export const SAME_TAILNET = 'you signed in to the network this instance was already on; sign in with your own Tailscale account'
 
 /** A failed join in words that say which part failed: the sign-in, the serving after it, or the host. */
 export function failureWords(failure) {
@@ -131,8 +139,40 @@ export function failureWords(failure) {
   const again = 'You can ask for a new sign-in link.'
   if (!reason || reason === LINK_NOT_USED) return `The sign-in link was not used in time. ${again}`
   if (reason === NO_LOGIN_LINK) return `The sign-in did not finish: ${reason}. ${again}`
+  if (reason === LOGIN_STOPPED) return `The sign-in did not finish: Tailscale on this instance stopped waiting for it. ${again}`
+  if (reason === WENT_HOME) return `The sign-in did not finish: this instance went back to its own network while the link waited. ${again}`
+  if (reason === SAME_TAILNET) return 'You signed in to the network this instance was already on. Sign in with your own Tailscale account: ask for a new sign-in link.'
+  if (reason === NOT_STARTED) return `You signed in, but Tailscale on this instance did not start on your tailnet in time. ${again}`
   if (reason === NOT_SERVED || failure?.said) return `You signed in, but Tailscale could not serve this instance on your tailnet. ${again}`
   return `Connecting did not work: ${reason}. ${again}`
+}
+
+/**
+ * The host's Tailscale key on the person's tailnet (trinity-enterprise#1537). The host signs in
+ * interactively, so its key expires on that tailnet's schedule: 180 days unless the tailnet sets a
+ * shorter time. When it expires Tailscale disconnects the machine. Nobody is prompted, and only a
+ * new sign-in on the host brings it back, which the person cannot do from here. Only the tailnet's
+ * admin can turn expiry off for one machine, in the admin console. Said once at the join; the panel
+ * warns ahead of the expiry the host reports (`switch.key_expiry`, '' when the key does not expire).
+ */
+const KEY_EXPIRY_FIX = 'switch off key expiry for it in your Tailscale admin console (Machines, this machine\'s menu, Disable key expiry)'
+export const KEY_EXPIRY_NOTE = `Tailscale disconnects this machine when its key expires, by default after 180 days; to stop that, ${KEY_EXPIRY_FIX}.`
+export const KEY_WARN_DAYS = 30
+const DAY_MS = 24 * 60 * 60 * 1000
+
+/** The warning about the host's key, or '' when it is far off, not known, or does not expire. */
+export function keyExpiryWarning(record, now = Date.now()) {
+  if (switchState(record) !== 'joined') return ''
+  const at = Date.parse(String(record.switch.key_expiry || ''))
+  if (!Number.isFinite(at)) return ''
+  const date = new Date(at).toISOString().slice(0, 10)
+  const back = 'Only a new sign-in on the server itself brings it back, and that cannot be done from here.'
+  const shut = ['closing', 'closed', 'reopening'].includes(record.state)
+  const after = shut ? ' Its public door is closed, so nobody can open it until the Trinity team reopens it.' : ''
+  if (at <= now) return `This instance's Tailscale key expired on ${date}, so Tailscale disconnected it from your Tailscale network. ${back}${after}`
+  const days = Math.ceil((at - now) / DAY_MS)
+  if (days > KEY_WARN_DAYS) return ''
+  return `This instance's Tailscale key expires on ${date}, in ${days} ${days === 1 ? 'day' : 'days'}. Then Tailscale disconnects it from your Tailscale network. ${back}${after} To stop that, ${KEY_EXPIRY_FIX}.`
 }
 
 /** Whether the "Make it private" offer stands: available and still public, not yet asked. */
@@ -201,9 +241,12 @@ function ownTailnetWords(record, invite, check) {
   } else if (invited && !host) {
     invite.status = 'current'
     invite.text = 'The sign-in link is no longer waiting. Ask for a new one.'
+  } else if (host === 'waiting' && signingIn(record)) {
+    invite.status = 'current'
+    invite.text = `${SIGNING_IN} ${KEY_EXPIRY_NOTE}`
   } else if (host === 'waiting') {
     invite.status = 'current'
-    invite.text = 'Open the link, sign in to your own Tailscale account and press Connect. It works for 30 minutes.'
+    invite.text = `Open the link, sign in to your own Tailscale account and press Connect. It works for 30 minutes. ${KEY_EXPIRY_NOTE}`
   } else if (invited) {
     invite.status = 'current'
     invite.text = 'The sign-in link was not used in time.'
@@ -214,6 +257,17 @@ function ownTailnetWords(record, invite, check) {
       ? 'With Tailscale on, open this instance at its new address in this browser, sign in there and press Check. The first visit can take 10 to 20 seconds.'
       : ''
   }
+}
+
+/**
+ * trinity-enterprise#1510: the host waits on a sign-in link this instance has already handed out
+ * (`invitation: 'read'`). The sign-in is under way on the Tailscale page the person opened; a page that does not
+ * hold the link says so instead of offering it again.
+ */
+export const SIGNING_IN = 'Signing in: finish it on the Tailscale page you opened. This updates by itself once you have signed in.'
+export const SIGNING_IN_LOST = 'Closed that page? Go back to the public address below, then ask again for a new sign-in link.'
+export function signingIn(record) {
+  return switchState(record) === 'waiting' && record?.invitation === 'read'
 }
 
 /** A failed pool step, in words, from the record's `reason`; '' when none. */
