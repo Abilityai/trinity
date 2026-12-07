@@ -16,6 +16,8 @@ vi.mock('../../src/api', () => ({
 }))
 
 import api from '../../src/api'
+import LoadFailed from '../../src/components/LoadFailed.vue'
+import BaseButton from '../../src/components/base/BaseButton.vue'
 import PersonMemorySection from '../../src/components/agent-settings/PersonMemorySection.vue'
 import { usePersonMemoryStore } from '../../src/stores/personMemory'
 
@@ -145,6 +147,10 @@ describe('PersonMemorySection — the people list', () => {
     const failed = region.get('[data-testid="person-memory-failed"]')
     expect(failed.attributes('role')).toBe('alert')
     expect(failed.text()).toContain("Couldn't load person memory")
+    // The primitive, not a lookalike, and its retry is the button primitive.
+    const primitive = w.findComponent(LoadFailed)
+    expect(primitive.props('compact')).toBe(true)
+    expect(primitive.findComponent(BaseButton).exists()).toBe(true)
 
     api.get.mockClear()
     serve({ people: { ...PEOPLE, total: 0, people: [] } })

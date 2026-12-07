@@ -11,8 +11,59 @@
 
     Shares the footprint of the sibling loading/empty blocks (same centered
     `py-12` column) so nothing shifts when the state resolves (principle 4).
+
+    `compact` is the horizontal form for a region too short for the column:
+    icon, title and message on the left, retry inline (#4877).
   -->
   <div
+    v-if="compact"
+    class="flex items-start gap-2.5 rounded-md border border-status-danger-200 dark:border-status-danger-500/30 bg-status-danger-50 dark:bg-status-danger-500/10 px-3 py-2 text-status-danger-700 dark:text-status-danger-300"
+    role="alert"
+    data-testid="load-failed"
+  >
+    <svg
+      class="w-4 h-4 mt-0.5 flex-shrink-0"
+      fill="none"
+      viewBox="0 0 24 24"
+      stroke="currentColor"
+      aria-hidden="true"
+    >
+      <path
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        stroke-width="2"
+        d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
+      />
+    </svg>
+
+    <div class="min-w-0 flex-1">
+      <p class="text-sm font-medium leading-5">{{ title }}</p>
+      <p class="mt-0.5 text-[12.5px] leading-[18px] break-words opacity-90">{{ message }}</p>
+      <details v-if="detail" class="mt-1">
+        <summary class="text-xs cursor-pointer select-none">
+          Technical detail
+        </summary>
+        <p class="mt-1 text-xs font-mono break-words">
+          {{ detail }}
+        </p>
+      </details>
+    </div>
+
+    <BaseButton
+      v-if="showRetry"
+      variant="secondary"
+      size="sm"
+      class="flex-shrink-0 self-center"
+      :loading="retrying"
+      loading-label="Retrying…"
+      @click="$emit('retry')"
+    >
+      {{ retryLabel }}
+    </BaseButton>
+  </div>
+
+  <div
+    v-else
     class="text-center px-4"
     :class="dense ? 'py-6' : 'py-12'"
     role="alert"
@@ -60,6 +111,8 @@
 </template>
 
 <script setup>
+import BaseButton from './base/BaseButton.vue'
+
 defineProps({
   // Headline: what happened, in user vocabulary.
   title: {
@@ -94,6 +147,11 @@ defineProps({
   },
   // Compact variant for small panels and rows.
   dense: {
+    type: Boolean,
+    default: false
+  },
+  // Horizontal alert for a region only a few lines tall; overrides `dense`.
+  compact: {
     type: Boolean,
     default: false
   }
