@@ -39,6 +39,13 @@ describe('the email-results card', () => {
     }
   })
 
+  it('is shown before the confirm, so it says the mail will be sent, not that it was', () => {
+    // The same words the Schedules tab shows under its start control.
+    const line = 'Will be sent to your own email address. Its latest result goes now, or a confirmation if it has not finished a run yet. To stop, choose "Stop emailing" on the schedule in the Schedules tab.'
+    expect(cardNote(card)).toBe(line)
+    expect(cardNote(card, { firstSession: true })).toBe(line)
+  })
+
   it('posts to the email-me route with no address and is done once it reads back set', async () => {
     const h = http()
     expect(await runCard(h, card, fleet)).toEqual({ kind: 'done' })
