@@ -176,8 +176,10 @@ def visitor(world):
 
 
 def _in_use_error(db):
-    """The class the facade's own db module raises (never a re-imported twin)."""
-    return sys.modules[type(db._public_chat_ops).__module__].SessionIdentifierInUseError
+    """The class the facade's own db module raises. Read from the function's
+    globals, not from `sys.modules`: other suites re-import `db.public_chat`,
+    and the copy they leave there is not the one the facade holds."""
+    return type(db._public_chat_ops).get_or_create_session.__globals__["SessionIdentifierInUseError"]
 
 
 @contextmanager
@@ -508,6 +510,34 @@ def test_two_creators_reclaiming_one_key_converge_on_one_session(world):
 
     assert ids[0] == ids[1] != earlier.id
     assert sorted(r["identifier_type"] for r in world.sessions()) == ["email", "retired"]
+
+
+def test_the_service_recognises_the_refusal_when_the_db_module_was_re_imported(world, monkeypatch):
+    """Other suites re-import `db.public_chat` and can leave a second copy in
+    `sys.modules`. The chat service must still catch the error the facade's own
+    copy raises, so it takes the class through `database`."""
+    import importlib.util
+
+    import database
+
+    facade_error = _in_use_error(world.db)
+    assert database.SessionIdentifierInUseError is facade_error
+    assert world.pcs.SessionIdentifierInUseError is facade_error
+
+    def load(name, path):
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    # A second copy of the db module sits in sys.modules (put back afterwards)...
+    twin = load("db.public_chat", _BACKEND / "db" / "public_chat.py")
+    assert twin.SessionIdentifierInUseError is not facade_error
+    monkeypatch.setitem(sys.modules, "db.public_chat", twin)
+    # ...and the service is imported while it is there, under a private name.
+    service = load("_public_chat_service_1559", _BACKEND / "services" / "public_chat_service.py")
+
+    assert service.SessionIdentifierInUseError is facade_error
 
 
 def test_an_integrity_error_that_is_not_a_key_collision_still_surfaces(world):

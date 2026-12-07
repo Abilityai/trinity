@@ -144,7 +144,7 @@ from db.skill_gates import SkillGateOperations
 from db.seat_decisions import SeatDecisionOperations
 from db.seat_ask_class_state import SeatAskClassStateOperations
 from db.skill_sources import SkillSourcesOperations
-from db.public_chat import PublicChatOperations
+from db.public_chat import PublicChatOperations, SessionIdentifierInUseError
 from db.tags import TagOperations
 from db.system_views import SystemViewOperations
 from db.notifications import NotificationOperations

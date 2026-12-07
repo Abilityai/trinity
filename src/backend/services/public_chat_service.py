@@ -25,10 +25,11 @@ from types import SimpleNamespace
 from typing import Optional
 
 from database import db
-from db.public_chat import SessionIdentifierInUseError
 # PublicChatRequest stays router-side (it types the route body);
 # the response model is shared through the same home the router uses.
 from database import PublicChatResponse
+# Through the facade: the class the facade's own db module raises.
+from database import SessionIdentifierInUseError
 from services.docker_service import get_agent_container
 from services import memory_service
 from services.platform_prompt_service import (
@@ -159,14 +160,6 @@ def anonymous_session_identifier(session_id: Optional[str]) -> Optional[str]:
     if session_id and _ANONYMOUS_SESSION_ID.fullmatch(session_id):
         return session_id
     return None
-
-
-def find_chat_session(link_id: str, session_identifier: str, identifier_type: str):
-    """The session the history and clear routes act on, looked up by its
-    identifier AND its kind (`email` or `anonymous`), or None."""
-    if identifier_type == "anonymous" and anonymous_session_identifier(session_identifier) is None:
-        return None
-    return db.get_public_chat_session_by_identifier(link_id, session_identifier, identifier_type)
 
 
 async def _execute_public_chat_background(
@@ -339,26 +332,23 @@ async def run_public_chat(link: dict, chat_request, client_ip: str):
 
     # Get or create the chat session, by identifier AND kind. Before the upload
     # step: the upload folder is named after the session row.
-    try:
-        chat_session = db.get_or_create_public_chat_session(
-            link_id=link["id"],
-            session_identifier=session_identifier,
-            identifier_type=identifier_type,
-            # A verified address takes its key: an anonymous session stored
-            # under it is retired, never continued.
-            reclaim_identifier=identifier_type == "email",
-        )
-    except SessionIdentifierInUseError:
-        if identifier_type != "anonymous":
-            raise
-        # The id names a session of another kind: start one under a fresh id,
-        # which the answer carries (as it does for a first message).
-        session_identifier = secrets.token_urlsafe(16)
-        chat_session = db.get_or_create_public_chat_session(
-            link_id=link["id"],
-            session_identifier=session_identifier,
-            identifier_type=identifier_type,
-        )
+    for second_try in (False, True):
+        try:
+            chat_session = db.get_or_create_public_chat_session(
+                link_id=link["id"],
+                session_identifier=session_identifier,
+                identifier_type=identifier_type,
+                # A verified address takes its key: an anonymous session stored
+                # under it is retired, never continued.
+                reclaim_identifier=identifier_type == "email",
+            )
+            break
+        except SessionIdentifierInUseError:
+            if identifier_type != "anonymous" or second_try:
+                raise
+            # The id names a session of another kind: start one under a fresh
+            # id, which the answer carries (as it does for a first message).
+            session_identifier = secrets.token_urlsafe(16)
 
     # (#364) File upload processing for public chat.
     # Rate-limited by existing IP check above. Files must be processed
