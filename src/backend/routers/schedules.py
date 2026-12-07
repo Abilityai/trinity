@@ -47,6 +47,7 @@ from dependencies import (
     VIEWER_OWNER,
     VIEWER_SHARE,
     row_is_acting_turns,
+    row_is_persons_earlier_run,
     row_is_viewers,
     viewer_row_scope,
     get_current_user,
@@ -1523,6 +1524,24 @@ async def get_agent_executions(
     return executions
 
 
+# #4818: what the detail read answers when the only
+# grant is a later turn of the person reading a run the agent dispatched for
+# them (`row_is_persons_earlier_run`). An allowlist, never "everything but the
+# log": a field added to the model later stays out until it is named here. The
+# model's required `message` comes back empty (it is the submitted message).
+# Everything else keeps its default: no transcript, tool calls, source
+# identities, session, retry, validation or fan-out ids, cost, context or model.
+LATER_TURN_RESULT_FIELDS = (
+    "id", "schedule_id", "agent_name", "status", "started_at", "completed_at",
+    "duration_ms", "response", "error", "triggered_by",
+)
+
+
+def _later_turn_result(execution) -> ExecutionResponse:
+    row = execution.model_dump()
+    return ExecutionResponse(message="", **{field: row[field] for field in LATER_TURN_RESULT_FIELDS})
+
+
 @router.get("/{name}/executions/{execution_id}", response_model=ExecutionResponse)
 async def get_execution(
     name: AuthorizedAgent,
@@ -1539,18 +1558,30 @@ async def get_execution(
     # the row, for the same reason as the scope.
     reach = acting_turn_reach(current_user, scope)
     execution = db.get_execution(execution_id)
-    if (
-        not execution
-        or execution.agent_name != name
+    in_full = bool(
+        execution
+        and execution.agent_name == name
+        and (row_is_viewers(scope, execution.source_user_id)
+             or row_is_acting_turns(reach, execution))
+    )
+    # #4818: a later turn of the person reads the RESULT of a run the agent
+    # dispatched for them, on this read only. A compare against the reach
+    # decided above: no lookup after the row.
+    result_only = bool(
+        not in_full
+        and execution
+        and execution.agent_name == name
+        and row_is_persons_earlier_run(reach, execution)
+    )
+    if not (in_full or result_only):
         # ent#875: a row that is not the share holder's answers the same 404 as
         # an id that does not exist, so it cannot be told apart from one.
-        or not (row_is_viewers(scope, execution.source_user_id)
-                or row_is_acting_turns(reach, execution))
-    ):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Execution not found"
         )
+    if result_only:
+        return _later_turn_result(execution)
 
     # trinity-enterprise#754: "ran without approval", as on the list.
     self_approved, by_viewer = skill_gate_map_service.self_approved_flags(

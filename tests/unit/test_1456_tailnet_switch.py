@@ -79,7 +79,7 @@ def test_on_installs_the_units_pointing_at_this_install(tmp_path):
     data = r.root / "trinity-data"
     assert f"PathExists={data}/tailnet-request/request" in path
     assert f'ExecStart="{r.root}/scripts/deploy/tailnet-switch.sh" "{data}"' in service
-    assert "Type=oneshot" in service and "TimeoutStartSec=40min" in service
+    assert "Type=oneshot" in service and "TimeoutStartSec=110min" in service
     assert "systemctl enable --now trinity-tailnet-switch.path" in r.calls
     assert f"install -d -o 1000 -g 1000 -m 0755 {data}/tailnet-request" in r.calls
     assert f"install -d -o root -g root -m 0755 {data}/tailnet-state" in r.calls
@@ -122,7 +122,16 @@ case "$1" in
   status)
     net=$(awk -v c="$cur" '$1==c {print $2}' "$TS/profiles")
     st=Running; [ -f "$TS/loggedout-$cur" ] && st=NeedsLogin
-    printf '{"BackendState":"%s","Self":{"DNSName":"trinity-ss-test.%s.ts.net."},"CurrentTailnet":{"Name":"%s"}}\n' "$st" "$net" "$net" ;;
+    # KEY_EXPIRY=<iso>: the node key expires then (ent#1537); unset, it does not expire (no field).
+    ke=""; [ -n "${KEY_EXPIRY:-}" ] && ke=",\"KeyExpiry\":\"$KEY_EXPIRY\""
+    # ent#1548: STATE=<state.json>: every answer the host has written so far, one line each, read at each status.
+    if [ -n "${STATE:-}" ] && [ -f "$STATE" ]; then jq -c . "$STATE" >> "$TS/states"; fi
+    # HTTPS_ON_AFTER=<n>: the owner switches HTTPS certificates on once serve has refused and n more statuses passed.
+    if [ -n "${HTTPS_ON_AFTER:-}" ] && [ -f "$TS/refused" ]; then
+      n=$(( $(cat "$TS/after" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$TS/after"
+      [ "$n" -ge "$HTTPS_ON_AFTER" ] && touch "$TS/https-on"; fi
+    caps=""; [ -f "$TS/https-on" ] && caps=',"CapMap":{"https":null}'
+    printf '{"BackendState":"%s","Self":{"DNSName":"trinity-ss-test.%s.ts.net."%s%s},"CurrentTailnet":{"Name":"%s"}}\n' "$st" "$net" "$ke" "$caps" "$net" ;;
   login)
     grep -q "^new " "$TS/profiles" || echo "new owner" >> "$TS/profiles"; echo new > "$TS/current"; rm -f "$TS/loggedout-new"
     # SWAP=<data dir>: the backend moves tailnet-state aside and links it elsewhere mid-join.
@@ -131,6 +140,8 @@ case "$1" in
     echo "To authenticate, visit:"; echo; echo "	https://login.tailscale.com/a/abc123"
     # LEAVE_DURING=<request file>: the owner presses "stay public" while the link waits.
     if [ -n "${LEAVE_DURING:-}" ]; then echo leave > "$LEAVE_DURING"; exec /bin/sleep 30; fi
+    # SHOWN_DURING=<request file>: the instance hands the link out while it waits (ent#1548).
+    if [ -n "${SHOWN_DURING:-}" ]; then ( /bin/sleep 2; echo shown > "$SHOWN_DURING" ) & fi
     if [ "${LOGIN_UNUSED:-0}" = 1 ]; then touch "$TS/loggedout-new"; exit 1; fi ;;
   logout) touch "$TS/loggedout-$cur" ;;
   serve)
@@ -138,7 +149,10 @@ case "$1" in
     # allow HTTPS certificates: serve prints why and the link, then exits (or waits, SERVE_BLOCKS=1).
     if [ "$2" = status ]; then if [ -f "$TS/serving" ]; then echo '{"TCP":{"443":{"HTTPS":true}}}'; else echo '{}'; fi; exit 0; fi
     if [ "$2" = --https=443 ] && [ "$3" = off ]; then rm -f "$TS/serving"; exit 0; fi
-    if [ "${SERVE_HTTPS_OFF:-0}" = 1 ]; then
+    if [ "${SERVE_HTTPS_OFF:-0}" = 1 ] && [ ! -f "$TS/https-on" ]; then
+      touch "$TS/refused"
+      # LEAVE_ON_REFUSAL=<request file>: the owner presses "stay public" once told to switch HTTPS on (ent#1548).
+      if [ -n "${LEAVE_ON_REFUSAL:-}" ]; then echo leave > "$LEAVE_ON_REFUSAL"; fi
       printf '\nServe is not enabled on your tailnet.\nTo enable, visit:\n\n         https://login.tailscale.com/f/serve?node=nAbC123\n\n'
       if [ "${SERVE_BLOCKS:-0}" = 1 ]; then exec /bin/sleep 30; fi
       exit 0
@@ -205,7 +219,7 @@ def test_join_shows_the_link_then_serves_on_the_owners_tailnet(tmp_path):
     assert state["state"] == "joined" and state["tailnet"] == "owner"
     assert state["url"] == "https://trinity-ss-test.owner.ts.net"
     calls = (ts / "calls").read_text()
-    assert "tailscale login --hostname=trinity-ss-test --accept-dns=false --timeout=1800s" in calls
+    assert "tailscale login --hostname=trinity-ss-test --accept-dns=false --timeout=3600s" in calls   # two windows: a `shown` may restart it (ent#1548)
     assert "tailscale serve --bg --https=443 http://127.0.0.1:18090" in calls
     assert (tmp_path / "varlib" / "home-profile").read_text().strip() == "ours"
     assert not (tmp_path / "data" / "tailnet-request" / "request").exists()
@@ -290,13 +304,15 @@ def test_a_host_without_tailscale_answers_and_drops_the_request(tmp_path):
 @pytest.mark.parametrize("blocks", ["0", "1"])
 def test_a_tailnet_without_https_certificates_says_what_tailscale_said_and_goes_back(tmp_path, blocks):
     """`serve` prints why and a link to turn HTTPS certificates on, then exits or waits. Nothing it
-    printed is thrown away, nothing claims to be joined, and the host is back on its starting profile,
-    so the owner can ask for a new link once the setting is on."""
+    printed is thrown away, nothing claims to be joined. Since ent#1548 the host first stays and waits for the
+    setting (`needs_https`); never switched on in the window, it is back on its starting profile, so the
+    owner can ask for a new link."""
     proc, state, ts = _switch_run(tmp_path, "join", env={"SERVE_HTTPS_OFF": "1", "SERVE_BLOCKS": blocks,
-                                                          "TAILNET_SERVE_WAIT_S": "2"})
+                                                          "TAILNET_SERVE_WAIT_S": "2", "TAILNET_LOGIN_WAIT_S": "2"})
     assert proc.returncode == 0, proc.stderr
     assert state["state"] == "join_failed", state
     assert state["fix"] == "https_certificates"
+    assert state["fix_url"] == "https://login.tailscale.com/f/serve?node=nAbC123"
     assert state["reason"] == "this tailnet does not allow HTTPS certificates"
     assert "Serve is not enabled on your tailnet." in state["said"]
     assert "https://login.tailscale.com/f/serve?node=nAbC123" in state["said"]
@@ -318,7 +334,8 @@ def test_a_tailnet_without_https_certificates_says_what_tailscale_said_and_goes_
     ("error: failed to set https handler: connection refused", False),
 ])
 def test_the_https_fix_is_matched_on_tailscales_own_wording_not_on_the_word_https(tmp_path, said, https):
-    proc, state, ts = _switch_run(tmp_path, "join", env={"SERVE_SAYS": said, "TAILNET_SERVE_WAIT_S": "2"})
+    proc, state, ts = _switch_run(tmp_path, "join", env={"SERVE_SAYS": said, "TAILNET_SERVE_WAIT_S": "2",
+                                                          "TAILNET_LOGIN_WAIT_S": "2"})
     assert proc.returncode == 0, proc.stderr
     assert state["state"] == "join_failed", state
     assert ("fix" in state) is https, state
@@ -327,13 +344,129 @@ def test_the_https_fix_is_matched_on_tailscales_own_wording_not_on_the_word_http
     assert (ts / "current").read_text().strip() == "ours"
 
 
+# -- HTTPS certificates switched on after the sign-in, and the link's window (trinity-enterprise#1548) ------
+# Tailscale's own serve, on a tailnet with HTTPS certificates off, prints the link to the setting and then waits
+# for the node's `https` capability or exits (cmd/tailscale/cli/serve_v2.go, enableFeatureInteractive): the node
+# stays on the owner's tailnet. So the host stays too, and serves once the setting is on, with no second sign-in.
+
+def _states(ts):
+    p = ts / "states"
+    return [json.loads(line) for line in p.read_text().splitlines()] if p.exists() else []
+
+
+@needs_jq
+@pytest.mark.parametrize("blocks", ["0", "1"])
+def test_https_switched_on_after_the_sign_in_serves_without_a_second_sign_in(tmp_path, blocks):
+    data_state = tmp_path / "data" / "tailnet-state" / "state.json"
+    proc, state, ts = _switch_run(tmp_path, "join", env={
+        "SERVE_HTTPS_OFF": "1", "SERVE_BLOCKS": blocks, "HTTPS_ON_AFTER": "3", "STATE": str(data_state),
+        "TAILNET_SERVE_WAIT_S": "5", "TAILNET_LOGIN_WAIT_S": "20"})
+    assert proc.returncode == 0, proc.stderr
+    assert state["state"] == "joined", state
+    assert state["url"] == "https://trinity-ss-test.owner.ts.net"
+    calls = (ts / "calls").read_text()
+    assert calls.count("tailscale login") == 1
+    assert "tailscale logout" not in calls and "tailscale switch ours" not in calls
+    assert calls.count("serve --bg --https=443") == 2
+    waited = [s for s in _states(ts) if s["state"] == "needs_https"]
+    assert waited, _states(ts)
+    assert waited[0]["fix"] == "https_certificates"
+    assert waited[0]["fix_url"] == "https://login.tailscale.com/f/serve?node=nAbC123"
+    assert waited[0]["url"] == "https://trinity-ss-test.owner.ts.net" and waited[0]["expires_at"]
+
+
+@needs_jq
+def test_a_leave_while_waiting_for_https_goes_back_at_once(tmp_path):
+    req = tmp_path / "data" / "tailnet-request" / "request"
+    proc, state, ts = _switch_run(tmp_path, "join", env={
+        "SERVE_HTTPS_OFF": "1", "LEAVE_ON_REFUSAL": str(req), "TAILNET_LOGIN_WAIT_S": "20"})
+    assert proc.returncode == 0, proc.stderr
+    assert state["state"] == "left", state
+    assert (ts / "current").read_text().strip() == "ours"
+
+
+@needs_jq
+def test_a_link_shown_while_it_waits_gets_its_window_from_then_with_the_same_issue(tmp_path):
+    req = tmp_path / "data" / "tailnet-request" / "request"
+    data_state = tmp_path / "data" / "tailnet-state" / "state.json"
+    proc, state, ts = _switch_run(tmp_path, "join", env={
+        "LOGIN_UNUSED": "1", "SHOWN_DURING": str(req), "STATE": str(data_state), "TAILNET_LOGIN_WAIT_S": "3"})
+    assert proc.returncode == 0, proc.stderr
+    waits = [s for s in _states(ts) if s["state"] == "waiting"]
+    ends = sorted({s["expires_at"] for s in waits})
+    assert len(ends) == 2, waits                       # the first window, then one from when it was shown
+    assert len({s["issued_at"] for s in waits}) == 1   # the same link, so the instance still knows it as handed out
+    assert len({s["login_url"] for s in waits}) == 1
+    assert "the link was shown" in proc.stderr
+    assert not req.exists()
+
+
+@needs_jq
+@pytest.mark.parametrize("before", ["joined", "none"])
+def test_a_stray_shown_with_no_wait_running_writes_nothing(tmp_path, before):
+    """The instance writes `shown` whenever the link is read (ent#1548). With no wait running to take it (after a
+    restart, or during the settle wait) a fresh run gets it: it must leave the host's answer as it was."""
+    state_file = tmp_path / "data" / "tailnet-state" / "state.json"
+    if before == "joined":
+        _switch_run(tmp_path, "join")
+        first = state_file.read_bytes()
+    proc, state, ts = _switch_run(tmp_path, "shown")
+    assert proc.returncode == 0, proc.stderr
+    if before == "joined":
+        assert state_file.read_bytes() == first, state
+    else:
+        assert state is None
+    assert not (tmp_path / "data" / "tailnet-request" / "request").exists()
+
+
+def _cut_short(tmp_path, last: dict):
+    """A host that restarted inside a join: on the person's profile (`new`), home kept, the last answer a wait."""
+    ts = tmp_path / "ts"
+    ts.mkdir()
+    (ts / "profiles").write_text("ours ability.ai\nnew owner\n")
+    (ts / "current").write_text("new\n")
+    (tmp_path / "varlib").mkdir()
+    (tmp_path / "varlib" / "home-profile").write_text("ours\n")
+    st = tmp_path / "data" / "tailnet-state"
+    st.mkdir(parents=True)
+    (st / "state.json").write_text(json.dumps({"at": "2026-12-07T10:00:00Z", **last}))
+
+
+@needs_jq
+@pytest.mark.parametrize("last", [
+    {"state": "needs_https", "reason": "this tailnet does not allow HTTPS certificates", "expires_at": "2026-12-07T10:30:00Z"},
+    {"state": "waiting", "login_url": "https://login.tailscale.com/a/old", "expires_at": "2026-12-07T10:30:00Z"},
+])
+def test_a_join_after_a_restart_cut_a_wait_short_goes_home_first(tmp_path, last):
+    """A host restart during a wait leaves the host on the person's tailnet and the last answer a wait. Asking for
+    a new link then goes home first and starts over, never "already on another tailnet"."""
+    _cut_short(tmp_path, last)
+    proc, state, ts = _switch_run(tmp_path, "join")
+    assert proc.returncode == 0, proc.stderr
+    assert state["state"] == "joined", state
+    calls = (ts / "calls").read_text().splitlines()
+    home_at = calls.index("tailscale switch ours")
+    assert "tailscale logout" in calls[:home_at]
+    assert home_at < next(i for i, c in enumerate(calls) if c.startswith("tailscale login"))
+    assert "a wait cut short" in proc.stderr
+
+
+@needs_jq
+def test_a_join_while_away_and_joined_is_still_refused(tmp_path):
+    _cut_short(tmp_path, {"state": "joined", "tailnet": "owner"})
+    proc, state, ts = _switch_run(tmp_path, "join")
+    assert state["state"] == "error" and "leave first" in state["reason"]
+    assert (ts / "current").read_text().strip() == "new"
+
+
 def test_the_panel_reads_the_reasons_this_script_writes():
     """Source-text pin across two languages: the panel's words (src/frontend/src/utils/privateAccess.js,
     driven by privateAccess1420.mount.spec.js) depend on these exact reasons, and nothing else joins them."""
     script = (_DEPLOY / "tailnet-switch.sh").read_text()
     panel = (_DEPLOY.parents[1] / "src/frontend/src/utils/privateAccess.js").read_text()
     for reason in ("the login link was not used in time", "tailscale gave no login link",
-                   "tailscale could not serve this instance on the tailnet"):
+                   "tailscale could not serve this instance on the tailnet",
+                   "the sign-in went through but tailscale did not start on the new tailnet in time"):
         assert f'--arg reason "{reason}"' in script
         assert f"'{reason}'" in panel
 

@@ -50,6 +50,7 @@ from services.skill_gate_errors import (  # noqa: F401 — re-exported for entri
     OUTCOME_DELIVERY_AGENT_TASK,
     OUTCOME_DELIVERY_INBOX,
     OUTCOME_DELIVERY_NONE,
+    OUTCOME_DELIVERY_ROOM,
     SkillApprovalRequired,
     SkillGateError,
     SkillGateRefused,
@@ -139,6 +140,9 @@ class Requester:
     # #3404: the credential kind a producer saw, where no principal reaches the
     # audit (the Workspace, through the `execute_task` backstop). Audit only.
     credential: Optional[str] = None
+    # trinity#4549: the room a room wake's request was made in. Read only for
+    # the pending answer; the stored record says it again (`_record_room`).
+    room_id: Optional[str] = None
 
     def display(self) -> str:
         if self.label:
@@ -352,7 +356,7 @@ async def enforce(
                                 expires_at=receipt.get("expires_at"),
                                 outcome_delivery=outcome_delivery(
                                     requester.kind, agent_name=requester.agent_name,
-                                    email=requester.email))
+                                    email=requester.email, room_id=requester.room_id))
 
 
 # ---------------------------------------------------------------------------
@@ -778,9 +782,7 @@ def _pending_from_record(record: Dict[str, Any], role: str) -> SkillApprovalRequ
                                  skills=record.get("skills") or [], approver_role=role,
                                  approver_label=role_addressing.role_label(role),
                                  expires_at=expires_at,
-                                 outcome_delivery=outcome_delivery(
-                                     record.get("requester_kind"), agent_name=record.get("source_agent"),
-                                     email=record.get("requester_email")))
+                                 outcome_delivery=_record_delivery(record))
 
 
 # ---------------------------------------------------------------------------
@@ -1016,9 +1018,11 @@ def requester_for_dispatch(*, triggered_by: str, source_user_email: Optional[str
         who = source_user_email or source_channel_chat_id or "unknown"
         # trinity#4505: not a channel user. Not "a person" either: the gated
         # post may be an agent's. The card's lines name each post's sender.
+        in_room = source_channel == ROOM_SOURCE_CHANNEL
         return Requester(kind=KIND_CHANNEL, key=f"channel:{source_channel or triggered_by}:{who}",
                          email=source_user_email,
-                         label="A room conversation" if source_channel == ROOM_SOURCE_CHANNEL else None)
+                         label="A room conversation" if in_room else None,
+                         room_id=(source_channel_chat_id or None) if in_room else None)
     if triggered_by == "public":
         return Requester(kind=KIND_PUBLIC, key=f"public:{(source_user_email or 'anonymous').casefold()}",
                          email=source_user_email)
@@ -1484,7 +1488,8 @@ def spawn_gate_marker_sync(agent_name: str, *, only_if_gated: bool = True) -> bo
 # composed prompt with history. RESET: per-run plumbing the approved run gets
 # fresh. DROP: tied to the requesting turn — a session to resume, a batch or a
 # loop the run must not rejoin, an attachment, a canvas, the scheduler's
-# seat-memory prompt — and wrong to replay hours later.
+# seat-memory prompt — and wrong to replay hours later. A room's audience
+# framing is re-derived at approval, never frozen (trinity#4549).
 FREEZE, REPLACE, RESET, DROP, RECORD = "freeze", "replace", "reset", "drop", "record"
 DISPATCH_FIELDS: Dict[str, str] = {
     "agent_name": RECORD,
@@ -1997,6 +2002,14 @@ async def _dispatch_approved(record: Dict[str, Any], execution_id: str) -> str:
             # (`PULL_UNPULLED_TRIGGERS`), so at capacity it is not run, and
             # the requester and the approver are told (`not_run`).
             overflow_policy = "reject"
+    # trinity#4549: a request made in a room is answered in that room, so the
+    # run is told who reads its reply — the room as it is NOW (membership read
+    # at approval, not at the hold), lifted or not. In the request, so a run
+    # the persistent overflow queues carries it too.
+    room_id = _record_room(record)
+    if room_id:
+        framing = await asyncio.to_thread(_room_framing, room_id)
+        system_prompt = "\n\n".join(part for part in (system_prompt, framing) if part)
     request = ParallelTaskRequest(
         message=message,
         model=frozen.get("model"),
@@ -2183,7 +2196,8 @@ async def report_completion_on_terminal(execution_id: Optional[str]) -> Optional
             return None   # another worker or the sweep reported it
         detail, headline = _completion_parts(status, execution)
         await _notify_completion(record, outcome, execution_id=execution_id,
-                                 detail=detail, headline=headline)
+                                 detail=detail, headline=headline,
+                                 status=status, execution=execution)
         if getattr(execution, "triggered_by", None) == approver_run_service.TRIGGER:
             # trinity-enterprise#1437: a run lifted to its approver carries no
             # channel stamp, so its reply reaches the requester's chat here.
@@ -2291,18 +2305,89 @@ _SELF_EVIDENT_OUTCOMES = frozenset({"approved", "denied", "cancelled"})
 
 
 def outcome_delivery(kind: Optional[str], *, agent_name: Optional[str] = None,
-                     email: Optional[str] = None) -> str:
+                     email: Optional[str] = None, room_id: Optional[str] = None) -> str:
     """How `_notify` tells a requester the outcome — the ONE rule, read by
     `_notify` and by the pending answer, so the answer never promises what is
     not sent (trinity#3233): a platform task to a requesting agent, an Inbox
-    notice to a person. Schedules, channels, public visitors, paid callers,
-    connectors and system keys get nothing after the request — their record and
-    the executor's Executions carry it."""
+    notice to a person, lines in the room a room conversation asked in
+    (trinity#4549). Schedules, messaging channels, public visitors, paid
+    callers, connectors and system keys get nothing after the request — their
+    record and the executor's Executions carry it."""
     if kind == KIND_AGENT and agent_name:
         return OUTCOME_DELIVERY_AGENT_TASK
     if kind == KIND_PERSON and (email or "").strip():
         return OUTCOME_DELIVERY_INBOX
+    if kind == KIND_CHANNEL and room_id:
+        return OUTCOME_DELIVERY_ROOM
     return OUTCOME_DELIVERY_NONE
+
+
+def _record_room(record: Mapping[str, Any]) -> Optional[str]:
+    """The room a stored request was made in (trinity#4549): a channel
+    requester whose frozen dispatch is a room turn's. Read off the record, so a
+    request held before this rule existed is answered in its room too."""
+    if record.get("requester_kind") != KIND_CHANNEL:
+        return None
+    frozen = record.get("dispatch") or {}
+    room_id = frozen.get("source_channel_chat_id")
+    if frozen.get("source_channel") != ROOM_SOURCE_CHANNEL or not isinstance(room_id, str):
+        return None
+    return room_id or None
+
+
+def _record_delivery(record: Mapping[str, Any]) -> str:
+    """`outcome_delivery` for a stored request — what the pending answer
+    promised it and what `_notify` and `_notify_completion` send."""
+    return outcome_delivery(record.get("requester_kind"), agent_name=record.get("source_agent"),
+                            email=record.get("requester_email"), room_id=_record_room(record))
+
+
+# What a room reads (trinity#4549): everyone in it, external clients included.
+# So never the rejection's reason (it was written to the requester), never an
+# execution id, never an internal error, and the decider by their seated
+# identity only (`shared_sessions.service.gate_decider`, security §26.12).
+_ROOM_OUTCOME = {
+    "approved": ("Approved", "was approved{by}; {agent} will run it now"),
+    "denied": ("Rejected", "was rejected{by}; nothing was run"),
+    "expired": ("Expired", "expired before anyone decided; nothing was run"),
+    "cancelled": ("Cancelled", "was cancelled{by}; nothing was run"),
+    "stale": ("Not run", "was approved{by}, but the skill changed on {agent} after it was "
+                         "asked for, so nothing was run. Ask again"),
+    "not_run": ("Not run", "was approved{by}, but it could not run"),
+    "unknown": ("Not confirmed", "was approved{by}, but the run could not be confirmed to "
+                                 "have started. It was not retried"),
+}
+
+
+def room_outcome_text(record: Mapping[str, Any], outcome: str, *, decider: Optional[str]) -> str:
+    """The room's line for a decision, led by the outcome in a word or two.
+    `decider` is already the room-safe label."""
+    skills = ", ".join(record.get("skills") or []) or "a gated skill"
+    head, body = _ROOM_OUTCOME.get(outcome, (outcome.replace("_", " ").capitalize(),
+                                             f"ended ({outcome})"))
+    body = (body.replace("{by}", f" by {decider}" if decider else "")
+                .replace("{agent}", record["agent_name"]))
+    return (f"{head} — the request {record['request_id']} to run the skill {skills} "
+            f"on {record['agent_name']} {body}.")
+
+
+def _room_decider(room_id: str, decider: Optional[str]) -> Optional[str]:
+    """Who decided, as a room reads it: their participant identity when they
+    are seated there now, else `APPROVER_LABEL`; None when nobody decided."""
+    if not decider:
+        return None
+    from shared_sessions import service as rooms
+    return rooms.gate_decider(room_id, decider) or APPROVER_LABEL
+
+
+def _room_framing(room_id: str) -> str:
+    """The approved run's room framing, or "" — never a reason not to run."""
+    try:
+        from shared_sessions import service as rooms
+        return rooms.gate_run_framing(room_id)
+    except Exception:  # noqa: BLE001 — the run is approved; it runs unframed
+        logger.warning("[SkillGate] no room framing for the run in %s", room_id, exc_info=True)
+        return ""
 
 
 # The approval card (trinity-enterprise#755)
@@ -2520,16 +2605,16 @@ async def _notify(record: Dict[str, Any], outcome: str, *, decider: Optional[str
                   execution_id: Optional[str] = None, detail: Optional[str] = None,
                   notify_decider: bool = False, reason: Optional[str] = None) -> None:
     """Tell the requester, as `outcome_delivery` says: an agent by a platform
-    task, a person by an Inbox notice addressed to them, anyone else not at all.
-    Once per record. A person's notice names the decider by `_decider_label`,
-    never by email. `reason` is a rejecting approver's note (trinity-enterprise#755)."""
+    task, a person by an Inbox notice addressed to them, a room by one line in
+    it (trinity#4549), anyone else not at all. Once per record. A person's
+    notice names the decider by `_decider_label`, never by email. `reason` is a
+    rejecting approver's note (trinity-enterprise#755) — never shown in a room."""
     if not db.mark_gate_request_notified(record["request_id"]):
         return
     await _audit_outcome(record, outcome, decider=decider, execution_id=execution_id)
     text = outcome_text(record, outcome, decider=_decider_label(record, decider),
                         execution_id=execution_id, detail=detail, for_person=True, reason=reason)
-    delivery = outcome_delivery(record.get("requester_kind"), agent_name=record.get("source_agent"),
-                                email=record.get("requester_email"))
+    delivery = _record_delivery(record)
     asker = (record.get("requester_email") or "").strip().casefold() \
         if delivery == OUTCOME_DELIVERY_INBOX else ""
     decided_own = bool(asker) and asker == (decider or "").strip().casefold()
@@ -2541,6 +2626,11 @@ async def _notify(record: Dict[str, Any], outcome: str, *, decider: Optional[str
             await _wake_requester_agent(record, outcome_text(
                 record, outcome, execution_id=execution_id, detail=detail, reason=reason),
                 to_chat=outcome != "approved")
+        elif delivery == OUTCOME_DELIVERY_ROOM:
+            from shared_sessions import service as rooms
+            room_id = _record_room(record)
+            rooms.post_gate_line(room_id, room_outcome_text(
+                record, outcome, decider=_room_decider(room_id, decider)))
         elif asker and not (decided_own and outcome in _SELF_EVIDENT_OUTCOMES):
             _note_to_person(record, record["requester_email"], outcome, text)
         if notify_decider and decider and not decided_own:   # one notice per person
@@ -2550,16 +2640,22 @@ async def _notify(record: Dict[str, Any], outcome: str, *, decider: Optional[str
 
 
 async def _notify_completion(record: Dict[str, Any], outcome: str, *, execution_id: str,
-                             detail: str, headline: Optional[str] = None) -> None:
+                             detail: str, headline: Optional[str] = None,
+                             status: Optional[str] = None, execution=None) -> None:
     """The second notice (trinity#3520): how the approved run ended, delivered
     the way the first was (`outcome_delivery`). Not gated by `notified_at` —
     that stamps the first notice; the state compare-and-set in
     `report_completion_on_terminal` is what makes this one once per run. A
-    person is told even when they decided it themselves: the ending is news."""
+    person is told even when they decided it themselves: the ending is news.
+    A room (trinity#4549) gets the run's reply as the agent's own message, or
+    one line for any other ending (`_post_room_ending`)."""
     await _audit_outcome(record, outcome, decider=None, execution_id=execution_id)
-    delivery = outcome_delivery(record.get("requester_kind"), agent_name=record.get("source_agent"),
-                                email=record.get("requester_email"))
+    delivery = _record_delivery(record)
     try:
+        if delivery == OUTCOME_DELIVERY_ROOM:
+            _post_room_ending(record, execution_id=execution_id, status=status,
+                              execution=execution)
+            return
         if delivery == OUTCOME_DELIVERY_AGENT_TASK:
             await _wake_requester_agent(record, outcome_text(
                 record, outcome, execution_id=execution_id, detail=detail, headline=headline))
@@ -2570,6 +2666,28 @@ async def _notify_completion(record: Dict[str, Any], outcome: str, *, execution_
     except Exception:  # noqa: BLE001 — the outcome stands on the record either way
         logger.warning("[SkillGate] could not send the completion for %s",
                        record["request_id"], exc_info=True)
+
+
+def _post_room_ending(record: Mapping[str, Any], *, execution_id: str, status: Optional[str],
+                      execution) -> None:
+    """How an approved run that a room asked for ended, into that room
+    (trinity#4549). `status` is read off `execution` by the one caller. The
+    agent's message is posted as its own task: posting it wakes whoever the
+    reply mentions, and their turns must not hold up a terminal hook or the
+    sweep."""
+    import asyncio
+    from shared_sessions import service as rooms
+
+    reply = str(getattr(execution, "response", None) or "").strip() if status == "success" else ""
+    error = getattr(execution, "error", None) if status != "success" else None
+    room_id, agent = _record_room(record), record["agent_name"]
+    waker = rooms.gate_run_ending(room_id, agent, status=status or "", reply=reply, error=error)
+    if waker is None:
+        return
+    task = asyncio.get_running_loop().create_task(
+        rooms.post_gate_run_reply(waker, room_id, agent, reply, execution_id=execution_id))
+    _inflight.add(task)
+    task.add_done_callback(_inflight.discard)
 
 
 async def _audit_outcome(record: Dict[str, Any], outcome: str, *, decider: Optional[str],
