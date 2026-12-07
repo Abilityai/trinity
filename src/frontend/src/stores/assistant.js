@@ -76,6 +76,15 @@ let settleRun = 0   // bumped by stopSettling(): a loop from an earlier run read
 // is shown waiting and sent again after each of these waits; then the panel says so and keeps it.
 const HELD_RETRY_MS = [2000, 3000, 5000, 8000, 12000]
 const HELD_STUCK = "Trinity hasn't finished setting up this instance yet, so your message wasn't sent. Send it again in a minute."
+// The status says no hand-over is under way (none is due: DO_NOT_TRACK, for one), so a minute changes nothing.
+const HELD_NOT_HANDED = "Trinity doesn't have this instance's registration, so your message wasn't sent. This instance isn't sending it to Trinity, so sending again won't help until it does."
+// What is true once the tries run out, by the last status read: a hand-over under way, one refused, or none.
+const heldStuck = (status) => {
+  const bind = status?.bind
+  if (bind?.state === 'pending') return HELD_STUCK
+  if (typeof bind?.message === 'string' && bind.message.trim()) return bind.message
+  return HELD_NOT_HANDED
+}
 const HELD_STOPPED = "Your message wasn't sent yet. Press Send now to send it."
 let heldTry = 0
 let heldRun = 0
@@ -1134,7 +1143,7 @@ export const useAssistantStore = defineStore('assistant', {
       const run = ++heldRun
       if (heldTry >= HELD_RETRY_MS.length) {
         heldTry = 0
-        this.sendError = HELD_STUCK
+        this.sendError = heldStuck(this.status)
         return
       }
       await wait(HELD_RETRY_MS[heldTry++])

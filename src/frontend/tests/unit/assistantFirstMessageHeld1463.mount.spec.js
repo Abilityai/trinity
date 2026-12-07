@@ -212,4 +212,24 @@ describe('the first message after setup is sent or visibly waiting, never droppe
     await pass(5)
     expect(posted()).toHaveLength(0)
   })
+
+  it('retries run out on an instance that is not handing the registration over: no promise that a minute will do', async () => {
+    turns = Array(30).fill(NOT_YET)
+    statuses = [{ ...STATUS, bind: null }]
+    await type()
+    const store = useAssistantStore()
+    await pass(300)
+    expect(store.sendError).not.toBe('')
+    expect(store.sendError).not.toMatch(/minute/i)
+    expect(store.sendError).toMatch(/won't send|not sending|isn't sending/i)
+    expect(wrapper.get('[data-testid="assistant-held"]').text()).toContain(TEXT)
+  })
+
+  it('retries run out with the hand-over refused: the refusal is what the panel says', async () => {
+    turns = Array(30).fill(NOT_YET)
+    statuses = [{ ...STATUS, bind: { state: 'registration_refused', code: 'x', message: 'Trinity refused this registration.' } }]
+    await type()
+    await pass(300)
+    expect(useAssistantStore().sendError).toBe('Trinity refused this registration.')
+  })
 })
