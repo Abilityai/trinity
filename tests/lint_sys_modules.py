@@ -82,7 +82,10 @@ baseline (#4971, was #4972):
     `httpcore` stays (the re-imported submodules carry a second ConnectError
     that escapes `except httpx.HTTPError`). Anything dynamic beyond the
     aliases above (`getattr(sys, "modules")`, a dict handed through a
-    function) is not seen.
+    function, `pd = patch.dict`, `m: dict = sys.modules`, a walrus or tuple
+    assignment, `os.sys.modules`) is not seen, and the matcher reads names
+    file-wide, so a `*patch.dict(sys.modules)` lookalike or a name rebound
+    elsewhere can be flagged.
     Its baseline, tests/lint_sys_modules_patch_dict_baseline.txt, only
     shrinks: a count above its entry fails (a file with no entry has 0), and
     so does a count below it ("lower the entry"), so a paydown is recorded in
