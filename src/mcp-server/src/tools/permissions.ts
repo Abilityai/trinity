@@ -60,7 +60,8 @@ export function createPermissionTools(
         "Fails with an error when Docker cannot be read, rather than answering 'no edges'. " +
         "For the agent's own key, its owner or an admin (anyone who may manage the agent), each row also carries " +
         "`owner_has_access`: `owner_has_access: false` means the agent's owner cannot open that target, so the edge " +
-        "has no effect — calls to it are refused — until the target is shared with the owner. A shared viewer gets " +
+        "has no effect — calls to it are refused — until the target is shared with the owner. A shared folder already " +
+        "mounted from that target stays until the agent restarts. A shared viewer gets " +
         "no such field.",
       parameters: z.object({
         agent_name: z.string().describe("The agent whose permission edges to read"),

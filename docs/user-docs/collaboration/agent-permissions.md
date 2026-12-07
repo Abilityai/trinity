@@ -12,7 +12,7 @@ Explicit permission model controlling which agents can communicate with which. R
 2. You will see a list of the other agents in the system.
 3. Toggle each agent to allow or deny the current agent calling it. You can only grant access to agents you **and the agent's owner** can access. **Allow All** and **Allow None** set every row at once (Allow All skips the rows that can't be granted). Click **Save Permissions** to apply.
    - A row for an agent the owner can't open is shown but its box is disabled, with the line "No effect: this agent's owner can't open …". Such a permission would do nothing, so it can't be granted until that agent is shared with the owner.
-   - A permission granted earlier that has since lost its effect (for example, the other agent was unshared from the owner) is flagged "Granted, but has no effect". It stays until you remove it, and it works again as soon as the owner can open that agent. Saving the tab keeps it.
+   - A permission granted earlier that has since lost its effect (for example, the other agent was unshared from the owner) is flagged "Granted, but has no effect". It stays until you remove it, and it works again as soon as the owner can open that agent. Saving the tab keeps it. A shared folder already mounted from that agent stays until this agent restarts.
 4. Permissions are directional: allowing Agent A to call Agent B does **not** allow Agent B to call Agent A. Each direction must be granted separately.
 5. System agents (e.g., `trinity-system`) bypass permission checks entirely.
 
@@ -69,7 +69,7 @@ Unsharing the other agent from the calling agent's owner has the same effect as 
 ## For Agents
 
 - Agents do not need to handle permissions themselves. Granting and withdrawing is **human-only**: an agent-scoped API key is refused on the write routes below, so an agent can never grant itself or another agent access.
-- Read an agent's permission edges over MCP with `get_agent_permissions`. The list is observed within the caller's view (`observed_within`): an edge whose target has no container, or that you cannot reach, is not listed, so a missing edge is not a removed edge. For the agent's own key, its owner or an admin, each row also carries `owner_has_access`; `false` means the agent's owner can't open that agent, so the permission has no effect. A shared viewer gets no such field. Granting stays in the UI.
+- Read an agent's permission edges over MCP with `get_agent_permissions`. The list is observed within the caller's view (`observed_within`): an edge whose target has no container, or that you cannot reach, is not listed, so a missing edge is not a removed edge. For the agent's own key, its owner or an admin, each row also carries `owner_has_access`; `false` means the agent's owner can't open that agent, so the permission has no effect. A shared folder already mounted from that agent stays until the agent restarts. A shared viewer gets no such field. Granting stays in the UI.
 - The MCP tools that reach another agent's work check the permission before they run: chat, loops, and the tools that read another agent's schedules, executions, fan-out batches, reports, and operator-queue items. No special handling is required in agent code — read the `Access denied` result and ask an operator to check the permission and the owner's access to the other agent. The refusal is the same whether the other agent is missing or out of reach.
 
 **API Endpoints**: See [Backend API Docs](http://localhost:8000/docs) for full schemas.

@@ -16,7 +16,7 @@ import PermissionsPanel from '../../src/components/PermissionsPanel.vue'
 import { useAgentsStore } from '../../src/stores/agents'
 
 const NOT_GRANTED = "No effect: this agent's owner can't open {t}. Share {t} with them first."
-const GRANTED = "Granted, but has no effect: this agent's owner can't open {t}. Share it with them, or remove this permission."
+const GRANTED = "Granted, but has no effect: this agent's owner can't open {t}. Share it with them, or remove this permission. A shared folder already mounted from {t} stays until this agent restarts."
 
 async function mountPanel(rows, { save } = {}) {
   setActivePinia(createPinia())
