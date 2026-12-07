@@ -117,7 +117,27 @@
         <!-- Sign-in options: email code, SSO, and the Admin Login entry.
              ent#849: the SSO policy can hide the email-code form alone; SSO
              buttons and Admin Login never depend on it. -->
-        <div v-if="!showAdminLogin && (authStore.emailCodeLoginEnabled || ssoProviders.length)">
+        <!-- Trusted-header SSO. The page normally signs the person in on load
+             and never shows this; it appears after a sign-out in this tab or a
+             failed attempt. The other sign-in methods sit behind a small link. -->
+        <div v-if="ssoOnlyView" class="space-y-4">
+          <BaseButton
+            data-testid="login-trusted-sso"
+            class="w-full py-3"
+            :loading="ssoLoading"
+            loading-label="Signing in..."
+            @click="handleTrustedSso"
+          >Continue with SSO</BaseButton>
+          <p :class="[HELP_CLASS, 'text-center']">
+            <button type="button" data-testid="login-other-methods" class="hover:underline" @click="showOtherMethods = true">Use another sign-in method</button>
+          </p>
+        </div>
+
+        <div v-else-if="!showAdminLogin && (authStore.emailCodeLoginEnabled || ssoProviders.length || authStore.trustedHeaderSsoEnabled)">
+          <p v-if="authStore.trustedHeaderSsoEnabled && !codeSent" :class="[HELP_CLASS, 'text-center mb-4']">
+            <button type="button" data-testid="login-back-to-sso" class="hover:underline" @click="showOtherMethods = false">← Back to single sign-on</button>
+          </p>
+
           <!-- Email Authentication -->
           <div v-if="authStore.emailCodeLoginEnabled">
             <!-- Step 1: Enter Email -->
@@ -312,7 +332,7 @@
           </form>
 
           <button
-            v-if="authStore.emailCodeLoginEnabled || ssoProviders.length"
+            v-if="authStore.emailCodeLoginEnabled || ssoProviders.length || authStore.trustedHeaderSsoEnabled"
             @click="showAdminLogin = false"
             class="w-full mt-4 text-sm text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200 transition-colors"
           >
@@ -339,7 +359,7 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { useAuthStore } from '../stores/auth'
+import { useAuthStore, ssoAutoSuppressed } from '../stores/auth'
 import { landingAfterSignIn } from '../utils/workspaceOnly'
 import { HELP_CLASS } from '../components/base/fieldClasses'
 import QrCode from '../components/QrCode.vue'
@@ -365,6 +385,7 @@ const afterLogin = () => router.push(landingAfterSignIn(route.query.redirect, au
 const adminIdentifier = ref('admin')
 const password = ref('')
 const loginLoading = ref(false)
+const ssoLoading = ref(false)             // trusted-header SSO button in flight
 const loadingMessage = ref('Checking authentication...')
 
 // Email authentication state
@@ -399,6 +420,8 @@ watch(emailInput, () => { overBudgetMessage.value = '' })
 
 // UI state for switching between login methods
 const showAdminLogin = ref(false)
+// Trusted-header SSO: the email-code and admin options hide behind a link.
+const showOtherMethods = ref(false)
 
 // Two-factor step state (#5)
 const mfaCode = ref('')
@@ -422,6 +445,10 @@ watch(() => authStore.mfaChallenge, async (ch) => {
 }, { immediate: true })
 
 // Computed
+const ssoOnlyView = computed(() =>
+  authStore.trustedHeaderSsoEnabled && !showOtherMethods.value && !showAdminLogin.value
+)
+
 const isLoading = computed(() => {
   // Still detecting mode
   if (!authStore.modeDetected) return true
@@ -559,10 +586,32 @@ onMounted(async () => {
     }
   }
 
+  // Trusted-header SSO: sign a person the authenticating proxy already
+  // verified straight in, no click. Skipped after a sign-out in this tab
+  // (`ssoAutoSuppressed`). Not on the allow-list → the "permission denied"
+  // card; any other failure → the SSO button and the other-methods link.
+  // 2FA → the challenge step takes over.
+  if (authStore.trustedHeaderSsoEnabled && !ssoAutoSuppressed()) {
+    loadingMessage.value = 'Signing you in with SSO...'
+    if (await authStore.loginWithTrustedHeader({ silent: true })) {
+      afterLogin()
+      return
+    }
+  }
+
   // Populate SSO login buttons (no-op / empty in OSS-only builds).
   ssoProviders.value = await authStore.fetchSsoProviders()
   ssoLoaded.value = true
 })
+
+// Trusted-header SSO button: same finish as a successful email login.
+const handleTrustedSso = async () => {
+  ssoLoading.value = true
+  authStore.clearError()
+  const success = await authStore.loginWithTrustedHeader()
+  ssoLoading.value = false
+  if (success) afterLogin()
+}
 
 // Handle admin login (username 'admin' OR the admin's registered email — #82 Phase 1)
 const handleAdminLogin = async () => {
@@ -622,6 +671,7 @@ const handleRetry = () => {
   emailInput.value = ''
   password.value = ''
   showAdminLogin.value = false
+  showOtherMethods.value = false
   handleBackToEmail()
 }
 </script>

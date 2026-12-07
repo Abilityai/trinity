@@ -1221,6 +1221,7 @@ OWN_AUTH: Dict[str, Tuple[str, str]] = {
     "routers/auth.py::request_email_login_code": ("POST /api/auth/email/request", "email sign-in, step 1"),
     "routers/auth.py::verify_email_login_code": ("POST /api/auth/email/verify", "email sign-in, step 2"),
     "routers/auth.py::redeem_email_login_handoff": ("POST /api/auth/email/handoff", "email sign-in, step 2 via the Workspace's one-time hand-off (#4157)"),
+    "routers/auth.py::trusted_header_sso_login": ("POST /api/auth/sso", "trusted-header SSO sign-in: off by default; a trusted proxy peer's verified identity header is the credential"),
     "routers/auth.py::validate_token": ("GET /api/auth/validate", "validates the presented token itself"),
     "routers/public.py::clear_public_session": ("DELETE /api/public/session/{token}", _PUBLIC_LINK),
     "routers/public.py::confirm_verification_code": ("POST /api/public/verify/confirm", "public-link surface; the link token in the path is the credential (email verification)"),
