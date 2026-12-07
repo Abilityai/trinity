@@ -189,9 +189,11 @@ def _edges(user_factory):
 def test_a1_an_admin_sees_which_edges_have_no_effect(fleet):
     fleet.add_agent_permission(S, T, created_by=ADMIN)  # alice cannot open T
     fleet.add_agent_permission(S, U, created_by=ALICE)
+    fleet.add_agent_permission(S, S, created_by=ADMIN)  # a stored self edge: always usable
     rows = _edges(_admin)
     assert rows[(S, T)] == {"source": S, "target": T, "owner_has_access": False}
     assert rows[(S, U)] == {"source": S, "target": U, "owner_has_access": True}
+    assert rows[(S, S)] == {"source": S, "target": S, "owner_has_access": True}
 
 
 def test_a2_the_owner_sees_the_mark_on_her_agents_edges(fleet):
@@ -559,6 +561,28 @@ def test_c3_c12_a_manager_gets_the_key_on_every_route(fleet):
     assert post.status_code == 201, post.text
     assert set(post.json()) == MANAGED_SUB_KEYS
     assert post.json()["permission_block_reason"] is None
+
+
+def test_c12_an_unreadable_audience_leaves_the_key_off_put_and_post(fleet, monkeypatch):
+    """The owner passes PUT's and POST's gates, but if who-may-manage cannot be
+    read the field is left unset — and the route must then send no key, not a
+    null that reads as "permissions do not block delivery"."""
+    w = _http_world(fleet)
+    from services.agent_service import permissions as perms
+
+    def boom(*a, **k):
+        raise RuntimeError("db down")
+
+    # The facade read the audience uses; the routes' own gates read beneath it.
+    monkeypatch.setattr(perms.db, "get_user_by_username", boom)
+    c = _client(_alice, "routers.event_subscriptions")
+    put = c.put(f"/api/event-subscriptions/{w['dead'].id}", json={"target_message": "again"})
+    assert put.status_code == 200, put.text
+    assert set(put.json()) == SUB_KEYS
+    post = c.post(f"/api/agents/{S}/event-subscriptions",
+                  json={"source_agent": U, "event_type": "report.ready", "target_message": "go"})
+    assert post.status_code == 201, post.text
+    assert set(post.json()) == SUB_KEYS
 
 
 @pytest.mark.parametrize("who", [_carol, lambda: _key(U)], ids=["shared-viewer", "sibling-key"])
