@@ -42,7 +42,6 @@ CONTRACT_KINDS = {
 CONTRACT_HOOKS = {
     "bash_guardrail", "file_guardrail", "read_only_guard", "turn_tier_guard",
     "skill_gate", "output_scanner",
-    "opencode_guard",   # trinity-enterprise#1382: the OpenCode guard bridge
 }
 # The names the hook library's copies go by (agreed with slice S2).
 LIB_NAMES = {"EVENT_KINDS": CONTRACT_KINDS, "EVENT_HOOKS": CONTRACT_HOOKS}
