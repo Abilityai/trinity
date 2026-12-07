@@ -130,3 +130,11 @@ def test_the_documented_tail_is_still_distinct():
     this test is the place it gets argued."""
     for tail in (f"{NORMALIZED}.git", f"{NORMALIZED}/", "abilityai/trinity-skills"):
         assert not _same_skills_repo(tail, NORMALIZED)
+
+
+@pytest.fixture(autouse=True)
+def _github_resolves_without_dns(monkeypatch):
+    """#4971: the skills-URL check resolves github.com to refuse an internal
+    address. The answer comes from here, never from DNS."""
+    from unit._offline_network import github_resolves_public
+    github_resolves_public(monkeypatch)

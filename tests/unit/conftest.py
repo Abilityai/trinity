@@ -70,6 +70,12 @@ os.environ.setdefault("GIT_AUTHOR_NAME", "Trinity Test")
 os.environ.setdefault("GIT_AUTHOR_EMAIL", "test@example.com")
 os.environ.setdefault("GIT_COMMITTER_NAME", "Trinity Test")
 os.environ.setdefault("GIT_COMMITTER_EMAIL", "test@example.com")
+# #4971: the template catalog reads a registry from raw.githubusercontent.com,
+# once per process, so whichever test first builds a catalog entry reached the
+# network. The product's own kill switch takes every catalog read to its
+# "registry off" floor; the registry's tests set their seams explicitly.
+# Forced, not defaulted: an inherited `=true` must not turn the fetch back on.
+os.environ["TEMPLATE_REGISTRY_ENABLED"] = "false"
 
 # database.py instantiates `db = DatabaseManager()` at import, which calls
 # init_database() and tries to mkdir(/data). On the host that path is
@@ -439,6 +445,92 @@ def _no_foreign_process_signals(request):
             f"{request.node.nodeid} signalled a process outside the test session:\n"
             + "\n".join(refused)
         )
+
+
+# ---------------------------------------------------------------------------
+# #4971: no unit test may reach the network. tests/network_guard.py refuses the
+# call inside the socket layer before any packet leaves (the code under test
+# sees an ordinary OSError) and records it; the hooks below fail the test that
+# made it, in setup, call or any fixture teardown, even when the code swallowed
+# the error. Installed at conftest import, so collection is covered too.
+# TRINITY_NETWORK_GUARD=off disables it.
+# ---------------------------------------------------------------------------
+_ng_spec = importlib.util.spec_from_file_location(
+    "network_guard", Path(__file__).resolve().parent.parent / "network_guard.py"
+)
+_network_guard = importlib.util.module_from_spec(_ng_spec)
+_ng_spec.loader.exec_module(_network_guard)
+sys.modules.setdefault("network_guard", _network_guard)  # one instance for the tests
+
+_NETWORK_GUARD_ACTIVE = _network_guard.install()
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_protocol(item, nextitem):
+    _network_guard.current = item.nodeid
+    try:
+        return (yield)
+    finally:
+        _network_guard.current = f"<after {item.nodeid}>"
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    """At the item's teardown report, after its last fixture teardown (module
+    and session fixtures included): anything refused since the previous report
+    turns it into an ERROR naming the guard."""
+    report = yield
+    if call.when == "teardown":
+        refused = _network_guard.consume_violations()
+        if refused:
+            report.outcome = "failed"
+            report.longrepr = f"{item.nodeid}: " + _network_guard.report(refused)
+    return report
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_make_collect_report(collector):
+    _network_guard.current = f"<collecting {collector.nodeid or 'the session'}>"
+    report = yield
+    refused = _network_guard.consume_violations()
+    if refused:
+        report.outcome = "failed"
+        report.longrepr = _network_guard.report(refused, "collection")
+    return report
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node, error):
+    """pytest-xdist, on the controller: a worker's session-end records (see
+    pytest_sessionfinish) arrive in its workeroutput; xdist ignores a worker's
+    exit status, so the controller reports them."""
+    refused = getattr(node, "workeroutput", None) or {}
+    for record in refused.get("network_guard_refused", ()):
+        with _network_guard._lock:
+            _network_guard.violations.append(f"[{getattr(getattr(node, 'gateway', None), 'id', 'worker')}] {record}")
+
+
+@pytest.hookimpl(tryfirst=True)  # before junitxml writes its file
+def pytest_sessionfinish(session, exitstatus):
+    """Records made after the last teardown report (a session-scoped hook, a
+    background thread outliving the last test). On an xdist worker they go to
+    the controller; elsewhere they become one ERROR entry, so the JUnit diff CI
+    runs sees them, and the exit status is failed."""
+    _network_guard.current = "<session end>"
+    refused = _network_guard.consume_violations()
+    if not refused:
+        return
+    workeroutput = getattr(session.config, "workeroutput", None)
+    if workeroutput is not None:
+        workeroutput["network_guard_refused"] = refused
+        return
+    text = _network_guard.report(refused, "session end")
+    sys.stderr.write("\n" + text + "\n")
+    session.config.hook.pytest_runtest_logreport(report=pytest.TestReport(
+        nodeid="network_guard.py::session_end", location=("network_guard.py", None, "session_end"),
+        keywords={}, outcome="failed", longrepr=text, when="teardown",
+    ))
+    session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
 # ---------------------------------------------------------------------------

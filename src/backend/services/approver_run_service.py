@@ -706,10 +706,12 @@ GATE_REPLY_LINE = (
     "for them, keep it short, and include only what they may see.")
 
 
-async def report_gate_run(record: Mapping[str, Any], execution) -> int:
+async def report_gate_run(record: Mapping[str, Any], execution, *, corrected: bool = False) -> int:
     """A held request run as its approver's own turn (skill gate) posts its
     reply to the Workspace chat the request came from, once: the replay carries
-    no channel stamp, so the completion report does not. Never raises."""
+    no channel stamp, so the completion report does not. `corrected`
+    (trinity#4977): the run was first reported as failed and has since
+    succeeded — posted once more, under its own key. Never raises."""
     try:
         frozen = record.get("dispatch") or {}
         chat = frozen.get("source_channel_chat_id")
@@ -718,7 +720,10 @@ async def report_gate_run(record: Mapping[str, Any], execution) -> int:
             return 0
         status = _status(execution.status)
         target = Target(f"ws:{chat}", chat, client, True)
-        return await _post_once(record["agent_name"], f"approver_run_reply:{record['request_id']}:{target.key}",
+        # The first report's key is unchanged, so a stored claim keeps deduping it.
+        stage = "corrected:" if corrected else ""
+        return await _post_once(record["agent_name"],
+                                f"approver_run_reply:{record['request_id']}:{stage}{target.key}",
                                 target, status=status,
                                 text=(execution.response if status == "success" else execution.error),
                                 execution_id=execution.id)
