@@ -730,6 +730,12 @@ function onOwnerFilterChange() {
 // Computed: First 5 tags for inline display
 const displayedTags = computed(() => availableTags.value.slice(0, 5))
 
+// Every Dashboard visit starts on All Agents (no persisted view selection).
+// Runs here, in setup, BEFORE the immediate watcher below: on an SPA re-entry
+// the store still holds the previous visit's view, and letting the watcher see
+// it first would copy its tags into the quick-tag chips and leave them there.
+systemViewsStore.initialize()
+
 // Watch for active view changes and update network filter
 const { activeFilterTags, activeViewId } = storeToRefs(systemViewsStore)
 watch(activeFilterTags, (tags) => {
@@ -942,9 +948,6 @@ onMounted(async () => {
   // tests/unit/mountListenerOrdering.spec.js.
   document.addEventListener('click', handleClickOutside) // tag dropdown dismiss
   document.addEventListener('keydown', handleDashboardKeydown) // ent#261 type-to-filter + Esc backstop; #2536 `v` view cycle
-
-  // Every Dashboard visit starts on All Agents (no persisted view selection)
-  systemViewsStore.initialize()
 
   // Apply persisted time range to network store
   networkStore.timeRangeHours = selectedTimeRange.value
