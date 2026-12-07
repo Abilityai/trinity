@@ -27,7 +27,7 @@ import { useNetworkStore } from './network'
 import { useAuthStore } from './auth'
 import { useFirstRunStore } from './firstRun'
 import { examplesOutOfSight, examplesShownOnRequest, examplesToHide, firstResultSeen, inFirstSession, markFirstResultSeen, resultPath } from '../utils/firstSession'
-import { OFFER_LABEL as PRIVATE_LABEL, OFFER_NOTE as PRIVATE_NOTE, markPrivateOffer, offerable as privateOfferable, privateLine, privateOfferAnswered } from '../utils/privateAccess'
+import { markPrivateOffer, privateLine } from '../utils/privateAccess'
 import { usePrivateAccessStore } from './privateAccess'
 import { BRAIN_SETUP_MESSAGE, brainButton, brainContext, brainLabel, brainLine, brainNote, brainOfferAnswered, chiefWords, markBrainOffer, offerable, readyWords } from '../utils/companyBrain'
 
@@ -71,6 +71,23 @@ const CLAUDE_STILL_MS = 30000    // nothing restarting and nothing moved on for 
 const SETTLE_DELAYS_MS = [500, 1000, 2000, 4000]
 const reportPending = (status) => status?.bind?.state === 'pending'
 let settleRun = 0   // bumped by stopSettling(): a loop from an earlier run reads nothing more
+// trinity-enterprise#1463: right after setup this instance has the registration on record while
+// Trinity may not have received it yet, and refuses a turn (terms_required). A message refused so
+// is shown waiting and sent again after each of these waits; then the panel says so and keeps it.
+const HELD_RETRY_MS = [2000, 3000, 5000, 8000, 12000]
+const HELD_STUCK = "Trinity hasn't finished setting up this instance yet, so your message wasn't sent. Send it again in a minute."
+// The status says no hand-over is under way (none is due: DO_NOT_TRACK, for one), so a minute changes nothing.
+const HELD_NOT_HANDED = "Trinity doesn't have this instance's registration, so your message wasn't sent. This instance isn't sending it to Trinity, so sending again won't help until it does."
+// What is true once the tries run out, by the last status read: a hand-over under way, one refused, or none.
+const heldStuck = (status) => {
+  const bind = status?.bind
+  if (bind?.state === 'pending') return HELD_STUCK
+  if (typeof bind?.message === 'string' && bind.message.trim()) return bind.message
+  return HELD_NOT_HANDED
+}
+const HELD_STOPPED = "Your message wasn't sent yet. Press Send now to send it."
+let heldTry = 0
+let heldRun = 0
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -593,9 +610,16 @@ export const useAssistantStore = defineStore('assistant', {
      * it shows as a short note, not as something the person said, and it is
      * not counted against their messages.
      */
-    async send(text, route, { shown = true, counted = shown } = {}) {
+    async send(text, route, { shown = true, counted = shown, again = false } = {}) {
       const message = String(text || '').trim()
       if (!message || this.sending || offOf(this)) return
+      // ent#1463: what the person sends replaces what is held. The pending retry is cancelled and
+      // `waiting` cleared, so the same words never go twice and older words never go after newer ones.
+      // `again` is the retry itself sending: it keeps its count of tries.
+      if (shown && !again) {
+        this.cancelHeld()
+        this.waiting = ''
+      }
       this.sendError = ''
       this.limit = null
       // "yes, build it" said in words, with one design waiting: that is them pressing its button.
@@ -634,6 +658,7 @@ export const useAssistantStore = defineStore('assistant', {
           counted,
         })
         reached = true
+        heldTry = 0
 
         for (let step = 0; data.status === 'working' && step < MAX_STEPS; step++) {
           this.conversationId = data.conversation_id
@@ -702,6 +727,10 @@ export const useAssistantStore = defineStore('assistant', {
           this.waiting = shown ? message : this.waiting
           this.messages = this.messages.filter((m) => !(m.role === 'user' && m.content === message))
           await this.loadStatus()
+          // ent#1463: agreed here, so the terms box (the only place that showed `waiting`) stays
+          // away. The panel shows it waiting and sends it again; while the status is being read
+          // again, the settle watch sends it instead.
+          if (shown && this.waiting && this.agreed && !this.settling) this._resendHeld(route)
           return
         }
         if (turnedOff(error)) {
@@ -869,8 +898,8 @@ export const useAssistantStore = defineStore('assistant', {
       await this.comeBack(line, route)
       // ent#1409: the company brain is offered after the first result, never before it.
       if (firstResult) await this.offerBrain()
-      // ent#1420: and, on a self-serve instance, making it private. Once.
-      if (firstResult) await this.offerPrivate()
+      // ent#1505: making the instance private is never offered here; the assistant shows it when the
+      // person asks to connect their own agent (the gateway's private-access card), and Settings keeps it.
     },
 
     /** ent#1460: the person asked to check again on a run the card could not follow. */
@@ -880,31 +909,6 @@ export const useAssistantStore = defineStore('assistant', {
       Object.assign(entry, { state: 'making', reason: '', progress: '', since: Date.now(), missingSince: 0 })
       this.keep()
       return this.followRun(messageId, cardId, route)
-    },
-
-    /**
-     * ent#1420: offer to make this instance private, once, after the first
-     * result. Only on a self-serve instance whose gateway says it is available
-     * and still public; a "Not now" is kept and it is not offered again here
-     * (Settings always has it). The card holds no state of its own: it shows
-     * the gateway's record, read live.
-     */
-    async offerPrivate() {
-      if (privateOfferAnswered() || !this.status?.leads_setup) return
-      const record = await usePrivateAccessStore().load()
-      if (!privateOfferable(record)) return
-      markPrivateOffer('offered')
-      this.messages.push({
-        id: newId(),
-        role: 'assistant',
-        content: '',
-        cards: [{
-          id: newId(), card: { action: 'private-access' }, label: PRIVATE_LABEL, note: PRIVATE_NOTE,
-          state: 'open', reason: '', progress: '', picked: '', since: Date.now(), fraction: null,
-        }],
-      })
-      if (!this.panelOpen) this.unread += 1
-      this.keep()
     },
 
     /** ent#1420: the person said no to the offer. Kept; the public instance carries on as it is. */
@@ -918,8 +922,12 @@ export const useAssistantStore = defineStore('assistant', {
     /** ent#1420: the person asked for private access; the assistant hears it, never the invitation. */
     async askedPrivate(route) {
       markPrivateOffer('accepted')
-      await this.comeBack(privateLine(usePrivateAccessStore().record,
-        'The person asked to make this instance private; the card walks them through installing Tailscale, opening the invitation, checking the connection and closing the public door.'), route)
+      const record = usePrivateAccessStore().record
+      // ent#1510: the first sentence is the note the person sees; the rest is for the assistant. On the
+      // own-tailnet method the person opens a Tailscale sign-in link, never an invitation.
+      const opens = record?.method === 'own_tailnet' ? 'opening the Tailscale sign-in link' : 'opening the invitation'
+      await this.comeBack(privateLine(record,
+        `Asked: make this instance private. The person asked for it; the card walks them through installing Tailscale, ${opens}, checking the connection and closing the public door.`), route)
     },
 
     /** ent#1409: where the company brain stands, as the instance says it; null when it cannot be asked. */
@@ -1124,6 +1132,46 @@ export const useAssistantStore = defineStore('assistant', {
       } catch (error) {
         this.termsError = words(error, "The terms couldn't be loaded. Check your connection and try again.")
       }
+    },
+
+    /**
+     * trinity-enterprise#1463: a message Trinity refused only because it has not received
+     * this instance's registration yet. Sent again after a wait; after the last wait the
+     * panel says so and the words stay on screen with a button to send them.
+     */
+    async _resendHeld(route) {
+      const run = ++heldRun
+      if (heldTry >= HELD_RETRY_MS.length) {
+        heldTry = 0
+        this.sendError = heldStuck(this.status)
+        return
+      }
+      await wait(HELD_RETRY_MS[heldTry++])
+      // Sent by hand meanwhile, a newer wait took over, or the terms box / settle watch has it now.
+      if (run !== heldRun || !this.waiting || offOf(this) || !this.agreed || this.settling) return
+      // Signed out meanwhile, as _settle checks: nothing goes without the session it was written in.
+      if (!useAuthStore().isAuthenticated) return
+      if (this.sending) return this._resendHeld(route)
+      const message = this.waiting
+      this.waiting = ''
+      await this.send(message, route, { again: true })
+    },
+
+    /** ent#1463: the pending retry of a held message, if one waits, sends nothing more. */
+    cancelHeld() {
+      heldRun++
+      heldTry = 0
+    },
+
+    /**
+     * ent#1463: the panel is going away. Signed out, the held words go too: they are not left
+     * on screen for whoever signs in next. Signed in, they stay with Send now, and the panel
+     * no longer says they are sent by themselves.
+     */
+    stopHeld() {
+      this.cancelHeld()
+      if (!useAuthStore().isAuthenticated) this.waiting = ''
+      else if (this.waiting && !this.sendError) this.sendError = HELD_STOPPED
     },
 
     /** What the person wrote before agreeing: kept, and sent the moment they agree. */

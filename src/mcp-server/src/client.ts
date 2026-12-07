@@ -22,6 +22,9 @@ import type {
   ScheduleExecution,
   ScheduleToggleResult,
   AgentAutonomyStatus,
+  AgentRunLimits,
+  AgentRunLimitsUpdate,
+  AgentRunLimitsSetResult,
   ScheduleTriggerResult,
   ActivityTimelineResponse,
   OperatorQueueAskReadback,
@@ -1171,6 +1174,23 @@ export class TrinityClient {
   }
 
   /**
+   * Agents a delete put aside and the instance still holds, newest first, each with its purge date
+   * (admin route, #834; trinity-enterprise#1486).
+   */
+  async listDeletedAgents(): Promise<
+    Array<{ agent_name: string; owner_id: number | null; created_at: string | null; deleted_at: string; purge_eta: string | null }>
+  > {
+    return this.request("GET", "/api/admin/soft-deleted/agents");
+  }
+
+  /**
+   * Bring back a deleted agent the instance still holds (admin route, #834). The container is rebuilt by start.
+   */
+  async recoverAgent(name: string): Promise<{ message: string; agent_name: string }> {
+    return this.request("POST", `/api/admin/soft-deleted/agents/${encodeURIComponent(name)}/recover`);
+  }
+
+  /**
    * Start a stopped agent
    */
   async startAgent(name: string): Promise<StartAgentResult> {
@@ -1200,6 +1220,7 @@ export class TrinityClient {
     message: string;
     old_name: string;
     new_name: string;
+    status: string;
     was_running: boolean;
     note?: string;
   }> {
@@ -1207,6 +1228,7 @@ export class TrinityClient {
       message: string;
       old_name: string;
       new_name: string;
+      status: string;
       was_running: boolean;
       note?: string;
     }>("PUT", `/api/agents/${encodeURIComponent(name)}/rename`, {
@@ -2373,6 +2395,27 @@ export class TrinityClient {
     );
   }
 
+  /** An agent's run limits: the `run_limits` block of GET /guardrails (trinity-enterprise#1512). */
+  async getAgentRunLimits(agentName: string): Promise<{ agent_name: string } & AgentRunLimits> {
+    const res = await this.request<{ agent_name: string; run_limits: AgentRunLimits }>(
+      "GET",
+      `/api/agents/${encodeURIComponent(agentName)}/guardrails`
+    );
+    return { agent_name: res.agent_name ?? agentName, ...res.run_limits };
+  }
+
+  /**
+   * Set an agent's run limits alone (trinity-enterprise#1512): PUT /run-limits
+   * keeps every other guardrail, where PUT /guardrails would replace them.
+   */
+  async setAgentRunLimits(agentName: string, limits: AgentRunLimitsUpdate): Promise<AgentRunLimitsSetResult> {
+    return this.request<AgentRunLimitsSetResult>(
+      "PUT",
+      `/api/agents/${encodeURIComponent(agentName)}/run-limits`,
+      limits
+    );
+  }
+
   /** Turn an agent's autonomy on or off (#4902). Backend: require_person + owner or admin. */
   async setAgentAutonomy(agentName: string, enabled: boolean): Promise<AgentAutonomyStatus> {
     return this.request<AgentAutonomyStatus>(
@@ -2504,6 +2547,20 @@ export class TrinityClient {
     return this.request<ScheduleExecution>(
       "GET",
       `/api/agents/${encodeURIComponent(agentName)}/executions/${encodeURIComponent(executionId)}`
+    );
+  }
+
+  /**
+   * End one execution on an agent (trinity-enterprise#1480): a running turn is
+   * terminated, a queued or parked one withdrawn; the agent keeps running.
+   */
+  async terminateExecution(
+    agentName: string,
+    executionId: string
+  ): Promise<{ status?: string; execution_id?: string; [k: string]: unknown }> {
+    return this.request(
+      "POST",
+      `/api/agents/${encodeURIComponent(agentName)}/executions/${encodeURIComponent(executionId)}/terminate`
     );
   }
 

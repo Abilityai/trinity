@@ -24,6 +24,16 @@ _DEFAULT_MAX_TURNS_CHAT = 200
 _DEFAULT_MAX_TURNS_TASK = 200
 _DEFAULT_EXECUTION_TIMEOUT_SEC = 1800  # GUARD-003 (#313): 30 min wall clock for chat
 
+# trinity-enterprise#1512: what a task stopped by the agent's own turn limit
+# tells a person, in plain words, with the one step that helps. Said by every
+# runtime that enforces the limit (Claude Code, OpenCode). No number in it: the
+# backend substring-matches a failure for "401"/"403" (failure_classifier).
+TURN_LIMIT_REMEDY = (
+    "The task used every turn it is allowed and stopped before it finished. To let it "
+    "finish, raise \"Max turns (task)\" in the agent's Settings › Guardrails, or split "
+    "the work into smaller tasks."
+)
+
 
 def _load_guardrails() -> dict:
     """Load guardrails config, falling back to baseline, then {}."""

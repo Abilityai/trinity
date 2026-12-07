@@ -104,6 +104,7 @@ from ..utils.subprocess_pgroup import EXECUTION_TAG_NAME
 from ._runtime_config import (
     _DEFAULT_EXECUTION_TIMEOUT_SEC,
     _DEFAULT_MAX_TURNS_TASK,
+    TURN_LIMIT_REMEDY,
     _load_guardrails,
     map_disallowed_to_opencode,
     merged_disallowed_tools,
@@ -355,12 +356,168 @@ def _shared_config_dir() -> str:
 # Privacy + determinism defaults, baked in rather than left to the CLI's own
 # (network-touching) defaults. `share: disabled` stops a turn from being
 # publishable to opencode's share service; autoupdate off keeps the pinned
-# binary pinned; no `plugin:` entries, so nothing is fetched at turn time.
+# binary pinned. The one `plugin:` entry is Trinity's guard (below), whose
+# dependency the image seeds into the root-owned `/opt/trinity/opencode`, which
+# every turn's config folder is copied from (`_COPY_FROM_SHARED`), so a turn
+# fetches nothing for it.
 _BASE_CONFIG: Dict[str, object] = {
     "$schema": "https://opencode.ai/config.json",
     "share": "disabled",
     "autoupdate": False,
 }
+
+# -- the guard bridge (trinity-enterprise#1382) -----------------------------
+# The root-owned plugin that runs the Claude guardrail hooks on OpenCode
+# (`opencode-guard/index.js` → `hooks/opencode-bridge.py`). Every file it needs;
+# the plugin checks the same list (`GUARD_FILES` there, unit-tested).
+GUARD_PLUGIN_DIR = "/opt/trinity/opencode-guard"
+GUARD_PLUGIN = GUARD_PLUGIN_DIR + "/index.js"
+GUARD_PLUGIN_ENTRY = "file://" + GUARD_PLUGIN
+GUARD_BRIDGE = "/opt/trinity/hooks/opencode-bridge.py"
+GUARD_BASE_FILES = (GUARD_PLUGIN_DIR, GUARD_PLUGIN, GUARD_BRIDGE, "/opt/trinity/hooks/lib.py")
+GUARD_HOOK_FILES = tuple(f"/opt/trinity/hooks/{name}" for name in (
+    "bash-guardrail.py", "file-guardrail.py", "output-scanner.py",
+))
+GUARD_SKILL_FILES = ("/opt/trinity/hooks/skill-gate.py", "/opt/trinity/hooks/_skill_gate.py")
+GUARD_FILES = GUARD_BASE_FILES + GUARD_HOOK_FILES + GUARD_SKILL_FILES
+# Written by the plugin's config hook into this turn's XDG_CONFIG_HOME, holding
+# this attempt's nonce and `loaded`, `bridge_missing` or `turn_agent_missing`.
+GUARD_MARKER_NAME = "trinity-guard-loaded"
+GUARD_NONCE_ENV = "TRINITY_GUARD_NONCE"
+# The name of this attempt's turn agent, whose gate the plugin lifts. Like the
+# nonce, set after `build_execution_env`, so no `.env` value reaches the plugin.
+GUARD_TURN_AGENT_ENV = "TRINITY_TURN_AGENT"
+# The liveness gate, first on the turn agent. The agent's rules are evaluated
+# after every config `permission` (and `tools`), so no config layer can offer
+# the model a tool until the plugin lifts this one rule.
+GUARD_GATE = {"*": "deny"}
+# What a marker other than `loaded` can say; anything else reads as
+# `bridge_missing`.
+_GUARD_MARKER_FAILURES = ("bridge_missing", "turn_agent_missing")
+GUARD_MARKER_MAX_BYTES = 4096
+GUARDRAILS_NOT_LOADED = "guardrails_not_loaded"
+GUARDRAILS_NOT_LOADED_MESSAGE = (
+    "Trinity's guardrails did not load for this OpenCode turn, so its answer "
+    "was not used."
+)
+# What the last turn showed, for `/health` (`not_loaded` until a turn loads it).
+_guard_turn_state: Dict[str, Optional[str]] = {"last": None}
+
+
+def apply_guard_plugin(config: Dict[str, object]) -> None:
+    """The guard is this turn's ONLY plugin entry: a `plugin:` in the
+    agent-writable shared `opencode.json` does not reach the turn. A workspace
+    `opencode.json` cannot remove it either."""
+    config["plugin"] = [GUARD_PLUGIN_ENTRY]
+
+
+def guard_files_state(paths=GUARD_FILES) -> str:
+    """`ok` | `missing` | `not_root_owned` | `writable` over the bridge's files:
+    the checks `/health` makes for the Claude registration (#3105)."""
+    stats = []
+    for path in paths:
+        try:
+            stats.append((path, os.stat(path)))
+        except OSError:
+            return "missing"
+    if any(st.st_uid != 0 for _path, st in stats):
+        return "not_root_owned"
+    if any(os.access(path, os.W_OK) for path, _st in stats):
+        return "writable"
+    return "ok"
+
+
+def gate_turn_agent(content: str, turn_agent: str) -> str:
+    """The top layer (``top_layer_content``'s text) with ``GUARD_GATE`` first
+    in the turn agent's ``permission``, ahead of the turn's denies, so the
+    plugin's lift of that one rule leaves them in place. The 12 bytes it adds
+    sit inside ``MAX_TOP_LAYER_BYTES``'s margin under Linux's per-string
+    limit."""
+    document = json.loads(content)
+    agent = document["agent"][turn_agent]
+    agent["permission"] = {**GUARD_GATE, **(agent.get("permission") or {})}
+    return _dumps_protected(document, separators=(",", ":"))
+
+
+def guard_marker_state(turn_dir: str, nonce: str) -> str:
+    """`loaded` when the plugin wrote this attempt's marker with the bridge
+    intact and the turn agent's gate lifted; otherwise `missing`,
+    `wrong_nonce`, `bridge_missing` or `turn_agent_missing`."""
+    path = os.path.join(turn_dir, GUARD_MARKER_NAME)
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return "missing"
+    try:
+        with os.fdopen(fd, "rb") as fh:
+            data = json.loads(fh.read(GUARD_MARKER_MAX_BYTES).decode("utf-8"))
+    except (OSError, ValueError):
+        return "missing"
+    if not isinstance(data, dict) or not nonce or data.get("nonce") != nonce:
+        return "wrong_nonce"
+    state = data.get("state")
+    if state == "loaded":
+        return "loaded"
+    return state if state in _GUARD_MARKER_FAILURES else "bridge_missing"
+
+
+def guard_turn_state() -> Optional[str]:
+    """`loaded`, `not_loaded`, or None before the first turn."""
+    return _guard_turn_state["last"]
+
+
+def _record_guard_not_loaded(execution_id: str, why: str) -> None:
+    """The status, the log line and the one event of a turn whose guard did
+    not load."""
+    _guard_turn_state["last"] = "not_loaded"
+    logger.error("[OpenCode] guardrails did not load (%s); turn failed (execution_id=%s)", why, execution_id)
+    _spool_guard_event(execution_id, why)
+
+
+def _record_ended_turn_guard(execution_id: str, turn_dir: str, nonce: str, started: bool) -> None:
+    """A turn the timeout or the turn limit ended keeps the 504 or 422 its
+    caller gets, but its guard is still recorded: a started turn without this
+    attempt's marker is a guard that did not load. Before the first step no
+    model request was made, so nothing is recorded."""
+    if not started:
+        return
+    marker = guard_marker_state(turn_dir, nonce)
+    if marker == "loaded":
+        _guard_turn_state["last"] = "loaded"
+    else:
+        _record_guard_not_loaded(execution_id, marker)
+
+
+def _guard_not_loaded(execution_id: str, why: str) -> HTTPException:
+    """Record a turn whose guard did not load, and the failure it ends with.
+
+    500 with the code in `metadata`: no push, callback or pull path redelivers
+    a 500, and the pull boundary rejects an `error_code` outside its taxonomy
+    (a rejected result would expire its lease and be delivered again)."""
+    _record_guard_not_loaded(execution_id, why)
+    return HTTPException(status_code=500, detail={
+        "message": GUARDRAILS_NOT_LOADED_MESSAGE,
+        "metadata": {"error_code": GUARDRAILS_NOT_LOADED, "error_type": GUARDRAILS_NOT_LOADED},
+    })
+
+
+def _spool_guard_event(execution_id: str, why: str) -> None:
+    """One `opencode_guard` record on the guardrails spool, in `hooks/lib.py`'s
+    versioned shape, so the forwarder ships it. Never raises."""
+    from ..guardrail_events import SPOOL_PATH
+
+    record = {
+        "ts": time.time(), "event": GUARDRAILS_NOT_LOADED, "v": 1, "event_id": str(uuid.uuid4()),
+        "kind": "hook_error", "hook": "opencode_guard", "code": GUARDRAILS_NOT_LOADED,
+        "reason": why, "execution_id": execution_id[:128] if execution_id else None,
+        "session_id": None, "tool_use_id": None,
+    }
+    try:
+        os.makedirs(os.path.dirname(SPOOL_PATH), exist_ok=True)
+        with open(SPOOL_PATH, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record) + "\n")
+    except Exception as exc:  # noqa: BLE001 — the turn's failure stands without it
+        logger.warning("[OpenCode] could not write the guard event: %s", exc)
 
 
 def _load_shared_config() -> Dict[str, object]:
@@ -508,6 +665,7 @@ def _prepare_turn_config(
     if read_only is None:
         read_only = _is_read_only()
     apply_tool_policy(config, read_only=read_only, disallowed_tools=disallowed_tools)
+    apply_guard_plugin(config)
 
     config_path = os.path.join(config_dir, "opencode.json")
     with open(config_path, "w", encoding="utf-8") as fh:
@@ -1443,11 +1601,14 @@ class OpenCodeRuntime(AgentRuntime):
             command_name=command_name,
             command_template=(commands.get(command_name) or {}).get("template") if command_name else None,
             command_args=prompt if command_name else None,
-            bash_denied="bash" in deny_ids,
-            read_denied="read" in deny_ids,
-            webfetch_denied="webfetch" in deny_ids,
             platform_commands=commands,
         )
+
+        # trinity-enterprise#1382: a turn whose guard bridge is not intact is
+        # refused before anything starts (the plugin would keep its tools off).
+        bridge_state = guard_files_state()
+        if bridge_state != "ok":
+            raise _guard_not_loaded(execution_id, f"bridge_{bridge_state}")
 
         refresh_agents_md()  # Abilityai/lilu#627: identity tracks CLAUDE.md per turn
         turn_dir = _prepare_turn_config(
@@ -1468,6 +1629,10 @@ class OpenCodeRuntime(AgentRuntime):
             )
         else:
             env.pop("OPENCODE_PERMISSION", None)
+        # trinity-enterprise#1382: the nonce is this attempt's, set here so no
+        # `.env` value can supply it.
+        guard_nonce = uuid.uuid4().hex
+        env[GUARD_NONCE_ENV] = guard_nonce
         try:
             with open(
                 os.path.join(turn_dir, "opencode", "opencode.json"), "r", encoding="utf-8"
@@ -1479,15 +1644,23 @@ class OpenCodeRuntime(AgentRuntime):
         # to, set after `build_execution_env` so no `.env` value survives, and
         # this attempt's own primary agent, which carries the turn's denies.
         turn_agent = new_turn_agent_name()
-        env["OPENCODE_CONFIG_CONTENT"] = top_layer_content(
-            turn_agent=turn_agent,
-            model=model or self.get_default_model(),
-            provider_config=(turn_config or {}).get("provider"),
-            deny_ids=deny_ids,
-            commands=commands,
-            command_name=command_name,
-            env=env,
+        # trinity-enterprise#1382: that agent also starts with the guard's `*`
+        # gate, which the plugin lifts only from the agent this env names,
+        # and only when it finds its bridge intact. A turn whose plugin did
+        # not load, or did not find this agent, is offered no tool.
+        env["OPENCODE_CONFIG_CONTENT"] = gate_turn_agent(
+            top_layer_content(
+                turn_agent=turn_agent,
+                model=model or self.get_default_model(),
+                provider_config=(turn_config or {}).get("provider"),
+                deny_ids=deny_ids,
+                commands=commands,
+                command_name=command_name,
+                env=env,
+            ),
+            turn_agent,
         )
+        env[GUARD_TURN_AGENT_ENV] = turn_agent
         # Abilityai/lilu#660: an image the provider cannot receive is NOT
         # passed and the turn is NOT silently text-only — the model is told,
         # and the caller gets a warning plus a prepended sentence.
@@ -1746,20 +1919,21 @@ class OpenCodeRuntime(AgentRuntime):
                     ),
                 )
                 await loop.run_in_executor(None, _safe_close_pipes, process)
+                _record_ended_turn_guard(execution_id, turn_dir, guard_nonce, step_seen.is_set())
                 raise HTTPException(
                     status_code=504,
                     detail=f"OpenCode execution timed out after {timeout_seconds} seconds",
                 )
             except OpenCodeTurnLimitError:
+                _record_ended_turn_guard(execution_id, turn_dir, guard_nonce, step_seen.is_set())
                 metadata.error_type = "max_turns"
                 metadata.num_turns = state.step_count
                 raise HTTPException(
                     status_code=422,
                     detail=(
                         f"Task exceeded turn limit: OpenCode reached max_turns="
-                        f"{max_turns} (step {state.step_count} started). Consider "
-                        "increasing max_turns_task in guardrails or breaking into "
-                        "smaller subtasks."
+                        f"{max_turns} (step {state.step_count} started). "
+                        f"{TURN_LIMIT_REMEDY}"  # trinity-enterprise#1512
                     ),
                 )
             except OpenCodeStallError:
@@ -1768,6 +1942,7 @@ class OpenCodeRuntime(AgentRuntime):
                 # session, and a 504 raised at this depth would skip that.
                 raise
             except subprocess.TimeoutExpired:
+                _record_ended_turn_guard(execution_id, turn_dir, guard_nonce, step_seen.is_set())
                 raise HTTPException(
                     status_code=504,
                     detail=f"OpenCode execution timed out after {timeout_seconds} seconds",
@@ -1782,6 +1957,30 @@ class OpenCodeRuntime(AgentRuntime):
                         "which carries the turn's tool limits, so the turn was stopped."
                     ),
                 )
+
+            # trinity-enterprise#1382: the plugin's marker says whether the
+            # guard ran this attempt. Without it the guard did not run, so the
+            # turn's answer is not used.
+            marker = guard_marker_state(turn_dir, guard_nonce)
+            if marker == "loaded":
+                _guard_turn_state["last"] = "loaded"
+            elif return_code != 0 and not step_seen.is_set():
+                # OpenCode stopped before its first step, so before any model
+                # request and any tool. That is OpenCode's own failure (a
+                # broken config file is one), not a guard that did
+                # not load: it is classified below with OpenCode's own words,
+                # and the guard's status is left as the last turn showed it.
+                logger.warning(
+                    "[OpenCode] exited %s before its first step; guard marker %s "
+                    "(execution_id=%s)", return_code, marker, execution_id,
+                )
+            else:
+                if return_code != 0:
+                    logger.error(
+                        "[OpenCode] exit code %s: %s", return_code,
+                        (stderr_output or "").strip()[:2000] or "(no stderr)",
+                    )
+                raise _guard_not_loaded(execution_id, marker)
 
             if return_code != 0:
                 status_code, detail = classify_opencode_failure(

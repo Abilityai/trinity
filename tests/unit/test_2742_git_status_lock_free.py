@@ -894,9 +894,19 @@ class TestStuckLockIsReportedNotDeleted:
         clean filter must never be called a wedge, however old any single
         sighting looks."""
         lock = repo / ".git" / "index.lock"
+        kept = repo.parent / "replaced-locks"
+        kept.mkdir()
         for round_ in range(6):
+            # A finishing git renames its lock away, so the old inode is still
+            # allocated when the next git creates a new lock. Keep it allocated
+            # here too: an unlink frees the number, and overlayfs and tmpfs (a
+            # containerised CI runner's /tmp) hand it straight back to the next
+            # file, which made "a new inode each round" false there.
+            if lock.exists():
+                os.link(lock, kept / str(round_))
             lock.unlink(missing_ok=True)
             lock.write_text("")          # a new inode each round
+            assert round_ == 0 or lock.stat().st_ino != (kept / str(round_)).stat().st_ino
             out = git_mod._index_lock_stuck(repo)
             if str(lock) in git_mod._LOCK_SIGHTINGS:
                 _age_first_seen(lock, git_mod._STUCK_LOCK_MIN_AGE_SECONDS * 2)
