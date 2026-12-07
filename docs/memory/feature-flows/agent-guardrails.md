@@ -252,6 +252,58 @@ The send tools (`services/tool_access_profiles.py::SEND_TOOLS`, closed at seven)
 
 **Tests.** `tests/unit/test_ent341_tool_access_profiles.py` (policy + name pins), `test_ent341_tool_access_routes.py` (real routes, CAS, shortcut, guardrails PUT, drift, payloads), `test_ent341_send_block.py` (helper + all nine routes + AST pin); frontend `toolAccess.spec.js`, `toolAccessSection.mount.spec.js`, `readOnlyShortcut.mount.spec.js`, `agentHeaderIdentityEdit.mount.spec.js`.
 
+## Run limits (GUARD-009, trinity-enterprise#1512)
+
+Three of the guardrail numbers — `max_turns_task`, `max_turns_chat`, `execution_timeout_sec` — are the agent's **run limits**, and they can be declared with the agent instead of only set by a person. Requirement: `requirements/security.md` §28.11.
+
+**One policy module — `src/backend/utils/run_limits.py`.** `BOUNDS` (turns 1–500, time 60–7200 s; `PUT /guardrails` reads its bounds from here and a parity test pins the image clamp in `write-runtime-config.py`), `parse` (the named refusals `run_limits_out_of_range` / `run_limits_invalid` / `run_limits_unknown_field`), `FLOOR` / `floored` / `raised` (operator ruling 2026-12-05: every path #1512 adds raises a turn limit below 200 to 200 and says so, never refuses it; the hand-set `PUT /guardrails` keeps 1–500), and the `run_limits_declared` record.
+
+**Where a limit comes from.** Each limit has a source, read by `source_of` and shown by `view` (`GET /guardrails` → `run_limits`):
+
+| Source | Means | Written by |
+|---|---|---|
+| `default` | nothing stored; the image baseline (200 / 200 / 1800 s) | — |
+| `declared` | the stored value equals the `run_limits_declared` record | create (template / manifest member / caller body), `apply_system` |
+| `set_by_hand` | stored, and not the declared value | `PUT /guardrails` when it **changes** the value, `PUT /run-limits` |
+
+`apply_system` rewrites only an unset or `declared` limit (`services/system_apply/run_limits.py::_eligible`); a `set_by_hand` one is reported as `run_limit_set_by_hand` and left alone.
+
+**Flow.**
+
+```
+template.yaml run_limits: ─┐
+manifest member run_limits:─┼─ crud.create_agent_internal (one funnel)
+caller body run_limits ────┘     merge_declared (caller over template, per field)
+                                 _run_limits_admitted? (guardrails gate) — else held back, logged
+                                 floored / raised  → create answer run_limits_raised
+                                 _build_env_vars: AGENT_GUARDRAILS (first start runs with them)
+                                 _store_declared_run_limits: limits + run_limits_declared
+
+apply_system ── system_apply/run_limits.plan: write if unset or still declared,
+                report run_limit_set_by_hand / run_limits_held_back / run_limit_raised_to_default
+                run: re-read + compare-and-set
+
+Settings › Guardrails ── PUT /guardrails ── tool_access.apply_guardrails_put
+                         merge_guardrails_put, then run_limits.carry_declared:
+                         the record is kept for each limit the save leaves unchanged,
+                         dropped for one it changes or clears
+
+MCP set_agent_run_limits / the assistant ── PUT /run-limits ── tool_access.apply_run_limits_put
+                         stored_with_set: merge the named limits, keep every other
+                         guardrail + the tool-access profile, drop their declared entries
+                         audit CONFIGURATION/run_limits {set, previous, raised}
+```
+
+**Why `carry_declared`.** `GuardrailsPanel.vue` echoes every stored key on a save (and the visitor-shell toggle does too), so each declared limit comes back in the body. Without carrying the record, any save — even one that only flipped `visitor_shell` — turned every declared limit into `set_by_hand`, and later re-applies stopped updating limits the person never touched. A person who re-enters the declared value itself cannot be told apart from one who left it alone; it stays `declared`.
+
+**Two write routes, one gate.** `PUT /guardrails` replaces the whole override set (the Settings form); `PUT /run-limits` changes only the three limits. Both take `require_person_or_capability("agents.manage", self_person_only=True)` + `assert_agent_owner` — an agent never lifts its own limits. Only `PUT /run-limits` writes an audit row: it is the route an agent key and the assistant reach, while `PUT /guardrails` was never in the audit catalogue (`requirements/security.md` §20.1). Both apply on the next restart; `run_limits_declared` is in the drift check's `live` set, so a change to the record alone never recreates the container.
+
+**MCP.** `get_agent_run_limits` returns the `run_limits` block only (any key that reaches the agent); `set_agent_run_limits` calls `PUT /run-limits` and is listed to a person's user key only (`src/mcp-server/src/tools/agents.ts`).
+
+**Runtime.** Gemini and Codex have no turn cap: `view` says the turn limits are stored but not enforced; the time limit applies everywhere. A run stopped at its turn limit says so in plain words with the one step that helps (agent image: `headless_executor.py`, `opencode_runtime.py`; a person's mail, Workspace list and channel report: `channel_completion_report.TURN_LIMIT_FAILURE`).
+
+**Tests.** `tests/unit/test_ent1512_run_limits.py` (policy, bounds, floor), `test_ent1512_run_limits_read.py` (`GET` view and sources), `test_ent1512_run_limits_set.py` (`PUT /run-limits` merge, floor, gate), `test_ent1512_run_limits_followups.py` (the audit row; a Settings save keeps unchanged limits declared), `test_ent1512_apply_run_limits.py` (`apply_system`), `test_1484_create_agent_characterization.py` (create funnel), `test_ent1512_turn_limit_person_words.py`; MCP `agents.run-limits.test.ts`.
+
 ---
 
 ## Agent-Side Enforcement (`docker/base-image/`)

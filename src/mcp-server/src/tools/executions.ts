@@ -182,7 +182,9 @@ export function createExecutionTools(
         "`restricted_turn` is present when the run was held to a shared person's access by the schedule " +
         "that started it (no shell commands, no tools the owner added). " +
         NARROWED_DESCRIPTION + " A run outside that view answers `error: \"Execution not found\"` with `narrowed`; " +
-        "your own turn's run and a run that turn started stay readable. " +
+        "your own turn's run and a run that turn started stay readable, and in a person's own chat, Session tab " +
+        "or Workspace a run you started for that person in an earlier turn reads as its result only (no log, " +
+        "transcript, message or cost). " +
         "Access control: agents can only view executions on self or permitted agents.",
       parameters: z.object({
         agent_name: z.string().describe("Name of the agent that ran the execution"),

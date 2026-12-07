@@ -15,6 +15,7 @@ import { describe, it } from "node:test";
 import {
   resolveWake,
   wakeDeclinedByCall,
+  wakeNoReturnPath,
   wakePolicyFromAnswer,
   wakeReceiptFields,
   type WakeInput,
@@ -231,5 +232,62 @@ describe("#4538 a call that declined its wake", () => {
     assert.equal(resolveWake({ ...declined, outcome: "inline" })?.wake_reason, "answered_inline");
     assert.equal(resolveWake({ ...declined, isSelfTask: true })?.wake_reason, "self_task");
     assert.equal(resolveWake({ ...declined, batch: true })?.wake_reason, "fan_out");
+  });
+});
+
+/**
+ * #4818 — a delegation from a turn whose caller nothing reaches after the turn
+ * (a public-link visitor, a paid call, an inbound A2A call). The backend
+ * answers `wake_on_ending: {effective: false, source: "conversation"}` and does
+ * not run the wake; the receipt must say why, or `wakePolicyFromAnswer` alone
+ * prints `opted_out` and the contract tells the caller to `set_reminder` — a
+ * reminder whose turn cannot reach the visitor either.
+ */
+describe("#4818 a turn with no return path", () => {
+  const conversationReceipt = {
+    status: "accepted",
+    execution_id: "exec-1",
+    wake_on_ending: { effective: false, source: "conversation" },
+  };
+
+  it("reads the verdict off the backend answer, and only from the `conversation` layer", () => {
+    assert.equal(wakeNoReturnPath(conversationReceipt), true);
+    assert.equal(wakeNoReturnPath({ wake_on_ending: { effective: false, source: "call" } }), false);
+    assert.equal(wakeNoReturnPath({ wake_on_ending: { effective: false, source: "agent" } }), false);
+    assert.equal(wakeNoReturnPath({ wake_on_ending: { effective: true, source: "conversation" } }), false);
+    assert.equal(wakeNoReturnPath({ wake_on_ending: false }), false);
+    assert.equal(wakeNoReturnPath({}), false);
+    assert.equal(wakeNoReturnPath(undefined), false);
+  });
+
+  it("prints `no_return_path`, not the owner's `opted_out`", () => {
+    // The policy reader alone would call it the owner's switch.
+    assert.equal(wakePolicyFromAnswer(conversationReceipt), false);
+    assert.deepEqual(
+      wakeReceiptFields({
+        ...dispatched,
+        policyEnabled: wakePolicyFromAnswer(conversationReceipt),
+        declined: wakeDeclinedByCall(conversationReceipt),
+        noReturnPath: wakeNoReturnPath(conversationReceipt),
+      }),
+      { wake: "none", wake_reason: "no_return_path" },
+    );
+  });
+
+  it("is reported even when the owner's switch is on or unknown", () => {
+    assert.deepEqual(resolveWake({ ...dispatched, noReturnPath: true }),
+      { wake: "none", wake_reason: "no_return_path" });
+    assert.deepEqual(resolveWake({ ...dispatched, policyEnabled: undefined, noReturnPath: true }),
+      { wake: "none", wake_reason: "no_return_path" });
+  });
+
+  it("ranks after the structural stand-downs and the caller's own decline", () => {
+    const nrp = { ...dispatched, noReturnPath: true };
+    assert.equal(resolveWake({ ...nrp, hasCaller: false })?.wake_reason, "no_caller");
+    assert.equal(resolveWake({ ...nrp, outcome: "busy" })?.wake_reason, "nothing_ran");
+    assert.equal(resolveWake({ ...nrp, outcome: "inline" })?.wake_reason, "answered_inline");
+    assert.equal(resolveWake({ ...nrp, isSelfTask: true })?.wake_reason, "self_task");
+    assert.equal(resolveWake({ ...nrp, batch: true })?.wake_reason, "fan_out");
+    assert.equal(resolveWake({ ...nrp, declined: true })?.wake_reason, "caller_declined");
   });
 });
