@@ -858,6 +858,155 @@ def test_base_ref_that_cannot_be_read_skips_that_comparison_with_a_notice(tmp_pa
     assert "skipped" in capsys.readouterr().out
 
 
+def _write_padded(w, rel, n_patch_dict, edited_lines=0, rewritten=False):
+    """A test file with `n_patch_dict` uses and 40 filler lines, so a small edit keeps git's rename pairing.
+    `edited_lines` changes that many filler lines; `rewritten` changes all of them."""
+    filler = "".join(
+        f"# {'rewritten' if rewritten or i < edited_lines else 'filler'} line {i}\n" for i in range(40))
+    body = filler + "import sys\nfrom unittest.mock import patch\n\ndef test_x():\n" + "".join(
+        "    with patch.dict(sys.modules, {}):\n        pass\n" for _ in range(n_patch_dict)) + "    pass\n"
+    p = w.tests / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(body)
+    if p not in w.files:
+        w.files.append(p)
+
+
+def _commit(w, message):
+    _git(w.repo, "add", "-A")
+    _git(w.repo, "commit", "-qm", message)
+    return _git(w.repo, "rev-parse", "HEAD")
+
+
+def _renamed_world(tmp_path, monkeypatch, base_count):
+    """A base revision with tests/unit/test_old.py holding `base_count` uses and its entry, committed."""
+    w = _World(tmp_path, monkeypatch)
+    _write_padded(w, "unit/test_old.py", base_count)
+    w.baseline({"unit/test_old.py": base_count})
+    _git(w.repo, "init", "-q")
+    return w, _commit(w, "base")
+
+
+def _move(w, old_rel, new_rel):
+    (w.tests / new_rel).parent.mkdir(parents=True, exist_ok=True)
+    _git(w.repo, "mv", f"tests/{old_rel}", f"tests/{new_rel}")
+    w.files = [w.tests / new_rel if p == w.tests / old_rel else p for p in w.files]
+
+
+def _paired(w, sha, old_rel, new_rel):
+    """Whether git reports tests/<old_rel> renamed to tests/<new_rel> since `sha` (an R line)."""
+    lines = _git(w.repo, "diff", "-M", "--name-status", sha, "HEAD").splitlines()
+    return any(line.startswith("R") and line.split("\t")[1:] == [f"tests/{old_rel}", f"tests/{new_rel}"]
+               for line in lines)
+
+
+@pytest.mark.parametrize("edited_lines", [0, 8], ids=["pure move", "moved and edited"])
+def test_base_ref_carries_a_renamed_files_entry_to_its_new_path(tmp_path, monkeypatch, capsys, edited_lines):
+    """A file moved since the base keeps its allowance at the new path, as `git diff -M` pairs it."""
+    w, sha = _renamed_world(tmp_path, monkeypatch, 2)
+    _move(w, "unit/test_old.py", "integration/test_new.py")
+    _write_padded(w, "integration/test_new.py", 2, edited_lines=edited_lines)
+    w.baseline({"integration/test_new.py": 2})
+    _commit(w, "move")
+    assert _paired(w, sha, "unit/test_old.py", "integration/test_new.py")
+    assert w.lint.main(["--base-ref", sha]) == 0, capsys.readouterr().out
+    assert "tests/unit/test_old.py -> tests/integration/test_new.py" in capsys.readouterr().out
+
+
+def test_base_ref_refuses_a_count_raised_at_a_renamed_path(tmp_path, monkeypatch, capsys):
+    w, sha = _renamed_world(tmp_path, monkeypatch, 1)
+    _move(w, "unit/test_old.py", "unit/test_new.py")
+    _write_padded(w, "unit/test_new.py", 2)
+    w.baseline({"unit/test_new.py": 2})
+    _commit(w, "move and grow")
+    assert _paired(w, sha, "unit/test_old.py", "unit/test_new.py")
+    assert w.lint.main([]) == 0                      # the source and its entry grew together
+    assert w.lint.main(["--base-ref", sha]) == 1
+    assert "tests/unit/test_new.py: 1 → 2" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("entry, rc", [(1, 0), (2, 1)], ids=["entry lowered", "entry left above reality"])
+def test_a_renamed_file_with_fewer_uses_follows_the_stale_entry_rule(tmp_path, monkeypatch, capsys, entry, rc):
+    w, sha = _renamed_world(tmp_path, monkeypatch, 2)
+    _move(w, "unit/test_old.py", "unit/test_new.py")
+    _write_padded(w, "unit/test_new.py", 1)
+    w.baseline({"unit/test_new.py": entry})
+    _commit(w, "move and pay down")
+    assert _paired(w, sha, "unit/test_old.py", "unit/test_new.py")
+    assert w.lint.main(["--base-ref", sha]) == rc, capsys.readouterr().out
+
+
+def test_a_rename_below_the_similarity_threshold_counts_as_a_new_path(tmp_path, monkeypatch, capsys):
+    """git pairs a rename at 50% similarity by default; below that it is a delete plus an add, as before."""
+    w, sha = _renamed_world(tmp_path, monkeypatch, 1)
+    _move(w, "unit/test_old.py", "unit/test_new.py")
+    _write_padded(w, "unit/test_new.py", 1, rewritten=True)
+    w.baseline({"unit/test_new.py": 1})
+    _commit(w, "rewrite under a new name")
+    assert not _paired(w, sha, "unit/test_old.py", "unit/test_new.py")
+    assert w.lint.main(["--base-ref", sha]) == 1
+    assert "tests/unit/test_new.py: 0 → 1" in capsys.readouterr().out
+
+
+def test_a_shallow_checkout_reads_renames_against_the_base_tree(tmp_path, monkeypatch, capsys):
+    """CI checks out one commit and fetches the base at depth 1, so the two share no merge base to diff from."""
+    w, sha = _renamed_world(tmp_path, monkeypatch, 1)
+    _move(w, "unit/test_old.py", "unit/test_new.py")
+    w.baseline({"unit/test_new.py": 1})
+    _commit(w, "move")
+    clone = tmp_path / "clone"
+    _git(tmp_path, "clone", "-q", "--depth=1", f"file://{w.repo}", str(clone))
+    _git(clone, "fetch", "-q", "--no-tags", "--depth=1", "origin", sha)
+    tests = clone / "tests"
+    monkeypatch.setattr(w.lint, "TESTS_ROOT", tests)
+    monkeypatch.setattr(w.lint, "BASELINE_FILE", tests / "lint_sys_modules_baseline.txt")
+    monkeypatch.setattr(w.lint, "PATCH_DICT_BASELINE_FILE", tests / "lint_sys_modules_patch_dict_baseline.txt")
+    w.files = [tests / "unit/test_new.py"]
+    assert w.lint.main(["--base-ref", sha]) == 0, capsys.readouterr().out
+
+
+class _NoGit:
+    """A stand-in for the lint's `subprocess` that refuses every call, or only `git diff`."""
+
+    SubprocessError = __import__("subprocess").SubprocessError
+
+    def __init__(self, only_diff):
+        self.only_diff = only_diff
+        self.calls = []
+
+    def run(self, cmd, **kwargs):
+        self.calls.append(cmd)
+        if self.only_diff and "diff" not in cmd:
+            return __import__("subprocess").run(cmd, **kwargs)
+        raise OSError("git is not installed")
+
+
+def test_without_base_ref_a_rename_is_checked_against_the_checkout_only(tmp_path, monkeypatch, capsys):
+    w, sha = _renamed_world(tmp_path, monkeypatch, 1)
+    _move(w, "unit/test_old.py", "unit/test_new.py")
+    _commit(w, "move without moving the entry")
+    fake = _NoGit(only_diff=False)
+    monkeypatch.setattr(w.lint, "subprocess", fake)
+    assert w.lint.main([]) == 1                      # the old entry is above reality, the new path has none
+    out = capsys.readouterr().out
+    assert "tests/unit/test_old.py: 1 → 0" in out and "tests/unit/test_new.py: 0 → 1" in out
+    w.baseline({"unit/test_new.py": 1})
+    assert w.lint.main([]) == 0, capsys.readouterr().out
+    assert fake.calls == []
+
+
+def test_a_rename_lookup_git_cannot_run_keeps_the_path_comparison(tmp_path, monkeypatch, capsys):
+    w, sha = _renamed_world(tmp_path, monkeypatch, 1)
+    _move(w, "unit/test_old.py", "unit/test_new.py")
+    w.baseline({"unit/test_new.py": 1})
+    _commit(w, "move")
+    monkeypatch.setattr(w.lint, "subprocess", _NoGit(only_diff=True))
+    assert w.lint.main(["--base-ref", sha]) == 1
+    out = capsys.readouterr().out
+    assert "tests/unit/test_new.py: 0 → 1" in out
+    assert "renames since" in out and "skipped" in out, out
+
+
 def test_committed_patch_dict_baseline_matches_the_tree():
     """Equality both ways: growth is a new use, and a lower count is a paydown to record in the same change."""
     import lint_sys_modules as lint

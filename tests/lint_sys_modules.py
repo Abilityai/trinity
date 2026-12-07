@@ -91,13 +91,23 @@ baseline (#4971, was #4972):
     so does a count below it ("lower the entry"), so a paydown is recorded in
     the change that makes it. `--base-ref <rev>` also fails a baseline that
     adds a path or raises a count against that revision, which one checkout
-    cannot see when the source and its entry grow together.
+    cannot see when the source and its entry grow together. A file renamed
+    or moved since <rev> (an R pair in `git diff -M --name-status <rev> HEAD`)
+    takes its old path's entry with it: an equal or lower count at the new
+    path passes (a lower one still needs its entry lowered, as above), and a
+    higher one fails. So a use can travel with a file that moves. git pairs
+    a rename only at 50% similarity or more (its default), so a file renamed
+    with more than half of it rewritten is a delete plus an add, and its new
+    path has no allowance. Renames are read between <rev> and the committed
+    HEAD, not the working tree; when git cannot report them, the comparison
+    runs on paths alone and prints a notice.
 
 CLI:
   python tests/lint_sys_modules.py [--base-ref <rev>]
         Exit 0 if zero NEW violations vs baseline; 1 otherwise. With
         --base-ref, also compare the patch.dict baseline with the one at
-        <rev> (`git show`); a revision or file that cannot be read skips
+        <rev> (`git show`), carrying a renamed file's entry to its new
+        path (`git diff -M`); a revision or file that cannot be read skips
         that comparison with a printed notice.
   python tests/lint_sys_modules.py --regenerate-baseline
         Overwrite tests/lint_sys_modules_baseline.txt with current state.
@@ -585,6 +595,38 @@ def _baseline_at(base_ref: str, baseline_path: Path) -> tuple[Counter | None, st
     return counter, ""
 
 
+def _renames_since(base_ref: str) -> tuple[dict[str, str] | None, str]:
+    """Paths renamed or moved from `base_ref` to HEAD, old -> new, as `git diff -M` pairs them,
+    or None and why not. Two trees, not `<rev>...HEAD`: the allowance is the baseline at
+    `base_ref` itself, and a shallow CI checkout has no merge base."""
+    repo = TESTS_ROOT.parent
+    try:
+        proc = subprocess.run(["git", "-C", str(repo), "diff", "-M", "--name-status", "-z", base_ref, "HEAD"],
+                              capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, f"git could not run ({exc})"
+    if proc.returncode != 0:
+        return None, proc.stderr.strip() or "git diff failed"
+    fields = proc.stdout.split("\0")
+    renames: dict[str, str] = {}
+    i = 0
+    while i < len(fields) and fields[i]:
+        status = fields[i]
+        width = 3 if status[0] in "RC" else 2
+        if status[0] == "R" and i + 2 < len(fields):
+            renames[fields[i + 1]] = fields[i + 2]
+        i += width
+    return renames, ""
+
+
+def carried_over_renames(at_base: Counter[str], renames: dict[str, str]) -> Counter[str]:
+    """The base allowance with each renamed path's entry moved to its new path."""
+    carried: Counter[str] = Counter()
+    for path, n in at_base.items():
+        carried[renames.get(path, path)] += n
+    return carried
+
+
 def check_patch_dict(findings: list[Finding], base_ref: str | None) -> bool:
     """The patch.dict ratchet: equal to its baseline, which is never above the
     one at `base_ref`. Prints what it finds; answers whether it passed."""
@@ -615,11 +657,22 @@ def check_patch_dict(findings: list[Finding], base_ref: str | None) -> bool:
         if at_base is None:
             print(f"NOTICE: the patch.dict baseline comparison with {base_ref} was skipped: {why}.")
         else:
+            renames, why = _renames_since(base_ref)
+            if renames is None:
+                print(f"NOTICE: reading renames since {base_ref} was skipped: {why}; "
+                      "a renamed file's entry counts as a new path.")
+            else:
+                for old, new in sorted(renames.items()):
+                    if old in at_base:
+                        print(f"NOTICE: renamed since {base_ref}, its entry carried over: {old} -> {new}")
+                at_base = carried_over_renames(at_base, renames)
             raised, _ = diff_against_baseline(baseline, at_base)
             if raised:
                 print(f"\npatch.dict(sys.modules, ...) baseline raised against {base_ref}:")
                 print("\n".join(raised))
-                print("\nFAIL: this baseline only shrinks; remove the new uses instead of raising their entries.")
+                print("\nFAIL: this baseline only shrinks; remove the new uses instead of raising their entries. "
+                      "A file renamed with more than half of it changed is a new path to git, so it gets no "
+                      "allowance from its old entry.")
                 ok = False
     if ok:
         print(f"OK: {sum(current.values())} patch.dict(sys.modules, ...) use(s) in {len(current)} file(s), "
