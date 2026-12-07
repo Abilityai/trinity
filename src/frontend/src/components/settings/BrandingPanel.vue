@@ -2,7 +2,7 @@
   Settings → General → Branding (BRANDING-001).
 
   The instance's product name, short name, sign-in tagline, help link, footer
-  line, accent colour, logos and favicon. Opens pre-filled from
+  line, accent and anchor colours, logos and favicon. Opens pre-filled from
   GET /api/settings/branding; saving applies to the whole app at once (the
   branding store re-applies the effective values), so the page itself is the
   preview. The server re-checks everything validated here and names the rule
@@ -13,7 +13,7 @@
   <BaseCard>
     <h2 class="text-sm font-[550] text-gray-900 dark:text-gray-100">Branding</h2>
     <p class="mt-0.5 text-[12.5px] text-gray-600 dark:text-gray-400">
-      Your organisation's name, logo, favicon and accent colour, shown in the top bar, the sign-in page,
+      Your organisation's name, logo, favicon and colours, shown in the top bar, the sign-in page,
       the Workspace, browser tabs and sign-in emails. Leave a field empty to use the default.
     </p>
 
@@ -61,9 +61,25 @@
               aria-hidden="true"
               data-testid="branding-accent-swatch"
             />
+            <!-- The anchor swatch is a small sample of the bar: the colour with
+                 the ink that will sit on it. Empty = the stock bar. -->
+            <span
+              v-if="f.key === 'anchor_color'"
+              class="mb-[1.6rem] flex h-9 w-9 flex-none items-center justify-center rounded-md border border-gray-300 text-[13px] font-[650] dark:border-gray-700"
+              :class="anchorPreview ? '' : 'bg-white text-gray-900 dark:bg-gray-800 dark:text-gray-100'"
+              :style="anchorPreview ? { backgroundColor: `rgb(${anchorPreview.bg})`, color: `rgb(${anchorPreview.ink})` } : null"
+              aria-hidden="true"
+              data-testid="branding-anchor-swatch"
+            >Aa</span>
           </div>
         </div>
       </div>
+
+      <p v-if="anchorPreview" class="mt-2 text-[12.5px] text-gray-600 dark:text-gray-400" data-testid="branding-anchor-preview">
+        On the anchor colour, text is {{ anchorPreview.inkIsLight ? 'white text' : 'dark text' }} at
+        <span class="tabular-nums">{{ anchorPreview.contrast.toFixed(1) }}:1</span>
+        (AA needs 4.5:1), picked automatically for both themes.
+      </p>
 
       <p v-if="closestStep" class="mt-2 text-[12.5px] text-gray-600 dark:text-gray-400">
         The accent is applied as a palette that keeps every text and button at the default contrast,
@@ -140,6 +156,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useBrandingStore } from '../../stores/branding'
+import { anchorPreview as previewAnchor } from '../../utils/brandTheme'
 import { viewState } from '../../utils/loadingState'
 import BaseCard from '../base/BaseCard.vue'
 import BaseInput from '../base/BaseInput.vue'
@@ -155,6 +172,7 @@ const FIELDS = [
   { key: 'support_url', label: 'Help link', placeholder: 'https://help.example.com', help: 'A "Get help" link on the sign-in page. Must start with https://.' },
   { key: 'footer_text', label: 'Sign-in footer', placeholder: 'None', help: 'A short line at the foot of the sign-in page.' },
   { key: 'accent_color', label: 'Accent colour', placeholder: '#rrggbb', help: 'Buttons, links and focus rings, in both themes. Six hex digits after "#".' },
+  { key: 'anchor_color', label: 'Anchor colour', placeholder: '#rrggbb', help: "The top bar, the sign-in page background and the Dashboard's department headers, in both themes. Text on it is picked for contrast." },
 ]
 const SLOTS = [
   { key: 'logo_light', label: 'Logo for light backgrounds', accept: 'image/png,image/webp,image/jpeg,image/svg+xml', ground: 'bg-white' },
@@ -194,6 +212,8 @@ async function load() {
 onMounted(load)
 
 const accentValid = computed(() => HEX.test(trimmed('accent_color')))
+const anchorValid = computed(() => HEX.test(trimmed('anchor_color')))
+const anchorPreview = computed(() => (anchorValid.value ? previewAnchor(trimmed('anchor_color')) : null))
 const closestStep = computed(() => store.admin?.effective?.accent_closest_step || '')
 
 const errors = computed(() => {
@@ -207,6 +227,8 @@ const errors = computed(() => {
   if (url && !HTTPS.test(url)) out.support_url = 'Use an absolute https:// address, for example https://help.example.com'
   const accent = trimmed('accent_color')
   if (accent && !accentValid.value) out.accent_color = 'Use six hex digits after "#" (the #rrggbb form), or leave it empty for the default.'
+  const anchor = trimmed('anchor_color')
+  if (anchor && !anchorValid.value) out.anchor_color = 'Use six hex digits after "#" (the #rrggbb form), for example #002449, or leave it empty for the default bar.'
   return out
 })
 

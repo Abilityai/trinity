@@ -104,7 +104,7 @@ def set_nav_subtitle(raw: Optional[str]) -> str:
 
 
 # =========================================================================== #
-# BRANDING-001 — product name, logos, favicon, accent colour
+# BRANDING-001 — product name, logos, favicon, accent and anchor colours
 # =========================================================================== #
 #
 # Per field, first usable wins: the admin setting (one `system_settings` row,
@@ -139,7 +139,7 @@ TEXT_FIELD_LIMITS: Dict[str, int] = {
     "footer_text": 120,
 }
 SUPPORT_URL_MAX_CHARS = 512
-BRANDING_FIELDS = tuple(TEXT_FIELD_LIMITS) + ("support_url", "accent_color")
+BRANDING_FIELDS = tuple(TEXT_FIELD_LIMITS) + ("support_url", "accent_color", "anchor_color")
 ASSET_SLOTS = ("logo_light", "logo_dark", "favicon")
 
 _HEX_COLOR = re.compile(r"#[0-9a-fA-F]{6}")
@@ -186,16 +186,25 @@ def validate_support_url(raw: Optional[str]) -> str:
     return value
 
 
-def validate_accent_color(raw: Any) -> str:
-    """`#rrggbb`, lower-cased; `""` = unset (stock accent)."""
-    if raw is None:
-        raise ValueError('The accent colour must be a hex colour such as "#e4002b".')
-    if not isinstance(raw, str):
-        raise ValueError('The accent colour must be a hex colour such as "#e4002b".')
+def _validate_hex(raw: Any, label: str, example: str) -> str:
+    if raw is None or not isinstance(raw, str):
+        raise ValueError(f'The {label} must be a hex colour such as "{example}".')
     value = raw.strip()
     if not _HEX_COLOR.fullmatch(value):
-        raise ValueError(f'The accent colour must be six hex digits after "#", such as "#e4002b" (got {value!r}).')
+        raise ValueError(f'The {label} must be six hex digits after "#", such as "{example}" (got {value!r}).')
     return value.lower()
+
+
+def validate_accent_color(raw: Any) -> str:
+    """`#rrggbb`, lower-cased; `""` = unset (stock accent)."""
+    return _validate_hex(raw, "accent colour", "#e4002b")
+
+
+def validate_anchor_color(raw: Any) -> str:
+    """`#rrggbb`, lower-cased. The anchor is the brand's ground colour: the top
+    bar, the sign-in background and the Dashboard's department headers. Text
+    on it is picked for contrast (`brand_color.anchor_tokens`)."""
+    return _validate_hex(raw, "anchor colour", "#002449")
 
 
 def _validate_field(field: str, raw: Any) -> str:
@@ -203,10 +212,10 @@ def _validate_field(field: str, raw: Any) -> str:
         return validate_text_field(field, raw)
     if field == "support_url":
         return validate_support_url(raw)
-    if field == "accent_color":
+    if field in ("accent_color", "anchor_color"):
         if raw is None or (isinstance(raw, str) and not raw.strip()):
             return ""
-        return validate_accent_color(raw)
+        return validate_accent_color(raw) if field == "accent_color" else validate_anchor_color(raw)
     raise ValueError(f"Unknown branding field {field!r}; expected one of {list(BRANDING_FIELDS)}.")
 
 
@@ -427,8 +436,8 @@ def _stock_public() -> Dict[str, Any]:
     return {
         "product_name": STOCK_PRODUCT_NAME, "short_name": STOCK_PRODUCT_NAME, "tagline": "",
         "support_url": "", "footer_text": "", "accent_color": None, "accent_scale": None,
-        "accent_closest_step": None, "logo_light_url": None, "logo_dark_url": None,
-        "favicon_url": None, "customized": False,
+        "accent_closest_step": None, "anchor_color": None, "anchor": None,
+        "logo_light_url": None, "logo_dark_url": None, "favicon_url": None, "customized": False,
     }
 
 
@@ -440,6 +449,7 @@ def _to_public(resolved: Dict[str, Any]) -> Dict[str, Any]:
     v, assets = resolved["values"], resolved["assets"]
     name = v["product_name"] or STOCK_PRODUCT_NAME
     accent = v["accent_color"] or None
+    anchor = v["anchor_color"] or None
     light = assets["logo_light"]["url"]
     dark = assets["logo_dark"]["url"] or (light.replace("logo_light", "logo_dark", 1) if light else None)
     out = {
@@ -451,6 +461,8 @@ def _to_public(resolved: Dict[str, Any]) -> Dict[str, Any]:
         "accent_color": accent,
         "accent_scale": brand_color.derive_scale(accent) if accent else None,
         "accent_closest_step": brand_color.closest_step(accent) if accent else None,
+        "anchor_color": anchor,
+        "anchor": brand_color.anchor_tokens(anchor) if anchor else None,
         "logo_light_url": light,
         "logo_dark_url": dark,
         "favicon_url": assets["favicon"]["url"],

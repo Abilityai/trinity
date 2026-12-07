@@ -3,7 +3,8 @@
 Pinned here, in the order they can break:
 
 1. the accent scale — derived step-for-step at the stock palette's luminance,
-   so every contrast ratio the design system checks is unchanged;
+   so every contrast ratio the design system checks is unchanged; and the
+   anchor colour's ink, chosen so text on it meets WCAG AA (4.5:1);
 2. the text/URL/colour validators;
 3. the asset gate — raster bytes must decode as an allowed type, SVG must pass
    an allowlist (refused, never rewritten);
@@ -127,6 +128,59 @@ class TestAccentScale:
 
     def test_hex_is_normalised_to_lowercase(self):
         assert _svc().validate_accent_color(" #E4002B ") == "#e4002b"
+
+
+# --------------------------------------------------------------------------- #
+# 1b. The anchor colour (headers, navbar, sign-in background)
+# --------------------------------------------------------------------------- #
+
+def _ch(s):
+    return tuple(int(x) for x in s.split())
+
+
+# A sweep across the cube (every 0x33 step) plus the colours that sit closest to
+# the white/black crossover, where a fixed ink choice fails AA.
+SWEEP = [f"#{r:02x}{g:02x}{b:02x}" for r in range(0, 256, 0x33) for g in range(0, 256, 0x33) for b in range(0, 256, 0x33)]
+EDGE = ["#002449", "#009ddb", "#004677", "#777777", "#767676", "#808080", "#ff0000", "#00ff00",
+        "#0000ff", "#ffd100", "#e4002b", "#ffffff", "#000000", "#7f7f7f", "#5a8a8a"]
+
+
+class TestAnchorTokens:
+    @pytest.mark.parametrize("pick", EDGE + SWEEP)
+    def test_text_on_the_anchor_meets_aa(self, pick):
+        c = _color()
+        t = c.anchor_tokens(pick)
+        bg = _ch(t["bg"])
+        assert bg == _hex(pick)
+        assert c.contrast(_ch(t["ink"]), bg) >= 4.5, pick
+        assert c.contrast(_ch(t["ink_muted"]), bg) >= 4.5, pick
+
+    def test_navy_gets_white_ink_and_a_softer_secondary_ink(self):
+        c = _color()
+        t = c.anchor_tokens("#002449")
+        assert _ch(t["ink"]) == WHITE
+        muted = _ch(t["ink_muted"])
+        assert muted != WHITE
+        assert c.contrast(muted, _hex("#002449")) < c.contrast(WHITE, _hex("#002449"))
+        assert t["contrast"] == pytest.approx(c.contrast(WHITE, _hex("#002449")), abs=0.01)
+
+    @pytest.mark.parametrize("light", ["#ffd100", "#ffffff", "#a5f3fc"])
+    def test_a_light_anchor_gets_dark_ink(self, light):
+        c = _color()
+        t = c.anchor_tokens(light)
+        assert c.relative_luminance(_ch(t["ink"])) < c.relative_luminance(_hex(light))
+        assert t["ink_is_light"] is False
+
+    def test_the_stock_dark_ink_is_preferred_to_pure_black(self):
+        assert _ch(_color().anchor_tokens("#ffd100")["ink"]) == GRAY_900
+
+    @pytest.mark.parametrize("bad", ["navy", "#fff", "#12345g", "002449", "#0024499", "", None, 5])
+    def test_only_six_digit_hex_is_accepted(self, bad):
+        with pytest.raises(ValueError, match="anchor"):
+            _svc().validate_anchor_color(bad)
+
+    def test_hex_is_normalised_to_lowercase(self):
+        assert _svc().validate_anchor_color(" #00A3E0 ") == "#00a3e0"
 
 
 # --------------------------------------------------------------------------- #
@@ -272,8 +326,42 @@ class TestResolve:
         assert _svc().public_branding() == {
             "product_name": "Trinity", "short_name": "Trinity", "tagline": "", "support_url": "",
             "footer_text": "", "accent_color": None, "accent_scale": None, "accent_closest_step": None,
+            "anchor_color": None, "anchor": None,
             "logo_light_url": None, "logo_dark_url": None, "favicon_url": None, "customized": False,
         }
+
+    def test_the_stock_fallback_matches_an_unbranded_instance(self, store):
+        """The fault fallback and an unbranded read must be the same payload, so
+        an unset anchor and a failed read both leave the stock UI."""
+        assert _svc().stock_public_branding() == _svc().public_branding()
+
+    def test_an_anchor_is_served_with_its_ink(self, store):
+        svc = _svc()
+        svc.set_branding({"anchor_color": "#002449"})
+        b = svc.public_branding()
+        assert b["anchor_color"] == "#002449"
+        assert b["anchor"]["bg"] == "0 36 73"
+        assert b["anchor"]["ink"] == "255 255 255"
+        assert b["customized"] is True
+        assert b["accent_color"] is None and b["accent_scale"] is None  # independent of the accent
+
+    def test_the_anchor_comes_from_the_branding_file_and_the_setting_wins_per_field(self, store, monkeypatch):
+        _branding_dir(store.tmp, monkeypatch, {"anchor_color": "#002449", "accent_color": "#009ddb"})
+        svc = _svc()
+        b = svc.public_branding()
+        assert b["anchor_color"] == "#002449"
+        assert svc.admin_branding()["sources"]["anchor_color"] == "file"
+        svc.set_branding({"anchor_color": "#004677"})
+        b = svc.public_branding()
+        assert b["anchor_color"] == "#004677"
+        assert b["accent_color"] == "#009ddb"
+        assert svc.admin_branding()["sources"]["anchor_color"] == "setting"
+
+    def test_an_invalid_anchor_in_the_branding_file_is_skipped(self, store, monkeypatch):
+        _branding_dir(store.tmp, monkeypatch, {"anchor_color": "navy", "tagline": "ok"})
+        b = _svc().public_branding()
+        assert b["anchor_color"] is None and b["anchor"] is None
+        assert b["tagline"] == "ok"
 
     def test_the_setting_is_served(self, store):
         svc = _svc()
@@ -537,6 +625,26 @@ class TestAdminWrite:
         assert "accent" in str(r.json()["detail"]).lower()
         assert "branding" not in store.settings
         settings_api.audit.assert_not_awaited()
+
+    def test_admin_sets_the_anchor_and_it_is_audited(self, settings_api, store):
+        r = settings_api(_user(), "PUT", "/api/settings/branding", {"anchor_color": "#002449"})
+        assert r.status_code == 200, r.text
+        assert r.json()["effective"]["anchor"]["ink"] == "255 255 255"
+        assert json.loads(store.settings["branding"]) == {"anchor_color": "#002449"}
+        settings_api.audit.assert_awaited_once()
+        assert settings_api.audit.await_args.kwargs["details"]["fields"] == ["anchor_color"]
+
+    def test_an_invalid_anchor_is_a_named_422_and_nothing_is_stored(self, settings_api, store):
+        r = settings_api(_user(), "PUT", "/api/settings/branding", {"anchor_color": "navy"})
+        assert r.status_code == 422
+        assert "anchor" in str(r.json()["detail"]).lower()
+        assert "branding" not in store.settings
+        settings_api.audit.assert_not_awaited()
+
+    def test_agent_keys_cannot_set_the_anchor(self, settings_api, store):
+        r = settings_api(_user(**AGENT), "PUT", "/api/settings/branding", {"anchor_color": "#002449"})
+        assert r.status_code == 403
+        assert "branding" not in store.settings
 
     def test_extra_fields_are_refused(self, settings_api, store):
         r = settings_api(_user(), "PUT", "/api/settings/branding", {"custom_css": "body{}"})

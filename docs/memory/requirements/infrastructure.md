@@ -1078,12 +1078,12 @@
 - **Out of scope**: a logo upload, a renamed product name, colour theming,
   per-user subtitles.
 
-## Instance Branding — Name, Logos, Favicon, Accent (BRANDING-001)
+## Instance Branding — Name, Logos, Favicon, Accent, Anchor (BRANDING-001)
 
 - **Status**: 🚧 In Progress
 - **Description**: An operator running Trinity for their own organisation (or
   for a client) wants the instance to carry that organisation's name, logo,
-  favicon and accent colour, without rebuilding images, patching build
+  favicon, accent and anchor colours, without rebuilding images, patching build
   artifacts or injecting CSS through a reverse proxy. This extends
   NAV-SUBTITLE-001 (which stays as is) from one co-branding line to a full,
   supported branding layer. With nothing configured, the UI is the stock
@@ -1101,6 +1101,9 @@
   - `footer_text` — plain text, ≤ 120 chars, shown at the foot of the sign-in page.
   - `accent_color` — `#rrggbb`. Drives the `action-primary` token family
     (buttons, links, focus rings) in both themes.
+  - `anchor_color` — `#rrggbb`. The brand's ground colour, used verbatim
+    for the top bar, the sign-in page background (the sign-in panel stays a
+    surface) and the Dashboard grid's department headers, in both themes.
 - **Assets**: `logo_light` (used on light grounds), `logo_dark` (used on dark
   grounds; falls back to `logo_light` — never to the stock mark, so two brands
   are never mixed) and `favicon`. Accepted types: PNG, WebP, JPEG, ICO
@@ -1120,6 +1123,16 @@
   system already checks keeps its stock ratio (± rounding). The API reports
   which step is closest to the chosen colour. Limit: a very light or very
   saturated pick will look darker at 600 than the swatch, by design.
+- **Anchor handling (accessibility)**: the anchor is a ground, so it is
+  used exactly; what must hold is the text on it. The server picks the ink:
+  white or the stock dark ink (gray-900), whichever contrasts more, and if
+  neither reaches **WCAG AA (4.5:1)** pure white or black, one of which always
+  does; plus a secondary ink blended toward the ground (at most 30%) while it
+  still reaches 4.5:1. `GET /api/branding` carries both as channels with
+  their ratios. The anchor does not change with the theme, so the same pair
+  holds in light and dark. On a light-ink anchor the surfaces show the logo
+  for dark backgrounds in both themes. **Unset means the stock UI**: the
+  stock class strings render, and no anchor variable or marker is set.
 - **Configuration sources**, per field, first usable wins: (1) the admin
   setting (Settings UI / API), (2) a declarative branding directory named by
   `TRINITY_BRANDING_DIR` on the backend container, holding `branding.json`
@@ -1127,7 +1140,7 @@
   stock default. Every tier is re-validated on read; an invalid value is
   skipped with a warning and never fails a request or the boot.
 - **Write path** (admin-only through `require_admin`, which refuses agent
-  principals; audited): `GET/PUT /api/settings/branding` (text fields + accent;
+  principals; audited): `GET/PUT /api/settings/branding` (text fields + accent and anchor;
   PUT replaces all text fields, an empty value clears one),
   `PUT /api/settings/branding/assets/{slot}` (multipart upload) and
   `DELETE /api/settings/branding/assets/{slot}`. The generic
@@ -1148,8 +1161,13 @@
   fallbacks are the stock values, so an unset accent computes to the same
   colours. A `branding` store loads `/api/branding` at start-up, sets the
   variables, swaps the favicon and feeds the name and logos to the surfaces
-  above. **Settings → General → Branding** edits every field, previews the
-  accent in both themes and uploads/removes the assets.
+  above. The anchor is three CSS variables (`--brand-anchor`,
+  `--brand-anchor-ink`, `--brand-anchor-ink-muted`) plus a
+  `data-brand-anchor` marker on the root, written together or not at all;
+  components take an `anchor`-token arm only when it is set.
+  **Settings → General → Branding** edits every field, previews the
+  accent in both themes and the anchor with its ink and contrast, and
+  uploads/removes the assets.
 - **Out of scope**: arbitrary CSS or JS, fonts, per-user or per-agent
   branding, the installable mobile admin manifest (static file), and the
   first-run setup page (it renders before any admin exists).

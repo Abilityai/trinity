@@ -90,8 +90,13 @@ describe('ent#556 dark mode is correct', () => {
     // so a configured logo can take their place; the swap is unchanged.
     expect(BRAND).toMatch(/stockLogo\b[\s\S]{0,240}?dark:hidden/)
     expect(BRAND).toMatch(/stockLogoWhite[\s\S]{0,240}?hidden dark:block/)
-    expect(NAVBAR).toMatch(/stockLogo\b[\s\S]{0,240}?dark:hidden/)
-    expect(NAVBAR).toMatch(/stockLogoWhite[\s\S]{0,240}?hidden dark:block/)
+    // NavBar resolves its two marks in `logoOnLight` / `logoOnDark` (the stock
+    // marks unless a logo or an anchor colour says otherwise); the mounted
+    // brandingSurfaces spec proves they resolve to stockLogo / stockLogoWhite.
+    expect(NAVBAR).toMatch(/logoOnLight\b[\s\S]{0,240}?dark:hidden/)
+    expect(NAVBAR).toMatch(/logoOnDark\b[\s\S]{0,240}?hidden dark:block/)
+    expect(NAVBAR).toMatch(/\{ src: stockLogoWhite, branded: false \}/)
+    expect(NAVBAR).toMatch(/\{ src: stockLogo, branded: false \}/)
   })
 })
 

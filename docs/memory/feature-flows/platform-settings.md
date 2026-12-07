@@ -581,7 +581,7 @@ Rules live in `services/branding_service.py`: trimmed, ≤40 characters, and no 
 
 ## Instance branding (BRANDING-001)
 
-Product name, short name, sign-in tagline, help link, footer line, accent colour, logos (light/dark) and favicon — configured without rebuilding images. Requirement: [infrastructure.md § BRANDING-001](../requirements/infrastructure.md).
+Product name, short name, sign-in tagline, help link, footer line, accent and anchor colours, logos (light/dark) and favicon — configured without rebuilding images. Requirement: [infrastructure.md § BRANDING-001](../requirements/infrastructure.md).
 
 | Route | Auth | Does |
 |---|---|---|
@@ -594,6 +594,8 @@ Product name, short name, sign-in tagline, help link, footer line, accent colour
 **Resolution, per field:** admin setting → `TRINITY_BRANDING_DIR/branding.json` (asset fields name a file in that directory; a name with a separator or leading dot is refused) → stock. Each tier re-validated on read; invalid input is warned and skipped.
 
 **Accent:** `utils/brand_color.derive_scale` keeps the picked hue/saturation and matches the stock indigo luminance step for step (bisection on HSL lightness, monotonic for fixed hue/saturation), so WCAG ratios against every ground are the stock ones ± rounding (`test_branding.py::TestAccentScale`).
+
+**Anchor:** `utils/brand_color.anchor_tokens` returns the ground and two inks (`ink`: white or gray-900, else white/black, whichever reaches 4.5:1; `ink_muted`: blended ≤30% toward the ground while ≥4.5:1) as channels, with ratios and `ink_is_light`. The store writes them with `utils/brandTheme.applyAnchor` (all three variables and the `data-brand-anchor` root marker, or none); `NavBar.vue`/`NavSheet.vue`/`views/Login.vue` pick a stock or anchor class arm, and `FleetGrid.vue` fills `.gv-zonehead` under `:root[data-brand-anchor]` (`test_branding.py::TestAnchorTokens`, `brandingSurfaces.mount.spec.js`, `brandAnchorZones.spec.js`).
 
 **SVG gate** (`utils/brand_assets.py`): refuse DOCTYPE/ENTITY, any PI but the XML declaration, non-SVG root, elements outside a static-drawing allowlist, `on*` attributes, `xml:base`, a backslash (CSS escape) in any attribute value, non-`#` hrefs, non-`#` `url()`, `javascript:`/`vbscript:`/`data:` values, and SVG/XHTML elements inside `<metadata>`.
 

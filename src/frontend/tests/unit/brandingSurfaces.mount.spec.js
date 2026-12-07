@@ -3,6 +3,9 @@
  * BRANDING-001 — the branded surfaces, MOUNTED: the top bar, the sign-in page
  * and the Workspace brand corner. Each renders the stock name and marks when
  * nothing is configured, and the configured name/logos/texts when it is.
+ * With an anchor colour the top bar and the sign-in background take it, with
+ * the ink the server picked for contrast; without one, both render the exact
+ * stock classes.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
@@ -154,5 +157,90 @@ describe('Workspace brand corner', () => {
     expect(wrapper.text()).toContain('Trinity Workspace')
     expect(wrapper.find('[aria-label]').attributes('aria-label')).toBe('Trinity Workspace')
     expect(wrapper.findAll('img')[0].attributes('src')).toBe(stockLogo)
+  })
+})
+
+const NAVY = { bg: '0 36 73', ink: '255 255 255', ink_muted: '179 189 200', contrast: 15.92, ink_is_light: true }
+const YELLOW = { bg: '255 209 0', ink: '17 24 39', ink_muted: '62 64 38', contrast: 11.2, ink_is_light: false }
+const STOCK_NAV = 'bg-white dark:bg-gray-800 shadow dark:shadow-gray-900'
+const STOCK_LOGIN = 'min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900'
+// Every class and data attribute rendered, so a template comment mentioning the
+// anchor does not count — only what reaches the DOM's styling does.
+const anchorTraces = (w) => w.findAll('*').flatMap((el) => {
+  const attrs = el.attributes()
+  return Object.entries(attrs).filter(([k, v]) => (k === 'class' || k.startsWith('data-')) && /anchor/.test(k + ' ' + v))
+})
+
+describe('anchor colour', () => {
+  it('unset: the top bar and the sign-in page render the stock classes, with nothing anchored', async () => {
+    setup(null)
+    wrapper = mount(NavBar, { attachTo: document.body, global: { plugins: [pinia], stubs } })
+    await flushPromises()
+    expect(wrapper.find('nav').attributes('class')).toBe(STOCK_NAV)
+    expect(anchorTraces(wrapper)).toEqual([])
+    wrapper.unmount()
+    await mountLogin(null)
+    expect(wrapper.find('div').attributes('class')).toBe(STOCK_LOGIN)
+    expect(anchorTraces(wrapper)).toEqual([])
+  })
+
+  it('a branded instance without an anchor keeps the stock chrome', async () => {
+    setup(ACME)
+    wrapper = mount(NavBar, { attachTo: document.body, global: { plugins: [pinia], stubs } })
+    await flushPromises()
+    expect(wrapper.find('nav').attributes('class')).toBe(STOCK_NAV)
+    expect(anchorTraces(wrapper)).toEqual([])
+  })
+
+  it('anchored top bar: the anchor ground, its ink, and the logo made for dark backgrounds', async () => {
+    setup({ ...ACME, anchor_color: '#002449', anchor: NAVY })
+    wrapper = mount(NavBar, { attachTo: document.body, global: { plugins: [pinia], stubs } })
+    await flushPromises()
+    const nav = wrapper.find('nav')
+    expect(nav.classes()).toContain('bg-anchor')
+    expect(nav.classes()).not.toContain('bg-white')
+    expect(nav.attributes('data-anchored')).toBe('true')
+    const brand = wrapper.find('[data-testid="nav-brand"]')
+    expect(brand.classes()).toContain('text-anchor-ink')
+    expect(brand.classes()).not.toContain('text-gray-900')
+    for (const img of wrapper.findAll('img[data-testid^="nav-logo"]')) {
+      expect(img.attributes('src')).toBe(ACME.logo_dark_url)
+    }
+    const theme = wrapper.find('button[title]')
+    expect(theme.classes()).toContain('text-anchor-ink-muted')
+    expect(theme.classes()).not.toContain('text-gray-500')
+  })
+
+  it('a light anchor takes dark ink and the logo made for light backgrounds', async () => {
+    setup({ ...ACME, anchor_color: '#ffd100', anchor: YELLOW })
+    wrapper = mount(NavBar, { attachTo: document.body, global: { plugins: [pinia], stubs } })
+    await flushPromises()
+    for (const img of wrapper.findAll('img[data-testid^="nav-logo"]')) {
+      expect(img.attributes('src')).toBe(ACME.logo_light_url)
+    }
+  })
+
+  it('the stock marks follow the ink too', async () => {
+    setup({ anchor_color: '#002449', anchor: NAVY, customized: true })
+    wrapper = mount(NavBar, { attachTo: document.body, global: { plugins: [pinia], stubs } })
+    await flushPromises()
+    for (const img of wrapper.findAll('img[data-testid^="nav-logo"]')) {
+      expect(img.attributes('src')).toBe(stockLogoWhite)
+    }
+  })
+
+  it('anchored sign-in page: the anchor background and ink, the sign-in panel stays a surface', async () => {
+    await mountLogin({ ...ACME, anchor_color: '#002449', anchor: NAVY })
+    const root = wrapper.find('div')
+    expect(root.classes()).toContain('bg-anchor')
+    expect(root.classes()).not.toContain('bg-gray-50')
+    expect(wrapper.find('[data-testid="login-brand-name"]').classes()).toContain('text-anchor-ink')
+    expect(wrapper.find('[data-testid="login-tagline"]').classes()).toContain('text-anchor-ink-muted')
+    expect(wrapper.find('[data-testid="login-footer"]').classes()).toContain('text-anchor-ink-muted')
+    expect(wrapper.find('[data-testid="login-support"]').classes()).toContain('text-anchor-ink')
+    for (const img of wrapper.findAll('[data-testid="login-brand-logo"] img')) {
+      expect(img.attributes('src')).toBe(ACME.logo_dark_url)
+    }
+    expect(wrapper.find('[data-testid="login-panel"]').classes()).toContain('bg-white')
   })
 })

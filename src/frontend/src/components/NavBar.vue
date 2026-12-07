@@ -1,5 +1,9 @@
 <template>
-  <nav class="bg-white dark:bg-gray-800 shadow dark:shadow-gray-900">
+  <!-- BRANDING-001: with an anchor colour the bar takes it in both themes and
+       every ink on it comes from the server-picked AA pair (`chrome` below);
+       without one, the stock classes render exactly as before. Colour sits on
+       mutually exclusive arms, never two utilities of one property (#2662). -->
+  <nav :class="chrome.bar" :data-anchored="branding.anchored ? 'true' : undefined">
     <!-- Where the assistant is docked, its button is the logo and "Trinity" sits
          beside it in this bar's top-left corner; the bar keeps clear of both. -->
     <div
@@ -22,17 +26,17 @@
                  wordmark keeps its aspect ratio, capped), else the stock marks.
                  Size classes sit on mutually exclusive arms (#2662). -->
             <img
-              :src="branding.logoLightUrl || stockLogo"
+              :src="logoOnLight.src"
               :alt="logoAlt"
               class="mr-2 dark:hidden"
-              :class="branding.logoLightUrl ? 'h-8 w-auto max-w-[8rem] object-contain' : 'h-8 w-8'"
+              :class="logoOnLight.branded ? 'h-8 w-auto max-w-[8rem] object-contain' : 'h-8 w-8'"
               data-testid="nav-logo-light"
             />
             <img
-              :src="branding.logoDarkUrl || stockLogoWhite"
+              :src="logoOnDark.src"
               :alt="logoAlt"
               class="mr-2 hidden dark:block"
-              :class="branding.logoDarkUrl ? 'h-8 w-auto max-w-[8rem] object-contain' : 'h-8 w-8'"
+              :class="logoOnDark.branded ? 'h-8 w-auto max-w-[8rem] object-contain' : 'h-8 w-8'"
               data-testid="nav-logo-dark"
             />
             <!-- NAV-SUBTITLE-001: the title colour sits on this column so the
@@ -40,7 +44,7 @@
                  normal flow under the name. Interpolated text, never v-html;
                  absent when empty, so the bar is unchanged by default. Name +
                  subtitle measure ~41px, inside the 64px bar. -->
-            <div class="flex flex-col text-gray-900 dark:text-white" data-testid="nav-brand">
+            <div class="flex flex-col" :class="chrome.brand" data-testid="nav-brand">
               <h1 class="text-xl font-bold">{{ branding.productName }}</h1>
               <span
                 v-if="authStore.navSubtitle"
@@ -84,9 +88,7 @@
                 :rel="link.rel"
                 :class="[
                   'inline-flex flex-shrink-0 whitespace-nowrap items-center px-1 pt-1 border-b-2 text-sm font-medium transition-colors',
-                  link.active
-                    ? 'border-action-primary-500 text-gray-900 dark:text-white'
-                    : 'border-transparent text-gray-500 dark:text-gray-400 hover:border-gray-300 dark:hover:border-gray-600 hover:text-gray-700 dark:hover:text-gray-200'
+                  link.active ? chrome.linkActive : chrome.linkIdle
                 ]"
               >
                 {{ link.label }}
@@ -121,9 +123,7 @@
                 aria-controls="nav-overflow-menu"
                 :class="[
                   'inline-flex flex-shrink-0 whitespace-nowrap items-center gap-1 px-1 pt-1 border-b-2 text-sm font-medium transition-colors',
-                  navActiveInOverflow
-                    ? 'border-action-primary-500 text-gray-900 dark:text-white'
-                    : 'border-transparent text-gray-500 dark:text-gray-400 hover:border-gray-300 dark:hover:border-gray-600 hover:text-gray-700 dark:hover:text-gray-200'
+                  navActiveInOverflow ? chrome.linkActive : chrome.linkIdle
                 ]"
               >
                 {{ navMoreText }}
@@ -234,7 +234,8 @@
                conveyed by colour, a tooltip, and the sr-only label, and a lost
                connection additionally pulses. -->
           <span
-            class="flex items-center text-sm text-gray-500 dark:text-gray-400"
+            class="flex items-center text-sm"
+            :class="chrome.quiet"
             :title="isConnected ? 'Connected' : 'Disconnected'"
           >
             <span
@@ -251,7 +252,8 @@
           <button
             v-if="buildInfo.info.value"
             @click="showBuildInfoModal = true"
-            class="hidden xl:block text-xs text-gray-400 dark:text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 font-mono whitespace-nowrap"
+            class="hidden xl:block text-xs font-mono whitespace-nowrap"
+            :class="chrome.buildChip"
             :title="`Click for build info — commit ${buildInfo.info.value.git_commit_short}`"
           >
             v{{ buildInfo.displayVersion.value }}<span
@@ -269,7 +271,7 @@
             href="https://docs.ability.ai"
             target="_blank"
             rel="noopener noreferrer"
-            class="hidden sm:block p-2 rounded-lg text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            :class="chrome.iconButton"
             title="Documentation (opens docs.ability.ai)"
             aria-label="Documentation"
           >
@@ -282,7 +284,7 @@
           <!-- Theme Toggle Button -->
           <button
             @click="cycleTheme"
-            class="hidden sm:block p-2 rounded-lg text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            :class="chrome.iconButton"
             :title="themeTitle"
           >
             <!-- Sun icon for light mode -->
@@ -302,7 +304,7 @@
           <!-- #3541 — below `sm` the link row is not displayed; this menu
                button opens the same links in a bottom sheet. Beside the
                avatar, within thumb reach; the user menu stays last. -->
-          <NavSheet :links="navLinks" />
+          <NavSheet :links="navLinks" :on-anchor="branding.anchored" />
 
           <!-- User Menu -->
           <div class="relative" ref="userMenuRef">
@@ -316,7 +318,8 @@
               <!-- User Avatar -->
               <div
                 v-if="authStore.userPicture && !avatarError"
-                class="w-8 h-8 rounded-full overflow-hidden border-2 border-gray-200 dark:border-gray-600 hover:border-blue-400 dark:hover:border-blue-500 transition-colors"
+                class="w-8 h-8 rounded-full overflow-hidden border-2 transition-colors"
+                :class="chrome.avatarBorder"
               >
                 <img
                   :src="authStore.userPicture"
@@ -327,7 +330,8 @@
               </div>
               <div
                 v-else
-                class="w-8 h-8 rounded-full bg-blue-500 text-white flex items-center justify-center text-sm font-medium border-2 border-gray-200 dark:border-gray-600 hover:border-blue-400 dark:hover:border-blue-500 transition-colors"
+                class="w-8 h-8 rounded-full bg-blue-500 text-white flex items-center justify-center text-sm font-medium border-2 transition-colors"
+                :class="chrome.avatarBorder"
               >
                 {{ authStore.userInitials }}
               </div>
@@ -469,6 +473,43 @@ const authStore = useAuthStore()
 // BRANDING-001: name and logos; stock values when nothing is configured.
 const branding = useBrandingStore()
 const logoAlt = computed(() => (branding.logoLightUrl ? `${branding.productName} logo` : 'Trinity Logo'))
+
+// BRANDING-001 — the bar's colours. STOCK is the bar exactly as it was; ANCHOR
+// is used only when an anchor colour is set, and every ink in it is one of the
+// two the server picked for AA (4.5:1) on that colour, so it holds whatever the
+// colour and in both themes (the anchor does not change with the theme).
+const STOCK_CHROME = {
+  bar: 'bg-white dark:bg-gray-800 shadow dark:shadow-gray-900',
+  brand: 'text-gray-900 dark:text-white',
+  linkActive: 'border-action-primary-500 text-gray-900 dark:text-white',
+  linkIdle: 'border-transparent text-gray-500 dark:text-gray-400 hover:border-gray-300 dark:hover:border-gray-600 hover:text-gray-700 dark:hover:text-gray-200',
+  quiet: 'text-gray-500 dark:text-gray-400',
+  buildChip: 'text-gray-400 dark:text-gray-400 hover:text-gray-600 dark:hover:text-gray-200',
+  iconButton: 'hidden sm:block p-2 rounded-lg text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500',
+  avatarBorder: 'border-gray-200 dark:border-gray-600 hover:border-blue-400 dark:hover:border-blue-500',
+}
+const ANCHOR_CHROME = {
+  bar: 'bg-anchor shadow dark:shadow-gray-950',
+  brand: 'text-anchor-ink',
+  linkActive: 'border-anchor-ink text-anchor-ink',
+  linkIdle: 'border-transparent text-anchor-ink-muted hover:border-anchor-ink/40 hover:text-anchor-ink',
+  quiet: 'text-anchor-ink-muted',
+  buildChip: 'text-anchor-ink-muted hover:text-anchor-ink',
+  iconButton: 'hidden sm:block p-2 rounded-lg text-anchor-ink-muted hover:bg-anchor-ink/10 hover:text-anchor-ink focus:outline-none focus:ring-2 focus:ring-anchor-ink/70',
+  avatarBorder: 'border-anchor-ink/30 hover:border-anchor-ink',
+}
+const chrome = computed(() => (branding.anchored ? ANCHOR_CHROME : STOCK_CHROME))
+
+// On an anchored bar the logo follows the ink, not the theme: light ink means a
+// dark ground in both themes, so the mark made for dark backgrounds goes on it.
+function logoFor(ground) {
+  const dark = ground === 'dark'
+  if (dark) return branding.logoDarkUrl ? { src: branding.logoDarkUrl, branded: true } : { src: stockLogoWhite, branded: false }
+  return branding.logoLightUrl ? { src: branding.logoLightUrl, branded: true } : { src: stockLogo, branded: false }
+}
+const anchorGround = computed(() => (branding.anchorInkIsLight ? 'dark' : 'light'))
+const logoOnLight = computed(() => logoFor(branding.anchored ? anchorGround.value : 'light'))
+const logoOnDark = computed(() => logoFor(branding.anchored ? anchorGround.value : 'dark'))
 const themeStore = useThemeStore()
 const notificationsStore = useNotificationsStore()
 const operatorQueueStore = useOperatorQueueStore()

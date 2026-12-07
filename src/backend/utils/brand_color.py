@@ -12,6 +12,12 @@ its stock ratio, up to 8-bit rounding, whatever colour is picked. The price is
 that the picked swatch itself is not used verbatim: `closest_step` reports
 where it would sit.
 
+The anchor colour (headers, the top bar, the sign-in background) is used
+verbatim instead: it is a ground, not a family of shades. What has to hold
+there is the text on it, so `anchor_tokens` picks the ink — white or the stock
+dark ink, else pure black or white — that reaches WCAG AA (4.5:1) on it, plus
+a softer secondary ink that still does.
+
 Pure stdlib, no I/O.
 """
 from __future__ import annotations
@@ -89,3 +95,66 @@ def closest_step(color: str) -> str:
     """The stock step whose luminance is nearest the picked colour's."""
     target = relative_luminance(hex_to_rgb(color))
     return min(STOCK_SCALE, key=lambda k: abs(relative_luminance(hex_to_rgb(STOCK_SCALE[k])) - target))
+
+
+
+# --------------------------------------------------------------------------- #
+# Anchor colour
+# --------------------------------------------------------------------------- #
+
+#: WCAG 2.x AA for normal-size text.
+AA_TEXT = 4.5
+_WHITE: RGB = (255, 255, 255)
+_BLACK: RGB = (0, 0, 0)
+#: The stock dark ink (gray-900): the ink the UI already uses on light grounds.
+_STOCK_DARK_INK: RGB = (17, 24, 39)
+#: How far the secondary ink is blended toward the ground, at most.
+_MUTED_MAX_BLEND = 0.3
+
+
+def _channels(rgb: RGB) -> str:
+    return f"{rgb[0]} {rgb[1]} {rgb[2]}"
+
+
+def _ink_for(bg: RGB) -> RGB:
+    """White or the stock dark ink, whichever contrasts more with `bg`. A
+    mid-luminance ground can leave both under AA; pure black or white, the
+    stronger of the two, always reaches at least ~4.58:1, so it is the
+    fallback."""
+    best = max((_WHITE, _STOCK_DARK_INK), key=lambda ink: contrast(ink, bg))
+    if contrast(best, bg) >= AA_TEXT:
+        return best
+    return max((_WHITE, _BLACK), key=lambda ink: contrast(ink, bg))
+
+
+def _blend(a: RGB, b: RGB, t: float) -> RGB:
+    return tuple(int(round(x + (y - x) * t)) for x, y in zip(a, b))  # type: ignore[return-value]
+
+
+def _muted_ink(ink: RGB, bg: RGB) -> RGB:
+    """The ink blended toward the ground as far as AA still holds, capped at
+    `_MUTED_MAX_BLEND`; equal to the ink when there is no headroom."""
+    best = ink
+    for i in range(1, int(_MUTED_MAX_BLEND * 100) + 1):
+        candidate = _blend(ink, bg, i / 100)
+        if contrast(candidate, bg) < AA_TEXT:
+            break
+        best = candidate
+    return best
+
+
+def anchor_tokens(color: str) -> Dict[str, object]:
+    """`{"bg", "ink", "ink_muted"}` as space-separated channels (the CSS
+    `rgb(var(--x) / <alpha>)` form), the two contrast ratios, and whether the
+    ink is light (the UI then shows the logo made for dark backgrounds)."""
+    bg = hex_to_rgb(color)
+    ink = _ink_for(bg)
+    muted = _muted_ink(ink, bg)
+    return {
+        "bg": _channels(bg),
+        "ink": _channels(ink),
+        "ink_muted": _channels(muted),
+        "contrast": round(contrast(ink, bg), 2),
+        "muted_contrast": round(contrast(muted, bg), 2),
+        "ink_is_light": relative_luminance(ink) > relative_luminance(bg),
+    }

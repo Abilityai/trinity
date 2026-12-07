@@ -5181,7 +5181,7 @@ class NavSubtitleUpdate(BaseModel):
 
 
 class BrandingUpdate(BaseModel):
-    """Instance branding text fields + accent (BRANDING-001). The real rules
+    """Instance branding text fields + accent and anchor colours (BRANDING-001). The real rules
     (caps, single-line text, https-only URL, #rrggbb) live in
     `services.branding_service`, which names them in the 422; these bounds only
     keep an absurd body off the validator. Unknown fields are refused (no CSS,
@@ -5194,6 +5194,7 @@ class BrandingUpdate(BaseModel):
     support_url: str = Field("", max_length=2000)
     footer_text: str = Field("", max_length=1000)
     accent_color: str = Field("", max_length=100)
+    anchor_color: str = Field("", max_length=100)
 
 
 class AutonomyDialUpdate(BaseModel):

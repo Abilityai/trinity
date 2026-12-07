@@ -1,7 +1,7 @@
 # Branding Your Instance
 
-Give a Trinity instance your organisation's name, logo, favicon and accent
-colour. No image rebuild, no proxy rewrite, no custom CSS. With nothing
+Give a Trinity instance your organisation's name, logo, favicon, accent
+colour and anchor colour. No image rebuild, no proxy rewrite, no custom CSS. With nothing
 configured, Trinity looks exactly as it ships.
 
 ## What you can set
@@ -14,6 +14,7 @@ configured, Trinity looks exactly as it ships.
 | Help link | "Get help" on the sign-in page | An absolute `https://` address |
 | Sign-in footer | Foot of the sign-in page | 120 characters |
 | Accent colour | Buttons, links and focus rings, in light and dark themes | `#rrggbb` |
+| Anchor colour | The top bar, the sign-in page background and the Dashboard's department headers, in light and dark themes | `#rrggbb` |
 | Logo for light backgrounds | Top bar, sign-in page, public chat, Workspace (light theme) | PNG, WebP, JPEG or SVG, ≤ 512 KiB, ≤ 4096 px a side |
 | Logo for dark backgrounds | The same places in the dark theme; falls back to the light logo | as above |
 | Favicon | Browser tab icon | as above, plus ICO |
@@ -42,6 +43,7 @@ container):
   "support_url": "https://help.example.com",
   "footer_text": "Operated by Acme IT",
   "accent_color": "#0b6e4f",
+  "anchor_color": "#002449",
   "logo_light": "logo.svg",
   "logo_dark": "logo-white.svg",
   "favicon": "favicon.png"
@@ -76,6 +78,21 @@ default, in both themes. A very light or very bright pick (a pale yellow, say)
 will therefore look darker on buttons than the swatch. Settings tells you which
 step your colour is closest to.
 
+## Anchor colour
+
+The anchor is your brand's ground colour, typically a deep primary used for
+headers. Unlike the accent, it is used exactly as given: the top bar, the
+sign-in page background (the sign-in panel itself stays white, or dark grey in
+the dark theme) and the department headers on the Dashboard grid are filled
+with it, in both themes. Trinity picks the text and icon colour on it for you:
+white or near-black, whichever reaches WCAG AA contrast (4.5:1) on that
+colour, plus a softer secondary shade that still does. Settings previews that
+choice and its contrast ratio before you save. On a dark anchor the top bar
+and sign-in page show your logo for dark backgrounds in both themes.
+
+Leave it empty and these surfaces look exactly as they ship. Typical use is a
+deep colour for the anchor and a brighter one for the accent.
+
 ## Logo files
 
 - Raster images are checked to be what they claim to be.
@@ -97,13 +114,13 @@ admin exists).
 
 - `GET /api/branding`: the branding in force (no auth; the sign-in page uses it).
 - `GET /api/branding/assets/{logo_light|logo_dark|favicon}`: the images (no auth).
-- `GET` / `PUT /api/settings/branding`: admin read and replace of the text fields and accent.
+- `GET` / `PUT /api/settings/branding`: admin read and replace of the text fields and the accent and anchor colours.
 - `PUT` / `DELETE /api/settings/branding/assets/{slot}`: admin upload (multipart field `file`) and removal.
 
 ```bash
 curl -s -X PUT http://localhost:8000/api/settings/branding \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  -d '{"product_name": "Acme Agents", "accent_color": "#0b6e4f"}'
+  -d '{"product_name": "Acme Agents", "accent_color": "#0b6e4f", "anchor_color": "#002449"}'
 curl -s -X PUT http://localhost:8000/api/settings/branding/assets/logo_light \
   -H "Authorization: Bearer $TOKEN" -F "file=@logo.svg"
 ```

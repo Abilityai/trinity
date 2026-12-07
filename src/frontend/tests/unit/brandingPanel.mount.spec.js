@@ -34,9 +34,10 @@ function adminView(values = {}, effective = {}, extra = {}) {
   return {
     values,
     effective: { product_name: 'Trinity', short_name: 'Trinity', tagline: '', support_url: '', footer_text: '',
-      accent_color: null, accent_scale: null, accent_closest_step: null, logo_light_url: null, logo_dark_url: null,
+      accent_color: null, accent_scale: null, accent_closest_step: null, anchor_color: null, anchor: null,
+      logo_light_url: null, logo_dark_url: null,
       favicon_url: null, customized: false, ...effective },
-    sources: { product_name: 'default', short_name: 'default', tagline: 'default', support_url: 'default', footer_text: 'default', accent_color: 'default' },
+    sources: { product_name: 'default', short_name: 'default', tagline: 'default', support_url: 'default', footer_text: 'default', accent_color: 'default', anchor_color: 'default' },
     assets: { logo_light: NONE, logo_dark: NONE, favicon: NONE },
     limits: LIMITS,
     branding_dir_configured: false,
@@ -108,7 +109,7 @@ describe('Branding panel', () => {
     await w.find('[data-testid="branding-save"]').trigger('click')
     await flushPromises()
     expect(api.put).toHaveBeenCalledWith('/api/settings/branding', {
-      product_name: 'Acme', short_name: '', tagline: '', support_url: '', footer_text: '', accent_color: '',
+      product_name: 'Acme', short_name: '', tagline: '', support_url: '', footer_text: '', accent_color: '', anchor_color: '',
     })
     expect(useBrandingStore().productName).toBe('Acme')
   })
@@ -165,5 +166,32 @@ describe('Branding panel', () => {
     await w.find('[data-testid="branding-asset-logo_dark"] [data-testid="branding-remove"]').trigger('click')
     await flushPromises()
     expect(api.delete).toHaveBeenCalledWith('/api/settings/branding/assets/logo_dark')
+  })
+
+  it('edits the anchor colour with a live ink and contrast preview, and saves it', async () => {
+    const navy = { bg: '0 36 73', ink: '255 255 255', ink_muted: '179 189 200', contrast: 15.92, muted_contrast: 8.4, ink_is_light: true }
+    const w = await mountPanel(adminView({ anchor_color: '#002449' }, { anchor_color: '#002449', anchor: navy, customized: true }))
+    expect(field(w, 'anchor_color').element.value).toBe('#002449')
+    const preview = () => w.find('[data-testid="branding-anchor-preview"]')
+    expect(preview().text()).toMatch(/white text/i)
+    expect(preview().text()).toMatch(/1[0-9]\.\d:1/)
+    await field(w, 'anchor_color').setValue('#ffd100')
+    expect(preview().text()).toMatch(/dark text/i)
+    await field(w, 'anchor_color').setValue('#fff')
+    expect(w.find('[data-testid="branding-anchor_color"]').text()).toMatch(/six hex digits/i)
+    expect(preview().exists()).toBe(false)
+    expect(w.find('[data-testid="branding-save"]').attributes('disabled')).toBeDefined()
+    await field(w, 'anchor_color').setValue('#004677')
+    api.put.mockResolvedValue({ data: adminView({ anchor_color: '#004677' }, { anchor_color: '#004677', anchor: navy, customized: true }) })
+    await w.find('[data-testid="branding-save"]').trigger('click')
+    await flushPromises()
+    expect(api.put.mock.calls[0][1].anchor_color).toBe('#004677')
+    expect(useBrandingStore().anchored).toBe(true)
+  })
+
+  it('no anchor shows no preview', async () => {
+    const w = await mountPanel()
+    expect(field(w, 'anchor_color').element.value).toBe('')
+    expect(w.find('[data-testid="branding-anchor-preview"]').exists()).toBe(false)
   })
 })

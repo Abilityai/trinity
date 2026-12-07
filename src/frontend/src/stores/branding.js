@@ -1,5 +1,6 @@
 /**
- * BRANDING-001 — the instance branding (name, texts, logos, favicon, accent).
+ * BRANDING-001 — the instance branding (name, texts, logos, favicon, accent,
+ * anchor colour).
  *
  * One unauthenticated read, `GET /api/branding`, made at start-up before the
  * router resolves the first page, so the sign-in page renders branded. The
@@ -11,7 +12,7 @@
  */
 import { defineStore } from 'pinia'
 import api from '../api'
-import { applyAccentScale, applyFavicon, isBrandAssetUrl } from '../utils/brandTheme'
+import { applyAccentScale, applyAnchor, applyFavicon, isBrandAssetUrl, validAnchor } from '../utils/brandTheme'
 import { setBrandName, STOCK_BRAND_NAME } from '../utils/brandName'
 
 export const BRANDING_CACHE_KEY = 'trinity.branding.v1'
@@ -28,6 +29,9 @@ function stock() {
     footerText: '',
     accentColor: null,
     accentScale: null,
+    // The anchor colour and the inks the server picked for it; null = stock.
+    anchorColor: null,
+    anchor: null,
     logoLightUrl: null,
     logoDarkUrl: null,
     faviconUrl: null,
@@ -63,6 +67,10 @@ export const useBrandingStore = defineStore('branding', {
   getters: {
     /** The Workspace corner's name: "<product> Workspace" ("Trinity Workspace" stock). */
     workspaceName: (s) => `${s.productName} Workspace`,
+    /** An anchor colour is in force: the top bar and sign-in page take it. */
+    anchored: (s) => Boolean(s.anchor),
+    /** The ink on the anchor is light, so the logo made for dark backgrounds goes on it. */
+    anchorInkIsLight: (s) => Boolean(s.anchor?.ink_is_light),
   },
 
   actions: {
@@ -79,6 +87,8 @@ export const useBrandingStore = defineStore('branding', {
         footerText: text(d.footer_text),
         accentColor: typeof d.accent_color === 'string' ? d.accent_color : null,
         accentScale: d.accent_scale && typeof d.accent_scale === 'object' ? d.accent_scale : null,
+        anchorColor: validAnchor(d.anchor) && typeof d.anchor_color === 'string' ? d.anchor_color : null,
+        anchor: validAnchor(d.anchor),
         logoLightUrl: light,
         logoDarkUrl: assetUrl(d.logo_dark_url) || light,
         faviconUrl: assetUrl(d.favicon_url),
@@ -86,6 +96,7 @@ export const useBrandingStore = defineStore('branding', {
       })
       if (typeof document !== 'undefined') {
         applyAccentScale(document.documentElement, this.accentScale)
+        applyAnchor(document.documentElement, this.anchor)
         applyFavicon(document, this.faviconUrl)
       }
       setBrandName(this.shortName)
