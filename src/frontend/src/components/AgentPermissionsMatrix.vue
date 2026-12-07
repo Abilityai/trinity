@@ -214,13 +214,22 @@
                   :disabled="busy"
                   @click="revoke(selected.source, selected.target)"
                 >Revoke {{ selected.source }} → {{ selected.target }}</button>
-                <button
-                  v-if="!reverseGranted"
-                  class="w-full text-sm px-3 py-1.5 rounded-md border border-action-primary-500 text-action-primary-600 dark:text-action-primary-400 hover:bg-action-primary-50 dark:hover:bg-action-primary-900/30 disabled:opacity-50"
-                  :disabled="busy || noEffect(selected.target, selected.source)"
-                  :title="noEffect(selected.target, selected.source) ? noEffectText(selected.target, selected.source) : undefined"
-                  @click="grant(selected.target, selected.source)"
-                >Grant reverse ({{ selected.target }} → {{ selected.source }})</button>
+                <template v-if="!reverseGranted">
+                  <button
+                    class="w-full text-sm px-3 py-1.5 rounded-md border border-action-primary-500 text-action-primary-600 dark:text-action-primary-400 hover:bg-action-primary-50 dark:hover:bg-action-primary-900/30 disabled:opacity-50"
+                    :disabled="busy || reverseNoEffect"
+                    :aria-describedby="reverseNoEffect ? 'matrix-reverse-owner-access-note' : undefined"
+                    @click="grant(selected.target, selected.source)"
+                  >Grant reverse ({{ selected.target }} → {{ selected.source }})</button>
+                  <!-- Visible, not a title: a disabled button takes no focus, so a
+                       title on it is out of reach for a keyboard or screen reader. -->
+                  <p
+                    v-if="reverseNoEffect"
+                    id="matrix-reverse-owner-access-note"
+                    data-testid="matrix-reverse-owner-access-note"
+                    class="text-xs text-status-warning-700 dark:text-status-warning-400"
+                  >{{ noEffectText(selected.target, selected.source) }}</p>
+                </template>
               </div>
             </template>
 
@@ -332,7 +341,7 @@ const noEffectGrantCount = computed(() =>
 const noEffectText = (s, t) =>
   `No effect: ${s}'s owner can't open ${t}. Share ${t} with them first.`
 const noEffectGrantedText = (s, t) =>
-  `Granted, but has no effect: ${s}'s owner can't open ${t}. Share ${t} with them, or revoke this permission.`
+  `Granted, but has no effect: ${s}'s owner can't open ${t}. Share ${t} with them, or revoke this permission. A shared folder already mounted from ${t} stays until ${s} restarts.`
 const SKIPPED_REASON = "the owner can't open the target."
 
 const selectedGranted = computed(() =>
@@ -340,6 +349,10 @@ const selectedGranted = computed(() =>
 )
 const selectedNoEffect = computed(() =>
   !!selected.value && noEffect(selected.value.source, selected.value.target)
+)
+// The reverse pair (target -> source) is one its owner can't use.
+const reverseNoEffect = computed(() =>
+  !!selected.value && noEffect(selected.value.target, selected.value.source)
 )
 const reverseGranted = computed(() =>
   selected.value && hasGrant(selected.value.target, selected.value.source)

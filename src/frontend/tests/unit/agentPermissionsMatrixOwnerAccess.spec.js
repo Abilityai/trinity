@@ -17,7 +17,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import AgentPermissionsMatrix from '../../src/components/AgentPermissionsMatrix.vue'
 import { useAgentsStore } from '../../src/stores/agents'
 
-const GRANTED = "Granted, but has no effect: {s}'s owner can't open {t}. Share {t} with them, or revoke this permission."
+const GRANTED = "Granted, but has no effect: {s}'s owner can't open {t}. Share {t} with them, or revoke this permission. A shared folder already mounted from {t} stays until {s} restarts."
 const NOT_GRANTED = "No effect: {s}'s owner can't open {t}. Share {t} with them first."
 const fill = (text, s, t) => text.replaceAll('{s}', s).replaceAll('{t}', t)
 
@@ -107,16 +107,27 @@ describe('AgentPermissionsMatrix — grants the owner cannot use (mounted)', () 
     expect(button(wrapper, 'Grant carol-b → carol-a').element.disabled).toBe(false)
   })
 
-  it('Grant reverse is disabled when the reverse pair is one its owner cannot use', async () => {
+  it('Grant reverse is disabled when the reverse pair is one its owner cannot use, and the reason is shown next to it', async () => {
     const data = marked()
     data.edges.push(edge('admin-x', 'carol-b', { owner_has_access: true }))
     const { wrapper } = await mountMatrix(data)
+    const reverseNote = () => wrapper.find('[data-testid="matrix-reverse-owner-access-note"]')
     // admin-x -> carol-b is usable; the reverse carol-b -> admin-x is not.
     await select(wrapper, 'admin-x', 'carol-b')
-    expect(button(wrapper, 'Grant reverse (carol-b → admin-x)').element.disabled).toBe(true)
+    const reverse = button(wrapper, 'Grant reverse (carol-b → admin-x)')
+    expect(reverse.element.disabled).toBe(true)
+    // The reason is visible text, not only a title: a disabled button takes no
+    // focus, so a title on it is out of reach for a keyboard or screen reader.
+    expect(reverseNote().exists()).toBe(true)
+    expect(reverseNote().isVisible()).toBe(true)
+    expect(reverseNote().text()).toBe(fill(NOT_GRANTED, 'carol-b', 'admin-x'))
+    expect(reverse.attributes('aria-describedby')).toBe(reverseNote().attributes('id'))
     // carol-a -> carol-b's reverse carol-b -> carol-a is usable.
     await select(wrapper, 'carol-a', 'carol-b')
-    expect(button(wrapper, 'Grant reverse (carol-b → carol-a)').element.disabled).toBe(false)
+    const usable = button(wrapper, 'Grant reverse (carol-b → carol-a)')
+    expect(usable.element.disabled).toBe(false)
+    expect(reverseNote().exists()).toBe(false)
+    expect(usable.attributes('aria-describedby')).toBeUndefined()
   })
 
   it('row and column Grant all skip the pairs the owner cannot use and say how many', async () => {
