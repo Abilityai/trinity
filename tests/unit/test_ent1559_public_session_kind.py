@@ -25,7 +25,9 @@ Now each of them names the kind it is looking for:
 
 Driven through the real route functions and the real ``run_public_chat`` over a
 real database (db_harness, #300 — SQLite always, PostgreSQL when
-TEST_POSTGRES_URL is set). Stubbed: the container check, the dispatch, the
+TEST_POSTGRES_URL is set). The cases that turn on how a failed insert, a
+savepoint and two concurrent transactions behave carry ``requires_postgres``,
+so CI's PostgreSQL tier runs them on the real server. Stubbed: the container check, the dispatch, the
 caller prompt, the client IP, the rate limit and the link resolution.
 
 Related flow: docs/memory/feature-flows/public-agent-links.md
@@ -331,6 +333,7 @@ def test_a_reload_and_a_new_conversation_on_an_open_link(world):
 # A create whose key another kind holds
 # ---------------------------------------------------------------------------
 
+@pytest.mark.requires_postgres
 def test_a_create_that_loses_its_key_to_another_kind_is_refused(world):
     with _row_committed_before_the_insert(world.link["id"], PLAIN_ID, "email") as done:
         with pytest.raises(Exception) as refused:
@@ -342,6 +345,7 @@ def test_a_create_that_loses_its_key_to_another_kind_is_refused(world):
     assert [(r["id"], r["identifier_type"]) for r in world.sessions()] == [(HELD_ROW, "email")]
 
 
+@pytest.mark.requires_postgres
 @pytest.mark.parametrize("async_mode", [False, True])
 def test_a_turn_that_loses_its_key_to_another_kind_gets_its_own_session(world, async_mode):
     with _row_committed_before_the_insert(world.link["id"], PLAIN_ID, "email") as done:
@@ -364,6 +368,7 @@ def test_a_turn_that_loses_its_key_to_another_kind_gets_its_own_session(world, a
 # The email branch resolves only `email` rows
 # ---------------------------------------------------------------------------
 
+@pytest.mark.requires_postgres
 def test_a_verified_visitor_does_not_continue_a_session_of_another_kind(world):
     db = world.db
     earlier = db.get_or_create_public_chat_session(world.link["id"], VISITOR, "anonymous")
@@ -466,6 +471,7 @@ def test_the_lookup_is_by_identifier_and_kind(world, visitor):
         assert db.get_public_chat_session_by_identifier(link, sent, "email").id == visitor.row_id
 
 
+@pytest.mark.requires_postgres
 def test_a_create_under_a_key_another_kind_holds_is_refused_without_reclaim(world, visitor):
     db, link = world.db, world.link["id"]
     in_use = _in_use_error(db)
@@ -480,6 +486,7 @@ def test_a_create_under_a_key_another_kind_holds_is_refused_without_reclaim(worl
     assert world.session("anonymous", PLAIN_ID)["id"] == anon.id
 
 
+@pytest.mark.requires_postgres
 def test_reclaim_retires_an_anonymous_holder_and_no_other_kind(world):
     db, link = world.db, world.link["id"]
 
@@ -496,6 +503,7 @@ def test_reclaim_retires_an_anonymous_holder_and_no_other_kind(world):
     assert world.session("slack", "t0123:u0456")["id"] == held.id
 
 
+@pytest.mark.requires_postgres
 def test_two_creators_reclaiming_one_key_converge_on_one_session(world):
     db, link = world.db, world.link["id"]
     earlier = db.get_or_create_public_chat_session(link, VISITOR, "anonymous")
@@ -540,6 +548,7 @@ def test_the_service_recognises_the_refusal_when_the_db_module_was_re_imported(w
     assert service.SessionIdentifierInUseError is facade_error
 
 
+@pytest.mark.requires_postgres
 def test_an_integrity_error_that_is_not_a_key_collision_still_surfaces(world):
     from sqlalchemy.exc import IntegrityError
 
