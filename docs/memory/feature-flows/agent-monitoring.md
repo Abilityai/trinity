@@ -281,6 +281,7 @@ class MonitoringConfig(BaseModel):
     critical_cooldown: int = 300        # 5 min
     unhealthy_cooldown: int = 600       # 10 min
     degraded_cooldown: int = 1800       # 30 min
+    stuck_execution_threshold: int = 1800  # 30 min; business health counts a longer run as stuck
 ```
 
 ---
@@ -534,7 +535,8 @@ async def check_network_health(agent_name: str, timeout: float = 10.0) -> Networ
 
 **Business Health Check** (lines 185-277):
 ```python
-async def check_business_health(agent_name: str, timeout: float = 10.0) -> BusinessHealthCheck:
+async def check_business_health(agent_name: str, timeout: float = 10.0,
+                                stuck_threshold_s: int = 1800) -> BusinessHealthCheck:
     # Check /health for runtime status
     health_response = await client.get(f"http://agent-{agent_name}:8000/health")
     runtime_available = health_response.json().get("runtime_available", True)
@@ -543,7 +545,9 @@ async def check_business_health(agent_name: str, timeout: float = 10.0) -> Busin
     session_response = await client.get(f"http://agent-{agent_name}:8000/api/chat/session")
     context_percent = (context_used / context_max) * 100
 
-    # Check /api/executions/running for stuck executions
+    # Check /api/executions/running for stuck executions: running longer than
+    # stuck_threshold_s, which perform_health_check passes from
+    # MonitoringConfig.stuck_execution_threshold (default 1800 s)
     exec_response = await client.get(f"http://agent-{agent_name}:8000/api/executions/running")
     stuck_execution_count = count_stuck_executions(executions)
 
