@@ -160,10 +160,10 @@ Shown where the approval row is (owner or admin, not a ghost, not the system age
 | `hook` | Line |
 |---|---|
 | `ok`, `unknown`, `null` | nothing |
-| `unsupported_runtime` | This agent's runtime can't enforce gates inside the agent; requests that name a gated skill still wait for approval. (Codex and Gemini; OpenCode runs the gate through its guard bridge, trinity-enterprise#1382.) |
+| `unsupported_runtime` | This agent's runtime can't enforce gates inside the agent; requests that name a gated skill still wait for approval. |
 | `predates` | This agent's image predates the in-agent gate check; recreate the agent to enforce gates inside it. |
 | `skipped` (trinity-enterprise#1176) | Gates can't be checked inside this agent: Claude Code on this agent is using cached organization settings, so it skips Trinity's guardrails. Its turns run without skills. A shared person's turn is refused until that is fixed, and so is a visitor's while visitors may not run commands. |
-| `missing` / `not_root_owned` / `writable` / `not_loaded` | The in-agent gate check isn't intact on this agent (<value>); recreate the agent to restore it. (`not_loaded`: an OpenCode turn's guard did not load; the existing fallback sentence, no new copy.) |
+| `missing` / `not_root_owned` / `writable` | The in-agent gate check isn't intact on this agent (<value>); recreate the agent to restore it. |
 
 #### Self-approved marker (`ExecutionGateMarker.vue`)
 

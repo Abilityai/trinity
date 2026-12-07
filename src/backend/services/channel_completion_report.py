@@ -229,6 +229,54 @@ def _channel_allows_proactive(agent_name: str, channel_id: str) -> tuple[bool, O
     return bool(binding.get("allow_proactive")), binding.get("team_id")
 
 
+# A sender of one text into a resolved channel destination (trinity#4977): the
+# consent, destination and token checks are made once, before it exists.
+_Sender = Callable[[str], Awaitable[bool]]
+
+
+def _slack_destination(
+    *,
+    binding_agent: str,
+    executing_agent: str,
+    chat_id: str,
+    thread: Optional[str],
+    execution_id: Optional[str],
+) -> Optional[_Sender]:
+    """The Slack destination step: consent + token against the BINDING agent,
+    a sender posting as ``executing_agent`` in the originating thread; None when
+    suppressed (logged)."""
+    from database import db
+    from services.slack_service import slack_service
+
+    allowed, team_id = _channel_allows_proactive(binding_agent, chat_id)
+    if not allowed:
+        logger.info(
+            "[ent#224] completion report suppressed for %s: channel %s has no "
+            "proactive consent (or no binding)", binding_agent, chat_id)
+        return None
+
+    bot_token = db.get_slack_workspace_bot_token(team_id) if team_id else None
+    if not bot_token:
+        logger.warning("[ent#224] no Slack bot token for team %s; cannot report", team_id)
+        return None
+
+    async def _send(text: str) -> bool:
+        ok, error, _ts = await slack_service.send_message_detailed(
+            bot_token=bot_token,
+            channel=chat_id,
+            text=text,
+            username=executing_agent,
+            thread_ts=thread,             # answer IN the originating thread
+        )
+        if not ok:
+            logger.warning("[ent#224] Slack completion report failed for %s: %s",
+                           execution_id, error)
+            return False
+        return True
+
+    return _send
+
+
 def _resolve_slack(
     *,
     binding_agent: str,
@@ -245,58 +293,29 @@ def _resolve_slack(
     (ent#265 D1 — fixes the delegated case, previously suppressed whenever
     worker B wasn't itself bound to the originating channel); the displayed
     identity stays ``username=executing_agent`` (attribution unchanged, D1b)."""
-    from database import db
-    from services.slack_service import slack_service
-
-    allowed, team_id = _channel_allows_proactive(binding_agent, chat_id)
-    if not allowed:
-        logger.info(
-            "[ent#224] completion report suppressed for %s: channel %s has no "
-            "proactive consent (or no binding)", binding_agent, chat_id)
-        return None
-
-    bot_token = db.get_slack_workspace_bot_token(team_id) if team_id else None
-    if not bot_token:
-        logger.warning("[ent#224] no Slack bot token for team %s; cannot report", team_id)
+    send = _slack_destination(binding_agent=binding_agent, executing_agent=executing_agent,
+                              chat_id=chat_id, thread=thread, execution_id=execution_id)
+    if send is None:
         return None
 
     text = _summarize(status, summary_or_error)
 
     async def _deliver() -> bool:
-        ok, error, _ts = await slack_service.send_message_detailed(
-            bot_token=bot_token,
-            channel=chat_id,
-            text=text,
-            username=executing_agent,
-            thread_ts=thread,             # answer IN the originating thread
-        )
-        if not ok:
-            logger.warning("[ent#224] Slack completion report failed for %s: %s",
-                           execution_id, error)
-            return False
-        return True
+        return await send(text)
 
     return _deliver
 
 
-def _resolve_telegram(
+def _telegram_destination(
     *,
     binding_agent: str,
-    context_client: Optional[str] = None,   # ent#457 review: portal-only, ignored here
-    triggered_by: Optional[str] = None,     # trinity#3688: portal-only, ignored here
-    executing_agent: str,
     chat_id: str,
     thread: Optional[str],
-    status: str,
-    summary_or_error: Optional[str],
-    execution_id: str,
-) -> Optional[Callable[[], Awaitable[bool]]]:
-    """Telegram leg (ent#265). Consent units (D2): a known GROUP requires
-    ``is_active`` AND ``allow_proactive`` (default allow, opt-out mute); a known
-    DM chat link is consent-by-construction (the user cold-started this bot —
-    Telegram forbids cold DMs at the transport, and a block surfaces as a 403
-    the send handles gracefully); an unknown destination is suppressed (mirrors
-    Slack's unbound-channel suppression — never fire a send destined to fail)."""
+    execution_id: Optional[str],
+) -> Optional[_Sender]:
+    """The Telegram destination step: binding, consent unit and bot token of
+    the BINDING agent, and a sender that renders, caps and threads one text;
+    None when suppressed (logged)."""
     from adapters.telegram_adapter import TelegramAdapter
     from database import db
 
@@ -331,29 +350,23 @@ def _resolve_telegram(
         return None
 
     adapter = TelegramAdapter()
-    # D1c: Telegram has no per-message sender name — when the report arrives via
-    # the binding agent's bot but a DIFFERENT agent did the work, the head line
-    # names the worker.
-    attribution = executing_agent if binding_agent != executing_agent else None
-    # D5 rendering: _markdown_to_html is escape-first (#2277) — `<class
-    # 'ValueError'>` / traceback literals survive as text on their own; a
-    # pre-escape here would double-escape into visible &amp;lt; artifacts.
-    text = adapter.format_response(
-        _summarize(status, summary_or_error, executing_agent=attribution)
-    )
-    # D5 cap: entity expansion can exceed Telegram's 4096 hard cap; "message too
-    # long" is a 400 the parse-fallback does not catch → silent loss. A cap cut
-    # can leave a dangling tag — the adapter's parse-failure fallback (strip +
-    # plain resend) remains the last-resort safety net for that.
-    if len(text) > _TELEGRAM_MAX_MESSAGE_CHARS:
-        text = text[: _TELEGRAM_MAX_MESSAGE_CHARS - 1].rstrip() + "…"
     # D6 threading: the thread is the triggering message_id — anchor DMs too (a
     # report hours later needs "which request?"); allow_sending_without_reply in
     # the adapter makes a deleted original safe. isdigit() guards the int() cast
     # inside _send_message (outside its try) against a non-numeric carry-over.
     reply_to = thread if (thread and thread.isdigit()) else None
 
-    async def _deliver() -> bool:
+    async def _send(source: str) -> bool:
+        # D5 rendering: _markdown_to_html is escape-first (#2277) — `<class
+        # 'ValueError'>` / traceback literals survive as text on their own; a
+        # pre-escape here would double-escape into visible &amp;lt; artifacts.
+        text = adapter.format_response(source)
+        # D5 cap: entity expansion can exceed Telegram's 4096 hard cap; "message
+        # too long" is a 400 the parse-fallback does not catch → silent loss. A
+        # cap cut can leave a dangling tag — the adapter's parse-failure
+        # fallback (strip + plain resend) remains the last-resort safety net.
+        if len(text) > _TELEGRAM_MAX_MESSAGE_CHARS:
+            text = text[: _TELEGRAM_MAX_MESSAGE_CHARS - 1].rstrip() + "…"
         result = await adapter._send_message(
             bot_token,
             chat_id,
@@ -368,6 +381,40 @@ def _resolve_telegram(
                 "(chat %s — bot cannot post?)", execution_id, chat_id)
             return False
         return True
+
+    return _send
+
+
+def _resolve_telegram(
+    *,
+    binding_agent: str,
+    context_client: Optional[str] = None,   # ent#457 review: portal-only, ignored here
+    triggered_by: Optional[str] = None,     # trinity#3688: portal-only, ignored here
+    executing_agent: str,
+    chat_id: str,
+    thread: Optional[str],
+    status: str,
+    summary_or_error: Optional[str],
+    execution_id: str,
+) -> Optional[Callable[[], Awaitable[bool]]]:
+    """Telegram leg (ent#265). Consent units (D2): a known GROUP requires
+    ``is_active`` AND ``allow_proactive`` (default allow, opt-out mute); a known
+    DM chat link is consent-by-construction (the user cold-started this bot —
+    Telegram forbids cold DMs at the transport, and a block surfaces as a 403
+    the send handles gracefully); an unknown destination is suppressed (mirrors
+    Slack's unbound-channel suppression — never fire a send destined to fail)."""
+    send = _telegram_destination(binding_agent=binding_agent, chat_id=chat_id, thread=thread,
+                                 execution_id=execution_id)
+    if send is None:
+        return None
+    # D1c: Telegram has no per-message sender name — when the report arrives via
+    # the binding agent's bot but a DIFFERENT agent did the work, the head line
+    # names the worker.
+    attribution = executing_agent if binding_agent != executing_agent else None
+    text = _summarize(status, summary_or_error, executing_agent=attribution)
+
+    async def _deliver() -> bool:
+        return await send(text)
 
     return _deliver
 
@@ -686,6 +733,50 @@ _CHANNEL_RESOLVERS: dict = {
 }
 
 SUPPORTED_CHANNELS = frozenset(_CHANNEL_RESOLVERS)
+
+
+# trinity#4977: the chats a gated request's decision can be told in — the legs
+# whose destination is a chat on another server, behind a consent unit.
+def _chat_destination(channel: Optional[str], *, binding_agent: str, executing_agent: str,
+                      chat_id: str, thread: Optional[str],
+                      execution_id: Optional[str]) -> Optional[_Sender]:
+    if channel == "slack":
+        return _slack_destination(binding_agent=binding_agent, executing_agent=executing_agent,
+                                  chat_id=chat_id, thread=thread, execution_id=execution_id)
+    if channel == "telegram":
+        return _telegram_destination(binding_agent=binding_agent, chat_id=chat_id,
+                                     thread=thread, execution_id=execution_id)
+    return None
+
+
+NOTICE_CHANNELS = frozenset({"slack", "telegram"})
+
+
+async def post_to_chat(channel: Optional[str], *, binding_agent: str, executing_agent: str,
+                       chat_id: Optional[str], thread: Optional[str], text: str,
+                       execution_id: Optional[str] = None) -> bool:
+    """Post ``text`` into a Slack/Telegram chat, through the same consent,
+    destination and token checks (read again now) and the same sender a
+    completion report uses (trinity#4977). The caller keeps it once. Returns
+    whether it was delivered. Never raises."""
+    if channel not in NOTICE_CHANNELS or not chat_id or not binding_agent:
+        return False
+    try:
+        # The consent and token reads, off the loop (#4674).
+        send = await asyncio.to_thread(
+            _chat_destination, channel, binding_agent=binding_agent,
+            executing_agent=executing_agent, chat_id=chat_id, thread=thread,
+            execution_id=execution_id)
+        return bool(send and await send(text))
+    except Exception:  # noqa: BLE001 — a notice never fails what it reports
+        logger.warning("[#4977] post into %s chat %s failed", channel, chat_id, exc_info=True)
+        return False
+
+
+def completion_text(status: str, summary_or_error: Optional[str]) -> str:
+    """What a completion report posts into a Slack/Telegram chat for a run
+    whose binding agent is the one that ran it."""
+    return _summarize(status, summary_or_error)
 
 
 async def report_completion(

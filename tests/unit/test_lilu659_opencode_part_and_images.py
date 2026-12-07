@@ -36,15 +36,6 @@ from test_lilu257_opencode_runtime import _spawn_capture, _step  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
-
-@pytest.fixture(autouse=True)
-def _guard_bridge_intact(monkeypatch):
-    """trinity-enterprise#1382: these fakes run no guard plugin, so the bridge
-    reads intact and each attempt's marker as written (the liveness checks
-    have their own tests in test_ent1382_opencode_guard_liveness.py)."""
-    monkeypatch.setattr(opencode_runtime, "guard_files_state", lambda *a, **k: "ok")
-    monkeypatch.setattr(opencode_runtime, "guard_marker_state", lambda *a, **k: "loaded")
-
 # Verbatim from the DGX /chat stream (Abilityai/lilu#659).
 REAL_STEP_FINISH = (
     '{"type":"step_finish","part":{"type":"step-finish","tokens":{"total":56976,'
