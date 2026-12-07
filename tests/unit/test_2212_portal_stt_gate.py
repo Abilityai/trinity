@@ -80,7 +80,7 @@ def test_card_bit_and_endpoint_gate_are_the_same_condition(key_available, monkey
     """`stt_available` promises what `/stt` will do. Drift here is exactly the
     dead-control bug, so it is asserted as one fact, not two. The provider
     answers as an unreachable one would (#4971)."""
-    from _offline_network import httpx_unreachable
+    from unit._offline_network import httpx_unreachable
     asked = httpx_unreachable(monkeypatch)
 
     async def _call():

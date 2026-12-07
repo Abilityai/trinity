@@ -374,7 +374,7 @@ def test_a_person_is_never_bounded_at_the_endpoint(bundled, allowlist, audit, mo
 def crud_env(monkeypatch):
     import test_1484_create_agent_characterization as h
     crud, ctx = h._load_crud(monkeypatch)
-    from _offline_network import stub_github_reads
+    from unit._offline_network import stub_github_reads
     stub_github_reads(monkeypatch, crud)
     try:
         yield crud, ctx

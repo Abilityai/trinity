@@ -80,7 +80,7 @@ def _github_create(crud, monkeypatch, template, *, reason=None, **config_kw):
     )
     monkeypatch.setattr(crud, "_apply_fork_to_own", _passthrough_fork)
     monkeypatch.setattr(crud, "_validate_github_access", _ok)
-    from _offline_network import stub_github_reads
+    from unit._offline_network import stub_github_reads
     stub_github_reads(monkeypatch, crud, ref_probe=True)
     monkeypatch.setattr(crud, "_reserve_git_instance", _instance)
     monkeypatch.setattr(
@@ -271,7 +271,7 @@ def test_a_bad_github_runtime_is_refused_before_anything_is_reserved(
     monkeypatch.setattr(crud.template_source_policy, "enforce", AsyncMock())
     monkeypatch.setattr(crud, "_guard_leftover_workspace_volume", AsyncMock())
     monkeypatch.setattr(crud, "_validate_github_access", AsyncMock())
-    from _offline_network import stub_github_reads
+    from unit._offline_network import stub_github_reads
     stub_github_reads(monkeypatch, crud, ref_probe=True)
     monkeypatch.setattr(
         crud, "_resolve_github_repo_and_pat",

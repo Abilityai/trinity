@@ -345,7 +345,7 @@ def _load_crud(monkeypatch, docker_available=True):
 @pytest.fixture
 def crud_env(monkeypatch):
     crud, ctx = _load_crud(monkeypatch, docker_available=True)
-    from _offline_network import stub_github_reads
+    from unit._offline_network import stub_github_reads
     stub_github_reads(monkeypatch, crud)
     try:
         yield crud, ctx
@@ -358,7 +358,7 @@ def crud_env(monkeypatch):
 @pytest.fixture
 def crud_env_no_docker(monkeypatch):
     crud, ctx = _load_crud(monkeypatch, docker_available=False)
-    from _offline_network import stub_github_reads
+    from unit._offline_network import stub_github_reads
     stub_github_reads(monkeypatch, crud)
     try:
         yield crud, ctx

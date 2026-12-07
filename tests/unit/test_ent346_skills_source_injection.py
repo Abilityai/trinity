@@ -320,5 +320,5 @@ def test_the_alarm_never_blocks_a_sync(monkeypatch):
 def _github_resolves_without_dns(monkeypatch):
     """#4971: the skills-URL check resolves github.com to refuse an internal
     address. The answer comes from here, never from DNS."""
-    from _offline_network import github_resolves_public
+    from unit._offline_network import github_resolves_public
     github_resolves_public(monkeypatch)

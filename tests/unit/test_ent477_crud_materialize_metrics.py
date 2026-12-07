@@ -183,7 +183,7 @@ def _stub_github_resolution(monkeypatch):
         lambda *a, **k: (None, "owner/repo", "pat-per-user", "per_user"))
     monkeypatch.setattr(crud, "_apply_fork_to_own", _passthrough_fork)
     monkeypatch.setattr(crud, "_validate_github_access", _ok)
-    from _offline_network import stub_github_reads
+    from unit._offline_network import stub_github_reads
     stub_github_reads(monkeypatch, crud)
     monkeypatch.setattr(crud, "_reserve_git_instance", _instance)
     monkeypatch.setattr(
