@@ -5,7 +5,8 @@ shared with, and its body goes to ``~/.trinity/brain-orb/search`` — a script t
 agent's own repository ships and Trinity has never read. So the body is input
 from the least-trusted caller the route admits, handed to code of unknown
 quality. This module is the platform's side of that hand-off: the hook receives
-a small, flat JSON object whose text is plain search text and nothing else.
+``{"query": <plain search text>}`` and, when the caller gave one, a small whole
+``limit`` — nothing else the caller sent.
 
 Pure (no I/O, no imports from the app) so the policy is testable on its own.
 """
@@ -16,10 +17,6 @@ from typing import Any, Dict
 
 #: A search query is a phrase, not a document.
 MAX_QUERY_CHARS = 512
-#: Any other text field a hook reads (a mode name, a note id) is shorter still.
-MAX_FIELD_CHARS = 256
-MAX_FIELDS = 16
-MAX_KEY_CHARS = 64
 LIMIT_RANGE = (1, 50)
 
 #: Characters that end or escape a quoted string in a shell, Python or
@@ -70,10 +67,11 @@ def _limit(value: Any) -> int:
 def normalise_tool_request(body: bytes) -> bytes:
     """The request body the hook is sent, rebuilt from scratch.
 
-    Only a JSON object with a text `query` (not empty once cleaned) is a search request. Every other
-    top-level text field is cleaned the same way; numbers, booleans and null
-    pass; nested values are dropped, because nothing can be said about what a
-    hook does with them. Raises `InvalidToolRequest` otherwise."""
+    Only a JSON object with a text `query` (not empty once cleaned) is a search
+    request. The hook is sent that query and, when the caller gave a `limit`,
+    a whole number inside `LIMIT_RANGE`. Every other field is dropped: a search
+    needs nothing else, and nothing can be said about what a hook does with a
+    field the platform does not know. Raises `InvalidToolRequest` otherwise."""
     try:
         payload = json.loads(body) if body else None
     except (ValueError, UnicodeDecodeError, RecursionError):  # RecursionError: nested too deep
@@ -87,17 +85,6 @@ def normalise_tool_request(body: bytes) -> bytes:
     clean: Dict[str, Any] = {"query": plain_text(query, max_chars=MAX_QUERY_CHARS)}
     if not clean["query"]:
         raise InvalidToolRequest('The search request needs a text "query".')
-    for key, value in payload.items():
-        if key == "query" or len(clean) >= MAX_FIELDS:
-            continue
-        if not isinstance(key, str) or not key.isidentifier() or len(key) > MAX_KEY_CHARS:
-            continue
-        if key == "limit":
-            clean[key] = _limit(value)
-        elif isinstance(value, str):
-            clean[key] = plain_text(value, max_chars=MAX_FIELD_CHARS)
-        elif value is None or isinstance(value, bool):
-            clean[key] = value
-        elif isinstance(value, (int, float)) and value == value and abs(value) != float("inf"):
-            clean[key] = value
+    if "limit" in payload:
+        clean["limit"] = _limit(payload["limit"])
     return json.dumps(clean, ensure_ascii=False).encode("utf-8")

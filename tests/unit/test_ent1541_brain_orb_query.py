@@ -62,13 +62,12 @@ def test_no_quote_escape_or_control_character_survives(ch):
 
 
 def test_the_caps_are_the_documented_ones():
-    assert (q.MAX_QUERY_CHARS, q.MAX_FIELD_CHARS, q.MAX_FIELDS, q.LIMIT_RANGE) == (512, 256, 16, (1, 50))
+    assert (q.MAX_QUERY_CHARS, q.LIMIT_RANGE) == (512, (1, 50))
 
 
 def test_text_is_cut_at_the_cap():
     assert len(q.plain_text("x" * 5000, max_chars=q.MAX_QUERY_CHARS)) == q.MAX_QUERY_CHARS
     assert _sent({"query": "y" * 5000})["query"] == "y" * q.MAX_QUERY_CHARS
-    assert len(_sent({"query": "x", "mode": "m" * 5000})["mode"]) == q.MAX_FIELD_CHARS
 
 
 # --- the request shape ------------------------------------------------------
@@ -105,15 +104,17 @@ def test_deeply_nested_bodies_under_the_size_cap_are_refused(body):
         q.normalise_tool_request(body)
 
 
-def test_other_text_fields_get_the_same_treatment():
-    sent = _sent({"query": "x", "mode": "se'mantic", "note": "$(id)"})
-    assert sent == {"query": "x", "mode": "se’mantic", "note": "(id)"}
+@pytest.mark.parametrize("extra", [
+    {"mode": "semantic"}, {"note": "$(id)"}, {"scopes": ["a'b"]}, {"opts": {"k": "'"}}, {"bad key": "v"},
+    {"ok": True}, {"n": None}, {"f": 1.5}, {"cmd": "'; import os; '"}, {"QUERY": "x'"}, {"query ": "x'"},
+], ids=lambda e: next(iter(e)))
+def test_only_the_query_and_the_limit_reach_the_hook(extra):
+    assert _sent({"query": "x", **extra}) == {"query": "x"}
+    assert _sent({"query": "x", "limit": 7, **extra}) == {"query": "x", "limit": 7}
 
 
-def test_nested_values_and_odd_keys_are_dropped():
-    sent = _sent({"query": "x", "scopes": ["a'b"], "opts": {"k": "'"}, "bad key": "v", "a-b": "v",
-                  "k" * 100: "v", "ok": True, "n": None, "f": 1.5})
-    assert sent == {"query": "x", "ok": True, "n": None, "f": 1.5}
+def test_no_limit_is_sent_when_the_caller_gave_none():
+    assert _sent({"query": "x"}) == {"query": "x"}
 
 
 @pytest.mark.parametrize("given,sent", [(5, 5), (0, 1), (-3, 1), (10**9, 50), ("7", 7), ("x'", 5),
@@ -140,14 +141,9 @@ def test_a_value_nested_deep_under_another_key_is_dropped_or_refused_never_an_er
         pass  # a parser that gives up on the depth: refused, which is as good
 
 
-def test_non_finite_numbers_are_dropped():
-    out = json.loads(q.normalise_tool_request(b'{"query": "x", "a": NaN, "b": Infinity, "c": 3}'))
-    assert out == {"query": "x", "c": 3}
-
-
-def test_the_field_count_is_bounded():
-    sent = _sent({"query": "x", **{f"k{i}": i for i in range(100)}})
-    assert len(sent) == q.MAX_FIELDS and sent["query"] == "x"
+def test_many_extra_fields_are_all_dropped():
+    assert _sent({"query": "x", **{f"k{i}": i for i in range(100)}}) == {"query": "x"}
+    assert json.loads(q.normalise_tool_request(b'{"query": "x", "a": NaN, "b": Infinity, "c": 3}')) == {"query": "x"}
 
 
 # --- proven against the quoting mistakes a hook can make ---------------------
@@ -232,7 +228,7 @@ URL = "/api/agents/kb/brain-orb/tool"
 
 
 def test_the_route_forwards_the_rebuilt_body_not_the_raw_one(route):
-    r = route.client.post(URL, json={"query": "x'); import os; ('", "limit": 10**6, "extra": {"a": "'"}})
+    r = route.client.post(URL, json={"query": "x'); import os; ('", "limit": 10**6, "extra": {"a": "'"}, "mode": "m'"})
     assert r.status_code == 200
     (call,) = route.sent.await_args_list
     assert call.args[:3] == ("kb", "POST", "/api/brain-orb/tool")
