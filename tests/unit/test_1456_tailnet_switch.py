@@ -419,6 +419,46 @@ def test_a_stray_shown_with_no_wait_running_writes_nothing(tmp_path, before):
     assert not (tmp_path / "data" / "tailnet-request" / "request").exists()
 
 
+def _cut_short(tmp_path, last: dict):
+    """A host that restarted inside a join: on the person's profile (`new`), home kept, the last answer a wait."""
+    ts = tmp_path / "ts"
+    ts.mkdir()
+    (ts / "profiles").write_text("ours ability.ai\nnew owner\n")
+    (ts / "current").write_text("new\n")
+    (tmp_path / "varlib").mkdir()
+    (tmp_path / "varlib" / "home-profile").write_text("ours\n")
+    st = tmp_path / "data" / "tailnet-state"
+    st.mkdir(parents=True)
+    (st / "state.json").write_text(json.dumps({"at": "2026-12-07T10:00:00Z", **last}))
+
+
+@needs_jq
+@pytest.mark.parametrize("last", [
+    {"state": "needs_https", "reason": "this tailnet does not allow HTTPS certificates", "expires_at": "2026-12-07T10:30:00Z"},
+    {"state": "waiting", "login_url": "https://login.tailscale.com/a/old", "expires_at": "2026-12-07T10:30:00Z"},
+])
+def test_a_join_after_a_restart_cut_a_wait_short_goes_home_first(tmp_path, last):
+    """A host restart during a wait leaves the host on the person's tailnet and the last answer a wait. Asking for
+    a new link then goes home first and starts over, never "already on another tailnet"."""
+    _cut_short(tmp_path, last)
+    proc, state, ts = _switch_run(tmp_path, "join")
+    assert proc.returncode == 0, proc.stderr
+    assert state["state"] == "joined", state
+    calls = (ts / "calls").read_text().splitlines()
+    home_at = calls.index("tailscale switch ours")
+    assert "tailscale logout" in calls[:home_at]
+    assert home_at < next(i for i, c in enumerate(calls) if c.startswith("tailscale login"))
+    assert "a wait cut short" in proc.stderr
+
+
+@needs_jq
+def test_a_join_while_away_and_joined_is_still_refused(tmp_path):
+    _cut_short(tmp_path, {"state": "joined", "tailnet": "owner"})
+    proc, state, ts = _switch_run(tmp_path, "join")
+    assert state["state"] == "error" and "leave first" in state["reason"]
+    assert (ts / "current").read_text().strip() == "new"
+
+
 def test_the_panel_reads_the_reasons_this_script_writes():
     """Source-text pin across two languages: the panel's words (src/frontend/src/utils/privateAccess.js,
     driven by privateAccess1420.mount.spec.js) depend on these exact reasons, and nothing else joins them."""

@@ -54,7 +54,8 @@
 #          while the link waits gives it TAILNET_LOGIN_WAIT_S from then, once; the `waiting` answer is
 #          written again with the new `expires_at` and the same `issued_at`, so the instance still knows
 #          that link as the one it handed out.
-#          A `shown` with no wait running (after a restart, or while the host settles) changes nothing.
+#          A `shown` with no wait running (after a restart, or while the host settles) changes nothing. A `join`
+#          whose last answer was a wait (`waiting`, `needs_https`) the host's restart cut short goes home first.
 #   leave  stop serving, log out of the owner's tailnet, switch back to the starting profile (`left`).
 #   check  write the `joined` answer again with what Tailscale says now (its key expiry, ent#1537);
 #          nothing changes on the host, and nothing is written off the owner's tailnet.
@@ -112,6 +113,10 @@ serving()         { tailscale serve status --json 2>/dev/null | jq -e '.TCP["443
 https_on()        { tailscale status --json 2>/dev/null | jq -e '((.Self.CapMap // {}) | has("https")) or ((.CertDomains // []) | length > 0)' >/dev/null 2>&1; }
 # Tailscale's printed refusal when HTTPS certificates are off, on its own wording only (never the bare word https).
 https_refusal()   { grep -qiE 'serve is not enabled on your tailnet|login\.tailscale\.com/f/serve|does not support getting TLS certs' "$1" 2>/dev/null; }
+# The host's last answer (in the current folder, tailnet-state) was a wait: a new run only starts once none runs, so
+# a `waiting` or `needs_https` left behind is a wait a host restart cut short (ent#1548).
+last_was_a_wait() { [ -f ./state.json ] && [ ! -L ./state.json ] \
+                        && jq -e '.state == "waiting" or .state == "needs_https"' ./state.json >/dev/null 2>&1; }
 iso_in()          { date -u -d "@$(( $(date +%s) + $1 ))" +%FT%TZ; }
 
 # What a tailscale command printed, as the owner may read it: control characters but newlines out,
@@ -138,6 +143,12 @@ join() {
         install -d -m 0700 "$(dirname "$HOME_FILE")"
         echo "$cur" > "$HOME_FILE"
         home="$cur"
+    elif [ "$cur" != "$home" ] && last_was_a_wait; then
+        # ent#1548: the host restarted inside a join (the link's wait or the HTTPS wait) and is still on the person's
+        # profile, not serving. Nothing waits any more, so asking for a new link goes home and starts over.
+        log "join: the last answer was a wait cut short ($(jq -r '.state // ""' ./state.json 2>/dev/null)); going home first"
+        go_home || { state error --arg reason "could not switch back to the starting tailnet"; return 1; }
+        cur="$(current_profile)"
     elif [ "$cur" != "$home" ]; then
         state error --arg reason "already on another tailnet: leave first"
         return 1
