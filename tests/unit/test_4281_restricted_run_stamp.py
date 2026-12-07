@@ -56,7 +56,7 @@ def world(monkeypatch):
 
 
 def schedule_by(world, who, **extra):
-    data = ScheduleCreate(name=f"brief-{uuid.uuid4().hex[:4]}", cron_expression="0 9 * * 1",
+    data = ScheduleCreate(name=f"brief-{uuid.uuid4().hex}", cron_expression="0 9 * * 1",
                           message="Weekly brief", timezone="UTC", **extra)
     return db.create_schedule(world.agent, getattr(world, who).username, data)
 
