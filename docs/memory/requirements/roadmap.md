@@ -285,15 +285,16 @@
   - `agent.ask.raised` — an agent's **own** ask was stored, over MCP (`ask_service.raise_ask` with `raised_by="agent"`) or the file channel (ingest). A quiet repeat (ent#1367) emits nothing. Payload `{request_id, type, priority, channel}`.
   - `agent.alert.raised` — `platform_alerts.observe` **created** a new row about the agent (an update in place or a snooze emits nothing). A row about a person (`rows.is_about_a_person`) is never emitted. Payload `{request_id, kind, priority}`.
   - `agent.notification.sent` — a notification was stored for the agent through `POST /api/notifications` by the agent's own key, or by monitoring (`MonitoringAlertService`). Payload `{notification_id, notification_type, priority, category}`, `category` kept only when it is a short token.
+  - `agent.alert.persisting` — the same open row as an `agent.alert.raised`, still pending and still being re-read, once it has been open for each further whole multiple of the ops setting `platform_alert_renotify_hours` (default 6, bounds 0–8760, `0` = off, Settings → Access). At most once per window, measured from the row's first reading; never for a row a person or the platform ended (a recurrence after that files a new row and `agent.alert.raised`). Payload `{request_id, kind, priority, seen_count, first_seen_at, last_seen_at}`.
 - **Identifiers and enums only.** No title, question or message text rides an event: the subscriber refetches through the access-controlled reads it already has (`get_operator_queue_item`, `list_operator_queue`), the same rule as the #918 broadcasts.
 - **Matching-subscription gated** (the 17.2a rule): no matching subscription ⇒ no `agent_events` row, no dispatch. **Fail-open**: an emit failure is logged and never affects the ask, alert or notification it reports.
 - **Wildcard source** `source_agent: "*"`:
-  - Accepted only for a system-emitted type (`agent.task.completed`, `agent.task.failed` and the three above); any other type is refused with 400, on create and on update.
+  - Accepted only for a system-emitted type (`agent.task.completed`, `agent.task.failed` and the attention types above); any other type is refused with 400, on create and on update.
   - Delivered for an event only when the subscriber holds the `agent_permissions` edge to **that event's** source, read per delivery (the ent#739 rule, fail-closed), and never for the subscriber's own events. It grants nothing new: it equals one subscription per permitted source, kept current as edges change.
   - No create-time edge check (there is no single source to check); the owner gate on the subscriber is unchanged.
 - **Attribution**: an ask or a notification the agent itself sent is vouched as agent-originated (ent#614); a platform alert or a monitoring notification is not.
 - **Loop safety**: the reserved namespaces above; every system-emitted delivery carries the #1578 recursion-break tag (so the woken turn's own terminal emits no `agent.task.*`); every delivery spends the per-pair hourly budget (#2973).
-- **Additive & inert**: no schema change (the wildcard is a value in the existing `source_agent` column), no new route, no UI change. MCP `subscribe_to_event` documents the types and the wildcard.
+- **Additive & inert**: no schema change (the wildcard is a value in the existing `source_agent` column), no new route; the only UI is the `platform_alert_renotify_hours` field in Settings → Access. MCP `subscribe_to_event` documents the types and the wildcard.
 - **GitHub Issue**: #4962
 
 ### 17.3 Event Handlers & Reactions

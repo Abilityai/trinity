@@ -54,7 +54,11 @@ TASK_FAILED_EVENT = "agent.task.failed"
 ASK_RAISED_EVENT = "agent.ask.raised"
 ALERT_RAISED_EVENT = "agent.alert.raised"
 NOTIFICATION_SENT_EVENT = "agent.notification.sent"
-ATTENTION_EVENT_TYPES = frozenset({ASK_RAISED_EVENT, ALERT_RAISED_EVENT, NOTIFICATION_SENT_EVENT})
+# An open platform alert that kept recurring past the admin's re-notify window
+# (`platform_alert_renotify_hours`); the same row as its `agent.alert.raised`.
+ALERT_PERSISTING_EVENT = "agent.alert.persisting"
+ATTENTION_EVENT_TYPES = frozenset({ASK_RAISED_EVENT, ALERT_RAISED_EVENT, ALERT_PERSISTING_EVENT,
+                                   NOTIFICATION_SENT_EVENT})
 RESERVED_EVENT_PREFIXES = (RESERVED_EVENT_PREFIX, "agent.ask.", "agent.alert.", "agent.notification.")
 # The types a wildcard-source subscription may name: the backend emits them, so
 # their source is always a real agent and never a value an emitter chose.

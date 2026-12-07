@@ -111,7 +111,9 @@ export function createEventTools(
         "cost, fan_out_id, loop_id}. You cannot self-subscribe to your own 'agent.task.*' events (self-wake loop). " +
         "ATTENTION EVENTS (#4962): the backend also emits 'agent.ask.raised' {request_id, type, priority, channel} when an " +
         "agent raises an ask, 'agent.alert.raised' {request_id, kind, priority} when the platform files an alert about an " +
-        "agent, and 'agent.notification.sent' {notification_id, notification_type, priority, category}. Payloads carry " +
+        "agent, 'agent.alert.persisting' {request_id, kind, priority, seen_count, first_seen_at, last_seen_at} when that " +
+        "alert is still open and still recurring after the admin's re-notify window (default 6h, again each window, " +
+        "until acknowledged or cleared), and 'agent.notification.sent' {notification_id, notification_type, priority, category}. Payloads carry " +
         "identifiers only: read the row with get_operator_queue_item or list_operator_queue. For any system-emitted type " +
         "you may set source_agent to '*' to hear every agent you hold a permission to (checked per event, never your own).",
       parameters: z.object({

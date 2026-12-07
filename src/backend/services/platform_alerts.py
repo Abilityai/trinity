@@ -56,6 +56,10 @@ NET_LIFETIME_DAYS = 30
 DEFAULT_SNOOZE_DAYS = 7
 SNOOZE_ENV = "OPERATOR_PLATFORM_ALERT_SNOOZE_DAYS"
 
+# #4962: the ops setting for re-announcing an open alert that keeps recurring.
+RENOTIFY_SETTING = "platform_alert_renotify_hours"
+DEFAULT_RENOTIFY_HOURS = 6
+
 
 def _positive_int_env(name: str, default: int) -> int:
     raw = os.getenv(name)
@@ -721,6 +725,79 @@ def _emit_alert_raised(agent_name: str, kind: str, priority: str, row: Mapping) 
                        exc_info=True)
 
 
+def renotify_after() -> Optional[timedelta]:
+    """#4962: the re-notify window, or None when the admin turned it off (`0`).
+
+    An unreadable setting falls back to the default rather than to off: a
+    typo must not silence every subscriber.
+    """
+    try:
+        from services.settings_service import settings_service
+        hours = int(settings_service.get_ops_setting(RENOTIFY_SETTING, int))
+    except Exception:  # noqa: BLE001 — a setting read must never break an alert
+        hours = DEFAULT_RENOTIFY_HOURS
+    return timedelta(hours=hours) if hours > 0 else None
+
+
+def persisting_due(first_seen_at: Any, previous_seen_at: Any, seen_at: Any,
+                   window: Optional[timedelta]) -> bool:
+    """#4962: did the reading at `seen_at` cross a re-notify boundary?
+
+    Boundaries sit at every whole multiple of `window` after the row's first
+    reading. A reading is due when it lands in a later window than the reading
+    before it, so an open alert is announced again at most once per window,
+    and only while it is still being read. A pure function of timestamps the
+    locked touch already holds (`db.create_platform_operator_queue_item`), so
+    two workers' readings, serialized by that lock, can never both cross the
+    same boundary. Off (`window` None or not positive) or any unreadable
+    timestamp: never due. A row with no previous reading counts from its first.
+    """
+    if window is None or window <= timedelta(0):
+        return False
+    first = _parse_iso(first_seen_at)
+    now = _parse_iso(seen_at)
+    if first is None or now is None:
+        return False
+    prev = _parse_iso(previous_seen_at) or first
+    current_window = (now - first) // window
+    return current_window >= 1 and current_window > (prev - first) // window
+
+
+def _emit_alert_persisting(agent_name: str, kind: str, out: Mapping) -> None:
+    """#4962: an OPEN alert that kept recurring past the re-notify window is
+    announced again as `agent.alert.persisting`. Never raises.
+
+    Only an in-place update of a pending row reaches here (a row a person or
+    the platform ended is never touched again, so the re-announce stops when
+    the alert is acknowledged or cleared), never a row about a person, and
+    identifiers, enums, counts and timestamps only.
+    """
+    try:
+        row = out.get("row") or {}
+        if row.get("status", "pending") != "pending":
+            return
+        if not persisting_due(row.get("created_at"), out.get("previous_last_seen_at"),
+                              row.get("last_seen_at"), renotify_after()):
+            return
+        from services import event_dispatch_service
+        from services.operator_queue_service import rows as oq_rows
+
+        request_id = row.get("request_id") or row.get("id")
+        if not request_id or oq_rows.is_about_a_person({"request_id": request_id}):
+            return
+        context = row.get("context") if isinstance(row.get("context"), Mapping) else {}
+        seen = context.get("seen_count")
+        event_dispatch_service.spawn_attention_event(
+            agent_name, event_dispatch_service.ALERT_PERSISTING_EVENT,
+            {"request_id": request_id, "kind": kind, "priority": row.get("priority"),
+             "seen_count": seen if isinstance(seen, int) else None,
+             "first_seen_at": row.get("created_at"), "last_seen_at": row.get("last_seen_at")},
+            agent_originated=False)
+    except Exception:  # noqa: BLE001 — an alert must never break its emitter
+        logger.warning("[platform-alerts] persisting event for %s/%s not spawned", agent_name, kind,
+                       exc_info=True)
+
+
 async def _broadcast_sync(agent_name: str) -> None:
     """Thin trigger (#918: identifiers only); listeners refetch the access-controlled list.
 
@@ -812,6 +889,8 @@ def observe(
             _spawn(lambda: _broadcast_sync(agent_name), agent_name=agent_name, kind=kind)
         if out["outcome"] == OBSERVED_CREATED:
             _emit_alert_raised(agent_name, kind, priority, out.get("row") or item)
+        elif out["outcome"] == OBSERVED_UPDATED:
+            _emit_alert_persisting(agent_name, kind, out)
         return out["outcome"]
     except Exception:  # noqa: BLE001 — an alert must never break its emitter
         logger.error("[platform-alerts] observe failed for %s/%s", agent_name, kind, exc_info=True)

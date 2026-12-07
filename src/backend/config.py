@@ -889,6 +889,10 @@ OPS_SETTINGS_DEFAULTS = {
     # depth no longer bounds how many wakes follow one another; this does.
     # "0" (or less) is unlimited — the `metrics_daily_point_cap` convention.
     "caller_wake_max_per_hour": "120",
+    # #4962: hours an open platform alert must keep recurring before its
+    # subscribers hear about it again (`agent.alert.persisting`), and again
+    # after each further multiple. "0" turns the re-announce off.
+    "platform_alert_renotify_hours": "6",
 }
 
 
@@ -939,6 +943,8 @@ OPS_SETTINGS_VALIDATION = {
     "event_dispatch_max_fires_per_hour": ("int", 1, 10_000),
     # #4357: `0` means UNLIMITED here, so the floor is 0.
     "caller_wake_max_per_hour": ("int", 0, 10_000),
+    # #4962: `0` turns the re-announce off, so the floor is 0.
+    "platform_alert_renotify_hours": ("int", 0, 8760),
 }
 
 
