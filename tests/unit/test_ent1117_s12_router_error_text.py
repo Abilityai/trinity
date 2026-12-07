@@ -271,6 +271,7 @@ def test_git_initialize_500_scrubs_log(monkeypatch, caplog):
     body.repo_owner = "acme"
     body.repo_name = "repo"
     body.create_repo = False
+    body.github_pat = None
     caplog.set_level(logging.DEBUG)
     exc = _raise_http(
         mod.initialize_github_sync("agent-a", body, _request(), current_user=_admin())

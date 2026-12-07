@@ -3946,6 +3946,19 @@ class GitInitializeRequest(BaseModel):
     create_repo: bool = True  # Whether to create the repository if it doesn't exist
     private: bool = True  # Whether the new repository should be private
     description: Optional[str] = None  # Repository description
+    github_pat: Optional[SecretStr] = Field(
+        None,
+        description=(
+            "The agent's own GitHub token. Used for this initialization and stored "
+            "as the agent's per-agent token (#347), so no platform-wide token is "
+            "needed. Omit to use the token already configured for the agent."
+        ),
+    )
+
+    @field_validator("github_pat")
+    @classmethod
+    def _validate_pat(cls, v: Optional[SecretStr]) -> Optional[SecretStr]:
+        return _validate_pat_secret(v) if v is not None else None
 
 
 class GitHubPATRequest(BaseModel):
