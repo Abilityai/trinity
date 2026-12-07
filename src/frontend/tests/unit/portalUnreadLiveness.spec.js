@@ -70,7 +70,8 @@ describe('ent#557 — the tab marker is wired to the same number the rows show',
 
   it('the router routes its title THROUGH the module, never writing it directly', () => {
     // Two direct writers would erase each other's half.
-    expect(ROUTER).toMatch(/setBaseTitle\(label \? /)
+    // BRANDING-001: the label is rendered by routeTitle (brand-aware).
+    expect(ROUTER).toMatch(/setBaseTitle\(routeTitle\(label, /)
     expect(ROUTER).not.toMatch(/document\.title\s*=/)
   })
 })

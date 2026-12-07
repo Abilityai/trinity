@@ -18,15 +18,30 @@
              middle of the bar (Connected landing on top of Enterprise PRO). -->
         <div class="flex min-w-0 flex-1">
           <router-link to="/" class="flex-shrink-0 flex items-center hover:opacity-80 transition-opacity" :class="{ 'md:hidden': brandDocked }">
-            <img src="../assets/trinity-logo.svg" alt="Trinity Logo" class="h-8 w-8 mr-2 dark:hidden" />
-            <img src="../assets/trinity-logo-white.svg" alt="Trinity Logo" class="h-8 w-8 mr-2 hidden dark:block" />
+            <!-- BRANDING-001: the instance's logos when configured (a wide
+                 wordmark keeps its aspect ratio, capped), else the stock marks.
+                 Size classes sit on mutually exclusive arms (#2662). -->
+            <img
+              :src="branding.logoLightUrl || stockLogo"
+              :alt="logoAlt"
+              class="mr-2 dark:hidden"
+              :class="branding.logoLightUrl ? 'h-8 w-auto max-w-[8rem] object-contain' : 'h-8 w-8'"
+              data-testid="nav-logo-light"
+            />
+            <img
+              :src="branding.logoDarkUrl || stockLogoWhite"
+              :alt="logoAlt"
+              class="mr-2 hidden dark:block"
+              :class="branding.logoDarkUrl ? 'h-8 w-auto max-w-[8rem] object-contain' : 'h-8 w-8'"
+              data-testid="nav-logo-dark"
+            />
             <!-- NAV-SUBTITLE-001: the title colour sits on this column so the
                  admin-set subtitle inherits it and only fades (opacity), in
                  normal flow under the name. Interpolated text, never v-html;
                  absent when empty, so the bar is unchanged by default. Name +
                  subtitle measure ~41px, inside the 64px bar. -->
             <div class="flex flex-col text-gray-900 dark:text-white" data-testid="nav-brand">
-              <h1 class="text-xl font-bold">Trinity</h1>
+              <h1 class="text-xl font-bold">{{ branding.productName }}</h1>
               <span
                 v-if="authStore.navSubtitle"
                 class="block mt-0.5 text-[11px] font-medium leading-none tracking-[0.02em] whitespace-nowrap opacity-50 forced-colors:opacity-100"
@@ -445,9 +460,15 @@ import { buildNavLinks, moreLabel } from '../utils/navLinks'
 import { isWorkspaceOnlyRole } from '../utils/workspaceOnly'
 import { computeInlineCount } from '../utils/overflowFit'
 import PrivateAccessMark from './privateAccess/PrivateAccessMark.vue'
+import { useBrandingStore } from '../stores/branding'
+import stockLogo from '../assets/trinity-logo.svg'
+import stockLogoWhite from '../assets/trinity-logo-white.svg'
 
 const router = useRouter()
 const authStore = useAuthStore()
+// BRANDING-001: name and logos; stock values when nothing is configured.
+const branding = useBrandingStore()
+const logoAlt = computed(() => (branding.logoLightUrl ? `${branding.productName} logo` : 'Trinity Logo'))
 const themeStore = useThemeStore()
 const notificationsStore = useNotificationsStore()
 const operatorQueueStore = useOperatorQueueStore()

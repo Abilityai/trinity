@@ -1258,6 +1258,8 @@ OWN_AUTH: Dict[str, Tuple[str, str]] = {
     "routers/avatar.py::get_avatar_emotion": ("GET /api/agents/{agent_name}/avatar/emotion/{emotion}", "unauthenticated by design (public asset)"),
     "routers/avatar.py::get_avatar_emotions": ("GET /api/agents/{agent_name}/avatar/emotions", "unauthenticated by design (public asset)"),
     "routers/avatar.py::get_avatar_reference": ("GET /api/agents/{agent_name}/avatar/reference", "unauthenticated by design (public asset)"),
+    "routers/branding.py::get_branding": ("GET /api/branding", "unauthenticated by design (the sign-in page renders the instance branding, BRANDING-001)"),
+    "routers/branding.py::get_branding_asset": ("GET /api/branding/assets/{slot}", "unauthenticated by design (public logo/favicon asset, BRANDING-001)"),
 }
 
 # Check lives in services/. key -> ("METHOD /full/path", service function, behavioural test id)

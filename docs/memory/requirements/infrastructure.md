@@ -1077,3 +1077,77 @@
   input too) that saves through the dedicated route and updates the bar live.
 - **Out of scope**: a logo upload, a renamed product name, colour theming,
   per-user subtitles.
+
+## Instance Branding — Name, Logos, Favicon, Accent (BRANDING-001)
+
+- **Status**: 🚧 In Progress
+- **Description**: An operator running Trinity for their own organisation (or
+  for a client) wants the instance to carry that organisation's name, logo,
+  favicon and accent colour, without rebuilding images, patching build
+  artifacts or injecting CSS through a reverse proxy. This extends
+  NAV-SUBTITLE-001 (which stays as is) from one co-branding line to a full,
+  supported branding layer. With nothing configured, the UI is the stock
+  Trinity UI: same name, same marks, same computed colours.
+- **Fields** (all optional; empty = unset):
+  - `product_name` — plain text, ≤ 40 chars (same single-line rules as the
+    navbar subtitle). Replaces "Trinity" in the top bar, the sign-in page, the
+    public chat header, the Workspace brand corner ("<name> Workspace"), the
+    browser tab title and verification emails.
+  - `short_name` — plain text, ≤ 16 chars. Used in browser tab titles; falls
+    back to `product_name`.
+  - `tagline` — plain text, ≤ 120 chars, shown under the name on the sign-in page.
+  - `support_url` — an absolute `https://` URL (≤ 512 chars, no credentials),
+    shown as a "Get help" link on the sign-in page.
+  - `footer_text` — plain text, ≤ 120 chars, shown at the foot of the sign-in page.
+  - `accent_color` — `#rrggbb`. Drives the `action-primary` token family
+    (buttons, links, focus rings) in both themes.
+- **Assets**: `logo_light` (used on light grounds), `logo_dark` (used on dark
+  grounds; falls back to `logo_light` — never to the stock mark, so two brands
+  are never mixed) and `favicon`. Accepted types: PNG, WebP, JPEG, ICO
+  (favicon only) and SVG; at most 512 KiB and 4096 px a side. Raster files are
+  decoded and verified (the declared type must match the bytes). **SVG is
+  validated against an allowlist and refused, not rewritten**, when it has a
+  DOCTYPE/entity, a processing instruction, a non-allowlisted element
+  (`script`, `foreignObject`, `image`, `a`, `style`, animation elements, …),
+  an event-handler attribute, an `href` that is not a same-document `#`
+  fragment, or a `url(...)` that is not `url(#...)`.
+- **Accent handling (accessibility)**: the chosen colour is not used verbatim.
+  Trinity derives an 11-step scale (50…950) with the chosen hue and saturation
+  whose **relative luminance matches the stock palette step for step**. WCAG
+  contrast depends only on luminance, so every text/ground pairing the design
+  system already checks keeps its stock ratio (± rounding). The API reports
+  which step is closest to the chosen colour. Limit: a very light or very
+  saturated pick will look darker at 600 than the swatch, by design.
+- **Configuration sources**, per field, first usable wins: (1) the admin
+  setting (Settings UI / API), (2) a declarative branding directory named by
+  `TRINITY_BRANDING_DIR` on the backend container, holding `branding.json`
+  (the same field names; asset fields name a file in that directory), (3) the
+  stock default. Every tier is re-validated on read; an invalid value is
+  skipped with a warning and never fails a request or the boot.
+- **Write path** (admin-only through `require_admin`, which refuses agent
+  principals; audited): `GET/PUT /api/settings/branding` (text fields + accent;
+  PUT replaces all text fields, an empty value clears one),
+  `PUT /api/settings/branding/assets/{slot}` (multipart upload) and
+  `DELETE /api/settings/branding/assets/{slot}`. The generic
+  `PUT /api/settings/{key}` refuses the branding keys. Not exposed over MCP
+  (a grant surface, human-only).
+- **Read path** (unauthenticated, because the sign-in page renders it):
+  `GET /api/branding` (resolved values, the derived accent scale, and asset
+  URLs carrying a content hash) and `GET /api/branding/assets/{slot}` (the
+  bytes, `X-Content-Type-Options: nosniff`, a sandboxing CSP, an ETag). Asset
+  URLs carry no file extension, so the frontend nginx static-file location never
+  intercepts them.
+- **Storage**: the text fields are one `system_settings` row (`branding`);
+  uploaded images are files under `/data/branding/` (the persistent data
+  volume), and a file's presence is the setting (no metadata row; the
+  `branding_assets` key stays reserved and the generic catch-all refuses it).
+  No schema change.
+- **Frontend**: the `action-primary` token family reads CSS variables whose
+  fallbacks are the stock values, so an unset accent computes to the same
+  colours. A `branding` store loads `/api/branding` at start-up, sets the
+  variables, swaps the favicon and feeds the name and logos to the surfaces
+  above. **Settings → General → Branding** edits every field, previews the
+  accent in both themes and uploads/removes the assets.
+- **Out of scope**: arbitrary CSS or JS, fonts, per-user or per-agent
+  branding, the installable mobile admin manifest (static file), and the
+  first-run setup page (it renders before any admin exists).

@@ -1,5 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { setBaseTitle } from '@/utils/tabTitle'
+import { getBrandName, onBrandNameChange } from '@/utils/brandName'
+import { routeTitle } from '@/utils/routeTitle'
 import axios from 'axios'
 import { useAuthStore } from '../stores/auth'
 import { isWorkspaceOnlyRole, landingAfterSignIn, operatorRouteRedirect } from '../utils/workspaceOnly'
@@ -518,17 +520,22 @@ router.beforeEach(async (to, from) => {
 // including the final destination of a redirect — so SPA nav updates the tab
 // title with no reload. Routes without a title (redirects, catch-all) fall back
 // to the branded default that index.html ships as the pre-hydration title.
-const BASE_TITLE = 'Trinity'
+// BRANDING-001: the product name is the instance's short name ("Trinity"
+// unbranded). The branding read can land after the first navigation, so the
+// last label is kept and re-rendered when the name changes.
+let lastLabel = null
+onBrandNameChange(() => { if (lastLabel !== null) setBaseTitle(routeTitle(lastLabel, getBrandName())) })
 router.afterEach((to) => {
   const raw = to.meta?.title
   const label = typeof raw === 'function' ? raw(to) : raw
+  lastLabel = label || ''
   // ent#557: routed THROUGH `setBaseTitle` rather than assigned here. The
   // Workspace's unread count is a prefix on this string and changes on its own
   // schedule, so with two direct writers the last one to fire would erase the
   // other's half — a navigation would drop the count, a count update would drop
   // the label. `utils/tabTitle.js` holds both halves and renders the whole
   // string; this line still owns what the LABEL says.
-  setBaseTitle(label ? `${BASE_TITLE} — ${label}` : `${BASE_TITLE} — Agent Orchestration`)
+  setBaseTitle(routeTitle(label, getBrandName()))
 })
 
 export function getSetupClaimRequired() {

@@ -2,9 +2,18 @@
   <div class="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900">
     <div class="max-w-md w-full space-y-8">
       <div>
-        <h2 class="mt-6 text-center text-3xl font-extrabold text-gray-900 dark:text-white">
-          Trinity
+        <!-- BRANDING-001: the instance's logo above its name, and its tagline;
+             none of it renders on an unbranded instance. -->
+        <div v-if="branding.logoLightUrl" class="flex justify-center" data-testid="login-brand-logo">
+          <img :src="branding.logoLightUrl" :alt="`${branding.productName} logo`" class="h-12 w-auto max-w-[16rem] object-contain dark:hidden" />
+          <img :src="branding.logoDarkUrl || branding.logoLightUrl" :alt="`${branding.productName} logo`" class="h-12 w-auto max-w-[16rem] object-contain hidden dark:block" />
+        </div>
+        <h2 class="mt-6 text-center text-3xl font-extrabold text-gray-900 dark:text-white" data-testid="login-brand-name">
+          {{ branding.productName }}
         </h2>
+        <p v-if="branding.tagline" :class="[HELP_CLASS, 'mt-1 text-center']" data-testid="login-tagline">
+          {{ branding.tagline }}
+        </p>
         <p class="mt-2 text-center text-sm text-gray-600 dark:text-gray-400">
           Sign in to manage your agents
         </p>
@@ -332,6 +341,21 @@
           >Sign in to the Workspace</a>
         </p>
       </div>
+
+      <!-- BRANDING-001: the instance's help link and footer line, below every
+           sign-in state so the card keeps one footprint. Absent when unset. -->
+      <div v-if="branding.supportUrl || branding.footerText" :class="[HELP_CLASS, 'space-y-1 text-center']">
+        <p v-if="branding.supportUrl">
+          <a
+            :href="branding.supportUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="login-support"
+            class="font-medium text-action-primary-600 dark:text-action-primary-400 hover:underline"
+          >Get help</a>
+        </p>
+        <p v-if="branding.footerText" data-testid="login-footer">{{ branding.footerText }}</p>
+      </div>
     </div>
   </div>
 </template>
@@ -340,6 +364,7 @@
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
+import { useBrandingStore } from '../stores/branding'
 import { landingAfterSignIn } from '../utils/workspaceOnly'
 import { HELP_CLASS } from '../components/base/fieldClasses'
 import QrCode from '../components/QrCode.vue'
@@ -352,6 +377,7 @@ import {
 const router = useRouter()
 const route = useRoute()
 const authStore = useAuthStore()
+const branding = useBrandingStore()  // BRANDING-001
 
 // #3406 — back to the page that sent the person here (a shared canvas's own
 // "Sign in" carries `?redirect=`), or the dashboard. SSO still lands on the

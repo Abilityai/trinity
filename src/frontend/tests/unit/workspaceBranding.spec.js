@@ -86,10 +86,12 @@ describe('ent#556 dark mode is correct', () => {
   it('follows NavBar rather than inventing a second pattern', () => {
     // The standard mark hides in dark; the white mark shows only in dark. A
     // dark logo on a dark ground is the one failure this must not have.
-    expect(BRAND).toMatch(/trinity-logo\.svg[\s\S]{0,240}?dark:hidden/)
-    expect(BRAND).toMatch(/trinity-logo-white\.svg[\s\S]{0,240}?hidden dark:block/)
-    expect(NAVBAR).toMatch(/trinity-logo\.svg[\s\S]{0,240}?dark:hidden/)
-    expect(NAVBAR).toMatch(/trinity-logo-white\.svg[\s\S]{0,240}?hidden dark:block/)
+    // BRANDING-001: the stock marks are imported (`stockLogo`/`stockLogoWhite`)
+    // so a configured logo can take their place; the swap is unchanged.
+    expect(BRAND).toMatch(/stockLogo\b[\s\S]{0,240}?dark:hidden/)
+    expect(BRAND).toMatch(/stockLogoWhite[\s\S]{0,240}?hidden dark:block/)
+    expect(NAVBAR).toMatch(/stockLogo\b[\s\S]{0,240}?dark:hidden/)
+    expect(NAVBAR).toMatch(/stockLogoWhite[\s\S]{0,240}?hidden dark:block/)
   })
 })
 
@@ -104,7 +106,8 @@ describe('ent#556 the mark is neither dead nor unlabelled', () => {
     // The images are decorative — the name is on the wrapper, so a screen
     // reader says the product ONCE, and still says it if the wordmark is
     // truncated away at a narrow sidebar width.
-    expect(BRAND).toContain(':aria-label="WORKSPACE_BRAND_NAME"')
+    // BRANDING-001: `brandName` is "<product> Workspace", WORKSPACE_BRAND_NAME unbranded.
+    expect(BRAND).toContain(':aria-label="brandName"')
     expect(BRAND).toContain('aria-hidden="true"')
     expect(BRAND).not.toContain('alt="Trinity"')
   })

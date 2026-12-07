@@ -19,3 +19,13 @@
  * call; one constant with one reader is what keeps that call cheap.
  */
 export const WORKSPACE_BRAND_NAME = 'Trinity Workspace'
+
+/**
+ * BRANDING-001 — the corner's name for an instance with its own product name:
+ * "<product> Workspace". The stock product name gives exactly
+ * `WORKSPACE_BRAND_NAME`, so an unbranded instance is unchanged.
+ */
+export function workspaceBrandName(productName) {
+  const name = typeof productName === 'string' ? productName.trim() : ''
+  return name ? `${name} Workspace` : WORKSPACE_BRAND_NAME
+}

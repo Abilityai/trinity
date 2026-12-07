@@ -220,6 +220,12 @@ _ADDED_SINCE_SPLIT = {
     # audited); the generic catch-all refuses the key. In `branding`, above
     # the catch-all (Invariant #4).
     ("/api/settings/nav-subtitle", ("PUT",), "set_nav_subtitle"),
+    # BRANDING-001 — name/texts/accent and the logo/favicon uploads (admin,
+    # audited); the generic catch-all refuses both keys. Also in `branding`.
+    ("/api/settings/branding", ("GET",), "get_branding_settings"),
+    ("/api/settings/branding", ("PUT",), "set_branding"),
+    ("/api/settings/branding/assets/{slot}", ("PUT",), "upload_branding_asset"),
+    ("/api/settings/branding/assets/{slot}", ("DELETE",), "delete_branding_asset"),
 }
 
 

@@ -5180,6 +5180,22 @@ class NavSubtitleUpdate(BaseModel):
     value: str = Field("", max_length=1000)
 
 
+class BrandingUpdate(BaseModel):
+    """Instance branding text fields + accent (BRANDING-001). The real rules
+    (caps, single-line text, https-only URL, #rrggbb) live in
+    `services.branding_service`, which names them in the 422; these bounds only
+    keep an absurd body off the validator. Unknown fields are refused (no CSS,
+    no script). An empty value clears that field."""
+    model_config = ConfigDict(extra="forbid")
+
+    product_name: str = Field("", max_length=1000)
+    short_name: str = Field("", max_length=1000)
+    tagline: str = Field("", max_length=1000)
+    support_url: str = Field("", max_length=2000)
+    footer_text: str = Field("", max_length=1000)
+    accent_color: str = Field("", max_length=100)
+
+
 class AutonomyDialUpdate(BaseModel):
     """The instance autonomy level (trinity-enterprise#641, P12).
 
