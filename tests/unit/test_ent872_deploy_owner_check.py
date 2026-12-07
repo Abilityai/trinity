@@ -56,7 +56,7 @@ def world(flow_stubs):
     flow_stubs.setattr(deploy_mod.db, "get_agents_by_owner",
                        lambda u: [n for n, o in owners.items() if o == u])
     flow_stubs.setattr(deploy_mod.db, "get_agent_owner",
-                       lambda n: {"owner_username": owners.get(n)})
+                       lambda n: {"owner_username": owners[n]} if n in owners else None)
     roles = {"alice": "creator", "bob": "creator", "admin": "admin"}
     flow_stubs.setattr(
         deploy_mod.db, "can_user_share_agent",

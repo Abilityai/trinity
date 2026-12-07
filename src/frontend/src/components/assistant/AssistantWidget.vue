@@ -1,7 +1,7 @@
 <template>
   <!-- A first visit: the assistant says hello beside its button, so nobody has to guess what the circle is -->
   <div
-    v-if="store.peek && !isOpen && !firstRun.overlayOpen"
+    v-if="store.peek && !store.off && !isOpen && !firstRun.overlayOpen"
     class="assistant-peek fixed z-50 bottom-24 left-4 md:bottom-auto md:top-[4.25rem] md:left-2 max-w-[250px] flex items-start gap-1 rounded-2xl rounded-bl-sm md:rounded-bl-2xl md:rounded-tl-sm bg-action-primary-600 text-white shadow-xl shadow-action-primary-600/30"
     data-testid="assistant-peek"
   >
@@ -140,6 +140,7 @@
         <p class="text-[12.5px] text-white/90 truncate" data-testid="assistant-plan">{{ store.planLine }}</p>
       </div>
       <button
+        v-if="!store.off"
         type="button"
         class="w-9 h-9 rounded-lg text-white/90 hover:text-white hover:bg-white/10 flex items-center justify-center disabled:opacity-45"
         aria-label="New conversation"
@@ -222,7 +223,7 @@
               <!-- Only the next step explains itself and offers a hand: one thing to do, not a wall of buttons. -->
               <template v-if="nextStep && i.key === nextStep.key">
                 <p v-if="i.description" class="text-[12.5px] opacity-80 mt-0.5">{{ i.description }}</p>
-                <BaseButton size="sm" class="mt-1.5" :disabled="store.sending" data-testid="assistant-setup-help" @click="helpWith(i)">Do this with me</BaseButton>
+                <BaseButton v-if="!store.off" size="sm" class="mt-1.5" :disabled="store.sending" data-testid="assistant-setup-help" @click="helpWith(i)">Do this with me</BaseButton>
               </template>
             </div>
           </li>
@@ -237,6 +238,13 @@
       </div>
     </section>
 
+    <!-- trinity-enterprise#1320: the instance has the assistant off. One line says
+         why, in the instance's words; nothing here sends anything. -->
+    <div v-if="store.off" class="flex-1 min-h-0 p-4 bg-gray-50 dark:bg-gray-900" data-testid="assistant-off">
+      <p class="text-sm text-gray-900 dark:text-gray-100" role="status">{{ store.off.message }}</p>
+    </div>
+
+    <template v-else>
     <!-- Two tabs: the assistant, and the documentation's Ask -->
     <div class="px-4 py-2 border-b border-gray-200 dark:border-gray-700 shrink-0">
       <BaseSegmented v-model="tab" :options="TABS" aria-label="What to talk to" />
@@ -662,6 +670,18 @@
         </div>
 
         <!-- Composer -->
+        <!-- trinity-enterprise#1463: a message that has not gone yet is on screen while it waits, never only in memory.
+             Before agreeing, the terms box below shows it instead. -->
+        <div
+          v-if="store.waiting && !needsAgreement"
+          class="mx-3 mb-1 mt-3 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-3 space-y-1.5 shrink-0"
+          aria-live="polite"
+          data-testid="assistant-held"
+        >
+          <p class="text-[12.5px] text-gray-900 dark:text-gray-100 line-clamp-3">You wrote: {{ store.waiting }}</p>
+          <p v-if="!store.sendError" class="text-[12px] text-gray-500 dark:text-gray-400">Waiting for Trinity to finish setting up. It is sent by itself.</p>
+          <BaseButton size="sm" variant="secondary" :disabled="store.sending" data-testid="assistant-held-send" @click="sendHeld">Send now</BaseButton>
+        </div>
         <!-- The status is being read again before the terms are offered (trinity-enterprise#1330) -->
         <p
           v-if="store.settling && !store.agreed"
@@ -738,6 +758,7 @@
         </form>
       </template>
     </template>
+    </template>
   </section>
   </Transition>
 </template>
@@ -760,6 +781,7 @@ import { maskAddress, useAssistantStore } from '../../stores/assistant'
 import { useOnboardingStore } from '../../stores/onboarding'
 import { useFirstRunStore } from '../../stores/firstRun'
 import { useNetworkStore } from '../../stores/network'
+import { useAuthStore } from '../../stores/auth'
 import { irreversibleTool, toolWords, webLink } from '../../utils/assistantCards'
 import { describePage } from '../../utils/assistantContext'
 import { starterGroups } from '../../utils/assistantStarters'
@@ -785,7 +807,7 @@ const OUTCOME = Object.freeze({
 })
 const CONFIRM = Object.freeze({ build: 'Build', upgrade: 'Continue', feedback: 'Send', 'use-claude': 'Yes, switch them', 'email-results': 'Email it to me', brain: 'Set it up' })
 const LOADING = Object.freeze({ build: 'Building…', feedback: 'Sending…', 'use-claude': 'Switching…', brain: 'Starting…' })
-const HEADING = Object.freeze({ build: 'Ready to build', tool: 'Cannot be undone', job: 'Being made', run: 'Running', feedback: 'For the Trinity team', credential: 'A credential, kept from the assistant', 'local-move': 'On your machine', brain: 'Came with this instance', 'private-access': 'Recommended' })
+const HEADING = Object.freeze({ build: 'Ready to build', tool: 'Cannot be undone', job: 'Being made', run: 'Running', feedback: 'For the Trinity team', credential: 'A credential, kept from the assistant', 'local-move': 'On your machine', brain: 'Came with this instance', 'private-access': 'Your own agent' })
 const SHOWN_STEPS = 4
 // ent#1390: which tool cards have their parameters open (closed by default).
 const detailsOpen = reactive({})
@@ -889,7 +911,8 @@ const firstSession = computed(() => isFirstSession(store.status, store.fleet, fi
 const prepared = ref(false)      // open() has read the fleet and which agents are examples
 const openingDecided = computed(() => prepared.value && Boolean(store.status) && !store.settling)
 function startTalking() {
-  if (!isOpen.value || !openingDecided.value || store.messages.length) return
+  // ent#1320: an assistant the instance has off says nothing of its own.
+  if (store.off || !isOpen.value || !openingDecided.value || store.messages.length) return
   if (!firstSession.value && store.status.profile_known) return
   store.welcome(opening())
   if (store.messages.length === 1 && store.messages[0].local) helloNamed = helloTeam()
@@ -940,6 +963,7 @@ function toggleSetup() {
 const nextStep = computed(() => setup.items.find((i) => !i.done) || null)
 // The assistant does the step with them, here, instead of sending them off to a page.
 function helpWith(step) {
+  if (store.off) return      // ent#1320: nothing is sent to an assistant that is off
   setupOpen.value = false
   tab.value = 'trinity'
   send(`Help me with this getting-started step: "${step.title}".`)
@@ -1033,7 +1057,7 @@ async function open({ quiet = false } = {}) {
   }
   // What the empty screen offers depends on the agents; reading them is local.
   setup.fetchChecklist(true)
-  const fleet = store.messages.length ? null : store.refreshFleet().catch(() => {})
+  const fleet = store.messages.length || store.off ? null : store.refreshFleet().catch(() => {})
   if (!store.status) await store.loadStatus()
   await Promise.all([fleet, firstRun.fetchState()])     // which agents are the install's examples: read once, kept
   // ent#1416: read again when the fleet already holds a core agent that read
@@ -1102,12 +1126,19 @@ const onWindowResize = () => setWidth(width.value)
 
 function send(text) {
   const message = String(text || '').trim()
-  if (!message || store.sending) return
+  if (!message || store.sending || store.off) return      // ent#1320: neither sent nor held while off
   draft.value = ''
   // Kept until they agree; one click sends it. While the status is still being read
   // again (trinity-enterprise#1330) it is held too: nobody has agreed yet.
   if (needsAgreement.value || (store.settling && !store.agreed)) return store.hold(message)
   store.send(message, route)
+}
+
+// trinity-enterprise#1463: the waiting message, sent by the person's own press.
+function sendHeld() {
+  const held = store.waiting
+  store.waiting = ''
+  send(held)
 }
 
 // A starter: sent as it stands, or put in the box for the person to finish.
@@ -1175,7 +1206,11 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKey)
   store.setOpen(false)
   store.stopSettling()
+  store.stopHeld()       // ent#1463: a held message's retry dies with the panel
 })
+
+// ent#1463: signed out, a held message is neither retried nor left for the next session.
+watch(() => useAuthStore().isAuthenticated, (on) => { if (!on) store.stopHeld() })
 
 // The re-read settled and the terms were already accepted: what was held goes now.
 watch(() => store.settling, (on, was) => {

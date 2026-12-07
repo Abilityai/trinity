@@ -667,7 +667,9 @@ and schedule key (reconciled / report-only / create-only / inert), pinned by a c
 - *A leftover workspace volume.* For a free, deployable name (Docker readable), the snapshot asks
   `crud.create_volume_refusal(name)`, the one function create's `_guard_leftover_workspace_volume`
   (#1667) raises its 409 from, so a volume refusal added there reaches both. A refusal → the
-  non-retryable blocker `member_<kind>` (today `member_workspace_volume_leftover`), whose detail is
+  non-retryable blocker `member_<kind>` (today `member_workspace_volume_leftover`, and since #4889
+  `member_data_volume_leftover` for a leftover `agent-<name>-public`/`-shared`, which create refuses
+  whatever the adopt flag and fails closed on), whose detail is
   create's 409 text (`crud.leftover_workspace_volume_detail`), so the dry run is `invalid` and the
   real run is `refused` (409) before any write or lock key. A probe error →
   `member_reads_unavailable` (503); create itself still proceeds on a probe error. A taken name, a

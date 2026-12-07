@@ -1,4 +1,4 @@
-# mcp: chat.ts (chat_with_agent → /chat, /task, /executions/{id}/report-back; get_chat_history → /chat/history) + connector.ts (run_playbook, ask → /chat); the session, activity, model, running-executions, terminate and stream routes are UI-only — no tool calls them
+# mcp: chat.ts (chat_with_agent → /chat, /task, /executions/{id}/report-back; get_chat_history → /chat/history) + connector.ts (run_playbook, ask → /chat); executions.ts (cancel_execution → /executions/{id}/terminate, ent#1480); the session, activity, model, running-executions and stream routes are UI-only — no tool calls them
 """
 Agent chat and activity routes for the Trinity backend.
 
@@ -15,6 +15,7 @@ from typing import NoReturn, Optional
 
 from models import User, ChatMessageRequest, ModelChangeRequest, ParallelTaskRequest, ReportBackRequest, TaskExecutionStatus
 from dependencies import check_requested_project  # ent#1105
+import dependencies  # ent#1480: agent_may_reach through the module object
 from services import execution_attribution  # ent#1105
 from dependencies import (
     assert_not_share_viewer,
@@ -1192,6 +1193,13 @@ async def terminate_agent_execution(
     # Fall back to using execution_id for DB update if task_execution_id not separately provided
     if not task_execution_id:
         task_execution_id = execution_id
+
+    # ent#1480: an agent key ends runs only where it may MANAGE — itself or an
+    # agent it spawned, never through a "may call" edge (ent#629's owner tier).
+    # `get_authorized_agent` admits the use tier; ending another agent's work is
+    # not a use. Uniform 404, the answer for an unknown id. A person is unchanged.
+    if not dependencies.agent_may_reach(current_user, name, manage=True):
+        raise HTTPException(status_code=404, detail="Execution not found in agent")
 
     # ent#875: below the owner tier a caller may end only a turn they started.
     # Both ids must be rows of THIS agent that are the caller's (the agent

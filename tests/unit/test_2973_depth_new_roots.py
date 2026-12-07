@@ -554,6 +554,7 @@ def test_2973_scheduler_retry_keeps_the_originals_depth():
     svc.db = MagicMock()
     svc.db.get_schedule.return_value = SimpleNamespace(enabled=True)
     svc.db.get_execution.return_value = SimpleNamespace(
+        status="pending_retry",  # ent#1480: the failed row is re-read at fire time
         triggered_by="schedule",
         source_user_id=None, source_user_email=None, source_agent_name=A,
         source_mcp_key_id=None, source_mcp_key_name=None, chain_depth=4,

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
  * trinity-enterprise#1420 — the assistant offers to make a self-serve instance
- * private, walks the person through it with a live line per step, and after
+ * private (since #1505 only when the person asks to connect their own agent), walks the person through it with a live line per step, and after
  * closing the instance carries a quiet mark; Settings reopens it.
  *
  * Mounted through the real AssistantWidget, PrivateAccessFlow, PrivateAccessMark
@@ -21,6 +21,7 @@ let leads        // status.leads_setup: a self-serve instance
 let record       // what GET /private-access answers (null → 502)
 let inUse
 let refuse       // path → { status, code, message } the next POST to it is refused with
+let turnCards    // the cards the gateway's next answer carries (ent#1505: it sends the private-access card)
 
 const RECORD = (state, extra = {}) => ({ available: true, state, work: null, invitation: null, proof: null,
   agent_access: state === 'closed', reason: null, updated_at: '2026-11-28T10:00:00+00:00', ...extra })
@@ -46,14 +47,15 @@ vi.mock('@/api', () => {
         record = { ...record, invitation: 'read' }
         return { invitation_url: INVITE }
       }
-      const next = { ask: 'asked', check: 'proven', close: 'closing', reopen: 'reopening' }[step]
-      record = RECORD(next, step === 'check' ? { invitation: 'read', proof: { method: 'tailnet_address', at: 't' } } : {})
+      const next = { ask: 'asked', check: 'proven', close: 'closing', reopen: 'reopening', 'stay-public': 'not_asked' }[step]
+      record = RECORD(next, { ...(record?.method ? { method: record.method } : {}),   // the gateway's answer keeps its method
+        ...(step === 'check' ? { invitation: 'read', proof: { method: 'tailnet_address', at: 't' } } : {}) })
       return record
     }
     if (url === '/api/onboarding/first-run') return { first_run: false, seeded_agents: [], own_agent_count: 1, brain_agent: null, core_agents: [] }
     if (url === '/api/onboarding/brain') return { agent: null, state: 'absent' }
     if (url === '/api/enterprise/assistant/turn' || url === '/api/enterprise/assistant/turn/continue') {
-      return { status: 'final', conversation_id: 'c1', text: 'Thanks.', cards: [], allowance: ALLOWANCE }
+      return { status: 'final', conversation_id: 'c1', text: 'Thanks.', cards: turnCards, allowance: ALLOWANCE }
     }
     if (url === `/api/enterprise/assistant/runs/${OWN}/exec-own-1`) return { status: 'success', ended: true, ok: true }
     if (url === '/api/agents') return [{ name: 'trinity-system', status: 'running', is_system: true }, { name: OWN, status: 'running' }]
@@ -94,12 +96,13 @@ beforeEach(() => {
   record = RECORD('not_asked')
   inUse = []
   refuse = {}
+  turnCards = []
 })
 afterEach(() => {
   vi.useRealTimers()
 })
 
-describe('the offer in the assistant (after the first result, once)', () => {
+describe('the offer in the assistant (when the person asks to connect their own agent, ent#1505)', () => {
   let wrapper
   let store
   const firstResult = async () => {
@@ -110,6 +113,12 @@ describe('the offer in the assistant (after the first result, once)', () => {
     const following = store.followRun('m-run', 'c-run', { path: '/' })
     await vi.runAllTimersAsync()
     await following
+    await flushPromises()
+  }
+  // The person asks; the gateway's answer carries the card (Abilityai/trinity-gateway, offer_private_access).
+  const asksForIt = async (cards = [{ action: 'private-access' }]) => {
+    turnCards = cards
+    await store.send('I want to connect my own agent to this instance', { path: '/' })
     await flushPromises()
   }
   const offerCards = () => wrapper.findAll('[data-testid="assistant-card"]').filter((c) => c.text().includes('Make this instance private'))
@@ -124,55 +133,103 @@ describe('the offer in the assistant (after the first result, once)', () => {
   })
   afterEach(() => wrapper.unmount())
 
-  it('comes after the first result, never before it, with what closing stops', async () => {
+  it('is never offered after the first result: nothing shown, the record not even read', async () => {
+    await firstResult()
     expect(offerCards()).toHaveLength(0)
     expect(reads()).toBe(0)
-    await firstResult()
+    expect(localStorage.getItem(PRIVATE_OFFER_KEY)).toBeNull()
+  })
+
+  it('a person who asks gets the card at once, with what closing stops and no "Recommended"', async () => {
+    await asksForIt()
     expect(offerCards()).toHaveLength(1)
     const card = offerCards()[0]
     expect(card.findAll('[data-testid="private-access-costs"] li')).toHaveLength(3)
     expect(card.text()).toContain('Slack, Telegram and WhatsApp')
+    expect(card.text()).toContain('your own agent')
+    expect(card.text()).not.toContain('Recommended')
+  })
+
+  it('a card that carries anything the model wrote is dropped', async () => {
+    await asksForIt([{ action: 'private-access', url: 'https://elsewhere.example' }])
+    expect(offerCards()).toHaveLength(0)
   })
 
   it('warns first when a chat connection, webhook or public link is in use', async () => {
     inUse = [{ kind: 'chat', count: 1 }, { kind: 'webhooks', count: 2 }]
-    await firstResult()
+    await asksForIt()
     expect(offerCards()[0].get('[data-testid="private-access-in-use"]').text())
       .toBe('In use here now: 1 chat connection and 2 webhooks. They stop working when the public door closes.')
   })
 
-  it('a no is kept, changes nothing, and is not offered again', async () => {
-    await firstResult()
+  it('a no is kept and changes nothing', async () => {
+    await asksForIt()
     await button(offerCards()[0], 'private-access-decline').trigger('click')
     await flushPromises()
     expect(localStorage.getItem(PRIVATE_OFFER_KEY)).toBe('declined')
     expect(calls.filter((c) => c.method === 'post' && c.url.startsWith(BASE))).toEqual([])
     expect(offerCards()[0].find('[data-testid="private-access"]').exists()).toBe(false)
-    store.messages = []
-    await store.offerPrivate()
-    expect(store.messages).toHaveLength(0)
   })
 
-  it('is not offered on an instance that is not self-serve, and nothing is asked', async () => {
-    leads = false
-    await store.loadStatus()
-    await firstResult()
-    expect(offerCards()).toHaveLength(0)
-    expect(reads()).toBe(0)
+  it('once the door is closed, the same card goes on to connecting their own agent', async () => {
+    await asksForIt()
+    record = RECORD('closed')
+    await usePrivateAccessStore().load()
+    await flushPromises()
+    expect(offerCards()[0].find('[data-testid="private-access-own-agent"]').exists()).toBe(true)
   })
 
+  // trinity-enterprise#1505 (validation of #4933): a card whose record cannot be shown says why and what to do.
+  it('on a host without the switch the card says why and what to do, never an empty card', async () => {
+    record = { ...RECORD('not_asked'), method: 'own_tailnet', available: false, switch: null, switch_missing: true }
+    await asksForIt()
+    const card = offerCards()[0]
+    const words = card.get('[data-testid="private-access-unavailable"]').text()
+    expect(words).toContain('not set up to join your own Tailscale network')
+    expect(words).toContain('Nothing changed')
+    expect(words).toContain('report a problem')
+    expect(card.find('[data-testid="private-access-ask"]').exists()).toBe(false)
+  })
+
+  it('where private access is not offered at all the card says so, never an empty card', async () => {
+    record = { available: false, state: null }
+    await asksForIt()
+    expect(offerCards()[0].get('[data-testid="private-access-unavailable"]').text())
+      .toContain('Private access is not offered on this instance right now')
+  })
+
+  // trinity-enterprise#1510: the line the page tells the assistant is shown to the person as a note (its first
+  // sentence). That sentence is for the person; the narration meant for the model never shows.
+  it('asking shows the person a short note, never the narration meant for the assistant', async () => {
+    await asksForIt()
+    await button(offerCards()[0], 'private-access-ask').trigger('click')
+    await vi.runAllTimersAsync()
+    await flushPromises()
+    const notes = wrapper.findAll('[data-testid="assistant-note"]').map((n) => n.text())
+    expect(notes).toContain('Asked: make this instance private.')
+    expect(notes.join(' ')).not.toContain('The person asked')
+    expect(notes.join(' ')).not.toContain('walks them through')
+  })
+
+  // trinity-enterprise#1510: on the own-tailnet method the person opens a sign-in link, not an invitation, and the
+  // assistant says what it is told.
   it.each([
-    ['the gateway has no private access', () => { record = { ...RECORD('not_asked'), available: false } }],
-    ['the gateway cannot be read', () => { record = null }],
-    ['it is already on its way', () => { record = RECORD('invited') }],
-  ])('is not offered when %s', async (_, setUp) => {
-    setUp()
-    await firstResult()
-    expect(offerCards()).toHaveLength(0)
+    ['own_tailnet', 'Tailscale sign-in link', 'invitation'],
+    [undefined, 'invitation', 'sign-in link'],
+  ])('the assistant is told what the person opens on the %s method', async (method, says, never) => {
+    record = { ...RECORD('not_asked'), ...(method ? { method } : {}) }
+    await asksForIt()
+    await button(offerCards()[0], 'private-access-ask').trigger('click')
+    await vi.runAllTimersAsync()
+    await flushPromises()
+    const told = calls.filter((c) => c.url.includes('/turn')).map((c) => c.body?.message || '').filter((m) => m.startsWith('Asked: make'))
+    expect(told).toHaveLength(1)
+    expect(told[0]).toContain(says)
+    expect(told[0]).not.toContain(never)
   })
 
   it('the invitation never enters the conversation or anything kept', async () => {
-    await firstResult()
+    await asksForIt()
     await button(offerCards()[0], 'private-access-ask').trigger('click')
     await flushPromises()
     record = RECORD('invited', { invitation: 'ready' })
@@ -324,6 +381,85 @@ describe('the steps, read from the record', () => {
   })
 })
 
+// trinity-enterprise#1505, ruled by trinity-pm (blocking): a person is never left stuck.
+describe('never stuck on the way (own tailnet)', () => {
+  const SAID = 'Serve is not enabled on your tailnet.\nTo enable, visit:\n\n         https://login.tailscale.com/f/serve?node=nAbC123'
+  const own = (state, sw, extra = {}) => RECORD(state, { method: 'own_tailnet', switch: sw, ...extra })
+  const flow = async () => {
+    const w = mount(PrivateAccessFlow, { attachTo: document.body })
+    await flushPromises()
+    return w
+  }
+
+  it('a tailnet without HTTPS certificates: what Tailscale said, the one setting, and a new link', async () => {
+    record = own('invited', { state: 'join_failed', reason: 'this tailnet does not allow HTTPS certificates', said: SAID,
+      fix: 'https_certificates', at: '2026-11-28T10:05:00Z' })
+    const w = await flow()
+    const step = w.get('[data-testid="private-access-step-invitation"]')
+    expect(step.attributes('data-status')).toBe('current')
+    expect(step.text()).toContain('turn on HTTPS Certificates')
+    expect(w.get('[data-testid="private-access-tailscale-said"] pre').text()).toContain('Serve is not enabled on your tailnet.')
+    expect(w.get('[data-testid="private-access-tailscale-said"] pre').text()).toContain('https://login.tailscale.com/f/serve?node=nAbC123')
+    expect(step.text()).not.toContain('preparing')
+    await button(w, 'private-access-ask-again').trigger('click')
+    await flushPromises()
+    expect(posted('ask')).toHaveLength(1)
+    w.unmount()
+  })
+
+  it('a failure from before the latest ask is not read as this one', async () => {
+    record = own('asked', { state: 'join_failed', reason: 'x', said: SAID, fix: 'https_certificates', at: '2026-11-28T09:00:00Z' })
+    const w = await flow()
+    expect(w.get('[data-testid="private-access-step-invitation"]').text()).toContain('preparing')
+    expect(w.find('[data-testid="private-access-tailscale-said"]').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('a sign-in link that stopped waiting offers a new one, never "preparing" for good', async () => {
+    record = own('invited', null)
+    const w = await flow()
+    const step = w.get('[data-testid="private-access-step-invitation"]')
+    expect(step.text()).not.toContain('preparing')
+    expect(button(w, 'private-access-ask-again').exists()).toBe(true)
+    w.unmount()
+  })
+
+  it.each([
+    ['asked', { state: 'waiting', url: null, expires_at: '2999-01-01T00:00:00Z' }],
+    ['invited', { state: 'join_failed', reason: 'the login link was not used in time', at: '2026-11-28T10:05:00Z' }],
+    ['proven', { state: 'joined', url: 'https://trinity-ss-test.tail0d519f.ts.net' }],
+  ])('going back to the public address works from %s', async (state, sw) => {
+    record = own(state, sw)
+    const w = await flow()
+    await button(w, 'private-access-stay-public-button').trigger('click')
+    await flushPromises()
+    expect(posted('stay-public')).toHaveLength(1)
+    expect(usePrivateAccessStore().record.state).toBe('not_asked')
+    w.unmount()
+  })
+
+  it('no way back once the door is closed (that is reopen), and none on the share method', async () => {
+    record = own('closed', { state: 'joined', url: 'https://trinity-ss-test.tail0d519f.ts.net' })
+    const w = await flow()
+    expect(w.find('[data-testid="private-access-stay-public"]').exists()).toBe(false)
+    w.unmount()
+    record = RECORD('invited', { invitation: 'read' })
+    await usePrivateAccessStore().load()
+    const v = await flow()
+    expect(v.find('[data-testid="private-access-stay-public"]').exists()).toBe(false)
+    v.unmount()
+  })
+
+  it('Settings keeps a join under way on screen when it is no longer offered, so the way back stays', async () => {
+    record = { ...own('invited', { state: 'join_failed', reason: 'x', at: '2026-11-28T10:05:00Z' }), available: false }
+    await useAssistantStore().loadStatus()
+    const panel = mount(PrivateAccessPanel, { attachTo: document.body, global: { stubs: { RouterLink } } })
+    await flushPromises()
+    expect(button(panel, 'private-access-stay-public-button').exists()).toBe(true)
+    panel.unmount()
+  })
+})
+
 describe('closed: the mark and reopen in Settings', () => {
   const opts = { attachTo: document.body, global: { stubs: { RouterLink } } }
   const selfServe = async () => {
@@ -418,7 +554,167 @@ describe('closed: the mark and reopen in Settings', () => {
     const panel = mount(PrivateAccessPanel, opts)
     await flushPromises()
     expect(panel.get('[data-testid="private-access-panel"]').text()).toContain('Make it private')
+    // ent#1505: a choice for connecting your own agent, never "Recommended"
+    expect(panel.text()).toContain('so your own agent can reach it')
+    expect(panel.text()).not.toContain('Recommended')
     expect(panel.find('[data-testid="private-access-decline"]').exists()).toBe(false)
     panel.unmount()
+  })
+})
+
+// Validation FBfb8ZVj765B-jt4nfa1Hw (blocking): the usual path is that the person reads the sign-in link,
+// uses it, and then serving fails. The panel must then drop the dead link and offer a new one.
+describe('after a failed join the old link is gone and a new one can be asked for (own tailnet)', () => {
+  const SAID = 'Serve is not enabled on your tailnet.\nTo enable, visit:\n\n         https://login.tailscale.com/f/serve?node=nAbC123'
+  const own = (state, sw, extra = {}) => RECORD(state, { method: 'own_tailnet', switch: sw, ...extra })
+  const flow = async () => {
+    const w = mount(PrivateAccessFlow, { attachTo: document.body })
+    await flushPromises()
+    return w
+  }
+  const readTheLinkThenTheHostFails = async (sw) => {
+    record = own('invited', { state: 'waiting', expires_at: '2999-01-01T00:00:00Z' }, { invitation: 'ready' })
+    const w = await flow()
+    await button(w, 'private-access-show-invitation').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid="private-access-invitation"]').exists()).toBe(true)   // the link, read
+    record = own('invited', { at: '2026-11-28T10:05:00Z', ...sw })
+    await usePrivateAccessStore().load()
+    await flushPromises()
+    return w
+  }
+
+  it('the link was read, then Tailscale would not serve: no dead link, the Ask button, the setting', async () => {
+    const w = await readTheLinkThenTheHostFails({ state: 'join_failed', reason: 'this tailnet does not allow HTTPS certificates',
+      said: SAID, fix: 'https_certificates' })
+    const step = w.get('[data-testid="private-access-step-invitation"]')
+    expect(step.text()).toContain('turn on HTTPS Certificates')
+    expect(w.find('[data-testid="private-access-tailscale-said"]').exists()).toBe(true)
+    expect(w.find('[data-testid="private-access-invitation"]').exists()).toBe(false)
+    expect(step.text()).not.toContain('It works for 30 minutes')
+    expect(usePrivateAccessStore().invitation).toBe('')
+    await button(w, 'private-access-ask-again').trigger('click')
+    await flushPromises()
+    expect(posted('ask')).toHaveLength(1)
+    w.unmount()
+  })
+
+  it('the link was read, then serving failed for another reason: the Ask button, never the old link', async () => {
+    const w = await readTheLinkThenTheHostFails({ state: 'join_failed', reason: 'tailscale could not serve this instance on the tailnet',
+      said: 'serve: listener failed' })
+    expect(w.find('[data-testid="private-access-invitation"]').exists()).toBe(false)
+    expect(button(w, 'private-access-ask-again').exists()).toBe(true)
+    w.unmount()
+  })
+
+  it('signed in but not served: it never says the sign-in did not finish', async () => {
+    record = own('invited', { state: 'join_failed', reason: 'tailscale could not serve this instance on the tailnet', at: '2026-11-28T10:05:00Z' })
+    const w = await flow()
+    const text = w.get('[data-testid="private-access-step-invitation"]').text()
+    expect(text).not.toContain('The sign-in did not finish')
+    expect(text).toContain('You signed in, but Tailscale could not serve this instance on your tailnet.')
+    expect(text).toContain('ask for a new sign-in link')
+    w.unmount()
+  })
+
+  it('a link not used in time says so, once', async () => {
+    record = own('invited', { state: 'join_failed', reason: 'the login link was not used in time', at: '2026-11-28T10:05:00Z' })
+    const w = await flow()
+    const text = w.get('[data-testid="private-access-step-invitation"]').text()
+    expect(text).toContain('The sign-in link was not used in time. You can ask for a new sign-in link.')
+    expect(text).not.toContain('did not finish')
+    w.unmount()
+  })
+
+  // trinity-enterprise#1510: the login ended before the person signed in. Tailscale's words come with it, and
+  // that must not read as "You signed in" (the `said` of a serve failure).
+  it('a login tailscale stopped waiting on says so, with what it said, and never that the person signed in', async () => {
+    record = own('invited', { state: 'join_failed', reason: 'tailscale stopped waiting for the sign-in',
+      said: 'backend error: the IPN bus closed', at: '2026-11-28T10:05:00Z' })
+    const w = await flow()
+    const text = w.get('[data-testid="private-access-step-invitation"]').text()
+    expect(text).toContain('The sign-in did not finish: Tailscale on this instance stopped waiting for it. You can ask for a new sign-in link.')
+    expect(text).not.toContain('You signed in')
+    expect(text).not.toContain('not used in time')
+    expect(w.get('[data-testid="private-access-tailscale-said"]').text()).toContain('backend error: the IPN bus closed')
+    w.unmount()
+  })
+
+  // trinity-enterprise#1510: signed in at the window's end, and tailscale never ran on the new profile in the
+  // grace. Serving never ran, so the `said` it carries (the login command's text) must not read as a serve failure.
+  it('a sign-in that went through but never started says so, and never that serving failed', async () => {
+    record = own('invited', { state: 'join_failed', reason: 'the sign-in went through but tailscale did not start on the new tailnet in time',
+      said: 'To authenticate, visit:\n\n\thttps://login.tailscale.com/a/abc123', at: '2026-11-28T10:05:00Z' })
+    const w = await flow()
+    const text = w.get('[data-testid="private-access-step-invitation"]').text()
+    expect(text).toContain('You signed in, but Tailscale on this instance did not start on your tailnet in time. You can ask for a new sign-in link.')
+    expect(text).not.toContain('could not serve')
+    expect(text).not.toContain('did not finish')
+    w.unmount()
+  })
+
+  it('a host that went back to its starting tailnet while the link waited says so', async () => {
+    record = own('invited', { state: 'join_failed', reason: 'the host went back to its starting tailnet while the link waited',
+      said: '', at: '2026-11-28T10:05:00Z' })
+    const w = await flow()
+    const text = w.get('[data-testid="private-access-step-invitation"]').text()
+    expect(text).toContain('The sign-in did not finish: this instance went back to its own network while the link waited. You can ask for a new sign-in link.')
+    expect(text).not.toContain('You signed in')
+    w.unmount()
+  })
+
+  // trinity-enterprise#1510 (walk of 2026-12-06): the person signed in with an account on the network the instance
+  // already starts on. Tailscale said "Success.", so it is neither "went back" nor a serve failure.
+  it('a sign-in to the network the instance was already on says so, and asks for their own account', async () => {
+    record = own('invited', { state: 'join_failed',
+      reason: 'you signed in to the network this instance was already on; sign in with your own Tailscale account',
+      said: 'To authenticate, visit:\n\n\thttps://login.tailscale.com/a/abc123\n\nSuccess.', tags_lost: 'tag:pool',
+      at: '2026-11-28T10:05:00Z' })
+    const w = await flow()
+    const text = w.get('[data-testid="private-access-step-invitation"]').text()
+    expect(text).toContain('You signed in to the network this instance was already on. Sign in with your own Tailscale account: ask for a new sign-in link.')
+    expect(text).not.toContain('went back')
+    expect(text).not.toContain('could not serve')
+    expect(button(w, 'private-access-ask-again').exists()).toBe(true)
+    w.unmount()
+  })
+
+  // trinity-enterprise#1510 (walk of 2026-12-06): the link was opened and the host still waits on it. A page that
+  // does not hold the link (a reload, the other surface) used to offer "Show my Tailscale sign-in link" again.
+  it('a waiting link already opened reads as a sign-in in progress, never as a link to show', async () => {
+    record = own('invited', { state: 'waiting', expires_at: '2999-01-01T00:00:00Z', at: '2026-11-28T10:05:00Z' }, { invitation: 'read' })
+    const w = await flow()
+    const step = w.get('[data-testid="private-access-step-invitation"]')
+    expect(step.text()).toContain('Signing in: finish it on the Tailscale page you opened. This updates by itself once you have signed in.')
+    expect(w.find('[data-testid="private-access-show-invitation"]').exists()).toBe(false)
+    expect(w.find('[data-testid="private-access-ask-again"]').exists()).toBe(false)
+    expect(w.find('[data-testid="private-access-signin-in-progress"]').exists()).toBe(true)
+    expect(step.text()).not.toContain('Show my Tailscale sign-in link')
+    // The way out stays: the public address.
+    expect(w.find('[data-testid="private-access-stay-public-button"]').exists()).toBe(true)
+    w.unmount()
+  })
+
+  it('a page that still holds the opened link keeps it to open again', async () => {
+    record = own('invited', { state: 'waiting', expires_at: '2999-01-01T00:00:00Z' }, { invitation: 'ready' })
+    const w = await flow()
+    await button(w, 'private-access-show-invitation').trigger('click')
+    await flushPromises()
+    record = { ...record, invitation: 'read' }
+    await usePrivateAccessStore().load()
+    await flushPromises()
+    expect(w.find('[data-testid="private-access-invitation"]').exists()).toBe(true)
+    expect(w.find('[data-testid="private-access-show-invitation"]').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('a host-side error is not called a sign-in', async () => {
+    record = own('invited', { state: 'error', reason: 'could not switch back to the starting tailnet', at: '2026-11-28T10:05:00Z' })
+    const w = await flow()
+    const text = w.get('[data-testid="private-access-step-invitation"]').text()
+    expect(text).not.toContain('sign-in did not finish')
+    expect(text).toContain('Connecting did not work: could not switch back to the starting tailnet.')
+    expect(button(w, 'private-access-ask-again').exists()).toBe(true)
+    w.unmount()
   })
 })

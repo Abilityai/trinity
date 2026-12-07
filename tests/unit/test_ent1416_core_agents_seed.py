@@ -409,7 +409,7 @@ class TestMemoryCeiling:
         monkeypatch.setattr(crud, "_resolve_template", resolve)
         monkeypatch.setattr(crud.template_source_policy, "enforce", enforce)
         monkeypatch.setattr(crud, "_apply_ephemeral_pregates", lambda c, u: None)
-        monkeypatch.setattr(crud, "_check_name_availability", lambda c: None)
+        monkeypatch.setattr(crud, "_check_name_availability", lambda c, *_a: None)
         monkeypatch.setattr(crud, "_guard_leftover_workspace_volume", no_leftover)
         monkeypatch.setattr(crud, "clear_agent_breakers", lambda n: None)
         monkeypatch.setattr(crud, "_enforce_role_quota", lambda c, u: None)

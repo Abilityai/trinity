@@ -468,13 +468,19 @@ def _retry_after_seconds(value: Optional[str]) -> float:
 # ---------------------------------------------------------------------------
 # Loop + wiring
 # ---------------------------------------------------------------------------
-_WIRE_RUNTIME = {"claude": "claude-code", "codex": "codex", "gemini": "gemini"}
+_WIRE_RUNTIME = {"claude": "claude-code", "codex": "codex", "gemini": "gemini", "opencode": "opencode"}
 
 
 def _runtime() -> str:
-    from .services.execution_env import runtime_family
+    from .runtime_names import OPENCODE_RUNTIMES
+    from .services.execution_env import INITIAL_ENV, runtime_family
 
-    return _WIRE_RUNTIME.get(runtime_family() or "", "unknown")
+    family = runtime_family()
+    # trinity-enterprise#1382: OpenCode runs the hooks too, so its events are
+    # its own, read from the same container baseline.
+    if family is None and (INITIAL_ENV.get("AGENT_RUNTIME") or "").strip().lower() in OPENCODE_RUNTIMES:
+        family = "opencode"
+    return _WIRE_RUNTIME.get(family or "", "unknown")
 
 
 def _agent_name() -> str:

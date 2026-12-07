@@ -914,11 +914,13 @@ async def test_case8_pat_fork_tier_persisted(crud_env, monkeypatch):
 async def test_case9_volume_base_reserved_409_before_1667_probe(crud_env):
     crud, ctx = crud_env
     ctx["db"].is_volume_base_reserved.return_value = True
+    ctx["db"].get_volume_base_holder.return_value = None  # #4889: holder not named
     from fastapi import HTTPException
     with pytest.raises(HTTPException) as exc:
         await crud.create_agent_internal(_local_config("renamed"), _user(), None)
     assert exc.value.status_code == 409
-    assert "belong to another agent" in exc.value.detail
+    # #4889: a holder the caller cannot see gets the uniform refusal.
+    assert "reserved by an agent you cannot manage" in exc.value.detail
     # The #1664 gate (line 298) precedes the #1667 volume probe (line 336).
     ctx["docker_utils"].volume_get.assert_not_awaited()
 
@@ -927,13 +929,14 @@ async def test_case9_volume_base_reserved_409_before_1667_probe(crud_env):
 async def test_case9_volume_base_reserved_409_even_with_adopt(crud_env):
     crud, ctx = crud_env
     ctx["db"].is_volume_base_reserved.return_value = True
+    ctx["db"].get_volume_base_holder.return_value = None  # #4889: holder not named
     from fastapi import HTTPException
     with pytest.raises(HTTPException) as exc:
         await crud.create_agent_internal(
             _local_config("renamed2"), _user(), None,
             adopt_existing_workspace=True)
     assert exc.value.status_code == 409
-    assert "belong to another agent" in exc.value.detail
+    assert "reserved by an agent you cannot manage" in exc.value.detail
 
 
 # ===========================================================================
@@ -960,15 +963,39 @@ async def test_case10_leftover_volume_refused(crud_env):
 @pytest.mark.asyncio
 async def test_case10_leftover_volume_adopted(crud_env):
     crud, ctx = crud_env
-    ctx["docker_utils"].volume_get.side_effect = None
-    ctx["docker_utils"].volume_get.return_value = MagicMock()
+    # Only the WORKSPACE pre-exists: adopt covers that one volume and nothing
+    # else (#4889 — a leftover public/shared volume is refused, case10b).
+    async def _workspace_only(name):
+        if name.endswith("-workspace"):
+            return MagicMock()
+        raise _NotFound(name)
+
+    ctx["docker_utils"].volume_get.side_effect = _workspace_only
     await crud.create_agent_internal(
         _local_config("adopt-vol"), _user(), None,
         adopt_existing_workspace=True)
     # Adopt proceeds to create the container; the pre-existing workspace volume
-    # is mounted, not re-created.
+    # is mounted, not re-created (public/shared are created fresh).
     ctx["docker_utils"].containers_run.assert_awaited()
-    ctx["docker_utils"].volume_create.assert_not_awaited()
+    created = [c.kwargs.get("name") or (c.args[0] if c.args else None)
+               for c in ctx["docker_utils"].volume_create.await_args_list]
+    assert "agent-adopt-vol-workspace" not in created
+
+
+@pytest.mark.asyncio
+async def test_case10b_adopt_never_covers_a_leftover_public_volume(crud_env):
+    """#4889: adopt names the workspace deploy-local just wrote; a leftover
+    public/shared volume of an earlier agent is refused for every caller."""
+    crud, ctx = crud_env
+    ctx["docker_utils"].volume_get.side_effect = None
+    ctx["docker_utils"].volume_get.return_value = MagicMock()
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as exc:
+        await crud.create_agent_internal(
+            _local_config("adopt-vol"), _user(), None,
+            adopt_existing_workspace=True)
+    assert exc.value.status_code == 409 and "agent-adopt-vol-public" in exc.value.detail
+    ctx["docker_utils"].containers_run.assert_not_awaited()
 
 
 # ===========================================================================
@@ -987,12 +1014,23 @@ async def test_case11_existence_guard_409(crud_env, monkeypatch, source):
     elif source == "get_agent_owner":
         ctx["db"].get_agent_owner.return_value = {"owner": "someone"}
     else:
+        # #4889: a reserved-only name is a soft-deleted agent's; one this
+        # caller cannot manage stays refused, and the refusal says so.
         ctx["db"].is_agent_name_reserved.return_value = True
+        ctx["db"].get_name_holder.return_value = {
+            "agent_name": "dupe", "owner_id": -1, "owner_username": "someone",
+            "deleted_at": "2026-12-01T10:00:00Z", "is_system": 0, "is_ephemeral": 0,
+            "volume_base_name": None}
     from fastapi import HTTPException
     with pytest.raises(HTTPException) as exc:
         await crud.create_agent_internal(_local_config("dupe"), _user(), None)
     assert exc.value.status_code == 409
-    assert "already exists" in exc.value.detail
+    if source == "get_agent_owner":
+        assert "already exists" in exc.value.detail  # the caller manages it
+    else:
+        # #4889: a container or deleted agent the caller cannot manage gets
+        # the uniform refusal (ent#695), which never says whose it is.
+        assert "reserved by an agent you cannot manage" in exc.value.detail
 
 
 # ===========================================================================
@@ -2478,3 +2516,132 @@ async def test_4890_materialize_defers_the_skill_delivery_only_when_asked(
 
     assert owed is defer
     assert spawned == ([] if defer else ["lib-agent"])
+
+
+# ===========================================================================
+# trinity-enterprise#1512 — run limits declared by the template / the caller
+# ===========================================================================
+
+
+def _person(**kw):
+    """A real person's session: the MagicMock user reads every identity
+    attribute as truthy, which the person predicate rightly refuses."""
+    u = _user(**kw)
+    u.connector_agent = None
+    u.portal_delegate = False
+    u.is_event_loopback = False
+    u.vouched_source_agent = None
+    return u
+
+
+def _template_root_with(monkeypatch, crud, yaml_text):
+    root = Path(tempfile.mkdtemp(prefix="trinity_1512_templates_")).resolve()
+    (root / "scout").mkdir()
+    (root / "scout" / "template.yaml").write_text(yaml_text)
+    monkeypatch.setattr(crud, "_LOCAL_TEMPLATE_ROOTS", (root, root))
+
+
+def _baked_guardrails(ctx):
+    import json as _json
+    raw = _agent_run_kwargs(ctx)["environment"].get("AGENT_GUARDRAILS")
+    return _json.loads(raw) if raw else None
+
+
+def _stored_guardrails(ctx):
+    calls = ctx["db"].set_guardrails_config.call_args_list
+    return calls[-1].args[1] if calls else None
+
+
+_TEMPLATE_LIMITS = ("type: business-assistant\n"
+                    "run_limits:\n  max_turns_task: 500\n  execution_timeout_sec: 7200\n")
+
+
+@pytest.mark.asyncio
+async def test_ent1512_template_run_limits_are_baked_and_stored(crud_env, monkeypatch):
+    crud, ctx = crud_env
+    _template_root_with(monkeypatch, crud, _TEMPLATE_LIMITS)
+    await crud.create_agent_internal(_local_config("rl-tpl"), _person(), None)
+
+    want = {"max_turns_task": 500, "execution_timeout_sec": 7200}
+    assert _baked_guardrails(ctx) == want  # the first start runs with them
+    stored = _stored_guardrails(ctx)
+    assert {k: stored[k] for k in want} == want
+    assert stored["run_limits_declared"] == want  # what was declared, for apply
+
+
+@pytest.mark.asyncio
+async def test_ent1512_caller_limits_win_field_by_field(crud_env, monkeypatch):
+    crud, ctx = crud_env
+    _template_root_with(monkeypatch, crud, _TEMPLATE_LIMITS)
+    await crud.create_agent_internal(
+        _local_config("rl-over", run_limits={"max_turns_task": 300}), _person(), None)
+    assert _baked_guardrails(ctx) == {"max_turns_task": 300, "execution_timeout_sec": 7200}
+
+
+@pytest.mark.asyncio
+async def test_ent1512_caller_turn_limit_below_the_default_is_raised_and_said(crud_env):
+    """Operator ruling 2026-12-05: a create never sets a turn limit below 200."""
+    crud, ctx = crud_env
+    status = await crud.create_agent_internal(
+        _local_config("rl-low", run_limits={"max_turns_task": 50}), _person(), None)
+    assert _baked_guardrails(ctx) == {"max_turns_task": 200}
+    stored = _stored_guardrails(ctx)
+    assert stored["max_turns_task"] == 200
+    assert stored["run_limits_declared"] == {"max_turns_task": 200}
+    assert status.run_limits_raised == [
+        {"field": "max_turns_task", "declared": 50, "applied": 200}]
+
+
+@pytest.mark.asyncio
+async def test_ent1512_template_turn_limit_below_the_default_is_raised_and_said(
+        crud_env, monkeypatch):
+    crud, ctx = crud_env
+    _template_root_with(monkeypatch, crud, "run_limits:\n  max_turns_chat: 40\n")
+    status = await crud.create_agent_internal(_local_config("rl-tlow"), _person(), None)
+    assert _baked_guardrails(ctx) == {"max_turns_chat": 200}
+    assert _stored_guardrails(ctx)["max_turns_chat"] == 200
+    assert status.run_limits_raised == [
+        {"field": "max_turns_chat", "declared": 40, "applied": 200}]
+
+
+@pytest.mark.asyncio
+async def test_ent1512_template_out_of_range_refuses_before_any_container(crud_env, monkeypatch):
+    crud, ctx = crud_env
+    _template_root_with(monkeypatch, crud, "run_limits:\n  max_turns_task: 900\n")
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as e:
+        await crud.create_agent_internal(_local_config("rl-bad"), _person(), None)
+    assert e.value.status_code == 400
+    assert "run_limits_out_of_range" in e.value.detail and "1 and 500" in e.value.detail
+    assert not any(c.kwargs.get("detach")
+                   for c in ctx["docker_utils"].containers_run.call_args_list)
+
+
+def test_ent1512_caller_limits_out_of_range_are_a_named_validation_error():
+    with pytest.raises(ValueError) as e:
+        _local_config("rl-422", run_limits={"execution_timeout_sec": 10})
+    assert "run_limits_out_of_range" in str(e.value)
+
+
+@pytest.mark.asyncio
+async def test_ent1512_agent_key_without_agents_manage_gets_the_defaults(crud_env, monkeypatch):
+    crud, ctx = crud_env
+    _template_root_with(monkeypatch, crud, _TEMPLATE_LIMITS)
+    import dependencies
+    monkeypatch.setattr(dependencies.db, "agent_has_capability", lambda a, c: False)
+    # The ent#591 template-source bound is its own suite's subject.
+    monkeypatch.setattr(crud.template_source_policy, "enforce", AsyncMock())
+    caller = _person(agent_name="parent")
+    caller.mcp_scope = "agent"
+    caller.vouched_source_agent = None
+    await crud.create_agent_internal(_local_config("rl-held"), caller, None)
+    assert _baked_guardrails(ctx) is None
+    assert _stored_guardrails(ctx) is None
+
+
+@pytest.mark.asyncio
+async def test_ent1512_no_declaration_changes_nothing(crud_env):
+    crud, ctx = crud_env
+    await crud.create_agent_internal(_local_config("rl-none"), _person(), None)
+    assert _baked_guardrails(ctx) is None
+    assert _stored_guardrails(ctx) is None
