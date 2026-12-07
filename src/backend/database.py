@@ -4225,6 +4225,9 @@ class DatabaseManager:
     def list_agent_delegation_history(self, agent_name, limit=10):
         return self._nevermined_delegation_ops.list_delegation_history(agent_name, limit)
 
+    def agent_delegation_bound_elsewhere(self, delegation_id, agent_name):
+        return self._nevermined_delegation_ops.delegation_bound_elsewhere(delegation_id, agent_name)
+
     def insert_agent_delegation(self, agent_name, delegation_id, payment_method_id, provider,
                                 environment, api_key_injected, created_by):
         return self._nevermined_delegation_ops.insert_delegation(

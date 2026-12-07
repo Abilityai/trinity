@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 
 from dependencies import (
+    assert_agent_owner,
     assert_own_agent,
     get_authorized_agent_by_name,
     get_current_user,
@@ -150,6 +151,18 @@ async def create_widget_session(
 # Delegation binding
 # ---------------------------------------------------------------------------
 
+def _reads_mandate_detail(current_user: User, agent_name: str) -> bool:
+    """Who is shown the mandate itself — its id, its payment method, who enrolled
+    it, its numbers and its past ids: the agent's owner (or an admin), and the
+    agent's own key, which holds the id in its credential file already. Everyone
+    else the agent is shared with learns only whether it is funded."""
+    try:
+        assert_agent_owner(current_user, agent_name)
+    except HTTPException:
+        return False
+    return True
+
+
 @router.get("/agents/{agent_name}/delegation")
 async def get_agent_delegation(
     agent_name: str = Depends(get_authorized_agent_by_name),
@@ -157,7 +170,8 @@ async def get_agent_delegation(
 ):
     """What this agent can spend through its Nevermined card mandate — live
     from Nevermined, never cached, never computed here. An agent key reads its
-    own budget only; any other agent is the same 404 as a missing one."""
+    own budget only; any other agent is the same 404 as a missing one. A person
+    the agent is shared with is told whether it is funded and nothing more."""
     # The census-recognised self-gate (trinity-enterprise#840). `refusal=` builds
     # the access dependency's own uniform 404, so a sibling inside the caller's
     # reach is answered exactly like a missing agent.
@@ -167,7 +181,8 @@ async def get_agent_delegation(
         f"nvm-read:{current_user.username}:{agent_name}", 30, 60,
         detail="Too many Nevermined spending reads for this agent.",
     )
-    return await delegation_service.read_delegation(agent_name)
+    return await delegation_service.read_delegation(
+        agent_name, full=_reads_mandate_detail(current_user, agent_name))
 
 
 @router.post("/agents/{agent_name}/delegation", status_code=201)
@@ -197,6 +212,22 @@ async def bind_agent_delegation(
             created_by=current_user.email or current_user.username,
         )
     except delegation_service.DelegationError as err:
+        if err.refusal:
+            # A bind this person had no standing to make. Recorded with the
+            # reason; the response carries the code and message only.
+            await platform_audit_service.log(
+                event_type=AuditEventType.CREDENTIALS,
+                event_action="nevermined_delegation_bind_refused",
+                source="api",
+                actor_user=current_user,
+                target_type="agent",
+                target_id=agent_name,
+                details={"reason": err.refusal, "delegation_id": body.delegation_id},
+            )
+            logger.warning(
+                "Nevermined delegation bind for %s by %s refused (%s)",
+                agent_name, current_user.username, err.refusal,
+            )
         _raise(err)
 
     credential_requirements_service.invalidate_report_cache(agent_name)
