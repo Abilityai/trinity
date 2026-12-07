@@ -4151,7 +4151,8 @@ def _plan_existing_member(mp: ApplyMemberPlan, state: ApplyMemberState, manifest
                 "permissions", "report", "permission_no_effect", current=no_effect,
                 note=(f"stored, but the owner of '{name}' has no access to "
                       f"{', '.join(no_effect)}, so it has no effect; share them with the "
-                      "owner, or remove the permission")))
+                      "owner, or remove the permission; a shared folder already mounted "
+                      f"from {', '.join(no_effect)} stays until '{name}' restarts")))
 
     # Folders: only the declared keys.
     folder_write: Dict[str, bool] = {}
@@ -4624,7 +4625,8 @@ def resolve_apply_plan(manifest: SystemManifest, snapshot: ApplySnapshot) -> App
                 warnings.extend(
                     f"'{mp.name}' -> '{t}' is stored but has no effect: the owner of "
                     f"'{mp.name}' has no access to '{t}'. Share '{t}' with them, or remove "
-                    "the permission." for t in c.current or [])
+                    f"the permission. A shared folder already mounted from '{t}' stays until "
+                    f"'{mp.name}' restarts." for t in c.current or [])
 
     # trinity-enterprise#1030 (T1 = A): adoption is the moment an agent joins
     # the system's restart and teardown, so it is listed on its own and said

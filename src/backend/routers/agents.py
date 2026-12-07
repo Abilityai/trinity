@@ -452,7 +452,8 @@ async def get_all_permission_edges(
     filtered to only include edges where the user can access both agents.
     An edge whose source the caller may manage also carries
     `owner_has_access` (trinity#4984): false when the source's owner cannot
-    open the target, so the edge has no effect.
+    open the target, so the edge has no effect. A shared folder already
+    mounted from the target stays until the source restarts.
 
     This replaces N per-agent permission calls with 1 bulk call.
     """

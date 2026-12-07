@@ -653,7 +653,7 @@ Field rules (existing members): tags `add_agent_tag` (never `set_agent_tags`); e
 the owner bound (trinity#4985, the Permissions tab's rule): a missing edge whose source's owner
 cannot open its target is the blocker `permission_owner_cannot_use` (names both agents; the whole
 run is refused before any write, dry run alike), a stored declared one is reported
-`permission_no_effect` with a warning and kept. `read_apply_snapshot` reads it into
+`permission_no_effect` with a warning and kept (both add that a shared folder already mounted from the target stays until the member restarts, since the mount goes only at its next start). `read_apply_snapshot` reads it into
 `ApplyMemberState.owner_usable` (`_read_owner_bound`, `db.owner_usable_targets` with the recorded
 owner, fails closed), judging only targets the caller manages or will create (any other target
 already refuses the run as `member_name_unavailable`, and no claim is made about it); a target the run will create is predicted usable only when the member's

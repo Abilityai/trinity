@@ -125,10 +125,16 @@ def test_b4_a_stored_edge_with_no_effect_is_reported_not_refused(world):
     assert a.verdict == "unchanged"
     (change,) = [c for c in a.changes if c.code == "permission_no_effect"]
     assert (change.field, change.action, change.current) == ("permissions", "report", [B])
-    assert B in change.note and "owner" in change.note
+    # A shared folder already mounted from B is not taken off A until A
+    # restarts, so the report says so rather than claiming no effect at all.
+    assert change.note == (
+        f"stored, but the owner of '{A}' has no access to {B}, so it has no effect; "
+        f"share them with the owner, or remove the permission; a shared folder already "
+        f"mounted from {B} stays until '{A}' restarts")
     assert [x for x in result.warnings if A in x and B in x] == [
         f"'{A}' -> '{B}' is stored but has no effect: the owner of '{A}' has no access "
-        f"to '{B}'. Share '{B}' with them, or remove the permission."]
+        f"to '{B}'. Share '{B}' with them, or remove the permission. A shared folder "
+        f"already mounted from '{B}' stays until '{A}' restarts."]
     assert db.get_permitted_agents(A) == [B]  # kept, like the Permissions tab keeps it
 
 
