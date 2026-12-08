@@ -1122,17 +1122,19 @@ async def _settle(agent_name: str, envelope, record: dict, *, activity_id: Optio
     except Exception as e:
         logger.error("[script-playbook] terminal write for %s raised: %s", eid, e)
         if call is not None:
-            await audit_finished(agent_name, call, execution_id=eid, record=record,
-                                 status=_stood_status(eid, envelope.status),
-                                 reason="terminal_write_failed")
+            written = await audit_finished(
+                agent_name, call, execution_id=eid, record=record,
+                status=_stood_status(eid, envelope.status), reason="terminal_write_failed")
             # Review R4: the record says its finish row is written, so
             # restart recovery (which wins the status write on this row
-            # later) does not write a second one. Best effort.
-            record["finished"] = "terminal_write_failed"
-            try:
-                db.set_execution_script_run(eid, record)
-            except Exception as e2:  # noqa: BLE001
-                logger.warning("[script-playbook] finish mark for %s failed: %s", eid, e2)
+            # later) does not write a second one. Best effort. Review N2:
+            # only when the row was written — else recovery writes it.
+            if written:
+                record["finished"] = "terminal_write_failed"
+                try:
+                    db.set_execution_script_run(eid, record)
+                except Exception as e2:  # noqa: BLE001
+                    logger.warning("[script-playbook] finish mark for %s failed: %s", eid, e2)
         raise
     if call is not None:
         await audit_finished(agent_name, call, execution_id=eid, record=record,
@@ -1402,7 +1404,9 @@ async def audit_started(agent_name: str, call: ScriptCall, *, execution_id: str,
 
 
 async def audit_finished(agent_name: str, call: ScriptCall, *, execution_id: str, record: dict,
-                         status: str, reason: Optional[str] = None) -> None:
+                         status: str, reason: Optional[str] = None) -> bool:
+    """Writes the run's ``script_run_finished`` row. Never raises; answers
+    whether the row was written (review N2)."""
     from services.platform_audit_service import AuditEventType
     try:
         details = {
@@ -1415,6 +1419,8 @@ async def audit_finished(agent_name: str, call: ScriptCall, *, execution_id: str
         event_id = None
     if not event_id:
         logger.error("[script-playbook] finish audit for %s was not written", execution_id)
+        return False
+    return True
 
 
 async def audit_refused(agent_name: str, playbook: str, refusal: "ScriptPlaybookRefusal", *,

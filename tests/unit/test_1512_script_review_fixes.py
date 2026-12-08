@@ -184,6 +184,7 @@ def _recording_finish(svc, monkeypatch):
 
     async def finished_row(agent, call, *, execution_id, record, status, reason=None):
         finished.append((execution_id, status, reason))
+        return True  # the row was written (review N2)
     monkeypatch.setattr(svc, "audit_finished", finished_row)
     return finished
 

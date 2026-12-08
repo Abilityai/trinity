@@ -162,6 +162,46 @@ class TestR4OneFinishRow:
         assert finished == []
 
 
+class TestN2FinishMarkOnlyWhenWritten:
+    def test_audit_finished_says_whether_the_row_was_written(self, svc, monkeypatch):
+        import asyncio
+        call = svc.ScriptCall(name="nightly", script="run.sh", path="", argv=())
+        answers = iter(["evt-1", None])
+
+        async def audit(event_type, action, agent_name, details):
+            return next(answers)
+        monkeypatch.setattr(svc, "_audit", audit)
+        kw = dict(execution_id=EID, record={}, status="failed")
+        assert asyncio.run(svc.audit_finished(AGENT, call, **kw)) is True
+        assert asyncio.run(svc.audit_finished(AGENT, call, **kw)) is False
+
+        async def raising(*a, **k):
+            raise RuntimeError("audit down")
+        monkeypatch.setattr(svc, "_audit", raising)
+        assert asyncio.run(svc.audit_finished(AGENT, call, **kw)) is False
+
+    def test_terminal_and_audit_write_both_failing_leave_one_row_to_recovery(
+            self, svc, world, tmp_path, monkeypatch):
+        """Review N2: the terminal write raises and the finish row is not
+        written, but the record write after it succeeds. The record carries
+        no finished mark, so restart recovery writes the run's one row."""
+        world.apply_raises = RuntimeError("db down")
+        tried = []
+
+        async def not_written(agent, call, *, execution_id, record, status, reason=None):
+            tried.append(reason)
+            return False
+        monkeypatch.setattr(svc, "audit_finished", not_written)
+        with pytest.raises(RuntimeError):
+            _run(svc, _call(svc, _script(tmp_path, "true\n")))
+        assert tried == ["terminal_write_failed"]
+        last = [rec for e, rec in world.script_runs if e == EID][-1]
+        assert "finished" not in last, last
+        from test_1512_script_security_fixes import TestS6bRestartAfterClaim
+        finished = TestS6bRestartAfterClaim()._recover(svc, monkeypatch, dict(last))
+        assert finished == [(EID, "failed", "backend_restart")]
+
+
 class TestR4TerminateAFinishedRun:
     def test_ending_a_finished_run_answers_at_once(self, svc, monkeypatch):
         """The record already names a terminal and no run is registered in
