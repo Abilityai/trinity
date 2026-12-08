@@ -560,6 +560,10 @@ def run_env(call: ScriptCall, *, execution_id: str, triggered_by: Optional[str],
     return env
 
 
+# Review R2: the least an overrun buffer's scrubbed tail is cut back by.
+_TAIL_DROP_MIN = 512
+
+
 class _Capped:
     """Keeps the first `cap` bytes of a stream and counts the rest; the
     stream is drained in full so the script never blocks on a full pipe."""
@@ -591,10 +595,15 @@ class _Capped:
             # and the redactions before it shorten the text, so its head
             # could slide under the cap. When the stream overran the buffer,
             # drop the scrubbed tail by the longest rendition of any value.
+            # Review R2: a token known only by its shape is not in `longest`,
+            # so the tail is also cut back to the last newline, or by at
+            # least `_TAIL_DROP_MIN` characters — whichever removes more. (A
+            # text with no newline is cut by the fixed amount, not emptied.)
             if self.total > len(self.buf):
-                drop = int(getattr(scrub, "longest", 0) or 0)
-                if drop:
-                    s = s[:max(0, len(s) - drop)]
+                nl = s.rfind("\n")
+                drop = max(int(getattr(scrub, "longest", 0) or 0), _TAIL_DROP_MIN,
+                           len(s) - (nl + 1) if nl >= 0 else 0)
+                s = s[:max(0, len(s) - drop)]
         if self.cut:
             s = s.encode("utf-8")[:self.cap].decode("utf-8", errors="ignore")
             s = (s if s.endswith("\n") or not s else s + "\n") + CUT_MARK.format(n=self.cap)

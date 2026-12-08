@@ -75,3 +75,32 @@ class TestR1ReaderDoesNotOutliveTheRunner:
             assert api.yielded <= taken + 1, "the reader still takes output"
         finally:
             api.stop.set()
+
+
+class TestR2ShapeSplitTokenUnderTheCut:
+    def test_a_token_known_only_by_shape_split_by_the_buffer_never_comes_back(self, svc):
+        """The reviewer's probe: hundreds of token-shaped strings before the
+        buffer's end, one more split by it, no value list. Redacting the whole
+        ones shortens the text, so the split one's head slides under the cap."""
+        cap = 10_000
+        c = svc._Capped(cap)
+        tokens = [f"ghp_{i:06d}" + "a1B2c3D4e5" * 3 for i in range(400)]  # 40 chars each
+        c.add(" ".join(tokens).encode() + b" ")
+        buf_end = cap + c.LOOKAHEAD
+        split = tokens[buf_end // 41]
+        assert 0 < buf_end % 41 < 40, "the buffer's end splits a token"
+        text = c.text(svc._scrubber([]))
+        assert "[output cut at" in text
+        assert split[:16] not in text, "the split token's head came back"
+        for t in tokens[:50]:
+            assert t not in text
+
+    def test_overrun_text_is_cut_back_to_the_last_newline(self, svc):
+        """The last line the buffer's end split is dropped whole, even when
+        it is longer than the fixed amount."""
+        cap = 2000
+        c = svc._Capped(cap)
+        c.add(b"short\n" * 10 + b"x" * 1000 + b"\n" + b"Z" * 6000)
+        text = c.text(svc._scrubber([]))
+        assert "Z" not in text and text.startswith("short\n")
+        assert "x" * 1000 in text
