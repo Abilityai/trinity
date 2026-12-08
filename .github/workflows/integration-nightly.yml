@@ -51,6 +51,14 @@ on:
 # No top-level permissions — each job declares its own narrow scope.
 permissions: {}
 
+# No job in this workflow may restore or save the Actions cache
+# (abilityai/trinity-enterprise#1125). `schedule` and `workflow_dispatch` runs
+# save into the default branch's cache scope, which release builds and the
+# required checks can restore, and the `test` job here runs unmerged PR code.
+# `none` is enforced by GitHub with a scoped cache token, per job; it is set
+# at workflow level so a job added later inherits it.
+cache-mode: none
+
 concurrency:
   group: integration-nightly
   cancel-in-progress: false
