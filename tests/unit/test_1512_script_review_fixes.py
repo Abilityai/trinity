@@ -98,7 +98,7 @@ class TestH2BusyPool:
         monkeypatch.setattr(svc, "_OUTER_SLACK_S", 0)
         gate = threading.Event()
         busy = []
-        for _ in range(svc.RUN_WORKERS):
+        for _ in range(svc._ensure_pool()._max_workers):
             if hasattr(svc, "_run_workers"):
                 assert svc._run_workers.acquire(blocking=False)
             busy.append(svc._run_pool.submit(gate.wait, 30))
@@ -120,7 +120,7 @@ class TestH2BusyPool:
         assert world.released == [(AGENT, EID)]
 
     def test_the_worker_is_returned_after_each_run(self, svc, world, tmp_path):
-        for i in range(svc.RUN_WORKERS + 1):
+        for i in range(svc.PER_AGENT_RUNS + 1):
             world.envelopes.clear()
             world.claimed.clear()
             _run(svc, _call(svc, _script(tmp_path, "true\n")))

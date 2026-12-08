@@ -389,7 +389,15 @@ SCRIPT_CAP_S = 120
 KILL_GRACE_S = 5
 STDOUT_CAP = 256 * 1024
 STDERR_CAP = 32 * 1024
-RUN_WORKERS = 2
+# Ruled (#1512 security pass): the runner pool's size is a setting
+# (system_settings → env → default 8, read once when the pool is built), and
+# one agent holds at most PER_AGENT_RUNS of its permits, so one agent cannot
+# stop every other agent's scripts.
+POOL_SIZE_SETTING = "script_runner_pool_size"
+POOL_SIZE_ENV = "SCRIPT_RUNNER_POOL_SIZE"
+DEFAULT_POOL_SIZE = 8
+MAX_POOL_SIZE = 64
+PER_AGENT_RUNS = 2
 # The outer await bound: the in-container bound plus the kill grace plus slack
 # for Docker to return. Reached only when the in-container bound failed.
 _OUTER_SLACK_S = 15
@@ -397,12 +405,64 @@ CUT_MARK = "[output cut at {n} bytes]"
 _EXIT_TIMEOUT = 124
 _EXIT_KILLED = 137
 
-_run_pool = ThreadPoolExecutor(max_workers=RUN_WORKERS, thread_name_prefix="script-run")
+_run_pool: Optional[ThreadPoolExecutor] = None
 # One permit per pool thread (review H2). A run takes a permit before its
 # start row and refuses `script_capacity` when none is free, so a submitted
 # exec always starts at once and the outer clock never runs on a queued job.
 # The permit goes back when the worker thread ends, not when the await does.
-_run_workers = threading.BoundedSemaphore(RUN_WORKERS)
+_run_workers: Optional[threading.BoundedSemaphore] = None
+_pool_lock = threading.Lock()
+_agent_runs: dict = {}  # container name -> permits held
+
+
+def _pool_size() -> int:
+    """system_settings → env → DEFAULT_POOL_SIZE, clamped to 1..MAX_POOL_SIZE."""
+    import os
+    try:
+        raw = db.get_setting_value(POOL_SIZE_SETTING)
+    except Exception:  # noqa: BLE001 — unreadable setting: the env, then the default
+        raw = None
+    if raw in (None, ""):
+        raw = os.environ.get(POOL_SIZE_ENV)
+    try:
+        n = int(raw) if raw not in (None, "") else DEFAULT_POOL_SIZE
+    except (TypeError, ValueError):
+        n = DEFAULT_POOL_SIZE
+    return max(1, min(MAX_POOL_SIZE, n))
+
+
+def _ensure_pool() -> ThreadPoolExecutor:
+    """The runner pool and its permits, built on first use."""
+    global _run_pool, _run_workers
+    with _pool_lock:
+        if _run_pool is None:
+            n = _pool_size()
+            _run_pool = ThreadPoolExecutor(max_workers=n, thread_name_prefix="script-run")
+            _run_workers = threading.BoundedSemaphore(n)
+        return _run_pool
+
+
+def _take_permit(key: str) -> Optional[str]:
+    """Take one runner permit for `key` (the container). None when taken,
+    else the refusal detail: the agent's own bound or a full pool."""
+    _ensure_pool()
+    with _pool_lock:
+        if _agent_runs.get(key, 0) >= PER_AGENT_RUNS:
+            return f"agent_bound: this agent already runs {PER_AGENT_RUNS} scripts"
+        if not _run_workers.acquire(blocking=False):
+            return "pool_full: no script runner is free"
+        _agent_runs[key] = _agent_runs.get(key, 0) + 1
+    return None
+
+
+def _give_permit(key: str) -> None:
+    with _pool_lock:
+        n = _agent_runs.get(key, 0) - 1
+        if n > 0:
+            _agent_runs[key] = n
+        else:
+            _agent_runs.pop(key, None)
+    _run_workers.release()
 # Execution ids are `token_urlsafe(16)`: `-` and `_` may lead (about one id
 # in 32). The id only ever reaches a shell as `$1`, behind a fixed prefix.
 _EID_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$")
@@ -720,7 +780,7 @@ def _exec_owned(container_name: str, argv: list, env: dict, cap: int,
     try:
         return _exec_blocking(container_name, argv, env, cap, secret_values, cancel_event)
     finally:
-        _run_workers.release()
+        _give_permit(container_name)
 
 
 async def _record_commit(container: str, call: ScriptCall) -> dict:
@@ -824,11 +884,12 @@ async def run(agent_name: str, call: ScriptCall, *, execution_id: str,
     permit = False
     try:
         # A free runner worker, before the start row (review H2).
-        permit = _run_workers.acquire(blocking=False)
-        if not permit:
+        refused = _take_permit(container)
+        if refused:
             return await fail_refused(agent_name, call.name, ScriptPlaybookRefusal(
-                "script_capacity", "no script runner is free"), execution_id=execution_id,
+                "script_capacity", refused), execution_id=execution_id,
                 activity_id=activity_id, capacity_refusal=True)
+        permit = True
         _cancel_event(execution_id)  # registered before the last look (review S5)
         record = {"playbook": call.name, "script": call.script, "sha256": call.sha256 or None}
         try:
@@ -872,7 +933,7 @@ async def run(agent_name: str, call: ScriptCall, *, execution_id: str,
             if entry is not None:
                 entry.phase = "calling"
             try:
-                future = loop.run_in_executor(_run_pool, _exec_owned, container, argv, env, cap,
+                future = loop.run_in_executor(_ensure_pool(), _exec_owned, container, argv, env, cap,
                                               secret_values, _cancel_event(execution_id))
                 permit = False  # the worker thread returns it
                 output = await asyncio.wait_for(
@@ -928,7 +989,7 @@ async def run(agent_name: str, call: ScriptCall, *, execution_id: str,
         return result
     finally:
         if permit:
-            _run_workers.release()
+            _give_permit(container)
         _cancelled.discard(execution_id)
         with _cancel_events_lock:
             _cancel_events.pop(execution_id, None)

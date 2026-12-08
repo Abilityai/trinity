@@ -95,7 +95,7 @@ class TestS1WritingHolder:
                 release.wait(10)
                 return svc.RunOutput(0, "", "", False, False, False)
             finally:
-                svc._run_workers.release()
+                svc._give_permit(container_name)
         monkeypatch.setattr(svc, "_exec_owned", stuck)
         swept = []
 
@@ -285,7 +285,7 @@ class TestS6cWhoAskedAndHonestExit:
                 release.wait(10)
                 return svc.RunOutput(0, "", "", False, False, False)
             finally:
-                svc._run_workers.release()
+                svc._give_permit(container_name)
         monkeypatch.setattr(svc, "_exec_owned", stuck)
 
         async def sweep(container, script, *params):
@@ -299,3 +299,35 @@ class TestS6cWhoAskedAndHonestExit:
         (row,) = rows
         assert row["record"]["exit_code"] is None
         assert row["record"]["timed_out"] is True
+
+
+class TestRunnerPoolPerAgent:
+    def test_two_long_scripts_on_one_agent_leave_another_agents_script_running(
+            self, svc, world, tmp_path):
+        long_path = _script(tmp_path, "sleep 3\n", "long.sh")
+        short_path = _script(tmp_path, "echo ok\n", "short.sh")
+
+        async def go():
+            a1 = asyncio.create_task(svc.run("agent-a", _call(svc, long_path), execution_id="exec-a1"))
+            a2 = asyncio.create_task(svc.run("agent-a", _call(svc, long_path), execution_id="exec-a2"))
+            await asyncio.sleep(1.0)
+            await svc.run("agent-a", _call(svc, short_path), execution_id="exec-a3")
+            await svc.run("agent-b", _call(svc, short_path), execution_id="exec-b1")
+            await asyncio.gather(a1, a2)
+        asyncio.run(go())
+        by_id = {env.execution_id: env for env, _a, _r in world.envelopes}
+        assert by_id["exec-b1"].status == "success", by_id["exec-b1"].error
+        assert by_id["exec-a1"].status == "success" and by_id["exec-a2"].status == "success"
+        a3 = by_id["exec-a3"]
+        assert a3.status == "failed" and str(a3.error).startswith("script_capacity")
+        assert "agent" in str(a3.error)
+
+    def test_the_pool_size_is_a_setting_with_a_default_of_8(self, svc, monkeypatch):
+        from database import db
+        monkeypatch.delenv("SCRIPT_RUNNER_POOL_SIZE", raising=False)
+        monkeypatch.setattr(db, "get_setting_value", lambda key, default=None: None, raising=False)
+        assert svc._pool_size() == 8
+        monkeypatch.setattr(db, "get_setting_value",
+                            lambda key, default=None: "12" if key == "script_runner_pool_size" else None,
+                            raising=False)
+        assert svc._pool_size() == 12

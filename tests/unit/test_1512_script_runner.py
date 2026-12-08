@@ -394,8 +394,9 @@ class TestRun:
         runner's own, never the shared Docker pool or the loop's default."""
         import threading
         from services import docker_utils
-        assert svc._run_pool is not docker_utils._docker_executor
-        assert svc._run_pool._max_workers == svc.RUN_WORKERS <= 4
+        pool = svc._ensure_pool()
+        assert pool is not docker_utils._docker_executor
+        assert pool._max_workers == svc._pool_size()
         names, readers = [], []
         real = svc._exec_blocking
 
