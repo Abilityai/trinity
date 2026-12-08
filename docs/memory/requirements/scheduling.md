@@ -1022,6 +1022,9 @@ schedules:
   fixed known-good list; cron field validity is timezone-independent).
 - **Flow**: `docs/memory/feature-flows/scheduling.md` (§ Client-side cron validation)
 
+### 10.18 A schedule can run a script playbook (#1512)
+- **Status**: ✅ Implemented (#1512). A schedule whose message is `/name [args]` for a playbook that declares `script:` runs that script with no model (requirements `skills.md` §21.8). A schedule gains no new field. Such a run is never retried by `max_retries` (the next tick is the retry), its row carries `script_run`, and it is capped at 120 s or the agent's execution timeout, whichever is lower.
+
 ---
 
 ## 34. Agent-Defined Pipelines (#919)

@@ -244,6 +244,34 @@ Inside the agent, the Skills tab, the `/` popup, and the chat empty state read e
 
 **Run** needs the agent running. On a stopped agent, **Own skills** still shows the last list the platform saw (*Showing its skills as of …*) with **Run** disabled, and says *Start the agent to see its own skills* only if there is no such list.
 
+### Script playbooks: run a script with no model
+
+A playbook can run a script instead of a model. Add `script:` to its `SKILL.md` frontmatter, naming an executable file in the playbook's own folder:
+
+```markdown
+---
+name: nightly-check
+description: Checks disk and backups and prints a JSON summary
+script: run.sh
+---
+```
+
+Call it the way you call any playbook: `/nightly-check --full`, from a schedule, **Run** on the Skills tab, the chat, another agent, MCP or fan-out. The text after the name reaches the script as its arguments (split the way a shell would, but never run by one) and as JSON in `TRINITY_ARGS_JSON`. The script runs in the agent's container as the agent's own user, in its home folder.
+
+What you get back:
+
+- **Exit 0** succeeds, and the script's output is the result. Output that is entirely JSON is marked as JSON.
+- **Any other exit** fails, and the output is kept on the failed run.
+- **120 seconds at most.** A run stops at 120 seconds, or at the agent's execution timeout if that is shorter. The limit is enforced inside the container, so the script and anything it started end even if the platform restarts. Long jobs (backups, large data pulls) are not supported yet.
+- Output over 256 KB (errors: 32 KB) is cut and says so. Secrets in it are masked like any other run.
+- **Stop** on the run ends the script. A script run is never retried automatically; a schedule's next run is the retry.
+
+The playbook list shows a **script** badge on these playbooks, and MCP `list_playbooks` marks them `script: true`. Each run records which playbook and file ran, the agent repository's commit, the exit code and whether output was cut. The audit log has a row when the run starts, when it ends, and for every refusal.
+
+**Trust model.** A script runs with the agent's own environment and credentials, as a command in a model turn would. Its result is whatever it printed: the platform does not check it. Who may start it is decided exactly as for any playbook: approval gates, a peer's grant and the caller's access to the shell all apply, and each one refuses when it cannot be read. An agent in read-only mode, or with a tool-access profile or deny list, refuses script playbooks, because a script could not be held to those limits. The refusal names the reason (for example `script_no_shell` or `script_refused_read_only`).
+
+The badge needs an agent on the current base image; the scripts themselves run on older agents too.
+
 ### Requiring approval for a skill
 
 The owner of an agent, or an admin, can make any of its skills wait for a person's approval. Each card shows them a **Requires approval** toggle and a picker for who approves:
