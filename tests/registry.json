@@ -10910,6 +10910,16 @@
         "unit"
       ],
       "description": "abilityai/trinity-enterprise#1550: the run_step trigger and its tier slot. A personless run_step row rates as the owner's turn only when the registered run-step provider answers True; no provider, any other answer or a raise is a visitor. Classified in the autonomous, pull-reachable, executions-filter, analytics, canvas, skill-gate replay and caller-wake reserved sets."
+    },
+    {
+      "file": "journeys/test_j27_declared_pipeline_run_journey.py",
+      "feature": "abilityai/trinity-enterprise#1550",
+      "added": "2026-12-08",
+      "categories": [
+        "journeys",
+        "integration"
+      ],
+      "description": "Journey J27 (declared pipeline run), a strict-xfail skeleton: a person declares two stations on two agents, each agent's owner approves their station, a started run moves station by station on its pinned version (one playbook call per step, held when the agent is stopped, stopped with a reason on failure or a withdrawn approval), an undeclared call from a step is refused by name, an agent key cannot start/pause/cancel, and every act is on the run's record and the audit log. Not built: needs a live stack with the edition module mounted."
     }
   ]
 }
