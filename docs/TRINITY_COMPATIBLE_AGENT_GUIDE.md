@@ -1414,25 +1414,20 @@ Fix GitHub issue $ARGUMENTS following our coding standards.
 # Or: Migrate the $0 component from $1 to $2.
 ```
 
-#### Dynamic Context Injection
+#### Dynamic Context Injection (off on Trinity)
 
-The `!`command`` syntax runs shell commands before skill content is sent to Claude:
+In Claude Code, `` !`command` `` (and a fenced block that opens with ```` ```! ````) runs a shell command while the skill loads and puts its output in the skill's place. **Trinity turns this off** (trinity-enterprise#1492): those commands would run with no guardrail hook, so on a Trinity agent each one is replaced with `[shell command execution disabled by policy]`. Ask for the context as a step instead, so the command goes through the Bash tool and its guardrails:
 
 ```yaml
 ---
 name: pr-summary
 description: Summarize a pull request
-context: fork
-agent: Explore
 ---
-## Context
-- PR diff: !`gh pr diff`
-- Changed files: !`gh pr diff --name-only`
-
-Summarize this pull request...
+1. Run `gh pr diff` and `gh pr diff --name-only` to read the change.
+2. Summarize this pull request...
 ```
 
-Commands execute immediately; output replaces the placeholder. Claude only sees the final rendered content.
+See [Agent Guardrails](user-docs/agents/agent-guardrails.md#6-shell-lines-in-skills-and-commands-are-off).
 
 #### Description Best Practices
 
