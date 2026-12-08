@@ -1,4 +1,4 @@
-# mcp: monitoring.ts (get_fleet_health, get_agent_health, trigger_health_check)
+# mcp: monitoring.ts (get_fleet_health, get_agent_health, trigger_health_check); maintenance windows (/maintenance, MON-002): none — set by deploy tooling and the platform's own restart paths around a planned restart, not an agent workflow tool
 """
 Monitoring API Router (MON-001).
 
@@ -10,6 +10,7 @@ Provides endpoints for agent health monitoring:
 - Manual health check triggers
 """
 
+import asyncio
 import json
 import logging
 from datetime import datetime, timezone
@@ -17,7 +18,20 @@ from typing import Any, Dict, Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Query, BackgroundTasks
 
 from database import db
-from dependencies import get_current_user, require_admin, AuthorizedAgentByName
+from dependencies import (
+    get_current_user,
+    require_admin,
+    AuthorizedAgentByName,
+    OwnedAgentByName,
+    agent_principal_name,
+)
+from models import (
+    MaintenanceWindow,
+    MaintenanceWindowEnded,
+    MaintenanceWindowList,
+    MaintenanceWindowRequest,
+)
+from services import monitoring_maintenance
 from db_models import (
     User,
     MonitoringConfig,
@@ -382,6 +396,71 @@ async def get_fleet_status(
 # ============================================================================
 # Agent Health Endpoints
 # ============================================================================
+
+# ============================================================================
+# Maintenance windows (MON-002)
+# ============================================================================
+# Registered before the /agents/{agent_name} routes (Invariant #4; the path
+# does not collide today, the order keeps it that way).
+
+_MAINTENANCE_UNAVAILABLE = "Maintenance window store unavailable"
+
+
+@router.get("/maintenance", response_model=MaintenanceWindowList)
+async def list_maintenance_windows(
+    current_user: User = Depends(get_current_user)
+):
+    """Active maintenance windows for the agents the caller can access."""
+    try:
+        windows = await asyncio.to_thread(monitoring_maintenance.list_windows)
+    except monitoring_maintenance.MaintenanceStoreUnavailable:
+        raise HTTPException(status_code=503, detail=_MAINTENANCE_UNAVAILABLE)
+    if not windows:
+        return MaintenanceWindowList(windows=[])
+    accessible = {
+        a["name"] for a in await asyncio.to_thread(get_accessible_agents, current_user)
+    }
+    return MaintenanceWindowList(
+        windows=[MaintenanceWindow(**w) for w in windows if w["agent_name"] in accessible]
+    )
+
+
+@router.put("/agents/{agent_name}/maintenance", response_model=MaintenanceWindow)
+async def set_maintenance_window(
+    agent_name: OwnedAgentByName,
+    body: MaintenanceWindowRequest,
+    current_user: User = Depends(get_current_user)
+):
+    """Silence this agent's health notifications for `minutes` (MON-002).
+
+    Owner tier: silencing alerts is configuration. An agent key passes only
+    for itself or an agent it spawned (the ent#629 manage reach). Calling it
+    again replaces the window, so it both extends and shortens.
+    """
+    agent = agent_principal_name(current_user)
+    set_by = f"agent:{agent}" if agent else current_user.username
+    try:
+        record = await asyncio.to_thread(
+            monitoring_maintenance.set_window,
+            agent_name, body.minutes * 60, body.reason, set_by,
+        )
+    except monitoring_maintenance.MaintenanceStoreUnavailable:
+        raise HTTPException(status_code=503, detail=_MAINTENANCE_UNAVAILABLE)
+    return MaintenanceWindow(**record)
+
+
+@router.delete("/agents/{agent_name}/maintenance", response_model=MaintenanceWindowEnded)
+async def end_maintenance_window(
+    agent_name: OwnedAgentByName,
+    current_user: User = Depends(get_current_user)
+):
+    """End this agent's maintenance window now. Idempotent (`ended: false`)."""
+    try:
+        ended = await asyncio.to_thread(monitoring_maintenance.end_window, agent_name)
+    except monitoring_maintenance.MaintenanceStoreUnavailable:
+        raise HTTPException(status_code=503, detail=_MAINTENANCE_UNAVAILABLE)
+    return MaintenanceWindowEnded(agent_name=agent_name, ended=ended)
+
 
 def _declared_metrics_block(agent_name: str):
     """The informational declared-metric freshness block (ent#479 C5).

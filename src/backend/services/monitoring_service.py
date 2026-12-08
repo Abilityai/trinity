@@ -848,23 +848,27 @@ async def perform_health_check(
             alert_service = get_alert_service()
 
             # Get previous status from recent history
+            # MON-002: evaluated on every check, not only on a change, so the
+            # first check after a maintenance window can alert an agent that
+            # is still unhealthy. With no window involved, an unchanged status
+            # is still a no-op inside evaluate_and_alert.
             history = db.get_agent_health_history(agent_name, "aggregate", hours=1, limit=2)
-            if len(history) > 1:
-                previous_status = history[1].get("status", "unknown")
-                if previous_status != status.value:
-                    await alert_service.evaluate_and_alert(
-                        agent_name=agent_name,
-                        previous_status=previous_status,
-                        current_status=status.value,
-                        issues=issues,
-                        details={
-                            "docker_status": docker_check.container_status,
-                            "cpu_percent": docker_check.cpu_percent,
-                            "memory_percent": docker_check.memory_percent,
-                            "network_reachable": network_check.reachable,
-                            "latency_ms": network_check.latency_ms,
-                        }
-                    )
+            previous_status = (
+                history[1].get("status", "unknown") if len(history) > 1 else status.value
+            )
+            await alert_service.evaluate_and_alert(
+                agent_name=agent_name,
+                previous_status=previous_status,
+                current_status=status.value,
+                issues=issues,
+                details={
+                    "docker_status": docker_check.container_status,
+                    "cpu_percent": docker_check.cpu_percent,
+                    "memory_percent": docker_check.memory_percent,
+                    "network_reachable": network_check.reachable,
+                    "latency_ms": network_check.latency_ms,
+                }
+            )
 
             # Check for specific alert conditions
             if docker_check.oom_killed:

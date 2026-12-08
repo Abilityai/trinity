@@ -270,6 +270,7 @@ services:
       # fleet. Read at call time in sync_health_service, so it must reach the
       # container or the .env lever is inert (the #1056/#1039 packaging class).
       - SYNC_HEALTH_POLL_INTERVAL_SECONDS=${SYNC_HEALTH_POLL_INTERVAL_SECONDS:-60}  # seconds between fleet sync-health polls
+      - PLANNED_RESTART_WINDOW_SECONDS=${PLANNED_RESTART_WINDOW_SECONDS:-600}  # MON-002: alert silence a platform restart opens; 0 disables
       - TRINITY_DB_PATH=/data/trinity.db
       # #4175: unset resolves to the postgres service below. Set-but-empty selects
       # SQLite, which the image refuses unless TRINITY_ALLOW_SQLITE=1.
