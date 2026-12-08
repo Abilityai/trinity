@@ -679,16 +679,89 @@ async def cancel(agent_name: str, execution_id: str) -> int:
         return 0
 
 
-# Audit hooks — checkpoint E fills these in.
+# ---------------------------------------------------------------------------
+# Audit (H8). Three actions beside the execution record:
+#   script_run_started  (EXECUTION)     — written BEFORE the exec; strict: a
+#                                         run whose start row cannot be written
+#                                         does not start (script_audit_unavailable).
+#   script_run_finished (EXECUTION)     — after the terminal; best effort.
+#   script_run_refused  (AUTHORIZATION) — every named refusal; best effort.
+# Ids, names and outcomes only — never the caller's argument text.
+# ---------------------------------------------------------------------------
+
+# Every named refusal this module can raise (B resolver, C controls, D runner,
+# E audit). A test holds this equal to the reasons the source names.
+REFUSAL_REASONS = frozenset({
+    "script_declaration_invalid", "script_outside_playbook", "script_not_found",
+    "script_not_executable", "script_args_invalid", "script_resolve_failed",
+    "skill_not_granted", "script_gate_unreadable", "script_gate_refused",
+    "script_no_shell", "script_refused_read_only", "script_refused_tool_profile",
+    "script_capacity", "script_run_unavailable", "script_audit_unavailable",
+})
+
+_AUDIT_SOURCE = "script_playbook"
+
+
+async def _audit(event_type, action: str, agent_name: str, details: dict) -> Optional[str]:
+    from services.platform_audit_service import platform_audit_service
+    return await platform_audit_service.log(
+        event_type=event_type, event_action=action, source=_AUDIT_SOURCE,
+        actor_agent_name=agent_name, target_type="agent", target_id=agent_name,
+        details=details)
+
+
 async def audit_started(agent_name: str, call: ScriptCall, *, execution_id: str, record: dict) -> None:
-    return None
+    """The start row. Raises `script_audit_unavailable` when it was not
+    written, so the caller runs nothing."""
+    from services.platform_audit_service import AuditEventType
+    try:
+        event_id = await _audit(AuditEventType.EXECUTION, "script_run_started", agent_name, {
+            "execution_id": execution_id, "playbook": call.name, "script": call.script,
+            "commit": record.get("commit"), "dirty": record.get("dirty"),
+            "argc": max(0, len(call.argv) - 1)})
+    except Exception as e:  # noqa: BLE001 — unwritten ⇒ no run
+        logger.warning("[script-playbook] start audit for %s raised: %s", execution_id, e)
+        event_id = None
+    if not event_id:
+        raise ScriptPlaybookRefusal("script_audit_unavailable", "the start audit row was not written")
 
 
 async def audit_finished(agent_name: str, call: ScriptCall, *, execution_id: str, record: dict,
                          status: str) -> None:
-    return None
+    from services.platform_audit_service import AuditEventType
+    try:
+        event_id = await _audit(AuditEventType.EXECUTION, "script_run_finished", agent_name, {
+            "execution_id": execution_id, "playbook": call.name, "status": status,
+            **{k: record.get(k) for k in ("exit_code", "timed_out", "truncated", "result_format")}})
+    except Exception:  # noqa: BLE001
+        event_id = None
+    if not event_id:
+        logger.error("[script-playbook] finish audit for %s was not written", execution_id)
 
 
 async def audit_refused(agent_name: str, playbook: str, refusal: "ScriptPlaybookRefusal", *,
                         execution_id: Optional[str]) -> None:
-    return None
+    from services.platform_audit_service import AuditEventType
+    try:
+        event_id = await _audit(AuditEventType.AUTHORIZATION, "script_run_refused", agent_name, {
+            "execution_id": execution_id, "playbook": playbook, "reason": refusal.reason,
+            "detail": (refusal.detail or "")[:200]})
+    except Exception:  # noqa: BLE001
+        event_id = None
+    if not event_id:
+        logger.error("[script-playbook] refusal audit for %s (%s) was not written",
+                     execution_id, refusal.reason)
+
+
+async def execute(agent_name: str, call: ScriptCall, *, execution_id: str,
+                  current_user=None, **run_kwargs):
+    """Controls, then the run — the one entry a seam calls for a resolved
+    call. A refusal from any control ends the row through `fail_refused`
+    (terminal + `script_run_refused`); nothing is exec'd."""
+    try:
+        await check_controls(agent_name, call, execution_id=execution_id,
+                             current_user=current_user)
+    except ScriptPlaybookRefusal as refusal:
+        return await fail_refused(agent_name, call.name, refusal, execution_id=execution_id,
+                                  activity_id=run_kwargs.get("activity_id"))
+    return await run(agent_name, call, execution_id=execution_id, **run_kwargs)
