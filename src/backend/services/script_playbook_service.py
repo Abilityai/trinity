@@ -280,7 +280,7 @@ async def resolve(agent_name: str, message: str) -> Optional[ScriptCall]:
             "a script playbook's frontmatter name must equal its folder name")
     args = split_args(rest)
     path, sha = await _contained_path(container, folder, decl)
-    names = (name,) if not fm_name or fm_name == name else (name, fm_name)
+    names = (name,)  # ruled H6: a differing frontmatter name was refused above
     return ScriptCall(name=name, script=decl, path=path, argv=(path, *args), names=names,
                       sha256=sha)
 

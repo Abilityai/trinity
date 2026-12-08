@@ -276,6 +276,13 @@ The badge needs an agent on the current base image; the scripts themselves run o
 
 **Limits.** The platform runs a script only when the message *starts* with `/name`. A model that opens a script playbook's files during its own turn (for example "please run /nightly-check" in the middle of a message) reads them as text, like any file; that is outside script playbooks. Every `/name` call now costs one lookup in the agent's container to see whether it names a script playbook; if the agent is running but that lookup fails twice, the call fails with `script_resolve_failed` rather than going on to a model. If the script file changes between that lookup and the moment it starts, the run is refused with `script_changed` and nothing runs.
 
+**What the guards do not cover.** These limits are accepted, not oversights:
+
+- The file's fingerprint (sha256) is checked inside the container immediately before the script starts, but the check reads the file and the start reads it again. Something already running as the agent could swap the file in that short window. It could equally run anything it liked, so the window affects the record of what ran, not who may run code.
+- The 120-second bound and a cancel reach the processes that keep the run's environment and its session. A process the script deliberately detaches (a new session, a cleared environment, or `sudo`) can outlive both, because the agent has a shell and `sudo` by design. "No run outlives its row" holds for the run's record, not for every process a script chooses to set loose.
+- At most two scripts run at once per agent, and the platform runs at most `script_runner_pool_size` at once (default 8; read when the runner starts, so a change applies after a backend restart). A call over either bound fails with `script_capacity`, and the detail says which bound it hit.
+- A playbook folder reached through a symbolic link anywhere on its path, or a script file with more than one hard link, is refused with `script_outside_playbook`.
+
 ### Requiring approval for a skill
 
 The owner of an agent, or an admin, can make any of its skills wait for a person's approval. Each card shows them a **Requires approval** toggle and a picker for who approves:
