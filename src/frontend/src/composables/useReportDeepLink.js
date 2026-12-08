@@ -34,7 +34,7 @@ export function useReportDeepLink(store) {
       return
     }
     const where = await store.focusReport(id)
-    if (id !== deepLinkId.value) return // a newer link arrived while this one loaded
+    if (where === 'stale' || id !== deepLinkId.value) return // a newer link arrived while this one loaded
     if (where === 'missing') {
       deepLinkNote.value = 'Report not found. It may have been deleted, or you may not have access to it.'
       return

@@ -151,6 +151,50 @@ describe('Agent Reports tab — ?report= deep link', () => {
     expect(card('r-1').attributes('data-deeplinked')).toBeUndefined()
   })
 
+  it('removing ?report= drops a pinned report that the list does not hold', async () => {
+    await mountPanel(ReportsPanel, { tab: 'reports', report: 'r-old' }, { agentName: 'ops-a' })
+    route.query = { tab: 'reports' }
+    await flushPromises()
+    await nextTick()
+    const store = useReportsStore()
+    expect(store.reports.map((r) => r.id)).toEqual(['r-1', 'r-2', 'r-3'])
+    expect(card('r-old').exists()).toBe(false)
+  })
+
+  it('moving from a pinned report to a listed one drops the pin', async () => {
+    await mountPanel(ReportsPanel, { tab: 'reports', report: 'r-old' }, { agentName: 'ops-a' })
+    route.query = { tab: 'reports', report: 'r-1' }
+    await flushPromises()
+    await nextTick()
+    const store = useReportsStore()
+    expect(store.reports.map((r) => r.id)).toEqual(['r-1', 'r-2', 'r-3'])
+    expect(store.expandedId).toBe('r-1')
+  })
+
+  it('clearing a pin never removes a report the list itself holds', async () => {
+    await mountPanel(ReportsPanel, { tab: 'reports', report: 'r-2' }, { agentName: 'ops-a' })
+    useReportsStore().pinReport(null)
+    expect(useReportsStore().reports.map((r) => r.id)).toEqual(['r-1', 'r-2', 'r-3'])
+  })
+
+  it('a slow, superseded lookup does not overwrite the newer link', async () => {
+    let releaseOld
+    api.get.mockImplementation((url) => url === '/api/reports/r-old'
+      ? new Promise((resolve) => { releaseOld = () => resolve({ data: OLD }) })
+      : routeTable(url))
+    await mountPanel(ReportsPanel, { tab: 'reports', report: 'r-old' }, { agentName: 'ops-a' })
+    route.query = { tab: 'reports', report: 'r-3' }
+    await flushPromises()
+    await nextTick()
+    releaseOld()
+    await flushPromises()
+    await nextTick()
+    const store = useReportsStore()
+    expect(store.expandedId).toBe('r-3')
+    expect(store.reports.some((r) => r.id === 'r-old')).toBe(false)
+    expect(card('r-3').attributes('data-deeplinked')).toBe('true')
+  })
+
   it('without ?report= nothing is expanded and no note shows', async () => {
     await mountPanel(ReportsPanel, { tab: 'reports' }, { agentName: 'ops-a' })
     expect(useReportsStore().expandedId).toBe(null)
@@ -174,6 +218,16 @@ describe('Operations Reports tab — ?report= deep link', () => {
     const store = useFleetReportsStore()
     expect(store.reports[0].id).toBe('r-elsewhere')
     expect(store.expandedId).toBe('r-elsewhere')
+  })
+
+  it('returning without ?report= does not keep the old pinned report', async () => {
+    await mountPanel(ReportsPanelFleet, { tab: 'reports', report: 'r-elsewhere' })
+    wrapper.unmount()
+    route.query = { tab: 'reports' }
+    wrapper = shallowMount(ReportsPanelFleet, { attachTo: document.body, global: { stubs: { RouterLink: RouterLinkStub } } })
+    await flushPromises()
+    await flushPromises()
+    expect(useFleetReportsStore().reports.map((r) => r.id)).toEqual(['r-1', 'r-2', 'r-3'])
   })
 
   it('an unknown id shows a "report not found" note', async () => {

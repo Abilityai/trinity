@@ -60,34 +60,54 @@ export async function downloadReportExport(reportId, format) {
 // access-controlled detail route and PINNED on top of the list, so a refresh
 // (a new report arriving over the WebSocket trigger) does not drop the card the
 // reader came for. `accepts(report)` lets the agent store refuse another
-// agent's report. Answers 'shown' or 'missing'; 'missing' covers 404, which is
-// both "no such report" and "not yours" (the route never says which).
+// agent's report. Answers 'shown', 'missing' or 'stale'. 'missing' covers 404,
+// which is both "no such report" and "not yours" (the route never says which).
+// 'stale': a newer focus or a clear started while this lookup was in flight, so
+// it changed nothing. A pin is dropped (and its row, when the list did not
+// serve it) as soon as another report is focused or the link is cleared.
 const REPORT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
 
 function makeReportFocus({ reports, expandedId, payloads, loadPayload, accepts = () => true }) {
   const pinned = ref(null)           // summary of a deep-linked report from outside the list
+  let injected = false               // the pinned row was added on top, not served by the list itself
+  let seq = 0                        // the newest focus/clear; an older lookup that resolves late is dropped
 
   function withPinned(rows) {
     const p = pinned.value
-    if (!p || rows.some((r) => r.id === p.id)) return rows
-    return [p, ...rows]
+    injected = !!p && !rows.some((r) => r.id === p.id)
+    return injected ? [p, ...rows] : rows
+  }
+
+  function dropPin() {
+    const prev = pinned.value
+    if (prev && injected) reports.value = reports.value.filter((r) => r.id !== prev.id)
+    pinned.value = null
+    injected = false
   }
 
   function pinReport(summary) {
+    if (!summary) {
+      seq++
+      dropPin()
+      return
+    }
     pinned.value = summary
-    if (summary) reports.value = withPinned(reports.value.filter((r) => r.id !== summary.id))
+    reports.value = withPinned(reports.value.filter((r) => r.id !== summary.id))
   }
 
   async function focusReport(reportId) {
+    const mine = ++seq
     if (!REPORT_ID_RE.test(reportId || '')) return 'missing'
+    if (pinned.value && pinned.value.id !== reportId) dropPin()
     let summary = reports.value.find((r) => r.id === reportId)
     if (!summary) {
       let full
       try {
         full = (await api.get(`/api/reports/${encodeURIComponent(reportId)}`)).data
       } catch {
-        return 'missing'
+        return mine === seq ? 'missing' : 'stale'
       }
+      if (mine !== seq) return 'stale'
       if (!full || full.id !== reportId || !accepts(full)) return 'missing'
       const { payload: _payload, user_id: _uid, ...rest } = full
       summary = rest
