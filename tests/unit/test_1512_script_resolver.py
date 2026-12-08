@@ -234,6 +234,30 @@ class TestRefusals:
         assert _refusal(svc, "/nul a\x00b").reason == "script_args_invalid"
 
 
+class TestFolderSymlink:
+    """Review item 3: a playbook folder that is itself a symlink is refused
+    by name — its realpath would otherwise become the containment root, so
+    a link to any directory would pass the check."""
+
+    def test_a_symlinked_playbook_folder_is_refused(self, svc, tree, tmp_path):
+        root, _ = tree
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        _playbook(elsewhere, "real", "script: run.sh\n", {"run.sh": ("#!/bin/sh\n", 0o755)})
+        os.symlink(elsewhere / "real", root / "linked")
+        refusal = _refusal(svc, "/linked")
+        assert refusal.reason == "script_outside_playbook"
+        assert "symlink" in refusal.detail
+
+    def test_a_symlinked_folder_inside_the_skills_root_is_refused_too(self, svc, tree):
+        root, _ = tree
+        _playbook(root, "real", "script: run.sh\n", {"run.sh": ("#!/bin/sh\n", 0o755)})
+        os.symlink(root / "real", root / "alias")
+        assert _refusal(svc, "/alias").reason == "script_outside_playbook"
+        # The real folder still resolves.
+        assert _resolve(svc, "/real").name == "real"
+
+
 class TestReadFailure:
     def test_one_failed_read_is_retried(self, svc, tree):
         root, fake = tree
