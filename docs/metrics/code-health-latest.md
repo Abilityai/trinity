@@ -1,4 +1,4 @@
-## Code Health Report — 2026-12-08 (f0810c465)
+# Code Health Report — 2026-12-08 (f1ff2161e)
 
 ### Executive Summary
 
@@ -12,34 +12,34 @@
 
 ### Top 3 Hotspots (churn × complexity — highest refactoring ROI)
 
-| Rank | File | Churn (90d) | CC Score | Hotspot Score |
-|------|------|-------------|----------|---------------|
-| 1 | src/backend/services/system_service.py | 28 | 721 | 20188 |
-| 2 | src/backend/client_portal/service.py | 69 | 288 | 19872 |
-| 3 | src/backend/services/task_execution_service.py | 61 | 273 | 16653 |
+| Rank | File | Churn (90d) | CC Score | Hotspot Score | Lines |
+|------|------|-------------|----------|---------------|-------|
+| 1 | src/backend/services/system_service.py | 28 | 721 | 20188 | 5324 |
+| 2 | src/backend/client_portal/service.py | 69 | 288 | 19872 | 6845 |
+| 3 | src/backend/services/task_execution_service.py | 61 | 273 | 16653 | 3976 |
 
 **Interpretation**: These files are both frequently changed and cognitively expensive.
-Refactoring them reduces ongoing maintenance cost the most. `system_service.py` overtook
-`client_portal/service.py` as the top hotspot this run — its complexity score (721) is far
-above any other file in the backend, even though its 90-day churn (28) is comparatively
-modest; `client_portal/service.py` stays close behind on churn (69, the highest in the repo)
-despite much lower per-function complexity.
+Refactoring them reduces ongoing maintenance cost the most. `system_service.py` moved into
+the #1 slot this run on complexity alone (CC 721, the highest of any file in the backend)
+despite the lowest churn of the three — it is the most expensive file to touch, not the most
+frequently touched. `client_portal/service.py` (last run's #1) dropped to #2 as its hotspot
+score eased from 22348 to 19872. `task_execution_service.py` holds steady at #3.
 
 ### Top 3 Size Violations
 
 | File | Lines | Threshold Exceeded | Suggested Action |
 |------|----|------|---------|
-| src/backend/models.py | 6913 | critical (>800) | Split by domain — Pydantic models have grown far past Invariant #14's single-file intent |
-| src/backend/client_portal/service.py | 6845 | critical (>800) | Extract sub-services (already the #2 hotspot by churn×complexity) |
-| src/backend/db/migrations.py | 6616 | critical (>800) | Expected growth under Invariant #9 (append-only versioned migrations); not a refactor candidate |
+| src/backend/models.py | 6913 | critical (>800) | Split request/response models by domain into submodules under a `models/` package (Invariant #14 scope is routers; this is the centralized home growing past reviewable size) |
+| src/backend/client_portal/service.py | 6845 | critical (>800) | Extract portal sub-concerns (asks, delegation, roster) into the existing `client_portal/` package siblings |
+| src/backend/db/migrations.py | 6616 | critical (>800) | Expected to grow — append-only versioned migration history (Invariant #3); not a refactor candidate |
 
 ### Top 3 Coupling Issues
 
 | File | Import Count | Issue |
 |------|-------------|-------|
-| src/backend/main.py | 154 | Very high fan-out — expected for the FastAPI app composition root, but worth periodic review |
-| src/backend/database.py | 73 | High fan-out — facade pattern (Invariant #1/#2) pulls in every `db/` module |
-| src/backend/services/agent_service/crud.py | 49 | High fan-out — also a top-5 hotspot; coupling compounds the refactor cost |
+| src/backend/main.py | 154 | High fan-out — expected for the FastAPI app wiring every router; not a refactor candidate |
+| src/backend/database.py | 73 | High fan-out — the DB facade importing every `XOperations` mixin; consider whether all 73 are still needed |
+| src/backend/services/agent_service/crud.py | 49 | High fan-out — consider splitting responsibilities |
 
 ### Stale Smell Inventory
 
@@ -48,6 +48,15 @@ despite much lower per-function complexity.
 
 ### Suggested Refactorings (Top 3 Hotspots)
 
-1. **`src/backend/services/system_service.py`** (complexity 721, by far the highest in the backend) — this file's cyclomatic complexity dwarfs every other service. Candidate for extracting system-manifest/deploy/teardown concerns into separate service modules under a `system_service/` package (Invariant #1's "layer that outgrows one file becomes a package" pattern, as already done for `agent_service/` and `git_service/`).
-2. **`src/backend/client_portal/service.py`** (highest 90-day churn, 69 commits) — repeat top-3 hotspot. The churn signal suggests active feature work is landing directly in this file rather than in the already-split `client_portal/asks/` and `client_portal/router.py` siblings; consider whether new client-portal surfaces should get their own module from the start.
-3. **`src/backend/services/task_execution_service.py`** (complexity 273, churn 61) — core execution-path file per `architecture/execution.md`. High combined score reflects its central role in dispatch/CAS logic; any extraction here must preserve the CAS-then-close invariant documented in the execution area file — read that file before touching this one.
+1. **`system_service.py`** — extract the system-manifest/deploy orchestration logic into a
+   dedicated `services/system_manifest_service.py`, moving pure manifest parsing out of the
+   service layer. Estimated reduction: ~1500-2000 lines. Supports Invariant #1
+   (Router → Service → DB, service layer should not also own manifest-format parsing).
+2. **`client_portal/service.py`** — split into `client_portal/service/` package mirroring the
+   `asks/` sibling split already in place, grouping by portal concern (roster, delegation,
+   session). Estimated reduction: ~2000 lines per extracted concern. Supports Invariant #1's
+   package-over-second-module pattern already used for `routers/settings/`.
+3. **`task_execution_service.py`** — the CAS-gated terminal-write logic (execution.md's
+   documented invariant) is tightly coupled to dispatch-activity bookkeeping; extracting the
+   CAS/terminal-write helpers into a focused module would shrink the review surface for the
+   file execution.md calls out as safety-critical. Estimated reduction: ~800-1000 lines.
