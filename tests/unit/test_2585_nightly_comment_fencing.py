@@ -225,9 +225,14 @@ class TestTheSeedIsNotPrAuthored:
 
 class TestBothNightliesInheritTheFix:
     def test_both_workflows_use_this_one_producer(self):
+        # abilityai/trinity-enterprise#1125: both nightlies render the diff
+        # through scripts/ci/nightly-leg-verdict.py in their `verdict` job,
+        # and that helper loads this producer from its own directory.
+        helper = (_REPO / "scripts/ci/nightly-leg-verdict.py").read_text()
+        assert "diff-pytest-failures.py" in helper
         for wf in ("backend-unit-nightly.yml", "integration-nightly.yml"):
             src = (_REPO / ".github/workflows" / wf).read_text()
-            assert "diff-pytest-failures.py" in src, (
+            assert "nightly-leg-verdict.py" in src, (
                 f"{wf} no longer sources its diff from the hardened producer — "
                 "its comment may be splicing unneutralised PR text again"
             )

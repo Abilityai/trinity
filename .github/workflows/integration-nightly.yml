@@ -17,11 +17,15 @@ name: integration-nightly
 # with a write-capable token):
 #
 #   discover (RO, lists open PRs)
-#       └─> test (RO, no creds, boots a stack, runs untrusted PR code)
-#               └─> comment (write, never checks out PR code)
+#       └─> test (RO, no creds, no cache, boots a stack, runs untrusted PR code)
+#               └─> verdict (RO, no cache, never fetches or runs PR code)
+#                       └─> comment (write, reads only the verdict artifact)
 #
-# Artifacts (diff Markdown + status JSON) are how `test` hands work to
-# `comment` without ever sharing a write token with the PR code.
+# `test` uploads raw data (its JUnit XMLs and a status with the merge
+# result). `verdict` treats that artifact as untrusted input and recomputes
+# the regression verdict with the trusted script from this workflow's own
+# commit (abilityai/trinity-enterprise#1125); `comment` downloads only the
+# artifact `verdict` uploaded, by ID.
 #
 # WHY NIGHTLY rather than per-PR (#1896 AC 2): the suite MUTATES its target —
 # it creates and deletes real agents — and needs ~3-5 min of runtime on top of
@@ -136,13 +140,10 @@ jobs:
           fetch-depth: 0        # #1941: the merge below needs a common ancestor
           persist-credentials: false
 
-      - name: Stash trusted diff script (pre-merge)
-        # Workspace is unmodified `dev` at this point. Copy the diff utility to
-        # a stable path BEFORE the merge, so a malicious PR editing
-        # scripts/ci/diff-pytest-failures.py cannot make the gate green.
-        run: |
-          mkdir -p "$HOME/.ci-tools"
-          cp scripts/ci/diff-pytest-failures.py "$HOME/.ci-tools/diff-pytest-failures.py"
+      # abilityai/trinity-enterprise#1125: no diff script is stashed or run in
+      # this job any more. PR code runs here with sudo and docker, so nothing
+      # this job computes after it ran can be trusted; the `verdict` job diffs
+      # this leg's XMLs on a machine PR code never touched.
 
       - uses: actions/setup-python@v7
         with:
@@ -209,6 +210,7 @@ jobs:
           echo "ADMIN_PASSWORD=$PASS" >> "$GITHUB_ENV"
 
       - name: Run the live suite on BOTH sides
+        id: suite
         if: steps.merge.outputs.merge_conflict == 'false'
         env:
           # NO `secrets.*` here, deliberately (#1896 review). `schedule` exposes
@@ -295,8 +297,9 @@ jobs:
           run_side base "$(git rev-parse base-side)"
           run_side head "$(git rev-parse head-side)"
 
-          # #1941's lesson, applied before it can bite: the diff script is
-          # fail-closed on a missing input XML, so a stack that never booted
+          # #1941's lesson, applied before it can bite: the diff (now in the
+          # `verdict` job) is fail-closed on a missing input XML, so a stack
+          # that never booted
           # would surface as "this PR introduced regressions" — an
           # infrastructure failure wearing a PR's name. Fail the job loudly
           # instead.
@@ -315,22 +318,6 @@ jobs:
             fi
           done
 
-      - name: Run regression diff (trusted copy)
-        if: steps.merge.outputs.merge_conflict == 'false'
-        id: diff
-        run: |
-          set +e
-          python "$HOME/.ci-tools/diff-pytest-failures.py" \
-            --base junit-base-pr${{ matrix.pr_number }}.xml \
-            --head junit-head-pr${{ matrix.pr_number }}.xml \
-            --out "diff-pr${{ matrix.pr_number }}.md"
-          rc=$?
-          if [ $rc -eq 0 ]; then
-            echo "regression=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "regression=true" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Collect stack logs on failure
         if: failure()
         run: docker compose logs --no-color --tail=300 > trinity-logs-pr${{ matrix.pr_number }}.txt || true
@@ -339,7 +326,7 @@ jobs:
         if: always()
         run: |
           merge_conflict='${{ steps.merge.outputs.merge_conflict }}'
-          regression='${{ steps.diff.outputs.regression }}'
+          suite='${{ steps.suite.outcome }}'
 
           # #2029: absence of a verdict is its own state, not "clean".
           #
@@ -359,14 +346,16 @@ jobs:
             exit 0
           fi
 
-          # `regression` is legitimately unset when the merge conflicted (the
-          # diff never ran). Any other empty value means the diff step was
-          # skipped by a job failure — the same unknown verdict as above.
-          if [ -z "$regression" ]; then
-            if [ "$merge_conflict" = "true" ]; then
-              regression="false"
-            else
-              echo "::warning::regression verdict unknown for PR ${{ matrix.pr_number }} — no status written, sticky left untouched"
+          # The suite legitimately does not run when the merge conflicted. Any
+          # other outcome than `success` (the missing-JUnit guard above exits
+          # 1, a boot failure, a cancel) is the same unknown verdict as above.
+          #
+          # abilityai/trinity-enterprise#1125: no `regression` field. This job
+          # ran PR code, so it cannot vouch for a verdict; `verdict` computes
+          # it from the two XMLs uploaded below.
+          if [ "$suite" != "success" ]; then
+            if [ "$merge_conflict" != "true" ]; then
+              echo "::warning::suite outcome '$suite' for PR ${{ matrix.pr_number }} — no status written, sticky left untouched"
               exit 0
             fi
           fi
@@ -374,10 +363,8 @@ jobs:
             --arg pr "${{ matrix.pr_number }}" \
             --arg head_sha "${{ matrix.head_sha }}" \
             --arg merge_conflict "$merge_conflict" \
-            --arg regression "$regression" \
             '{pr_number: ($pr|tonumber), head_sha: $head_sha,
-              merge_conflict: ($merge_conflict == "true"),
-              regression: ($regression == "true")}' \
+              merge_conflict: ($merge_conflict == "true")}' \
             > "status-pr${{ matrix.pr_number }}.json"
 
       - name: Upload artifacts
@@ -386,16 +373,72 @@ jobs:
         with:
           name: integration-pr-${{ matrix.pr_number }}
           path: |
-            diff-pr${{ matrix.pr_number }}.md
             status-pr${{ matrix.pr_number }}.json
             junit-*-pr${{ matrix.pr_number }}.xml
             trinity-logs-pr${{ matrix.pr_number }}.txt
           if-no-files-found: warn
           retention-days: 14
 
+  # abilityai/trinity-enterprise#1125: the per-leg verdict, computed on a
+  # machine that never fetched or ran PR code. Same shape and same rules as
+  # backend-unit-nightly.yml's `verdict` job: this workflow's own commit only,
+  # nothing installed, no write scope, no secrets, the `test` artifacts read as
+  # untrusted data, and a single artifact handed to `comment` by ID.
+  verdict:
+    name: compute verdicts (trusted)
+    needs: [discover, test]
+    if: always() && needs.discover.outputs.has_prs == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      artifact_id: ${{ steps.up.outputs.artifact-id }}
+    steps:
+      - name: Checkout the verdict script (trusted, same commit as this workflow)
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: scripts/ci
+          sparse-checkout-cone-mode: false
+
+      # #1891: same version as the image pin. No `cache:`.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+
+      - name: Download the test artifacts (untrusted data)
+        uses: actions/download-artifact@v8
+        with:
+          pattern: integration-pr-*
+          path: ${{ runner.temp }}/untrusted
+
+      # Moved here from `test` with the diff itself (#1125): the script's own
+      # correctness cases, run by the interpreter that will run the diff.
+      - name: Diff-script self-test (trusted copy)
+        run: python -I scripts/ci/diff-pytest-failures.py --self-test
+
+      - name: Compute per-leg verdicts
+        env:
+          MATRIX: ${{ needs.discover.outputs.matrix }}
+        run: |
+          python -I scripts/ci/nightly-leg-verdict.py --kind integration --matrix "$MATRIX" \
+            --artifacts "$RUNNER_TEMP/untrusted" --out "$RUNNER_TEMP/verdicts"
+
+      - id: up
+        uses: actions/upload-artifact@v7
+        with:
+          name: integration-verdicts-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/verdicts
+          overwrite: true
+          if-no-files-found: ignore
+          retention-days: 14
+
   comment:
     name: post sticky comments
-    needs: [discover, test]
+    needs: [discover, verdict]
     if: always() && needs.discover.outputs.has_prs == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -416,13 +459,15 @@ jobs:
           sparse-checkout: scripts/ci
           sparse-checkout-cone-mode: false
 
-      # #3103: one directory per artifact, outside the workspace root, so a
-      # forged artifact cannot overwrite the module or another PR's files.
-      - name: Download all integration artifacts
+      # abilityai/trinity-enterprise#1125: ONLY the trusted verdict artifact,
+      # by the ID the `verdict` job reported, outside the workspace root. The
+      # `test` artifacts are never downloaded into this write-token job.
+      - name: Download the trusted verdicts
+        if: needs.verdict.outputs.artifact_id != ''
         uses: actions/download-artifact@v8
         with:
-          pattern: integration-pr-*
-          path: integration-artifacts
+          artifact-ids: ${{ needs.verdict.outputs.artifact_id }}
+          path: ${{ runner.temp }}/verdicts
 
       - name: Post or update sticky comment per PR
         uses: actions/github-script@v9
@@ -439,15 +484,11 @@ jobs:
               `${process.env.GITHUB_WORKSPACE}/scripts/ci/nightly-verdict.js`
             );
             const marker = process.env.MARKER;
-            const artDir = path.join(process.env.GITHUB_WORKSPACE, 'integration-artifacts');
-            // download-artifact extracts into `<path>/<name>/` only when the
-            // pattern matched MORE than one artifact; a lone match (one open
-            // PR, or a scoped dispatch) lands in `<path>` itself. The root
-            // holds files only in that case, so the fallback cannot mix PRs.
-            const legDir = (pr) => {
-              const d = path.join(artDir, `integration-pr-${pr}`);
-              return fs.existsSync(d) ? d : artDir;
-            };
+            // abilityai/trinity-enterprise#1125: one trusted artifact, downloaded
+            // by ID, so every leg's files sit flat in this directory under
+            // per-leg names, written by the verdict job.
+            const artDir = path.join(process.env.RUNNER_TEMP, 'verdicts');
+            const legDir = () => artDir;
             const { legs, rejected } = legsFromMatrix(
               JSON.parse(process.env.MATRIX || '{"include":[]}'),
               (pr) => {

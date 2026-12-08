@@ -91,10 +91,18 @@ def test_membership_is_directory_based_not_a_file_list():
 
 
 def test_the_suite_runs_on_both_sides_for_attribution():
-    """AC 3: base and head, so a pre-existing failure does not read as new."""
+    """AC 3: base and head, so a pre-existing failure does not read as new.
+
+    abilityai/trinity-enterprise#1125: the base-vs-head diff runs in the
+    `verdict` job (through the helper, which loads diff-pytest-failures.py),
+    not in the job that ran PR code."""
     cmds = _commands(_runs(_test_job()))
     assert "run_side base" in cmds and "run_side head" in cmds
-    assert "diff-pytest-failures.py" in cmds
+    assert "diff-pytest-failures.py" not in cmds
+    verdict = _commands(_runs(_doc()["jobs"]["verdict"]))
+    assert "nightly-leg-verdict.py" in verdict
+    helper = WORKFLOW.parents[2] / "scripts" / "ci" / "nightly-leg-verdict.py"
+    assert "diff-pytest-failures.py" in helper.read_text(encoding="utf-8")
 
 
 def test_missing_junit_fails_the_job_instead_of_blaming_the_pr():
@@ -176,15 +184,18 @@ def test_the_job_running_pr_code_has_no_write_token():
 
     # #3103: the one permitted checkout is the trusted verdict module, pinned
     # to this workflow's own commit and sparse to scripts/ci — never PR code.
-    comment = _doc()["jobs"]["comment"]
-    for step in comment["steps"]:
-        if str(step.get("uses", "")).startswith("actions/checkout"):
-            w = step.get("with") or {}
-            assert w.get("ref") == "${{ github.sha }}", (
-                "the write-scoped comment job must not check out PR code"
-            )
-            assert w.get("persist-credentials") is False
-            assert w.get("sparse-checkout") == "scripts/ci"
+    # abilityai/trinity-enterprise#1125: the same holds for the `verdict` job,
+    # which also holds no write scope at all.
+    assert _doc()["jobs"]["verdict"].get("permissions") == {"contents": "read"}
+    for job_name in ("comment", "verdict"):
+        for step in _doc()["jobs"][job_name]["steps"]:
+            if str(step.get("uses", "")).startswith("actions/checkout"):
+                w = step.get("with") or {}
+                assert w.get("ref") == "${{ github.sha }}", (
+                    f"the {job_name} job must not check out PR code"
+                )
+                assert w.get("persist-credentials") is False
+                assert w.get("sparse-checkout") == "scripts/ci"
 
 
 def test_the_job_running_pr_code_holds_no_secrets():
@@ -285,13 +296,19 @@ def test_an_unknown_verdict_writes_no_status_file():
     assert "exit 0" in body[body.index('if [ -z "$merge_conflict" ]'):].split("fi")[0]
 
 
-def test_regression_defaults_to_false_only_on_a_real_conflict():
+def test_a_suite_that_did_not_succeed_writes_no_status_unless_it_conflicted():
+    """abilityai/trinity-enterprise#1125: the PR job no longer writes a
+    `regression` field, so #2029's guard moved from "the diff produced no
+    value" to "the suite step did not succeed". A conflict is still the one
+    legitimate reason the suite did not run."""
     body = _commands(_status_step()["run"])
-    branch = body[body.index('if [ -z "$regression" ]'):]
-    assert '"$merge_conflict" = "true"' in branch[:400], (
-        "regression falls back to false without checking the merge actually "
-        "conflicted, so a skipped diff reads as clean (#2029)"
+    assert "regression" not in body, "the PR job vouches for a verdict again"
+    branch = body[body.index('if [ "$suite" != "success" ]'):]
+    assert '"$merge_conflict" != "true"' in branch[:400], (
+        "a suite that never ran writes a status even without a conflict, so a "
+        "missing verdict reads as clean (#2029)"
     )
+    assert "exit 0" in branch[:600]
 
 
 def test_the_status_step_still_runs_on_failure():

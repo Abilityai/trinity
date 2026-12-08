@@ -10,11 +10,16 @@ name: backend-unit-nightly
 # with a write-capable token):
 #
 #   discover (RO, lists open PRs)
-#       └─> test (RO, no creds, runs untrusted PR code)
-#               └─> comment (write, no checkout of PR code)
+#       └─> test (RO, no creds, no cache, runs untrusted PR code)
+#               └─> verdict (RO, no cache, never fetches or runs PR code)
+#                       └─> comment (write, reads only the verdict artifact)
 #
-# Artifacts (diff Markdown + status JSON) are how `test` hands work to
-# `comment` without ever sharing a write token with the PR code.
+# `test` uploads raw data (its JUnit XMLs and a status with the merge
+# result). Everything in that artifact was produced by the code under test, so
+# `verdict` treats it as untrusted input and recomputes the regression verdict
+# itself, with the trusted script from this workflow's own commit
+# (abilityai/trinity-enterprise#1125). `comment` downloads only the artifact
+# `verdict` uploaded, by ID.
 
 on:
   schedule:
@@ -110,8 +115,8 @@ jobs:
           # #2462: one leg per (PR, seed), not one leg per PR running all six
           # suites. A leg is now base+head for ONE seed — two suites, which fits
           # a budget; six never did. Keeping base and head for the same seed in
-          # the SAME leg is what lets the regression diff stay where it is,
-          # inside the job that holds the trusted stashed copy of the script.
+          # the SAME leg means one artifact holds both XMLs the verdict job
+          # diffs for that leg.
           matrix=$(echo "$prs" | jq -c --arg seeds "$NIGHTLY_SEEDS" \
             '{include: [.[] | . as $pr
               | (($seeds | split(" ")) | map({
@@ -188,17 +193,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Stash trusted diff script (pre-merge)
-        # Workspace is unmodified origin/dev at this point. Copy the
-        # diff utility to a stable path BEFORE the merge so that a
-        # malicious PR modifying scripts/ci/diff-pytest-failures.py
-        # can't make the gate silently green by always-exit-0.
-        # CSO finding (defense-in-depth): nightly comments are the
-        # cross-PR signal reviewers consume, so the diff script must
-        # be tamper-evident relative to the PR being tested.
-        run: |
-          mkdir -p "$HOME/.ci-tools"
-          cp scripts/ci/diff-pytest-failures.py "$HOME/.ci-tools/diff-pytest-failures.py"
+      # abilityai/trinity-enterprise#1125: no diff script is stashed or run in
+      # this job any more. PR code runs here as the same user, with sudo, so
+      # nothing this job computes after it ran can be trusted; the `verdict`
+      # job diffs this leg's XMLs on a machine PR code never touched.
 
       - name: Fetch PR head via fork-safe ref
         # `pull/N/head` is GitHub's internal ref that works for both
@@ -248,15 +246,12 @@ jobs:
           pip install -r tests/requirements-test.txt \
             'pytest-randomly>=3.15.0' 'pytest-xdist>=3.5.0'
 
-      - name: Diff-script self-test (trusted copy)
-        run: python "$HOME/.ci-tools/diff-pytest-failures.py" --self-test
-
       - name: Run unit suite (base = origin/dev, head = merge commit)
+        id: suite
         if: steps.merge.outputs.merge_conflict == 'false'
         # #2462: ONE seed per leg — the loops that ran all three are gone. Base
-        # and head for that seed stay in this workspace so the diff below can
-        # still run here, under the trusted stashed script, rather than needing
-        # a fourth job that downloads junit artifacts from an untrusted one.
+        # and head for that seed are uploaded together; the `verdict` job diffs
+        # them (abilityai/trinity-enterprise#1125).
         #
         # -n logical --dist loadfile is #2461's change (logical, not auto: #4096), for #2461's reasons —
         # see backend-unit-test.yml, where the flags, the loadfile rationale
@@ -274,7 +269,7 @@ jobs:
         # `|| true` is unchanged and still load-bearing: pytest exits non-zero
         # while ANY test fails, and `dev` has a known non-empty baseline, so
         # the BASE side must keep running or there is nothing to diff against.
-        # The diff step is what decides this leg's verdict.
+        # The `verdict` job is what decides this leg's verdict.
         run: |
           set -euo pipefail
           # Snapshot the merge commit so we can come back to it.
@@ -298,27 +293,11 @@ jobs:
               --junit-xml="$GITHUB_WORKSPACE/junit-head-pr${{ matrix.pr_number }}-${{ matrix.seed }}.xml" \
               --tb=no -q || true )
 
-      - name: Run regression diff (trusted copy)
-        if: steps.merge.outputs.merge_conflict == 'false'
-        id: diff
-        run: |
-          set +e
-          python "$HOME/.ci-tools/diff-pytest-failures.py" \
-            --base junit-base-pr${{ matrix.pr_number }}-${{ matrix.seed }}.xml \
-            --head junit-head-pr${{ matrix.pr_number }}-${{ matrix.seed }}.xml \
-            --out "diff-pr${{ matrix.pr_number }}-${{ matrix.seed }}.md"
-          rc=$?
-          if [ $rc -eq 0 ]; then
-            echo "regression=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "regression=true" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Write status JSON
         if: always()
         run: |
           merge_conflict='${{ steps.merge.outputs.merge_conflict }}'
-          regression='${{ steps.diff.outputs.regression }}'
+          suite='${{ steps.suite.outcome }}'
 
           # #2029: absence of a verdict is its own state, not "clean".
           #
@@ -345,15 +324,17 @@ jobs:
             exit 0
           fi
 
-          # `regression` legitimately has no value when the merge conflicted:
-          # the diff never ran because there was nothing to test. Anything else
-          # means the diff step was skipped by a job failure, which is the same
-          # unknown-verdict case as above.
-          if [ -z "$regression" ]; then
-            if [ "$merge_conflict" = "true" ]; then
-              regression="false"
-            else
-              echo "::warning::regression verdict unknown for PR ${{ matrix.pr_number }} seed ${{ matrix.seed }} — no status written, PR reported unverified"
+          # The suite legitimately does not run when the merge conflicted:
+          # there was nothing to test. Any other outcome than `success` means
+          # the suite step failed or was skipped by a job failure, which is the
+          # same unknown-verdict case as above.
+          #
+          # abilityai/trinity-enterprise#1125: no `regression` field. This job
+          # ran PR code, so it cannot vouch for a verdict; `verdict` computes
+          # it from the two XMLs uploaded below.
+          if [ "$suite" != "success" ]; then
+            if [ "$merge_conflict" != "true" ]; then
+              echo "::warning::suite outcome '$suite' for PR ${{ matrix.pr_number }} seed ${{ matrix.seed }} — no status written, PR reported unverified"
               exit 0
             fi
           fi
@@ -362,10 +343,8 @@ jobs:
             --arg seed "${{ matrix.seed }}" \
             --arg head_sha "${{ matrix.head_sha }}" \
             --arg merge_conflict "$merge_conflict" \
-            --arg regression "$regression" \
             '{pr_number: ($pr|tonumber), seed: $seed, head_sha: $head_sha,
-              merge_conflict: ($merge_conflict == "true"),
-              regression: ($regression == "true")}' \
+              merge_conflict: ($merge_conflict == "true")}' \
             > "status-pr${{ matrix.pr_number }}-${{ matrix.seed }}.json"
 
       - name: Leg summary
@@ -383,8 +362,8 @@ jobs:
             if [ "${{ steps.merge.outputs.merge_conflict }}" = "true" ]; then
               echo "- merge conflict against \`dev\` — suite deliberately not run"
             elif [ "${{ steps.merge.outputs.merge_conflict }}" = "false" ]; then
-              echo "- suite ran (base + head, seed ${{ matrix.seed }})"
-              echo "- regression: ${{ steps.diff.outputs.regression || 'unknown' }}"
+              echo "- suite step: ${{ steps.suite.outcome || 'unknown' }} (base + head, seed ${{ matrix.seed }})"
+              echo "- regression verdict: computed by the \`verdict\` job"
             else
               echo "- no merge verdict — leg failed before the suite could run"
             fi
@@ -396,14 +375,82 @@ jobs:
         with:
           name: nightly-pr-${{ matrix.pr_number }}-seed-${{ matrix.seed }}
           path: |
-            diff-pr${{ matrix.pr_number }}-${{ matrix.seed }}.md
             status-pr${{ matrix.pr_number }}-${{ matrix.seed }}.json
+            junit-base-pr${{ matrix.pr_number }}-${{ matrix.seed }}.xml
+            junit-head-pr${{ matrix.pr_number }}-${{ matrix.seed }}.xml
           if-no-files-found: warn
+          retention-days: 14
+
+  # abilityai/trinity-enterprise#1125: the per-leg verdict, computed on a
+  # machine that never fetched or ran PR code. It checks out only this
+  # workflow's commit (sparse, scripts/ci), installs nothing, holds no write
+  # scope and no secrets, and reads the `test` artifacts as untrusted data:
+  # identity from the trusted matrix, `merge_conflict` only as a real boolean,
+  # any `regression` claim ignored, the diff recomputed from the XMLs. A crash
+  # of the diff leaves that leg without a status (unverified), never a
+  # regression. Its single artifact reaches `comment` by ID, through a job
+  # output PR code cannot set.
+  verdict:
+    name: compute verdicts (trusted)
+    needs: [discover, test]
+    if: always() && needs.discover.outputs.has_prs == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      artifact_id: ${{ steps.up.outputs.artifact-id }}
+    steps:
+      - name: Checkout the verdict script (trusted, same commit as this workflow)
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: scripts/ci
+          sparse-checkout-cone-mode: false
+
+      # #1891: same version as the image pin. No `cache:`.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+
+      # Outside the workspace: nothing in an artifact can land beside the
+      # trusted script. Zero matches is a successful, empty download.
+      - name: Download the test artifacts (untrusted data)
+        uses: actions/download-artifact@v8
+        with:
+          pattern: nightly-pr-*
+          path: ${{ runner.temp }}/untrusted
+
+      # Moved here from `test` with the diff itself (#1125): the script's own
+      # correctness cases, run by the interpreter that will run the diff.
+      - name: Diff-script self-test (trusted copy)
+        run: python -I scripts/ci/diff-pytest-failures.py --self-test
+
+      - name: Compute per-leg verdicts
+        env:
+          MATRIX: ${{ needs.discover.outputs.matrix }}
+        run: |
+          python -I scripts/ci/nightly-leg-verdict.py --kind unit --matrix "$MATRIX" \
+            --artifacts "$RUNNER_TEMP/untrusted" --out "$RUNNER_TEMP/verdicts"
+
+      # `overwrite`: an artifact of this name uploaded earlier in the run (by
+      # a `test` leg) is replaced, and `comment` downloads by the ID of THIS
+      # upload either way. No files (no leg produced a status) means no
+      # artifact and an empty `artifact_id`.
+      - id: up
+        uses: actions/upload-artifact@v7
+        with:
+          name: nightly-verdicts-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/verdicts
+          overwrite: true
+          if-no-files-found: ignore
           retention-days: 14
 
   comment:
     name: post sticky comments
-    needs: [discover, test]
+    needs: [discover, verdict]
     if: always() && needs.discover.outputs.has_prs == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -436,15 +483,19 @@ jobs:
           sparse-checkout: scripts/ci
           sparse-checkout-cone-mode: false
 
-      # #3103: one directory per artifact, OUTSIDE the workspace root. An
-      # artifact is producible by PR code (it can read the runner's upload
-      # token), and extracting into the root would let it overwrite the trusted
-      # scripts/ci/nightly-verdict.js before `require()` loads it.
-      - name: Download all nightly artifacts
+      # abilityai/trinity-enterprise#1125: ONLY the trusted verdict artifact,
+      # by the ID the `verdict` job reported. The `test` artifacts (producible
+      # by PR code) are never downloaded into this write-token job, and a
+      # pattern or name match could be pre-empted by an upload from PR code.
+      # Outside the workspace root, so nothing lands beside nightly-verdict.js.
+      # No ID (the verdict job wrote nothing or failed) means no download, and
+      # the script below then reports the empty sweep.
+      - name: Download the trusted verdicts
+        if: needs.verdict.outputs.artifact_id != ''
         uses: actions/download-artifact@v8
         with:
-          pattern: nightly-pr-*
-          path: nightly-artifacts
+          artifact-ids: ${{ needs.verdict.outputs.artifact_id }}
+          path: ${{ runner.temp }}/verdicts
 
       # #2029 considered a second, coarser belt here — gating this step on
       # `needs.test.result == 'success'` — and it is deliberately NOT applied.
@@ -453,10 +504,11 @@ jobs:
       # every other PR in the sweep, trading a false green for a silence that
       # is just as wrong and affects PRs that were fine.
       #
-      # The per-leg guard in `Write status JSON` is precise: a leg with no
-      # verdict writes no file, the script below reads one status per matrix
-      # leg (#3103), and #2462's completeness rule means the affected PR is
-      # reported unverified rather than given a tick on a partial answer.
+      # The per-leg guards in `Write status JSON` and in the verdict job are
+      # precise: a leg with no verdict gets no file, the script below reads
+      # one status per matrix leg (#3103), and #2462's completeness rule means
+      # the affected PR is reported unverified rather than given a tick on a
+      # partial answer.
       #
       # What #2029 could not have anticipated is the all-legs-failed case,
       # which under the old 25-minute budget was EVERY night for twelve nights:
@@ -481,15 +533,12 @@ jobs:
               `${process.env.GITHUB_WORKSPACE}/scripts/ci/nightly-verdict.js`
             );
             const marker = '<!-- nightly-unit-suite -->';
-            const artDir = path.join(process.env.GITHUB_WORKSPACE, 'nightly-artifacts');
-            // download-artifact extracts into `<path>/<name>/` only when the
-            // pattern matched MORE than one artifact; a lone match lands in
-            // `<path>` itself. The root holds files only in that case, so the
-            // fallback cannot mix two legs.
-            const legDir = (pr, seed) => {
-              const d = path.join(artDir, `nightly-pr-${pr}-seed-${seed}`);
-              return fs.existsSync(d) ? d : artDir;
-            };
+            // abilityai/trinity-enterprise#1125: one trusted artifact, downloaded
+            // by ID, so every leg's files sit flat in this directory under
+            // per-leg names. Statuses here were written by the verdict job, not
+            // by the job that ran PR code.
+            const artDir = path.join(process.env.RUNNER_TEMP, 'verdicts');
+            const legDir = () => artDir;
 
             const expectedSeeds = (process.env.NIGHTLY_SEEDS || '').split(' ').filter(Boolean);
             const { legs: parsed, rejected } = legsFromMatrix(
