@@ -512,7 +512,7 @@ async def initialize_github_sync(
       is INTERACTIVE (`bind-to-own-repo`).
     """
     from services.docker_service import get_agent_container
-    from services.github_service import GitHubService, GitHubError
+    from services.github_service import GitHubService, GitHubError, github_error_words
 
     # Check if agent exists and is running
     container = get_agent_container(agent_name)
@@ -661,7 +661,16 @@ async def initialize_github_sync(
     except HTTPException:
         raise
     except GitHubError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        # The error's text stays in the log, masked: a network error's text is
+        # httpx's, which can quote the token (abilityai/trinity-enterprise#1149).
+        logger.warning(
+            "GitHub sync initialize for %s failed: %s",
+            agent_name, masked_traceback(e, github_pat),
+        )
+        raise HTTPException(
+            status_code=400,
+            detail=f"Failed to initialize GitHub sync ({github_error_words(type(e), getattr(e, 'status', None))})",
+        )
     except Exception as e:
         _log_redacted_failure("GitHub sync initialize", agent_name, e, github_pat)
         raise HTTPException(status_code=500, detail=f"Failed to initialize GitHub sync ({e.__class__.__name__} — details in backend logs)")
