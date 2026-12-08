@@ -176,8 +176,10 @@ def world(svc, monkeypatch):
             w.log.append("inflight-")
     monkeypatch.setattr(agent_call_limiter, "track_inflight_dispatch", track)
 
-    def set_script_run(eid, record, *, claim_terminal=False):
+    def set_script_run(eid, record, *, claim_terminal=False, unclaimed_only=False):
         # The one-terminal claim, as the real UPDATE: one winner per row.
+        if unclaimed_only and eid in w.claimed:
+            return False
         if claim_terminal:
             if eid in w.claimed:
                 return False
@@ -189,7 +191,13 @@ def world(svc, monkeypatch):
         w.log.append("dispatched")
         w.dispatched.append(eid)
         return True
+    def get_script_run(eid):
+        for e, rec in reversed(w.script_runs):
+            if e == eid:
+                return rec
+        return None
     monkeypatch.setattr(db, "set_execution_script_run", set_script_run, raising=False)
+    monkeypatch.setattr(db, "get_execution_script_run", get_script_run, raising=False)
     monkeypatch.setattr(db, "mark_execution_dispatched", mark_dispatched, raising=False)
 
     async def commit(container, call):

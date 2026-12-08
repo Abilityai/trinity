@@ -2119,11 +2119,13 @@ class DatabaseManager:
         return self._schedule_ops.set_execution_chat_session(execution_id, chat_session_id)
 
     def set_execution_script_run(self, execution_id: str, script_run: dict, *,
-                                 claim_terminal: bool = False) -> bool:
+                                 claim_terminal: bool = False,
+                                 unclaimed_only: bool = False) -> bool:
         """#1512 — write the record of a script playbook run (JSON); with
         ``claim_terminal`` only while no terminal stands (one-terminal claim)."""
         return self._schedule_ops.set_execution_script_run(
-            execution_id, script_run, claim_terminal=claim_terminal)
+            execution_id, script_run, claim_terminal=claim_terminal,
+            unclaimed_only=unclaimed_only)
 
     def get_execution_script_run(self, execution_id: str):
         """#1512 — a row's script-run record, or None for a model run."""

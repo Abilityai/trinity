@@ -136,6 +136,18 @@ class TestRecord:
         real_db.set_execution_script_run(eid, final)
         assert real_db.get_execution_script_run(eid) == final
 
+    def test_an_unclaimed_only_write_never_replaces_a_claimed_terminal(self, real_db):
+        """Review H1: the runner's start record never overwrites a cancel's claim."""
+        eid = _new_row(real_db)
+        claimed = {"playbook": "p", "script": "run.sh", "terminal": "cancelled"}
+        assert real_db.set_execution_script_run(eid, claimed, claim_terminal=True) is True
+        assert real_db.set_execution_script_run(
+            eid, {"playbook": "p", "script": "run.sh"}, unclaimed_only=True) is False
+        assert real_db.get_execution_script_run(eid) == claimed
+        fresh = _new_row(real_db)
+        assert real_db.set_execution_script_run(
+            fresh, {"playbook": "p", "script": "run.sh"}, unclaimed_only=True) is True
+
     def test_an_unknown_row_writes_nothing(self, real_db):
         missing = f"no-such-{uuid.uuid4().hex}"
         assert real_db.set_execution_script_run(missing, {"playbook": "p"}) is False

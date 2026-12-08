@@ -583,10 +583,25 @@ async def run(agent_name: str, call: ScriptCall, *, execution_id: str,
         record = {"playbook": call.name, "script": call.script}
         try:
             record.update(await _record_commit(container, call))
-            db.set_execution_script_run(execution_id, record)
+            # Never over a record a cancel already claimed (review H1).
+            if not db.set_execution_script_run(execution_id, record, unclaimed_only=True):
+                return _standing_result(execution_id, None)
             db.mark_execution_dispatched(execution_id)
             # H8: no exec without its start row (raises script_audit_unavailable).
             await audit_started(agent_name, call, execution_id=execution_id, record=record)
+            # Review H1: a cancel that landed during the awaits above stops
+            # the run here — no exec. In this worker the flag says so; from
+            # another worker the claimed record does.
+            if _cancel_landed(execution_id):
+                envelope = TerminalEnvelope(
+                    execution_id=execution_id, status=TaskExecutionStatus.CANCELLED,
+                    error="Execution cancelled by user", metadata={})
+                result, won = await _settle(agent_name, envelope, dict(record, cancelled=True),
+                                            activity_id=activity_id)
+                if won:
+                    await audit_finished(agent_name, call, execution_id=execution_id,
+                                         record=record, status=_status_value(envelope.status))
+                return result
         except ScriptPlaybookRefusal as refusal:
             return await fail_refused(agent_name, call.name, refusal, execution_id=execution_id,
                                       activity_id=activity_id)
@@ -645,6 +660,18 @@ async def run(agent_name: str, call: ScriptCall, *, execution_id: str,
             await capacity.release(agent_name, execution_id)
 
 
+def _cancel_landed(execution_id: str) -> bool:
+    """A cancel reached this run before its exec: the flag in this worker,
+    or a record another writer already claimed a terminal on."""
+    if execution_id in _cancelled:
+        return True
+    try:
+        record = db.get_execution_script_run(execution_id) or {}
+    except Exception:  # noqa: BLE001 — unreadable: the claim at settle decides
+        return False
+    return bool(record.get("terminal"))
+
+
 def _status_value(status) -> str:
     return str(getattr(status, "value", status))
 
@@ -686,6 +713,10 @@ def _standing_result(eid: str, envelope):
     except Exception:  # noqa: BLE001
         row = None
     if row is None:
+        if envelope is None:
+            from models import TaskExecutionStatus
+            return TaskExecutionResult(execution_id=eid, status=TaskExecutionStatus.CANCELLED,
+                                       response="", error="Execution cancelled by user")
         return TaskExecutionResult(execution_id=eid, status=envelope.status, response="",
                                    error=envelope.error, error_code=envelope.error_code)
     return TaskExecutionResult(execution_id=eid, status=row.status,

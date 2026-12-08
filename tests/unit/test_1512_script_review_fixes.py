@@ -1,0 +1,88 @@
+"""Review fixes for script playbooks (#1512): H1–H6 and the F2 items.
+
+Each test drives the runner (`script_playbook_service.run` / `terminate` /
+`resolve`) on the same fake world as `test_1512_script_runner.py`: a fake
+Docker low-level API that runs the exec argv on this host.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+
+import pytest
+
+os.environ.setdefault("REDIS_URL", "redis://u:p@127.0.0.1:1/0")
+os.environ.setdefault("SECRET_KEY", "test-secret")
+sys.path.insert(0, os.path.dirname(__file__))
+
+from test_1512_script_runner import (  # noqa: E402,F401 — shared fake world
+    AGENT, EID, _call, _run, _script, svc, world,
+)
+
+pytestmark = pytest.mark.unit
+
+
+def _claims_view(world, monkeypatch):
+    """The read side of the fake claim: a claimed row's record names its terminal."""
+    from database import db
+
+    def get_script_run(eid):
+        for e, rec in reversed(world.script_runs):
+            if e == eid:
+                return rec
+        return None
+    monkeypatch.setattr(db, "get_execution_script_run", get_script_run, raising=False)
+
+
+class TestH1CancelBeforeExec:
+    def test_a_cancel_during_the_start_audit_stops_the_run(self, svc, world, tmp_path, monkeypatch):
+        """terminate wins the claim while the start row is being written: the
+        script is never exec'd, one terminal stands, one finish row."""
+        _claims_view(world, monkeypatch)
+
+        async def no_procs(container, script, *params):
+            return {"exit_code": 0, "output": "0"}
+        monkeypatch.setattr(svc, "_exec", no_procs)
+
+        real_started = svc.audit_started
+
+        async def started_then_cancel(agent, call, *, execution_id, record):
+            await real_started(agent, call, execution_id=execution_id, record=record)
+            assert await svc.terminate(AGENT, execution_id) is True
+        monkeypatch.setattr(svc, "audit_started", started_then_cancel)
+
+        marker = tmp_path / "ran"
+        _run(svc, _call(svc, _script(tmp_path, f"touch {marker}\n")))
+        assert "exec" not in world.log
+        assert not marker.exists()
+        assert [e.status for e, _a, _r in world.envelopes] == ["cancelled"]
+        assert world.finished_audits == [(EID, "cancelled")]
+        assert world.released == [(AGENT, EID)]
+
+    def test_a_cancel_flag_set_before_the_exec_stops_the_run(self, svc, world, tmp_path, monkeypatch):
+        """cancel() reached this worker before terminate's claim: the run
+        settles CANCELLED itself and never execs."""
+        _claims_view(world, monkeypatch)
+        real_started = svc.audit_started
+
+        async def started_then_flag(agent, call, *, execution_id, record):
+            await real_started(agent, call, execution_id=execution_id, record=record)
+            svc._cancelled.add(execution_id)
+        monkeypatch.setattr(svc, "audit_started", started_then_flag)
+
+        _run(svc, _call(svc, _script(tmp_path, "true\n")))
+        assert "exec" not in world.log
+        assert [e.status for e, _a, _r in world.envelopes] == ["cancelled"]
+        assert world.finished_audits == [(EID, "cancelled")]
+        assert world.released == [(AGENT, EID)]
+
+    def test_the_start_record_never_overwrites_a_claimed_terminal(self, svc, world, tmp_path, monkeypatch):
+        _claims_view(world, monkeypatch)
+        world.claimed.add(EID)
+        world.script_runs.append((EID, {"playbook": "nightly", "terminal": "cancelled"}))
+        _run(svc, _call(svc, _script(tmp_path, "true\n")))
+        assert "exec" not in world.log
+        assert all(rec.get("terminal") == "cancelled" for e, rec in world.script_runs if e == EID)
+        assert world.envelopes == []
+        assert world.released == [(AGENT, EID)]
