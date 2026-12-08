@@ -39,6 +39,8 @@ import logging
 import posixpath
 import re
 import shlex
+import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Optional, Tuple
 
@@ -351,3 +353,342 @@ async def check_controls(agent_name: str, call: ScriptCall, *, execution_id: Opt
     await check_gate(agent_name, call, execution_id=execution_id, current_user=current_user)
     check_shell(agent_name, execution_id=execution_id)
     check_tool_access(agent_name)
+
+
+# ---------------------------------------------------------------------------
+# Runner (H1, H6, H7, H7b, H7d) — ruled T13 shape: a BLOCKING exec, bounded in
+# the container by a constant `timeout -k` argv prefix, on this module's own
+# small thread pool (never the shared Docker pool). Caller text reaches the
+# container only as positional argv after the declared file.
+# ---------------------------------------------------------------------------
+
+SCRIPT_CAP_S = 120
+KILL_GRACE_S = 5
+STDOUT_CAP = 256 * 1024
+STDERR_CAP = 32 * 1024
+RUN_WORKERS = 2
+# The outer await bound: the in-container bound plus the kill grace plus slack
+# for Docker to return. Reached only when the in-container bound failed.
+_OUTER_SLACK_S = 15
+CUT_MARK = "[output cut at {n} bytes]"
+_EXIT_TIMEOUT = 124
+_EXIT_KILLED = 137
+
+_run_pool = ThreadPoolExecutor(max_workers=RUN_WORKERS, thread_name_prefix="script-run")
+_EID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
+_SCHEDULE_ENV_KEYS = ("TRINITY_SCHEDULE_ID", "TRINITY_SCHEDULE_NAME", "TRINITY_SCHEDULE_FIRED_AT")
+
+# Cancel: end every process of this run in the container. $1 = execution id.
+# A run's processes carry TRINITY_EXECUTION_ID in their environment (set in
+# the Exec Create body); the agent's uid can read its own processes' environ.
+_CANCEL_SCRIPT = (
+    'n=0; for e in /proc/[0-9]*/environ; do '
+    'if tr "\\000" "\\n" < "$e" 2>/dev/null | grep -qxF "TRINITY_EXECUTION_ID=$1"; then '
+    'p=${e#/proc/}; p=${p%/environ}; [ "$p" = "$$" ] || { kill -TERM "$p" 2>/dev/null && n=$((n+1)); }; '
+    'fi; done; echo "$n"'
+)
+_CONSTANT_SCRIPTS = frozenset({_READ_SCRIPT, _CHECK_SCRIPT, _CANCEL_SCRIPT})
+
+# Execution ids whose run a cancel reached in this worker.
+_cancelled: set = set()
+
+
+def effective_cap(timeout_seconds: Optional[int]) -> int:
+    """min(SCRIPT_CAP_S, the execution's timeout); a missing or bad timeout
+    reads as the cap."""
+    try:
+        t = int(timeout_seconds) if timeout_seconds is not None else SCRIPT_CAP_S
+    except (TypeError, ValueError):
+        t = SCRIPT_CAP_S
+    return max(1, min(SCRIPT_CAP_S, t if t > 0 else SCRIPT_CAP_S))
+
+
+def run_argv(call: ScriptCall, cap: int) -> list:
+    """The exec argv: the constant prefix, then the resolved file and the
+    caller's arguments as positional argv. No shell is ever involved."""
+    return ["timeout", "-k", str(KILL_GRACE_S), str(int(cap)), *call.argv]
+
+
+def run_env(call: ScriptCall, *, execution_id: str, triggered_by: Optional[str],
+            schedule_env: Optional[dict] = None) -> dict:
+    env = {
+        "TRINITY_EXECUTION_ID": execution_id,
+        "TRINITY_PLAYBOOK": call.name,
+        "TRINITY_TRIGGERED_BY": str(triggered_by or ""),
+        "TRINITY_ARGS_JSON": json.dumps(list(call.argv[1:])),
+    }
+    for key in _SCHEDULE_ENV_KEYS:
+        value = (schedule_env or {}).get(key)
+        if value is not None:
+            env[key] = str(value)
+    return env
+
+
+class _Capped:
+    """Keeps the first `cap` bytes of a stream and counts the rest; the
+    stream is drained in full so the script never blocks on a full pipe."""
+
+    def __init__(self, cap: int):
+        self.cap = cap
+        self.buf = bytearray()
+        self.total = 0
+
+    def add(self, chunk: bytes) -> None:
+        self.total += len(chunk)
+        room = self.cap - len(self.buf)
+        if room > 0:
+            self.buf += chunk[:room]
+
+    @property
+    def cut(self) -> bool:
+        return self.total > self.cap
+
+    def text(self) -> str:
+        s = bytes(self.buf).decode("utf-8", errors="replace")
+        if self.cut:
+            s = (s if s.endswith("\n") or not s else s + "\n") + CUT_MARK.format(n=self.cap)
+        return s
+
+
+@dataclass(frozen=True)
+class RunOutput:
+    exit_code: Optional[int]
+    stdout: str
+    stderr: str
+    stdout_cut: bool
+    stderr_cut: bool
+    timed_out: bool
+
+
+def _exec_blocking(container_name: str, argv: list, env: dict, cap: int) -> RunOutput:
+    """Run on `_run_pool`: one exec, its streams read demuxed and capped."""
+    client = docker_service.docker_client
+    if client is None:
+        raise RuntimeError("Docker client not available")
+    container = client.containers.get(container_name)
+    api = client.api
+    started = time.monotonic()
+    exec_id = api.exec_create(container.id, argv, stdout=True, stderr=True, stdin=False,
+                              tty=False, user="developer", environment=env,
+                              workdir="/home/developer")["Id"]
+    out, err = _Capped(STDOUT_CAP), _Capped(STDERR_CAP)
+    for o, e in api.exec_start(exec_id, stream=True, demux=True):
+        if o:
+            out.add(o)
+        if e:
+            err.add(e)
+    code = api.exec_inspect(exec_id).get("ExitCode")
+    elapsed = time.monotonic() - started
+    timed_out = code in (_EXIT_TIMEOUT, _EXIT_KILLED) and elapsed >= cap
+    return RunOutput(code, out.text(), err.text(), out.cut, err.cut, timed_out)
+
+
+async def _record_commit(container: str, call: ScriptCall) -> dict:
+    """`commit` and `dirty` of the agent's repo for the playbook folder, or
+    `commit: None, commit_reason` — best effort, never a refusal."""
+    folder = posixpath.dirname(call.path)
+    result = await docker_service.execute_command_in_container(
+        container, ["git", "-C", "/home/developer", "rev-parse", "HEAD"],
+        timeout=EXEC_TIMEOUT_S, user="developer")
+    commit = (result.get("output") or "").strip()
+    if result.get("exit_code") != 0 or not re.fullmatch(r"[0-9a-f]{7,64}", commit):
+        return {"commit": None, "commit_reason": "no_repo"}
+    status = await docker_service.execute_command_in_container(
+        container, ["git", "-C", "/home/developer", "status", "--porcelain", "--", folder],
+        timeout=EXEC_TIMEOUT_S, user="developer")
+    dirty = None if status.get("exit_code") != 0 else bool((status.get("output") or "").strip())
+    return {"commit": commit, "dirty": dirty}
+
+
+def _terminal_text(o: RunOutput, cap: int) -> tuple:
+    """`(status, response, error, error_code)` for a finished exec."""
+    from services.execution_envelope import TaskExecutionErrorCode
+    from models import TaskExecutionStatus
+    if o.exit_code == 0 and not o.timed_out:
+        return TaskExecutionStatus.SUCCESS, o.stdout, None, None
+    # A FAILED terminal persists `error` only (apply_result's failure branch),
+    # so a failed run's output rides in it: stderr, then stdout.
+    if o.timed_out:
+        head = f"script timed out after {cap}s"
+        code = TaskExecutionErrorCode.TIMEOUT
+    else:
+        head = f"script exited {o.exit_code}"
+        code = TaskExecutionErrorCode.AGENT_ERROR
+    parts = [head]
+    if o.stderr:
+        parts.append("stderr:\n" + o.stderr)
+    if o.stdout:
+        parts.append("stdout:\n" + o.stdout)
+    return TaskExecutionStatus.FAILED, None, "\n\n".join(parts), code
+
+
+def _result_format(stdout: str, cut: bool) -> str:
+    if cut or not stdout.strip():
+        return "text"
+    try:
+        json.loads(stdout)
+    except ValueError:
+        return "text"
+    return "json"
+
+
+async def run(agent_name: str, call: ScriptCall, *, execution_id: str,
+              timeout_seconds: Optional[int] = None, triggered_by: Optional[str] = None,
+              activity_id: Optional[str] = None, max_parallel: int = 1,
+              schedule_env: Optional[dict] = None, message_preview: str = ""):
+    """Run a resolved, controlled script call to its terminal.
+
+    Takes a parallel slot BEFORE the exec (`overflow_policy="reject"`, no
+    overflow payload — a script call is never queued for a pull worker) and
+    releases it exactly once, in this function's `finally`. The terminal goes
+    through `TaskExecutionService.apply_result(..., release_slot=False)` only:
+    the status CAS, the activity close and the redaction are its own. While
+    the exec runs the execution is registered in-flight, so the watchdog sees
+    a live dispatcher; once it ends, the in-container bound guarantees the
+    script ended too, and no row outlives it.
+    """
+    from models import TaskExecutionStatus
+    from services.agent_call_limiter import track_inflight_dispatch
+    from services.capacity_manager import get_capacity_manager
+    from services.execution_envelope import TerminalEnvelope
+    from services.task_execution_service import get_task_execution_service
+    from utils.credential_sanitizer import sanitize_text
+
+    if not execution_id or not _EID_RE.match(execution_id):
+        raise ValueError("a script run needs its execution row")
+    cap = effective_cap(timeout_seconds)
+    container = f"agent-{agent_name}"
+    capacity = get_capacity_manager()
+    service = get_task_execution_service()
+    argv = run_argv(call, cap)
+    env = run_env(call, execution_id=execution_id, triggered_by=triggered_by,
+                  schedule_env=schedule_env)
+
+    # Slot first: nothing is exec'd without one.
+    try:
+        await capacity.acquire(agent_name=agent_name, execution_id=execution_id,
+                               max_concurrent=max_parallel, message_preview=message_preview,
+                               timeout_seconds=cap + KILL_GRACE_S, overflow_policy="reject",
+                               overflow_payload=None)
+    except Exception as e:  # noqa: BLE001 — CapacityFull / CircuitOpen / budget
+        return await fail_refused(agent_name, call.name, ScriptPlaybookRefusal(
+            "script_capacity", type(e).__name__), execution_id=execution_id,
+            activity_id=activity_id, capacity_refusal=True)
+    try:
+        record = {"playbook": call.name, "script": call.script}
+        try:
+            record.update(await _record_commit(container, call))
+            db.set_execution_script_run(execution_id, record)
+            db.mark_execution_dispatched(execution_id)
+            # H8: no exec without its start row (raises script_audit_unavailable).
+            await audit_started(agent_name, call, execution_id=execution_id, record=record)
+        except ScriptPlaybookRefusal as refusal:
+            return await fail_refused(agent_name, call.name, refusal, execution_id=execution_id,
+                                      activity_id=activity_id)
+        except Exception as e:  # noqa: BLE001 — the run never started
+            logger.warning("[script-playbook] %s: run setup failed: %s", container, e)
+            return await fail_refused(agent_name, call.name, ScriptPlaybookRefusal(
+                "script_run_unavailable", type(e).__name__), execution_id=execution_id,
+                activity_id=activity_id)
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        async with track_inflight_dispatch(execution_id, agent_name,
+                                           http_timeout=cap + KILL_GRACE_S + _OUTER_SLACK_S):
+            try:
+                output = await asyncio.wait_for(
+                    loop.run_in_executor(_run_pool, _exec_blocking, container, argv, env, cap),
+                    timeout=cap + KILL_GRACE_S + _OUTER_SLACK_S)
+            except asyncio.TimeoutError:
+                output = RunOutput(_EXIT_TIMEOUT, "", "", False, False, True)
+            except Exception as e:  # noqa: BLE001 — exec could not run
+                logger.warning("[script-playbook] %s: exec failed: %s", container, e)
+                output = RunOutput(None, "", f"the script could not be started: {type(e).__name__}",
+                                   False, False, False)
+        status, response, error, error_code = _terminal_text(output, cap)
+        if execution_id in _cancelled:
+            status, response, error, error_code = (
+                TaskExecutionStatus.CANCELLED, None, "Execution cancelled by user", None)
+        # Redact before anything leaves this function; apply_result redacts
+        # again on its own path (sanitize_response / staged-secret scrub).
+        response = sanitize_text(response) if response else response
+        error = sanitize_text(error) if error else error
+        record.update({
+            "exit_code": output.exit_code,
+            "timed_out": output.timed_out,
+            "truncated": bool(output.stdout_cut or output.stderr_cut),
+            "result_format": _result_format(output.stdout, output.stdout_cut),
+        })
+        try:
+            db.set_execution_script_run(execution_id, record)
+        except Exception as e:  # noqa: BLE001 — the terminal still lands
+            logger.warning("[script-playbook] %s: script_run end write failed: %s", container, e)
+        envelope = TerminalEnvelope(
+            execution_id=execution_id, status=status, response=response, error=error,
+            error_code=error_code, metadata={},
+            execution_time_ms=int((loop.time() - started) * 1000))
+        result = await service.apply_result(agent_name, envelope, activity_id=activity_id,
+                                            release_slot=False)
+        await audit_finished(agent_name, call, execution_id=execution_id, record=record,
+                             status=str(getattr(status, "value", status)))
+        return result
+    finally:
+        _cancelled.discard(execution_id)
+        # The one release of the slot this function acquired (H7).
+        await capacity.release(agent_name, execution_id)
+
+
+async def fail_refused(agent_name: str, playbook: str, refusal: "ScriptPlaybookRefusal", *,
+                       execution_id: Optional[str], activity_id: Optional[str] = None,
+                       capacity_refusal: bool = False):
+    """Write a named refusal as the row's FAILED terminal, through
+    `apply_result` (no other terminal writer), and audit it. Nothing was run.
+    The reason is the first word of `error` and is kept on `script_run`."""
+    from models import TaskExecutionStatus
+    from services.execution_envelope import TaskExecutionErrorCode, TerminalEnvelope
+    from services.task_execution_service import get_task_execution_service
+
+    if execution_id:
+        try:
+            db.set_execution_script_run(execution_id, {"playbook": playbook,
+                                                       "refused": refusal.reason})
+        except Exception as e:  # noqa: BLE001 — the terminal still lands
+            logger.warning("[script-playbook] refusal record for %s failed: %s", execution_id, e)
+    code = (TaskExecutionErrorCode.CAPACITY if capacity_refusal
+            else TaskExecutionErrorCode.TURN_REFUSED)
+    envelope = TerminalEnvelope(execution_id=execution_id, status=TaskExecutionStatus.FAILED,
+                                error=str(refusal), error_code=code, metadata={})
+    result = await get_task_execution_service().apply_result(
+        agent_name, envelope, activity_id=activity_id, release_slot=False)
+    await audit_refused(agent_name, playbook, refusal, execution_id=execution_id)
+    return result
+
+
+async def cancel(agent_name: str, execution_id: str) -> int:
+    """End a running script run's processes in the container. The run's own
+    coroutine then writes CANCELLED through `apply_result` (it sees the flag
+    in this worker; another worker's run reads as a failed exit and the
+    terminate path's CANCELLED write races it on the status CAS). Returns the
+    number of processes signalled; never raises."""
+    if not isinstance(execution_id, str) or not _EID_RE.match(execution_id):
+        return 0
+    _cancelled.add(execution_id)
+    try:
+        result = await _exec(f"agent-{agent_name}", _CANCEL_SCRIPT, execution_id)
+        return int((result.get("output") or "0").strip().splitlines()[-1] or 0)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+# Audit hooks — checkpoint E fills these in.
+async def audit_started(agent_name: str, call: ScriptCall, *, execution_id: str, record: dict) -> None:
+    return None
+
+
+async def audit_finished(agent_name: str, call: ScriptCall, *, execution_id: str, record: dict,
+                         status: str) -> None:
+    return None
+
+
+async def audit_refused(agent_name: str, playbook: str, refusal: "ScriptPlaybookRefusal", *,
+                        execution_id: Optional[str]) -> None:
+    return None
