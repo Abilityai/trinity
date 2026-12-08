@@ -64,6 +64,7 @@ def tree(tmp_path, monkeypatch, svc):
     fake = _LocalExec()
     from services import docker_service
     monkeypatch.setattr(docker_service, "execute_command_in_container", fake)
+    monkeypatch.setattr(docker_service, "agent_container_state", lambda name: "running")
     return root, fake
 
 
@@ -259,3 +260,45 @@ class TestReadFailure:
         from services import docker_service
         monkeypatch.setattr(docker_service, "execute_command_in_container", _lying)
         assert _refusal(svc, "/lie").reason == "script_outside_playbook"
+
+
+class TestStoppedAgent:
+    """Ruling 2026-12-08 (1): a call to an agent whose container is not
+    running keeps today's answer for that door — the resolver is not asked.
+    `script_resolve_failed` is kept for a RUNNING container whose read fails
+    twice."""
+
+    @pytest.mark.parametrize("state", ["stopped", "missing"])
+    def test_a_container_that_is_not_running_is_not_asked(self, svc, tree, monkeypatch, state):
+        root, fake = tree
+        _playbook(root, "nightly", "script: run.sh\n", {"run.sh": ("#!/bin/sh\n", 0o755)})
+        from services import docker_service
+        asked = []
+        monkeypatch.setattr(docker_service, "agent_container_state",
+                            lambda name: asked.append(name) or state)
+        assert _resolve(svc, "/nightly") is None
+        assert asked == [AGENT]
+        assert fake.calls == []
+
+    def test_a_running_container_whose_read_fails_twice_is_refused(self, svc, tree):
+        root, fake = tree
+        _playbook(root, "nightly", "script: run.sh\n", {"run.sh": ("#!/bin/sh\n", 0o755)})
+        fake.fail_first = 2
+        assert _refusal(svc, "/nightly").reason == "script_resolve_failed"
+        assert len(fake.calls) == 2
+
+    def test_docker_unreadable_is_not_read_as_stopped(self, svc, tree, monkeypatch):
+        """`None` = Docker could not be asked: not proof the agent is stopped,
+        so the read is tried and its failure is named, never a model turn."""
+        root, fake = tree
+        from services import docker_service
+        monkeypatch.setattr(docker_service, "agent_container_state", lambda name: None)
+        fake.fail_first = 2
+        assert _refusal(svc, "/anything").reason == "script_resolve_failed"
+
+    def test_a_message_that_names_no_playbook_does_not_ask_docker(self, svc, tree, monkeypatch):
+        from services import docker_service
+        asked = []
+        monkeypatch.setattr(docker_service, "agent_container_state", lambda name: asked.append(name))
+        assert _resolve(svc, "hello") is None
+        assert asked == []

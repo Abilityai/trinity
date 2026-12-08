@@ -21,6 +21,8 @@ The contract ``resolve`` enforces:
 * **Arguments.** The text after the name, split with ``shlex`` into argv.
   Never pasted into a shell line. Bad quoting, a NUL, more than
   ``MAX_ARGS`` arguments or more than ``MAX_ARGS_BYTES`` ⇒ ``script_args_invalid``.
+* **Stopped agent.** A container that is not running is not asked: the
+  call keeps today's answer for its door (ruling 2026-12-08).
 * **Determinism.** A read that fails for any reason other than "no such
   playbook" is retried once, then ⇒ ``script_resolve_failed``. A call to a
   script playbook never falls through to a model turn because Docker blinked.
@@ -31,6 +33,7 @@ reach it only as positional parameters.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import posixpath
 import re
@@ -216,6 +219,12 @@ async def resolve(agent_name: str, message: str) -> Optional[ScriptCall]:
     if parsed is None:
         return None
     name, rest = parsed
+    # Ruling 2026-12-08 (1): a container that is not running is not asked —
+    # the call keeps today's answer for its door. `None` (Docker could not be
+    # asked) is not proof of a stop: the read is tried and its failure named.
+    state = await asyncio.to_thread(docker_service.agent_container_state, agent_name)
+    if state in ("stopped", "missing"):
+        return None
     container = f"agent-{agent_name}"
     folder = f"{SKILLS_ROOT}/{name}"
     skill_md = await _read_skill_md(container, folder)
