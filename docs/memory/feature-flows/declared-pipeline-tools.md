@@ -1,0 +1,73 @@
+# Feature: Declared-pipeline MCP tools (trinity-enterprise#1550)
+
+## Overview
+
+`src/mcp-server/src/tools/declared_pipelines.ts` is a license-blind MCP proxy
+over the declared, platform-run pipelines an edition module may provide. The
+open-source core runs no pipeline engine (CLAUDE.md rule 8); in an OSS build the
+backend has no such routes, and the list tool answers that the build does not
+carry them. These tools never touch an agent's own pipelines — those stay
+agent-owned and are read by `list_agent_pipelines` / `get_agent_pipeline_state`
+(`tools/pipelines.ts`, #919), whose descriptions now say which is which.
+
+## User Story
+
+As a person, I declare a piece of work as steps across agents, the owner of each
+agent approves their step, and I start and watch runs from my MCP client. As an
+agent running a step, I record my step's output from inside that step's turn.
+
+## Entry Points
+
+- Registered in `src/mcp-server/src/server.ts` via `createDeclaredPipelineTools(client, requireApiKey)`.
+- 14 tools:
+
+| Tool | Kind | Who may call |
+|---|---|---|
+| `list_declared_pipelines`, `get_declared_pipeline`, `list_pipeline_runs`, `get_pipeline_run` | read | a person's user key, or an agent's own key (narrowed by the backend to pipelines the agent is a step of; unknown and not-yours answer one not-found) |
+| `declare_pipeline`, `save_pipeline_version` | person's act | a person's user key only |
+| `approve_pipeline_station`, `reject_pipeline_station`, `withdraw_pipeline_station` | person's act | a person's user key only (the backend requires the owner of that step's agent, or an admin) |
+| `start_pipeline_run`, `pause_pipeline`, `resume_pipeline`, `cancel_pipeline_run` | person's act | a person's user key only |
+| `record_pipeline_step_output` | step's agent | the step's own agent key only |
+
+## The door (by key scope)
+
+The door is picked from an allow-list over the session's key scope (#848,
+#2323), the same shape as the project tools (trinity-enterprise#1322):
+
+1. **Visibility** — `canAccess` per tool: reads use the project-tool access
+   policy (user and agent scopes); person acts use the human-only policy (user
+   scope); record-output uses the agent-key policy. System, ops, connector,
+   delegate and any future scope see none of them (`tool-visibility.test.ts`).
+2. **Refusal in the tool** — a key that calls anyway is refused before any
+   request is sent: an agent key on a person's act → `persons_act`; a user key
+   on record-output → `agent_key_only`; any other scope → refused by name.
+3. **The backend** decides the rest and its refusal codes pass through by name
+   (`ApiError.body`, never a regex over the message).
+
+## Notable behaviour
+
+- `start_pipeline_run` takes an optional `idempotency_key`, sent as the
+  `Idempotency-Key` header; the same key answers with the run it already made
+  (`replayed: true`). No key is derived when none is given.
+- `record_pipeline_step_output` sends the platform-supplied execution id of
+  THIS request (`X-Trinity-Execution-Id`, #2392) as the turn id; it is never a
+  tool parameter, so a model cannot claim another turn. The backend refuses a
+  turn that is not the step's live execution (`turn_not_live`).
+- Every description says who may call it, and that a call is never re-sent by
+  the tool.
+- The person acts are in the human-only census of the access module (the
+  ent#719 count rose by nine).
+
+## Seams behind it
+
+The backend side is an edition module registering into generic provider slots;
+see `docs/memory/architecture/execution.md` → Run-step seams.
+
+## Testing
+
+- `src/mcp-server/src/tools/declared_pipelines.test.ts` — the door by scope for
+  every tool, the by-name refusals before any request, the idempotency header,
+  the turn header on record-output, refusal codes passed through.
+- `src/mcp-server/src/tool-visibility.test.ts`, `src/mcp-server/src/pipelines.test.ts`
+  — visibility rows and the agent-owned tools' clarifying line.
+- Run: `cd src/mcp-server && npm test`.

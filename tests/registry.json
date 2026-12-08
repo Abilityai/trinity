@@ -10920,6 +10920,181 @@
         "integration"
       ],
       "description": "Journey J27 (declared pipeline run), a strict-xfail skeleton: a person declares two stations on two agents, each agent's owner approves their station, a started run moves station by station on its pinned version (one playbook call per step, held when the agent is stopped, stopped with a reason on failure or a withdrawn approval), an undeclared call from a step is refused by name, an agent key cannot start/pause/cancel, and every act is on the run's record and the audit log. Not built: needs a live stack with the edition module mounted."
+    },
+    {
+      "file": "unit/test_1550_agent_owned_keep.py",
+      "feature": "abilityai/trinity-enterprise#1550",
+      "added": "2026-12-08",
+      "categories": [
+        "unit",
+        "backend",
+        "db"
+      ],
+      "description": "abilityai/trinity-enterprise#1550: register_agent_owned_table(..., keep=True) — an edition module's agent-keyed record is re-keyed on rename and kept on delete; without keep the purge is unchanged."
+    },
+    {
+      "file": "mcp-server/src/tools/declared_pipelines.test.ts",
+      "feature": "abilityai/trinity-enterprise#1550",
+      "added": "2026-12-08",
+      "categories": [
+        "unit",
+        "mcp"
+      ],
+      "description": "abilityai/trinity-enterprise#1550: the declared-pipeline tool module's door by key scope — reads for user and agent keys, a person's acts for a user key only (agent key refused by name, no request), record-output for the step's own agent key with the request's execution id as the turn, idempotency key forwarded on start, backend refusal codes passed through by name."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_1550_pipeline_schema.py",
+      "feature": "abilityai/trinity-enterprise#1550",
+      "added": "2026-12-08",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise"
+      ],
+      "description": "abilityai/trinity-enterprise#1550 (edition module): tables and state model, file SQLite. Runs from the enterprise root with REDIS_URL set; PostgreSQL files need a DSN."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_1550_pipeline_schema_postgres.py",
+      "feature": "abilityai/trinity-enterprise#1550",
+      "added": "2026-12-08",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise"
+      ],
+      "description": "abilityai/trinity-enterprise#1550 (edition module): tables on PostgreSQL. Runs from the enterprise root with REDIS_URL set; PostgreSQL files need a DSN."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_1550_pipeline_declaration.py",
+      "feature": "abilityai/trinity-enterprise#1550",
+      "added": "2026-12-08",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise"
+      ],
+      "description": "abilityai/trinity-enterprise#1550 (edition module): declaration grammar refusals and step grants. Runs from the enterprise root with REDIS_URL set; PostgreSQL files need a DSN."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_1550_pipeline_declaration_postgres.py",
+      "feature": "abilityai/trinity-enterprise#1550",
+      "added": "2026-12-08",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise"
+      ],
+      "description": "abilityai/trinity-enterprise#1550 (edition module): declaration boot path on PostgreSQL. Runs from the enterprise root with REDIS_URL set; PostgreSQL files need a DSN."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_1550_pipeline_registration.py",
+      "feature": "abilityai/trinity-enterprise#1550",
+      "added": "2026-12-08",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise"
+      ],
+      "description": "abilityai/trinity-enterprise#1550 (edition module): module registered at boot. Runs from the enterprise root with REDIS_URL set; PostgreSQL files need a DSN."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_1550_pipeline_person_census.py",
+      "feature": "abilityai/trinity-enterprise#1550",
+      "added": "2026-12-08",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise"
+      ],
+      "description": "abilityai/trinity-enterprise#1550 (edition module): person-only route census, agent key refused on every person door. Runs from the enterprise root with REDIS_URL set; PostgreSQL files need a DSN."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_1550_pipeline_start_admit.py",
+      "feature": "abilityai/trinity-enterprise#1550",
+      "added": "2026-12-08",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise"
+      ],
+      "description": "abilityai/trinity-enterprise#1550 (edition module): start and admit compare-and-set under real concurrency, file SQLite. Runs from the enterprise root with REDIS_URL set; PostgreSQL files need a DSN."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_1550_pipeline_start_admit_postgres.py",
+      "feature": "abilityai/trinity-enterprise#1550",
+      "added": "2026-12-08",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise"
+      ],
+      "description": "abilityai/trinity-enterprise#1550 (edition module): start and admit compare-and-set on PostgreSQL. Runs from the enterprise root with REDIS_URL set; PostgreSQL files need a DSN."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_1550_pipeline_runner.py",
+      "feature": "abilityai/trinity-enterprise#1550",
+      "added": "2026-12-08",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise"
+      ],
+      "description": "abilityai/trinity-enterprise#1550 (edition module): the runner, file SQLite. Runs from the enterprise root with REDIS_URL set; PostgreSQL files need a DSN."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_1550_pipeline_runner_postgres.py",
+      "feature": "abilityai/trinity-enterprise#1550",
+      "added": "2026-12-08",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise"
+      ],
+      "description": "abilityai/trinity-enterprise#1550 (edition module): the runner on PostgreSQL. Runs from the enterprise root with REDIS_URL set; PostgreSQL files need a DSN."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_1550_pipeline_runner_r1r2_postgres.py",
+      "feature": "abilityai/trinity-enterprise#1550",
+      "added": "2026-12-08",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise"
+      ],
+      "description": "abilityai/trinity-enterprise#1550 (edition module): held vs queued and pre-minted execution id on PostgreSQL. Runs from the enterprise root with REDIS_URL set; PostgreSQL files need a DSN."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_1550_pipeline_station_ask.py",
+      "feature": "abilityai/trinity-enterprise#1550",
+      "added": "2026-12-08",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise"
+      ],
+      "description": "abilityai/trinity-enterprise#1550 (edition module): a step left pending at save asks a person who can open its agent. Runs from the enterprise root with REDIS_URL set; PostgreSQL files need a DSN."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_1550_pipeline_agent_lifecycle.py",
+      "feature": "abilityai/trinity-enterprise#1550",
+      "added": "2026-12-08",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise"
+      ],
+      "description": "abilityai/trinity-enterprise#1550 (edition module): module rows on agent rename and delete. Runs from the enterprise root with REDIS_URL set; PostgreSQL files need a DSN."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_1550_pipeline_run_reads.py",
+      "feature": "abilityai/trinity-enterprise#1550",
+      "added": "2026-12-08",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise"
+      ],
+      "description": "abilityai/trinity-enterprise#1550 (edition module): the run-read routes the MCP tools call. Runs from the enterprise root with REDIS_URL set; PostgreSQL files need a DSN."
     }
   ]
 }
