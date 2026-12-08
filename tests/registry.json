@@ -10899,6 +10899,17 @@
         "unit"
       ],
       "description": "abilityai/trinity-enterprise#1550: three edition slots, inert in an OSS build. Run-context admission inside the shared inter-agent depth guard: no admitter admits as before, a refusal raises DelegationRefused (named 403 through the registered handler, AST-pinned in main.py) before any row, a provider fault refuses, a person is never asked. Run-context recorder beside the attributor in record_row: offered every created row with or without an attributor, fail-open. Terminal listeners in emit_task_terminal_event: hear every terminal with no subscription, sync or async, a failing one does not stop the next."
+    },
+    {
+      "file": "unit/test_ent1550_run_step_trigger.py",
+      "feature": "abilityai/trinity-enterprise#1550",
+      "added": "2026-12-08",
+      "categories": [
+        "backend",
+        "execution",
+        "unit"
+      ],
+      "description": "abilityai/trinity-enterprise#1550: the run_step trigger and its tier slot. A personless run_step row rates as the owner's turn only when the registered run-step provider answers True; no provider, any other answer or a raise is a visitor. Classified in the autonomous, pull-reachable, executions-filter, analytics, canvas, skill-gate replay and caller-wake reserved sets."
     }
   ]
 }

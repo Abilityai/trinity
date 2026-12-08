@@ -353,7 +353,10 @@ _AUTONOMOUS_TRIGGERS = frozenset(
     # reading its reply.
     {"schedule", "webhook", "loop", "event", "fan_out", "agent", "reminder",
      "a2a", "operator_response", "operator_ending", "retry", "self_task",
-     "skill_gate", "caller_wake", "project_steward"}
+     "skill_gate", "caller_wake", "project_steward",
+     # trinity-enterprise#1550: a step of a declared run; the runner reads
+     # its end from the execution row, nobody reads its reply.
+     "run_step"}
 )
 
 

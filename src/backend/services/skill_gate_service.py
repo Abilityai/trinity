@@ -1897,7 +1897,7 @@ async def _end_not_run(record, decider, why: str) -> str:
 #: all three are platform-framed turns no person wrote — and so is the project
 #: steward wake (trinity-enterprise#1236).
 _PERSONLESS_REPLAY_TRIGGERS = frozenset({"operator_response", "operator_ending", "caller_wake",
-                                         "project_steward"})
+                                         "project_steward", "run_step"})
 
 
 def _replay_actor(record: Mapping[str, Any], frozen: Mapping[str, Any]):

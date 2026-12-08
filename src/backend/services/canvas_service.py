@@ -234,6 +234,7 @@ _OPERATOR_SIDE_TRIGGERS = frozenset({
     "skill_gate",       # trinity-enterprise#751: the notice that a gated request was decided
     "caller_wake",      # trinity-enterprise#1102: the wake for a delegated run that ended
     "project_steward",  # trinity-enterprise#1236: the platform waking a project's steward
+    "run_step",         # trinity-enterprise#1550: a step of a declared run
     "approved_action",  # trinity-enterprise#1437: an approval running as the approver's turn
 })
 

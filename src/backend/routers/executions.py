@@ -43,7 +43,7 @@ _VALID_STATUSES = {"running", "queued", "success", "failed", "error", "cancelled
 # (trinity-enterprise#1102) — the `operator_ending` shape, agent-to-agent.
 # `approved_action` is an approval running as the approver's own turn
 # (trinity-enterprise#1437).
-_VALID_TRIGGERS = {"schedule", "manual", "agent", "mcp", "chat", "session", "public", "webhook", "fan_out", "loop", "reminder", "room", "a2a", "operator_response", "operator_ending", "retry", "skill_gate", "self_task", "caller_wake", "project_steward", "approved_action"}
+_VALID_TRIGGERS = {"schedule", "manual", "agent", "mcp", "chat", "session", "public", "webhook", "fan_out", "loop", "reminder", "room", "a2a", "operator_response", "operator_ending", "retry", "skill_gate", "self_task", "caller_wake", "project_steward", "approved_action", "run_step"}
 _VALID_HOURS = {0, 1, 6, 24, 168, 720}  # 0 = all-time
 
 # ent#326. `hour`/`day` are gap-filled; `trigger`/`agent` are categorical and
