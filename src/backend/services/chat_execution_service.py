@@ -99,6 +99,7 @@ from services import caller_wake_service  # #4733: a /chat slot release drains a
 from services import dispatch_admission_service
 from services import chat_persistence_service
 from services import skill_gate_service
+from services import script_playbook_service  # #1512
 from services.skill_gate_errors import SkillApprovalRequired
 from services import session_turn_service
 from services.runtime_secret_scrub import get_staged_values, scrub_obj, scrub_text
@@ -1235,7 +1236,25 @@ async def run_chat_turn(
     ``ChatDispatchError`` (mapped to HTTP by the router). The ``finally`` always
     releases the capacity slot and any still-in-flight idempotency claim.
     """
+    # #1512: a script playbook call is run by the backend runner, never sent to
+    # a model — on the push path inside this function's `finally` (the slot
+    # and the idempotency claim stay this seam's), on a pull pilot before
+    # anything is queued for the agent's worker.
+    _script_kwargs = dict(
+        name=name, request=request, current_user=current_user, triggered_by=triggered_by,
+        task_execution_id=task_execution_id, chat_activity_id=chat_activity_id,
+        collaboration_activity_id=collaboration_activity_id, session=session,
+        execution=execution, queue_result=queue_result, is_queued=is_queued,
+        chat_timeout=chat_timeout, idem=idem, capacity=capacity,
+    )
     if capacity is None:
+        try:
+            script_response = await _script_chat_turn(**_script_kwargs)
+        except BaseException:
+            idempotency_service.fail(idem)
+            raise
+        if script_response is not None:
+            return script_response
         return await run_pulled_chat_turn(
             name=name,
             request=request,
@@ -1256,6 +1275,10 @@ async def run_chat_turn(
     idem_done = False
     walk = None
     try:
+        script_response = await _script_chat_turn(**_script_kwargs)
+        if script_response is not None:
+            idem_done = True
+            return script_response
         payload = build_chat_payload(
             name=name,
             request=request,
@@ -1324,6 +1347,72 @@ async def run_chat_turn(
         # success path, where complete() already finalized it).
         if not idem_done:
             idempotency_service.fail(idem)
+
+
+async def _script_chat_turn(
+    *, name, request, current_user, triggered_by, task_execution_id, chat_activity_id,
+    collaboration_activity_id, session, execution, queue_result, is_queued, chat_timeout,
+    idem, capacity,
+):
+    """#1512 — the `/chat` hand-off for a script playbook call. None when the
+    message is not one (the chat turn continues exactly as before).
+
+    The runner writes the terminal (through `apply_result`, closing the chat
+    activity); this seam stores the exchange in the chat session, closes the
+    collaboration activity, and completes the idempotency claim with a
+    replayable snapshot. A failed or refused run answers through
+    `_map_task_failure`, the `/task` translation (a refusal is 403)."""
+    result = await script_playbook_service.dispatch(
+        name, request.message,
+        execution_id=task_execution_id,
+        current_user=current_user,
+        activity_id=chat_activity_id,
+        timeout_seconds=chat_timeout,
+        triggered_by=triggered_by,
+        max_parallel=db.get_max_parallel_tasks(name),
+        message_preview=(request.message or "")[:100],
+        slot_held=capacity is not None,
+    )
+    if result is None:
+        return None
+    status = getattr(result, "status", None)
+    succeeded = status == TaskExecutionStatus.SUCCESS
+    content = (result.response or "") if succeeded else (result.error or "")
+    try:
+        if session is not None:
+            db.add_chat_message(
+                session_id=session.id,
+                agent_name=name,
+                user_id=current_user.id,
+                user_email=current_user.email or current_user.username,
+                role="assistant",
+                content=content,
+                fields=ChatMessageFields(),
+            )
+    except Exception as e:  # noqa: BLE001 — the run's terminal already stands
+        logger.warning(f"[Chat] script reply not stored for {task_execution_id}: {e}")
+    if collaboration_activity_id:
+        await activity_service.complete_activity(
+            activity_id=collaboration_activity_id,
+            status=ActivityState.COMPLETED if succeeded else ActivityState.FAILED,
+            details={"execution_id": task_execution_id, "script_run": True},
+            **({} if succeeded else {"error": (result.error or "")[:200]}),
+        )
+    if not succeeded:
+        _map_task_failure(name, result, idem=idem)
+    response_data = {
+        "response": result.response,
+        "script_run": db.get_execution_script_run(task_execution_id),
+        "execution": {
+            "id": getattr(execution, "id", task_execution_id),
+            "task_execution_id": task_execution_id,
+            "queue_status": queue_result,
+            "was_queued": is_queued,
+            "compaction": None,
+        },
+    }
+    idempotency_service.complete(idem, task_execution_id, response_data)
+    return response_data
 
 
 def _spawn_chat_terminal_report(won, name, task_execution_id, status, summary_or_error):
@@ -3871,6 +3960,15 @@ async def terminate_execution(
     if parked is not None:
         return parked
 
+    # #1512: a script playbook run is not in the agent's process registry
+    # (the agent would 404); it is ended through the runner's terminate arm.
+    script = await _terminate_script_run(
+        name, execution_id, task_execution_id, current_user, actor_kind=actor_kind,
+        on_ended=on_ended,
+    )
+    if script is not None:
+        return script
+
     container = get_agent_container(name)
     if not container:
         raise ChatDispatchError(404, "Agent not found")
@@ -3881,6 +3979,40 @@ async def terminate_execution(
         name, execution_id, task_execution_id, current_user, actor_kind=actor_kind,
         on_ended=on_ended,
     )
+
+
+async def _terminate_script_run(
+    name, execution_id, task_execution_id, current_user, actor_kind="operator",
+    on_ended=None,
+):
+    """#1512: end a script playbook run — the row of THIS agent with
+    `script_run` set. Returns None for any other row (the arms below apply).
+    `script_playbook_service.terminate` kills the run's processes and settles
+    CANCELLED through the one-terminal claim and `apply_result`; a run that
+    already ended keeps its terminal (`already_finished`)."""
+    eid = task_execution_id or execution_id
+    if not eid:
+        return None
+    try:
+        row = db.get_execution(eid)
+        record = db.get_execution_script_run(eid) if row is not None else None
+    except Exception:  # noqa: BLE001 — unreadable: the agent arm decides
+        return None
+    # The record is a dict for a script row and None for a model row; anything
+    # else is not proof of a script run.
+    if row is None or not isinstance(record, dict) or getattr(row, "agent_name", None) != name:
+        return None
+    won = await script_playbook_service.terminate(name, eid)
+    await _close_dispatch_activity_cancelled(eid, won)
+    if not won:
+        return {"status": "already_finished", "execution_id": execution_id}
+    await _record_cancel_event(
+        name, current_user, eid,
+        details={"execution_id": execution_id, "task_execution_id": task_execution_id,
+                 "status": "terminated", "actor_kind": actor_kind, "script_run": True},
+    )
+    await _audit_terminate_once(name, eid, on_ended, "terminated")
+    return {"status": "terminated", "execution_id": execution_id}
 
 
 async def _cancel_inflight_if_parked(

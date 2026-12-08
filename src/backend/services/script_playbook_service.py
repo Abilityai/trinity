@@ -535,8 +535,14 @@ def _result_format(stdout: str, cut: bool) -> str:
 async def run(agent_name: str, call: ScriptCall, *, execution_id: str,
               timeout_seconds: Optional[int] = None, triggered_by: Optional[str] = None,
               activity_id: Optional[str] = None, max_parallel: int = 1,
-              schedule_env: Optional[dict] = None, message_preview: str = ""):
+              schedule_env: Optional[dict] = None, message_preview: str = "",
+              slot_held: bool = False):
     """Run a resolved, controlled script call to its terminal.
+
+    ``slot_held=True``: the caller already holds this execution's slot (the
+    ``/chat`` admission, ``execute_task(slot_already_held=True)``) and its own
+    ``finally`` releases it; the runner then neither acquires nor releases —
+    re-acquiring a held id at the cap is refused by the slot service.
 
     Takes a parallel slot BEFORE the exec (`overflow_policy="reject"`, no
     overflow payload — a script call is never queued for a pull worker) and
@@ -551,7 +557,6 @@ async def run(agent_name: str, call: ScriptCall, *, execution_id: str,
     from services.agent_call_limiter import track_inflight_dispatch
     from services.capacity_manager import get_capacity_manager
     from services.execution_envelope import TerminalEnvelope
-    from services.task_execution_service import get_task_execution_service
     from utils.credential_sanitizer import sanitize_text
 
     if not execution_id or not _EID_RE.match(execution_id):
@@ -559,17 +564,17 @@ async def run(agent_name: str, call: ScriptCall, *, execution_id: str,
     cap = effective_cap(timeout_seconds)
     container = f"agent-{agent_name}"
     capacity = get_capacity_manager()
-    service = get_task_execution_service()
     argv = run_argv(call, cap)
     env = run_env(call, execution_id=execution_id, triggered_by=triggered_by,
                   schedule_env=schedule_env)
 
     # Slot first: nothing is exec'd without one.
     try:
-        await capacity.acquire(agent_name=agent_name, execution_id=execution_id,
-                               max_concurrent=max_parallel, message_preview=message_preview,
-                               timeout_seconds=cap + KILL_GRACE_S, overflow_policy="reject",
-                               overflow_payload=None)
+        if not slot_held:
+            await capacity.acquire(agent_name=agent_name, execution_id=execution_id,
+                                   max_concurrent=max_parallel, message_preview=message_preview,
+                                   timeout_seconds=cap + KILL_GRACE_S, overflow_policy="reject",
+                                   overflow_payload=None)
     except Exception as e:  # noqa: BLE001 — CapacityFull / CircuitOpen / budget
         return await fail_refused(agent_name, call.name, ScriptPlaybookRefusal(
             "script_capacity", type(e).__name__), execution_id=execution_id,
@@ -593,7 +598,13 @@ async def run(agent_name: str, call: ScriptCall, *, execution_id: str,
         loop = asyncio.get_running_loop()
         started = loop.time()
         async with track_inflight_dispatch(execution_id, agent_name,
-                                           http_timeout=cap + KILL_GRACE_S + _OUTER_SLACK_S):
+                                           http_timeout=cap + KILL_GRACE_S + _OUTER_SLACK_S) as entry:
+            # Running, never parked: an entry reads `parked` until a grant
+            # flips it, and the terminate route's parked arm would then write
+            # CANCELLED without ending the script. `calling` sends a terminate
+            # on to the script arm, which kills before it settles.
+            if entry is not None:
+                entry.phase = "calling"
             try:
                 output = await asyncio.wait_for(
                     loop.run_in_executor(_run_pool, _exec_blocking, container, argv, env, cap),
@@ -618,23 +629,68 @@ async def run(agent_name: str, call: ScriptCall, *, execution_id: str,
             "truncated": bool(output.stdout_cut or output.stderr_cut),
             "result_format": _result_format(output.stdout, output.stdout_cut),
         })
-        try:
-            db.set_execution_script_run(execution_id, record)
-        except Exception as e:  # noqa: BLE001 — the terminal still lands
-            logger.warning("[script-playbook] %s: script_run end write failed: %s", container, e)
         envelope = TerminalEnvelope(
             execution_id=execution_id, status=status, response=response, error=error,
             error_code=error_code, metadata={},
             execution_time_ms=int((loop.time() - started) * 1000))
-        result = await service.apply_result(agent_name, envelope, activity_id=activity_id,
-                                            release_slot=False)
-        await audit_finished(agent_name, call, execution_id=execution_id, record=record,
-                             status=str(getattr(status, "value", status)))
+        result, won = await _settle(agent_name, envelope, record, activity_id=activity_id)
+        if won:
+            await audit_finished(agent_name, call, execution_id=execution_id, record=record,
+                                 status=str(getattr(status, "value", status)))
         return result
     finally:
         _cancelled.discard(execution_id)
         # The one release of the slot this function acquired (H7).
-        await capacity.release(agent_name, execution_id)
+        if not slot_held:
+            await capacity.release(agent_name, execution_id)
+
+
+def _status_value(status) -> str:
+    return str(getattr(status, "value", status))
+
+
+async def _settle(agent_name: str, envelope, record: dict, *, activity_id: Optional[str]):
+    """The one way a script run's terminal is written (ruling 2026-12-08:
+    exactly one terminal status stands for a run).
+
+    First the claim — the record with its ``terminal``, written only while
+    the row is non-terminal and unclaimed (`set_execution_script_run(...,
+    claim_terminal=True)`, one atomic UPDATE). The claim's winner writes the
+    terminal through `apply_result` (the existing result writer: CAS,
+    redaction, activity close). A loser — a cancel after a natural exit, or
+    the exit after a cancel — writes nothing and returns the row as it
+    stands. Returns ``(result, won)``."""
+    from services.task_execution_service import get_task_execution_service
+
+    eid = envelope.execution_id
+    claimed = dict(record, terminal=_status_value(envelope.status))
+    try:
+        won = bool(db.set_execution_script_run(eid, claimed, claim_terminal=True))
+    except Exception as e:  # noqa: BLE001 — an unwritable claim settles nothing
+        logger.warning("[script-playbook] terminal claim for %s failed: %s", eid, e)
+        won = False
+    if not won:
+        return _standing_result(eid, envelope), False
+    record.update(claimed)
+    result = await get_task_execution_service().apply_result(
+        agent_name, envelope, activity_id=activity_id, release_slot=False)
+    return result, True
+
+
+def _standing_result(eid: str, envelope):
+    """The result of a run whose terminal another writer settled: the row as
+    it stands, never this writer's outcome."""
+    from services.task_execution_service import TaskExecutionResult
+    try:
+        row = db.get_execution(eid)
+    except Exception:  # noqa: BLE001
+        row = None
+    if row is None:
+        return TaskExecutionResult(execution_id=eid, status=envelope.status, response="",
+                                   error=envelope.error, error_code=envelope.error_code)
+    return TaskExecutionResult(execution_id=eid, status=row.status,
+                               response=getattr(row, "response", None) or "",
+                               error=getattr(row, "error", None))
 
 
 async def fail_refused(agent_name: str, playbook: str, refusal: "ScriptPlaybookRefusal", *,
@@ -647,18 +703,19 @@ async def fail_refused(agent_name: str, playbook: str, refusal: "ScriptPlaybookR
     from services.execution_envelope import TaskExecutionErrorCode, TerminalEnvelope
     from services.task_execution_service import get_task_execution_service
 
-    if execution_id:
-        try:
-            db.set_execution_script_run(execution_id, {"playbook": playbook,
-                                                       "refused": refusal.reason})
-        except Exception as e:  # noqa: BLE001 — the terminal still lands
-            logger.warning("[script-playbook] refusal record for %s failed: %s", execution_id, e)
     code = (TaskExecutionErrorCode.CAPACITY if capacity_refusal
             else TaskExecutionErrorCode.TURN_REFUSED)
     envelope = TerminalEnvelope(execution_id=execution_id, status=TaskExecutionStatus.FAILED,
                                 error=str(refusal), error_code=code, metadata={})
-    result = await get_task_execution_service().apply_result(
-        agent_name, envelope, activity_id=activity_id, release_slot=False)
+    if not execution_id:
+        result = await get_task_execution_service().apply_result(
+            agent_name, envelope, activity_id=activity_id, release_slot=False)
+    else:
+        result, won = await _settle(agent_name, envelope,
+                                    {"playbook": playbook, "refused": refusal.reason},
+                                    activity_id=activity_id)
+        if not won:
+            return result
     await audit_refused(agent_name, playbook, refusal, execution_id=execution_id)
     return result
 
@@ -677,6 +734,76 @@ async def cancel(agent_name: str, execution_id: str) -> int:
         return int((result.get("output") or "0").strip().splitlines()[-1] or 0)
     except Exception:  # noqa: BLE001
         return 0
+
+
+async def terminate(agent_name: str, execution_id: str) -> bool:
+    """The terminate route's arm for a row with `script_run` set: end the
+    run's processes (`cancel`), then settle CANCELLED through the one-terminal
+    claim and the existing result writer. The run's own coroutine — in this
+    worker or another — then loses the claim and writes nothing; a natural
+    exit that claimed first makes this a no-op. Returns whether this cancel's
+    CANCELLED is the terminal that stands."""
+    from models import TaskExecutionStatus
+    from services.execution_envelope import TerminalEnvelope
+
+    if not isinstance(execution_id, str) or not _EID_RE.match(execution_id):
+        return False
+    await cancel(agent_name, execution_id)
+    try:
+        record = dict(db.get_execution_script_run(execution_id) or {})
+    except Exception:  # noqa: BLE001
+        record = {}
+    record["cancelled"] = True
+    envelope = TerminalEnvelope(execution_id=execution_id, status=TaskExecutionStatus.CANCELLED,
+                                error="Execution cancelled by user", metadata={})
+    _result, won = await _settle(agent_name, envelope, record, activity_id=None)
+    if won:
+        await audit_finished(agent_name, ScriptCall(
+            name=str(record.get("playbook") or ""), script=str(record.get("script") or ""),
+            path="", argv=()), execution_id=execution_id, record=record,
+            status=_status_value(TaskExecutionStatus.CANCELLED))
+    return won
+
+
+def schedule_env_from(schedule_context: Optional[dict]) -> Optional[dict]:
+    """The `TRINITY_SCHEDULE_*` names a schedule-fired run exports, from the
+    `schedule_context` `execute_task` carries (only the name rides it)."""
+    if not isinstance(schedule_context, dict) or not schedule_context.get("name"):
+        return None
+    return {"TRINITY_SCHEDULE_NAME": str(schedule_context["name"])}
+
+
+async def dispatch(agent_name: str, message, *, execution_id: Optional[str],
+                   current_user=None, start_activity=None, **run_kwargs):
+    """The seams' one call (#1512, checkpoint F): None when ``message`` is not
+    a script call — the caller continues on its model path, untouched — else
+    the run's terminal result. A resolver refusal ends the row through
+    `fail_refused`; a resolved call goes to `execute()` (controls, then run).
+    A message that does not start with ``/name`` costs no exec.
+
+    ``start_activity``: an awaitable factory the seam passes so the dispatch
+    activity opens only for a resolved script call (its id is closed by the
+    terminal writer); without it ``run_kwargs["activity_id"]`` is used."""
+    if not isinstance(message, str):
+        return None
+    parsed = parse_call(message)
+    if parsed is None:
+        return None
+    try:
+        call = await resolve(agent_name, message)
+    except ScriptPlaybookRefusal as refusal:
+        return await fail_refused(agent_name, parsed[0], refusal, execution_id=execution_id,
+                                  activity_id=run_kwargs.get("activity_id"))
+    if call is None:
+        return None
+    if not execution_id:
+        return await fail_refused(agent_name, call.name, ScriptPlaybookRefusal(
+            "script_run_unavailable", "no execution row"), execution_id=None,
+            activity_id=run_kwargs.get("activity_id"))
+    if start_activity is not None:
+        run_kwargs["activity_id"] = await start_activity()
+    return await execute(agent_name, call, execution_id=execution_id,
+                         current_user=current_user, **run_kwargs)
 
 
 # ---------------------------------------------------------------------------

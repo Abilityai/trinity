@@ -150,7 +150,8 @@ class TestRefusals:
                                   "detail": "detail"}
         env = _envelope(world)
         assert env.status == "failed" and env.error == f"{reason}: detail"
-        assert world.script_runs[-1] == (EID, {"playbook": "nightly", "refused": reason})
+        assert world.script_runs[-1] == (EID, {"playbook": "nightly", "refused": reason,
+                                                "terminal": "failed"})
         assert world.exec_calls == []
 
     @pytest.mark.parametrize("reason", [

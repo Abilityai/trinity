@@ -55,6 +55,7 @@ from services import event_dispatch_service
 from services import execution_attribution  # ent#1105
 from services import channel_completion_report
 from services import peer_skill_policy, skill_gate_service
+from services import script_playbook_service  # #1512
 from services.skill_gate_errors import SkillApprovalRequired, SkillGateError
 from services.platform_audit_service import AuditEventType, platform_audit_service
 # #2048: stdlib-only leaf by construction, so this cannot cycle back through the
@@ -2042,6 +2043,35 @@ class TaskExecutionService:
                         continues_execution_id=continues_execution_id,
                     ),
                 )
+
+            # ---- 1c. Script playbook (#1512) --------------------------------
+            # After the gate backstop (a gated or ungranted caller never causes
+            # an exec) and before admission: a script call never reaches a model
+            # process, is never queued for a pull worker (the overflow payload
+            # above is discarded) and takes its slot in the runner. None ⇒ not a
+            # script call; this path continues exactly as before.
+            script_result = await script_playbook_service.dispatch(
+                agent_name, message,
+                execution_id=execution_id,
+                start_activity=lambda: start_dispatch_activity(
+                    agent_name=agent_name,
+                    message=message,
+                    execution_id=execution_id,
+                    triggered_by=triggered_by,
+                    source_agent_name=source_agent_name,
+                    source_user_id=source_user_id,
+                    parent_activity_id=parent_activity_id,
+                    extra_activity_details=extra_activity_details,
+                ),
+                timeout_seconds=timeout_seconds,
+                triggered_by=triggered_by,
+                max_parallel=db.get_max_parallel_tasks(agent_name),
+                schedule_env=script_playbook_service.schedule_env_from(schedule_context),
+                message_preview=message[:100] if message else "",
+                slot_held=slot_already_held,
+            )
+            if script_result is not None:
+                return script_result
 
             # ---- 2. Acquire capacity slot ------------------------------------
             slot_acquired, admission_denied = await self._admission_gate(

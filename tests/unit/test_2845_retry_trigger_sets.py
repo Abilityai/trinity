@@ -119,6 +119,9 @@ def _run_unresolved(triggered_by: str):
         patch("services.task_execution_service._record_dispatch_terminal", AsyncMock()),
         patch("services.task_execution_service._alert_skill_not_found", alert),
         patch("services.task_execution_service._spawn_bg", MagicMock()),
+        # #1512: `/foo` names no script playbook (with no Docker the resolver
+        # would read its SKILL.md, fail and refuse before the model path).
+        patch("services.script_playbook_service.resolve", AsyncMock(return_value=None)),
     ):
         _await(
             TaskExecutionService().execute_task(

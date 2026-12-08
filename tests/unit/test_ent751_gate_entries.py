@@ -96,6 +96,10 @@ def world(db_backend, monkeypatch):
 
     monkeypatch.setattr(_GATE, "list_skill_gates", lambda agent: state["gates"] if agent == FIN else {})
     monkeypatch.setattr(_GATE, "read_skill_fingerprints", _read)
+    # #1512: the gated playbooks here are model playbooks (no `script:`). With
+    # no Docker the script resolver would read the SKILL.md, fail and refuse.
+    import services.script_playbook_service as _SCRIPT
+    monkeypatch.setattr(_SCRIPT, "resolve", AsyncMock(return_value=None))
     return SimpleNamespace(owner_id=owner["id"], capacity=capacity, sync_dispatch=sync_dispatch,
                            async_dispatch=async_dispatch, audits=audits, state=state)
 

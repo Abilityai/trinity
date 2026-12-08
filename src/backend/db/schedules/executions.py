@@ -1198,20 +1198,38 @@ class ScheduleExecutionsMixin:
             )
             return result.rowcount > 0
 
-    def set_execution_script_run(self, execution_id: str, script_run: Dict) -> bool:
+    def set_execution_script_run(self, execution_id: str, script_run: Dict, *,
+                                 claim_terminal: bool = False) -> bool:
         """Write the record of a script playbook run (#1512).
 
         `script_run` is the whole record (a non-empty dict), stored as JSON; a
         second write replaces the first (the runner writes the start record,
         then the full record before the terminal write). NULL is the model-run
         mark, so this setter never writes it. Returns whether a row was updated.
+
+        ``claim_terminal=True`` is the one-terminal claim (ruling 2026-12-08):
+        the record carries ``terminal`` and is written only while the row is
+        non-terminal AND no earlier record claimed a terminal. One atomic
+        UPDATE, so of a cancel and a natural exit arriving together exactly
+        one gets ``True``; the other writes nothing and must not settle.
         """
         if not isinstance(script_run, dict) or not script_run:
             raise ValueError("script_run must be a non-empty object")
+        conds = [schedule_executions.c.id == execution_id]
+        if claim_terminal:
+            if not script_run.get("terminal"):
+                raise ValueError("a terminal claim names its terminal")
+            conds += [
+                schedule_executions.c.status.notin_((
+                    TaskExecutionStatus.SUCCESS, TaskExecutionStatus.FAILED,
+                    TaskExecutionStatus.CANCELLED, TaskExecutionStatus.SKIPPED)),
+                or_(schedule_executions.c.script_run.is_(None),
+                    schedule_executions.c.script_run.notlike('%"terminal":%')),
+            ]
         with get_engine().begin() as conn:
             result = conn.execute(
                 update(schedule_executions)
-                .where(schedule_executions.c.id == execution_id)
+                .where(and_(*conds))
                 .values(script_run=json.dumps(script_run, sort_keys=True))
             )
             return result.rowcount > 0

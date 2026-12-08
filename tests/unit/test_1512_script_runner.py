@@ -130,6 +130,7 @@ class _World:
         self.started_audits = []
         self.finished_audits = []
         self.refused_audits = []
+        self.claimed = set()
 
 
 @pytest.fixture
@@ -175,7 +176,12 @@ def world(svc, monkeypatch):
             w.log.append("inflight-")
     monkeypatch.setattr(agent_call_limiter, "track_inflight_dispatch", track)
 
-    def set_script_run(eid, record):
+    def set_script_run(eid, record, *, claim_terminal=False):
+        # The one-terminal claim, as the real UPDATE: one winner per row.
+        if claim_terminal:
+            if eid in w.claimed:
+                return False
+            w.claimed.add(eid)
         w.script_runs.append((eid, dict(record)))
         return True
 
@@ -277,7 +283,7 @@ class TestRun:
         record = world.script_runs[-1][1]
         assert record == {"playbook": "nightly", "script": "run.sh", "commit": "abc1234",
                           "dirty": False, "exit_code": 0, "timed_out": False,
-                          "truncated": False, "result_format": "text"}
+                          "truncated": False, "result_format": "text", "terminal": "success"}
 
     def test_the_slot_is_taken_before_the_exec_and_released_once_after(self, svc, world, tmp_path):
         _run(svc, _call(svc, _script(tmp_path, "true\n")))
@@ -342,6 +348,7 @@ class TestRun:
         _run(svc, _call(svc, _script(tmp_path, f"echo 'token={secret}'\n")))
         assert secret not in _envelope(world).response
         world.envelopes.clear()
+        world.claimed.clear()  # a second run on a fresh row
         _run(svc, _call(svc, _script(tmp_path, f"echo '{secret}' >&2; exit 2\n", "f.sh")))
         assert secret not in _envelope(world).error
 
