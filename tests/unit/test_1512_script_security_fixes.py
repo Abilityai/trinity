@@ -331,3 +331,22 @@ class TestRunnerPoolPerAgent:
                             lambda key, default=None: "12" if key == "script_runner_pool_size" else None,
                             raising=False)
         assert svc._pool_size() == 12
+
+
+class TestS4BoundedEnvRead:
+    def test_the_env_read_is_bounded_in_bytes_and_values(self, svc):
+        seen = []
+
+        class _Api:
+            def exec_create(self, cid, cmd, **kw):
+                seen.append(list(cmd))
+                return {"Id": "e"}
+
+            def exec_start(self, exec_id, stream=False, demux=False):
+                return "".join(f"K{i}=value-{i:08d}\n" for i in range(5000)).encode()
+
+        container = type("C", (), {"id": "cid", "attrs": {}})()
+        values = svc._agent_secret_values(_Api(), container)
+        (cmd,) = seen
+        assert cmd[:3] == ["head", "-c", str(1024 * 1024)] and cmd[-1] == "/home/developer/.env"
+        assert len(values) <= svc.MAX_ENV_VALUES < 5000

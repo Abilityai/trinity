@@ -619,6 +619,10 @@ _SECRET_NAME_RE = re.compile(
     r"(^|_)(API_?KEY|KEY|TOKEN|SECRET|PASSWORD|PASSWD|PAT|CREDENTIALS?|AUTH)(_|$)", re.I)
 _MIN_SECRET_LEN = 8
 _ENV_FILE = "/home/developer/.env"
+# Review S4: the env read is bounded — at most 1 MB of the file, and at most
+# this many values (the file is writable by the agent's uid).
+ENV_READ_BYTES = 1024 * 1024
+MAX_ENV_VALUES = 512
 
 
 def _agent_secret_values(api, container) -> list:
@@ -636,11 +640,13 @@ def _agent_secret_values(api, container) -> list:
     except Exception:  # noqa: BLE001
         pass
     try:
-        eid = api.exec_create(container.id, ["cat", "--", _ENV_FILE], stdout=True, stderr=False,
+        eid = api.exec_create(container.id, ["head", "-c", str(ENV_READ_BYTES), "--", _ENV_FILE],
+                              stdout=True, stderr=False,
                               stdin=False, tty=False, user="developer")["Id"]
         raw = api.exec_start(eid, stream=False, demux=False) or b""
         if isinstance(raw, tuple):
             raw = raw[0] or b""
+        raw = raw[:ENV_READ_BYTES]
         for line in raw.decode("utf-8", errors="replace").splitlines():
             line = line.strip()
             if not line or line.startswith("#") or "=" not in line:
@@ -650,6 +656,8 @@ def _agent_secret_values(api, container) -> list:
                 value = value[1:-1]
             if len(value) >= _MIN_SECRET_LEN:
                 values.add(value)
+                if len(values) >= MAX_ENV_VALUES:
+                    break
     except Exception:  # noqa: BLE001
         pass
     return sorted(values)
