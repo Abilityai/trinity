@@ -2,6 +2,7 @@
 Docker service for managing agent containers.
 """
 import logging
+import re
 import time
 from typing import Dict, List, Optional, Set, Union
 import docker
@@ -63,6 +64,24 @@ def get_agent_container(name: str):
         return None
     except Exception:
         return None
+
+
+# #5067: while `recreate_container_with_updated_config` builds a
+# replacement, the old container is parked under `agent-<name>.recreate-prev-<id12>`
+# instead of being removed, so a failed create can put it back. Docker labels
+# are immutable, so the parked container still carries `trinity.platform=agent`
+# and every label-filtered listing returns it. The readers below key agents by
+# container NAME, so unfiltered it would read as a second agent named
+# `<name>.recreate-prev-<id12>`; they skip it by this name shape. The #2215 port
+# scan (`_existing_agent_ports_strict`) deliberately does NOT skip it: the port
+# is still this agent's, and counting it keeps the allocator off it.
+RECREATE_PARKED_MARKER = ".recreate-prev-"
+_RECREATE_PARKED_RE = re.compile(r"^/?agent-.+\.recreate-prev-[0-9a-f]{12}$")
+
+
+def is_recreate_parked_container_name(name: Optional[str]) -> bool:
+    """True for a container parked aside by an in-flight (or crashed) recreate."""
+    return bool(name) and bool(_RECREATE_PARKED_RE.match(name))
 
 
 def get_agent_runtime(name: str) -> str:
@@ -204,7 +223,10 @@ def list_all_agents() -> List[AgentStatus]:
             all=True,
             filters={"label": "trinity.platform=agent"}
         )
-        return [get_agent_status_from_container(c) for c in containers]
+        return [
+            get_agent_status_from_container(c) for c in containers
+            if not is_recreate_parked_container_name(c.name)
+        ]
     except Exception as e:
         print(f"Error listing agents from Docker: {e}")
         return []
@@ -257,6 +279,8 @@ def list_all_agents_fast() -> List[AgentStatus]:
 
         agents = []
         for container in containers:
+            if is_recreate_parked_container_name(container.name):
+                continue
             labels = container.labels
             # Use container name as authoritative source (handles rename correctly)
             agent_name = container.name.removeprefix("agent-")
@@ -381,7 +405,7 @@ def agent_container_states() -> Optional[Dict[str, str]]:
         for container in containers:
             raw = (container.attrs.get("Names") or [""])[0] or ""
             name = raw.lstrip("/").removeprefix("agent-")
-            if not name:
+            if not name or is_recreate_parked_container_name(raw):
                 continue
             states[name] = "running" if container.status == "running" else "stopped"
         return states
@@ -433,7 +457,7 @@ def agent_container_runtimes() -> Optional[Dict[str, str]]:
         for container in containers:
             raw = (container.attrs.get("Names") or [""])[0] or ""
             name = raw.lstrip("/").removeprefix("agent-")
-            if not name:
+            if not name or is_recreate_parked_container_name(raw):
                 continue
             labels = container.attrs.get("Labels") or {}
             if not isinstance(labels, dict):
@@ -481,7 +505,7 @@ def agent_container_runtime_labels() -> Optional[Dict[str, Optional[str]]]:
         for container in containers:
             raw = (container.attrs.get("Names") or [""])[0] or ""
             name = raw.lstrip("/").removeprefix("agent-")
-            if not name:
+            if not name or is_recreate_parked_container_name(raw):
                 continue
             labels = container.attrs.get("Labels") or {}
             if not isinstance(labels, dict):
@@ -649,6 +673,10 @@ def reserve_port_for_recreate(port: int) -> None:
     what a concurrent allocation computes as max+1. SET **without NX** (it is
     that agent's own port; a stale reservation must never block the recreate),
     same TTL. Fail-open, never raises — the reservation is a belt, not a gate.
+
+    The recreate now parks the old container instead of removing it, so its
+    label keeps the port visible to the scan through the create; the
+    reservation still covers an old container that was already gone.
     """
     try:
         client = get_breaker_redis()

@@ -197,6 +197,7 @@ def _recreate_labels(monkeypatch, old_labels: dict) -> dict:
     monkeypatch.setattr(lifecycle, "get_agent_default_resources", lambda: {"cpu": "2", "memory": "4g"})
     monkeypatch.setattr(lifecycle, "container_stop", _noop)
     monkeypatch.setattr(lifecycle, "container_remove", _noop)
+    monkeypatch.setattr(lifecycle, "container_rename", _noop)  # recreate parks the old container
     monkeypatch.setattr(lifecycle, "image_get", _img)
     for name, val in (
         ("get_agent_subscription_id", None), ("get_resource_limits", None),
