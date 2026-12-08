@@ -526,6 +526,57 @@ def test_a_huge_value_is_accepted(provider, limiter, monkeypatch):
     assert _admitted(provider, limiter, monkeypatch, "100000000000000000000", cap=200) is None
 
 
+def test_the_setting_and_fault_warns_carry_no_address_code_or_agent(provider, monkeypatch, limiter, caplog):
+    """The two WARNs this change adds besides the refusal one. The bad-setting
+    WARN echoes the operator's own value, nothing a caller sent."""
+    target, agent = "zq7private@example.com", "secret-agent-name"
+    provider.use("resend")
+    service = _es().EmailService()
+    monkeypatch.setenv(ENV, "not-a-number")
+    with caplog.at_level(logging.WARNING):
+        _run(service.send_verification_code(target, FAKE_CODE, agent_name=agent))
+
+        def _boom(*a, **k):
+            raise RuntimeError("limiter bug")
+        monkeypatch.setattr(limiter, "check", _boom)
+        _run(service.send_verification_code(target, FAKE_CODE, agent_name=agent))
+    ours = [r for r in caplog.records if r.levelno == logging.WARNING and r.name == _es().logger.name
+            and (ENV in r.getMessage() or "limit could not be checked" in r.getMessage())]
+    assert len(ours) == 3, f"expected two bad-setting WARNs and one fault WARN, got {len(ours)}"
+    leaks = sum(1 for r in ours for t in _record_texts(r)
+                if "zq7private" in t or "@" in t or FAKE_CODE in t or agent in t)
+    assert leaks == 0, f"{leaks} WARN field(s) carry the address, code or agent"
+
+
+def test_a_redis_that_denies_the_limiter_commands_still_holds_the_ceiling(provider, monkeypatch, limiter):
+    """Redis answers PING but refuses the sorted-set pipeline (a narrowed ACL):
+    the limiter falls back to its per-worker count, so the ceiling still holds
+    in this worker and nothing raises."""
+    import fakeredis
+    from redis.exceptions import ResponseError
+    real = fakeredis.FakeRedis()
+
+    class _Denied:
+        def ping(self):
+            return True
+
+        def pipeline(self):
+            pipe = real.pipeline()
+
+            def _execute(*a, **k):
+                raise ResponseError("NOPERM this user has no permissions to run the 'zadd' command")
+            pipe.execute = _execute
+            return pipe
+
+    monkeypatch.setattr(limiter, "_get_redis", lambda: _Denied())
+    monkeypatch.setenv(ENV, "2")
+    p = provider.use("console")
+    service = _es().EmailService()
+    results = [_run(service.send_verification_code(_addr(i), FAKE_CODE)) for i in range(3)]
+    assert results == [True, True, True]
+    assert p.n == 2, f"{p.n} sends reached the provider with the Redis commands denied; the ceiling is 2"
+
+
 # ------------------------------------------------------- T10: wiring / default
 
 COMPOSE_FILES = ["docker-compose.yml", "docker-compose.prod.yml", "docker-compose.hosted.yml"]
