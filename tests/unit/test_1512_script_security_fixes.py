@@ -173,3 +173,29 @@ class TestS5CancelInTheWorkerWindow:
         asyncio.run(svc.cancel(AGENT, EID))
         svc._cancelled.discard(EID)
         assert sent == [svc._CANCEL_SCRIPT, svc._KILL_SCRIPT]
+
+
+class TestS2SplitValueUnderTheCut:
+    def test_a_value_split_by_the_buffer_end_never_comes_back_under_the_cut(
+            self, svc, world, tmp_path, monkeypatch):
+        """The reviewer's probe, scaled: three whole copies of a 2000-char
+        value just before the buffer's end, a fourth split by it. Redacting
+        the three shortens the text, so the fourth's head would slide under
+        the cap."""
+        import random
+        rnd = random.Random(1512)
+        secret = "".join(rnd.choice("abcdefghijklmnopqrstuvwxyz0123456789") for _ in range(2000))
+        cap = 10_000
+        monkeypatch.setattr(svc, "STDOUT_CAP", cap)
+        monkeypatch.setattr(svc, "_agent_secret_values", lambda api, container: [secret])
+        buf_end = cap + svc._Capped.LOOKAHEAD
+        pad = buf_end - 1000 - 3 * 2001
+        sec = tmp_path / "v"
+        sec.write_text(secret)
+        body = (f"head -c {pad} /dev/zero | tr '\\\\0' 'p'; "
+                f"for i in 1 2 3 4; do cat {sec}; echo; done\n")
+        _run(svc, _call(svc, _script(tmp_path, body)))
+        (env, _a, _r), = world.envelopes
+        assert "[output cut at" in env.response
+        for k in (40, 200, 1000):
+            assert secret[:k] not in env.response, f"{k} chars of the value came back"

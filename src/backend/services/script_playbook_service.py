@@ -515,6 +515,14 @@ class _Capped:
         s = bytes(self.buf).decode("utf-8", errors="replace")
         if scrub is not None:
             s = scrub(s)  # redact first, then cut
+            # Review S2: a value the buffer's own end split is not matched,
+            # and the redactions before it shorten the text, so its head
+            # could slide under the cap. When the stream overran the buffer,
+            # drop the scrubbed tail by the longest rendition of any value.
+            if self.total > len(self.buf):
+                drop = int(getattr(scrub, "longest", 0) or 0)
+                if drop:
+                    s = s[:max(0, len(s) - drop)]
         if self.cut:
             s = s.encode("utf-8")[:self.cap].decode("utf-8", errors="ignore")
             s = (s if s.endswith("\n") or not s else s + "\n") + CUT_MARK.format(n=self.cap)
@@ -587,6 +595,12 @@ def _agent_secret_values(api, container) -> list:
     return sorted(values)
 
 
+def _rendition_len(value: str) -> int:
+    import base64
+    return max(len(value), len(json.dumps(value)) - 2,
+               len(base64.b64encode(value.encode("utf-8"))))
+
+
 def _scrubber(values: list):
     """By value (raw, JSON-escaped, base64 renditions; plus values staged
     platform-wide), then by shape."""
@@ -600,6 +614,10 @@ def _scrubber(values: list):
 
     def scrub(text: str) -> str:
         return sanitize_text(scrub_text(every, text)) if text else text
+    # The longest text a value can occupy in the output, over the renditions
+    # `scrub_text` matches (raw, JSON-escaped, base64): `_Capped` drops this
+    # much of a buffer-split tail (review S2).
+    scrub.longest = max((_rendition_len(str(v)) for v in every if v), default=0)
     return scrub
 
 
