@@ -324,6 +324,9 @@ TABLES = {
             -- operator_ending, skill_gate) is rated as that turn; a delegated
             -- callee row records the caller's turn. NULL = none.
             continues_execution_id TEXT,
+            -- #1512: the record of a script playbook run (JSON object:
+            -- playbook, script, exit code, commit, ...). NULL = a model run.
+            script_run TEXT,
             FOREIGN KEY (schedule_id) REFERENCES agent_schedules(id)
         )
     """,

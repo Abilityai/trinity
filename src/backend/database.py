@@ -2118,6 +2118,14 @@ class DatabaseManager:
         """#3380 — name the /chat thread this turn answers."""
         return self._schedule_ops.set_execution_chat_session(execution_id, chat_session_id)
 
+    def set_execution_script_run(self, execution_id: str, script_run: dict) -> bool:
+        """#1512 — write the record of a script playbook run (JSON)."""
+        return self._schedule_ops.set_execution_script_run(execution_id, script_run)
+
+    def get_execution_script_run(self, execution_id: str):
+        """#1512 — a row's script-run record, or None for a model run."""
+        return self._schedule_ops.get_execution_script_run(execution_id)
+
     def get_execution_chat_session_id(self, execution_id: str):
         """#3380 — the /chat thread a turn answers, or None."""
         return self._schedule_ops.get_execution_chat_session_id(execution_id)
