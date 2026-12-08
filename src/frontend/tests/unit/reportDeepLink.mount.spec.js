@@ -171,6 +171,15 @@ describe('Agent Reports tab — ?report= deep link', () => {
     expect(store.expandedId).toBe('r-1')
   })
 
+  it('a malformed or unknown next link drops the old pin and shows the note', async () => {
+    await mountPanel(ReportsPanel, { tab: 'reports', report: 'r-old' }, { agentName: 'ops-a' })
+    route.query = { tab: 'reports', report: 'bad id' }
+    await flushPromises()
+    await nextTick()
+    expect(useReportsStore().reports.map((r) => r.id)).toEqual(['r-1', 'r-2', 'r-3'])
+    expect(note().text()).toMatch(/Report not found/)
+  })
+
   it('clearing a pin never removes a report the list itself holds', async () => {
     await mountPanel(ReportsPanel, { tab: 'reports', report: 'r-2' }, { agentName: 'ops-a' })
     useReportsStore().pinReport(null)

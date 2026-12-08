@@ -97,8 +97,8 @@ function makeReportFocus({ reports, expandedId, payloads, loadPayload, accepts =
 
   async function focusReport(reportId) {
     const mine = ++seq
-    if (!REPORT_ID_RE.test(reportId || '')) return 'missing'
     if (pinned.value && pinned.value.id !== reportId) dropPin()
+    if (!REPORT_ID_RE.test(reportId || '')) return 'missing'
     let summary = reports.value.find((r) => r.id === reportId)
     if (!summary) {
       let full
