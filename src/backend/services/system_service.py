@@ -114,7 +114,8 @@ DECLARED_ONLY_EXPORT_HEADER = ("# unobserved: declared-only members (deploy: fal
 # and `folders` / explicit `permissions` are refused outright.
 _DECLARED_ONLY_IGNORED_KEYS = ("skills", "skill_sets", "grants", "gates", "seat",
                                "person_seats", "schedules", "tags", "resources", "kind",
-                               "run_limits")  # trinity-enterprise#1512
+                               "run_limits",  # trinity-enterprise#1512
+                               "runtime", "runtime_model")  # trinity-enterprise#1383
 
 # trinity-enterprise#1030 CP3: the fields one `gates:` entry may carry — the
 # gate map's own write request (`SkillGateSetRequest`).

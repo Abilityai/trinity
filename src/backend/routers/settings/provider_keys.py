@@ -194,24 +194,28 @@ _OPENCODE_BASE_URL_SETTING = 'opencode_default_provider_base_url'
 async def get_opencode_provider_settings(current_user: User = Depends(get_current_user)):
     """Status of the platform OpenCode provider tier. Admin-only; key masked."""
     assert_admin(current_user)
-    key = settings_service.get_openrouter_api_key()
-    opencode = next(r for r in runtime_catalog.list_runtimes() if r["id"] == "opencode")
-    return {
-        "openrouter": {
-            "configured": bool(key),
-            "masked": credentials.mask_api_key(key) if key else None,
-            "source": ("settings" if settings_service.has_secret_setting('openrouter_api_key')
-                       else ("env" if key else None)),
-        },
-        "default_provider_base_url": settings_service.get_opencode_default_provider_base_url() or None,
-        # trinity-enterprise#1383: the model an OpenCode agent runs when nothing
-        # names one, and whether a new OpenCode agent could run it today.
-        "default_model": settings_service.get_platform_default_model("opencode"),
-        "effective_model": runtime_catalog.opencode_model(),
-        "ready": opencode["available"],
-        "reason": opencode["reason"],
-        "fix": opencode["fix"],
-    }
+
+    def _read() -> dict:   # settings reads, off the event loop (#4674)
+        key = settings_service.get_openrouter_api_key()
+        opencode = next(r for r in runtime_catalog.list_runtimes() if r["id"] == "opencode")
+        return {
+            "openrouter": {
+                "configured": bool(key),
+                "masked": credentials.mask_api_key(key) if key else None,
+                "source": ("settings" if settings_service.has_secret_setting('openrouter_api_key')
+                           else ("env" if key else None)),
+            },
+            "default_provider_base_url": settings_service.get_opencode_default_provider_base_url() or None,
+            # trinity-enterprise#1383: the model an OpenCode agent runs when nothing
+            # names one, and whether a new OpenCode agent could run it today.
+            "default_model": settings_service.get_platform_default_model("opencode"),
+            "effective_model": runtime_catalog.opencode_model(),
+            "ready": opencode["available"],
+            "reason": opencode["reason"],
+            "fix": opencode["fix"],
+        }
+
+    return await asyncio.to_thread(_read)
 
 
 @router.put("/api-keys/openrouter")
