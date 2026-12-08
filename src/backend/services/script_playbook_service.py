@@ -599,10 +599,13 @@ class _Capped:
             # so the tail is also cut back to the last newline, or by at
             # least `_TAIL_DROP_MIN` characters — whichever removes more. (A
             # text with no newline is cut by the fixed amount, not emptied.)
+            # Review N1: the newline cut-back is bounded by the look-ahead, so
+            # one long last line cannot take the head of a healthy output.
             if self.total > len(self.buf):
                 nl = s.rfind("\n")
-                drop = max(int(getattr(scrub, "longest", 0) or 0), _TAIL_DROP_MIN,
-                           len(s) - (nl + 1) if nl >= 0 else 0)
+                to_newline = len(s) - (nl + 1) if nl >= 0 else 0
+                drop = max(int(getattr(scrub, "longest", 0) or 0),
+                           min(max(_TAIL_DROP_MIN, to_newline), self.LOOKAHEAD))
                 s = s[:max(0, len(s) - drop)]
         if self.cut:
             s = s.encode("utf-8")[:self.cap].decode("utf-8", errors="ignore")

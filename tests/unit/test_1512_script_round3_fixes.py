@@ -97,13 +97,28 @@ class TestR2ShapeSplitTokenUnderTheCut:
 
     def test_overrun_text_is_cut_back_to_the_last_newline(self, svc):
         """The last line the buffer's end split is dropped whole, even when
-        it is longer than the fixed amount."""
+        it is longer than the fixed amount (and, review N1, within the
+        look-ahead: 3035 characters of it are in the buffer)."""
         cap = 2000
         c = svc._Capped(cap)
-        c.add(b"short\n" * 10 + b"x" * 1000 + b"\n" + b"Z" * 6000)
+        c.add(b"short\n" * 10 + b"x" * 3000 + b"\n" + b"Z" * 6000)
         text = c.text(svc._scrubber([]))
         assert "Z" not in text and text.startswith("short\n")
         assert "x" * 1000 in text
+
+    def test_one_long_line_after_a_short_head_keeps_about_the_cap(self, svc):
+        """Review N1, the reviewer's probe: `report follows` then one 400 KB
+        line, no secret. The newline cut-back is bounded by the look-ahead,
+        so healthy output that overran keeps about the cap, not 15 bytes."""
+        import re
+        cap = 262_144
+        c = svc._Capped(cap)
+        c.add(b"report follows\n" + b"j" * 400_000)
+        text = c.text(svc._scrubber([]))
+        m = re.search(r"\[output cut at (\d+) bytes\]$", text)
+        assert m, text[-80:]
+        assert int(m.group(1)) == cap, int(m.group(1))
+        assert text.startswith("report follows\n" + "j" * 1000)
 
 
 class TestR3CutMarkStatesBytesReturned:
