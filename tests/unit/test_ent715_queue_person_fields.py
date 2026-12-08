@@ -80,6 +80,7 @@ MACHINE_ROW_KEYS = frozenset({
     "first_raised_at", "raise_count",  # abilityai/trinity-enterprise#1367 — a re-raised alert's history
     "aging", "aged_since",
     "subject", "last_seen_at",
+    "web_url",  # OPS-001-LINK — derived per row (the one-item page), not a column
 })
 
 AGENT = "agent-715-reads"

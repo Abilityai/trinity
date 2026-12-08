@@ -829,3 +829,10 @@ export function bulkCancelBatches(items, max = BULK_CANCEL_MAX_IDS) {
   if (batch.length) batches.push(batch)
   return batches
 }
+
+// OPS-001-LINK: the ids an item link may carry (`/operations?item=<id>`). Anything
+// else is an unknown item, decided without a request.
+const QUEUE_ITEM_ID = /^[A-Za-z0-9_.:-]{1,128}$/
+export function isQueueItemId(id) {
+  return typeof id === 'string' && QUEUE_ITEM_ID.test(id)
+}

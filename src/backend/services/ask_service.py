@@ -48,6 +48,7 @@ from database import db
 from db.operator_queue import OUTCOME_UNKNOWN
 from services import approver_run_service
 from services import operator_resume_service
+from services import trinity_links
 from services import wake_policy
 from services.operator_queue_choices import (
     SOMETHING_ELSE,
@@ -2752,6 +2753,9 @@ def _receipt(
         # answer wake can run it itself (None) — so the agent never promises a
         # run that cannot happen.
         **approver_run_service.receipt_fields(row),
+        # OPS-001-LINK: the page that shows this one ask and answers it, so the
+        # agent links the ask itself in any message to a person.
+        "web_url": trinity_links.operator_item_url(row),
     }
     if differs is not None:
         receipt["differs"] = differs

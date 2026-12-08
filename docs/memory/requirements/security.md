@@ -925,6 +925,19 @@
 
 ---
 
+### 26.15 One Item, One Page — the operator-queue item link (OPS-001-LINK)
+- **Status**: ✅ Implemented (2026-12-08)
+- **Requirement ID**: OPS-001-LINK
+- **Description**: A link sent outside Trinity about an ask (a chat card, an email, a report) opens THAT ask on a page by itself, where the person answers it. Nobody is sent to a list to search for it.
+  - **The page:** `/operations?item=<id>` (`tab=needs-response` may ride along; it is ignored while `item` is set) shows only that item: no tab strip, no list. A pending item is the queue card, always expanded, with its full question, proposal, details and the same answer controls as Needs Response (option chips, Something else, note/instruction, Send; free text for a question; Got it for an alert). An "All items" link returns to Needs Response.
+  - **Ended items:** an item that is answered, acknowledged, cancelled or expired shows its outcome (the Resolved card: decision or ending, note, when) and one line saying it has already ended; no controls. An item answered on this page switches to that outcome in place; nothing else is expanded.
+  - **Not in the loaded list:** the item is read by id through `GET /api/operator-queue/{id}` (the existing access-gated route), so an item outside the Resolved window or past the list's pages still opens. A 404 (unknown, hidden or not this person's) or 403 shows one line, "This item can't be found. It may have been removed, or it isn't yours to answer.", and the "All items" link — never another item. An id that is not 1–128 characters of `[A-Za-z0-9_.:-]` is treated as unknown without a request.
+  - **Mobile:** the page is a single column at any width; at 375 px the answer controls wrap and stay usable without horizontal scrolling.
+  - **`web_url`:** every operator-queue projection carries `web_url`, the absolute link for that item built by `services/trinity_links.operator_item_url` from `FRONTEND_URL` only (null when unset or not http(s)): `GET /api/operator-queue` rows, `GET /api/operator-queue/{id}`, `GET /api/operator-queue/agents/{name}`, the ask receipt (`POST /api/agents/{name}/operator-queue`, also on a replay) and the agent readback (`GET /api/agents/{name}/operator-queue/{request_id}`). An item addressed to people links to their Workspace inbox item (`/workspace/inbox?item=ask:<id>`) as before; any other item links to `/operations?tab=needs-response&item=<id>`.
+  - **MCP:** `ask_operator` and `get_my_ask` return the backend's `web_url` unchanged, and their descriptions tell the agent to use it whenever it tells a person about the ask elsewhere, instead of building a link or linking the home page.
+- **Files**: `src/frontend/src/views/Operations.vue`, `src/frontend/src/components/operator/QueueCard.vue` (`pinned`), `src/frontend/src/stores/operatorQueue.js` (`loadItem`), `src/frontend/src/utils/operatorQueue.js` (`isQueueItemId`), `src/backend/routers/operator_queue.py`, `src/backend/services/ask_service.py` (`_receipt`), `src/backend/services/trinity_links.py`, `src/mcp-server/src/tools/operator_queue.ts`, `src/mcp-server/src/types.ts`
+- **Tests**: `src/frontend/tests/unit/operationsDeepLink.mount.spec.js`, `tests/unit/test_operator_item_web_url.py`, `src/mcp-server/src/tools/operator_queue_web_url.test.ts`
+
 ## 28. Agent Guardrails (GUARD-001)
 
 ### 28.1 Overview

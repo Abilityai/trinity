@@ -12,7 +12,8 @@ Each link targets ONE item, never a list:
   their Workspace inbox: `/workspace/inbox?item=ask:<id>` (PortalInbox focuses
   `?item=`);
 - any other item is answered on Operations > Needs Response:
-  `/operations?tab=needs-response&item=<id>` (Operations focuses `?item=`);
+  `/operations?tab=needs-response&item=<id>` (Operations shows that one item
+  on a page of its own with its answer controls, OPS-001-LINK);
 - an agent: `/agents/<name>`; a run: `/agents/<name>/executions/<id>`.
 """
 

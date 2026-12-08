@@ -31,13 +31,6 @@
         <p class="mt-1 text-sm text-gray-500 dark:text-gray-400" data-testid="ops-subtitle">
           {{ subtitle }}
         </p>
-        <!-- GCHAT-WEBHOOK: where a deep-linked item went when it is not open. -->
-        <p
-          v-if="deepLinkNote"
-          role="status"
-          class="mt-1 text-xs text-status-info-700 dark:text-status-info-400"
-          data-testid="ops-deeplink-note"
-        >{{ deepLinkNote }}</p>
         <!-- #2915: the visible escalation — counts from the list response, never
              a queue item about queue items. -->
         <p
@@ -47,6 +40,72 @@
         >{{ honestyCounts }}</p>
       </div>
 
+      <!-- OPS-001-LINK: `?item=<id>` is the item's own page — that one item and
+           its answer controls, no tab strip and no list to search. -->
+      <section
+        v-if="focusId"
+        class="max-w-3xl mx-auto w-full"
+        aria-label="Queue item"
+        data-testid="ops-focus"
+      >
+        <div class="mb-4">
+          <button
+            type="button"
+            class="inline-flex items-center gap-1 text-sm font-medium text-action-primary-600 dark:text-action-primary-400 hover:text-action-primary-700 dark:hover:text-action-primary-300 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-action-primary-500/40"
+            data-testid="ops-focus-all"
+            @click="showAllItems"
+          >
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7" />
+            </svg>
+            All items
+          </button>
+        </div>
+
+        <!-- A refused answer (someone else answered first, the item ended): the
+             Needs Response banner is not rendered here, so the page says it. -->
+        <p
+          v-if="operatorQueueStore.error && (focusView === 'open' || focusView === 'ended')"
+          role="alert"
+          class="mb-3 text-sm text-status-danger-700 dark:text-status-danger-400"
+          data-testid="ops-focus-error"
+        >{{ operatorQueueStore.error }}</p>
+
+        <!-- No data yet: the card's own footprint (p4), never "not found". -->
+        <BaseCard v-if="focusView === 'waiting'">
+          <SkeletonLoader variant="rows" :count="3" height="0.875rem" />
+          <span class="sr-only">Opening the item…</span>
+        </BaseCard>
+
+        <LoadFailed
+          v-else-if="focusView === 'failed'"
+          title="Couldn't load this item"
+          message="Check your connection and try again."
+          :detail="operatorQueueStore.focusError"
+          @retry="loadFocus"
+        />
+
+        <BaseCard v-else-if="focusView === 'missing'">
+          <p
+            role="status"
+            class="text-sm text-status-warning-700 dark:text-status-warning-400"
+            data-testid="ops-focus-missing"
+          >This item can't be found. It may have been removed, or it isn't yours to answer.</p>
+        </BaseCard>
+
+        <QueueCard v-else-if="focusView === 'open'" :item="focusRow" pinned />
+
+        <template v-else-if="focusView === 'ended'">
+          <p
+            role="status"
+            class="mb-3 text-sm text-status-info-700 dark:text-status-info-400"
+            data-testid="ops-deeplink-note"
+          >This item has already ended. Its outcome is below.</p>
+          <ResolvedCard :item="focusRow" />
+        </template>
+      </section>
+
+      <template v-else>
       <!-- Tabs (#1109, #1925). OverflowTabs measures and collapses what does
            not fit into a counted "More" menu; the hand-rolled strip this
            replaces was `overflow-x-auto` with no scrollbar affordance, so a
@@ -234,6 +293,7 @@
           </div>
         </BoundedRegion>
       </div>
+      </template>
     </main>
 
     <!-- Clear All confirmation (#1017) -->
@@ -252,7 +312,7 @@
 
 <script setup>
 import OverflowTabs from '../components/OverflowTabs.vue'
-import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import NavBar from '../components/NavBar.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
@@ -265,6 +325,8 @@ import ReportsPanelFleet from '../components/ReportsPanelFleet.vue'
 import LoadFailed from '../components/LoadFailed.vue'
 import InlineError from '../components/InlineError.vue'
 import BoundedRegion from '../components/BoundedRegion.vue'
+import BaseCard from '../components/base/BaseCard.vue'
+import SkeletonLoader from '../components/SkeletonLoader.vue'
 import { useOperatorQueueStore } from '../stores/operatorQueue'
 import { useNotificationsStore } from '../stores/notifications'
 import { useAgentsStore } from '../stores/agents'
@@ -279,6 +341,9 @@ const agentsStore = useAgentsStore()
 const authStore = useAuthStore()
 
 const isAdmin = computed(() => authStore.role === 'admin')
+
+// OPS-001-LINK: the item this page was opened on, if any (see focusRow below).
+const focusId = computed(() => (typeof route.query.item === 'string' ? route.query.item : ''))
 
 // #1926 — the loading / failed / empty triad for the operator-queue tabs.
 // `hasLoaded` flips only on a SUCCEEDED fetch, so an empty list before the
@@ -330,9 +395,18 @@ const isOperatorTab = computed(() => OPERATOR_TABS.includes(activeTab.value))
 
 // #3451: the tabs whose list scrolls inside the window (see the template's root).
 const BOUNDED_TABS = ['needs-response', 'notifications', 'executions', 'resolved']
-const isBoundedTab = computed(() => BOUNDED_TABS.includes(activeTab.value))
+const isBoundedTab = computed(() => !focusId.value && BOUNDED_TABS.includes(activeTab.value))
+
+const FOCUS_SUBTITLES = {
+  open: 'Needs your response',
+  ended: 'This item has ended',
+  missing: 'Item not found',
+  failed: "Couldn't load this item",
+  waiting: 'Opening the item…',
+}
 
 const subtitle = computed(() => {
+  if (focusId.value) return FOCUS_SUBTITLES[focusView.value]
   if (activeTab.value === 'health') {
     return 'Fleet-wide health status and alerts'
   }
@@ -404,6 +478,7 @@ const closedByFilerIds = computed(() =>
   operatorQueueStore.openItems.filter(i => i.sync_state === 'closed_by_filer').map(i => i.id)
 )
 const honestyCounts = computed(() => {
+  if (focusId.value) return ''
   if (activeTab.value !== 'needs-response' && activeTab.value !== 'resolved') return ''
   const u = operatorQueueStore.undeliveredCount
   const c = operatorQueueStore.closedByFilerCount
@@ -520,37 +595,36 @@ watch(() => operatorQueueStore.openItems, () => {
   operatorQueueStore.maybeAutoExpand()
 }, { immediate: true })
 
-// GCHAT-WEBHOOK: `?item=<id>` (the "Answer in Trinity" link in a Google Chat
-// post) opens that one item, once per visit, after the first load: an open
-// item is expanded and scrolled into view on Needs Response; an ended one is
-// shown on Resolved; a missing one gets a one-line note instead of a guess.
-const deepLinkId = typeof route.query.item === 'string' ? route.query.item : ''
-const deepLinkNote = ref('')
-let deepLinkHandled = !deepLinkId
-
-async function revealItem(id) {
-  await nextTick()
-  const safe = globalThis.CSS?.escape ? globalThis.CSS.escape(id) : String(id).replace(/["\\]/g, '\\$&')
-  const el = document.querySelector(`[data-item-id="${safe}"]`)
-  if (!el) return
-  el.scrollIntoView?.({ block: 'center' })
-  if (!el.hasAttribute('tabindex')) el.setAttribute('tabindex', '-1')
-  el.focus?.({ preventScroll: true })
+// OPS-001-LINK: `?item=<id>` (the link in a chat card, an email, a report, or
+// an ask's `web_url`) is that item's own page. The list's row wins while it
+// holds one (polls keep it fresh, an answer flips it in place); otherwise the
+// item is read by id, so an item outside the loaded window still opens.
+function focusViewOf(row, state) {
+  if (row) return row.status === 'pending' ? 'open' : 'ended'
+  if (state === 'missing' || state === 'failed') return state
+  return 'waiting'
 }
 
-watch(() => [operatorQueueStore.hasLoaded, operatorQueueStore.items], async ([loaded]) => {
-  if (deepLinkHandled || !loaded) return
-  deepLinkHandled = true
-  const where = operatorQueueStore.focusItem(deepLinkId)
-  if (where === 'open') {
-    if (activeTab.value !== 'needs-response') switchTab('needs-response')
-    await revealItem(deepLinkId)
-  } else if (where === 'resolved') {
-    switchTab('resolved')
-    deepLinkNote.value = 'That item has already been answered or closed. It is shown below.'
-    await revealItem(deepLinkId)
-  } else {
-    deepLinkNote.value = "That item isn't in the queue any more. It may have been answered, cancelled or removed."
-  }
+const focusRow = computed(() => {
+  const id = focusId.value
+  if (!id) return null
+  return operatorQueueStore.items.find(i => i.id === id)
+    || (operatorQueueStore.focusedItem?.id === id ? operatorQueueStore.focusedItem : null)
+})
+const focusView = computed(() => focusViewOf(focusRow.value, operatorQueueStore.focusState))
+
+function loadFocus() {
+  if (focusId.value) operatorQueueStore.loadItem(focusId.value)
+}
+
+watch(focusId, (id) => {
+  operatorQueueStore.error = null
+  if (id) loadFocus()
+  else operatorQueueStore.clearFocus()
 }, { immediate: true })
+
+function showAllItems() {
+  activeTab.value = 'needs-response'
+  router.push({ query: { tab: 'needs-response' } })
+}
 </script>

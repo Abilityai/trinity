@@ -8,7 +8,7 @@ An agent posts into Google Chat spaces through per-agent, named incoming webhook
 - **API**: `GET /api/agents/{name}/google-chat-webhooks` (masked list, person) · `PUT …/{webhook_name}` (create / replace URL / settings, `require_interactive`) · `DELETE …/{webhook_name}` (person) · `POST …/{webhook_name}/test` (person) · `GET …/targets` (agent-callable) · `POST …/{webhook_name}/messages` (agent-callable, `send_group_message` tool gate + ent#665 intent key)
 - **MCP**: `list_channel_groups` / `send_group_message` with `channel_type: "google_chat_webhook"` (`src/mcp-server/src/tools/channels.ts`)
 - **Operator queue**: `ask_service.raise_ask` and the file-channel ingest call `google_chat_webhook_notify.notify_raised`; `register()` adds an ask-sink ending observer at startup (`main.py`)
-- **Deep link**: `/operations?item=<id>` (`views/Operations.vue` + `operatorQueue.focusItem`) and `/workspace/inbox?item=ask:<id>` (PortalInbox)
+- **Deep link**: `/operations?item=<id>` (`views/Operations.vue` shows that one item on a page of its own; `operatorQueue.loadItem` reads it by id when the list does not hold it — OPS-001-LINK) and `/workspace/inbox?item=ask:<id>` (PortalInbox)
 
 ## Flow
 ```
