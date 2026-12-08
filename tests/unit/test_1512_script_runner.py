@@ -518,9 +518,12 @@ class TestCancel:
             seen.append(list(command))
             return {"exit_code": 0, "output": "0\n", "timed_out": False}
         monkeypatch.setattr(docker_service, "execute_command_in_container", fake)
+        monkeypatch.setattr(svc, "KILL_GRACE_S", 0)
         assert asyncio.run(svc.cancel(AGENT, EID)) == 0
-        (argv,), = [seen]
-        assert argv[:3] == ["sh", "-c", svc._CANCEL_SCRIPT] and argv[-1] == EID
+        # TERM, then (review S5) KILL after the grace even when none was found.
+        term, kill = seen
+        assert term[:3] == ["sh", "-c", svc._CANCEL_SCRIPT] and term[-1] == EID
+        assert kill[:3] == ["sh", "-c", svc._KILL_SCRIPT] and kill[-1] == EID
         svc._cancelled.discard(EID)
 
     @pytest.mark.parametrize("eid", ["-rfAb3xYz0123456789abc", "_Ab3xYz0123456789abcde"])
@@ -536,9 +539,10 @@ class TestCancel:
             seen.append(list(command))
             return {"exit_code": 0, "output": "0\n", "timed_out": False}
         monkeypatch.setattr(docker_service, "execute_command_in_container", fake)
+        monkeypatch.setattr(svc, "KILL_GRACE_S", 0)
         assert asyncio.run(svc.cancel(AGENT, eid)) == 0
-        (argv,), = [seen]
-        assert argv == ["sh", "-c", svc._CANCEL_SCRIPT, svc._ARGV0, eid]
+        assert seen == [["sh", "-c", svc._CANCEL_SCRIPT, svc._ARGV0, eid],
+                        ["sh", "-c", svc._KILL_SCRIPT, svc._ARGV0, eid]]
         svc._cancelled.discard(eid)
 
     @pytest.mark.parametrize("bad", ["", "a b", "x;rm", "$(id)", "a/b", "a" * 200])

@@ -109,3 +109,67 @@ class TestS1WritingHolder:
         finally:
             release.set()
         assert svc._KILL_SCRIPT in swept
+
+
+def _finish_reasons(svc, world, monkeypatch):
+    rows = []
+
+    async def finished(agent, call, *, execution_id, record, status, reason=None):
+        world.finished_audits.append((execution_id, status))
+        rows.append({"status": status, "reason": reason, "record": dict(record)})
+    monkeypatch.setattr(svc, "audit_finished", finished)
+    return rows
+
+
+class TestS5CancelInTheWorkerWindow:
+    def test_a_cancel_during_the_secrets_read_runs_nothing(self, svc, world, tmp_path, monkeypatch):
+        """The reviewer's probe: the cancel lands while the secret values are
+        read. No exec, CANCELLED, and the finish row says nothing was exec'd."""
+        rows = _finish_reasons(svc, world, monkeypatch)
+
+        async def no_procs(container, script, *params):
+            return {"exit_code": 0, "output": "0"}
+        monkeypatch.setattr(svc, "_exec", no_procs)
+        monkeypatch.setattr(svc, "KILL_GRACE_S", 0)
+
+        def secrets_then_cancel(api, container):
+            asyncio.run(svc.cancel(AGENT, EID))
+            return []
+        monkeypatch.setattr(svc, "_agent_secret_values", secrets_then_cancel)
+        marker = tmp_path / "ran"
+        _run(svc, _call(svc, _script(tmp_path, f"touch {marker}\n")))
+        assert "exec" not in world.log
+        assert not marker.exists()
+        assert [e.status for e, _a, _r in world.envelopes] == ["cancelled"]
+        assert [r["reason"] for r in rows] == ["cancelled_before_exec"]
+        assert world.released == [(AGENT, EID)]
+
+    def test_the_worker_checks_the_cancel_right_before_the_exec(self, svc, world, tmp_path, monkeypatch):
+        """A cancel after the runner's last look but before exec_create: the
+        worker sees it and creates no exec."""
+        rows = _finish_reasons(svc, world, monkeypatch)
+        from services import docker_service
+        real_get = docker_service.docker_client.get
+
+        def get_then_cancel(name):
+            svc._cancel_event(EID).set()
+            return real_get(name)
+        monkeypatch.setattr(docker_service.docker_client, "get", get_then_cancel)
+        marker = tmp_path / "ran"
+        _run(svc, _call(svc, _script(tmp_path, f"touch {marker}\n")))
+        assert "exec" not in world.log
+        assert not marker.exists()
+        assert [e.status for e, _a, _r in world.envelopes] == ["cancelled"]
+        assert [r["reason"] for r in rows] == ["cancelled_before_exec"]
+
+    def test_cancel_kills_after_the_grace_even_when_nothing_was_found(self, svc, monkeypatch):
+        sent = []
+
+        async def sweep(container, script, *params):
+            sent.append(script)
+            return {"exit_code": 0, "output": "0"}
+        monkeypatch.setattr(svc, "_exec", sweep)
+        monkeypatch.setattr(svc, "KILL_GRACE_S", 0)
+        asyncio.run(svc.cancel(AGENT, EID))
+        svc._cancelled.discard(EID)
+        assert sent == [svc._CANCEL_SCRIPT, svc._KILL_SCRIPT]

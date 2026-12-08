@@ -441,6 +441,18 @@ _CONSTANT_SCRIPTS = frozenset({_READ_SCRIPT, _CHECK_SCRIPT, _CANCEL_SCRIPT, _KIL
 
 # Execution ids whose run a cancel reached in this worker.
 _cancelled: set = set()
+# Review S5: one event per execution id, set by `cancel`, read by the worker
+# thread immediately before it creates the exec.
+_cancel_events: dict = {}
+_cancel_events_lock = threading.Lock()
+
+
+def _cancel_event(execution_id: str) -> threading.Event:
+    with _cancel_events_lock:
+        ev = _cancel_events.get(execution_id)
+        if ev is None:
+            ev = _cancel_events[execution_id] = threading.Event()
+        return ev
 
 
 def effective_cap(timeout_seconds: Optional[int]) -> int:
@@ -520,6 +532,9 @@ class RunOutput:
     # The stream was still open when the read stopped (review H3): a child
     # the script left behind holds it; the runner kills the run's processes.
     held_open: bool = False
+    # A cancel reached the worker before it created the exec (review S5):
+    # nothing was run.
+    not_started: bool = False
 
 
 # Review H3: the stream is read on its own daemon thread; the runner thread
@@ -595,14 +610,30 @@ def _exec_ended(api, exec_id) -> bool:
         return False
 
 
-def _exec_blocking(container_name: str, argv: list, env: dict, cap: int) -> RunOutput:
+def _secret_values_for(container_name: str) -> list:
+    """`_agent_secret_values` for a container by name; never raises (an
+    unreachable container adds nothing — the exec then fails on its own)."""
+    try:
+        client = docker_service.docker_client
+        if client is None:
+            return []
+        return _agent_secret_values(client.api, client.containers.get(container_name))
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _exec_blocking(container_name: str, argv: list, env: dict, cap: int,
+                   secret_values=(), cancel_event: Optional[threading.Event] = None) -> RunOutput:
     """Run on `_run_pool`: one exec, its streams read demuxed and capped."""
     client = docker_service.docker_client
     if client is None:
         raise RuntimeError("Docker client not available")
     container = client.containers.get(container_name)
     api = client.api
-    scrub = _scrubber(_agent_secret_values(api, container))
+    scrub = _scrubber(list(secret_values))
+    # Review S5: the last look at the cancel, immediately before the exec.
+    if cancel_event is not None and cancel_event.is_set():
+        return RunOutput(None, "", "", False, False, False, not_started=True)
     started = time.monotonic()
     exec_id = api.exec_create(container.id, argv, stdout=True, stderr=True, stdin=False,
                               tty=False, user="developer", environment=env,
@@ -664,11 +695,12 @@ def _exec_blocking(container_name: str, argv: list, env: dict, cap: int) -> RunO
                      held_open)
 
 
-def _exec_owned(container_name: str, argv: list, env: dict, cap: int) -> RunOutput:
+def _exec_owned(container_name: str, argv: list, env: dict, cap: int,
+                secret_values=(), cancel_event: Optional[threading.Event] = None) -> RunOutput:
     """`_exec_blocking` holding a `_run_workers` permit the caller took;
     the permit is returned when this thread ends."""
     try:
-        return _exec_blocking(container_name, argv, env, cap)
+        return _exec_blocking(container_name, argv, env, cap, secret_values, cancel_event)
     finally:
         _run_workers.release()
 
@@ -779,6 +811,7 @@ async def run(agent_name: str, call: ScriptCall, *, execution_id: str,
             return await fail_refused(agent_name, call.name, ScriptPlaybookRefusal(
                 "script_capacity", "no script runner is free"), execution_id=execution_id,
                 activity_id=activity_id, capacity_refusal=True)
+        _cancel_event(execution_id)  # registered before the last look (review S5)
         record = {"playbook": call.name, "script": call.script, "sha256": call.sha256 or None}
         try:
             record.update(await _record_commit(container, call))
@@ -788,6 +821,9 @@ async def run(agent_name: str, call: ScriptCall, *, execution_id: str,
             db.mark_execution_dispatched(execution_id)
             # H8: no exec without its start row (raises script_audit_unavailable).
             await audit_started(agent_name, call, execution_id=execution_id, record=record)
+            # Review S5: the secret values are read BEFORE the last look at
+            # the cancel, so a cancel during that read is seen below.
+            secret_values = await asyncio.to_thread(_secret_values_for, container)
             # Review H1: a cancel that landed during the awaits above stops
             # the run here — no exec. In this worker the flag says so; from
             # another worker the claimed record does.
@@ -796,7 +832,8 @@ async def run(agent_name: str, call: ScriptCall, *, execution_id: str,
                     execution_id=execution_id, status=TaskExecutionStatus.CANCELLED,
                     error="Execution cancelled by user", metadata={})
                 result, _won = await _settle(agent_name, envelope, dict(record, cancelled=True),
-                                             activity_id=activity_id, call=call)
+                                             activity_id=activity_id, call=call,
+                                             reason="cancelled_before_exec")
                 return result
         except ScriptPlaybookRefusal as refusal:
             return await fail_refused(agent_name, call.name, refusal, execution_id=execution_id,
@@ -817,7 +854,8 @@ async def run(agent_name: str, call: ScriptCall, *, execution_id: str,
             if entry is not None:
                 entry.phase = "calling"
             try:
-                future = loop.run_in_executor(_run_pool, _exec_owned, container, argv, env, cap)
+                future = loop.run_in_executor(_run_pool, _exec_owned, container, argv, env, cap,
+                                              secret_values, _cancel_event(execution_id))
                 permit = False  # the worker thread returns it
                 output = await asyncio.wait_for(
                     future,
@@ -832,6 +870,14 @@ async def run(agent_name: str, call: ScriptCall, *, execution_id: str,
                                    False, False, False)
         if output.held_open:
             await _signal(container, _KILL_SCRIPT, execution_id)
+        if output.not_started:
+            envelope = TerminalEnvelope(
+                execution_id=execution_id, status=TaskExecutionStatus.CANCELLED,
+                error="Execution cancelled by user", metadata={})
+            result, _won = await _settle(agent_name, envelope, dict(record, cancelled=True),
+                                         activity_id=activity_id, call=call,
+                                         reason="cancelled_before_exec")
+            return result
         if output.exit_code == _EXIT_CHANGED and nonce in (output.stderr or ""):
             # The file is not the one resolved: nothing was run.
             return await fail_refused(agent_name, call.name, ScriptPlaybookRefusal(
@@ -862,6 +908,8 @@ async def run(agent_name: str, call: ScriptCall, *, execution_id: str,
         if permit:
             _run_workers.release()
         _cancelled.discard(execution_id)
+        with _cancel_events_lock:
+            _cancel_events.pop(execution_id, None)
         # The one release of the slot this function acquired (H7).
         if not slot_held:
             await capacity.release(agent_name, execution_id)
@@ -884,7 +932,7 @@ def _status_value(status) -> str:
 
 
 async def _settle(agent_name: str, envelope, record: dict, *, activity_id: Optional[str],
-                  call: Optional["ScriptCall"] = None):
+                  call: Optional["ScriptCall"] = None, reason: Optional[str] = None):
     """The one way a script run's terminal is written (ruling 2026-12-08:
     exactly one terminal status stands for a run).
 
@@ -923,7 +971,7 @@ async def _settle(agent_name: str, envelope, record: dict, *, activity_id: Optio
         raise
     if call is not None:
         await audit_finished(agent_name, call, execution_id=eid, record=record,
-                             status=_stood_status(eid, envelope.status))
+                             status=_stood_status(eid, envelope.status), reason=reason)
     return result, True
 
 
@@ -1024,12 +1072,17 @@ async def cancel(agent_name: str, execution_id: str) -> int:
     if not isinstance(execution_id, str) or not _EID_RE.match(execution_id):
         return 0
     _cancelled.add(execution_id)
+    with _cancel_events_lock:
+        ev = _cancel_events.get(execution_id)  # only a run in this worker registers one
+    if ev is not None:
+        ev.set()
     container = f"agent-{agent_name}"
     n = await _signal(container, _CANCEL_SCRIPT, execution_id)
-    if n > 0:
-        # F2: a script that traps TERM gets KILL after the grace.
-        await asyncio.sleep(KILL_GRACE_S)
-        await _signal(container, _KILL_SCRIPT, execution_id)
+    # F2: a script that traps TERM gets KILL after the grace. Review S5: the
+    # KILL sweep runs even when the first found nothing — an exec created in
+    # the meantime is ended too.
+    await asyncio.sleep(KILL_GRACE_S)
+    await _signal(container, _KILL_SCRIPT, execution_id)
     return n
 
 

@@ -337,13 +337,5 @@ class TestF2CancelEscalates:
         svc._cancelled.discard(EID)
         assert sent == [svc._CANCEL_SCRIPT, svc._KILL_SCRIPT]
 
-    def test_nothing_signalled_sends_no_kill(self, svc, monkeypatch):
-        sent = []
-
-        async def sweep(container, script, *params):
-            sent.append(script)
-            return {"exit_code": 0, "output": "0"}
-        monkeypatch.setattr(svc, "_exec", sweep)
-        asyncio.run(svc.cancel(AGENT, EID))
-        svc._cancelled.discard(EID)
-        assert sent == [svc._CANCEL_SCRIPT]
+    # "Nothing signalled sends no KILL" was reversed by review S5: see
+    # test_1512_script_security_fixes.py::test_cancel_kills_after_the_grace_even_when_nothing_was_found.

@@ -400,7 +400,7 @@ def test_a_running_script_is_not_read_as_parked(monkeypatch, tmp_path):
         yield entry
     monkeypatch.setattr(agent_call_limiter, "track_inflight_dispatch", track)
 
-    def exec_blocking(container, argv, env, cap):
+    def exec_blocking(container, argv, env, cap, *_rest):
         seen.append(entry.phase)
         return svc.RunOutput(0, "", "", False, False, False)
     monkeypatch.setattr(svc, "_exec_blocking", exec_blocking)
@@ -510,7 +510,7 @@ class TestOneTerminal:
             yield None
         monkeypatch.setattr(agent_call_limiter, "track_inflight_dispatch", track)
 
-        def exec_blocking(container, argv, env, cap):
+        def exec_blocking(container, argv, env, cap, *_rest):
             # The terminate lands mid-exec, from a worker with no local flag.
             asyncio.run(svc.terminate(AGENT, real.eid))
             svc._cancelled.discard(real.eid)
