@@ -266,7 +266,7 @@ What you get back:
 - Output over 256 KB (errors: 32 KB) is cut and says so. Secrets in it are masked like any other run.
 - **Stop** on the run ends the script. A script run is never retried automatically; a schedule's next run is the retry.
 
-The playbook list shows a **script** badge on these playbooks, and MCP `list_playbooks` marks them `script: true`. Each run records which playbook and file ran, the agent repository's commit, the exit code and whether output was cut. The audit log has a row when the run starts, when it ends, and for every refusal.
+The playbook list shows a **script** badge on these playbooks, and MCP `list_playbooks` marks them `script: true`. Each run records which playbook and file ran, the file's sha256, the agent repository's commit and whether the playbook folder had uncommitted changes, the exit code and whether output was cut. The audit log has a row when the run starts, when it ends, and for every refusal.
 
 **Trust model.** A script runs with the agent's own environment and credentials, as a command in a model turn would. Its result is whatever it printed: the platform does not check it. Who may start it is decided exactly as for any playbook: approval gates, a peer's grant and the caller's access to the shell all apply, and each one refuses when it cannot be read. An agent in read-only mode, or with a tool-access profile or deny list, refuses script playbooks, because a script could not be held to those limits. The refusal names the reason (for example `script_no_shell` or `script_refused_read_only`).
 
@@ -274,7 +274,7 @@ The badge needs an agent on the current base image; the scripts themselves run o
 
 **Name and folder.** A script playbook answers to its folder name only. If its frontmatter `name` differs from the folder, every call is refused with `script_declaration_invalid` — rename one to match the other.
 
-**Limits.** The platform runs a script only when the message *starts* with `/name`. A model that opens a script playbook's files during its own turn (for example "please run /nightly-check" in the middle of a message) reads them as text, like any file; that is outside script playbooks. Every `/name` call now costs one lookup in the agent's container to see whether it names a script playbook; if the agent is running but that lookup fails twice, the call fails with `script_resolve_failed` rather than going on to a model.
+**Limits.** The platform runs a script only when the message *starts* with `/name`. A model that opens a script playbook's files during its own turn (for example "please run /nightly-check" in the middle of a message) reads them as text, like any file; that is outside script playbooks. Every `/name` call now costs one lookup in the agent's container to see whether it names a script playbook; if the agent is running but that lookup fails twice, the call fails with `script_resolve_failed` rather than going on to a model. If the script file changes between that lookup and the moment it starts, the run is refused with `script_changed` and nothing runs.
 
 ### Requiring approval for a skill
 
