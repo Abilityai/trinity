@@ -77,7 +77,14 @@ def test_a_pilot_owns_its_retries_like_its_scheduled_runs(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def _run_unresolved(triggered_by: str):
+def _skill_md_absent(container, command, timeout=60, **_kw):
+    """The agent's answer to the script resolver's SKILL.md read when no
+    playbook of that name exists: the read script's exit 3."""
+    return {"exit_code": 3, "output": "", "timed_out": False}
+
+
+def _run_unresolved(triggered_by: str, *, container_state="running", skill_read=None,
+                    fail_refused=None, post=None):
     """Drive the real `execute_task` on a NON-pilot (the push path — the only
     path that detects an unresolved command) with a `/foo` message the runtime
     answers with "Unknown command: /foo". Returns the alert mock."""
@@ -107,6 +114,8 @@ def _run_unresolved(triggered_by: str):
         "execution_log": [],
     }
     alert = MagicMock(return_value=None)
+    if skill_read is None:
+        skill_read = AsyncMock(side_effect=_skill_md_absent)
 
     with (
         patch.object(config, "DISPATCH_ASYNC", False),
@@ -114,14 +123,18 @@ def _run_unresolved(triggered_by: str):
         patch("services.task_execution_service.get_capacity_manager", return_value=mock_capacity),
         patch("services.task_execution_service.activity_service", mock_activity),
         patch("services.task_execution_service.CircuitState", return_value=mock_circuit),
-        patch("services.task_execution_service.agent_post_with_retry", AsyncMock(return_value=resp)),
+        patch("services.task_execution_service.agent_post_with_retry",
+              post or AsyncMock(return_value=resp)),
         patch("services.task_execution_service.dispatch_breaker_active", return_value=False),
         patch("services.task_execution_service._record_dispatch_terminal", AsyncMock()),
         patch("services.task_execution_service._alert_skill_not_found", alert),
         patch("services.task_execution_service._spawn_bg", MagicMock()),
-        # #1512: `/foo` names no script playbook (with no Docker the resolver
-        # would read its SKILL.md, fail and refuse before the model path).
-        patch("services.script_playbook_service.resolve", AsyncMock(return_value=None)),
+        # #1512: the agent runs and has no `/foo` playbook — the real script
+        # resolver reads, finds no SKILL.md and leaves the model path as is.
+        patch("services.docker_service.agent_container_state", return_value=container_state),
+        patch("services.docker_service.execute_command_in_container", skill_read),
+        patch("services.script_playbook_service.fail_refused",
+              fail_refused or AsyncMock(side_effect=AssertionError("no refusal expected"))),
     ):
         _await(
             TaskExecutionService().execute_task(
@@ -146,6 +159,40 @@ def test_unresolved_command_alerts_on_the_first_attempt_and_on_its_retry(trigger
 def test_an_interactive_trigger_still_does_not_alert():
     """The human is reading the "Unknown command" reply as it comes back."""
     _run_unresolved("manual").assert_not_called()
+
+
+# #1512 — what the script resolver does to a `/name` call, stated outright
+# (these two replace the blanket `resolve -> None` patch this file carried).
+
+
+def test_on_a_running_agent_whose_read_fails_twice_a_slash_call_fails_script_resolve_failed():
+    """Docker answered, but not with the SKILL.md: after one retry the call
+    is refused `script_resolve_failed` — never handed to a model."""
+    read = AsyncMock(return_value={"exit_code": 1, "output": "Error response from daemon",
+                                   "timed_out": False})
+    refused = AsyncMock(return_value=MagicMock(status="failed"))
+    post = AsyncMock()
+    _run_unresolved("schedule", container_state="running", skill_read=read,
+                    fail_refused=refused, post=post)
+    assert read.await_count == 2, "one read and one retry"
+    refused.assert_awaited_once()
+    assert refused.await_args.args[2].reason == "script_resolve_failed"
+    post.assert_not_called()
+
+
+@pytest.mark.parametrize("state", ["stopped", "missing"])
+def test_a_stopped_agent_keeps_todays_answer(state):
+    """Ruling 2026-12-08 (1): the resolver does not ask a container that is
+    not running; the call goes on to the model path exactly as before."""
+    read = AsyncMock(side_effect=AssertionError("a stopped agent is not read"))
+    resp = MagicMock(status_code=200)
+    resp.json.return_value = {"response": "done", "session_id": "s1",
+                              "metadata": {"cost_usd": 0.0, "context_window": 200000},
+                              "execution_log": []}
+    post = AsyncMock(return_value=resp)
+    _run_unresolved("schedule", container_state=state, skill_read=read, post=post)
+    read.assert_not_called()
+    post.assert_awaited_once()
 
 
 # ---------------------------------------------------------------------------
