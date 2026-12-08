@@ -456,8 +456,9 @@ def _ensure_pool() -> ThreadPoolExecutor:
 
 def _take_permit(key: str) -> Optional[str]:
     """Take one runner permit for `key` (the container). None when taken,
-    else the refusal detail: the agent's own bound or a full pool."""
-    _ensure_pool()
+    else the refusal detail: the agent's own bound or a full pool. The pool
+    is built first (`_ensure_pool`, in a thread): this call reads nothing,
+    so it runs on the loop with no await before the caller marks it held."""
     with _pool_lock:
         if _agent_runs.get(key, 0) >= PER_AGENT_RUNS:
             return f"agent_bound: this agent already runs {PER_AGENT_RUNS} scripts"
@@ -958,7 +959,11 @@ async def run(agent_name: str, call: ScriptCall, *, execution_id: str,
     permit = False
     try:
         # A free runner worker, before the start row (review H2).
-        refused = await asyncio.to_thread(_take_permit, container)
+        # Only the settings read that builds the pool leaves the loop; the
+        # take itself is a plain call with no await before `permit = True`,
+        # so a cancelled request cannot take a permit it never returns (V1).
+        await asyncio.to_thread(_ensure_pool)
+        refused = _take_permit(container)
         if refused:
             return await fail_refused(agent_name, call.name, ScriptPlaybookRefusal(
                 "script_capacity", refused), execution_id=execution_id,

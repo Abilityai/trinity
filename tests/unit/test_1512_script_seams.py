@@ -569,3 +569,51 @@ class TestOneTerminal:
     def test_a_claim_must_name_its_terminal(self, real):
         with pytest.raises(ValueError):
             real.db.set_execution_script_run(real.eid, {"playbook": "x"}, claim_terminal=True)
+
+
+# ---------------------------------------------------------------------------
+# The runner permit and a cancelled request (review V1)
+# ---------------------------------------------------------------------------
+
+class TestPermitUnderCancel:
+    def test_a_run_cancelled_while_the_pool_is_built_holds_no_permit(self, monkeypatch):
+        """The task running `run()` is cancelled while it waits on the one
+        thread hop before the permit (the settings read that builds the
+        pool). The thread finishes after the cancel; afterwards the agent
+        holds no run and the pool has every permit."""
+        import threading
+        from services import capacity_manager
+        from services import script_playbook_service as svc
+
+        monkeypatch.setattr(svc, "_run_pool", None)
+        monkeypatch.setattr(svc, "_run_workers", None)
+        monkeypatch.setattr(svc, "_agent_runs", {})
+        monkeypatch.setattr(svc, "_pool_size", lambda: 8)
+        monkeypatch.setattr(capacity_manager, "get_capacity_manager",
+                            lambda: MagicMock(acquire=AsyncMock(), release=AsyncMock()))
+        monkeypatch.setattr(svc, "_record_commit",
+                            AsyncMock(side_effect=AssertionError("set-up ran past the cancel")))
+        entered, gate = threading.Event(), threading.Event()
+        real_ensure = svc._ensure_pool
+
+        def ensure_pool():
+            if threading.current_thread() is not threading.main_thread():
+                entered.set()
+                gate.wait(5)
+            return real_ensure()
+        monkeypatch.setattr(svc, "_ensure_pool", ensure_pool)
+
+        async def scenario():
+            task = asyncio.ensure_future(svc.run(AGENT, _call(), execution_id=EID))
+            while not entered.is_set():
+                await asyncio.sleep(0.005)
+            task.cancel()
+            await asyncio.sleep(0.01)
+            gate.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            await asyncio.get_running_loop().shutdown_default_executor()
+
+        _await(scenario())
+        assert svc._agent_runs == {}
+        assert svc._run_workers._value == 8
