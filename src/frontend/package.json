@@ -15,42 +15,42 @@
   },
   "dependencies": {
     "@heroicons/vue": "^2.2.0",
-    "@nevermined-io/ui-widgets": "1.80.0",
+    "@nevermined-io/ui-widgets": "1.112.2",
     "@xterm/addon-canvas": "^0.7.0",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/addon-web-links": "^0.12.0",
     "@xterm/addon-webgl": "^0.19.0",
     "@xterm/xterm": "^5.5.0",
-    "axios": "^1.21.0",
-    "chart.js": "^4.6.1",
+    "axios": "^1.22.0",
+    "chart.js": "^4.6.2",
     "dompurify": "^3.4.17",
     "js-yaml": "^5.5.0",
-    "marked": "^18.1.2",
-    "mermaid": "^12.2.0",
-    "monaco-editor": "^0.57.0",
+    "marked": "^18.4.0",
+    "mermaid": "^12.4.1",
+    "monaco-editor": "^0.58.0",
     "pinia": "^4.1.0",
     "qrcode": "^1.5.4",
     "uplot": "^1.6.32",
-    "vue": "^3.5.44",
-    "vue-chartjs": "^5.3.4",
-    "vue-router": "^5.4.0"
+    "vue": "^3.5.47",
+    "vue-chartjs": "^5.3.7",
+    "vue-router": "^5.6.1"
   },
   "devDependencies": {
-    "@playwright/test": "^1.64.1",
+    "@playwright/test": "^1.65.2",
     "@tailwindcss/typography": "^0.5.20",
     "@types/js-yaml": "^4.0.9",
-    "@vitejs/plugin-vue": "^6.0.10",
-    "@vue/test-utils": "^2.5.1",
-    "autoprefixer": "^10.6.2",
+    "@vitejs/plugin-vue": "^6.1.1",
+    "@vue/test-utils": "^2.6.0",
+    "autoprefixer": "^10.7.1",
     "jsdom": "^29.1.1",
-    "postcss": "^8.5.32",
+    "postcss": "^8.5.34",
     "tailwindcss": "^3.4.19",
-    "vite": "^8.3.5",
-    "vitest": "^5.0.5"
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
   },
   "optionalDependencies": {
-    "@rollup/rollup-darwin-arm64": "^4.67.3",
-    "@rollup/rollup-linux-arm64-musl": "^4.67.3"
+    "@rollup/rollup-darwin-arm64": "^4.70.0",
+    "@rollup/rollup-linux-arm64-musl": "^4.70.0"
   },
   "overrides": {
     "dompurify": "^3.4.17"
