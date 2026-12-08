@@ -85,6 +85,16 @@ describe("GCHAT-WEBHOOK send_group_message", () => {
     }
   });
 
+  it("accepts a digest row that opens its own item, and refuses a label without a link", () => {
+    const tool = createChannelTools({ getBaseUrl: () => "" } as unknown as TrinityClient, false).sendGroupMessage;
+    const base = { channel_type: "google_chat_webhook", chat_id: "a", message: "x" };
+    const row = { title: "Raise pool size", url: "https://trinity.example.com/operations?tab=needs-response&item=abc", url_label: "Answer" };
+    assert.ok(tool.parameters.safeParse({ ...base, card: { kind: "digest", title: "2 proposals", items: [row] } }).success);
+    for (const bad of [{ ...row, url: "javascript:alert(1)" }, { ...row, url_label: "x".repeat(21) }]) {
+      assert.equal(tool.parameters.safeParse({ ...base, card: { kind: "digest", title: "t", items: [bad] } }).success, false);
+    }
+  });
+
   it("accepts an announcement card (tone, signature, test note)", () => {
     const tool = createChannelTools({ getBaseUrl: () => "" } as unknown as TrinityClient, false).sendGroupMessage;
     const card = { kind: "announcement", tone: "scheduled", title: "Upgrade on Tuesday", signature: "— The team",

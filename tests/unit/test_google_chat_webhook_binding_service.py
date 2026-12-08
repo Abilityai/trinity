@@ -324,6 +324,16 @@ class TestAgentPost:
         assert e.value.status_code == 400
         assert calls["posts"] == []
 
+    async def test_card_row_links_must_point_into_trinity(self, world):
+        _, svc, _, calls = world
+        _set(svc)
+        from models import GoogleChatCard
+        card = GoogleChatCard(kind="digest", title="t", items=[{"title": "r", "url": "https://evil.example/x"}])
+        with pytest.raises(svc.GoogleChatWebhookBindingError) as e:
+            await svc.post_agent_message(AGENT, "alerts", message="t", card=card)
+        assert e.value.status_code == 400 and "FRONTEND_URL" in e.value.detail
+        assert calls["posts"] == []
+
     async def test_a_card_is_not_combined_with_an_answer_or_run_link(self, world):
         _, svc, _, calls = world
         _set(svc)

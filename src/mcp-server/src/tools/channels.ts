@@ -57,6 +57,9 @@ const googleChatCardSchema = z.object({
   }).strict()).max(4).optional(),
   items: z.array(z.object({
     title: z.string().min(1).max(160), detail: z.string().max(160).optional(), severity: z.enum(SEVERITIES).optional(),
+    // OPS-001-LINK: a row that is one item of its own (one ask of a batch) opens that item.
+    url: z.string().max(1000).regex(/^https?:\/\/[^\s<>"']+$/).optional(),
+    url_label: z.string().min(1).max(20).optional(),
   }).strict()).max(10).optional(),
   links: z.array(z.object({
     label: z.string().min(1).max(30), url: z.string().max(1000).regex(/^https?:\/\/[^\s<>"']+$/),

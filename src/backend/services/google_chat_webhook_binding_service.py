@@ -385,14 +385,16 @@ def _answer_item(agent_name: str, item_id: str) -> dict:
 
 
 def _check_card_links(card) -> None:
-    """A card's buttons may only open pages of this Trinity (FRONTEND_URL)."""
-    if not card.links:
+    """A card's buttons, and a row's own button (OPS-001-LINK), may only open
+    pages of this Trinity (FRONTEND_URL)."""
+    urls = [link.url for link in card.links] + [item.url for item in card.items if item.url]
+    if not urls:
         return
     base = trinity_links.base_url()
     if not base:
         raise _err(400, "Card links need FRONTEND_URL to be set on this Trinity.")
-    for link in card.links:
-        if link.url != base and not link.url.startswith(base + "/") and not link.url.startswith(base + "?"):
+    for url in urls:
+        if url != base and not url.startswith(base + "/") and not url.startswith(base + "?"):
             raise _err(400, "Card links must point into this Trinity (under FRONTEND_URL).")
 
 

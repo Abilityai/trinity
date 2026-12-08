@@ -377,3 +377,48 @@ def test_palette_is_configurable(cards, monkeypatch):
 def test_bad_palette_entries_are_ignored(cards, monkeypatch, bad):
     monkeypatch.setenv("GOOGLE_CHAT_CARD_COLORS", bad)
     assert cards.palette() == cards.DEFAULT_PALETTE
+
+
+# --- OPS-001-LINK: a digest row can open its own item --------------------------------------------
+
+ROWS_WITH_LINKS = {
+    **DIGEST,
+    "items": [
+        {"title": "Disable reflection b09c906", "detail": "Impact: low",
+         "url": "https://trinity.example.com/operations?tab=needs-response&item=a1", "url_label": "Answer"},
+        {"title": "Drop empty reflection 1c49", "url": "https://trinity.example.com/operations?item=a2"},
+        {"title": "No link on this row"},
+    ],
+}
+
+
+def test_a_row_with_a_url_gets_its_own_button_and_the_closing_buttons_stay_two(cards):
+    card = cards.render(_model(ROWS_WITH_LINKS))
+    _assert_within_schema(card)
+    rows = [w["decoratedText"] for w in _widgets(card)
+            if "decoratedText" in w and "Reflection" in w["decoratedText"]["text"].title()
+            or "decoratedText" in w and "No link" in w["decoratedText"]["text"]]
+    by_text = {r["text"]: r for r in rows}
+    first = next(r for t, r in by_text.items() if "b09c906" in t)
+    assert first["button"] == {"text": "Answer", "onClick": {"openLink": {
+        "url": "https://trinity.example.com/operations?tab=needs-response&item=a1"}}}
+    second = next(r for t, r in by_text.items() if "1c49" in t)
+    assert second["button"]["text"] == "Open"
+    third = next(r for t, r in by_text.items() if "No link" in t)
+    assert "button" not in third
+
+
+def test_a_row_url_is_in_the_preview_text(cards):
+    text = cards.preview_text(_model(ROWS_WITH_LINKS), limit=None)
+    assert "- Disable reflection b09c906 (Impact: low) https://trinity.example.com/operations?tab=needs-response&item=a1" in text
+
+
+@pytest.mark.parametrize("item", [
+    {"title": "t", "url": "javascript:alert(1)"},
+    {"title": "t", "url": "https://x.example/a b"},
+    {"title": "t", "url": "https://x.example/a", "url_label": "x" * 21},
+    {"title": "t", "url_label": "Answer"},
+])
+def test_a_row_link_is_validated(item):
+    with pytest.raises(ValidationError):
+        _model({**DIGEST, "items": [item]})

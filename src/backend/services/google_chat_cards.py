@@ -214,7 +214,11 @@ def _digest_sections(card: GoogleChatCard) -> list:
         rows = []
         for item in card.items:
             tag = f"{_tint(SEVERITY[item.severity][0], _e(item.severity))} " if item.severity else ""
-            rows.append(_row(f"{tag}{_e(item.title)}", bottom=item.detail))
+            row = _row(f"{tag}{_e(item.title)}", bottom=item.detail)
+            if item.url:  # OPS-001-LINK: this row's own item
+                row["decoratedText"]["button"] = {"text": _e(item.url_label or "Open"),
+                                                  "onClick": {"openLink": {"url": item.url}}}
+            rows.append(row)
         sections.append({"header": "Top items", "widgets": rows})
     if card.summary:
         sections.append({"widgets": [{"textParagraph": {"text": _e(card.summary)}}]})
@@ -287,7 +291,8 @@ def preview_text(card: GoogleChatCard, limit: Optional[int] = 900) -> str:
         lines.append(card.summary)
     lines += [f"{f.label}: {f.value}" for f in card.fields]
     lines += [f"{m.label}: {m.value}" for m in card.metrics]
-    lines += [f"- {i.title}" + (f" ({i.detail})" if i.detail else "") for i in card.items]
+    lines += [f"- {i.title}" + (f" ({i.detail})" if i.detail else "") + (f" {i.url}" if i.url else "")
+              for i in card.items]
     if card.recommendation:
         lines.append(card.recommendation)
     if card.actor:

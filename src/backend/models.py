@@ -5509,6 +5509,17 @@ class GoogleChatCardItem(_ChatCardPart):
     title: str = Field(min_length=1, max_length=160)
     detail: Optional[str] = Field(default=None, max_length=160)
     severity: Optional[Literal["P1", "P2", "P3", "info"]] = None
+    # OPS-001-LINK: a row that is one item of its own (one ask of a batch) opens
+    # that item; a button on the row, never one of the card's two closing links.
+    # Scheme checked here; the service also requires it under FRONTEND_URL.
+    url: Optional[str] = Field(default=None, max_length=1000, pattern=r"^https?://[^\s<>\"']+$")
+    url_label: Optional[str] = Field(default=None, min_length=1, max_length=20)
+
+    @model_validator(mode="after")
+    def _label_needs_url(self):
+        if self.url_label and not self.url:
+            raise ValueError("url_label needs url")
+        return self
 
 
 class GoogleChatCard(_ChatCardPart):
