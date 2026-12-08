@@ -282,6 +282,7 @@ The badge needs an agent on the current base image; the scripts themselves run o
 - The 120-second bound and a cancel reach the processes that keep the run's environment and its session. A process the script deliberately detaches (a new session, a cleared environment, or `sudo`) can outlive both, because the agent has a shell and `sudo` by design. "No run outlives its row" holds for the run's record, not for every process a script chooses to set loose.
 - At most two scripts run at once per agent, and the platform runs at most `script_runner_pool_size` at once (default 8; read when the runner starts, so a change applies after a backend restart). A call over either bound fails with `script_capacity`, and the detail says which bound it hit.
 - A playbook folder reached through a symbolic link anywhere on its path, or a script file with more than one hard link, is refused with `script_outside_playbook`.
+- A run stopped while it is still being set up can show its audit row for the end (cancelled) before its row for the start. Nothing ran: the script was never started.
 
 ### Requiring approval for a skill
 
