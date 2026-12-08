@@ -376,6 +376,7 @@ Source management is for **admins** — an admin signed in, an admin's own `user
 - Assignment happens per agent. There is no fleet-wide "assign to everything" action.
 - A skill's `allowed-tools` frontmatter is informational in Trinity, not a restriction. Limit a run's tools on the schedule, loop, or task instead.
 - The declared-`skills_root` layout supports a single flat directory, one level deep. Nested layouts require a future schema version, which current installations refuse (falling back to the probe) rather than misread.
+- A script playbook that leaves behind a silent background process holding its output open keeps one output-reader thread on the platform until that process ends. The run itself has finished and no memory grows; ending the process, or the agent's container, frees the thread.
 
 ## See Also
 
