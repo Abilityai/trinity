@@ -552,6 +552,10 @@ async def _public_stream(monkeypatch, pilot):
     from routers import public
 
     row, client = _stream_env(monkeypatch, public, pilot)
+    # ent#1436: the route answers only for the link's own turns
+    row.triggered_by = "public"
+    row.source_channel = None
+    monkeypatch.setattr(public.public_chat_service, "agent_requires_email", lambda name: False)
     monkeypatch.setattr(public.db, "get_execution", lambda eid: row)
     monkeypatch.setattr(public, "check_public_link_rate_limit", lambda ip: None)
     monkeypatch.setattr(public, "_validate_public_link", lambda t: {"agent_name": AGENT})

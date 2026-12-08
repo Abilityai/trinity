@@ -791,12 +791,13 @@
     with the operator's JWT.
   - The public link gets `POST /api/public/executions/{token}/{id}/terminate` —
     the token is the credential, exactly as for the `status` and `stream` routes
-    it sits beside, and scoping is per LINK because a public link has no
-    per-visitor identity to check against. Anyone holding the link can already
-    watch a turn's stream — but reading is passive and cancelling destroys work, so
-    that is NOT the same authority (review finding). The route additionally
-    requires `triggered_by == "public"`, so a link-holder cannot reach a
-    scheduled run, an operator's chat, or a Workspace turn on the same agent.
+    it sits beside, and all three share one set of requirements
+    (`_visitor_execution`, trinity-enterprise#1436). Only a turn a public link
+    started (`triggered_by == "public"`, no `source_channel`), so a link-holder
+    cannot reach a scheduled run, an operator's chat, or a Workspace turn on the
+    same agent. On a link whose agent requires an email, the visitor's session
+    and only the visitor's own turn; an open link has no per-visitor identity to
+    check against, so there the scope is the link.
   - The Workspace gets `POST /api/enterprise/client-portal/agents/{name}/executions/{id}/terminate`
     behind the **same three gates as its stream route**, using the same
     `execution_belongs_to_caller` function rather than a second copy of the
