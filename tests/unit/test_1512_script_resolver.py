@@ -134,6 +134,28 @@ class TestScriptCall:
             assert user == "developer"
             assert argv[:2] == ["sh", "-c"] and argv[2] in svc._CONSTANT_SCRIPTS
 
+    def test_the_script_sha256_is_recorded_at_resolve(self, svc, tree):
+        import hashlib
+        root, _ = tree
+        body = "#!/bin/sh\necho pinned\n"
+        _playbook(root, "pinned", "script: bin/run.sh\n", {"bin/run.sh": (body, 0o755)})
+        call = _resolve(svc, "/pinned")
+        assert call.sha256 == hashlib.sha256(body.encode()).hexdigest()
+
+    def test_a_check_answer_without_a_hash_is_a_resolve_failure(self, svc, tree, monkeypatch):
+        root, fake = tree
+        _playbook(root, "nohash", "script: run.sh\n", {"run.sh": ("#!/bin/sh\n", 0o755)})
+        real = fake.__call__
+
+        async def _short(container_name, command, timeout=60, **kw):
+            if command[2] == svc._CHECK_SCRIPT:
+                d = os.path.realpath(root / "nohash")
+                return {"exit_code": 0, "output": f"{d}\0{d}/run.sh", "timed_out": False}
+            return await real(container_name, command, timeout, **kw)
+        from services import docker_service
+        monkeypatch.setattr(docker_service, "execute_command_in_container", _short)
+        assert _refusal(svc, "/nohash").reason == "script_resolve_failed"
+
     def test_no_args(self, svc, tree):
         root, _ = tree
         _playbook(root, "solo", "script: run.sh\n", {"run.sh": ("#!/bin/sh\n", 0o700)})
@@ -255,7 +277,8 @@ class TestReadFailure:
 
         async def _lying(container_name, command, timeout=60, **kw):
             if command[2] == svc._CHECK_SCRIPT:
-                return {"exit_code": 0, "output": f"{root}/lie\0/etc/passwd", "timed_out": False}
+                return {"exit_code": 0, "output": f"{root}/lie\0/etc/passwd\0{'a' * 64}",
+                        "timed_out": False}
             return await real(container_name, command, timeout, **kw)
         from services import docker_service
         monkeypatch.setattr(docker_service, "execute_command_in_container", _lying)

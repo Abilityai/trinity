@@ -86,14 +86,16 @@ def _run(svc, call, **kw):
 class TestStartAndFinish:
     def test_a_run_writes_start_before_the_exec_and_finish_after_the_terminal(
             self, svc, world, store, tmp_path):
-        _run(svc, _call(svc, _script(tmp_path, "echo ok\n"), ("--secret-arg",)))
+        call = _call(svc, _script(tmp_path, "echo ok\n"), ("--secret-arg",))
+        _run(svc, call)
         i = world.log.index
         assert i("script_run_started") < i("exec") < i("apply_result") < i("script_run_finished")
         assert store.actions() == ["script_run_started", "script_run_finished"]
         start, finish = store.rows
         assert start["event_type"] == "execution" and finish["event_type"] == "execution"
         assert start["details"] == {"execution_id": EID, "playbook": "nightly", "script": "run.sh",
-                                    "commit": "abc1234", "dirty": False, "argc": 1}
+                                    "sha256": call.sha256, "commit": "abc1234", "dirty": False,
+                                    "argc": 1}
         assert finish["details"] == {"execution_id": EID, "playbook": "nightly", "status": "success",
                                      "exit_code": 0, "timed_out": False, "truncated": False,
                                      "result_format": "text"}

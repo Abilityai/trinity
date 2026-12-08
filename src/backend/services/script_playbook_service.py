@@ -39,6 +39,7 @@ import logging
 import posixpath
 import queue
 import re
+import secrets
 import shlex
 import threading
 import time
@@ -66,6 +67,7 @@ EXEC_TIMEOUT_S = 10
 _EXIT_NO_FILE = 3
 _EXIT_OUTSIDE = 4
 _EXIT_NOT_EXECUTABLE = 6
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
 
 # Read SKILL.md: exit 3 when it does not exist, else at most N bytes of it.
 _READ_SCRIPT = (
@@ -74,14 +76,15 @@ _READ_SCRIPT = (
 )
 
 # Containment: $1 = playbook folder, $2 = declared relative path.
-# Prints "<folder realpath>\0<script realpath>" on success.
+# Prints "<folder realpath>\0<script realpath>\0<script sha256>" on success.
 _CHECK_SCRIPT = (
     'd=$(realpath -e -- "$1") || exit 5; '
     'p=$(realpath -e -- "$1/$2" 2>/dev/null) || exit 3; '
     'case "$p" in "$d"/*) ;; *) exit 4 ;; esac; '
     '[ -f "$p" ] || exit 3; '
     '[ -x "$p" ] || exit 6; '
-    "printf '%s\\0%s' \"$d\" \"$p\""
+    'h=$(sha256sum -- "$p") || exit 5; '
+    "printf '%s\\0%s\\0%s' \"$d\" \"$p\" \"${h%% *}\""
 )
 
 _CONSTANT_SCRIPTS = frozenset({_READ_SCRIPT, _CHECK_SCRIPT})
@@ -108,6 +111,8 @@ class ScriptCall:
     # Every name the playbook answers to: the folder name, plus the
     # frontmatter `name` when it differs. The gate is asked for all of them.
     names: Tuple[str, ...] = ()
+    # sha256 of the file as resolved; re-checked by the exec that starts it.
+    sha256: str = ""
 
 
 def parse_call(message: str) -> Optional[Tuple[str, str]]:
@@ -193,7 +198,7 @@ async def _read_skill_md(container: str, folder: str) -> Optional[str]:
     raise ScriptPlaybookRefusal("script_resolve_failed", "the playbook definition could not be read")
 
 
-async def _contained_path(container: str, folder: str, decl: str) -> str:
+async def _contained_path(container: str, folder: str, decl: str) -> Tuple[str, str]:
     result = await _exec(container, _CHECK_SCRIPT, folder, decl)
     code = result.get("exit_code")
     if result.get("timed_out"):
@@ -207,9 +212,9 @@ async def _contained_path(container: str, folder: str, decl: str) -> str:
     if code != 0:
         raise ScriptPlaybookRefusal("script_resolve_failed", "the script check failed")
     parts = (result.get("output") or "").split("\x00")
-    if len(parts) != 2:
+    if len(parts) != 3:
         raise ScriptPlaybookRefusal("script_resolve_failed", "unexpected script check answer")
-    real_folder, real_path = parts
+    real_folder, real_path, sha = parts
     # Re-check the container's answer here: absolute, normalised, strictly
     # inside the folder, one line.
     for p in (real_folder, real_path):
@@ -217,7 +222,9 @@ async def _contained_path(container: str, folder: str, decl: str) -> str:
             raise ScriptPlaybookRefusal("script_outside_playbook", decl)
     if not real_path.startswith(real_folder.rstrip("/") + "/"):
         raise ScriptPlaybookRefusal("script_outside_playbook", decl)
-    return real_path
+    if not _SHA256_RE.fullmatch(sha):
+        raise ScriptPlaybookRefusal("script_resolve_failed", "unexpected script check answer")
+    return real_path, sha
 
 
 async def resolve(agent_name: str, message: str) -> Optional[ScriptCall]:
@@ -253,9 +260,10 @@ async def resolve(agent_name: str, message: str) -> Optional[ScriptCall]:
             "script_declaration_invalid",
             "a script playbook's frontmatter name must equal its folder name")
     args = split_args(rest)
-    path = await _contained_path(container, folder, decl)
+    path, sha = await _contained_path(container, folder, decl)
     names = (name,) if not fm_name or fm_name == name else (name, fm_name)
-    return ScriptCall(name=name, script=decl, path=path, argv=(path, *args), names=names)
+    return ScriptCall(name=name, script=decl, path=path, argv=(path, *args), names=names,
+                      sha256=sha)
 
 
 # ---------------------------------------------------------------------------
@@ -406,7 +414,23 @@ _CANCEL_SCRIPT = _SIGNAL_SCRIPT.replace("@SIG@", "TERM")
 # The same sweep with KILL: after the cancel grace, and for a run whose
 # stream a left-behind child held open (review H3, F2).
 _KILL_SCRIPT = _SIGNAL_SCRIPT.replace("@SIG@", "KILL")
-_CONSTANT_SCRIPTS = frozenset({_READ_SCRIPT, _CHECK_SCRIPT, _CANCEL_SCRIPT, _KILL_SCRIPT})
+# The run (review item 2): the exec that starts the script first re-reads its
+# sha256 and compares it with the one taken at resolve — in the same call, so
+# no separate read leaves a window between check and start. On a mismatch it
+# prints the run's nonce on stderr and exits 87 without running anything;
+# the nonce is shifted off before `exec`, so the script cannot see or forge
+# it. $1 nonce, $2 sha256, $3 kill grace, $4 cap, then the file and the
+# caller's arguments as positional argv.
+_EXIT_CHANGED = 87
+_RUN_SCRIPT = (
+    'n=$1; h=$2; g=$3; c=$4; shift 4; '
+    's=$(sha256sum -- "$1" 2>/dev/null) || s=; '
+    'if [ -z "$h" ] || [ "${s%% *}" != "$h" ]; then printf "%s" "$n" >&2; exit 87; fi; '
+    'exec timeout -k "$g" "$c" "$@"'
+)
+_ARGV0_RUN = "trinity-script-run"
+_CONSTANT_SCRIPTS = frozenset({_READ_SCRIPT, _CHECK_SCRIPT, _CANCEL_SCRIPT, _KILL_SCRIPT,
+                               _RUN_SCRIPT})
 
 # Execution ids whose run a cancel reached in this worker.
 _cancelled: set = set()
@@ -422,10 +446,12 @@ def effective_cap(timeout_seconds: Optional[int]) -> int:
     return max(1, min(SCRIPT_CAP_S, t if t > 0 else SCRIPT_CAP_S))
 
 
-def run_argv(call: ScriptCall, cap: int) -> list:
-    """The exec argv: the constant prefix, then the resolved file and the
-    caller's arguments as positional argv. No shell is ever involved."""
-    return ["timeout", "-k", str(KILL_GRACE_S), str(int(cap)), *call.argv]
+def run_argv(call: ScriptCall, cap: int, nonce: str) -> list:
+    """The exec argv: the constant guard (`_RUN_SCRIPT`), then the resolved
+    file and the caller's arguments as positional argv. The caller's text is
+    never part of a shell line."""
+    return ["sh", "-c", _RUN_SCRIPT, _ARGV0_RUN, nonce, call.sha256 or "",
+            str(KILL_GRACE_S), str(int(cap)), *call.argv]
 
 
 def run_env(call: ScriptCall, *, execution_id: str, triggered_by: Optional[str],
@@ -635,7 +661,8 @@ def _exec_owned(container_name: str, argv: list, env: dict, cap: int) -> RunOutp
 async def _record_commit(container: str, call: ScriptCall) -> dict:
     """`commit` and `dirty` of the agent's repo for the playbook folder, or
     `commit: None, commit_reason` — best effort, never a refusal."""
-    folder = posixpath.dirname(call.path)
+    # The whole playbook folder (SKILL.md included), not the script's own dir.
+    folder = f"{SKILLS_ROOT}/{call.name}"
     result = await docker_service.execute_command_in_container(
         container, ["git", "-C", "/home/developer", "rev-parse", "HEAD"],
         timeout=EXEC_TIMEOUT_S, user="developer")
@@ -713,7 +740,8 @@ async def run(agent_name: str, call: ScriptCall, *, execution_id: str,
     cap = effective_cap(timeout_seconds)
     container = f"agent-{agent_name}"
     capacity = get_capacity_manager()
-    argv = run_argv(call, cap)
+    nonce = secrets.token_hex(16)
+    argv = run_argv(call, cap, nonce)
     env = run_env(call, execution_id=execution_id, triggered_by=triggered_by,
                   schedule_env=schedule_env)
 
@@ -736,7 +764,7 @@ async def run(agent_name: str, call: ScriptCall, *, execution_id: str,
             return await fail_refused(agent_name, call.name, ScriptPlaybookRefusal(
                 "script_capacity", "no script runner is free"), execution_id=execution_id,
                 activity_id=activity_id, capacity_refusal=True)
-        record = {"playbook": call.name, "script": call.script}
+        record = {"playbook": call.name, "script": call.script, "sha256": call.sha256 or None}
         try:
             record.update(await _record_commit(container, call))
             # Never over a record a cancel already claimed (review H1).
@@ -787,6 +815,11 @@ async def run(agent_name: str, call: ScriptCall, *, execution_id: str,
                                    False, False, False)
         if output.held_open:
             await _signal(container, _KILL_SCRIPT, execution_id)
+        if output.exit_code == _EXIT_CHANGED and nonce in (output.stderr or ""):
+            # The file is not the one resolved: nothing was run.
+            return await fail_refused(agent_name, call.name, ScriptPlaybookRefusal(
+                "script_changed", call.script), execution_id=execution_id,
+                activity_id=activity_id)
         status, response, error, error_code = _terminal_text(output, cap)
         if execution_id in _cancelled:
             status, response, error, error_code = (
@@ -1068,6 +1101,7 @@ REFUSAL_REASONS = frozenset({
     "skill_not_granted", "script_gate_unreadable", "script_gate_refused",
     "script_no_shell", "script_refused_read_only", "script_refused_tool_profile",
     "script_capacity", "script_run_unavailable", "script_audit_unavailable",
+    "script_changed",
 })
 
 _AUDIT_SOURCE = "script_playbook"
@@ -1088,7 +1122,7 @@ async def audit_started(agent_name: str, call: ScriptCall, *, execution_id: str,
     try:
         event_id = await _audit(AuditEventType.EXECUTION, "script_run_started", agent_name, {
             "execution_id": execution_id, "playbook": call.name, "script": call.script,
-            "commit": record.get("commit"), "dirty": record.get("dirty"),
+            "sha256": record.get("sha256"), "commit": record.get("commit"), "dirty": record.get("dirty"),
             "argc": max(0, len(call.argv) - 1)})
     except Exception as e:  # noqa: BLE001 — unwritten ⇒ no run
         logger.warning("[script-playbook] start audit for %s raised: %s", execution_id, e)

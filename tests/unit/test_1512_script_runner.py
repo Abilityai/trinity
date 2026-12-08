@@ -16,6 +16,8 @@ the database writes are recorders on the shared singletons.
 from __future__ import annotations
 
 import asyncio
+import re
+import hashlib
 import contextlib
 import json
 import os
@@ -54,9 +56,18 @@ def _script(tmp_path, body, name="run.sh"):
     return str(p)
 
 
+def _sha(path):
+    try:
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        return "0" * 64
+
+
 def _call(svc, path, args=()):
+    # The sha256 the resolver records: the file as it is when the call is made.
     return svc.ScriptCall(name="nightly", script="run.sh", path=path,
-                          argv=(path, *args), names=("nightly",))
+                          argv=(path, *args), names=("nightly",), sha256=_sha(path))
 
 
 # ---------------------------------------------------------------------------
@@ -244,8 +255,9 @@ def _envelope(world):
 class TestArgv:
     def test_the_prefix_is_constant_and_the_caller_text_is_positional(self, svc):
         call = _call(svc, "/s/nightly/run.sh", ("$(id)", "; rm -rf ~", "--x"))
-        assert svc.run_argv(call, 120) == [
-            "timeout", "-k", "5", "120", "/s/nightly/run.sh", "$(id)", "; rm -rf ~", "--x"]
+        assert svc.run_argv(call, 120, "n0nce") == [
+            "sh", "-c", svc._RUN_SCRIPT, svc._ARGV0_RUN, "n0nce", call.sha256, "5", "120",
+            "/s/nightly/run.sh", "$(id)", "; rm -rf ~", "--x"]
 
     @settings(max_examples=200, deadline=None)
     @given(st.text(min_size=0, max_size=300).filter(lambda t: "\x00" not in t))
@@ -256,10 +268,12 @@ class TestArgv:
         except svc.ScriptPlaybookRefusal:
             return
         call = _call(svc, "/s/nightly/run.sh", args)
-        argv = svc.run_argv(call, 37)
-        assert argv[:5] == ["timeout", "-k", str(svc.KILL_GRACE_S), "37", "/s/nightly/run.sh"]
-        assert tuple(argv[5:]) == args
-        assert "sh" not in argv[:5] and "-c" not in argv[:5]
+        argv = svc.run_argv(call, 37, "n0nce")
+        # The shell is the constant guard only; the caller's text is
+        # positional argv after the resolved file, never part of `-c`.
+        assert argv[:9] == ["sh", "-c", svc._RUN_SCRIPT, svc._ARGV0_RUN, "n0nce", call.sha256,
+                            str(svc.KILL_GRACE_S), "37", "/s/nightly/run.sh"]
+        assert tuple(argv[9:]) == args
 
     @pytest.mark.parametrize("timeout,cap", [
         (None, 120), (900, 120), (120, 120), (30, 30), (1, 1), (0, 120), (-5, 120), ("x", 120)])
@@ -288,11 +302,13 @@ class TestRun:
         assert env.response == "hello world\n"
         assert env.metadata == {} and env.execution_id == EID
         (cid, argv, kw), = world.exec_calls
-        assert argv == ["timeout", "-k", "5", "120", path, "world"]
+        assert argv[:3] == ["sh", "-c", svc._RUN_SCRIPT]
+        assert argv[5:] == [_sha(path), "5", "120", path, "world"]
         assert kw["user"] == "developer" and kw["workdir"] == "/home/developer"
         assert kw["environment"]["TRINITY_EXECUTION_ID"] == EID
         record = world.script_runs[-1][1]
-        assert record == {"playbook": "nightly", "script": "run.sh", "commit": "abc1234",
+        assert record == {"playbook": "nightly", "script": "run.sh", "sha256": _sha(path),
+                          "commit": "abc1234",
                           "dirty": False, "exit_code": 0, "timed_out": False,
                           "truncated": False, "result_format": "text", "terminal": "success"}
 
@@ -693,3 +709,96 @@ class TestRestartRecovery:
         assert stats["recovered"] == 1
         assert released == [(AGENT, EID)]
         assert posted == []
+
+
+# ---------------------------------------------------------------------------
+# The folder record (review item 2): the script's sha256 taken at resolve is
+# re-checked inside the same exec that starts it.
+# ---------------------------------------------------------------------------
+
+class TestScriptChanged:
+    def test_a_script_changed_after_resolve_is_refused_and_never_runs(self, svc, world, tmp_path):
+        marker = tmp_path / "ran"
+        path = _script(tmp_path, f"touch {marker}\n")
+        call = _call(svc, path)
+        # Changed on disk between the resolve and the run.
+        with open(path, "a") as f:
+            f.write("echo changed\n")
+        _run(svc, call)
+        assert not marker.exists(), "a changed script must never run"
+        env = _envelope(world)
+        assert env.status == "failed"
+        assert env.error.startswith("script_changed")
+        assert world.refused_audits == [(EID, "script_changed")]
+        assert world.finished_audits == []
+        assert world.released == [(AGENT, EID)]
+
+    def test_a_call_without_a_recorded_hash_never_runs(self, svc, world, tmp_path):
+        marker = tmp_path / "ran"
+        path = _script(tmp_path, f"touch {marker}\n")
+        call = svc.ScriptCall(name="nightly", script="run.sh", path=path, argv=(path,),
+                              names=("nightly",))
+        _run(svc, call)
+        assert not marker.exists()
+        assert world.refused_audits == [(EID, "script_changed")]
+
+    def test_a_script_that_exits_87_itself_is_an_ordinary_failure(self, svc, world, tmp_path):
+        """Only the guard's own nonce marks a mismatch; a script cannot forge it."""
+        path = _script(tmp_path, "echo forged >&2; exit 87\n")
+        _run(svc, _call(svc, path))
+        env = _envelope(world)
+        assert env.status == "failed" and env.error.startswith("script exited 87")
+        assert world.refused_audits == []
+
+    def test_the_unchanged_script_runs_and_its_hash_is_on_the_record(self, svc, world, tmp_path):
+        path = _script(tmp_path, "echo ok\n")
+        _run(svc, _call(svc, path))
+        assert _envelope(world).status == "success"
+        assert world.script_runs[-1][1]["sha256"] == _sha(path)
+
+
+class TestFolderRecord:
+    """`commit` / `dirty` cover the WHOLE playbook folder, not the script's
+    own directory: a SKILL.md edit beside a script in `bin/` is dirty."""
+
+    def _repo(self, tmp_path):
+        import subprocess
+        home = tmp_path / "home"
+        folder = home / ".claude" / "skills" / "nightly"
+        (folder / "bin").mkdir(parents=True)
+        (folder / "SKILL.md").write_text("---\nscript: bin/run.sh\n---\n")
+        (folder / "bin" / "run.sh").write_text("#!/bin/sh\n")
+        for cmd in (["init", "-q"], ["add", "."],
+                    ["-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qm", "x"]):
+            subprocess.run(["git", "-C", str(home), *cmd], check=True, capture_output=True)
+        return home, folder
+
+    def _record(self, svc, monkeypatch, home, folder):
+        import subprocess
+        from services import docker_service
+        seen = []
+
+        async def fake(container, command, timeout=60, *, environment=None, user="developer"):
+            seen.append(list(command))
+            argv = [str(home) if a == "/home/developer" else a for a in command]
+            out = subprocess.run(argv, capture_output=True)
+            return {"exit_code": out.returncode, "output": out.stdout.decode(), "timed_out": False}
+        monkeypatch.setattr(docker_service, "execute_command_in_container", fake)
+        monkeypatch.setattr(svc, "SKILLS_ROOT", str(folder.parent))
+        call = svc.ScriptCall(name="nightly", script="bin/run.sh",
+                              path=str(folder / "bin" / "run.sh"),
+                              argv=(str(folder / "bin" / "run.sh"),), names=("nightly",))
+        return asyncio.run(svc._record_commit("agent-x", call)), seen
+
+    def test_a_skill_md_edit_beside_a_script_in_a_subfolder_is_dirty(self, svc, monkeypatch, tmp_path):
+        home, folder = self._repo(tmp_path)
+        (folder / "SKILL.md").write_text("---\nscript: bin/run.sh\n---\nedited\n")
+        record, seen = self._record(svc, monkeypatch, home, folder)
+        assert record["dirty"] is True
+        assert re.fullmatch(r"[0-9a-f]{40}", record["commit"])
+        assert seen[-1][-1] == str(folder), "status is asked over the playbook folder"
+
+    def test_a_clean_folder_is_not_dirty(self, svc, monkeypatch, tmp_path):
+        home, folder = self._repo(tmp_path)
+        record, _ = self._record(svc, monkeypatch, home, folder)
+        assert record["dirty"] is False
