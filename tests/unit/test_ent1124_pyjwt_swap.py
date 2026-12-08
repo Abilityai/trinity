@@ -4,16 +4,18 @@ The backend image pinned `python-jose[cryptography]==3.3.0` (7 OSV advisories);
 the latest release still carries two with no fixed version, so a bump cannot
 clear it. PyJWT (2.14.0) was already in the image; it is pinned at 2.15.1 here,
 which has no open advisory (2.14.0 has two, fixed in 2.15.0). The OSS backend now signs and
-verifies every platform token with PyJWT; python-jose stays installed only while
-a private module still imports it.
+verifies every platform token with PyJWT, and python-jose is no longer installed
+(abilityai/trinity-enterprise#1458).
 
 What this file pins:
 
-* **No `jose` import** anywhere under `src/backend/` (the private submodule is
-  not this PR's) nor under `tests/`, by `import` or by name through
-  `importlib`. A test that kept importing `jose` would go green on CI and red
-  the day the pin is dropped. An installed environment under the walked tree
-  (`tests/.venv`, which `tests/README.md` has a contributor create) is not read.
+* **No `jose` import** anywhere under `src/backend/` (the private submodule
+  carries its own twin of this guard) nor under `tests/`, by `import` or by name
+  through `importlib`. python-jose is not installed, so such an import would
+  fail to load. An installed environment under the walked tree (`tests/.venv`,
+  which `tests/README.md` has a contributor create) is not read.
+* **python-jose is pinned nowhere**: not in the image manifest, not in the test
+  requirements, not in a Dockerfile `pip install` line.
 * **Every `jwt.decode` in the OSS backend names the algorithm** as the explicit
   list `[ALGORITHM]`, or disables signature verification explicitly — never
   `algorithms=None`, never the header's own `alg`. The library is imported
@@ -22,8 +24,8 @@ What this file pins:
 * **Tokens issued before the swap stay valid.** The two libraries produce the
   same bytes for the same claims, so a token of every kind the platform mints
   (session, MFA challenge, Workspace session, event loopback), minted once with
-  python-jose 3.3.0 — the image's exact pin — and stored here as a fixture,
-  still decodes; otherwise the upgrade signs every person out. PyJWT also
+  python-jose 3.3.0 — the image's exact pin at the time — and stored here as a
+  fixture, still decodes; otherwise the upgrade signs every person out. PyJWT also
   reproduces every one of those fixtures byte for byte, which is the rollback
   half: the old library is handed the bytes it would have written itself.
 * **What refuses a token is its signature, its algorithm and its expiry.**
@@ -190,9 +192,8 @@ def test_the_oss_backend_imports_no_python_jose():
 
 def test_no_test_imports_python_jose():
     """Pre-swap compatibility is proven with FIXTURES minted once by python-jose
-    3.3.0 (below), so no test needs the old library: a live import would run the
-    test floor's version against the image's, and would turn the proof into a
-    silent skip or a red suite the day the pin is dropped."""
+    3.3.0 (below), so no test needs the old library, which is no longer
+    installed: a live import would be a silent skip or a red suite."""
     offenders = []
     for p in _python_files(TESTS, skip_parts=frozenset()):
         offenders += _jose_imports(p)
@@ -585,7 +586,7 @@ def test_a_key_pyjwt_will_not_sign_with_is_a_refusal_not_an_error(doors, monkeyp
 
 # -----------------------------------------------------------------------------
 # Pre-swap fixtures — minted ONCE with python-jose 3.3.0, the version the backend
-# image pins (learnings 2026-10-26: the test floor would run 3.5.0). Re-mint with:
+# image pinned then (learnings 2026-10-26: the test floor would run 3.5.0). Re-mint with:
 #   pip install "python-jose[cryptography]==3.3.0"
 #   from jose import jwt; jwt.encode(dict(CLAIMS[kind]), FIXTURE_KEY, algorithm="HS256")
 # with the claim dicts below in exactly this key order (neither library sorts the
@@ -688,6 +689,79 @@ def test_pyjwt_is_pinned_identically_in_the_image_and_in_ci_and_is_what_runs_her
     image = _pinned(REPO / "src" / "backend" / "requirements.txt", "pyjwt")
     ci = _pinned(REPO / "tests" / "requirements-test.txt", "pyjwt")
     assert image == ci == md.version("pyjwt"), (image, ci, md.version("pyjwt"))
+
+
+def _requirement_names(lines) -> list[str]:
+    """Canonical package names declared by requirement-style lines; comments
+    (whole-line or trailing) and pip options are not declarations."""
+    import re
+    names = []
+    for raw in lines:
+        line = raw.split("#", 1)[0].strip()
+        if not line or line.startswith("-"):
+            continue
+        match = re.match(r"^([A-Za-z0-9][A-Za-z0-9._-]*)", line)
+        if match:
+            names.append(re.sub(r"[-_.]+", "-", match.group(1)).lower())
+    return names
+
+
+def _dockerfile_pip_install_names(path: Path) -> list[str]:
+    """Package names named on any `pip install` in a RUN instruction
+    (continuations joined, comment lines dropped)."""
+    import re
+    joined = re.sub(r"\\\n", " ", "\n".join(
+        line for line in path.read_text(encoding="utf-8").splitlines()
+        if not line.lstrip().startswith("#")
+    ))
+    names = []
+    for instruction in joined.splitlines():
+        if not instruction.lstrip().upper().startswith("RUN") or "pip" not in instruction:
+            continue
+        for segment in re.split(r"&&|;|\|\|", instruction):
+            words = segment.split()
+            if "install" not in words or not any(w.startswith("pip") for w in words):
+                continue
+            after = words[words.index("install") + 1:]
+            names += _requirement_names(w.strip("'\"") for w in after if not w.startswith("-"))
+    return names
+
+
+@pytest.mark.parametrize("lines,expected", [
+    (["python-jose[cryptography]==3.5.0"], ["python-jose"]),
+    (["Python_Jose==3.5.0"], ["python-jose"]),
+    (["# python-jose[cryptography]==3.5.0", "pyjwt==2.15.1  # not python-jose"], ["pyjwt"]),
+    (["-r other.txt", "", "python-multipart==0.0.34"], ["python-multipart"]),
+])
+def test_the_pin_guard_reads_declarations_not_comments(lines, expected):
+    assert _requirement_names(lines) == expected
+
+
+def test_the_pin_guard_reads_a_dockerfile_pip_install(tmp_path):
+    dockerfile = tmp_path / "Dockerfile"
+    dockerfile.write_text(
+        "FROM python:3.13-slim\n"
+        "# RUN pip install python-jose\n"
+        "RUN apt-get update && pip install --no-cache-dir \\\n"
+        "    'python-jose[cryptography]==3.3.0' pyjwt==2.15.1\n"
+        "RUN pip install -r /opt/requirements.txt\n"
+    )
+    assert _dockerfile_pip_install_names(dockerfile) == ["python-jose", "pyjwt"]
+
+
+def test_python_jose_is_pinned_nowhere():
+    """python-jose's last importer (a private module) moved to PyJWT, so the
+    library leaves the image and CI together (abilityai/trinity-enterprise#1458).
+    A pin that came back would reinstall a library with an advisory that has no
+    fixed release, for nothing that imports it."""
+    found = []
+    for path in (REPO / "src" / "backend" / "requirements.txt", REPO / "tests" / "requirements-test.txt"):
+        if "python-jose" in _requirement_names(path.read_text(encoding="utf-8").splitlines()):
+            found.append(path.relative_to(REPO).as_posix())
+    dockerfile = REPO / "docker" / "backend" / "Dockerfile"
+    if "python-jose" in _dockerfile_pip_install_names(dockerfile):
+        found.append(dockerfile.relative_to(REPO).as_posix())
+    assert found == [], f"python-jose is pinned again in: {found}"
 
 
 def test_the_header_is_unchanged(deps):
