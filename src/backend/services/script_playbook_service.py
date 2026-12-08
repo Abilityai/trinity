@@ -37,6 +37,7 @@ import asyncio
 import json
 import logging
 import posixpath
+import queue
 import re
 import shlex
 import threading
@@ -387,13 +388,17 @@ _SCHEDULE_ENV_KEYS = ("TRINITY_SCHEDULE_ID", "TRINITY_SCHEDULE_NAME", "TRINITY_S
 # Cancel: end every process of this run in the container. $1 = execution id.
 # A run's processes carry TRINITY_EXECUTION_ID in their environment (set in
 # the Exec Create body); the agent's uid can read its own processes' environ.
-_CANCEL_SCRIPT = (
+_SIGNAL_SCRIPT = (
     'n=0; for e in /proc/[0-9]*/environ; do '
     'if tr "\\000" "\\n" < "$e" 2>/dev/null | grep -qxF "TRINITY_EXECUTION_ID=$1"; then '
-    'p=${e#/proc/}; p=${p%/environ}; [ "$p" = "$$" ] || { kill -TERM "$p" 2>/dev/null && n=$((n+1)); }; '
+    'p=${e#/proc/}; p=${p%/environ}; [ "$p" = "$$" ] || { kill -@SIG@ "$p" 2>/dev/null && n=$((n+1)); }; '
     'fi; done; echo "$n"'
 )
-_CONSTANT_SCRIPTS = frozenset({_READ_SCRIPT, _CHECK_SCRIPT, _CANCEL_SCRIPT})
+_CANCEL_SCRIPT = _SIGNAL_SCRIPT.replace("@SIG@", "TERM")
+# The same sweep with KILL: after the cancel grace, and for a run whose
+# stream a left-behind child held open (review H3, F2).
+_KILL_SCRIPT = _SIGNAL_SCRIPT.replace("@SIG@", "KILL")
+_CONSTANT_SCRIPTS = frozenset({_READ_SCRIPT, _CHECK_SCRIPT, _CANCEL_SCRIPT, _KILL_SCRIPT})
 
 # Execution ids whose run a cancel reached in this worker.
 _cancelled: set = set()
@@ -464,6 +469,26 @@ class RunOutput:
     stdout_cut: bool
     stderr_cut: bool
     timed_out: bool
+    # The stream was still open when the read stopped (review H3): a child
+    # the script left behind holds it; the runner kills the run's processes.
+    held_open: bool = False
+
+
+# Review H3: the stream is read on its own daemon thread; the runner thread
+# waits on it with a deadline, and once the exec has ended it waits only
+# `_DRAIN_S` more for buffered output. So a child that keeps the pipe open
+# after the script exits can never pin a runner thread.
+_READ_POLL_S = 0.5
+_DRAIN_S = 1.0
+_READ_SLACK_S = 2
+_EOF = object()
+
+
+def _exec_ended(api, exec_id) -> bool:
+    try:
+        return api.exec_inspect(exec_id).get("Running") is False
+    except Exception:  # noqa: BLE001 — unknown reads as still running
+        return False
 
 
 def _exec_blocking(container_name: str, argv: list, env: dict, cap: int) -> RunOutput:
@@ -478,15 +503,51 @@ def _exec_blocking(container_name: str, argv: list, env: dict, cap: int) -> RunO
                               tty=False, user="developer", environment=env,
                               workdir="/home/developer")["Id"]
     out, err = _Capped(STDOUT_CAP), _Capped(STDERR_CAP)
-    for o, e in api.exec_start(exec_id, stream=True, demux=True):
+    stream = api.exec_start(exec_id, stream=True, demux=True)
+    chunks: queue.Queue = queue.Queue()
+
+    def pump():
+        try:
+            for item in stream:
+                chunks.put(item)
+        except Exception as e:  # noqa: BLE001 — surfaced on the runner thread
+            chunks.put(e)
+        finally:
+            chunks.put(_EOF)
+    threading.Thread(target=pump, daemon=True, name="script-read").start()
+
+    deadline = started + cap + KILL_GRACE_S + _READ_SLACK_S
+    ended_at = None
+    held_open = False
+    while True:
+        try:
+            item = chunks.get(timeout=_READ_POLL_S)
+        except queue.Empty:
+            now = time.monotonic()
+            if now >= deadline:
+                held_open = True
+                break
+            if ended_at is None and _exec_ended(api, exec_id):
+                ended_at = now
+            if ended_at is not None and now - ended_at >= _DRAIN_S:
+                held_open = True
+                break
+            continue
+        if item is _EOF:
+            break
+        if isinstance(item, Exception):
+            raise item
+        o, e = item
         if o:
             out.add(o)
         if e:
             err.add(e)
-    code = api.exec_inspect(exec_id).get("ExitCode")
+    info = api.exec_inspect(exec_id)
+    code = None if info.get("Running") else info.get("ExitCode")
     elapsed = time.monotonic() - started
-    timed_out = code in (_EXIT_TIMEOUT, _EXIT_KILLED) and elapsed >= cap
-    return RunOutput(code, out.text(), err.text(), out.cut, err.cut, timed_out)
+    timed_out = (code in (_EXIT_TIMEOUT, _EXIT_KILLED) and elapsed >= cap) or (
+        held_open and code is None)
+    return RunOutput(code, out.text(), err.text(), out.cut, err.cut, timed_out, held_open)
 
 
 def _exec_owned(container_name: str, argv: list, env: dict, cap: int) -> RunOutput:
@@ -654,6 +715,8 @@ async def run(agent_name: str, call: ScriptCall, *, execution_id: str,
                 logger.warning("[script-playbook] %s: exec failed: %s", container, e)
                 output = RunOutput(None, "", f"the script could not be started: {type(e).__name__}",
                                    False, False, False)
+        if output.held_open:
+            await _signal(container, _KILL_SCRIPT, execution_id)
         status, response, error, error_code = _terminal_text(output, cap)
         if execution_id in _cancelled:
             status, response, error, error_code = (
@@ -775,6 +838,15 @@ async def fail_refused(agent_name: str, playbook: str, refusal: "ScriptPlaybookR
             return result
     await audit_refused(agent_name, playbook, refusal, execution_id=execution_id)
     return result
+
+
+async def _signal(container: str, script: str, execution_id: str) -> int:
+    """Signal every process of this run (a constant sweep script); never raises."""
+    try:
+        result = await _exec(container, script, execution_id)
+        return int((result.get("output") or "0").strip().splitlines()[-1] or 0)
+    except Exception:  # noqa: BLE001
+        return 0
 
 
 async def cancel(agent_name: str, execution_id: str) -> int:

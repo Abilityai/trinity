@@ -126,3 +126,54 @@ class TestH2BusyPool:
             _run(svc, _call(svc, _script(tmp_path, "true\n")))
             (env, _a, _r), = world.envelopes
             assert env.status == "success", i
+
+
+class _HeldOpenApi:
+    """An exec whose script exited 0 but left a child holding stdout: the
+    stream yields the output, then never ends while the child lives."""
+
+    def __init__(self, release_after):
+        import threading
+        self.release = threading.Event()
+        self.release_after = release_after
+        self.inspects = 0
+
+    def exec_create(self, cid, cmd, **kw):
+        return {"Id": "held"}
+
+    def exec_start(self, exec_id, stream, demux):
+        yield b"done\n", None
+        self.release.wait(self.release_after)
+
+    def exec_inspect(self, exec_id):
+        self.inspects += 1
+        return {"Running": False, "ExitCode": 0}
+
+
+class TestH3HeldStream:
+    def test_a_child_holding_stdout_does_not_pin_the_runner(self, svc, world, tmp_path, monkeypatch):
+        import time
+        from services import docker_service
+        monkeypatch.setattr(svc, "_OUTER_SLACK_S", 0)
+        api = _HeldOpenApi(release_after=20)
+        client = type("Cl", (), {"api": api, "containers": type(
+            "Cs", (), {"get": staticmethod(lambda n: type("C", (), {"id": "cid"})())})()})()
+        monkeypatch.setattr(docker_service, "docker_client", client)
+        swept = []
+
+        async def sweep(container, script, *params):
+            swept.append((script, params))
+            api.release.set()  # the KILL ends the child, the stream closes
+            return {"exit_code": 0, "output": "1"}
+        monkeypatch.setattr(svc, "_exec", sweep)
+        t0 = time.monotonic()
+        try:
+            _run(svc, _call(svc, _script(tmp_path, "true\n")), timeout_seconds=10)
+        finally:
+            api.release.set()
+        assert time.monotonic() - t0 < 8
+        (env, _a, _r), = world.envelopes
+        assert env.status == "success" and env.response.startswith("done")
+        assert any("KILL" in script for script, _p in swept), "the held-open child is killed"
+        assert svc._run_workers.acquire(blocking=False)
+        svc._run_workers.release()

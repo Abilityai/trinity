@@ -377,10 +377,18 @@ class TestRun:
         from services import docker_utils
         assert svc._run_pool is not docker_utils._docker_executor
         assert svc._run_pool._max_workers == svc.RUN_WORKERS <= 4
-        names = []
-        world.during_exec = lambda: names.append(threading.current_thread().name)
+        names, readers = [], []
+        real = svc._exec_blocking
+
+        def on_thread(*a):
+            names.append(threading.current_thread().name)
+            return real(*a)
+        monkeypatch.setattr(svc, "_exec_blocking", on_thread)
+        # The stream itself is read on the exec's own daemon reader (review H3).
+        world.during_exec = lambda: readers.append(threading.current_thread().name)
         _run(svc, _call(svc, _script(tmp_path, "true\n")))
         assert names and names[0].startswith("script-run")
+        assert readers and readers[0] == "script-read"
 
 
 class TestSlotAndRefusals:
