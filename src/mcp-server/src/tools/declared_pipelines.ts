@@ -1,0 +1,322 @@
+/**
+ * Declared pipelines (trinity-enterprise#1550): the tools over a platform-run
+ * pipeline an edition module may provide. Not the agent-owned pipelines of
+ * `pipelines.ts` (#919): those stay the agent's, and these tools never touch
+ * them.
+ *
+ * Doors, picked by the key's scope from an allow-list (#848, #2323):
+ * - reads (list/get declarations, list/get runs): a person's own user key or
+ *   an agent's own key; the backend narrows an agent key to pipelines it is a
+ *   station of, and answers unknown and not-yours with one 404.
+ * - a person's acts (declare, new version, approve, reject, withdraw, start,
+ *   pause, resume, cancel): a person's own user key only. An agent key is
+ *   refused by name in the tool, before any request is sent.
+ * - record-output: an agent's own key only, from inside the step's live turn;
+ *   the turn id is the platform-supplied execution id of THIS request (#2392),
+ *   never a tool parameter.
+ * System, ops, connector, delegate and any future scope are listed none, and
+ * refused in the tool if they call anyway.
+ *
+ * License-blind: a 404 on the list is a build without the module; a string 403
+ * an unlicensed one. Refusal codes from the backend pass through by name.
+ */
+
+import { z } from "zod";
+import { TrinityClient, ApiError } from "../client.js";
+import type { McpAuthContext } from "../types.js";
+import { agentKeyToolAccess, HUMAN_ONLY_KEYS_NOT_SHOWN, humanOnlyToolAccess, projectToolAccess } from "../access.js";
+
+const BASE = "/api/enterprise/pipelines";
+type Ctx = { session?: McpAuthContext } | undefined;
+
+/** A refusal decided in the tool: no request was sent. */
+class ToolRefusal extends Error {
+  constructor(readonly code: string, message: string) {
+    super(message);
+  }
+}
+
+const KEY_NOT_SUPPORTED = "Declared-pipeline tools take a person's own user key or an agent's own key.";
+const NEVER_RESENT =
+  " A run step is never re-sent by the platform: a step whose work may have started and did not finish stops the run with a named reason, and only a person starts it again.";
+const PERSON_WHO_MAY_CALL =
+  " WHO MAY CALL: a person, as themself, with their own user-scoped key. " + HUMAN_ONLY_KEYS_NOT_SHOWN.person +
+  " An agent key that calls it anyway is refused by name (`persons_act`) before any request is sent.";
+const READ_WHO_MAY_CALL =
+  " WHO MAY CALL: a person's own user key (pipelines they own, stop, administer or name an agent of) or an agent's own key (only pipelines it is a station of). Unknown and not-yours are one not-found answer. System, ops, connector and delegate keys are not shown it.";
+const RECORD_WHO_MAY_CALL =
+  " WHO MAY CALL: the step's own agent, with its own key, from inside the step's live turn. A person's key is refused by name (`agent_key_only`) before any request is sent; the backend refuses a turn that is not the step's live execution (`turn_not_live`).";
+
+const id = (what: string) => z.string().min(1).max(200).describe(what);
+const pipelineId = id("The pipeline id (from list_declared_pipelines).");
+const versionId = id("The version id (from get_declared_pipeline).");
+const stationKey = id("The station key, as declared.");
+const runId = id("The run id (from list_pipeline_runs or start_pipeline_run).");
+
+const station = z.object({
+  key: z.string().min(1).max(64),
+  agent: z.string().min(1).max(200),
+  playbook: z.string().min(1).max(200).describe("The playbook the station runs, as /name. Gated playbooks are refused at save."),
+  after: z.array(z.string().min(1).max(64)).max(32).optional().describe("Station keys this one waits for."),
+  when: z.record(z.string(), z.unknown()).optional().describe("One field = value condition; false skips the station."),
+  check: z.string().min(1).max(200).optional().describe("A check playbook whose recorded verdict must say pass."),
+  fields: z.record(z.string(), z.unknown()).optional().describe("The typed output fields the platform validates."),
+}).passthrough();
+const definition = {
+  slug: z.string().min(1).max(64),
+  name: z.string().min(1).max(200),
+  stations: z.array(station).min(1).max(50),
+  stop_owner: z.string().max(320).optional().describe("A person's email who may also start, pause and cancel."),
+};
+
+function parseError(e: unknown): { status?: number; code?: string; message: string; detailIsString: boolean } {
+  if (e instanceof ToolRefusal) return { code: e.code, message: e.message, detailIsString: false };
+  const raw = e instanceof Error ? e.message : String(e);
+  const status = e instanceof ApiError ? e.status : undefined;
+  const m = raw.match(/^API error \(\d+\): ([\s\S]*)$/);
+  let code: string | undefined;
+  let message = raw;
+  let detailIsString = false;
+  if (m) {
+    try {
+      const detail = (JSON.parse(m[1]) as { detail?: unknown })?.detail;
+      if (detail && typeof detail === "object" && !Array.isArray(detail)) {
+        const d = detail as { code?: unknown; message?: unknown };
+        if (typeof d.code === "string") code = d.code;
+        if (typeof d.message === "string") message = d.message;
+      } else if (typeof detail === "string") {
+        detailIsString = true;
+        message = detail;
+      }
+    } catch {
+      // not JSON: keep the raw message
+    }
+  }
+  return { status, code, message, detailIsString };
+}
+
+const ok = (data: unknown): string => JSON.stringify(data, null, 2);
+const fail = (e: unknown): string => {
+  const { status, code, message, detailIsString } = parseError(e);
+  let error = message;
+  if (!code && status === 404) error = "Declared pipelines are not available on this platform, or nothing with this id is yours to see.";
+  else if (status === 403 && detailIsString && /is not licensed/.test(message)) error = "Declared pipelines are not licensed for this instance.";
+  return JSON.stringify({ success: false, error, ...(code ? { code } : {}) }, null, 2);
+};
+
+const enc = encodeURIComponent;
+
+export function createDeclaredPipelineTools(client: TrinityClient, requireApiKey: boolean) {
+  const keyed = (session?: McpAuthContext): TrinityClient => {
+    if (!requireApiKey) return client;
+    if (!session?.mcpApiKey) throw new Error("MCP API key authentication required but no API key found in request context");
+    const c = new TrinityClient(client.getBaseUrl());
+    c.setToken(session.mcpApiKey);
+    return c;
+  };
+  const keyless = (ctx: Ctx) => ctx?.session?.scope === undefined && !requireApiKey;
+
+  /** Reads: a person's own user key or an agent's own key. */
+  const reader = (ctx: Ctx): TrinityClient => {
+    const scope = ctx?.session?.scope;
+    if (keyless(ctx) || scope === "user" || scope === "agent") return keyed(ctx?.session);
+    throw new ToolRefusal("key_not_supported", KEY_NOT_SUPPORTED);
+  };
+  /** A person's act: a person's own user key only; an agent key is refused by name. */
+  const person = (ctx: Ctx, act: string): TrinityClient => {
+    const scope = ctx?.session?.scope;
+    if (scope === "agent") {
+      throw new ToolRefusal("persons_act",
+        `${act} is a person's act; an agent's key can't do it. Ask a person with ask_operator.`);
+    }
+    if (keyless(ctx) || scope === "user") return keyed(ctx?.session);
+    throw new ToolRefusal("key_not_supported", KEY_NOT_SUPPORTED);
+  };
+  /** Record-output: an agent's own key only, in its live turn. */
+  const stepAgent = (ctx: Ctx): { c: TrinityClient; turn?: string } => {
+    const scope = ctx?.session?.scope;
+    if (scope === "user") {
+      throw new ToolRefusal("agent_key_only",
+        "Only the step's own agent records its output, from inside the step's turn; a person's key can't.");
+    }
+    if (keyless(ctx) || scope === "agent") return { c: keyed(ctx?.session), turn: ctx?.session?.executionId };
+    throw new ToolRefusal("key_not_supported", KEY_NOT_SUPPORTED);
+  };
+
+  const get = (c: TrinityClient, path: string) => c.request<unknown>("GET", path);
+  const send = (c: TrinityClient, method: string, path: string, body?: unknown, headers?: Record<string, string>) =>
+    c.request<unknown>(method, path, body, false, undefined, headers);
+
+  const run = async (fn: () => Promise<unknown>) => {
+    try {
+      return ok(await fn());
+    } catch (e) {
+      return fail(e);
+    }
+  };
+
+  const stationAct = (verb: "approve" | "reject" | "withdraw", what: string, refuses: string) => ({
+    name: `${verb}_pipeline_station`,
+    canAccess: humanOnlyToolAccess("person"),
+    description:
+      `${what} Refuses: a caller who does not own the station's agent and is not an admin (one not-found answer), ` +
+      `${refuses}. Every refusal is recorded with the person in the run record.` + NEVER_RESENT + PERSON_WHO_MAY_CALL,
+    parameters: z.object({ pipeline_id: pipelineId, version_id: versionId, station_key: stationKey }),
+    execute: async (p: { pipeline_id: string; version_id: string; station_key: string }, ctx?: Ctx) =>
+      run(async () => send(person(ctx, `${verb[0].toUpperCase()}${verb.slice(1)} a station`), "POST",
+        `${BASE}/${enc(p.pipeline_id)}/versions/${enc(p.version_id)}/stations/${enc(p.station_key)}/${verb}`)),
+  });
+
+  return {
+    // ------------------------------------------------------------------ reads
+    list_declared_pipelines: {
+      name: "list_declared_pipelines",
+      canAccess: projectToolAccess,
+      description:
+        "List the declared pipelines you may see: platform-run pipelines a person declared, each a list of stations " +
+        "(an agent and one playbook call). Not the agent-owned pipelines an agent publishes in its own files " +
+        "(list_agent_pipelines). Refuses system, ops, connector and delegate keys in the tool; a build without the " +
+        "module answers not available." + NEVER_RESENT + READ_WHO_MAY_CALL,
+      parameters: z.object({}),
+      execute: async (_p: Record<string, never>, ctx?: Ctx) => run(async () => get(reader(ctx), BASE)),
+    },
+    get_declared_pipeline: {
+      name: "get_declared_pipeline",
+      canAccess: projectToolAccess,
+      description:
+        "Read one declared pipeline: its versions, each version's stations and each station's approval state. " +
+        "Refuses (one not-found answer) a pipeline that does not exist or is not yours to see." + NEVER_RESENT +
+        READ_WHO_MAY_CALL,
+      parameters: z.object({ pipeline_id: pipelineId }),
+      execute: async (p: { pipeline_id: string }, ctx?: Ctx) =>
+        run(async () => get(reader(ctx), `${BASE}/${enc(p.pipeline_id)}`)),
+    },
+    list_pipeline_runs: {
+      name: "list_pipeline_runs",
+      canAccess: projectToolAccess,
+      description:
+        "List a declared pipeline's runs, newest first, each with its steps' states and wait reasons. Refuses " +
+        "(one not-found answer) a pipeline that does not exist or is not yours to see." + NEVER_RESENT + READ_WHO_MAY_CALL,
+      parameters: z.object({ pipeline_id: pipelineId, limit: z.number().int().min(1).max(200).optional() }),
+      execute: async (p: { pipeline_id: string; limit?: number }, ctx?: Ctx) =>
+        run(async () => get(reader(ctx), `${BASE}/${enc(p.pipeline_id)}/runs${p.limit ? `?limit=${p.limit}` : ""}`)),
+    },
+    get_pipeline_run: {
+      name: "get_pipeline_run",
+      canAccess: projectToolAccess,
+      description:
+        "Read one run: its state, why it stopped (a named reason and station), and each step's state, attempt and " +
+        "wait reason. Refuses (one not-found answer) a run that does not exist or is not yours to see." +
+        NEVER_RESENT + READ_WHO_MAY_CALL,
+      parameters: z.object({ run_id: runId }),
+      execute: async (p: { run_id: string }, ctx?: Ctx) =>
+        run(async () => get(reader(ctx), `${BASE}/runs/${enc(p.run_id)}`)),
+    },
+
+    // ------------------------------------------------------- a person's acts
+    declare_pipeline: {
+      name: "declare_pipeline",
+      canAccess: humanOnlyToolAccess("person"),
+      description:
+        "Declare a pipeline as the person you are. A station on an agent you own (or any, as an admin) is approved " +
+        "at save; any other station waits for its agent's owner, who is asked. Refuses by name: an agent you can't " +
+        "open (not found), a playbook the agent lacks (`playbook_not_found`) or that is gated (`playbook_gated`), " +
+        "a cycle or unknown station in `after`, a duplicate station, a `when` that is not one field equality, too many " +
+        "stations, and a pending station whose owner nobody can be asked (`station_approver_unreachable`)." +
+        NEVER_RESENT + PERSON_WHO_MAY_CALL,
+      parameters: z.object(definition),
+      execute: async (p: Record<string, unknown>, ctx?: Ctx) =>
+        run(async () => send(person(ctx, "Declaring a pipeline"), "POST", BASE, p)),
+    },
+    save_pipeline_version: {
+      name: "save_pipeline_version",
+      canAccess: humanOnlyToolAccess("person"),
+      description:
+        "Save a new version of a declared pipeline. Once every station is approved, new starts use it at once; open " +
+        "runs finish on the version they started on. Refuses everything declare_pipeline refuses, and a caller who " +
+        "may not change this pipeline (one not-found answer)." + NEVER_RESENT + PERSON_WHO_MAY_CALL,
+      parameters: z.object({ pipeline_id: pipelineId, ...definition }),
+      execute: async (p: { pipeline_id: string } & Record<string, unknown>, ctx?: Ctx) => {
+        const { pipeline_id, ...body } = p;
+        return run(async () => send(person(ctx, "Saving a pipeline version"), "PUT", `${BASE}/${enc(pipeline_id)}`, body));
+      },
+    },
+    approve_pipeline_station: stationAct("approve",
+      "Approve a pending station: its agent may then run that one playbook when a run reaches it.",
+      "a station that is not pending"),
+    reject_pipeline_station: stationAct("reject",
+      "Reject a pending station: the version cannot run.",
+      "a station that is not pending"),
+    withdraw_pipeline_station: stationAct("withdraw",
+      "Withdraw an approved station: the version is withdrawn and its open runs stop at their next station; a step already running is never killed.",
+      "a station that is not approved"),
+    start_pipeline_run: {
+      name: "start_pipeline_run",
+      canAccess: humanOnlyToolAccess("person"),
+      description:
+        "Start a run of a declared pipeline on its active version, as the person you are (its owner, stop owner or " +
+        "an admin). Pass `idempotency_key` to make a retried call safe: the same key answers with the run it already " +
+        "made (`replayed: true`), never a second run. Refuses by name: a paused pipeline, no active version, the " +
+        "open-run ceiling, a non-manual trigger, and a caller who may not start it." + NEVER_RESENT + PERSON_WHO_MAY_CALL,
+      parameters: z.object({
+        pipeline_id: pipelineId,
+        fields: z.record(z.string(), z.unknown()).optional().describe("The run's input fields, passed to stations as data."),
+        idempotency_key: z.string().min(1).max(200).optional(),
+      }),
+      execute: async (p: { pipeline_id: string; fields?: Record<string, unknown>; idempotency_key?: string }, ctx?: Ctx) =>
+        run(async () => send(person(ctx, "Starting a pipeline run"), "POST", `${BASE}/${enc(p.pipeline_id)}/runs`,
+          { fields: p.fields ?? {} }, p.idempotency_key ? { "Idempotency-Key": p.idempotency_key } : undefined)),
+    },
+    pause_pipeline: {
+      name: "pause_pipeline",
+      canAccess: humanOnlyToolAccess("person"),
+      description:
+        "Pause a declared pipeline: no new start, and open runs admit no next station; a step already running " +
+        "finishes. Refuses a caller who is not its owner, stop owner or an admin (one not-found answer)." +
+        NEVER_RESENT + PERSON_WHO_MAY_CALL,
+      parameters: z.object({ pipeline_id: pipelineId }),
+      execute: async (p: { pipeline_id: string }, ctx?: Ctx) =>
+        run(async () => send(person(ctx, "Pausing a pipeline"), "POST", `${BASE}/${enc(p.pipeline_id)}/pause`)),
+    },
+    resume_pipeline: {
+      name: "resume_pipeline",
+      canAccess: humanOnlyToolAccess("person"),
+      description:
+        "Resume a paused declared pipeline: starts are allowed again and open runs admit their next station. It " +
+        "does not restart a stopped run. Refuses a caller who is not its owner, stop owner or an admin." +
+        NEVER_RESENT + PERSON_WHO_MAY_CALL,
+      parameters: z.object({ pipeline_id: pipelineId }),
+      execute: async (p: { pipeline_id: string }, ctx?: Ctx) =>
+        run(async () => send(person(ctx, "Resuming a pipeline"), "POST", `${BASE}/${enc(p.pipeline_id)}/resume`)),
+    },
+    cancel_pipeline_run: {
+      name: "cancel_pipeline_run",
+      canAccess: humanOnlyToolAccess("person"),
+      description:
+        "Cancel a run: nothing new is admitted and its queued or running executions are ended. Refuses a run that " +
+        "is not running and a caller who is not the pipeline's owner, stop owner or an admin." +
+        NEVER_RESENT + PERSON_WHO_MAY_CALL,
+      parameters: z.object({ run_id: runId }),
+      execute: async (p: { run_id: string }, ctx?: Ctx) =>
+        run(async () => send(person(ctx, "Cancelling a pipeline run"), "POST", `${BASE}/runs/${enc(p.run_id)}/cancel`)),
+    },
+
+    // ------------------------------------------------------ the step's agent
+    record_pipeline_step_output: {
+      name: "record_pipeline_step_output",
+      canAccess: agentKeyToolAccess,
+      description:
+        "Record your step's output (a JSON object of the station's declared fields) from inside the step's own " +
+        "turn. A check station records `{\"verdict\": \"pass\"}` to pass; anything else fails the check. Refuses: a " +
+        "turn that is not the step's live execution (`turn_not_live`), a delegated child recording for its parent, " +
+        "and output that is not an object." + NEVER_RESENT + RECORD_WHO_MAY_CALL,
+      parameters: z.object({ run_id: runId, station_key: stationKey, output: z.record(z.string(), z.unknown()) }),
+      execute: async (p: { run_id: string; station_key: string; output: Record<string, unknown> }, ctx?: Ctx) =>
+        run(async () => {
+          const { c, turn } = stepAgent(ctx);
+          return send(c, "POST", `${BASE}/runs/${enc(p.run_id)}/steps/${enc(p.station_key)}/output`,
+            { output: p.output }, turn ? { "X-Trinity-Execution-Id": turn } : undefined);
+        }),
+    },
+  };
+}

@@ -822,7 +822,8 @@ describe("ent#719 human-only tools are listed exactly to the keys their backend 
     // revoke_agent_delegation `enforce`); the first test above pins those three.
     // Plus the five person-only project tools (trinity-enterprise#1322), and
     // set_agent_autonomy (#4902), and set_agent_run_limits (trinity-enterprise#1512).
-    assert.equal(rows, 17, "the rows naming a human-only rule are not the seventeen this guard expects");
+    // Plus the nine person's acts on a declared pipeline (trinity-enterprise#1550).
+    assert.equal(rows, 26, "the rows naming a human-only rule are not the twenty-six this guard expects");
   });
 
   it("each description says who may call it and fits the 2,048-character cap, hidden tools included", async () => {
@@ -1062,6 +1063,62 @@ describe("trinity-enterprise#1322 project tools are listed to exactly the keys t
       assert.deepEqual(noScope.requests.filter((r) => r.startsWith("GET /api/enterprise/")), ["GET /api/enterprise/projects/prj_1"]);
     } finally {
       await noScope.stop();
+    }
+  });
+});
+
+describe("trinity-enterprise#1550 declared-pipeline tools are listed to exactly the keys that can call them", () => {
+  /**
+   * Written out here, not derived from the code under test. Reads: a person's
+   * own user key or an agent's own key. A person's acts: a person's own user
+   * key only. Record-output: the step's own agent key only. No other scope is
+   * shown one: system, connector, delegate, ops and any future scope.
+   */
+  const READS = ["list_declared_pipelines", "get_declared_pipeline", "list_pipeline_runs", "get_pipeline_run"];
+  const PERSON = [
+    "declare_pipeline", "save_pipeline_version", "approve_pipeline_station", "reject_pipeline_station",
+    "withdraw_pipeline_station", "start_pipeline_run", "pause_pipeline", "resume_pipeline", "cancel_pipeline_run",
+  ];
+  const EXPECTED: Record<string, string[]> = {
+    ...Object.fromEntries(READS.map((t) => [t, ["agent", "user"]])),
+    ...Object.fromEntries(PERSON.map((t) => [t, ["user"]])),
+    record_pipeline_step_output: ["agent"],
+  };
+  const KEYS: Record<string, KeyRow> = {
+    user: { scope: "user" },
+    agent: { scope: "agent", agent_name: "alpha" },
+    system: { scope: "system", agent_name: "trinity-system" },
+    connector: { scope: "connector", agent_name: "alpha" },
+    portal_delegate: { scope: "portal_delegate" },
+    ops: { scope: "ops" },
+    some_future_tier: { scope: "some_future_tier" },
+  };
+
+  let srv: KeyedServer;
+  const listing: Record<string, string[]> = {};
+  before(async () => {
+    srv = await bootKeyedServer(KEYS);
+    for (const key of Object.keys(KEYS)) listing[key] = await listedTo(srv.url, key);
+  });
+  after(async () => {
+    await srv?.stop();
+  });
+
+  it("covers every registered declared-pipeline tool, and each carries its own access check", async () => {
+    const { createDeclaredPipelineTools } = await import("./tools/declared_pipelines.js");
+    const tools = Object.values(createDeclaredPipelineTools({ getBaseUrl: () => "http://x" } as any, true)) as Array<{
+      name: string; canAccess?: unknown;
+    }>;
+    assert.deepEqual(tools.map((t) => t.name).sort(), Object.keys(EXPECTED).sort(),
+      "a declared-pipeline tool was added or removed: give it a row here and its own canAccess");
+    for (const t of tools) assert.equal(typeof t.canAccess, "function", `${t.name} has no canAccess of its own`);
+  });
+
+  it("each declared-pipeline tool is listed to exactly its scopes, for every key scope", () => {
+    assert.ok(listing.user.length > 100, `only ${listing.user.length} tools for a user key`);
+    for (const [tool, scopes] of Object.entries(EXPECTED)) {
+      const shown = Object.keys(KEYS).filter((key) => listing[key].includes(tool)).sort();
+      assert.deepEqual(shown, [...scopes].sort(), `${tool} is listed to [${shown}], expected [${scopes}]`);
     }
   });
 });
