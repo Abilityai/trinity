@@ -495,12 +495,20 @@ async def _start_event_bus() -> None:
 
 
 async def _log_startup_environment() -> None:
-    """The startup audit row and the two boot-time environment warnings.
+    """The startup audit row, the two boot-time environment warnings and the
+    model-provider check.
 
     Startup phase 3 of 12 (#1028). Extracted VERBATIM from the
-    former 580-line `lifespan`; the body below is unchanged. Ordering between
-    phases is load-bearing and pinned by tests/unit/test_1028_lifespan_phases.py.
+    former 580-line `lifespan`; the model-provider check was added after.
+    Ordering between phases is load-bearing and pinned by
+    tests/unit/test_1028_lifespan_phases.py.
     """
+    # Bedrock model provider: a config that cannot work stops the boot with
+    # the reason, instead of every Claude Code agent quietly starting on the
+    # platform API key (or on nothing). Raises ModelProviderConfigError.
+    from services.model_provider import validate_model_provider_env
+    validate_model_provider_env()
+
     await platform_audit_service.log(
         event_type=AuditEventType.SYSTEM,
         event_action="startup",

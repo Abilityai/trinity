@@ -416,6 +416,12 @@ class SystemAgentService:
             'TRINITY_AGENT_AUTH_TOKEN': derive_agent_token(SYSTEM_AGENT_NAME),
         }
 
+        # The system agent is a Claude Code agent: in Bedrock mode it is born
+        # with the env the recreate path writes, so the start-path drift check
+        # does not recreate it on its first start (#1816 convergence).
+        from services.model_provider import apply_model_provider_env
+        apply_model_provider_env(env_vars, "claude-code")
+
         # NB: no `TRINITY_BACKEND_URL` here. That env var is the agent-side
         # heartbeat loop's gate, and whether the orchestrator SHOULD be visible
         # to fleet health is a separate design question (#1816 §10). The one

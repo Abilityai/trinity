@@ -364,10 +364,21 @@ async def get_subscription_pressure(
     })
     states = await pressure_states(sub_ids)
 
+    # Bedrock model provider: Claude Code agents report "bedrock". Runtimes are
+    # read (one Docker round trip) only when it is on; an unreadable Docker
+    # falls back to claude-code, the documented `get_agent_runtime` default.
+    from services.model_provider import bedrock_enabled
+    runtimes = None
+    if bedrock_enabled():
+        from services.agent_service.helpers import is_claude_runtime
+        from services.docker_service import agent_container_runtimes
+        runtimes = await asyncio.to_thread(agent_container_runtimes) or {}
+
     rows = []
     for agent_name in sorted(sub_map):
         m = sub_map[agent_name]
-        sid = m["subscription_id"]
+        bedrock = runtimes is not None and is_claude_runtime(runtimes.get(agent_name))
+        sid = None if bedrock else m["subscription_id"]
         state = states.get(sid, {}) if sid else {}
         headroom = state.get("headroom")
         util_5h = None
@@ -377,8 +388,8 @@ async def get_subscription_pressure(
             source = "anthropic"
         rows.append(AgentSubscriptionPressure(
             agent_name=agent_name,
-            auth_mode=derive_auth_mode(bool(sid), m["use_platform_api_key"]),
-            subscription_name=m["subscription_name"],
+            auth_mode=derive_auth_mode(bool(sid), m["use_platform_api_key"], bedrock=bedrock),
+            subscription_name=None if bedrock else m["subscription_name"],
             failure_events_24h=int(state.get("failure_events_24h", 0)),
             auth_failures_24h=int(state.get("auth_failures_24h", 0)),
             rate_limited_now=bool(state.get("rate_limited_now", False)),

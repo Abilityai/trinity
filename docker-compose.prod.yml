@@ -322,6 +322,15 @@ services:
       # Default (1800s) lives agent-side; 0/negative disables. Recreate to apply.
       - AGENT_TOOL_STALL_LIMIT_S=${AGENT_TOOL_STALL_LIMIT_S:-}
       - AGENT_IDLE_FINALIZE_S=${AGENT_IDLE_FINALIZE_S:-}
+      # Amazon Bedrock model provider for Claude Code agents — read by
+      # services/model_provider.py at agent create/recreate; a broken config
+      # stops the backend at boot. Empty = Anthropic (API key / subscription).
+      # Recreate to apply. See docs/user-docs/credentials/amazon-bedrock.md.
+      - TRINITY_MODEL_PROVIDER=${TRINITY_MODEL_PROVIDER:-}
+      - TRINITY_BEDROCK_REGION=${TRINITY_BEDROCK_REGION:-}
+      - TRINITY_BEDROCK_BASE_URL=${TRINITY_BEDROCK_BASE_URL:-}
+      - TRINITY_BEDROCK_SKIP_AUTH=${TRINITY_BEDROCK_SKIP_AUTH:-}
+      - TRINITY_BEDROCK_BEARER_TOKEN=${TRINITY_BEDROCK_BEARER_TOKEN:-}
       # #946 pull-pilot routing flag (observability mirror of the mcp-server gate).
       - MCP_AGENT_CHAT_PULL_ENABLED=${MCP_AGENT_CHAT_PULL_ENABLED:-false}
       # #848 inline email auth — read by BOTH processes from this one key. The

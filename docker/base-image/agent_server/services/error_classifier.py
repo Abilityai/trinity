@@ -227,8 +227,10 @@ def _diagnose_exit_failure(return_code: int, metadata: Optional["ExecutionMetada
     # Check for missing credentials
     has_api_key = bool(os.environ.get("ANTHROPIC_API_KEY"))
     has_oauth_token = bool(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"))
+    # The platform's Bedrock model provider carries neither of the two above.
+    on_bedrock = bool(os.environ.get("CLAUDE_CODE_USE_BEDROCK"))
 
-    if not has_api_key and not has_oauth_token:
+    if not has_api_key and not has_oauth_token and not on_bedrock:
         return "No authentication configured. Set ANTHROPIC_API_KEY or assign a subscription token."
     if not has_api_key and has_oauth_token:
         # Issue #81: This error message was misleading when the actual issue was

@@ -1202,6 +1202,11 @@ async def recreate_container_with_updated_config(
         env_vars.pop('ANTHROPIC_API_KEY', None)
         env_vars.pop('CLAUDE_CODE_OAUTH_TOKEN', None)
 
+    # Bedrock model provider, from the CURRENT backend env (set or clear), after
+    # the juggle above: in Bedrock mode it removes the key/token that set.
+    from services.model_provider import apply_model_provider_env
+    apply_model_provider_env(env_vars, _runtime)
+
     # Abilityai/lilu#653: OpenCode's platform provider tier follows the current
     # settings on every recreate, exactly as the platform Anthropic key does.
     apply_opencode_provider_env(env_vars, _runtime)
@@ -1968,7 +1973,8 @@ def _apply_persisted_auth_env(
 ) -> None:
     """Set auth-related env from persisted DB state, mirroring the refresh block
     in `recreate_container_with_updated_config` (subscription token vs platform
-    key, per-agent GitHub PAT, guardrails, stall-limit, derived agent token)."""
+    key, the Bedrock model provider, per-agent GitHub PAT, guardrails,
+    stall-limit, derived agent token)."""
     if not is_claude_runtime(runtime):
         env_vars.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
         env_vars.pop("ANTHROPIC_API_KEY", None)
@@ -1985,6 +1991,9 @@ def _apply_persisted_auth_env(
         else:
             env_vars.pop("ANTHROPIC_API_KEY", None)
             env_vars.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+    # Bedrock model provider — same writer and order as the recreate above.
+    from services.model_provider import apply_model_provider_env
+    apply_model_provider_env(env_vars, runtime)
     apply_opencode_provider_env(env_vars, runtime)  # Abilityai/lilu#653
 
     # Per-agent GitHub PAT (opt-in), plus GITHUB_REPO / GIT_SYNC from git config.

@@ -738,10 +738,26 @@ def check_api_key_env_matches(container, agent_name: str) -> bool:
 
     SUB-002: When a subscription is assigned, CLAUDE_CODE_OAUTH_TOKEN must be
     present with the correct value, and ANTHROPIC_API_KEY must be absent.
+
+    Bedrock model provider: on a Claude Code agent, the Bedrock env must match
+    the current backend config and both of those must be absent; a container
+    still carrying Bedrock names after the provider is switched off drifts.
     """
     # Get current env vars from container
     env_list = container.attrs.get("Config", {}).get("Env", [])
     env_dict = {e.split("=", 1)[0]: e.split("=", 1)[1] for e in env_list if "=" in e}
+
+    # Bedrock model provider: on a Claude Code agent it decides the auth env
+    # outright (key and token absent, the Bedrock names equal to what
+    # `model_provider.apply_model_provider_env` writes from the current backend
+    # env). Runtime resolved the way the recreate resolves it, so the writer and
+    # this check agree and the recreate converges in one pass.
+    from services.model_provider import model_provider_env_matches
+    labels = container.attrs.get("Config", {}).get("Labels") or {}
+    runtime = env_dict.get("AGENT_RUNTIME") or labels.get("trinity.agent-runtime") or "claude-code"
+    provider_verdict = model_provider_env_matches(env_dict, runtime)
+    if provider_verdict is not None:
+        return provider_verdict
 
     has_api_key = "ANTHROPIC_API_KEY" in env_dict and env_dict["ANTHROPIC_API_KEY"]
     has_oauth_token = "CLAUDE_CODE_OAUTH_TOKEN" in env_dict and env_dict["CLAUDE_CODE_OAUTH_TOKEN"]

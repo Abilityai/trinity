@@ -485,6 +485,12 @@ async def get_auth_report(
     subscription_agents = []
     api_key_agents = []
     not_configured_agents = []
+    bedrock_agents = []
+    # Bedrock model provider: a Claude Code agent is served by Bedrock whatever
+    # its subscription / platform-key rows say.
+    from services.model_provider import bedrock_enabled
+    from services.agent_service.helpers import is_claude_runtime
+    bedrock_on = bedrock_enabled()
 
     # Get subscription info for all agents
     for agent in agents:
@@ -505,7 +511,9 @@ async def get_auth_report(
             "status": agent.status,
         }
 
-        if subscription:
+        if bedrock_on and is_claude_runtime(getattr(agent, "runtime", None)):
+            bedrock_agents.append(agent_info)
+        elif subscription:
             agent_info["subscription_name"] = subscription.name
             subscription_agents.append(agent_info)
         elif has_api_key:
@@ -532,12 +540,14 @@ async def get_auth_report(
             "using_subscription": len(subscription_agents),
             "using_api_key": len(api_key_agents),
             "not_configured": len(not_configured_agents),
+            "using_bedrock": len(bedrock_agents),
             "subscription_count": len(subscriptions),
         },
         "by_auth_mode": {
             "subscription": subscription_agents,
             "api_key": api_key_agents,
             "not_configured": not_configured_agents,
+            "bedrock": bedrock_agents,
         },
         "subscriptions": subscription_summary,
     }
