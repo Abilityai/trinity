@@ -553,6 +553,19 @@ def _manifest(member: dict):
     }))
 
 
+@pytest.mark.parametrize("member,named", [({"runtime": "gemini"}, ["runtime"]),
+                                          ({"runtime": "gemini", "runtime_model": "gemini-3-pro"},
+                                           ["runtime", "runtime_model"])])
+def test_a_declared_only_member_is_told_its_runtime_is_ignored(instance, member, named):
+    from services import system_service
+
+    warnings = system_service.validate_manifest(_manifest({"deploy": False, **member}))
+    (line,) = [w for w in warnings if "ignored key(s)" in w]
+    assert all(key in line for key in named)
+    assert not [w for w in system_service.validate_manifest(_manifest({"deploy": False}))
+                if "ignored key(s)" in w]
+
+
 def test_a_manifest_member_names_its_runtime_and_the_create_gets_it(instance):
     from services import system_service
 
