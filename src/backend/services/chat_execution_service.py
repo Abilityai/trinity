@@ -1369,7 +1369,7 @@ async def _script_chat_turn(
         activity_id=chat_activity_id,
         timeout_seconds=chat_timeout,
         triggered_by=triggered_by,
-        max_parallel=db.get_max_parallel_tasks(name),
+        max_parallel=await asyncio.to_thread(db.get_max_parallel_tasks, name),
         message_preview=(request.message or "")[:100],
         slot_held=capacity is not None,
     )
@@ -1384,7 +1384,8 @@ async def _script_chat_turn(
     content = scrub_text(await asyncio.to_thread(get_staged_values), content)
     try:
         if session is not None:
-            db.add_chat_message(
+            await asyncio.to_thread(
+                db.add_chat_message,
                 session_id=session.id,
                 agent_name=name,
                 user_id=current_user.id,
@@ -1406,7 +1407,7 @@ async def _script_chat_turn(
         _map_task_failure(name, result, idem=idem)
     response_data = {
         "response": result.response,
-        "script_run": db.get_execution_script_run(task_execution_id),
+        "script_run": await asyncio.to_thread(db.get_execution_script_run, task_execution_id),
         "execution": {
             "id": getattr(execution, "id", task_execution_id),
             "task_execution_id": task_execution_id,
@@ -4000,7 +4001,7 @@ async def _terminate_script_run(
     # The script record first: a model row stops here, before any other read,
     # so its terminate path makes the same reads it made before this arm.
     try:
-        record = db.get_execution_script_run(eid)
+        record = await asyncio.to_thread(db.get_execution_script_run, eid)
     except Exception:  # noqa: BLE001 — unreadable: the agent arm decides
         return None
     # The record is a dict for a script row and None for a model row; anything
@@ -4008,7 +4009,7 @@ async def _terminate_script_run(
     if not isinstance(record, dict):
         return None
     try:
-        row = db.get_execution(eid)
+        row = await asyncio.to_thread(db.get_execution, eid)
     except Exception:  # noqa: BLE001
         return None
     if row is None or getattr(row, "agent_name", None) != name:

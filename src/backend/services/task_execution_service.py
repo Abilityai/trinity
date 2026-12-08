@@ -2065,7 +2065,7 @@ class TaskExecutionService:
                 ),
                 timeout_seconds=timeout_seconds,
                 triggered_by=triggered_by,
-                max_parallel=db.get_max_parallel_tasks(agent_name),
+                max_parallel=await asyncio.to_thread(db.get_max_parallel_tasks, agent_name),
                 schedule_env=script_playbook_service.schedule_env_from(schedule_context),
                 message_preview=message[:100] if message else "",
                 slot_held=slot_already_held,

@@ -311,7 +311,7 @@ async def check_gate(agent_name: str, call: ScriptCall, *, execution_id: Optiona
     try:
         assigned = peer_skill_policy.library_assigned(agent_name)
         if assigned and execution_id:
-            row = db.get_execution_requester(execution_id)
+            row = await asyncio.to_thread(db.get_execution_requester, execution_id)
             caller = peer_skill_policy.run_requester(agent_name, row)
             if caller is not None:
                 refused, unsure = peer_skill_policy.check_load(
@@ -387,7 +387,7 @@ async def check_controls(agent_name: str, call: ScriptCall, *, execution_id: Opt
     (H5). Returns only when all of them allow; raises the first refusal."""
     await check_gate(agent_name, call, execution_id=execution_id, current_user=current_user)
     check_shell(agent_name, execution_id=execution_id)
-    check_tool_access(agent_name)
+    await asyncio.to_thread(check_tool_access, agent_name)
 
 
 # ---------------------------------------------------------------------------
@@ -958,7 +958,7 @@ async def run(agent_name: str, call: ScriptCall, *, execution_id: str,
     permit = False
     try:
         # A free runner worker, before the start row (review H2).
-        refused = _take_permit(container)
+        refused = await asyncio.to_thread(_take_permit, container)
         if refused:
             return await fail_refused(agent_name, call.name, ScriptPlaybookRefusal(
                 "script_capacity", refused), execution_id=execution_id,
@@ -969,9 +969,10 @@ async def run(agent_name: str, call: ScriptCall, *, execution_id: str,
         try:
             record.update(await _record_commit(container, call))
             # Never over a record a cancel already claimed (review H1).
-            if not db.set_execution_script_run(execution_id, record, unclaimed_only=True):
-                return _standing_result(execution_id, None)
-            db.mark_execution_dispatched(execution_id)
+            if not await asyncio.to_thread(
+                    db.set_execution_script_run, execution_id, record, unclaimed_only=True):
+                return await asyncio.to_thread(_standing_result, execution_id, None)
+            await asyncio.to_thread(db.mark_execution_dispatched, execution_id)
             # H8: no exec without its start row (raises script_audit_unavailable).
             await audit_started(agent_name, call, execution_id=execution_id, record=record)
             # Review S5: the secret values are read BEFORE the last look at
@@ -980,7 +981,7 @@ async def run(agent_name: str, call: ScriptCall, *, execution_id: str,
             # Review H1: a cancel that landed during the awaits above stops
             # the run here — no exec. In this worker the flag says so; from
             # another worker the claimed record does.
-            if _cancel_landed(execution_id):
+            if await asyncio.to_thread(_cancel_landed, execution_id):
                 envelope = TerminalEnvelope(
                     execution_id=execution_id, status=TaskExecutionStatus.CANCELLED,
                     error="Execution cancelled by user", metadata={})
@@ -1109,12 +1110,13 @@ async def _settle(agent_name: str, envelope, record: dict, *, activity_id: Optio
     eid = envelope.execution_id
     claimed = dict(record, terminal=_status_value(envelope.status))
     try:
-        won = bool(db.set_execution_script_run(eid, claimed, claim_terminal=True))
+        won = bool(await asyncio.to_thread(
+            db.set_execution_script_run, eid, claimed, claim_terminal=True))
     except Exception as e:  # noqa: BLE001 — an unwritable claim settles nothing
         logger.warning("[script-playbook] terminal claim for %s failed: %s", eid, e)
         won = False
     if not won:
-        return _standing_result(eid, envelope), False
+        return await asyncio.to_thread(_standing_result, eid, envelope), False
     record.update(claimed)
     try:
         result = await get_task_execution_service().apply_result(
@@ -1124,7 +1126,8 @@ async def _settle(agent_name: str, envelope, record: dict, *, activity_id: Optio
         if call is not None:
             written = await audit_finished(
                 agent_name, call, execution_id=eid, record=record,
-                status=_stood_status(eid, envelope.status), reason="terminal_write_failed")
+                status=await asyncio.to_thread(_stood_status, eid, envelope.status),
+                reason="terminal_write_failed")
             # Review R4: the record says its finish row is written, so
             # restart recovery (which wins the status write on this row
             # later) does not write a second one. Best effort. Review N2:
@@ -1132,13 +1135,14 @@ async def _settle(agent_name: str, envelope, record: dict, *, activity_id: Optio
             if written:
                 record["finished"] = "terminal_write_failed"
                 try:
-                    db.set_execution_script_run(eid, record)
+                    await asyncio.to_thread(db.set_execution_script_run, eid, record)
                 except Exception as e2:  # noqa: BLE001
                     logger.warning("[script-playbook] finish mark for %s failed: %s", eid, e2)
         raise
     if call is not None:
         await audit_finished(agent_name, call, execution_id=eid, record=record,
-                             status=_stood_status(eid, envelope.status), reason=reason)
+                             status=await asyncio.to_thread(_stood_status, eid, envelope.status),
+                             reason=reason)
     return result, True
 
 
@@ -1168,7 +1172,7 @@ async def audit_external_terminal(agent_name: str, execution_id: str, *, status,
         if isinstance(record, str):
             record = json.loads(record)
         if record is None:
-            record = db.get_execution_script_run(execution_id)
+            record = await asyncio.to_thread(db.get_execution_script_run, execution_id)
         if not isinstance(record, dict) or not record:
             return
         if record.get("terminal") and not after_restart:
@@ -1282,7 +1286,7 @@ async def terminate(agent_name: str, execution_id: str) -> bool:
     if not isinstance(execution_id, str) or not _EID_RE.match(execution_id):
         return False
     try:
-        record = dict(db.get_execution_script_run(execution_id) or {})
+        record = dict(await asyncio.to_thread(db.get_execution_script_run, execution_id) or {})
     except Exception:  # noqa: BLE001
         record = {}
     # Review R4: a record that already names its terminal, with no run
@@ -1291,7 +1295,7 @@ async def terminate(agent_name: str, execution_id: str) -> bool:
         here = execution_id in _cancel_events
     await cancel(agent_name, execution_id, grace=here or not record.get("terminal"))
     try:
-        record = dict(db.get_execution_script_run(execution_id) or {})
+        record = dict(await asyncio.to_thread(db.get_execution_script_run, execution_id) or {})
     except Exception:  # noqa: BLE001
         record = {}
     record["cancelled"] = True
@@ -1399,7 +1403,8 @@ async def audit_started(agent_name: str, call: ScriptCall, *, execution_id: str,
         event_id = await _audit(AuditEventType.EXECUTION, "script_run_started", agent_name, {
             "execution_id": execution_id, "playbook": call.name, "script": call.script,
             "sha256": record.get("sha256"), "commit": record.get("commit"), "dirty": record.get("dirty"),
-            "argc": max(0, len(call.argv) - 1), "requester": _requester(execution_id)})
+            "argc": max(0, len(call.argv) - 1),
+            "requester": await asyncio.to_thread(_requester, execution_id)})
     except Exception as e:  # noqa: BLE001 — unwritten ⇒ no run
         logger.warning("[script-playbook] start audit for %s raised: %s", execution_id, e)
         event_id = None
