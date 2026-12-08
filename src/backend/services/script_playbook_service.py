@@ -1007,17 +1007,21 @@ def _stood_status(eid: str, fallback) -> str:
 
 
 async def audit_external_terminal(agent_name: str, execution_id: str, *, status: str,
-                                  reason: str, record=None) -> None:
+                                  reason: str, record=None, after_restart: bool = False) -> None:
     """The finish row for a terminal written outside the runner — backend
     restart recovery, the watchdog (review H4). Only for a script row, and
     only when the runner did not claim the terminal itself (it then writes
-    its own row). Never raises."""
+    its own row). ``after_restart``: no runner can be alive, so a claim left
+    by a backend that died before its terminal write does not suppress the
+    row (review S6b); the watchdog keeps the test. Never raises."""
     try:
         if isinstance(record, str):
             record = json.loads(record)
         if record is None:
             record = db.get_execution_script_run(execution_id)
-        if not isinstance(record, dict) or not record or record.get("terminal"):
+        if not isinstance(record, dict) or not record:
+            return
+        if record.get("terminal") and not after_restart:
             return
         await audit_finished(agent_name, ScriptCall(
             name=str(record.get("playbook") or ""), script=str(record.get("script") or ""),

@@ -219,3 +219,33 @@ class TestS6aScriptChangedTrail:
         last = claimed[-1]
         assert last["sha256"] == call.sha256 and last["commit"] == "abc1234"
         assert last["refused"] == "script_changed"
+
+
+class TestS6bRestartAfterClaim:
+    def _recover(self, svc, monkeypatch, record):
+        from services import cleanup_service, activity_service as act_mod
+        from test_1512_script_review_fixes import _StubDb, _recording_finish
+        finished = _recording_finish(svc, monkeypatch)
+        stub = _StubDb(record)
+        monkeypatch.setattr(cleanup_service, "db", stub)
+        monkeypatch.setattr(svc, "db", stub)
+
+        async def no_close(*a, **k):
+            return False
+        monkeypatch.setattr(act_mod.activity_service, "close_execution_activity", no_close)
+
+        class _Cap:
+            async def release(self, agent, eid):
+                pass
+        import json
+        row = {"id": EID, "script_run": json.dumps(record)}
+        assert asyncio.run(cleanup_service._recover_execution(row, AGENT, _Cap())) is True
+        return finished
+
+    def test_a_record_claimed_before_the_backend_died_still_gets_its_finish_row(
+            self, svc, monkeypatch):
+        """The backend died between the claim and the terminal write: restart
+        recovery (no runner can be alive) writes the finish row anyway."""
+        finished = self._recover(svc, monkeypatch, {
+            "playbook": "nightly", "script": "run.sh", "terminal": "success"})
+        assert finished == [(EID, "failed", "backend_restart")]

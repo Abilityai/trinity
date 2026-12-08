@@ -3598,7 +3598,8 @@ async def _recover_execution(
             from services import script_playbook_service
             await script_playbook_service.audit_external_terminal(
                 agent_name, execution["id"], status=TaskExecutionStatus.FAILED.value,
-                reason="backend_restart", record=execution.get("script_run"))
+                reason="backend_restart", record=execution.get("script_run"),
+                after_restart=True)
             # #1804: startup recovery is the issue's own reproduction path —
             # restart the backend mid-run and the execution goes terminal while
             # its chat_start activity stays `started` for the 120-minute
