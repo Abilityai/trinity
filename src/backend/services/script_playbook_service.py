@@ -68,6 +68,8 @@ _EXIT_NO_FILE = 3
 _EXIT_OUTSIDE = 4
 _EXIT_NOT_EXECUTABLE = 6
 _EXIT_FOLDER_LINK = 7
+_EXIT_LINKED_ANCESTOR = 8
+_EXIT_HARD_LINK = 9
 _SHA256_RE = re.compile(r"[0-9a-f]{64}")
 
 # Read SKILL.md: exit 3 when it does not exist, else at most N bytes of it.
@@ -77,14 +79,18 @@ _READ_SCRIPT = (
 )
 
 # Containment: $1 = playbook folder, $2 = declared relative path. The folder
-# itself must not be a symlink (exit 7).
+# itself must not be a symlink (exit 7); its real path must equal its literal
+# path, so no linked ancestor moves the root (exit 8, review S3); the file
+# must have exactly one hard link (exit 9, review S3).
 # Prints "<folder realpath>\0<script realpath>\0<script sha256>" on success.
 _CHECK_SCRIPT = (
     '[ -L "$1" ] && exit 7; '
     'd=$(realpath -e -- "$1") || exit 5; '
+    '[ "$d" = "$1" ] || exit 8; '
     'p=$(realpath -e -- "$1/$2" 2>/dev/null) || exit 3; '
     'case "$p" in "$d"/*) ;; *) exit 4 ;; esac; '
     '[ -f "$p" ] || exit 3; '
+    'l=$(stat -c %h -- "$p") || exit 5; [ "$l" = 1 ] || exit 9; '
     '[ -x "$p" ] || exit 6; '
     'h=$(sha256sum -- "$p") || exit 5; '
     "printf '%s\\0%s\\0%s' \"$d\" \"$p\" \"${h%% *}\""
@@ -214,6 +220,12 @@ async def _contained_path(container: str, folder: str, decl: str) -> Tuple[str, 
         # Review item 3: a linked folder's realpath would become the
         # containment root, so a link to any directory would pass.
         raise ScriptPlaybookRefusal("script_outside_playbook", "the playbook folder is a symlink")
+    if code == _EXIT_LINKED_ANCESTOR:
+        raise ScriptPlaybookRefusal(
+            "script_outside_playbook", "the playbook folder's real path is not its literal path")
+    if code == _EXIT_HARD_LINK:
+        raise ScriptPlaybookRefusal(
+            "script_outside_playbook", "the script file has more than one hard link")
     if code == _EXIT_NOT_EXECUTABLE:
         raise ScriptPlaybookRefusal("script_not_executable", decl)
     if code != 0:

@@ -368,3 +368,32 @@ class TestNameMatchesFolder:
         root, _fake = tree
         _playbook(root, "plainer", "name: other\ndescription: x\n")
         assert _resolve(svc, "/plainer") is None
+
+
+class TestS3LinkedAncestorAndHardLink:
+    """Security pass S3: the folder's real path must equal its literal path
+    (a linked ancestor moves the containment root), and a script file with
+    more than one hard link is refused by name."""
+
+    def test_a_linked_ancestor_is_refused(self, svc, tree, tmp_path, monkeypatch):
+        root, _ = tree
+        real_root = tmp_path / "real-skills"
+        real_root.mkdir()
+        _playbook(real_root, "pb", "script: run.sh\n", {"run.sh": ("#!/bin/sh\n", 0o755)})
+        linked_root = tmp_path / "linked-skills"
+        os.symlink(real_root, linked_root)
+        monkeypatch.setattr(svc, "SKILLS_ROOT", str(linked_root))
+        refusal = _refusal(svc, "/pb")
+        assert refusal.reason == "script_outside_playbook"
+        assert "real path" in refusal.detail
+
+    def test_a_hard_linked_script_is_refused_by_name(self, svc, tree, tmp_path):
+        root, _ = tree
+        outside = tmp_path / "outside.sh"
+        outside.write_text("#!/bin/sh\necho elsewhere\n")
+        os.chmod(outside, 0o755)
+        d = _playbook(root, "hard", "script: run.sh\n")
+        os.link(outside, d / "run.sh")
+        refusal = _refusal(svc, "/hard")
+        assert refusal.reason == "script_outside_playbook"
+        assert "hard link" in refusal.detail
