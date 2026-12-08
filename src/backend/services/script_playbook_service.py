@@ -1152,7 +1152,7 @@ def _stood_status(eid: str, fallback) -> str:
     return _status_value(status if status else fallback)
 
 
-async def audit_external_terminal(agent_name: str, execution_id: str, *, status: str,
+async def audit_external_terminal(agent_name: str, execution_id: str, *, status,
                                   reason: str, record=None, after_restart: bool = False) -> None:
     """The finish row for a terminal written outside the runner — backend
     restart recovery, the watchdog (review H4). Only for a script row, and
@@ -1161,6 +1161,10 @@ async def audit_external_terminal(agent_name: str, execution_id: str, *, status:
     by a backend that died before its terminal write does not suppress the
     row (review S6b); the watchdog keeps the test. Never raises."""
     try:
+        # The caller passes the enum member: reading ``.value`` here, inside
+        # the guard, keeps a non-script run's recovery path from ever failing
+        # on this call's own argument.
+        status = str(getattr(status, "value", status))
         if isinstance(record, str):
             record = json.loads(record)
         if record is None:
