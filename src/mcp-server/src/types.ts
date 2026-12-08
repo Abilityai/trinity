@@ -538,6 +538,42 @@ export interface AgentAutonomyStatus {
   message?: string;
 }
 
+/** One run limit: its value and where it came from (trinity-enterprise#1512). */
+export interface RunLimitValue {
+  value: number;
+  /** `default` (unset), `declared` (a template or manifest wrote it) or `set_by_hand`. */
+  source: "default" | "declared" | "set_by_hand";
+}
+
+/** An agent's run limits as GET /guardrails and PUT /run-limits answer them (trinity-enterprise#1512). */
+export interface AgentRunLimits {
+  limits: {
+    max_turns_task: RunLimitValue;
+    max_turns_chat: RunLimitValue;
+    execution_timeout_sec: RunLimitValue;
+  };
+  runtime: string;
+  /** False on Gemini and Codex: turn limits are stored but not enforced; the time limit still is. */
+  turn_limit_enforced: boolean;
+  note: string | null;
+}
+
+/** The limits a set call names; any omitted one is left as it is. */
+export interface AgentRunLimitsUpdate {
+  max_turns_task?: number;
+  max_turns_chat?: number;
+  execution_timeout_sec?: number;
+}
+
+export interface AgentRunLimitsSetResult {
+  agent_name: string;
+  message: string;
+  restart_required: boolean;
+  /** Each turn limit raised to the platform default: the value asked for and the value applied. */
+  raised: Array<{ field: string; declared: number; applied: number }>;
+  run_limits: AgentRunLimits;
+}
+
 export interface ScheduleTriggerResult {
   status: "triggered";
   schedule_id: string;

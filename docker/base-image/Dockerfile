@@ -405,7 +405,13 @@ COPY ./hooks/write-routing-env.py /opt/trinity/hooks/write-routing-env.py
 # trinity-enterprise#787: build-time smoke for the GUARD-002 registration.
 COPY ./hooks/guard002-smoke.py /opt/trinity/hooks/guard002-smoke.py
 COPY ./hooks/guardrails-baseline.json /opt/trinity/guardrails-baseline.json
-RUN chmod 0555 /opt/trinity/hooks/*.py && \
+# The cgroup orphan sweep runs only where this file exists
+# (agent_server/utils/orphan_sweep.py::is_agent_container), so a test or a
+# copy of the agent server outside this image can never SIGKILL a host's or a
+# CI job container's processes. Root-owned, read-only.
+RUN printf 'Trinity agent container: the orphan sweep runs only where this file exists.\n' > /opt/trinity/agent-container && \
+    chmod 0444 /opt/trinity/agent-container && \
+    chmod 0555 /opt/trinity/hooks/*.py && \
     chmod 0444 /opt/trinity/guardrails-baseline.json && \
     chown -R root:root /opt/trinity
 

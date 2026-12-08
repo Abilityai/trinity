@@ -196,12 +196,17 @@ describe('NeverminedSpendingPanel — read states', () => {
     expect($('nvm-spending-history').text()).toContain('(1)')
   })
 
-  it('#6 funded: a shared viewer sees the numbers but neither Revoke nor the binder\'s email', async () => {
-    await render(FUNDED(), { canEdit: false })
-    expect($('nvm-spending-kpis').text()).toContain('$6.00')
+  it('#6 funded: a shared viewer is told it is funded and is shown no mandate, numbers or history', async () => {
+    // What the backend sends below owner tier (trinity-enterprise#1454).
+    await render(BODY({ funded: true, restricted: true, delegation: null, live: null, history: [] }), { canEdit: false })
+    expect($('nvm-spending-restricted').text()).toContain('Its owner sees the mandate')
+    expect($('nvm-spending-kpis').exists()).toBe(false)
+    expect($('nvm-spending-history').exists()).toBe(false)
     expect($('nvm-spending-revoke').exists()).toBe(false)
     expect($('nvm-spending-bound-by').exists()).toBe(false)
-    expect(w.text()).not.toContain('owner@example.com')
+    // Not "Nevermined did not answer": nothing was asked on this viewer's behalf.
+    expect($('nvm-spending-unavailable').exists()).toBe(false)
+    expect(w.text()).not.toContain('nothing is estimated locally')
   })
 
   it('#7 funded but Nevermined unreachable: every number unknown, nothing derived', async () => {
@@ -533,6 +538,36 @@ describe('NeverminedSpendingPanel — enroll and bind', () => {
     expect(bindCalls().map(([, b]) => b)).toEqual([{ ...IDS, provider: 'stripe' }, { ...IDS, provider: 'stripe' }])
     expect(sdk.state.options).toHaveLength(1)
     expect($('nvm-spending-kpis').text()).toContain('$6.00')
+  })
+
+  it('bind 409 enrollment_required: asks for a new card step once, then binds the same ids', async () => {
+    let n = 0
+    routePost({ bind: () => (++n === 1
+      ? Promise.reject(REFUSAL(409, 'enrollment_required', 'This agent has no card step in progress for you.'))
+      : Promise.resolve({ data: BOUND() })) })
+    await render(BODY(), { measureWidth: () => 600 })
+    await enroll()
+    opts().onSuccess({ result: IDS, handle: { close: vi.fn() } })
+    await flushPromises()
+    expect(mintCalls()).toHaveLength(2) // the enroll, then the renewal
+    expect(bindCalls().map(([, b]) => b)).toEqual([{ ...IDS, provider: 'stripe' }, { ...IDS, provider: 'stripe' }])
+    expect(sdk.state.options).toHaveLength(1) // the card form is not mounted again
+    expect($('nvm-spending-kpis').text()).toContain('$6.00')
+  })
+
+  it('bind 409 enrollment_required twice: one renewal only, the ids are kept and Retry bind is offered', async () => {
+    const MSG = 'This agent has no card step in progress for you.'
+    routePost({ bind: () => Promise.reject(REFUSAL(409, 'enrollment_required', MSG)) })
+    await render(BODY(), { measureWidth: () => 600 })
+    await enroll()
+    opts().onSuccess({ result: IDS, handle: { close: vi.fn() } })
+    await flushPromises()
+    expect(bindCalls()).toHaveLength(2)
+    expect(mintCalls()).toHaveLength(2)
+    const err = $('nvm-spending-enroll-error')
+    expect(err.text()).toContain(MSG)
+    expect(err.findAll('button').some((b) => b.text().includes('Retry bind'))).toBe(true)
+    expect(pendingStored()).toMatchObject(IDS)
   })
 
   it('bind 422 delegation_inactive clears pending and offers a new mandate', async () => {

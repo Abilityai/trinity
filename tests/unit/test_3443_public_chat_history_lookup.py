@@ -77,7 +77,7 @@ def test_mixed_case_anonymous_token_finds_its_own_session(ops):
     ops.add_message(created.id, "user", "hello")
     ops.add_message(created.id, "assistant", "hi there")
 
-    found = ops.get_session_by_identifier(LINK, ANON_TOKEN)
+    found = ops.get_session_by_identifier(LINK, ANON_TOKEN, "anonymous")
 
     assert found is not None, "an anonymous token must find the row it created"
     assert found.id == created.id
@@ -96,22 +96,22 @@ def test_anonymous_tokens_differing_only_in_case_stay_separate(ops):
     lower = ops.get_or_create_session(LINK, "abcdef123", "anonymous")
     assert mixed.id != lower.id
 
-    assert ops.get_session_by_identifier(LINK, "AbCdEf123").id == mixed.id
-    assert ops.get_session_by_identifier(LINK, "abcdef123").id == lower.id
+    assert ops.get_session_by_identifier(LINK, "AbCdEf123", "anonymous").id == mixed.id
+    assert ops.get_session_by_identifier(LINK, "abcdef123", "anonymous").id == lower.id
 
 
 def test_anonymous_lookup_is_not_case_insensitive(ops):
     """A token is a bearer secret: only the exact string resolves it."""
     ops.get_or_create_session(LINK, "abcdef123", "anonymous")
 
-    assert ops.get_session_by_identifier(LINK, "ABCDEF123") is None
-    assert ops.get_session_by_identifier(LINK, "AbCdEf123") is None
+    assert ops.get_session_by_identifier(LINK, "ABCDEF123", "anonymous") is None
+    assert ops.get_session_by_identifier(LINK, "AbCdEf123", "anonymous") is None
 
 
 def test_anonymous_lookup_is_scoped_to_the_link(ops):
     ops.get_or_create_session(LINK, ANON_TOKEN, "anonymous")
 
-    assert ops.get_session_by_identifier("another-link", ANON_TOKEN) is None
+    assert ops.get_session_by_identifier("another-link", ANON_TOKEN, "anonymous") is None
 
 
 # ---------------------------------------------------------------------------
@@ -126,7 +126,7 @@ def test_email_lookup_stays_case_insensitive(ops, lookup):
     created = ops.get_or_create_session(LINK, "Visitor@Example.COM", "email")
     assert created.session_identifier == "visitor@example.com"
 
-    found = ops.get_session_by_identifier(LINK, lookup)
+    found = ops.get_session_by_identifier(LINK, lookup, "email")
 
     assert found is not None
     assert found.id == created.id

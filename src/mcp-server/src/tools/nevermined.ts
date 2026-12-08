@@ -191,7 +191,9 @@ export function createNeverminedTools(
       description:
         "Read what this agent can still spend from its Nevermined card mandate " +
         "(remaining cents, expiry, purchases used) — live from Nevermined, " +
-        "'unknown' if Nevermined is unreachable. Agent keys: own agent only.",
+        "'unknown' if Nevermined is unreachable. Agent keys: own agent only. " +
+        "For an agent that is only shared with you the answer is funded yes/no " +
+        "(restricted: true), without the mandate or its numbers.",
       parameters: z.object({
         agent_name: z.string().describe(
           "Agent whose Nevermined spending to read. An agent-scoped key may only pass its own name.",

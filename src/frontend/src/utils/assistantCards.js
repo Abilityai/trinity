@@ -22,6 +22,8 @@
  * person's yes: trinity-enterprise#1354).
  */
 
+import { OFFER_LABEL as PRIVATE_LABEL, ASKED_NOTE as PRIVATE_NOTE } from './privateAccess'
+
 const enc = encodeURIComponent
 const agentPath = (name) => `/api/agents/${enc(name)}`
 
@@ -572,6 +574,8 @@ export function acceptCards(raw, fleet) {
     else if (item?.action === 'use-claude') card = validUseClaude(item, fleet)
     else if (item?.action === 'upgrade' && Object.keys(item).length === 1) card = { action: 'upgrade' }
     else if (item?.action === 'local-move' && Object.keys(item).length === 1) card = { action: 'local-move' }
+    // ent#1505: the gateway sends it when the person asks to connect their own agent; the page fills it.
+    else if (item?.action === 'private-access' && Object.keys(item).length === 1) card = { action: 'private-access' }
     else card = validCard(item, fleet)
     const duplicate = card && cards.some((c) => JSON.stringify(c) === JSON.stringify(card))
     if (card && !duplicate && cards.length < MAX_CARDS_PER_REPLY) cards.push(card)
@@ -728,6 +732,7 @@ export function cardLabel(card, fleet, { firstSession = false } = {}) {
   if (card.action === 'build') return `Build "${card.design.title}"`
   if (card.action === 'upgrade') return 'Subscribe to Trinity Pro'
   if (card.action === 'local-move') return 'Bring in the agents you run in Claude Code'
+  if (card.action === 'private-access') return PRIVATE_LABEL
   if (claudeCard(card)) return 'Connect Claude'
   if (card.action === 'credential') return `${card.name} for ${card.agent || 'this instance'}`
   if (card.action === 'use-claude') return `Use ${CLAUDE_KINDS[card.kind]} on these agents: ${card.agents.join(', ')}`
@@ -747,6 +752,7 @@ export function cardNote(card, { firstSession = false, fleet = [], brain = null,
   if (card.action === 'run') return "Running on the agent. Keep talking or close this panel: I'll come back with the result."
   if (card.action === 'choice') return ''
   if (card.action === 'local-move') return 'You run these on your own machine. Nothing here changes until your agents arrive.'
+  if (card.action === 'private-access') return PRIVATE_NOTE
   if (card.action === 'feedback') return 'Goes to the people who make Trinity, with the page you are on and your Trinity version. Nothing else is attached.'
   if (card.action === 'build') return 'Creates these agents on this instance, as you. Nothing is switched on.'
   if (card.action === 'tool') return toolCopy(card, { firstSession, fleet }).sentence

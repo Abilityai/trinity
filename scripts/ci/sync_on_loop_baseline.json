@@ -1,6 +1,6 @@
 {
   "_comment": "Blocking calls written directly inside `async def`, per file (#4674). May only shrink. Regenerate: python scripts/ci/check_sync_on_loop.py --write",
-  "total": 1912,
+  "total": 1908,
   "files": {
     "src/backend/adapters/message_router.py": 19,
     "src/backend/adapters/slack_adapter.py": 17,
@@ -58,7 +58,7 @@
     "src/backend/routers/ops.py": 18,
     "src/backend/routers/paid.py": 3,
     "src/backend/routers/product_events.py": 1,
-    "src/backend/routers/public.py": 39,
+    "src/backend/routers/public.py": 38,
     "src/backend/routers/public_links.py": 16,
     "src/backend/routers/public_memory.py": 3,
     "src/backend/routers/reminders.py": 10,
@@ -96,7 +96,7 @@
     "src/backend/services/agent_mcp_key_service.py": 14,
     "src/backend/services/agent_service/api_key.py": 6,
     "src/backend/services/agent_service/autonomy.py": 14,
-    "src/backend/services/agent_service/crud.py": 32,
+    "src/backend/services/agent_service/crud.py": 31,
     "src/backend/services/agent_service/dashboard.py": 11,
     "src/backend/services/agent_service/deploy.py": 5,
     "src/backend/services/agent_service/ephemeral.py": 5,
@@ -193,6 +193,6 @@
     "src/backend/services/voice_prompt_service.py": 2,
     "src/backend/services/voice_reply_service.py": 8,
     "src/backend/services/voip_service.py": 8,
-    "src/backend/shared_sessions/service.py": 54
+    "src/backend/shared_sessions/service.py": 53
   }
 }

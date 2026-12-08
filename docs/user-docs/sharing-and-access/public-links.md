@@ -54,7 +54,7 @@ When a Trinity user who is logged in opens a public chat link, a **history dropd
 | `/api/agents/{name}/public-links/{id}` | DELETE | Delete a public link |
 | `/api/public/chat/{token}` | POST | Send a message via public chat |
 | `/api/public/history/{token}` | GET | Retrieve chat history |
-| `/api/public/executions/{token}/{id}/status` | GET | Poll a turn's status. A failed turn's `error` is always the fixed line `Failed to process your request. Please try again.`, never the execution's own error. The one exception is a turn the agent will not take from public links (below), which reads *This agent isn't taking conversations from public links right now. Please contact its owner.* |
+| `/api/public/executions/{token}/{id}/status` | GET | Poll a turn's status. It answers only for a turn this link started (`404` otherwise); on a link with email verification, pass the visitor's `session_token` as a query parameter (`401` without a valid one, `404` for another visitor's turn). A failed turn's `error` is always the fixed line `Failed to process your request. Please try again.`, never the execution's own error. The one exception is a turn the agent will not take from public links (below), which reads *This agent isn't taking conversations from public links right now. Please contact its owner.* |
 | `/api/agents/{name}/public-links/{id}/slack` | GET / PUT / DELETE | Slack connection status, settings, disconnect |
 | `/api/agents/{name}/public-links/{id}/slack/connect` | POST | Connect Slack: binds a channel, or returns an OAuth URL when no workspace is connected |
 

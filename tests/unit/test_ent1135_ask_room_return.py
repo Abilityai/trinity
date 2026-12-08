@@ -245,6 +245,23 @@ class TestReturnTurn:
         assert (f"{w.agent} continues outside the room: {w.agent} has left the room."
                 in _new_lines(w, before))
 
+    def test_an_agent_with_no_seat_row_falls_back_and_says_so(self, turn, real_db):
+        """The ask return keeps its clause for an agent with no participant row
+        at all (the gate return declines that shape silently, trinity#4977)."""
+        from sqlalchemy import text
+        from db.engine import get_engine
+        w = turn.w
+        item = _room_ask(w, real_db, "t-4b")
+        with get_engine().begin() as conn:
+            conn.execute(text("DELETE FROM enterprise_room_participants "
+                              "WHERE room_id = :r AND kind = 'agent' AND identity = :a"),
+                         {"r": w.room, "a": w.agent})
+        before = len(_lines(w))
+        _answer(turn, item)
+        assert _triggers(turn) == ["operator_response"]
+        assert (f"{w.agent} continues outside the room: {w.agent} has left the room."
+                in _new_lines(w, before))
+
     @pytest.mark.parametrize("reason,words", [("max_messages", "message"), ("max_cost", "cost")])
     def test_over_budget_falls_back_and_says_so(self, turn, real_db, monkeypatch, reason, words):
         w = turn.w

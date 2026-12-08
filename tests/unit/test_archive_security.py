@@ -194,14 +194,20 @@ class TestValidateTarMemberSymlinks:
 class TestValidateTarMemberHardlinks:
     """Unit tests for hardlink validation in _validate_tar_member."""
 
-    def test_internal_hardlink_allowed(self, tmp_path):
-        """Hardlink pointing to file inside archive is allowed."""
+    def test_internal_hardlink_rejected(self, tmp_path):
+        """Hardlink pointing to file inside archive is refused too.
+
+        Its link name is read before extraction and cannot say which file the
+        link will be once the archive is on disk.
+        """
         member = tarfile.TarInfo(name="hardlink.txt")
         member.type = tarfile.LNKTYPE
         member.linkname = "original.txt"  # Points to file in archive root
 
         is_valid, error = _validate_tar_member(member, tmp_path)
-        assert is_valid is True
+        assert is_valid is False
+        assert "Hard link not allowed: hardlink.txt -> original.txt" in error
+        assert "copy of the file" in error  # the message says what to do
 
     def test_absolute_hardlink_rejected(self, tmp_path):
         """Hardlink with absolute target is rejected."""
@@ -287,6 +293,31 @@ class TestSafeExtractTar:
 
         assert exc_info.value.status_code == 400
         assert "INVALID_ARCHIVE" in str(exc_info.value.detail)
+
+    def test_extract_internal_hardlink_rejected(self, tmp_path):
+        """Archive with a hard link to its own file raises HTTPException; nothing is extracted."""
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode='w:gz') as tar:
+            content = b"target content"
+            target_info = tarfile.TarInfo(name="target.txt")
+            target_info.size = len(content)
+            tar.addfile(target_info, io.BytesIO(content))
+
+            link_info = tarfile.TarInfo(name="second-name.txt")
+            link_info.type = tarfile.LNKTYPE
+            link_info.linkname = "target.txt"
+            tar.addfile(link_info)
+        buffer.seek(0)
+
+        from fastapi import HTTPException
+
+        with tarfile.open(fileobj=buffer, mode='r:gz') as tar:
+            with pytest.raises(HTTPException) as exc_info:
+                _safe_extract_tar(tar, tmp_path, max_files=100)
+
+        assert exc_info.value.status_code == 400
+        assert "INVALID_ARCHIVE" in str(exc_info.value.detail)
+        assert list(tmp_path.iterdir()) == []
 
     def test_extract_too_many_files_rejected(self, tmp_path):
         """Archive with too many files raises HTTPException."""

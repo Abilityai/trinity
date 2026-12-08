@@ -499,6 +499,18 @@
       "description": "A caller that waits is not woken, through the real /task dispatch and the real wake hook: wake:false on an async or sync call starts no wake and the receipt answers source 'call'; a sync run that ends inside the caller's declared wait (caller_wait_ms, less a 10 s margin that covers the sync waiter's poll) starts no wake and one that outlives it keeps its wake; a call that declares nothing, a person's call, a self-task, unreadable, half-written or unparsable terms all wake as before; a declined ending is never parked behind a running wake and still drains a wake parked for the callee; the sync long-poll that gives up moves the deadline before it re-reads the row; three tests on real threads."
     },
     {
+      "file": "unit/test_4818_public_link_no_return_path.py",
+      "feature": "#4818",
+      "added": "2026-12-05",
+      "categories": [
+        "unit",
+        "backend",
+        "agent-collaboration",
+        "reliability"
+      ],
+      "description": "A delegation from a turn whose caller nothing reaches after the turn (a public-link visitor's, a paid x402 call's, an inbound A2A call's) is told so and its wake is not run, through the real /task dispatch, the real pulled /chat turn and the real wake hook: the accepted, queued, sync-backlog queued_timeout and pulled /chat queued_timeout receipts and a replay all answer wake_on_ending source 'conversation'; the ending is audited skipped_no_return_path (not skipped_declined); a wake or other continuation of a visitor's turn reads as the visitor's; the owner's switch off still answers 'conversation'. A Workspace turn (public + portal), an agent chat, room or schedule turn, and a REST call with no turn header keep their receipt and wake; wake:false still answers caller_declined. Best-effort in one direction: a terms write that fails, terms purged after 24 h, unreadable terms and an unreadable link all wake. The contract names the reason and the public-link header."
+    },
+    {
       "file": "unit/test_4538_parked_wake_release.py",
       "feature": "#4538",
       "added": "2026-11-24",
@@ -7652,6 +7664,18 @@
       "description": "#3443: an anonymous public-chat session finds its own row. get_session_by_identifier (behind GET /api/public/history and DELETE /api/public/session) matches the identifier verbatim, as get_or_create_session stores it, so a mixed-case anonymous token restores its history after a reload; two tokens differing only in case stay separate sessions; only an email row is reachable through its lowercased form. PublicChatOperations driven against an ephemeral DB (db_harness). No Docker."
     },
     {
+      "file": "unit/test_ent1559_public_session_kind.py",
+      "feature": "trinity-enterprise#1559",
+      "added": "2026-12-07",
+      "categories": [
+        "backend",
+        "database",
+        "public-links",
+        "unit"
+      ],
+      "description": "A public chat session is looked up by its identifier and its kind. Through the real history, chat and clear paths over a real database: the anonymous branch resolves only anonymous rows and the email branch only email rows; an anonymous id is 1-128 characters of the alphabet the server mints from and any other id is answered as an id nobody holds (empty history, a fresh session under a server-minted id, nothing cleared); a create whose key another kind holds never returns that row (the anonymous branch starts a session under a fresh id, sync and async; the email branch retires an anonymous row under the address, messages kept, and creates its own; two concurrent creators converge on one row); uploads go into a folder named after the session row; a reload and a new conversation on an open link work as before; Slack, Telegram and WhatsApp callers get the row they got before. Mutation-proved: 20 single-line mutations across the db layer, the facade, the service and the two routes each turn tests red. No Docker."
+    },
+    {
       "file": "unit/test_ent849_email_code_policy.py",
       "feature": "trinity-enterprise#849",
       "added": "2026-10-09",
@@ -10079,6 +10103,17 @@
       "description": "PROV-020: /setup and /setup/ get their own nginx location with access_log off, no-store, try_files /index.html =404 (served in place) and exactly one Referrer-Policy: no-referrer from the header copy render-nginx.sh writes."
     },
     {
+      "file": "unit/test_frontend_client_header_buffers.py",
+      "feature": "HOST-024",
+      "added": "2026-12-05",
+      "categories": [
+        "frontend",
+        "nginx",
+        "security"
+      ],
+      "description": "HOST-024: render-nginx.sh writes large_client_header_buffers 4 x 32k by default, or 8k/16k/32k/64k from TRINITY_CLIENT_HEADER_BUFFER_SIZE, and refuses to start on any other value without writing the file; nginx-server.conf includes it once at server level before any location; prod and hosted compose pass the setting to the frontend. The render script is executed, not read."
+    },
+    {
       "file": "../src/frontend/tests/unit/setupPasswordLink.spec.js",
       "feature": "trinity-enterprise#1312",
       "added": "2026-11-20",
@@ -10682,6 +10717,176 @@
         "unit"
       ],
       "description": "#4890: create_agent custom_instructions reach the agent's CLAUDE.md or the call is refused. Through the real _stage_config_files/_build_volume_mounts the text is mounted read-only at /config/custom-instructions.md (none, blank or a stale same-named staged file mounts nothing); through the real create_agent_internal a git-synced github: agent with instructions is refused with 422 CUSTOM_INSTRUCTIONS_NOT_APPLICABLE before any side effect; the real startup.sh block, run in bash, writes them into CLAUDE.md (appended as a section after a template's own), once per workspace, never over a later edit. Reverting the check, the mount or the write turns 6 red."
+    },
+    {
+      "file": "unit/test_4889_reuse_deleted_agent_name.py",
+      "feature": "#4889",
+      "added": "2026-12-04",
+      "categories": [
+        "backend",
+        "agents",
+        "systems",
+        "unit"
+      ],
+      "description": "#4889: a deleted agent's owner or an admin can create/deploy/apply over its name. The real classifier (name_claims) and create_agent_internal move the deleted agent to an archive name (volumes copied, record + agent-keyed tables re-keyed, originals removed) before the new agent is created; a failed copy changes nothing; someone who cannot manage it gets the uniform refusal; a renamed agent's former name stays reserved and the refusal names the agent and the remedy; deploy_system and apply_system dry runs read the same classifier, so they never say valid where the run refuses. Skipping the move or the deploy preview's name check turns 1 and 3 red."
+    },
+    {
+      "file": "unit/test_ent1486_recovered_agent_listed.py",
+      "feature": "trinity-enterprise#1486",
+      "added": "2026-12-04",
+      "categories": [
+        "backend",
+        "unit"
+      ],
+      "description": "trinity-enterprise#1486: a recovered agent (live row, no container) is listed by the real get_accessible_agents as stopped with needs_start before it is started, only to callers who may access it, and only when Docker answered (#2196). Disabling the block turns 2 red."
+    },
+    {
+      "file": "unit/test_ent1480_cancel_pending_retry.py",
+      "feature": "trinity-enterprise#1480",
+      "added": "2026-12-04",
+      "categories": [
+        "unit",
+        "backend",
+        "schedules",
+        "execution"
+      ],
+      "description": "trinity-enterprise#1480: terminate ends a scheduled run waiting on its retry (pending_retry with retry_scheduled_at set) itself, without the agent, so a stopped agent's waiting retry can be ended; the row reads cancelled with retry_scheduled_at cleared. A retry the scheduler already took is left alone, another agent's is the uniform 404. The scheduler re-reads the failed row when the retry trigger fires and runs nothing for a row no longer pending_retry. Removing the service arm or the scheduler check turns a test red."
+    },
+    {
+      "file": "unit/test_ent1512_run_limits.py",
+      "feature": "trinity-enterprise#1512",
+      "added": "2026-12-05",
+      "categories": [
+        "unit",
+        "backend",
+        "systems",
+        "guardrails"
+      ],
+      "description": "trinity-enterprise#1512: a manifest member's run_limits (max_turns_task, max_turns_chat, execution_timeout_sec) are parsed onto the member; a value outside the guardrails route's bounds, a wrong shape or an unknown field refuses the manifest with a named code (run_limits_out_of_range / run_limits_invalid / run_limits_unknown_field) naming member, field and range. The route, the manifest and the agent image's clamp share one set of bounds (utils/run_limits.py). Removing the parser wiring turns a test red. Create path (cases in unit/test_1484_create_agent_characterization.py, ent1512_*): a template's run_limits are baked into AGENT_GUARDRAILS and stored with the run_limits_declared record; the caller's (manifest member's) win field by field; an out-of-range template refuses with a named 400 before any container; an agent key without agents.manage gets the defaults."
+    },
+    {
+      "file": "unit/test_ent1512_apply_run_limits.py",
+      "feature": "trinity-enterprise#1512",
+      "added": "2026-12-05",
+      "categories": [
+        "unit",
+        "backend",
+        "systems",
+        "guardrails"
+      ],
+      "description": "trinity-enterprise#1512: apply_system reconciles a member's run_limits. A field is written only when unset or still the value in the run_limits_declared record (compare-and-set at write time, so a hand edit after the plan wins); a limit set by hand is reported as run_limit_set_by_hand and never overwritten; a caller the guardrails route refuses gets run_limits_held_back, summary.run_limits.held_back and one warning line; a created member starts with its limits; restart_required stays true until the container runs them; create-mode deploy warns in the preview and after. Removing the executor dispatch or the deploy warning turns a test red."
+    },
+    {
+      "file": "unit/test_ent1512_run_limits_read.py",
+      "feature": "trinity-enterprise#1512",
+      "added": "2026-12-05",
+      "categories": [
+        "unit",
+        "backend",
+        "api",
+        "guardrails"
+      ],
+      "description": "trinity-enterprise#1512: GET /api/agents/{name}/guardrails carries run_limits: per field the value (the agent image's baseline when unset, parity-pinned against guardrails-baseline.json) and its source (default / declared / set_by_hand; a PUT /guardrails save makes a declared limit set_by_hand), the runtime from the container label, and turn_limit_enforced false with a note naming Gemini or Codex (true for Claude Code and OpenCode). Real router over the real DB."
+    },
+    {
+      "file": "unit/test_ent1512_run_limits_set.py",
+      "feature": "trinity-enterprise#1512",
+      "added": "2026-12-05",
+      "categories": [
+        "unit",
+        "backend",
+        "api"
+      ],
+      "description": "trinity-enterprise#1512: PUT /api/agents/{name}/run-limits changes the three run limits and keeps every other guardrail (extra_bash_deny, visitor_shell, the tool-access profile); the written fields read set_by_hand while other declared ones stay declared; a turn limit below the platform default is raised to it and named in `raised` (operator ruling 2026-12-05); out of range, unknown field, empty or malformed bodies are named; a non-owner person and the agent itself are refused. Real router over the real DB (db_harness)."
+    },
+    {
+      "file": "unit/test_ent1512_turn_limit_person_words.py",
+      "feature": "trinity-enterprise#1512",
+      "added": "2026-12-05",
+      "categories": [
+        "unit",
+        "backend"
+      ],
+      "description": "trinity-enterprise#1512: a run stopped by its turn limit (bare or [max_turns]-prefixed) reads to a person as TURN_LIMIT_FAILURE, which names the turn limit and the one step that helps, with no number and no field name; the result mail says it through person_text; timeouts and other failures keep their own sentence."
+    },
+    {
+      "file": "unit/test_ent1512_run_limits_followups.py",
+      "feature": "trinity-enterprise#1512",
+      "added": "2026-12-05",
+      "categories": [
+        "unit",
+        "backend",
+        "api"
+      ],
+      "description": "trinity-enterprise#1512 follow-ups: PUT /run-limits writes one CONFIGURATION/run_limits audit row (set, previous, raised), none when refused; a Settings › Guardrails save that echoes every stored key keeps unchanged declared run limits declared, so only a changed or cleared limit reads set_by_hand. Real router over the real DB (db_harness)."
+    },
+    {
+      "file": "unit/test_5017_follow_pin_synced.py",
+      "feature": "#5017",
+      "added": "2026-12-06",
+      "categories": [
+        "backend",
+        "unit"
+      ],
+      "description": "The default skills source is synced after it follows the bundled pin, even with scheduled auto-sync off. Over a file:// upstream with annotated tags v0.2.0 (alpha) and v0.5.0 (adds update-status): after an install synced on v0.2.0 follows to v0.5.0, the start-up check (skills_sync_service.sync_sources_behind) syncs it, and update-status is listed and found by get_skill (the assign route's library check); an install stranded by an earlier follow is synced at its next start; the fleet re-inject runs only with automatic re-inject on; a source already at its target is not synced again; the check never raises. Status: a cloned checkout with no commit for the row's current target reads last_sync_status 'pending' with sync_pending true, through the public SkillsLibraryStatus projection too; after the sync it reads success; a never-cloned source still reads never. Boot wiring pinned by AST: follow, then the check, then skills_sync_service.start(). Mutation-proved: dropping the sync call in the check turns 4 red."
+    },
+    {
+      "file": "unit/test_4549_room_gate_outcome.py",
+      "feature": "trinity#4549",
+      "added": "2026-12-05",
+      "categories": [
+        "unit",
+        "backend",
+        "skill-gate",
+        "rooms"
+      ],
+      "description": "trinity#4549: a gated request held in a room is answered in that room through the real room engine, gate, ask sink, dispatch and terminal fan-out: each decision is one line naming the decider only when seated (never the reason, the email or an internal error), the approved run is framed for the room at approval (also when queued, also when lifted to the owner), and its reply lands once as the agent's own message with its mentions held to the moderator's reach, or one person-safe line for any other ending, a departed agent or a closed room. Dropping the room rule in outcome_delivery turns 36 red."
+    },
+    {
+      "file": "unit/test_4971_network_guard.py",
+      "feature": "#4971",
+      "added": "2026-12-07",
+      "categories": [
+        "unit",
+        "reliability",
+        "guard"
+      ],
+      "description": "#4971: no unit test reaches the network. tests/network_guard.py (an audit hook on the socket events, installed by tests/unit/conftest.py) refuses a lookup of a public name (str or bytes host), a connect, sendto or sendmsg to a non-loopback address and a reverse lookup, before any packet leaves, as an ordinary OSError (httpx sees ConnectError), and records it; loopback, localhost, AF_UNIX, IP-literal lookups and a UDP connect to a documentation address are allowed; a single-label or reserved name fails like no network and is not recorded. Sample files run in a subprocess show a swallowed refusal becomes a teardown ERROR naming the guard, refusals in module-fixture setup and teardown and in session-fixture teardown are each reported, and a refusal at collection fails that module. The record names the backend frame to stub, and the template registry is off for the unit suite."
+      },
+      {
+      "file": "unit/test_4977_gate_outcome_reach.py",
+      "feature": "trinity#4977",
+      "added": "2026-12-05",
+      "categories": [
+        "unit",
+        "backend",
+        "skill-gate",
+        "rooms"
+      ],
+      "description": "trinity#4977: the one who asked for a gated skill gets the outcome. An agent that asked from its room turn is continued in that room as a room turn through the real engine on a room-safe outcome (never the reason, an execution id or a raw error; the turn names no person), its reply lands as its message and the room reads one line per decision and one for the run's ending, naming only who asked, also when the continuation turn fails; declines, a never-seated child and a turn its own gate holds (approved and rejected) behave. A Slack/Telegram request gets one conditional promise and is told each decision in its chat when the chat accepts the agent's posts at the decision, the approved run is reported exactly once, a lifted run's ending is posted once. A run the lease reaper or the stale-slot cleanup failed and whose late result succeeded is told once more as a success, by its terminal, by the sweep (a success older than a day is corrected silently), and in both orderings against the failure notice."
+    },
+    {
+      "file": "unit/test_ent1436_public_execution_reads.py",
+      "feature": "abilityai/trinity-enterprise#1436",
+      "added": "2026-12-07",
+      "categories": [
+        "backend",
+        "auth",
+        "public-links",
+        "unit"
+      ],
+      "description": "abilityai/trinity-enterprise#1436: what the public link's execution routes require, over HTTP with the real routers.public router. status, stream and terminate answer only for a turn the public link started (triggered_by public, no source_channel): any other origin, a turn recorded for another surface, another agent's turn and an unknown id are the same 404 Execution not found, and a refused stream reads no container and opens no agent connection. On a link whose agent requires an email: no session_token is 401, an invalid one is 401 (no WWW-Authenticate), both before the execution is read and the same for every id; another visitor's turn and a turn with no verified visitor are 404; the visitor's own turn polls and streams, with the email compared trimmed and lower-cased. An open link's own turn polls and streams with no session. The row the real run_public_chat records reads for the session that started it. A stopped agent answers 503 only for a readable turn. A refused terminate never reaches the terminator, and an AST check pins that the three execution routes call _visitor_execution and nothing else in the router reads an execution. GET /api/public/sessions/{token}/{session_id} answers one 404 Session not found for a missing session, a session on another agent and another person's session (admin included); the owner's own session opens."
+    },
+    {
+      "file": "../src/frontend/tests/unit/publicChatExecutionSession.spec.js",
+      "feature": "abilityai/trinity-enterprise#1436",
+      "added": "2026-12-07",
+      "categories": [
+        "frontend",
+        "public-links",
+        "unit"
+      ],
+      "description": "abilityai/trinity-enterprise#1436: PublicChat.vue, mounted, with axios stubbed by URL and fetch stubbed for the stream. On an email link the status poll and the stream fetch carry the visitor's session as a URL-encoded session_token query parameter; an open link sends none. A 401 on the poll, or on the stream, mid-turn shows the verify card with the #3406 notice, clears the stored session, stops the poll (no status request is sent without a session) and leaves the sent words out of the input; the same on a link whose policy changed after the page loaded. Any other failed poll is retried and the reply still arrives; a stream refused for another reason leaves the turn on the poll."
     }
   ]
 }

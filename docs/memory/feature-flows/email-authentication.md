@@ -822,7 +822,7 @@ The `agent_sharing` / `access_request` sources remain on rows written before the
 
 | Provider | Config | Use Case |
 |----------|--------|----------|
-| `console` | Default | Development - prints to console/logs |
+| `console` | Default | Development - sends nothing; the mail body is logged only with `EMAIL_CONSOLE_LOG_BODY=true` |
 | `smtp` | SMTP_HOST, SMTP_USER, SMTP_PASSWORD | Standard email server |
 | `sendgrid` | SENDGRID_API_KEY | SendGrid API |
 | `resend` | RESEND_API_KEY | Resend API (recommended) |
@@ -1025,10 +1025,11 @@ All operations are logged to audit service:
 backend:
   environment:
     - EMAIL_AUTH_ENABLED=true
-    - EMAIL_PROVIDER=console  # Prints codes to logs
+    - EMAIL_PROVIDER=console  # Sends nothing
+    - EMAIL_CONSOLE_LOG_BODY=true  # Development only: prints the mail body to the backend log
 ```
 
-**Code appears in console:**
+**Code appears in console (only with `EMAIL_CONSOLE_LOG_BODY=true`):**
 ```
 [EMAIL to user@example.com] Subject: Your verification code
 Body: Your verification code is: 123456
@@ -1135,7 +1136,7 @@ curl -X PUT /api/settings/email_auth_enabled \
 - After 1-2 seconds, UI switches to Step 2 (code input)
 - Email sent message appears: "📧 We sent a 6-digit code to testuser@example.com"
 - Countdown timer starts: "Code expires in 10:00"
-- Backend logs show code (if EMAIL_PROVIDER=console)
+- Backend logs show the code (only with EMAIL_PROVIDER=console and `EMAIL_CONSOLE_LOG_BODY=true`)
 
 **Verify**:
 - Check browser console for `[GitPanel]` style logs
@@ -1307,7 +1308,7 @@ curl -X POST http://localhost:8000/api/auth/email/request \
 ```
 
 **Verify:**
-- Check backend logs (if EMAIL_PROVIDER=console)
+- Check backend logs (only with EMAIL_PROVIDER=console and `EMAIL_CONSOLE_LOG_BODY=true`)
 - Check email inbox (if using real email provider)
 - Code should be 6 digits: `123456`
 

@@ -144,7 +144,7 @@ from db.skill_gates import SkillGateOperations
 from db.seat_decisions import SeatDecisionOperations
 from db.seat_ask_class_state import SeatAskClassStateOperations
 from db.skill_sources import SkillSourcesOperations
-from db.public_chat import PublicChatOperations
+from db.public_chat import PublicChatOperations, SessionIdentifierInUseError
 from db.tags import TagOperations
 from db.system_views import SystemViewOperations
 from db.notifications import NotificationOperations
@@ -1233,8 +1233,11 @@ class DatabaseManager:
     def count_non_system_agents(self) -> int:
         return self._agent_ops.count_non_system_agents()
 
-    def delete_agent_ownership(self, agent_name: str):
-        return self._agent_ops.delete_agent_ownership(agent_name)
+    def delete_agent_ownership(self, agent_name: str, *, expected_id=None):
+        return self._agent_ops.delete_agent_ownership(agent_name, expected_id=expected_id)
+
+    def get_agent_row_id(self, agent_name: str):
+        return self._agent_ops.get_agent_row_id(agent_name)
 
     def deactivate_agent_mcp_keys(self, agent_name: str) -> int:
         """Deactivate an agent's agent/connector-scoped MCP keys (#1811)."""
@@ -1252,8 +1255,8 @@ class DatabaseManager:
         """ent#591: live agents another agent created (the bound's impact read)."""
         return self._agent_ops.list_agent_created_agent_names()
 
-    def purge_agent_ownership(self, agent_name: str):
-        return self._agent_ops.purge_agent_ownership(agent_name)
+    def purge_agent_ownership(self, agent_name: str, *, expected_id=None):
+        return self._agent_ops.purge_agent_ownership(agent_name, expected_id=expected_id)
 
     def find_soft_deleted_agents_past_retention(self, retention_days: int, limit: int = 5000):
         return self._agent_ops.find_soft_deleted_agents_past_retention(retention_days, limit)
@@ -1291,6 +1294,16 @@ class DatabaseManager:
 
     def get_volume_base_name(self, agent_name: str):
         return self._agent_ops.get_volume_base_name(agent_name)
+
+    # #4889: who holds a name, and moving a deleted agent off it.
+    def get_name_holder(self, agent_name: str):
+        return self._agent_ops.get_name_holder(agent_name)
+
+    def get_volume_base_holder(self, volume_base: str):
+        return self._agent_ops.get_volume_base_holder(volume_base)
+
+    def move_deleted_agent_to(self, agent_name: str, archive_name: str):
+        return self._agent_ops.move_deleted_agent_to(agent_name, archive_name)
 
     def set_volume_base_name(self, agent_name: str, volume_base: str):
         return self._agent_ops.set_volume_base_name(agent_name, volume_base)
@@ -1779,6 +1792,10 @@ class DatabaseManager:
         self, execution_id: str, reason: str = "cancelled", status: str = "cancelled"
     ) -> bool:
         return self._schedule_ops.cancel_queued_execution(execution_id, reason, status)
+
+    def cancel_pending_retry_execution(self, execution_id: str, reason: str = "cancelled") -> bool:
+        # trinity-enterprise#1480: a scheduled run waiting on its retry.
+        return self._schedule_ops.cancel_pending_retry_execution(execution_id, reason)
 
     def cancel_queued_for_agent(self, agent_name: str, reason: str = "agent_deleted") -> int:
         return self._schedule_ops.cancel_queued_for_agent(agent_name, reason)
@@ -2610,6 +2627,9 @@ class DatabaseManager:
         return self._skill_gate_request_ops.transition_gate_request(
             request_id, to_state, detail=detail)
 
+    def correct_gate_request_failure(self, request_id: str) -> bool:
+        return self._skill_gate_request_ops.correct_gate_request_failure(request_id)
+
     def mark_gate_request_notified(self, request_id: str) -> bool:
         return self._skill_gate_request_ops.mark_gate_request_notified(request_id)
 
@@ -2627,6 +2647,11 @@ class DatabaseManager:
 
     def list_gate_requests_dispatched_unrecorded(self, claimed_before: str, limit: int = 200):
         return self._skill_gate_request_ops.list_gate_requests_dispatched_unrecorded(claimed_before, limit)
+
+    def list_gate_requests_failed_now_succeeded(self, *, succeeded_after=None,
+                                                succeeded_before=None, limit: int = 200):
+        return self._skill_gate_request_ops.list_gate_requests_failed_now_succeeded(
+            succeeded_after=succeeded_after, succeeded_before=succeeded_before, limit=limit)
 
     def list_gate_requests_without_live_ask(self, created_before: str, limit: int = 200):
         return self._skill_gate_request_ops.list_gate_requests_without_live_ask(created_before, limit)
@@ -3284,11 +3309,16 @@ class DatabaseManager:
     # Public Chat Sessions (delegated to db/public_chat.py) - Phase 12.2.5
     # =========================================================================
 
-    def get_or_create_public_chat_session(self, link_id: str, session_identifier: str, identifier_type: str):
-        return self._public_chat_ops.get_or_create_session(link_id, session_identifier, identifier_type)
+    def get_or_create_public_chat_session(
+        self, link_id: str, session_identifier: str, identifier_type: str,
+        reclaim_identifier: bool = False,
+    ):
+        return self._public_chat_ops.get_or_create_session(
+            link_id, session_identifier, identifier_type, reclaim_identifier=reclaim_identifier
+        )
 
-    def get_public_chat_session_by_identifier(self, link_id: str, session_identifier: str):
-        return self._public_chat_ops.get_session_by_identifier(link_id, session_identifier)
+    def get_public_chat_session_by_identifier(self, link_id: str, session_identifier: str, identifier_type: str):
+        return self._public_chat_ops.get_session_by_identifier(link_id, session_identifier, identifier_type)
 
     def get_public_chat_session(self, session_id: str):
         return self._public_chat_ops.get_session(session_id)
@@ -4207,6 +4237,9 @@ class DatabaseManager:
 
     def list_agent_delegation_history(self, agent_name, limit=10):
         return self._nevermined_delegation_ops.list_delegation_history(agent_name, limit)
+
+    def agent_delegation_bound_elsewhere(self, delegation_id, agent_name):
+        return self._nevermined_delegation_ops.delegation_bound_elsewhere(delegation_id, agent_name)
 
     def insert_agent_delegation(self, agent_name, delegation_id, payment_method_id, provider,
                                 environment, api_key_injected, created_by):

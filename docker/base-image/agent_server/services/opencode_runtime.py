@@ -104,6 +104,7 @@ from ..utils.subprocess_pgroup import EXECUTION_TAG_NAME
 from ._runtime_config import (
     _DEFAULT_EXECUTION_TIMEOUT_SEC,
     _DEFAULT_MAX_TURNS_TASK,
+    TURN_LIMIT_REMEDY,
     _load_guardrails,
     map_disallowed_to_opencode,
     merged_disallowed_tools,
@@ -1757,9 +1758,8 @@ class OpenCodeRuntime(AgentRuntime):
                     status_code=422,
                     detail=(
                         f"Task exceeded turn limit: OpenCode reached max_turns="
-                        f"{max_turns} (step {state.step_count} started). Consider "
-                        "increasing max_turns_task in guardrails or breaking into "
-                        "smaller subtasks."
+                        f"{max_turns} (step {state.step_count} started). "
+                        f"{TURN_LIMIT_REMEDY}"  # trinity-enterprise#1512
                     ),
                 )
             except OpenCodeStallError:
