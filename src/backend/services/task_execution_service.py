@@ -2071,7 +2071,7 @@ class TaskExecutionService:
                 slot_held=slot_already_held,
             )
             if script_result is not None:
-                return script_result
+                return _with_switch(script_result, state)
 
             # ---- 2. Acquire capacity slot ------------------------------------
             slot_acquired, admission_denied = await self._admission_gate(
