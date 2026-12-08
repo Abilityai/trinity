@@ -203,6 +203,9 @@ def world(svc, monkeypatch):
     async def commit(container, call):
         return {"commit": "abc1234", "dirty": False}
     monkeypatch.setattr(svc, "_record_commit", commit)
+    # The agent's secret values are read by an exec of their own; that reader
+    # has its own test (test_1512_script_review_fixes.py, H5).
+    monkeypatch.setattr(svc, "_agent_secret_values", lambda api, container: [])
 
     async def started(agent, call, *, execution_id, record):
         w.log.append("audit_started")

@@ -444,9 +444,13 @@ class _Capped:
         self.buf = bytearray()
         self.total = 0
 
+    # Review H5: a little past the cap is kept so redaction runs on whole
+    # values BEFORE the cut — a key the cut would split is still matched.
+    LOOKAHEAD = 4096
+
     def add(self, chunk: bytes) -> None:
         self.total += len(chunk)
-        room = self.cap - len(self.buf)
+        room = self.cap + self.LOOKAHEAD - len(self.buf)
         if room > 0:
             self.buf += chunk[:room]
 
@@ -454,9 +458,12 @@ class _Capped:
     def cut(self) -> bool:
         return self.total > self.cap
 
-    def text(self) -> str:
+    def text(self, scrub=None) -> str:
         s = bytes(self.buf).decode("utf-8", errors="replace")
+        if scrub is not None:
+            s = scrub(s)  # redact first, then cut
         if self.cut:
+            s = s.encode("utf-8")[:self.cap].decode("utf-8", errors="ignore")
             s = (s if s.endswith("\n") or not s else s + "\n") + CUT_MARK.format(n=self.cap)
         return s
 
@@ -484,6 +491,62 @@ _READ_SLACK_S = 2
 _EOF = object()
 
 
+_SECRET_NAME_RE = re.compile(
+    r"(^|_)(API_?KEY|KEY|TOKEN|SECRET|PASSWORD|PASSWD|PAT|CREDENTIALS?|AUTH)(_|$)", re.I)
+_MIN_SECRET_LEN = 8
+_ENV_FILE = "/home/developer/.env"
+
+
+def _agent_secret_values(api, container) -> list:
+    """The agent's own credential values (review H5), as the agent server's
+    sanitizer holds them for a model run: every value in the agent's `.env`
+    (the credential file) and each container env value under a
+    credential-shaped name, at least 8 characters. Best effort: an unreadable
+    source adds nothing (the shape pass still runs)."""
+    values = set()
+    try:
+        for item in (container.attrs.get("Config") or {}).get("Env") or []:
+            name, _, value = str(item).partition("=")
+            if len(value) >= _MIN_SECRET_LEN and _SECRET_NAME_RE.search(name):
+                values.add(value)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        eid = api.exec_create(container.id, ["cat", "--", _ENV_FILE], stdout=True, stderr=False,
+                              stdin=False, tty=False, user="developer")["Id"]
+        raw = api.exec_start(eid, stream=False, demux=False) or b""
+        if isinstance(raw, tuple):
+            raw = raw[0] or b""
+        for line in raw.decode("utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            value = line.partition("=")[2].strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+                value = value[1:-1]
+            if len(value) >= _MIN_SECRET_LEN:
+                values.add(value)
+    except Exception:  # noqa: BLE001
+        pass
+    return sorted(values)
+
+
+def _scrubber(values: list):
+    """By value (raw, JSON-escaped, base64 renditions; plus values staged
+    platform-wide), then by shape."""
+    from services.runtime_secret_scrub import get_staged_values, scrub_text
+    from utils.credential_sanitizer import sanitize_text
+    try:
+        staged = list(get_staged_values())
+    except Exception:  # noqa: BLE001
+        staged = []
+    every = list(values) + staged
+
+    def scrub(text: str) -> str:
+        return sanitize_text(scrub_text(every, text)) if text else text
+    return scrub
+
+
 def _exec_ended(api, exec_id) -> bool:
     try:
         return api.exec_inspect(exec_id).get("Running") is False
@@ -498,6 +561,7 @@ def _exec_blocking(container_name: str, argv: list, env: dict, cap: int) -> RunO
         raise RuntimeError("Docker client not available")
     container = client.containers.get(container_name)
     api = client.api
+    scrub = _scrubber(_agent_secret_values(api, container))
     started = time.monotonic()
     exec_id = api.exec_create(container.id, argv, stdout=True, stderr=True, stdin=False,
                               tty=False, user="developer", environment=env,
@@ -547,7 +611,8 @@ def _exec_blocking(container_name: str, argv: list, env: dict, cap: int) -> RunO
     elapsed = time.monotonic() - started
     timed_out = (code in (_EXIT_TIMEOUT, _EXIT_KILLED) and elapsed >= cap) or (
         held_open and code is None)
-    return RunOutput(code, out.text(), err.text(), out.cut, err.cut, timed_out, held_open)
+    return RunOutput(code, out.text(scrub), err.text(scrub), out.cut, err.cut, timed_out,
+                     held_open)
 
 
 def _exec_owned(container_name: str, argv: list, env: dict, cap: int) -> RunOutput:

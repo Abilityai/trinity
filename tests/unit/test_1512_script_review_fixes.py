@@ -279,3 +279,46 @@ class TestH4FinishRowOnEveryPath:
                             lambda eid: type("R", (), {"status": "cancelled"})(), raising=False)
         _run(svc, _call(svc, _script(tmp_path, "true\n")))
         assert finished == [(EID, "cancelled", None)]
+
+
+class TestH5RedactionByValue:
+    def test_a_secret_with_no_shape_is_redacted_by_value(self, svc, world, tmp_path, monkeypatch):
+        """The agent's own credential value, printed bare: gone from the
+        response and from a failed run's error."""
+        secret = "plainvalue-9f3c2a71q"
+        monkeypatch.setattr(svc, "_agent_secret_values", lambda api, container: [secret],
+                            raising=False)
+        _run(svc, _call(svc, _script(tmp_path, f"echo '{secret}'\n")))
+        (env, _a, _r), = world.envelopes
+        assert secret not in env.response
+        world.envelopes.clear()
+        world.claimed.clear()
+        _run(svc, _call(svc, _script(tmp_path, f"echo 'x {secret}' >&2; exit 3\n", "f.sh")))
+        (env, _a, _r), = world.envelopes
+        assert secret not in env.error
+
+    def test_a_secret_split_by_the_cut_keeps_no_head(self, svc, world, tmp_path, monkeypatch):
+        secret = "sk-ant-api03-" + "A1b2C3d4" * 12
+        monkeypatch.setattr(svc, "STDOUT_CAP", 120)
+        monkeypatch.setattr(svc, "_agent_secret_values", lambda api, container: [],
+                            raising=False)
+        # The cut lands inside the key: 100 bytes of padding, then the key.
+        _run(svc, _call(svc, _script(tmp_path, f"printf '%0100d' 0; echo '{secret}'\n")))
+        (env, _a, _r), = world.envelopes
+        assert secret[:20] not in env.response
+        assert "[output cut at 120 bytes]" in env.response
+
+    def test_the_reader_takes_the_agent_env_file_and_secret_named_env(self, svc):
+        class _Api:
+            def exec_create(self, cid, cmd, **kw):
+                assert cmd[-1] == "/home/developer/.env" and kw.get("user") == "developer"
+                return {"Id": "e"}
+
+            def exec_start(self, exec_id, stream=False, demux=False):
+                return b"# c\nDB_URL='postgres://u:longpassword1@h/db'\nSHORT=abc\nPLAIN=opaquevalue77\n"
+
+        container = type("C", (), {"id": "cid", "attrs": {"Config": {"Env": [
+            "MY_API_TOKEN=tok-value-123456", "PATH=/usr/bin:/bin:/usr/local/bin", "HOME=/home/developer"]}}})()
+        values = set(svc._agent_secret_values(_Api(), container))
+        assert {"postgres://u:longpassword1@h/db", "opaquevalue77", "tok-value-123456"} <= values
+        assert "abc" not in values and "/usr/bin:/bin:/usr/local/bin" not in values
