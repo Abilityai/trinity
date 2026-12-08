@@ -36,7 +36,7 @@ from __future__ import annotations
 import logging
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional, Protocol, Tuple
+from typing import Any, Callable, Dict, Optional, Protocol, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -113,6 +113,49 @@ def clear_attributor() -> None:
     """Drop the attributor — used by tests to restore the OSS no-op path."""
     global _attributor
     _attributor = None
+
+
+# --- the run-context recorder (a sibling slot, not a second attributor) ------
+#
+# An edition module that runs work as a sequence of dispatched executions may
+# need every execution created inside that work tagged at creation, the same
+# moment and the same call sites as the attributor above. It is a separate
+# slot so the attributor's contract (check refuses, annotate names a field)
+# is untouched: the recorder only records. It is called from ``record_row``
+# whether or not an attributor is registered, so the census guard over
+# ``record_row`` covers it too. Inert in an OSS build (nothing registered);
+# fail-open like ``record`` (a raise is logged, the dispatch goes on).
+
+RunContextRecorder = Callable[[ExecutionCreated], None]
+
+_run_context_recorder: Optional[RunContextRecorder] = None
+
+
+def register_run_context_recorder(recorder: RunContextRecorder) -> None:
+    """Register the edition's run-context recorder. The last registration wins."""
+    global _run_context_recorder
+    _run_context_recorder = recorder
+    logger.info("[execution_attribution] run-context recorder registered")
+
+
+def clear_run_context_recorder() -> None:
+    """Drop the recorder — used by tests to restore the OSS no-op path."""
+    global _run_context_recorder
+    _run_context_recorder = None
+
+
+def _record_run_context(row: Any, principal: Any) -> None:
+    recorder = _run_context_recorder
+    if recorder is None or row is None:
+        return
+    created = created_from_row(row, principal=principal)
+    if created is None:
+        return
+    try:
+        recorder(created)
+    except Exception:  # noqa: BLE001 — fail open, never fail the dispatch
+        logger.warning("[execution_attribution] run-context record failed for execution %s",
+                       created.execution_id, exc_info=True)
 
 
 def is_available() -> bool:
@@ -204,7 +247,11 @@ def record_row(row: Any, *, principal: Any = None,
     it was, and ``FAILED`` when it should have been and was not: the write
     raised, or a request that named a project (and so passed :func:`check`) was
     not recorded. A caller that asked explicitly reports that, never a success.
+
+    The run-context recorder (a sibling slot) is offered the row first,
+    independently of the attributor.
     """
+    _record_run_context(row, principal)
     if _attributor is None:
         return None
     status = _record(row, principal=principal, requested_project_id=requested_project_id,

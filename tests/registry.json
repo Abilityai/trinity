@@ -10888,6 +10888,17 @@
         "unit"
       ],
       "description": "abilityai/trinity-enterprise#1436: PublicChat.vue, mounted, with axios stubbed by URL and fetch stubbed for the stream. On an email link the status poll and the stream fetch carry the visitor's session as a URL-encoded session_token query parameter; an open link sends none. A 401 on the poll, or on the stream, mid-turn shows the verify card with the #3406 notice, clears the stored session, stops the poll (no status request is sent without a session) and leaves the sent words out of the input; the same on a link whose policy changed after the page loaded. Any other failed poll is retried and the reply still arrives; a stream refused for another reason leaves the turn on the poll."
+    },
+    {
+      "file": "unit/test_ent1550_run_seams.py",
+      "feature": "abilityai/trinity-enterprise#1550",
+      "added": "2026-12-08",
+      "categories": [
+        "backend",
+        "execution",
+        "unit"
+      ],
+      "description": "abilityai/trinity-enterprise#1550: three edition slots, inert in an OSS build. Run-context admission inside the shared inter-agent depth guard: no admitter admits as before, a refusal raises DelegationRefused (named 403 through the registered handler, AST-pinned in main.py) before any row, a provider fault refuses, a person is never asked. Run-context recorder beside the attributor in record_row: offered every created row with or without an attributor, fail-open. Terminal listeners in emit_task_terminal_event: hear every terminal with no subscription, sync or async, a failing one does not stop the next."
     }
   ]
 }

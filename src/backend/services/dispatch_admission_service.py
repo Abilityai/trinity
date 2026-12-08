@@ -26,7 +26,7 @@ so the three paths cannot drift. It runs ahead of every claim, slot and row.
 """
 import logging
 import uuid as _uuid
-from typing import Optional
+from typing import Callable, Optional, Tuple
 
 from models import User, ChatMessageRequest, ExecutionSource
 from database import db
@@ -50,7 +50,9 @@ from services.settings_service import settings_service
 from services.chat_signals import (
     ChatAdmission,
     ChatAdmissionReplay,
+    DelegationRefused,
     INTER_AGENT_DEPTH_EXCEEDED,
+    RUN_CONTEXT_CHECK_FAILED,
     InterAgentDepthExceeded,
     chat_trigger,
 )
@@ -178,6 +180,64 @@ def _exhausted_by(caller: Optional[str], from_rows: int, claimed: Optional[int])
     }
 
 
+# ---------------------------------------------------------------------------
+# Run-context admission (an edition slot; inert in an OSS build)
+# ---------------------------------------------------------------------------
+#
+# An edition module that runs a declared sequence of dispatched executions may
+# refuse an agent-to-agent call made from inside that work (for example, a
+# target the work did not declare). The slot sits in the one guard every
+# agent-to-agent path already passes (``enforce_inter_agent_depth``: /chat,
+# /task, fan-out, sessions, loops, event emits), ahead of any claim, slot or
+# row. Contract for the provider: answer ``None`` quickly when the caller's
+# turn is not inside such work, and handle its own faults there (an ordinary
+# call must never break). A provider that RAISES is treated as a refusal: the
+# seam fails closed, because the provider exists to keep a door shut.
+
+RunContextAdmitter = Callable[..., Optional[Tuple[str, str]]]
+
+_run_context_admitter: Optional[RunContextAdmitter] = None
+
+
+def register_run_context_admitter(admitter: RunContextAdmitter) -> None:
+    """Register the edition's admitter:
+    ``admitter(caller_agent=, acting_execution_id=, target=) -> (code, message) | None``.
+    The last registration wins."""
+    global _run_context_admitter
+    _run_context_admitter = admitter
+    logger.info("[dispatch_admission] run-context admitter registered")
+
+
+def clear_run_context_admitter() -> None:
+    """Drop the admitter — used by tests to restore the OSS no-op path."""
+    global _run_context_admitter
+    _run_context_admitter = None
+
+
+def admit_run_context(*, current_user, target: str, caller: Optional[str]) -> None:
+    """Refuse an agent-to-agent call the registered admitter refuses.
+
+    No admitter, or no calling agent → nothing to check. Raises
+    ``DelegationRefused`` (a named 403) on a refusal or a provider fault.
+    """
+    admitter = _run_context_admitter
+    if admitter is None or not caller:
+        return
+    acting = getattr(current_user, "_acting_execution_id", None)
+    try:
+        refusal = admitter(caller_agent=caller, acting_execution_id=acting, target=target)
+    except Exception:  # noqa: BLE001 — fail closed: the slot exists to keep a door shut
+        logger.exception("[dispatch_admission] run-context admitter failed; refusing %s -> %s",
+                         caller, target)
+        refusal = (RUN_CONTEXT_CHECK_FAILED,
+                   "This call could not be checked against the work it was made from; "
+                   "it was not dispatched.")
+    if refusal:
+        code, message = refusal
+        logger.warning("[dispatch_admission] refused %s -> %s: %s", caller, target, code)
+        raise DelegationRefused(caller, target, code, message)
+
+
 async def enforce_inter_agent_depth(
     *, current_user, target: str, endpoint: str, x_via_mcp: Optional[str]
 ) -> Optional[int]:
@@ -203,6 +263,7 @@ async def enforce_inter_agent_depth(
         claimed = None
     if caller is None and claimed is None:
         return None
+    admit_run_context(current_user=current_user, target=target, caller=caller)
     max_depth = _max_chain_depth()
     from_rows = 1 + db.get_max_running_chain_depth(caller) if caller else 0
     depth = from_rows

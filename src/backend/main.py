@@ -1370,6 +1370,12 @@ from error_handlers import inter_agent_depth_exceeded as _inter_agent_depth_exce
 
 app.add_exception_handler(_InterAgentDepthExceeded, _inter_agent_depth_exceeded)
 
+# An agent-to-agent call refused by the run-context admission slot gets the same
+# named 403 shape (the slot is inert unless an edition module registers it).
+from services.chat_signals import DelegationRefused as _DelegationRefused
+
+app.add_exception_handler(_DelegationRefused, _inter_agent_depth_exceeded)
+
 # trinity-enterprise#751: a request naming a gated skill is not dispatched — 202
 # pending_approval, or a named refusal — wherever in the stack the gate fired.
 from services.skill_gate_errors import SkillGateError as _SkillGateError
