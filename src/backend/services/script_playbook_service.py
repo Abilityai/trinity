@@ -1122,6 +1122,14 @@ async def _settle(agent_name: str, envelope, record: dict, *, activity_id: Optio
             await audit_finished(agent_name, call, execution_id=eid, record=record,
                                  status=_stood_status(eid, envelope.status),
                                  reason="terminal_write_failed")
+            # Review R4: the record says its finish row is written, so
+            # restart recovery (which wins the status write on this row
+            # later) does not write a second one. Best effort.
+            record["finished"] = "terminal_write_failed"
+            try:
+                db.set_execution_script_run(eid, record)
+            except Exception as e2:  # noqa: BLE001
+                logger.warning("[script-playbook] finish mark for %s failed: %s", eid, e2)
         raise
     if call is not None:
         await audit_finished(agent_name, call, execution_id=eid, record=record,
@@ -1155,6 +1163,9 @@ async def audit_external_terminal(agent_name: str, execution_id: str, *, status:
         if not isinstance(record, dict) or not record:
             return
         if record.get("terminal") and not after_restart:
+            return
+        # Review R4: the runner already wrote this run's finish row.
+        if record.get("finished"):
             return
         await audit_finished(agent_name, ScriptCall(
             name=str(record.get("playbook") or ""), script=str(record.get("script") or ""),
@@ -1225,7 +1236,7 @@ async def _signal(container: str, script: str, execution_id: str) -> int:
         return 0
 
 
-async def cancel(agent_name: str, execution_id: str) -> int:
+async def cancel(agent_name: str, execution_id: str, *, grace: bool = True) -> int:
     """End a running script run's processes in the container. The run's own
     coroutine then writes CANCELLED through `apply_result` (it sees the flag
     in this worker; another worker's run reads as a failed exit and the
@@ -1243,7 +1254,8 @@ async def cancel(agent_name: str, execution_id: str) -> int:
     # F2: a script that traps TERM gets KILL after the grace. Review S5: the
     # KILL sweep runs even when the first found nothing — an exec created in
     # the meantime is ended too.
-    await asyncio.sleep(KILL_GRACE_S)
+    if grace:
+        await asyncio.sleep(KILL_GRACE_S)
     await _signal(container, _KILL_SCRIPT, execution_id)
     return n
 
@@ -1260,7 +1272,15 @@ async def terminate(agent_name: str, execution_id: str) -> bool:
 
     if not isinstance(execution_id, str) or not _EID_RE.match(execution_id):
         return False
-    await cancel(agent_name, execution_id)
+    try:
+        record = dict(db.get_execution_script_run(execution_id) or {})
+    except Exception:  # noqa: BLE001
+        record = {}
+    # Review R4: a record that already names its terminal, with no run
+    # registered in this worker, is a finished run — no TERM grace to wait.
+    with _cancel_events_lock:
+        here = execution_id in _cancel_events
+    await cancel(agent_name, execution_id, grace=here or not record.get("terminal"))
     try:
         record = dict(db.get_execution_script_run(execution_id) or {})
     except Exception:  # noqa: BLE001

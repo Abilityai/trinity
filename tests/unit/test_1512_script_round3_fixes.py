@@ -122,3 +122,52 @@ class TestR3CutMarkStatesBytesReturned:
         # The output bytes kept; the line break before the mark is the mark's.
         assert int(m.group(1)) in (len(body.encode("utf-8")), len(body.encode("utf-8")) - 1)
         assert int(m.group(1)) < cap
+
+
+class TestR4OneFinishRow:
+    def test_a_failed_terminal_write_marks_its_finish_row_on_the_record(
+            self, svc, world, tmp_path, monkeypatch):
+        from test_1512_script_review_fixes import _recording_finish
+        world.apply_raises = RuntimeError("db down")
+        finished = _recording_finish(svc, monkeypatch)
+        with pytest.raises(RuntimeError):
+            _run(svc, _call(svc, _script(tmp_path, "true\n")))
+        assert [r for _e, _s, r in finished] == ["terminal_write_failed"]
+        last = [rec for e, rec in world.script_runs if e == EID][-1]
+        assert last.get("finished") == "terminal_write_failed"
+
+    def test_restart_recovery_writes_no_second_finish_row(self, svc, monkeypatch):
+        """The run's terminal write raised and its finish row
+        (`terminal_write_failed`) was written; the row stayed non-terminal, so
+        restart recovery wins the status write — and writes no second row."""
+        from test_1512_script_security_fixes import TestS6bRestartAfterClaim
+        finished = TestS6bRestartAfterClaim()._recover(svc, monkeypatch, {
+            "playbook": "nightly", "script": "run.sh", "terminal": "success",
+            "finished": "terminal_write_failed"})
+        assert finished == []
+
+
+class TestR4TerminateAFinishedRun:
+    def test_ending_a_finished_run_answers_at_once(self, svc, monkeypatch):
+        """The record already names a terminal and no run is registered in
+        this worker: no grace."""
+        import asyncio
+        from database import db
+        monkeypatch.setattr(svc, "KILL_GRACE_S", 5)
+        sent = []
+
+        async def sweep(container, script, *params):
+            sent.append(script)
+            return {"exit_code": 0, "output": "0"}
+        monkeypatch.setattr(svc, "_exec", sweep)
+        monkeypatch.setattr(db, "get_execution_script_run", lambda eid: {
+            "playbook": "nightly", "script": "run.sh", "terminal": "success"}, raising=False)
+        monkeypatch.setattr(db, "set_execution_script_run", lambda *a, **k: False, raising=False)
+        monkeypatch.setattr(svc, "_standing_result", lambda eid, env: None)
+        t0 = time.monotonic()
+        try:
+            assert asyncio.run(svc.terminate(AGENT, EID)) is False
+        finally:
+            svc._cancelled.discard(EID)
+        assert time.monotonic() - t0 < 2
+        assert svc._KILL_SCRIPT in sent, "the sweeps still run"
