@@ -897,10 +897,13 @@ async def run(agent_name: str, call: ScriptCall, *, execution_id: str,
                                          reason="cancelled_before_exec")
             return result
         if output.exit_code == _EXIT_CHANGED and nonce in (output.stderr or ""):
-            # The file is not the one resolved: nothing was run.
+            # The file is not the one resolved: nothing was run. Review S6a:
+            # the run has a coherent trail — started, refused AND finished —
+            # and the record keeps the start's sha256 and commit.
+            record.update({"exit_code": _EXIT_CHANGED, "timed_out": False, "truncated": False})
             return await fail_refused(agent_name, call.name, ScriptPlaybookRefusal(
                 "script_changed", call.script), execution_id=execution_id,
-                activity_id=activity_id)
+                activity_id=activity_id, record=record, call=call)
         status, response, error, error_code = _terminal_text(output, cap)
         if execution_id in _cancelled:
             status, response, error, error_code = (
@@ -1047,7 +1050,8 @@ def _standing_result(eid: str, envelope):
 
 async def fail_refused(agent_name: str, playbook: str, refusal: "ScriptPlaybookRefusal", *,
                        execution_id: Optional[str], activity_id: Optional[str] = None,
-                       capacity_refusal: bool = False):
+                       capacity_refusal: bool = False, record: Optional[dict] = None,
+                       call: Optional["ScriptCall"] = None):
     """Write a named refusal as the row's FAILED terminal, through
     `apply_result` (no other terminal writer), and audit it. Nothing was run.
     The reason is the first word of `error` and is kept on `script_run`."""
@@ -1063,9 +1067,12 @@ async def fail_refused(agent_name: str, playbook: str, refusal: "ScriptPlaybookR
         result = await get_task_execution_service().apply_result(
             agent_name, envelope, activity_id=activity_id, release_slot=False)
     else:
+        # With `call` (a run that had started): the finish row too, and the
+        # start record's fields kept (review S6a).
         result, won = await _settle(agent_name, envelope,
-                                    {"playbook": playbook, "refused": refusal.reason},
-                                    activity_id=activity_id)
+                                    dict(record or {}, playbook=playbook, refused=refusal.reason),
+                                    activity_id=activity_id, call=call,
+                                    reason=refusal.reason if call is not None else None)
         if not won:
             return result
     await audit_refused(agent_name, playbook, refusal, execution_id=execution_id)

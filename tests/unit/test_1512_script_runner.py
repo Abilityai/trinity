@@ -734,7 +734,8 @@ class TestScriptChanged:
         assert env.status == "failed"
         assert env.error.startswith("script_changed")
         assert world.refused_audits == [(EID, "script_changed")]
-        assert world.finished_audits == []
+        # Review S6a: a started run closes with a finish row too.
+        assert world.finished_audits == [(EID, "failed")]
         assert world.released == [(AGENT, EID)]
 
     def test_a_call_without_a_recorded_hash_never_runs(self, svc, world, tmp_path):

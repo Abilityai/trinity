@@ -199,3 +199,23 @@ class TestS2SplitValueUnderTheCut:
         assert "[output cut at" in env.response
         for k in (40, 200, 1000):
             assert secret[:k] not in env.response, f"{k} chars of the value came back"
+
+
+class TestS6aScriptChangedTrail:
+    def test_a_changed_script_has_started_refused_and_finished_rows(
+            self, svc, world, tmp_path, monkeypatch):
+        rows = _finish_reasons(svc, world, monkeypatch)
+        path = _script(tmp_path, "true\n")
+        call = _call(svc, path)
+        with open(path, "a") as f:
+            f.write("echo changed\n")
+        _run(svc, call)
+        assert world.started_audits == [EID]
+        assert world.refused_audits == [(EID, "script_changed")]
+        assert [(r["status"], r["reason"]) for r in rows] == [("failed", "script_changed")]
+        assert rows[0]["record"]["exit_code"] == 87
+        claimed = [rec for e, rec in world.script_runs if e == EID and rec.get("terminal")]
+        assert claimed, "the terminal was claimed"
+        last = claimed[-1]
+        assert last["sha256"] == call.sha256 and last["commit"] == "abc1234"
+        assert last["refused"] == "script_changed"
