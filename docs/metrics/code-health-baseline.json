@@ -1,18 +1,18 @@
 {
   "last_run": "2026-12-08",
-  "commit_sha": "ff0c0c00a",
+  "commit_sha": "62df93643",
   "hotspot_top3": [
-    {
-      "file": "src/backend/services/system_service.py",
-      "churn": 28,
-      "complexity": 721,
-      "score": 20188
-    },
     {
       "file": "src/backend/client_portal/service.py",
       "churn": 70,
-      "complexity": 288,
-      "score": 20160
+      "complexity": 302,
+      "score": 21140
+    },
+    {
+      "file": "src/backend/services/system_service.py",
+      "churn": 28,
+      "complexity": 735,
+      "score": 20580
     },
     {
       "file": "src/backend/services/task_execution_service.py",
@@ -22,21 +22,21 @@
     }
   ],
   "hotspot_scores": {
-    "src/backend/services/system_service.py": 20188,
-    "src/backend/client_portal/service.py": 20160,
+    "src/backend/client_portal/service.py": 21140,
+    "src/backend/services/system_service.py": 20580,
     "src/backend/services/task_execution_service.py": 16653,
     "src/backend/services/chat_execution_service.py": 15756,
     "src/backend/services/agent_service/crud.py": 15423,
-    "src/backend/services/ask_service.py": 12710,
+    "src/backend/services/ask_service.py": 12915,
     "src/backend/services/skill_gate_service.py": 11172,
     "src/backend/shared_sessions/service.py": 9568,
     "src/backend/dependencies.py": 8520,
-    "src/backend/client_portal/asks/service.py": 6984,
-    "src/backend/db/operator_queue.py": 6384,
-    "src/backend/services/agent_service/lifecycle.py": 5568,
+    "src/backend/client_portal/asks/service.py": 7128,
+    "src/backend/db/operator_queue.py": 6460,
+    "src/backend/services/agent_service/lifecycle.py": 5664,
     "src/backend/routers/agents.py": 4290,
     "src/backend/services/platform_prompt_service.py": 3900,
-    "src/backend/main.py": 3190,
+    "src/backend/main.py": 3410,
     "src/backend/routers/chat.py": 2574,
     "src/backend/database.py": 1677,
     "src/backend/db/schedules/executions.py": 1672,
@@ -46,8 +46,8 @@
     "src/backend/db_models.py": 748,
     "src/backend/client_portal/router.py": 480,
     "src/backend/models.py": 145,
-    "src/backend/db/tables.py": 66,
     "src/backend/db/schema.py": 66,
+    "src/backend/db/tables.py": 66,
     "src/backend/client_portal/models.py": 38,
     "src/backend/routers/agent_files.py": 31,
     "src/backend/services/operator_queue_service.py": 30,
@@ -55,6 +55,6 @@
   },
   "size_violations_count": 308,
   "stale_todo_count": 10,
-  "high_coupling_count": 20,
+  "high_coupling_count": 25,
   "circular_import_count": 0
 }
