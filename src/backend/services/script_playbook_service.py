@@ -624,19 +624,27 @@ def _exec_blocking(container_name: str, argv: list, env: dict, cap: int) -> RunO
     deadline = started + cap + KILL_GRACE_S + _READ_SLACK_S
     ended_at = None
     held_open = False
+    last_look = 0.0
     while True:
         try:
             item = chunks.get(timeout=_READ_POLL_S)
         except queue.Empty:
-            now = time.monotonic()
-            if now >= deadline:
-                held_open = True
-                break
-            if ended_at is None and _exec_ended(api, exec_id):
+            item = None
+        # Review S1: the clock and the "exec ended" test run on EVERY pass,
+        # not only when the queue runs empty — a left-behind child that
+        # writes more often than the poll would otherwise hold this thread.
+        now = time.monotonic()
+        if now >= deadline:
+            held_open = True
+            break
+        if ended_at is None and now - last_look >= _READ_POLL_S:
+            last_look = now
+            if _exec_ended(api, exec_id):
                 ended_at = now
-            if ended_at is not None and now - ended_at >= _DRAIN_S:
-                held_open = True
-                break
+        if ended_at is not None and now - ended_at >= _DRAIN_S:
+            held_open = True
+            break
+        if item is None:
             continue
         if item is _EOF:
             break
@@ -815,7 +823,9 @@ async def run(agent_name: str, call: ScriptCall, *, execution_id: str,
                     future,
                     timeout=cap + KILL_GRACE_S + _OUTER_SLACK_S)
             except asyncio.TimeoutError:
-                output = RunOutput(_EXIT_TIMEOUT, "", "", False, False, True)
+                # The in-container bound failed and the runner thread is
+                # still reading: KILL the run's processes (review S1).
+                output = RunOutput(_EXIT_TIMEOUT, "", "", False, False, True, held_open=True)
             except Exception as e:  # noqa: BLE001 — exec could not run
                 logger.warning("[script-playbook] %s: exec failed: %s", container, e)
                 output = RunOutput(None, "", f"the script could not be started: {type(e).__name__}",

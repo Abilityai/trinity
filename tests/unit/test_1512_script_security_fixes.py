@@ -1,0 +1,111 @@
+"""Security-pass fixes for script playbooks (#1512): S1–S6 and the runner pool.
+
+Each test reproduces the reviewer's probe on the fake world of
+`test_1512_script_runner.py` (a fake Docker low-level API that runs the exec
+argv on this host, or a scripted stream where the probe needs one).
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+import threading
+import time
+
+import pytest
+
+os.environ.setdefault("REDIS_URL", "redis://u:p@127.0.0.1:1/0")
+os.environ.setdefault("SECRET_KEY", "test-secret")
+sys.path.insert(0, os.path.dirname(__file__))
+
+from test_1512_script_runner import (  # noqa: E402,F401 — shared fake world
+    AGENT, EID, _call, _run, _script, svc, world,
+)
+
+pytestmark = pytest.mark.unit
+
+
+def _install_api(monkeypatch, api):
+    from services import docker_service
+    client = type("Cl", (), {"api": api, "containers": type(
+        "Cs", (), {"get": staticmethod(lambda n: type("C", (), {"id": "cid", "attrs": {}})())})()})()
+    monkeypatch.setattr(docker_service, "docker_client", client)
+
+
+class _WritingHolderApi:
+    """The script ended, but a child it left behind writes every 50 ms: the
+    stream never runs empty and never ends until the child is killed."""
+
+    def __init__(self):
+        self.release = threading.Event()
+        self.created = 0
+
+    def exec_create(self, cid, cmd, **kw):
+        self.created += 1
+        return {"Id": "writer"}
+
+    def exec_start(self, exec_id, stream, demux):
+        t0 = time.monotonic()
+        while not self.release.is_set() and time.monotonic() - t0 < 30:
+            yield b"y\n", None
+            time.sleep(0.05)
+
+    def exec_inspect(self, exec_id):
+        return {"Running": False, "ExitCode": 0}
+
+
+class TestS1WritingHolder:
+    def test_a_child_that_keeps_writing_cannot_hold_the_runner(self, svc, world, tmp_path, monkeypatch):
+        monkeypatch.setattr(svc, "KILL_GRACE_S", 0)
+        monkeypatch.setattr(svc, "_READ_SLACK_S", 0)
+        api = _WritingHolderApi()
+        _install_api(monkeypatch, api)
+        swept = []
+
+        async def sweep(container, script, *params):
+            swept.append(script)
+            if script == svc._KILL_SCRIPT:
+                api.release.set()
+            return {"exit_code": 0, "output": "1"}
+        monkeypatch.setattr(svc, "_exec", sweep)
+        t0 = time.monotonic()
+        try:
+            _run(svc, _call(svc, _script(tmp_path, "true\n")), timeout_seconds=1)
+        finally:
+            api.release.set()
+        assert time.monotonic() - t0 < 6
+        assert svc._KILL_SCRIPT in swept, "the writing child is killed"
+        # The runner thread let go: its permit is back.
+        got, deadline = False, time.monotonic() + 3
+        while not got and time.monotonic() < deadline:
+            got = svc._run_workers.acquire(blocking=False)
+            time.sleep(0 if got else 0.05)
+        assert got, "the runner's permit was not returned"
+        svc._run_workers.release()
+
+    def test_the_outer_timeout_also_runs_the_kill_sweep(self, svc, world, tmp_path, monkeypatch):
+        """The outer await gives up first (in-container bound failed): the
+        KILL sweep still runs."""
+        monkeypatch.setattr(svc, "_OUTER_SLACK_S", 0)
+        monkeypatch.setattr(svc, "KILL_GRACE_S", 0)
+        release = threading.Event()
+
+        def stuck(container_name, argv, env, cap, *a, **kw):
+            try:
+                release.wait(10)
+                return svc.RunOutput(0, "", "", False, False, False)
+            finally:
+                svc._run_workers.release()
+        monkeypatch.setattr(svc, "_exec_owned", stuck)
+        swept = []
+
+        async def sweep(container, script, *params):
+            swept.append(script)
+            release.set()
+            return {"exit_code": 0, "output": "1"}
+        monkeypatch.setattr(svc, "_exec", sweep)
+        try:
+            _run(svc, _call(svc, _script(tmp_path, "true\n")), timeout_seconds=1)
+        finally:
+            release.set()
+        assert svc._KILL_SCRIPT in swept
