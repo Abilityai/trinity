@@ -230,6 +230,10 @@
 
           <!-- Funded: Nevermined's live numbers, never a local estimate. Revoke only — no replace. -->
           <div v-else class="space-y-4 text-sm" data-testid="nvm-spending-funded">
+            <p v-if="view.restricted" class="text-gray-600 dark:text-gray-300" data-testid="nvm-spending-restricted">
+              {{ COPY.fundedRestricted }}
+            </p>
+            <template v-else>
             <p v-if="view.state === 'funded_unavailable'" class="text-gray-600 dark:text-gray-300">
               {{ COPY.unavailable }}
             </p>
@@ -271,6 +275,7 @@
                 {{ COPY.transactionsLink }} ↗
               </a>
             </div>
+            </template>
 
             <BaseButton
               v-if="view.canRevoke"
@@ -872,7 +877,7 @@ async function onFormSuccess(name, mine, result, h) {
   await bind(name, record)
 }
 
-async function bind(name, record) {
+async function bind(name, record, renewed = false) {
   phase.value = 'binding'
   enrollError.value = null
   const body = { delegationId: record.delegationId, provider: record.provider || 'stripe' }
@@ -900,6 +905,15 @@ async function bind(name, record) {
     const code = apiErrorCode(err)
     const action = recoveryFor(code, err?.response?.status, 'bind')
     const message = apiErrorMessage(err, COPY.embedUnknown)
+    if (action === 'renew_enrollment' && !renewed) {
+      // The mandate exists at Nevermined; only Trinity's record of the card
+      // step is gone. Ask for a new one (once), then bind the same ids.
+      try {
+        await api.post(`/api/nevermined/agents/${name}/widget-session`)
+      } catch { /* the retry below reports what is wrong */ }
+      if (name !== props.agentName) return
+      return bind(name, record, true)
+    }
     if (action === 'reread') {
       if (code === 'delegation_active') toast(COPY.alreadyFunded, 'info')
       load()
@@ -918,7 +932,7 @@ async function bind(name, record) {
     enrollError.value = {
       message,
       detail,
-      retryLabel: action === 'retry_bind' ? ACTIONS.retryBind : '',
+      retryLabel: action === 'retry_bind' || action === 'renew_enrollment' ? ACTIONS.retryBind : '',
       action,
     }
     // 429 / 503: Retry bind waits out Retry-After; 409s stay retryable at once.
@@ -942,7 +956,7 @@ function discardPending() {
 
 function onEnrollRetry() {
   const action = enrollError.value?.action
-  if (action === 'retry_bind') return retryBind()
+  if (action === 'retry_bind' || action === 'renew_enrollment') return retryBind()
   enrollError.value = null
   if (action === 'new_mandate' || action === 'retry_mint') openForm(props.agentName, 0)
 }

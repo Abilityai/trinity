@@ -48,7 +48,7 @@ async def test_paid_verify_slot_free_under_eight_gets(monkeypatch):
     monkeypatch.setattr(svc, "_http_client",
                         lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)))
 
-    reads = [asyncio.create_task(svc.read_delegation(a)) for a in agents]
+    reads = [asyncio.create_task(svc.read_delegation(a, full=True)) for a in agents]
     for _ in range(100):
         if len(in_flight) >= svc.NEVERMINED_DELEGATION_MAX_INFLIGHT:
             break
