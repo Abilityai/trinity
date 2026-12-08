@@ -94,6 +94,12 @@ def _capture(caplog) -> None:
     caplog.set_level(logging.WARNING, logger="httpcore")
     # `set_level` also sets the capture handler's level; keep it at DEBUG.
     caplog.handler.setLevel(logging.DEBUG)
+    # pytest keeps a second handler whose text it prints under "Captured log"
+    # when a test fails. Silence it for this test, so a regression that puts
+    # the token back in a log line fails here without printing it.
+    for handler in logging.getLogger().handlers:
+        if handler is not caplog.handler and type(handler).__name__ == "LogCaptureHandler":
+            handler.addFilter(lambda record: False)
 
 
 def _logs(caplog) -> str:
@@ -170,6 +176,12 @@ def clean_cache():
     ts._metadata_cache.clear()
 
 
+def _hidden(reason):
+    """The reason with a repr that hides it: pytest prints a failing helper's
+    arguments, and on unfixed code the reason carries the token."""
+    return reason if reason is None else _Fake(reason)
+
+
 def _assert_reason_and_logs_clean(reason, caplog, bad, expected="LocalProtocolError"):
     """Absence first, then the reason's exact text, each as a boolean so a
     failure never prints the reason (on unfixed code it carries the token)."""
@@ -196,7 +208,7 @@ def test_read_with_a_header_unsafe_token_names_the_class_only(github, caplog, se
     _capture(caplog)
     metadata, reason = _ts()._fetch_template_yaml_result(REPO, bad, ref)
     assert metadata == {}
-    _assert_reason_and_logs_clean(reason, caplog, bad)
+    _assert_reason_and_logs_clean(_hidden(reason), caplog, bad)
     # The detail is kept once, masked, and no request reached the listener.
     assert _count(caplog, "Illegal header value") == 1
     assert github["paths"] == []
@@ -209,7 +221,7 @@ def test_catalog_log_site_keeps_the_token_out(github, caplog, sep):
     _capture(caplog)
     metadata, reason = _ts()._fetch_template_yaml_logged(REPO, bad)
     assert metadata == {}
-    _assert_reason_and_logs_clean(reason, caplog, bad)
+    _assert_reason_and_logs_clean(_hidden(reason), caplog, bad)
     assert _count(caplog, "Failed to fetch template.yaml for acme/tpl: LocalProtocolError") == 1
 
 
@@ -220,7 +232,7 @@ def test_create_log_site_keeps_the_token_out(github, caplog, sep, ref):
     _capture(caplog)
     metadata, reason = _ts().fetch_template_metadata_result_for_create(REPO, pat=bad, ref=ref)
     assert metadata == {}
-    _assert_reason_and_logs_clean(reason, caplog, bad)
+    _assert_reason_and_logs_clean(_hidden(reason), caplog, bad)
     assert _count(caplog, "Could not read template.yaml for acme/tpl") == 1
 
 
@@ -249,7 +261,7 @@ def test_catalog_entry_with_a_stored_bad_platform_token(github, caplog, stored, 
     assert entry is not None
     assert entry["metadata_unavailable"] is True
     reason = ts._metadata_reason_from_cache(REPO)
-    _assert_reason_and_logs_clean(reason, caplog, bad)
+    _assert_reason_and_logs_clean(_hidden(reason), caplog, bad)
     entry_leak = _leaks(json.dumps(entry, default=str), bad)
     assert entry_leak is False
 
@@ -261,7 +273,7 @@ def test_catalog_batch_fetch_with_a_stored_bad_platform_token(github, caplog, st
     ts = _ts()
     assert ts._fetch_all_metadata([REPO]) == {REPO: {}}
     reason = ts._metadata_reason_from_cache(REPO)
-    _assert_reason_and_logs_clean(reason, caplog, bad)
+    _assert_reason_and_logs_clean(_hidden(reason), caplog, bad)
 
 
 def test_create_path_source_read_keeps_the_token_out(github, caplog, monkeypatch):
@@ -278,7 +290,7 @@ def test_create_path_source_read_keeps_the_token_out(github, caplog, monkeypatch
             crud._read_source_template(REPO, bad, "main", tier="global"))
     finally:
         loop.close()
-    _assert_reason_and_logs_clean(read.preferred_reason, caplog, bad)
+    _assert_reason_and_logs_clean(_hidden(read.preferred_reason), caplog, bad)
     assert read.attempts[0] == {"tier": "global", "status": "network error"}
     detail_leak = _leaks(repr(read.attempts) + str(read.reason), bad)
     assert detail_leak is False
@@ -349,7 +361,7 @@ def test_a_non_ascii_token_is_refused_before_any_request(github, caplog):
     _capture(caplog)
     metadata, reason = _ts()._fetch_template_yaml_logged(REPO, bad)
     assert metadata == {}
-    _assert_reason_and_logs_clean(reason, caplog, bad, expected=None)
+    _assert_reason_and_logs_clean(_hidden(reason), caplog, bad, expected=None)
     named = reason.startswith("UnicodeEncodeError: 'ascii' codec can't encode")
     assert named is True
     assert github["paths"] == []
@@ -362,7 +374,7 @@ def test_a_long_token_is_not_cut_into_the_create_warning(github, caplog, head_le
     bad = _Fake("ghp_" + ("Lg5" * head_len)[: head_len - 4] + "\n" + TAIL)
     _capture(caplog)
     _, reason = _ts().fetch_template_metadata_result_for_create(REPO, pat=bad)
-    _assert_reason_and_logs_clean(reason, caplog, bad)
+    _assert_reason_and_logs_clean(_hidden(reason), caplog, bad)
 
 
 def test_a_forwarding_proxy_from_the_environment(github, caplog, monkeypatch):
@@ -373,7 +385,7 @@ def test_a_forwarding_proxy_from_the_environment(github, caplog, monkeypatch):
     bad = _token("\n")
     _capture(caplog)
     _, reason = _ts()._fetch_template_yaml_logged(REPO, bad)
-    _assert_reason_and_logs_clean(reason, caplog, bad)
+    _assert_reason_and_logs_clean(_hidden(reason), caplog, bad)
 
 
 def test_the_credential_free_read_sends_no_token(github, caplog):

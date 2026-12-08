@@ -127,6 +127,12 @@ def _capture(caplog) -> None:
     caplog.set_level(logging.DEBUG)
     caplog.set_level(logging.WARNING, logger="httpx")
     caplog.set_level(logging.WARNING, logger="httpcore")
+    # pytest keeps a second handler whose text it prints under "Captured log"
+    # when a test fails. Silence it for this test, so a regression that puts
+    # the token back in a log line fails here without printing it.
+    for handler in logging.getLogger().handlers:
+        if handler is not caplog.handler and type(handler).__name__ == "LogCaptureHandler":
+            handler.addFilter(lambda record: False)
 
 
 def _logs(caplog) -> str:
