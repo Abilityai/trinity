@@ -340,7 +340,9 @@ class TestResolvedNames:
         monkeypatch.setattr(svc, "SKILLS_ROOT", str(root))
         monkeypatch.setattr(docker_service, "execute_command_in_container", local)
         monkeypatch.setattr(docker_service, "agent_container_state", lambda n: "running")
-        call = asyncio.run(svc.resolve(AGENT, "/nightly"))
-        assert call.names == ("nightly", "Nightly-Report")
+        # Review H6 (ruled): a name unlike the folder is refused outright.
+        with pytest.raises(svc.ScriptPlaybookRefusal) as exc:
+            asyncio.run(svc.resolve(AGENT, "/nightly"))
+        assert exc.value.reason == "script_declaration_invalid"
         (d / "SKILL.md").write_text("---\nname: nightly\nscript: run.sh\n---\nx\n")
         assert asyncio.run(svc.resolve(AGENT, "/nightly")).names == ("nightly",)

@@ -302,3 +302,22 @@ class TestStoppedAgent:
         monkeypatch.setattr(docker_service, "agent_container_state", lambda name: asked.append(name))
         assert _resolve(svc, "hello") is None
         assert asked == []
+
+
+class TestNameMatchesFolder:
+    """Review H6 (ruled): a script playbook answers to its folder only, so a
+    frontmatter `name` that differs from the folder is refused — never a
+    model turn under the other name."""
+
+    def test_a_script_playbook_named_unlike_its_folder_is_refused(self, svc, tree):
+        root, _fake = tree
+        _playbook(root, "nightly", "name: alias\nscript: run.sh\n",
+                  {"run.sh": ("#!/bin/sh\necho hi\n", 0o755)})
+        refusal = _refusal(svc, "/nightly")
+        assert refusal.reason == "script_declaration_invalid"
+        assert "name" in refusal.detail
+
+    def test_a_model_playbook_named_unlike_its_folder_is_unchanged(self, svc, tree):
+        root, _fake = tree
+        _playbook(root, "plainer", "name: other\ndescription: x\n")
+        assert _resolve(svc, "/plainer") is None

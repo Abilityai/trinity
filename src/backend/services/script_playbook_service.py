@@ -246,6 +246,12 @@ async def resolve(agent_name: str, message: str) -> Optional[ScriptCall]:
     if found is None:
         return None
     decl, fm_name = found
+    # Review H6 (ruled): a script playbook answers to its folder only. A
+    # frontmatter name that differs would let `/<that name>` reach a model.
+    if fm_name and fm_name != name:
+        raise ScriptPlaybookRefusal(
+            "script_declaration_invalid",
+            "a script playbook's frontmatter name must equal its folder name")
     args = split_args(rest)
     path = await _contained_path(container, folder, decl)
     names = (name,) if not fm_name or fm_name == name else (name, fm_name)

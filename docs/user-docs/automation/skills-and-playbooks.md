@@ -272,6 +272,10 @@ The playbook list shows a **script** badge on these playbooks, and MCP `list_pla
 
 The badge needs an agent on the current base image; the scripts themselves run on older agents too.
 
+**Name and folder.** A script playbook answers to its folder name only. If its frontmatter `name` differs from the folder, every call is refused with `script_declaration_invalid` — rename one to match the other.
+
+**Limits.** The platform runs a script only when the message *starts* with `/name`. A model that opens a script playbook's files during its own turn (for example "please run /nightly-check" in the middle of a message) reads them as text, like any file; that is outside script playbooks. Every `/name` call now costs one lookup in the agent's container to see whether it names a script playbook; if the agent is running but that lookup fails twice, the call fails with `script_resolve_failed` rather than going on to a model.
+
 ### Requiring approval for a skill
 
 The owner of an agent, or an admin, can make any of its skills wait for a person's approval. Each card shows them a **Requires approval** toggle and a picker for who approves:
