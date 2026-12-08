@@ -58,10 +58,12 @@ RESIDUAL_LOG_MARKER = "residual race condition (#378)"
 
 
 @pytest.fixture
-def tmp_db(db_backend):
+def tmp_db(db_backend, monkeypatch):
     """Active backend with a fresh full schema (db_harness, #300). Pops any
-    sibling-stubbed modules so this file's imports re-resolve fresh. Returns
-    the backend marker (the leading positional arg the helpers accept)."""
+    sibling-stubbed modules so this file's imports re-resolve fresh, and puts
+    the originals back at teardown: a later file that patches a class in
+    `db.schedules._common` must reach the one the live `db` inherits from.
+    Returns the backend marker (the leading positional arg the helpers accept)."""
     # #1481: db.schedules is now a package — evict its children too, else a
     # stale db.schedules.<slice> survives a pop("db.schedules") and shadows the
     # fresh import (prefix match, so a future sub-split needs no further edit).
@@ -69,7 +71,7 @@ def tmp_db(db_backend):
         "db.connection",
         *[m for m in sys.modules if m == "db.schedules" or m.startswith("db.schedules.")],
     ]:
-        sys.modules.pop(mod, None)
+        monkeypatch.delitem(sys.modules, mod, raising=False)
     return db_backend
 
 
