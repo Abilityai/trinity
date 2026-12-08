@@ -679,11 +679,8 @@ async def run(agent_name: str, call: ScriptCall, *, execution_id: str,
                 envelope = TerminalEnvelope(
                     execution_id=execution_id, status=TaskExecutionStatus.CANCELLED,
                     error="Execution cancelled by user", metadata={})
-                result, won = await _settle(agent_name, envelope, dict(record, cancelled=True),
-                                            activity_id=activity_id)
-                if won:
-                    await audit_finished(agent_name, call, execution_id=execution_id,
-                                         record=record, status=_status_value(envelope.status))
+                result, _won = await _settle(agent_name, envelope, dict(record, cancelled=True),
+                                             activity_id=activity_id, call=call)
                 return result
         except ScriptPlaybookRefusal as refusal:
             return await fail_refused(agent_name, call.name, refusal, execution_id=execution_id,
@@ -735,10 +732,8 @@ async def run(agent_name: str, call: ScriptCall, *, execution_id: str,
             execution_id=execution_id, status=status, response=response, error=error,
             error_code=error_code, metadata={},
             execution_time_ms=int((loop.time() - started) * 1000))
-        result, won = await _settle(agent_name, envelope, record, activity_id=activity_id)
-        if won:
-            await audit_finished(agent_name, call, execution_id=execution_id, record=record,
-                                 status=str(getattr(status, "value", status)))
+        result, _won = await _settle(agent_name, envelope, record, activity_id=activity_id,
+                                     call=call)
         return result
     finally:
         if permit:
@@ -765,7 +760,8 @@ def _status_value(status) -> str:
     return str(getattr(status, "value", status))
 
 
-async def _settle(agent_name: str, envelope, record: dict, *, activity_id: Optional[str]):
+async def _settle(agent_name: str, envelope, record: dict, *, activity_id: Optional[str],
+                  call: Optional["ScriptCall"] = None):
     """The one way a script run's terminal is written (ruling 2026-12-08:
     exactly one terminal status stands for a run).
 
@@ -775,7 +771,11 @@ async def _settle(agent_name: str, envelope, record: dict, *, activity_id: Optio
     terminal through `apply_result` (the existing result writer: CAS,
     redaction, activity close). A loser — a cancel after a natural exit, or
     the exit after a cancel — writes nothing and returns the row as it
-    stands. Returns ``(result, won)``."""
+    stands. Returns ``(result, won)``.
+
+    With ``call`` the winner also writes the run's one ``script_run_finished``
+    row (review H4/M3): it names the status that stood after the write (the
+    row re-read), and it is written even when `apply_result` raises."""
     from services.task_execution_service import get_task_execution_service
 
     eid = envelope.execution_id
@@ -788,9 +788,52 @@ async def _settle(agent_name: str, envelope, record: dict, *, activity_id: Optio
     if not won:
         return _standing_result(eid, envelope), False
     record.update(claimed)
-    result = await get_task_execution_service().apply_result(
-        agent_name, envelope, activity_id=activity_id, release_slot=False)
+    try:
+        result = await get_task_execution_service().apply_result(
+            agent_name, envelope, activity_id=activity_id, release_slot=False)
+    except Exception as e:
+        logger.error("[script-playbook] terminal write for %s raised: %s", eid, e)
+        if call is not None:
+            await audit_finished(agent_name, call, execution_id=eid, record=record,
+                                 status=_stood_status(eid, envelope.status),
+                                 reason="terminal_write_failed")
+        raise
+    if call is not None:
+        await audit_finished(agent_name, call, execution_id=eid, record=record,
+                             status=_stood_status(eid, envelope.status))
     return result, True
+
+
+def _stood_status(eid: str, fallback) -> str:
+    """The status the row holds now, or this writer's when it cannot be read."""
+    try:
+        row = db.get_execution(eid)
+        status = getattr(row, "status", None) if row is not None else None
+    except Exception:  # noqa: BLE001
+        status = None
+    return _status_value(status if status else fallback)
+
+
+async def audit_external_terminal(agent_name: str, execution_id: str, *, status: str,
+                                  reason: str, record=None) -> None:
+    """The finish row for a terminal written outside the runner — backend
+    restart recovery, the watchdog (review H4). Only for a script row, and
+    only when the runner did not claim the terminal itself (it then writes
+    its own row). Never raises."""
+    try:
+        if isinstance(record, str):
+            record = json.loads(record)
+        if record is None:
+            record = db.get_execution_script_run(execution_id)
+        if not isinstance(record, dict) or not record or record.get("terminal"):
+            return
+        await audit_finished(agent_name, ScriptCall(
+            name=str(record.get("playbook") or ""), script=str(record.get("script") or ""),
+            path="", argv=()), execution_id=execution_id, record=record, status=status,
+            reason=reason)
+    except Exception as e:  # noqa: BLE001
+        logger.error("[script-playbook] finish audit for %s (%s) failed: %s",
+                     execution_id, reason, e)
 
 
 def _standing_result(eid: str, envelope):
@@ -885,12 +928,9 @@ async def terminate(agent_name: str, execution_id: str) -> bool:
     record["cancelled"] = True
     envelope = TerminalEnvelope(execution_id=execution_id, status=TaskExecutionStatus.CANCELLED,
                                 error="Execution cancelled by user", metadata={})
-    _result, won = await _settle(agent_name, envelope, record, activity_id=None)
-    if won:
-        await audit_finished(agent_name, ScriptCall(
-            name=str(record.get("playbook") or ""), script=str(record.get("script") or ""),
-            path="", argv=()), execution_id=execution_id, record=record,
-            status=_status_value(TaskExecutionStatus.CANCELLED))
+    _result, won = await _settle(agent_name, envelope, record, activity_id=None, call=ScriptCall(
+        name=str(record.get("playbook") or ""), script=str(record.get("script") or ""),
+        path="", argv=()))
     return won
 
 
@@ -983,12 +1023,15 @@ async def audit_started(agent_name: str, call: ScriptCall, *, execution_id: str,
 
 
 async def audit_finished(agent_name: str, call: ScriptCall, *, execution_id: str, record: dict,
-                         status: str) -> None:
+                         status: str, reason: Optional[str] = None) -> None:
     from services.platform_audit_service import AuditEventType
     try:
-        event_id = await _audit(AuditEventType.EXECUTION, "script_run_finished", agent_name, {
+        details = {
             "execution_id": execution_id, "playbook": call.name, "status": status,
-            **{k: record.get(k) for k in ("exit_code", "timed_out", "truncated", "result_format")}})
+            **{k: record.get(k) for k in ("exit_code", "timed_out", "truncated", "result_format")}}
+        if reason:
+            details["reason"] = reason
+        event_id = await _audit(AuditEventType.EXECUTION, "script_run_finished", agent_name, details)
     except Exception:  # noqa: BLE001
         event_id = None
     if not event_id:

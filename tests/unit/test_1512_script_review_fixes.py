@@ -177,3 +177,105 @@ class TestH3HeldStream:
         assert any("KILL" in script for script, _p in swept), "the held-open child is killed"
         assert svc._run_workers.acquire(blocking=False)
         svc._run_workers.release()
+
+
+def _recording_finish(svc, monkeypatch):
+    finished = []
+
+    async def finished_row(agent, call, *, execution_id, record, status, reason=None):
+        finished.append((execution_id, status, reason))
+    monkeypatch.setattr(svc, "audit_finished", finished_row)
+    return finished
+
+
+class _StubDb:
+    def __init__(self, record):
+        self.record = record
+        self.failed = []
+
+    def mark_execution_failed_by_watchdog(self, execution_id, error_message):
+        self.failed.append(execution_id)
+        return True
+
+    def get_execution_script_run(self, eid):
+        return self.record
+
+
+class TestH4FinishRowOnEveryPath:
+    def test_restart_recovery_writes_the_finish_row(self, svc, monkeypatch):
+        from services import cleanup_service, activity_service as act_mod
+        finished = _recording_finish(svc, monkeypatch)
+        stub = _StubDb({"playbook": "nightly", "script": "run.sh"})
+        monkeypatch.setattr(cleanup_service, "db", stub)
+        monkeypatch.setattr(svc, "db", stub)
+
+        async def no_close(*a, **k):
+            return False
+        monkeypatch.setattr(act_mod.activity_service, "close_execution_activity", no_close)
+
+        class _Cap:
+            async def release(self, agent, eid):
+                pass
+        row = {"id": EID, "script_run": '{"playbook": "nightly", "script": "run.sh"}'}
+        assert asyncio.run(cleanup_service._recover_execution(row, AGENT, _Cap())) is True
+        assert finished == [(EID, "failed", "backend_restart")]
+
+    def test_the_watchdog_writes_the_finish_row(self, svc, monkeypatch):
+        from services import cleanup_service, activity_service as act_mod
+        finished = _recording_finish(svc, monkeypatch)
+        stub = _StubDb({"playbook": "nightly", "script": "run.sh"})
+        monkeypatch.setattr(cleanup_service, "db", stub)
+        monkeypatch.setattr(svc, "db", stub)
+
+        async def no_close(*a, **k):
+            return False
+        monkeypatch.setattr(act_mod.activity_service, "close_execution_activity", no_close)
+
+        class _Cap:
+            async def release_if_matches(self, agent, eid):
+                pass
+        monkeypatch.setattr(cleanup_service, "get_capacity_manager", lambda: _Cap())
+        service = cleanup_service.CleanupService()
+
+        async def no_ws(*a, **k):
+            return None
+        monkeypatch.setattr(service, "_broadcast_watchdog_event", no_ws)
+        assert asyncio.run(service._recover_execution(EID, AGENT, "stale", "auto_terminated"))
+        assert finished == [(EID, "failed", "watchdog")]
+
+    def test_a_model_row_gets_no_finish_row(self, svc, monkeypatch):
+        from services import cleanup_service, activity_service as act_mod
+        finished = _recording_finish(svc, monkeypatch)
+        stub = _StubDb(None)
+        monkeypatch.setattr(cleanup_service, "db", stub)
+        monkeypatch.setattr(svc, "db", stub)
+
+        async def no_close(*a, **k):
+            return False
+        monkeypatch.setattr(act_mod.activity_service, "close_execution_activity", no_close)
+
+        class _Cap:
+            async def release(self, agent, eid):
+                pass
+        assert asyncio.run(cleanup_service._recover_execution({"id": EID}, AGENT, _Cap()))
+        assert finished == []
+
+    def test_a_terminal_write_that_raises_still_writes_the_finish_row(
+            self, svc, world, tmp_path, monkeypatch):
+        world.apply_raises = RuntimeError("db down")
+        finished = _recording_finish(svc, monkeypatch)
+        with pytest.raises(RuntimeError):
+            _run(svc, _call(svc, _script(tmp_path, "true\n")))
+        assert len(finished) == 1 and finished[0][0] == EID
+        assert finished[0][2] == "terminal_write_failed"
+        assert world.released == [(AGENT, EID)]
+
+    def test_the_finish_row_names_the_status_that_stood(self, svc, world, tmp_path, monkeypatch):
+        """Another writer won the status CAS between the claim and the write:
+        the row says cancelled, so the finish row says cancelled."""
+        from database import db
+        finished = _recording_finish(svc, monkeypatch)
+        monkeypatch.setattr(db, "get_execution",
+                            lambda eid: type("R", (), {"status": "cancelled"})(), raising=False)
+        _run(svc, _call(svc, _script(tmp_path, "true\n")))
+        assert finished == [(EID, "cancelled", None)]

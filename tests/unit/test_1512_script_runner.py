@@ -210,7 +210,7 @@ def world(svc, monkeypatch):
         if w.audit_raises:
             raise w.audit_raises
 
-    async def finished(agent, call, *, execution_id, record, status):
+    async def finished(agent, call, *, execution_id, record, status, reason=None):
         w.finished_audits.append((execution_id, status))
 
     async def refused(agent, playbook, refusal, *, execution_id):
