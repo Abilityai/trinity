@@ -1378,6 +1378,10 @@ async def _script_chat_turn(
     status = getattr(result, "status", None)
     succeeded = status == TaskExecutionStatus.SUCCESS
     content = (result.response or "") if succeeded else (result.error or "")
+    # ent#279: scrub at the writer. The runner already scrubbed its output;
+    # this is the seam's own pass over the text it stores, with the staged
+    # values read off the event loop (one Redis read).
+    content = scrub_text(await asyncio.to_thread(get_staged_values), content)
     try:
         if session is not None:
             db.add_chat_message(
