@@ -86,3 +86,43 @@ class TestH1CancelBeforeExec:
         assert all(rec.get("terminal") == "cancelled" for e, rec in world.script_runs if e == EID)
         assert world.envelopes == []
         assert world.released == [(AGENT, EID)]
+
+
+class TestH2BusyPool:
+    def test_no_free_worker_refuses_capacity_before_the_start_row(
+            self, svc, world, tmp_path, monkeypatch):
+        """Every runner worker is busy (two long runs): refused
+        `script_capacity`, no start row, no exec, no synthesised timeout, the
+        slot released once."""
+        import threading
+        monkeypatch.setattr(svc, "_OUTER_SLACK_S", 0)
+        gate = threading.Event()
+        busy = []
+        for _ in range(svc.RUN_WORKERS):
+            if hasattr(svc, "_run_workers"):
+                assert svc._run_workers.acquire(blocking=False)
+            busy.append(svc._run_pool.submit(gate.wait, 30))
+        try:
+            _run(svc, _call(svc, _script(tmp_path, "true\n")), timeout_seconds=1)
+        finally:
+            gate.set()
+            for f in busy:
+                f.result(timeout=10)
+            if hasattr(svc, "_run_workers"):
+                for _ in busy:
+                    svc._run_workers.release()
+        assert "exec" not in world.log
+        assert world.started_audits == []
+        (env, _a, _r), = world.envelopes
+        assert "timed out" not in str(env.error)
+        assert env.status == "failed" and str(env.error).startswith("script_capacity")
+        assert world.refused_audits == [(EID, "script_capacity")]
+        assert world.released == [(AGENT, EID)]
+
+    def test_the_worker_is_returned_after_each_run(self, svc, world, tmp_path):
+        for i in range(svc.RUN_WORKERS + 1):
+            world.envelopes.clear()
+            world.claimed.clear()
+            _run(svc, _call(svc, _script(tmp_path, "true\n")))
+            (env, _a, _r), = world.envelopes
+            assert env.status == "success", i

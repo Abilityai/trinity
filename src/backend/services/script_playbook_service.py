@@ -39,6 +39,7 @@ import logging
 import posixpath
 import re
 import shlex
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -375,6 +376,11 @@ _EXIT_TIMEOUT = 124
 _EXIT_KILLED = 137
 
 _run_pool = ThreadPoolExecutor(max_workers=RUN_WORKERS, thread_name_prefix="script-run")
+# One permit per pool thread (review H2). A run takes a permit before its
+# start row and refuses `script_capacity` when none is free, so a submitted
+# exec always starts at once and the outer clock never runs on a queued job.
+# The permit goes back when the worker thread ends, not when the await does.
+_run_workers = threading.BoundedSemaphore(RUN_WORKERS)
 _EID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 _SCHEDULE_ENV_KEYS = ("TRINITY_SCHEDULE_ID", "TRINITY_SCHEDULE_NAME", "TRINITY_SCHEDULE_FIRED_AT")
 
@@ -483,6 +489,15 @@ def _exec_blocking(container_name: str, argv: list, env: dict, cap: int) -> RunO
     return RunOutput(code, out.text(), err.text(), out.cut, err.cut, timed_out)
 
 
+def _exec_owned(container_name: str, argv: list, env: dict, cap: int) -> RunOutput:
+    """`_exec_blocking` holding a `_run_workers` permit the caller took;
+    the permit is returned when this thread ends."""
+    try:
+        return _exec_blocking(container_name, argv, env, cap)
+    finally:
+        _run_workers.release()
+
+
 async def _record_commit(container: str, call: ScriptCall) -> dict:
     """`commit` and `dirty` of the agent's repo for the playbook folder, or
     `commit: None, commit_reason` — best effort, never a refusal."""
@@ -579,7 +594,14 @@ async def run(agent_name: str, call: ScriptCall, *, execution_id: str,
         return await fail_refused(agent_name, call.name, ScriptPlaybookRefusal(
             "script_capacity", type(e).__name__), execution_id=execution_id,
             activity_id=activity_id, capacity_refusal=True)
+    permit = False
     try:
+        # A free runner worker, before the start row (review H2).
+        permit = _run_workers.acquire(blocking=False)
+        if not permit:
+            return await fail_refused(agent_name, call.name, ScriptPlaybookRefusal(
+                "script_capacity", "no script runner is free"), execution_id=execution_id,
+                activity_id=activity_id, capacity_refusal=True)
         record = {"playbook": call.name, "script": call.script}
         try:
             record.update(await _record_commit(container, call))
@@ -621,8 +643,10 @@ async def run(agent_name: str, call: ScriptCall, *, execution_id: str,
             if entry is not None:
                 entry.phase = "calling"
             try:
+                future = loop.run_in_executor(_run_pool, _exec_owned, container, argv, env, cap)
+                permit = False  # the worker thread returns it
                 output = await asyncio.wait_for(
-                    loop.run_in_executor(_run_pool, _exec_blocking, container, argv, env, cap),
+                    future,
                     timeout=cap + KILL_GRACE_S + _OUTER_SLACK_S)
             except asyncio.TimeoutError:
                 output = RunOutput(_EXIT_TIMEOUT, "", "", False, False, True)
@@ -654,6 +678,8 @@ async def run(agent_name: str, call: ScriptCall, *, execution_id: str,
                                  status=str(getattr(status, "value", status)))
         return result
     finally:
+        if permit:
+            _run_workers.release()
         _cancelled.discard(execution_id)
         # The one release of the slot this function acquired (H7).
         if not slot_held:
