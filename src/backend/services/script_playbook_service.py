@@ -881,7 +881,8 @@ async def run(agent_name: str, call: ScriptCall, *, execution_id: str,
             except asyncio.TimeoutError:
                 # The in-container bound failed and the runner thread is
                 # still reading: KILL the run's processes (review S1).
-                output = RunOutput(_EXIT_TIMEOUT, "", "", False, False, True, held_open=True)
+                # No exit code was read: null, never a made-up 124 (review S6c).
+                output = RunOutput(None, "", "", False, False, True, held_open=True)
             except Exception as e:  # noqa: BLE001 — exec could not run
                 logger.warning("[script-playbook] %s: exec failed: %s", container, e)
                 output = RunOutput(None, "", f"the script could not be started: {type(e).__name__}",
@@ -1214,6 +1215,21 @@ async def _audit(event_type, action: str, agent_name: str, details: dict) -> Opt
         details=details)
 
 
+def _requester(execution_id: str) -> Optional[dict]:
+    """Who asked, as the execution row has it (review S6c): the start row
+    keeps it, since retention can prune the execution row first. Ids only."""
+    try:
+        row = db.get_execution(execution_id)
+    except Exception:  # noqa: BLE001
+        row = None
+    if row is None:
+        return None
+    return {"triggered_by": getattr(row, "triggered_by", None),
+            "user_id": getattr(row, "source_user_id", None),
+            "agent_name": getattr(row, "source_agent_name", None),
+            "mcp_key_id": getattr(row, "source_mcp_key_id", None)}
+
+
 async def audit_started(agent_name: str, call: ScriptCall, *, execution_id: str, record: dict) -> None:
     """The start row. Raises `script_audit_unavailable` when it was not
     written, so the caller runs nothing."""
@@ -1222,7 +1238,7 @@ async def audit_started(agent_name: str, call: ScriptCall, *, execution_id: str,
         event_id = await _audit(AuditEventType.EXECUTION, "script_run_started", agent_name, {
             "execution_id": execution_id, "playbook": call.name, "script": call.script,
             "sha256": record.get("sha256"), "commit": record.get("commit"), "dirty": record.get("dirty"),
-            "argc": max(0, len(call.argv) - 1)})
+            "argc": max(0, len(call.argv) - 1), "requester": _requester(execution_id)})
     except Exception as e:  # noqa: BLE001 — unwritten ⇒ no run
         logger.warning("[script-playbook] start audit for %s raised: %s", execution_id, e)
         event_id = None

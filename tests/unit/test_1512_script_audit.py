@@ -95,7 +95,7 @@ class TestStartAndFinish:
         assert start["event_type"] == "execution" and finish["event_type"] == "execution"
         assert start["details"] == {"execution_id": EID, "playbook": "nightly", "script": "run.sh",
                                     "sha256": call.sha256, "commit": "abc1234", "dirty": False,
-                                    "argc": 1}
+                                    "argc": 1, "requester": None}
         assert finish["details"] == {"execution_id": EID, "playbook": "nightly", "status": "success",
                                      "exit_code": 0, "timed_out": False, "truncated": False,
                                      "result_format": "text"}

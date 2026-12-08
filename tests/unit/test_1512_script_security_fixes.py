@@ -249,3 +249,53 @@ class TestS6bRestartAfterClaim:
         finished = self._recover(svc, monkeypatch, {
             "playbook": "nightly", "script": "run.sh", "terminal": "success"})
         assert finished == [(EID, "failed", "backend_restart")]
+
+
+class TestS6cWhoAskedAndHonestExit:
+    def test_the_start_row_names_who_asked_as_the_execution_row_has_it(self, svc, monkeypatch):
+        from types import SimpleNamespace
+        from database import db
+        rows = []
+
+        async def audit(event_type, action, agent_name, details):
+            rows.append((action, details))
+            return "evt-1"
+        monkeypatch.setattr(svc, "_audit", audit)
+        monkeypatch.setattr(db, "get_execution", lambda eid: SimpleNamespace(
+            id=eid, triggered_by="agent", source_user_id=7, source_user_email="user@example.com",
+            source_agent_name="caller-agent", source_mcp_key_id="key-1",
+            source_mcp_key_name="ops key"), raising=False)
+        call = svc.ScriptCall(name="nightly", script="run.sh", path="/p", argv=("/p",),
+                              names=("nightly",), sha256="0" * 64)
+        asyncio.run(svc.audit_started(AGENT, call, execution_id=EID, record={}))
+        (action, details), = rows
+        assert action == "script_run_started"
+        assert details["requester"] == {
+            "triggered_by": "agent", "user_id": 7, "agent_name": "caller-agent",
+            "mcp_key_id": "key-1"}
+
+    def test_an_outer_timeout_records_no_made_up_exit_code(self, svc, world, tmp_path, monkeypatch):
+        rows = _finish_reasons(svc, world, monkeypatch)
+        monkeypatch.setattr(svc, "_OUTER_SLACK_S", 0)
+        monkeypatch.setattr(svc, "KILL_GRACE_S", 0)
+        release = threading.Event()
+
+        def stuck(container_name, argv, env, cap, *a, **kw):
+            try:
+                release.wait(10)
+                return svc.RunOutput(0, "", "", False, False, False)
+            finally:
+                svc._run_workers.release()
+        monkeypatch.setattr(svc, "_exec_owned", stuck)
+
+        async def sweep(container, script, *params):
+            release.set()
+            return {"exit_code": 0, "output": "1"}
+        monkeypatch.setattr(svc, "_exec", sweep)
+        try:
+            _run(svc, _call(svc, _script(tmp_path, "true\n")), timeout_seconds=1)
+        finally:
+            release.set()
+        (row,) = rows
+        assert row["record"]["exit_code"] is None
+        assert row["record"]["timed_out"] is True
