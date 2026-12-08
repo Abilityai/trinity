@@ -70,10 +70,10 @@ updates:
                    "mkdocstrings", "mike", "pytest-asyncio"]
       # Pinned exactly in tests/requirements-test.txt too: the bump needs a hand edit there.
       test-parity:
-        patterns: ["python-multipart", "python-jose", "openpyxl", "reportlab"]
+        patterns: ["python-multipart", "openpyxl", "reportlab"]
       patch-and-minor:
         update-types: [patch, minor]
-        exclude-patterns: ["python-multipart", "python-jose", "openpyxl", "reportlab", "cryptography", "grpcio", "opentelemetry-*", "fastembed", "onnxruntime",
+        exclude-patterns: ["python-multipart", "openpyxl", "reportlab", "cryptography", "grpcio", "opentelemetry-*", "fastembed", "onnxruntime",
                            "numpy", "tokenizers", "huggingface-hub", "payments-py", "a2a-sdk", "mcp",
                            "python-socketio", "pyjwt", "jsonschema", "websocket-client",
                            "helicone-helpers", "black", "mkdocs", "mkdocs-material", "mkdocstrings",

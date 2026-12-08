@@ -54,10 +54,6 @@ pyyaml>=6.0.0
 # to src/backend/requirements.txt — tests/unit/test_ent1124_pyjwt_swap.py and
 # tests/unit/test_ent679_payments_pin_parity.py both assert it.
 pyjwt==2.15.1
-# python-jose is no longer imported by the OSS backend or by any public test
-# (abilityai/trinity-enterprise#1124). A private module still imports it, so the
-# line stays until that module moves; drop it together with the image pin.
-python-jose[cryptography]==3.5.0
 # cryptography and grpcio: exact and equal to src/backend/requirements.txt,
 # because CI's `import main` is the amd64 proof that the image's pair loads
 # together (tests/unit/test_ent1124_image_pin_manifest.py).
