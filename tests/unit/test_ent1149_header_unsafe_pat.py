@@ -51,9 +51,18 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
+
+class _Fake(str):
+    """A fake token whose repr hides it, so the arguments a failing test
+    prints never carry one."""
+
+    def __repr__(self):
+        return "<fake token>"
+
+
 HEAD = "ghp_" + "Fk1" * 12
-TAIL = "TailFake9x"
-CLEAN = "ghp_" + "Cl3" * 12  # a charset-safe stored token
+TAIL = _Fake("TailFake9x")
+CLEAN = _Fake("ghp_" + "Cl3" * 12)  # a charset-safe stored token
 MARKER = "planted-ent1149-relay-text"
 VALIDATOR_MESSAGE = (
     "github_pat contains characters that are not valid in a GitHub token "
@@ -64,7 +73,7 @@ INIT_PATH = "/api/agents/{agent_name}/git/initialize"
 
 
 def _token(sep: str, tail: str = TAIL) -> str:
-    return HEAD + sep + tail
+    return _Fake(HEAD + sep + tail)
 
 
 # Interior characters `_validate_pat_secret` refuses (printable ASCII minus
@@ -359,7 +368,7 @@ def test_testing_a_platform_token_with_an_interior_bad_character_is_refused(sett
     assert echoed is False
 
 
-@pytest.mark.parametrize("value", [CLEAN.replace("Cl3", "Ok7") + "\n", "  " + CLEAN.replace("Cl3", "Ok7") + " "],
+@pytest.mark.parametrize("value", [_Fake(CLEAN.replace("Cl3", "Ok7") + "\n"), _Fake("  " + CLEAN.replace("Cl3", "Ok7") + " ")],
                          ids=["trailing-newline", "surrounding-spaces"])
 def test_edge_whitespace_is_still_stripped_and_accepted(settings_http, value):
     resp = settings_http.http.put("/api/settings/api-keys/github", json={"api_key": value})
@@ -633,7 +642,7 @@ def test_git_initialize_create_repo_result_error_keeps_it_out(git_init, caplog, 
 def test_a_token_whose_bytes_repr_differs_from_its_text(git_init, caplog, extra):
     """httpx quotes the header as `bytes`; a backslash is doubled and a quote
     switches the quoting, so a scrub of the raw text alone would miss it."""
-    bad = HEAD + extra + "Mid8Fake7Q" + "\n" + TAIL
+    bad = _Fake(HEAD + extra + "Mid8Fake7Q" + "\n" + TAIL)
     git_init.store(bad)
     _capture(caplog)
     resp = git_init.post()
@@ -643,7 +652,7 @@ def test_a_token_whose_bytes_repr_differs_from_its_text(git_init, caplog, extra)
 
 
 def test_a_very_long_token(git_init, caplog):
-    bad = "ghp_" + "Lg5" * 3000 + "\n" + TAIL
+    bad = _Fake("ghp_" + "Lg5" * 3000 + "\n" + TAIL)
     git_init.store(bad)
     _capture(caplog)
     resp = git_init.post()
@@ -653,7 +662,7 @@ def test_a_very_long_token(git_init, caplog):
 
 def test_a_short_tail_after_the_break_is_not_logged(api, caplog):
     tail = "Zq7"
-    bad = HEAD + "\n" + tail
+    bad = _Fake(HEAD + "\n" + tail)
     _capture(caplog)
     _raised(_service(bad).check_repo_exists("acme", "r1"))
     logs = _logs(caplog)
