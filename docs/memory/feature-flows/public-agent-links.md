@@ -1062,8 +1062,8 @@ Return {response, session_id (for anonymous), message_count}
 |--------|------|-------------|
 | id | TEXT PK | Session UUID (`secrets.token_urlsafe(16)`) |
 | link_id | TEXT FK | Parent public link |
-| session_identifier | TEXT | Email (lowercase) or anonymous token |
-| identifier_type | TEXT | 'email' or 'anonymous' |
+| session_identifier | TEXT | Email (lowercase) or anonymous token; `retired:<row id>` for a retired row |
+| identifier_type | TEXT | The session's kind: 'email', 'anonymous' or 'retired' (channel sessions, keyed by agent name, use the channel name) |
 | created_at | TEXT | ISO timestamp |
 | last_message_at | TEXT | ISO timestamp |
 | message_count | INTEGER | Total messages in session |
@@ -1163,8 +1163,8 @@ class PublicChatMessage(BaseModel):
 
 | Method | Line | Description |
 |--------|------|-------------|
-| `get_or_create_session()` | 47 | Get existing or create new session |
-| `get_session_by_identifier()` | 99 | Lookup by link_id + identifier |
+| `get_or_create_session()` | 47 | Get the session of one kind for a link and identifier, or create it |
+| `get_session_by_identifier()` | 99 | Lookup by link_id + identifier + kind |
 | `get_session()` | 115 | Get session by ID |
 | `add_message()` | 123 | Add message and update session stats |
 | `get_session_messages()` | 172 | Get messages oldest-first (all) |
@@ -1188,10 +1188,10 @@ class PublicChatMessage(BaseModel):
 1. Validate link token
 2. Determine session identifier
    - Email links: validate session_token, extract email
-   - Anonymous links: use provided session_id or generate new
+   - Anonymous links: use the provided session_id when it is a session id (see Session Identifier Strategy), else generate new
 3. Rate limit check
 4. Check agent availability
-5. Get or create session
+5. Get or create session, by identifier and kind (before the upload step: the upload folder is named after the session row)
 6. **Build context-enriched prompt** (#539: must happen BEFORE storing user message to avoid duplication)
 7. Store user message
 8. Record usage
@@ -1283,6 +1283,15 @@ onMounted(async () => {
 |-----------|------------|---------|------------|
 | Email Required | `email.lower()` | Server (via session_token validation) | N/A |
 | Anonymous | `secrets.token_urlsafe(16)` | localStorage `public_chat_session_id_{token}` | Backend generates, frontend stores |
+
+**A session is addressed by its identifier and its kind** (trinity-enterprise#1559). The table is unique on `(link_id, session_identifier)`, and `identifier_type` says what the identifier is. Every lookup names the kind it wants:
+
+- `get_session_by_identifier(link_id, identifier, kind)` and `get_or_create_session(link_id, identifier, kind)` match on all three. The email branch of history, chat and clear asks for `email` (the address, in any case); the anonymous branch asks for `anonymous` (the exact string).
+- An anonymous session id is 1-128 characters of the alphabet the server mints from (`A-Z a-z 0-9 _ -`), decided by `public_chat_service.anonymous_session_identifier()`. A `session_id` of any other shape is answered as an id nobody holds, with no lookup: history is empty, clear removes nothing, and chat starts a session under a server-minted id, which the answer carries.
+- A create that finds its key held by another kind never returns that row (`SessionIdentifierInUseError` from the db layer). The anonymous branch then starts a session under a fresh server-minted id. The email branch passes `reclaim_identifier=True`: an `anonymous` row stored under the address is retired (kind `retired`, re-keyed `retired:<its row id>`, messages kept) and the `email` session is created. No lookup asks for `retired`.
+- The history and clear routes pass the kind to the db lookup, after asking `anonymous_session_identifier()` on the anonymous branch.
+- Uploads from a public link go into a folder named after the session row's id, not the identifier.
+- Channel sessions (Slack, Telegram, WhatsApp) use the same functions with `link_id` = agent name and the channel as the kind; they get the row they always got.
 
 ### Context Injection
 
@@ -2174,3 +2183,4 @@ const viewingHistorySession = ref(null)   // non-null = read-only history mode
 | 2026-03-19 | **MEM-001 Per-User Persistent Memory** (#147): Added `public_user_memory` table (schema.py:363-374, migration #28). Email-verified sessions inject per-user memory via `format_user_memory_block()` (platform_prompt_service.py:97) as `system_prompt` kwarg to `execute_task()` — both sync (public.py:368) and async paths (public.py:683). Background summarization via `_summarize_user_memory()` (public.py:725-782) fires every 5th message using `claude-haiku-4-5-20251001`. New DB methods on `PublicLinkOperations` (public_links.py:439-522). Architecture diagram updated to include `public_user_memory`. Anonymous sessions unaffected. |
 | 2026-03-04 | **THINK-001 Dynamic Thinking Status for Public Chat**: Added async mode (`async_mode` field in `PublicChatRequest`), SSE stream proxy (`GET /api/public/executions/{token}/{id}/stream`), execution status polling (`GET /api/public/executions/{token}/{id}/status`), and background task function (`_execute_public_chat_background`). Frontend updated: `sendMessage()` uses async mode, `subscribeToStream()` for SSE, `pollExecution()` for completion, `updateLoadingText()` with anti-flicker timing, `resetHeartbeat()` fallback. Updated endpoints table, data flow, methods table, components, files. public.py now 764 lines, PublicChat.vue now 786 lines. |
 | 2026-10-08 | **#3406 Expired visitor sessions end on the verify card**: a 401 from intro, history, session clear, chat or Stop now runs `endPublicSession()` (key removed, verify card with the existing "Session expired" copy, transcript reloaded after re-verify, unsent words restored). Stop sends `session_token` as a query parameter on email links. Quick actions load before verification. The global 401 verdict no longer sends `/chat/` visitors to the operator `/login`, and ends a dead operator token in place only on a Bearer-challenged 401. |
+| 2026-12-07 | **A public chat session is looked up by its identifier and its kind** (trinity-enterprise#1559): `get_session_by_identifier` takes the kind; `get_or_create_session` selects by kind and never returns a row of another kind (`SessionIdentifierInUseError`, or with `reclaim_identifier` an `anonymous` row under a verified address is retired and the `email` session created); an anonymous `session_id` is 1-128 characters of the minted alphabet, anything else is answered as an id nobody holds; the history and clear routes pass the kind; the session is created before the upload step and the upload folder is named after the session row. Tests: `tests/unit/test_ent1559_public_session_kind.py`. |

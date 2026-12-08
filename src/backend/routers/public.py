@@ -689,11 +689,13 @@ async def get_public_chat_history(
             )
         session_identifier = session_id
 
-    # Look up session
-    chat_session = db.get_public_chat_session_by_identifier(
-        link_id=link["id"],
-        session_identifier=session_identifier
-    )
+    # Look up session, by identifier and kind. An anonymous id of another
+    # shape names no session and is not looked up.
+    chat_session = None
+    if require_email or public_chat_service.anonymous_session_identifier(session_identifier):
+        chat_session = db.get_public_chat_session_by_identifier(
+            link["id"], session_identifier, "email" if require_email else "anonymous"
+        )
 
     if not chat_session:
         return PublicChatHistoryResponse(
@@ -765,11 +767,13 @@ async def clear_public_session(
             )
         session_identifier = session_id
 
-    # Look up and delete session
-    chat_session = db.get_public_chat_session_by_identifier(
-        link_id=link["id"],
-        session_identifier=session_identifier
-    )
+    # Look up and delete session, by identifier and kind. An anonymous id of
+    # another shape names no session and is not looked up.
+    chat_session = None
+    if require_email or public_chat_service.anonymous_session_identifier(session_identifier):
+        chat_session = db.get_public_chat_session_by_identifier(
+            link["id"], session_identifier, "email" if require_email else "anonymous"
+        )
 
     if chat_session:
         db.clear_public_chat_session(chat_session.id)
