@@ -3993,14 +3993,21 @@ async def _terminate_script_run(
     eid = task_execution_id or execution_id
     if not eid:
         return None
+    # The script record first: a model row stops here, before any other read,
+    # so its terminate path makes the same reads it made before this arm.
     try:
-        row = db.get_execution(eid)
-        record = db.get_execution_script_run(eid) if row is not None else None
+        record = db.get_execution_script_run(eid)
     except Exception:  # noqa: BLE001 — unreadable: the agent arm decides
         return None
     # The record is a dict for a script row and None for a model row; anything
     # else is not proof of a script run.
-    if row is None or not isinstance(record, dict) or getattr(row, "agent_name", None) != name:
+    if not isinstance(record, dict):
+        return None
+    try:
+        row = db.get_execution(eid)
+    except Exception:  # noqa: BLE001
+        return None
+    if row is None or getattr(row, "agent_name", None) != name:
         return None
     won = await script_playbook_service.terminate(name, eid)
     await _close_dispatch_activity_cancelled(eid, won)
