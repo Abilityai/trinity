@@ -36,6 +36,9 @@ router = APIRouter(prefix="/api/agents", tags=["google-chat-webhooks"])
 
 
 def _http(e: svc.GoogleChatWebhookBindingError) -> HTTPException:
+    if isinstance(e, svc.QuietHoursHeld):
+        # GCHAT-QUIET: a structured refusal the caller can act on (hold, retry at opens_at).
+        return HTTPException(status_code=e.status_code, detail=e.body(), headers=e.headers)
     return HTTPException(status_code=e.status_code, detail=e.detail, headers=e.headers)
 
 
@@ -69,7 +72,8 @@ async def set_google_chat_webhook(agent_name: OwnedAgentByName, webhook_name: st
                                notify_min_priority=request.notify_min_priority,
                                requires_approval=request.requires_approval,
                                approval_notice=request.approval_notice,
-                               copy_url_from=request.copy_url_from, may_use_source=may_use_source)
+                               copy_url_from=request.copy_url_from, may_use_source=may_use_source,
+                               quiet_hours=request.quiet_hours)
     except svc.GoogleChatWebhookBindingError as e:
         raise _http(e) from None
 
@@ -120,7 +124,7 @@ async def send_google_chat_webhook_message(
                 out = await svc.post_agent_message(
                     agent_name, webhook_name, message=request.message, thread_key=request.thread_key,
                     answer_item_id=request.answer_item_id, run_execution_id=request.run_execution_id,
-                    card=request.card)
+                    card=request.card, priority=request.priority)
             except svc.GoogleChatWebhookBindingError as e:
                 raise _http(e) from None
             return {**out, **intent.result_fields()}

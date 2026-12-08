@@ -2185,6 +2185,7 @@ TABLES = {
             updated_at TEXT NOT NULL,
             requires_approval INTEGER NOT NULL DEFAULT 0,
             approval_notice TEXT,
+            quiet_hours TEXT,
             UNIQUE(agent_name, name)
         )
     """,

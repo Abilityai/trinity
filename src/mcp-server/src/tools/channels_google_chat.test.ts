@@ -8,7 +8,8 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 
-import { createChannelTools } from "./channels.js";
+import { createChannelTools, quietHoursHold } from "./channels.js";
+import { ApiError } from "../client.js";
 import type { TrinityClient } from "../client.js";
 import type { McpAuthContext } from "../types.js";
 
@@ -55,6 +56,7 @@ describe("GCHAT-WEBHOOK send_group_message", () => {
     assert.equal(calls[0].message, "Restart db1?");
     assert.deepEqual(calls[0].extras, {
       thread_key: "restart-db1", answer_item_id: "oq-1", run_execution_id: undefined, card: undefined,
+      priority: undefined,
     });
     assert.equal(calls[0].intent.idempotency_key, "k");
   });
@@ -112,5 +114,45 @@ describe("GCHAT-WEBHOOK send_group_message", () => {
     assert.equal(tool.parameters.safeParse({
       channel_type: "google_chat_webhook", chat_id: "a", message: "x", thread_ts: "t".repeat(129),
     }).success, false);
+  });
+});
+
+describe("GCHAT-QUIET quiet hours", () => {
+  it("forwards priority and lists a binding's quiet state", async () => {
+    const calls: any[] = [];
+    const fake: Partial<TrinityClient> = {
+      getBaseUrl: () => "http://localhost:8000",
+      listGoogleChatWebhookTargets: async () => ({
+        count: 1, webhooks: [{ name: "alerts", space: "spaces/AAAA", message_prefix: "", requires_approval: false,
+          quiet_hours: { timezone: "America/Los_Angeles", days: ["mon"], start: "07:00", end: "15:00", bypass_min_priority: "critical" },
+          quiet_now: true, opens_at: "2026-12-14T15:00:00Z" }],
+      }),
+      sendGoogleChatWebhookMessage: async (agent: string, name: string, message: string, extras: any) => {
+        calls.push(extras);
+        return { sent: true, webhook: name, space: "spaces/AAAA" } as any;
+      },
+    };
+    const tools = createChannelTools(fake as unknown as TrinityClient, false);
+    const groups = JSON.parse(await tools.listChannelGroups.execute({ channel_type: "google_chat_webhook" }, session)).groups;
+    assert.equal(groups[0].quiet_now, true);
+    assert.equal(groups[0].opens_at, "2026-12-14T15:00:00Z");
+    await tools.sendGroupMessage.execute({ channel_type: "google_chat_webhook", chat_id: "alerts", message: "P1 down", priority: "critical" } as any, session);
+    assert.equal(calls[0].priority, "critical");
+  });
+
+  it("turns a held_quiet_hours refusal into a result that says when to send", async () => {
+    const body = JSON.stringify({ detail: { code: "held_quiet_hours", message: "Not posted: quiet hours.",
+      opens_at: "2026-12-14T15:00:00Z", retry_after_seconds: 3600 } });
+    const fake: Partial<TrinityClient> = {
+      getBaseUrl: () => "http://localhost:8000",
+      sendGoogleChatWebhookMessage: async () => { throw new ApiError(409, body); },
+    };
+    const tool = createChannelTools(fake as unknown as TrinityClient, false).sendGroupMessage;
+    const out = JSON.parse(await tool.execute({ channel_type: "google_chat_webhook", chat_id: "alerts", message: "digest" } as any, session));
+    assert.equal(out.success, false);
+    assert.equal(out.held_quiet_hours, true);
+    assert.equal(out.opens_at, "2026-12-14T15:00:00Z");
+    assert.equal(out.retry_after_seconds, 3600);
+    assert.equal(quietHoursHold(new ApiError(409, JSON.stringify({ detail: "other conflict" }))), undefined);
   });
 });

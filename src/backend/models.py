@@ -5468,6 +5468,10 @@ class GoogleChatWebhookSetRequest(BaseModel):
     # "<agent>/<webhook>": take the URL of another binding the same person owns,
     # read server-side (instead of webhook_url; the URL never passes through the caller).
     copy_url_from: Optional[str] = Field(default=None, max_length=110)
+    # GCHAT-QUIET: posting window {timezone, days, start, end, bypass_min_priority};
+    # outside it, posts below the bypass are refused (409 held_quiet_hours). {} clears.
+    # Validated by services/google_chat_quiet_hours.py (the messages name the field).
+    quiet_hours: Optional[Dict[str, Any]] = None
 
 
 # GCHAT-CARDS — a structured card for a webhook post, rendered to cardsV2 by
@@ -5552,6 +5556,9 @@ class GoogleChatWebhookMessageRequest(IntentKeyFields):
     run_execution_id: Optional[str] = Field(default=None, max_length=200)
     # GCHAT-CARDS: a structured card; `message` is then the short notification text.
     card: Optional[GoogleChatCard] = None
+    # GCHAT-QUIET: low | medium | high | critical. Outside the binding's quiet-hours
+    # window only a post at or above its bypass priority goes out; none counts as below.
+    priority: Optional[str] = Field(default=None, max_length=20)
     # Recorded as the first sender of an idempotency_key (ent#665); not a dedup key here.
     execution_id: Optional[str] = Field(default=None, max_length=200)
 

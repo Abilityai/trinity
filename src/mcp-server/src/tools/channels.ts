@@ -7,7 +7,28 @@
  */
 
 import { z } from "zod";
-import { TrinityClient } from "../client.js";
+import { ApiError, TrinityClient } from "../client.js";
+
+/**
+ * GCHAT-QUIET: a 409 whose detail is `{code: "held_quiet_hours", opens_at, …}` —
+ * the binding is in quiet hours and the post was below its bypass priority.
+ * Read defensively (this runs on an error path); anything else is undefined.
+ */
+export function quietHoursHold(err: unknown): { opens_at?: string; retry_after_seconds?: number; message: string } | undefined {
+  if (!(err instanceof ApiError) || err.status !== 409) return undefined;
+  try {
+    const parsed = JSON.parse(err.body) as { detail?: unknown };
+    const d = ((parsed?.detail ?? parsed) as Record<string, unknown>) || {};
+    if (d.code !== "held_quiet_hours") return undefined;
+    return {
+      opens_at: typeof d.opens_at === "string" ? d.opens_at : undefined,
+      retry_after_seconds: typeof d.retry_after_seconds === "number" ? d.retry_after_seconds : undefined,
+      message: typeof d.message === "string" ? d.message : "Not posted: the binding is in quiet hours.",
+    };
+  } catch {
+    return undefined;
+  }
+}
 import type { McpAuthContext } from "../types.js";
 import { resolveExecutionId } from "./execution_id.js";
 import { INTENT_KEY_TEACHING, intentKeyParams, intentResultFields, type IntentKeyParams } from "./intent_key.js";
@@ -164,6 +185,8 @@ export function createChannelTools(
               message_prefix: w.message_prefix,
               requires_approval: Boolean(w.requires_approval),
               one_way: true,
+              // GCHAT-QUIET: a binding with quiet hours says whether it is quiet now and when it opens.
+              ...(w.quiet_hours ? { quiet_hours: w.quiet_hours, quiet_now: Boolean(w.quiet_now), opens_at: w.opens_at ?? null } : {}),
             }));
 
             return JSON.stringify({
@@ -241,6 +264,12 @@ export function createChannelTools(
           ),
         run_execution_id: z.string().max(200).optional()
           .describe("Google Chat webhook only: a run of this agent to link with an 'Open in Trinity' button."),
+        priority: z.enum(["low", "medium", "high", "critical"]).optional()
+          .describe(
+            "Google Chat webhook only: how urgent the post is. A binding with quiet hours posts only " +
+            "at-or-above its bypass priority (usually critical) outside its window; anything else comes back " +
+            "held_quiet_hours with opens_at: hold it and send it then. Omitted counts as below every bypass."
+          ),
         card: googleChatCardSchema.optional()
           .describe(
             "Google Chat webhook only: post a styled card instead of bare text (kind alert, digest or resolved). " +
@@ -262,6 +291,7 @@ export function createChannelTools(
           thread_ts?: string;
           answer_item_id?: string;
           run_execution_id?: string;
+          priority?: "low" | "medium" | "high" | "critical";
           card?: GoogleChatCard;
           agent_name?: string;
         } & IntentKeyParams,
@@ -328,6 +358,7 @@ export function createChannelTools(
                 answer_item_id: params.answer_item_id,
                 run_execution_id: params.run_execution_id,
                 card: params.card,
+                priority: params.priority,
               },
               intent
             );
@@ -377,6 +408,21 @@ export function createChannelTools(
         } catch (error) {
           const errorMessage = error instanceof Error ? error.message : String(error);
           console.error(`[send_group_message] Error: ${errorMessage}`);
+
+          // GCHAT-QUIET: the binding is in quiet hours. A result, not a failure to retry now:
+          // the caller holds the post and sends it at opens_at.
+          const quiet = quietHoursHold(error);
+          if (quiet) {
+            return JSON.stringify({
+              success: false,
+              held_quiet_hours: true,
+              reason: "held_quiet_hours",
+              chat_id: params.chat_id,
+              opens_at: quiet.opens_at,
+              retry_after_seconds: quiet.retry_after_seconds,
+              error: quiet.message,
+            }, null, 2);
+          }
 
           // Parse rate limit errors
           if (errorMessage.includes("429") || errorMessage.includes("Rate limited")) {

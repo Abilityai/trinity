@@ -3991,7 +3991,10 @@ export class TrinityClient {
    */
   async listGoogleChatWebhookTargets(agentName: string): Promise<{
     count: number;
-    webhooks: Array<{ name: string; space: string; message_prefix: string; requires_approval?: boolean }>;
+    webhooks: Array<{
+      name: string; space: string; message_prefix: string; requires_approval?: boolean;
+      quiet_hours?: Record<string, unknown> | null; quiet_now?: boolean; opens_at?: string | null;
+    }>;
   }> {
     return this.request(
       "GET",
@@ -4006,7 +4009,7 @@ export class TrinityClient {
     agentName: string,
     webhookName: string,
     message: string,
-    extras: { thread_key?: string; answer_item_id?: string; run_execution_id?: string; card?: Record<string, unknown> },
+    extras: { thread_key?: string; answer_item_id?: string; run_execution_id?: string; card?: Record<string, unknown>; priority?: string },
     intent?: GroupIntentFields
   ): Promise<{
     sent: boolean;

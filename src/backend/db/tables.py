@@ -1906,6 +1906,8 @@ google_chat_webhooks = Table(
     Column("requires_approval", Integer, nullable=False, server_default="0"),
     # GCHAT-APPROVAL: "<agent>/<binding>" that gets the "Approval needed" card.
     Column("approval_notice", Text),
+    # GCHAT-QUIET: posting window JSON {timezone, days, start, end, bypass_min_priority}; NULL = any time.
+    Column("quiet_hours", Text),
     UniqueConstraint("agent_name", "name"),
 )
 

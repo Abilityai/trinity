@@ -4000,11 +4000,12 @@ class DatabaseManager:
         return self._google_chat_webhook_ops.list_for_agent(agent_name)
 
     def update_google_chat_webhook(self, agent_name, name, *, message_prefix=None, enabled=None,
-                                   notify_min_priority=None, requires_approval=None, approval_notice=None):
+                                   notify_min_priority=None, requires_approval=None, approval_notice=None,
+                                   quiet_hours=None):
         return self._google_chat_webhook_ops.update_settings(
             agent_name, name, message_prefix=message_prefix, enabled=enabled,
             notify_min_priority=notify_min_priority, requires_approval=requires_approval,
-            approval_notice=approval_notice)
+            approval_notice=approval_notice, quiet_hours=quiet_hours)
 
     def record_google_chat_webhook_error(self, agent_name, name, error):
         return self._google_chat_webhook_ops.record_error(agent_name, name, error)

@@ -7,6 +7,7 @@ stored ONLY inside an AES-256-GCM envelope in `webhook_url_encrypted`
 `get_decrypted_url`. Every other read returns the row without it.
 """
 
+import json
 import logging
 import uuid
 from typing import List, Optional
@@ -36,6 +37,7 @@ _PUBLIC_COLUMNS = (
     google_chat_webhooks.c.updated_at,
     google_chat_webhooks.c.requires_approval,
     google_chat_webhooks.c.approval_notice,
+    google_chat_webhooks.c.quiet_hours,
 )
 
 
@@ -46,7 +48,21 @@ def _row(row) -> dict:
     out["notify_min_priority"] = out.get("notify_min_priority") or None
     out["requires_approval"] = bool(out.get("requires_approval"))
     out["approval_notice"] = out.get("approval_notice") or None
+    out["quiet_hours"] = _quiet(out.get("quiet_hours"))
     return out
+
+
+def _quiet(raw) -> Optional[dict]:
+    """The stored posting window, or None. An unreadable value reads as None
+    (posts at any time) and is logged; the service validated it on write."""
+    if not raw:
+        return None
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        logger.warning("Unreadable quiet_hours on a Google Chat webhook; ignoring it")
+        return None
+    return value if isinstance(value, dict) and value else None
 
 
 def _where(agent_name: str, name: str):
@@ -123,9 +139,11 @@ class GoogleChatWebhookOperations:
         return len(self.list_for_agent(agent_name))
 
     def update_settings(self, agent_name: str, name: str, *, message_prefix=_UNSET, enabled=_UNSET,
-                        notify_min_priority=_UNSET, requires_approval=_UNSET, approval_notice=_UNSET) -> bool:
+                        notify_min_priority=_UNSET, requires_approval=_UNSET, approval_notice=_UNSET,
+                        quiet_hours=_UNSET) -> bool:
         """Change settings only; the URL stays. `""` clears the prefix or the
-        notification threshold. False when the binding does not exist."""
+        notification threshold; `{}` clears quiet hours. False when the binding
+        does not exist."""
         values = {"updated_at": utc_now_iso()}
         if message_prefix is not _UNSET and message_prefix is not None:
             values["message_prefix"] = message_prefix
@@ -137,6 +155,8 @@ class GoogleChatWebhookOperations:
             values["requires_approval"] = 1 if requires_approval else 0
         if approval_notice is not _UNSET and approval_notice is not None:
             values["approval_notice"] = approval_notice or None
+        if quiet_hours is not _UNSET and quiet_hours is not None:
+            values["quiet_hours"] = json.dumps(quiet_hours, sort_keys=True) if quiet_hours else None
         with get_engine().begin() as conn:
             result = conn.execute(update(google_chat_webhooks).where(_where(agent_name, name)).values(**values))
         return result.rowcount > 0

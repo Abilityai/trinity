@@ -6385,6 +6385,17 @@ def _migrate_google_chat_webhooks(cursor, conn):
     """)
 
 
+def _migrate_google_chat_webhook_quiet_hours(cursor, conn):
+    """GCHAT-QUIET — `quiet_hours` (JSON posting window) on google_chat_webhooks.
+    Schema is also in db/schema.py for fresh installs; mirrored by Alembic
+    revision 0130_google_chat_webhook_quiet_hours.
+    """
+    cursor.execute("PRAGMA table_info(google_chat_webhooks)")
+    columns = {row[1] for row in cursor.fetchall()}
+    if "quiet_hours" not in columns:
+        cursor.execute("ALTER TABLE google_chat_webhooks ADD COLUMN quiet_hours TEXT")
+
+
 def _migrate_google_chat_webhook_approval(cursor, conn):
     """GCHAT-APPROVAL — `requires_approval` and `approval_notice` on
     google_chat_webhooks, and the held-posts table. Schema is also in
@@ -6674,4 +6685,5 @@ MIGRATIONS = [
     ("google_chat_webhooks", _migrate_google_chat_webhooks),
     # After google_chat_webhooks, whose table it alters.
     ("google_chat_webhook_approval", _migrate_google_chat_webhook_approval),
+    ("google_chat_webhook_quiet_hours", _migrate_google_chat_webhook_quiet_hours),
 ]

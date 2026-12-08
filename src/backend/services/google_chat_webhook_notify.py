@@ -28,6 +28,7 @@ from services import rate_limiter, trinity_links
 from services.google_chat_webhook_binding_service import (
     PRIORITY_RANK,
     GoogleChatWebhookBindingError,
+    QuietHoursHeld,
     send,
 )
 
@@ -82,7 +83,8 @@ def _addressed_to_people(item: Mapping[str, Any]) -> bool:
     return trinity_links._addressed_to_people(item)
 
 
-async def _post(agent_name: str, hook: dict, text: str, item_id: str, card: Optional[dict]) -> None:
+async def _post(agent_name: str, hook: dict, text: str, item_id: str, card: Optional[dict],
+                priority: Optional[str] = None) -> None:
     check = rate_limiter.check(f"gchat_webhook_notify:{agent_name}:{hook['name']}",
                                NOTIFY_PER_BINDING_PER_HOUR, 3600)
     if not check.allowed:
@@ -91,7 +93,12 @@ async def _post(agent_name: str, hook: dict, text: str, item_id: str, card: Opti
         return
     try:
         async with _space_lock(hook.get("space") or hook["name"]):
-            await send(agent_name, hook, text, thread_key=thread_key_for(item_id), card=card)
+            await send(agent_name, hook, text, thread_key=thread_key_for(item_id), card=card,
+                       priority=priority)
+    except QuietHoursHeld as e:
+        # GCHAT-QUIET: the item stands in Trinity's queue; only the Chat notice waits out the window.
+        logger.info("Google Chat notify for %s/%s held by quiet hours (opens %s); item %s not posted",
+                    agent_name, hook["name"], e.opens_at, item_id)
     except GoogleChatWebhookBindingError as e:
         logger.warning("Google Chat notify for %s/%s failed: %s", agent_name, hook["name"], e.detail)
     except Exception as e:  # noqa: BLE001 — never reaches the queue writer
@@ -132,7 +139,7 @@ async def deliver_raised(item: Mapping[str, Any]) -> None:
                 card = client.link_card(
                     f"oq-{item_id}", title=title, subtitle=f"{agent_name} · {priority} {kind}",
                     body=hook.get("message_prefix") or None, button_label="Answer in Trinity", url=link)
-            await _post(agent_name, hook, fallback, item_id, card)
+            await _post(agent_name, hook, fallback, item_id, card, priority)
     except Exception as e:  # noqa: BLE001
         logger.warning("Google Chat notify (raised) skipped (%s)", type(e).__name__)
 
@@ -160,7 +167,7 @@ async def deliver_ended(disposition: str, rows: Iterable[Mapping[str, Any]]) -> 
             if not item_id or is_about_a_person(row):
                 continue
             for hook in await asyncio.to_thread(_subscribed, agent_name, row):
-                await _post(agent_name, hook, text, item_id, None)
+                await _post(agent_name, hook, text, item_id, None, row.get("priority"))
     except Exception as e:  # noqa: BLE001
         logger.warning("Google Chat notify (ended) skipped (%s)", type(e).__name__)
 

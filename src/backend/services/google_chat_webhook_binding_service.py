@@ -16,7 +16,13 @@ replies in Chat never reach Trinity. Rules this service owns:
   an informational post has no answer button, but may link its run;
 - Google's 1 msg/s per-space pacing and 429 backoff live in the client; here a
   persistent 429 becomes 429 with Retry-After, any other failure a 502 whose
-  body carries the HTTP status only.
+  body carries the HTTP status only;
+- a binding with `quiet_hours` (GCHAT-QUIET, `google_chat_quiet_hours`) refuses
+  a post below its bypass priority outside its posting window with
+  `QuietHoursHeld` (409 `held_quiet_hours`, the time the window opens); the
+  caller holds the post and sends it then. Agent posts, Test, operator-queue
+  notices and approval notices all pass through `send`, so all follow it; an
+  approved held post (`deliver`) was released by a person and does not.
 """
 
 from __future__ import annotations
@@ -29,6 +35,7 @@ from typing import Optional
 from database import db
 from services import google_chat_webhook as client
 from services import google_chat_cards, rate_limiter, trinity_links
+from services import google_chat_quiet_hours as quiet
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +62,32 @@ class GoogleChatWebhookBindingError(Exception):
         self.status_code = status_code
         self.detail = detail
         self.headers = headers
+
+
+class QuietHoursHeld(GoogleChatWebhookBindingError):
+    """Not posted: the binding is in quiet hours and the post is below its bypass.
+    Nothing reached Google and nothing is recorded on the binding."""
+
+    code = "held_quiet_hours"
+
+    def __init__(self, name: str, cfg: dict, opens_at, *, now=None):
+        self.webhook = name
+        self.quiet_hours = cfg
+        self.opens_at = opens_at
+        now = now or quiet._now()
+        self.retry_after_seconds = max(1, int(-(-(opens_at - now).total_seconds() // 1)))
+        super().__init__(
+            409,
+            f"Not posted: Google Chat webhook '{name}' is in quiet hours. Posts go out "
+            f"{quiet.describe(cfg)}; {cfg['bypass_min_priority']} priority goes at any time. "
+            f"The window opens at {quiet.iso(opens_at)}. Hold the post and send it then.",
+            {"Retry-After": str(self.retry_after_seconds), "X-Trinity-Error-Code": self.code},
+        )
+
+    def body(self) -> dict:
+        return {"code": self.code, "message": self.detail, "webhook": self.webhook,
+                "opens_at": quiet.iso(self.opens_at), "retry_after_seconds": self.retry_after_seconds,
+                "quiet_hours": self.quiet_hours}
 
 
 def _err(status: int, detail: str, headers: Optional[dict] = None) -> GoogleChatWebhookBindingError:
@@ -85,6 +118,45 @@ def _check_priority(priority: Optional[str]) -> Optional[str]:
     if priority and priority not in PRIORITY_RANK:
         raise _err(400, "Notify priority must be one of low, medium, high, critical, or empty (off).")
     return priority
+
+
+def _check_quiet_hours(value) -> Optional[dict]:
+    """None keeps the setting; {} clears it (returned as {}); else the validated window."""
+    if value is None:
+        return None
+    try:
+        return quiet.normalize(value) or {}
+    except quiet.QuietHoursError as e:
+        raise _err(400, str(e)) from None
+
+
+def _check_post_priority(priority: Optional[str]) -> Optional[str]:
+    if priority is None:
+        return None
+    p = str(priority).strip().lower()
+    if p not in PRIORITY_RANK:
+        raise _err(400, "priority must be one of low, medium, high, critical.")
+    return p
+
+
+def hold_if_quiet(hook: dict, priority: Optional[str]) -> None:
+    """Raise QuietHoursHeld when this binding may not post a `priority` post now."""
+    cfg = hook.get("quiet_hours")
+    if not cfg:
+        return
+    now = quiet._now()
+    opens_at = quiet.hold_until(cfg, priority, now)
+    if opens_at is not None:
+        raise QuietHoursHeld(hook["name"], cfg, opens_at, now=now)
+
+
+def _quiet_state(hook: dict) -> dict:
+    cfg = hook.get("quiet_hours")
+    if not cfg:
+        return {"quiet_hours": None, "quiet_now": False, "opens_at": None}
+    now = quiet._now()
+    closed = not quiet.is_open(cfg, now)
+    return {"quiet_hours": cfg, "quiet_now": closed, "opens_at": quiet.iso(quiet.next_open(cfg, now)) if closed else None}
 
 
 def labelled(prefix: Optional[str], text: str) -> str:
@@ -142,6 +214,7 @@ def _public(hook: dict) -> dict:
         "notify_min_priority": hook.get("notify_min_priority"),
         "requires_approval": bool(hook.get("requires_approval")),
         "approval_notice": hook.get("approval_notice"),
+        "quiet_hours": hook.get("quiet_hours"),
         "enabled": bool(hook.get("enabled")),
         "last_error": hook.get("last_error"),
         "last_posted_at": hook.get("last_posted_at"),
@@ -160,7 +233,7 @@ def list_targets(agent_name: str) -> dict:
     return {
         "count": len(hooks),
         "webhooks": [{"name": h["name"], "space": h["space"], "message_prefix": h.get("message_prefix") or "",
-                      "requires_approval": bool(h.get("requires_approval"))}
+                      "requires_approval": bool(h.get("requires_approval")), **_quiet_state(h)}
                      for h in hooks],
     }
 
@@ -169,7 +242,7 @@ def set_webhook(agent_name: str, name: str, webhook_url: Optional[str] = None,
                 message_prefix: Optional[str] = None, enabled: Optional[bool] = None,
                 notify_min_priority: Optional[str] = None, requires_approval: Optional[bool] = None,
                 approval_notice: Optional[str] = None, copy_url_from: Optional[str] = None,
-                may_use_source=None) -> dict:
+                may_use_source=None, quiet_hours: Optional[dict] = None) -> dict:
     """Create a binding (needs `webhook_url`), replace its URL, or change its
     settings. Returns `describe(agent_name)`.
 
@@ -180,8 +253,12 @@ def set_webhook(agent_name: str, name: str, webhook_url: Optional[str] = None,
     `requires_approval` (GCHAT-APPROVAL) holds every post for a person's
     approval; `approval_notice` names the binding (`<agent>/<webhook>`) that
     gets an "Approval needed" card for each held post. Both are grants, set
-    only through the person-only PUT route."""
+    only through the person-only PUT route.
+
+    `quiet_hours` (GCHAT-QUIET) `{timezone, days, start, end, bypass_min_priority}`
+    limits when posts below the bypass go out; `{}` clears it, None keeps it."""
     _check_name(name)
+    quiet_cfg = _check_quiet_hours(quiet_hours)
     prefix = _check_prefix(message_prefix)
     priority = _check_priority(notify_min_priority)
     notice = _check_notice(agent_name, name, approval_notice, may_use_source)
@@ -204,18 +281,20 @@ def set_webhook(agent_name: str, name: str, webhook_url: Optional[str] = None,
             message_prefix=prefix if prefix is not None else (existing or {}).get("message_prefix", ""),
             notify_min_priority=priority if priority is not None else (existing or {}).get("notify_min_priority"),
         )
-        if enabled is not None or requires_approval is not None or notice is not None:
+        if enabled is not None or requires_approval is not None or notice is not None or quiet_cfg is not None:
             db.update_google_chat_webhook(agent_name, name, enabled=enabled, requires_approval=requires_approval,
-                                          approval_notice=notice)
+                                          approval_notice=notice, quiet_hours=quiet_cfg)
         logger.info("Google Chat webhook %s/%s bound to %s", agent_name, name, parsed.space)
     else:
         if not existing:
             raise _err(400, "A new Google Chat webhook needs its webhook URL.")
         db.update_google_chat_webhook(agent_name, name, message_prefix=prefix, enabled=enabled,
                                       notify_min_priority=priority, requires_approval=requires_approval,
-                                      approval_notice=notice)
+                                      approval_notice=notice, quiet_hours=quiet_cfg)
     if requires_approval is not None:
         logger.info("Google Chat webhook %s/%s requires_approval=%s", agent_name, name, bool(requires_approval))
+    if quiet_cfg is not None:
+        logger.info("Google Chat webhook %s/%s quiet_hours=%s", agent_name, name, quiet_cfg or "off")
     return describe(agent_name)
 
 
@@ -227,17 +306,20 @@ def delete_webhook(agent_name: str, name: str) -> dict:
 
 
 async def send(agent_name: str, hook: dict, text: str, *, thread_key: Optional[str] = None,
-               card: Optional[dict] = None) -> dict:
+               card: Optional[dict] = None, priority: Optional[str] = None) -> dict:
     """Post through one binding (prefix applied here), with bookkeeping.
 
     A binding with `requires_approval` refuses with 409: its posts go only
     through `google_chat_webhook_approval` after a person approves them.
+    A binding in quiet hours refuses a post below its bypass priority with
+    QuietHoursHeld (409, held_quiet_hours); no priority counts as below.
 
     Raises GoogleChatWebhookBindingError: 429 (+Retry-After) on a persistent
     rate limit, 502 with the HTTP status only on any other failure."""
     if hook.get("requires_approval"):
         raise _err(409, "This Google Chat webhook requires approval: posts wait for a person in Trinity, "
                         "and Test is off.")
+    hold_if_quiet(hook, priority)
     return await deliver(agent_name, hook, labelled(hook.get("message_prefix"), text),
                          thread_key=thread_key, card=card)
 
@@ -316,11 +398,16 @@ def _check_card_links(card) -> None:
 
 async def post_agent_message(agent_name: str, name: str, *, message: str, thread_key: Optional[str] = None,
                              answer_item_id: Optional[str] = None,
-                             run_execution_id: Optional[str] = None, card=None) -> dict:
+                             run_execution_id: Optional[str] = None, card=None,
+                             priority: Optional[str] = None) -> dict:
     """The agent-facing post: text, optional thread, optional deep link or structured card.
 
     With `card` (a GoogleChatCard) the post is that card rendered to
-    cardsV2, and `message` is the short notification text that rides with it."""
+    cardsV2, and `message` is the short notification text that rides with it.
+
+    `priority` (low | medium | high | critical; none counts as below every
+    bypass) decides whether the post may go out in the binding's quiet hours."""
+    priority = _check_post_priority(priority)
     text = (message or "").strip()
     if not text:
         raise _err(400, "Message is empty.")
@@ -332,6 +419,8 @@ async def post_agent_message(agent_name: str, name: str, *, message: str, thread
     hook = await asyncio.to_thread(db.get_google_chat_webhook, agent_name, name)
     if not hook or not hook.get("enabled"):
         raise _err(404, "No enabled Google Chat webhook with that name on this agent.")
+    if not hook.get("requires_approval"):
+        hold_if_quiet(hook, priority)   # before the caps: a held post spends no budget
 
     card_block, card = card, None
     if card_block is not None:
@@ -370,7 +459,7 @@ async def post_agent_message(agent_name: str, name: str, *, message: str, thread
         return await google_chat_webhook_approval.hold(
             agent_name, hook, labelled(hook.get("message_prefix"), text), card=card, thread_key=thread_key,
             card_block=card_block, message=body)
-    resource = await send(agent_name, hook, text, thread_key=thread_key, card=card)
+    resource = await send(agent_name, hook, text, thread_key=thread_key, card=card, priority=priority)
     return {
         "sent": True,
         "webhook": name,
