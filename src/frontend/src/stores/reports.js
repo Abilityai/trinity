@@ -54,6 +54,56 @@ export async function downloadReportExport(reportId, format) {
   }
 }
 
+// Report deep links (`?report=<id>`). One rule for both stores: a report
+// already in the loaded list is expanded in place; one outside it (older than
+// the time window, past the first page) is read by id through the
+// access-controlled detail route and PINNED on top of the list, so a refresh
+// (a new report arriving over the WebSocket trigger) does not drop the card the
+// reader came for. `accepts(report)` lets the agent store refuse another
+// agent's report. Answers 'shown' or 'missing'; 'missing' covers 404, which is
+// both "no such report" and "not yours" (the route never says which).
+const REPORT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
+
+function makeReportFocus({ reports, expandedId, payloads, loadPayload, accepts = () => true }) {
+  const pinned = ref(null)           // summary of a deep-linked report from outside the list
+
+  function withPinned(rows) {
+    const p = pinned.value
+    if (!p || rows.some((r) => r.id === p.id)) return rows
+    return [p, ...rows]
+  }
+
+  function pinReport(summary) {
+    pinned.value = summary
+    if (summary) reports.value = withPinned(reports.value.filter((r) => r.id !== summary.id))
+  }
+
+  async function focusReport(reportId) {
+    if (!REPORT_ID_RE.test(reportId || '')) return 'missing'
+    let summary = reports.value.find((r) => r.id === reportId)
+    if (!summary) {
+      let full
+      try {
+        full = (await api.get(`/api/reports/${encodeURIComponent(reportId)}`)).data
+      } catch {
+        return 'missing'
+      }
+      if (!full || full.id !== reportId || !accepts(full)) return 'missing'
+      const { payload: _payload, user_id: _uid, ...rest } = full
+      summary = rest
+      pinReport(summary)
+      if (summary.display_hint !== 'table') {
+        payloads.value = { ...payloads.value, [reportId]: full }
+      }
+    }
+    expandedId.value = reportId
+    loadPayload(reportId, summary.display_hint)
+    return 'shown'
+  }
+
+  return { pinned, withPinned, pinReport, focusReport }
+}
+
 // ---------------------------------------------------------------------------
 // Agent-scoped store: backs the Agent Detail "Reports" tab.
 // ---------------------------------------------------------------------------
@@ -72,10 +122,16 @@ export const useReportsStore = defineStore('reports', () => {
   const filters = ref({ report_type: '', hours: 168, search: '' })
 
   const _loadInFlight = new Set()
+  const focus = makeReportFocus({
+    reports, expandedId, payloads,
+    loadPayload: (id, hint) => loadPayload(id, hint),
+    accepts: (r) => r.agent_name === agentName.value,
+  })
 
   function setAgent(name) {
     if (agentName.value !== name) {
       agentName.value = name
+      focus.pinReport(null)
       reports.value = []
       error.value = null
       filters.value = { report_type: '', hours: 168, search: '' }
@@ -102,7 +158,7 @@ export const useReportsStore = defineStore('reports', () => {
       const res = await api.get(`/api/agents/${agentName.value}/reports`, {
         params: _params(),
       })
-      reports.value = res.data
+      reports.value = focus.withPinned(res.data)
     } catch (err) {
       error.value = err.response?.data?.detail || err.message
     } finally {
@@ -193,6 +249,7 @@ export const useReportsStore = defineStore('reports', () => {
 
   function clearAgent() {
     agentName.value = null
+    focus.pinReport(null)
     reports.value = []
     error.value = null
   }
@@ -201,6 +258,7 @@ export const useReportsStore = defineStore('reports', () => {
     reports, agentName, loading, error, expandedId, payloads, rowMeta, filters,
     setAgent, setFilter, fetchReports, loadPayload, loadMoreRows, deleteReport, toggleExpanded,
     handleWebSocketEvent, clearAgent,
+    focusReport: focus.focusReport, pinReport: focus.pinReport,
   }
 })
 
@@ -220,6 +278,10 @@ export const useFleetReportsStore = defineStore('fleetReports', () => {
   const active = ref(false)          // true only while ReportsPanelFleet is mounted
 
   const _loadInFlight = new Set()
+  const focus = makeReportFocus({
+    reports, expandedId, payloads,
+    loadPayload: (id, hint) => loadPayload(id, hint),
+  })
 
   function setActive(value) {
     active.value = value
@@ -238,7 +300,7 @@ export const useFleetReportsStore = defineStore('fleetReports', () => {
     error.value = null
     try {
       const res = await api.get('/api/reports', { params: _params() })
-      reports.value = res.data
+      reports.value = focus.withPinned(res.data)
     } catch (err) {
       error.value = err.response?.data?.detail || err.message
     } finally {
@@ -338,5 +400,6 @@ export const useFleetReportsStore = defineStore('fleetReports', () => {
     reports, stats, loading, statsLoading, error, expandedId, payloads, rowMeta, filters, active,
     setActive, fetchReports, fetchStats, refresh, setFilter, loadPayload, loadMoreRows, toggleExpanded,
     handleWebSocketEvent,
+    focusReport: focus.focusReport, pinReport: focus.pinReport,
   }
 })

@@ -822,6 +822,8 @@ export interface ReportSummary {
   period_start?: string | null;
   period_end?: string | null;
   created_at: string;
+  /** The UI link that opens this report; null when the backend has no FRONTEND_URL. */
+  web_url?: string | null;
 }
 
 // ---------------------------------------------------------------------------

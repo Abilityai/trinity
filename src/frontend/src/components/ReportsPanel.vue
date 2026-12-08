@@ -43,6 +43,13 @@
     </div>
 
     <p v-if="store.error" class="text-sm text-red-600 mb-3">{{ store.error }}</p>
+    <!-- ?report=<id> that does not resolve: say so instead of guessing. -->
+    <p
+      v-if="deepLinkNote"
+      data-testid="report-deeplink-note"
+      role="status"
+      class="text-xs text-status-warning-700 dark:text-status-warning-300 mb-3"
+    >{{ deepLinkNote }}</p>
 
     <div v-if="store.loading && store.reports.length === 0" class="text-sm text-gray-400">Loading…</div>
     <div v-else-if="store.reports.length === 0" class="text-sm text-gray-400">
@@ -58,7 +65,14 @@
       <li
         v-for="report in store.reports"
         :key="report.id"
-        class="border border-gray-200 dark:border-gray-700 rounded-lg"
+        :data-report-id="report.id"
+        :data-deeplinked="highlightId === report.id ? 'true' : null"
+        :class="[
+          'border rounded-lg scroll-mt-4 focus:outline-none',
+          highlightId === report.id
+            ? 'border-status-info-500 ring-2 ring-status-info-500/40'
+            : 'border-gray-200 dark:border-gray-700',
+        ]"
       >
         <button
           class="w-full flex items-center justify-between gap-3 px-3 py-2 text-left"
@@ -122,6 +136,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useReportsStore, downloadReportExport } from '../stores/reports'
 import ReportRenderer from './reports/ReportRenderer.vue'
+import { useReportDeepLink } from '../composables/useReportDeepLink'
 
 const props = defineProps({
   agentName: { type: String, required: true },
@@ -129,6 +144,8 @@ const props = defineProps({
 })
 
 const store = useReportsStore()
+// ?report=<id>: open, scroll to and highlight that report after the first load.
+const { deepLinkNote, highlightId, applyDeepLink } = useReportDeepLink(store)
 
 // Type options come from what this agent has actually published — there is no
 // per-agent stats endpoint, and inventing one for a dropdown would be a new
@@ -162,9 +179,10 @@ onUnmounted(() => {
   if (_searchTimer) clearTimeout(_searchTimer)
 })
 
-function load() {
+async function load() {
   store.setAgent(props.agentName)
-  store.fetchReports()
+  await store.fetchReports()
+  await applyDeepLink()
 }
 
 onMounted(load)
