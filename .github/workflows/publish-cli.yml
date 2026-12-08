@@ -13,6 +13,11 @@ permissions:
   contents: write
   id-token: write  # Required for trusted publishing
 
+# A release build restores and saves no Actions cache
+# (abilityai/trinity-enterprise#1125). Nothing here uses one; this makes it a
+# stated, enforced property rather than an accident.
+cache-mode: none
+
 jobs:
   publish:
     name: Build and publish to PyPI
