@@ -109,8 +109,10 @@ class TestStartAndFinish:
     @pytest.mark.parametrize("how", ["fail", "raise_on"])
     def test_no_start_row_means_no_exec(self, svc, world, store, tmp_path, how):
         getattr(store, how).add("script_run_started")
-        _run(svc, _call(svc, _script(tmp_path, "touch ran\n")))
+        marker = tmp_path / "ran"
+        _run(svc, _call(svc, _script(tmp_path, f"touch '{marker}'\n")))
         assert world.exec_calls == [], "a run must not start without its start row"
+        assert not marker.exists()
         env = _envelope(world)
         assert env.status == "failed" and env.error.startswith("script_audit_unavailable")
         assert store.actions() == ["script_run_refused"]
