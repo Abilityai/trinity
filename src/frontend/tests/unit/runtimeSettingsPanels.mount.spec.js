@@ -22,6 +22,7 @@ const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), put: vi.fn(), delet
 vi.mock('@/api', () => ({ default: api }))
 
 import OpenCodeProviderPanel from '@/components/settings/OpenCodeProviderPanel.vue'
+import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import DefaultRuntimePanel from '@/components/settings/DefaultRuntimePanel.vue'
 
 const KEY = 'sk-or-v1-not-a-real-key'
@@ -171,9 +172,24 @@ describe('OpenCodeProviderPanel', () => {
     setActivePinia(createPinia())
     provider = PROVIDER({ openrouter: SAVED })
     await render(OpenCodeProviderPanel)
+    // Removing the key stops every new OpenCode create: it asks first.
     await at('opencode-openrouter-remove').trigger('click')
     await flushPromises()
+    expect(sent('delete')).toEqual([])
+    const confirm = w.findComponent(ConfirmDialog)
+    expect(confirm.props('visible')).toBe(true)
+    expect(confirm.props('message')).toContain('New OpenCode agents cannot be created')
+
+    // The busy state is Remove's own, never the save button's.
+    let finish
+    api.delete.mockImplementation(() => new Promise((resolve) => { finish = resolve }))
+    confirm.vm.$emit('confirm')
+    await flushPromises()
     expect(sent('delete')).toEqual([['/api/settings/api-keys/openrouter', undefined]])
+    expect(at('opencode-openrouter-remove').text()).toContain('Removing…')
+    expect(at('opencode-openrouter-save').text()).not.toContain('Removing…')
+    finish({ data: {} })
+    await flushPromises()
   })
 
   it('saves a well-formed default model, and names a malformed one without sending it', async () => {

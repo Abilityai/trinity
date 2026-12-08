@@ -503,8 +503,14 @@ const runtimeNote = computed(() => {
 const runtimeGap = computed(() => {
   const row = effectiveRuntime.value
   if (!row || row.available) return ''
+  // A template that declares its own runtime is created on that one, so with
+  // a template chosen the refusal is conditional.
+  const source = form.template === 'github-custom' ? 'repository' : 'template'
+  const refused = form.template !== ''
+    ? `Unless the ${source} declares its own runtime, the agent is not created until then.`
+    : 'The agent is not created until then.'
   const consequence = row.refused_when_unavailable
-    ? 'The agent is not created until then.'
+    ? refused
     : 'The agent is still created, and says what is missing on its first turn.'
   return `${row.reason} ${row.fix} ${consequence}`
 })

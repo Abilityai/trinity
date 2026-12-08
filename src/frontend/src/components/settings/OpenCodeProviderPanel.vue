@@ -139,9 +139,11 @@
                 v-if="provider.openrouter.source === 'settings'"
                 variant="ghost"
                 size="sm"
-                :disabled="busy !== ''"
+                :loading="busy === 'remove'"
+                loading-label="Removing…"
+                :disabled="busy !== '' && busy !== 'remove'"
                 data-testid="opencode-openrouter-remove"
-                @click="removeKey"
+                @click="confirmRemove = true"
               >
                 Remove
               </BaseButton>
@@ -207,6 +209,13 @@
         </section>
       </template>
     </div>
+    <ConfirmDialog
+      v-model:visible="confirmRemove"
+      title="Remove the OpenRouter key?"
+      message="New OpenCode agents cannot be created on this instance until a key is saved again. Agents that already run are not changed."
+      confirm-text="Remove"
+      @confirm="removeKey"
+    />
   </div>
 </template>
 
@@ -218,6 +227,7 @@ import { viewState } from '../../utils/loadingState'
 import BaseBadge from '../base/BaseBadge.vue'
 import BaseButton from '../base/BaseButton.vue'
 import BaseInput from '../base/BaseInput.vue'
+import ConfirmDialog from '../ConfirmDialog.vue'
 import InlineError from '../InlineError.vue'
 import LoadFailed from '../LoadFailed.vue'
 import SkeletonLoader from '../SkeletonLoader.vue'
@@ -236,7 +246,8 @@ const model = ref('')
 const modelError = ref('')
 const baseUrl = ref('')
 const baseUrlError = ref('')
-const busy = ref('')           // '' | 'key' | 'check' | 'model' | 'url'
+const busy = ref('')           // '' | 'key' | 'check' | 'remove' | 'model' | 'url'
+const confirmRemove = ref(false)
 const busyLabel = ref('')
 
 const savedModel = computed(() => provider.value?.default_model || '')
@@ -318,8 +329,7 @@ async function checkSavedKey() {
 
 async function removeKey() {
   keyVerbError.value = ''
-  busy.value = 'key'
-  busyLabel.value = 'Removing…'
+  busy.value = 'remove'
   try {
     await store.removeOpenRouterKey()
     keyChecked.value = null

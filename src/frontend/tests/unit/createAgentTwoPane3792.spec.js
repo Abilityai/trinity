@@ -147,6 +147,18 @@ describe('#3792 layout', () => {
     expect(dom().get('[data-testid="runtime-needs"]').text()).toBe('Needs: A Claude subscription or an Anthropic API key.')
   })
 
+  it('says the refusal is conditional once a template or repository is chosen', async () => {
+    await open()
+    await dom().get('[data-testid="runtime-select"]').setValue('opencode')
+    const needs = () => dom().get('[data-testid="runtime-needs"]').text()
+    expect(needs()).toContain('Settings. The agent is not created until then.')
+    await pick('Sage')
+    expect(needs()).toContain('Unless the template declares its own runtime, the agent is not created until then.')
+    expect(needs()).not.toContain('Settings. The agent is not created until then.')
+    await pick('Import a GitHub repository')
+    expect(needs()).toContain('Unless the repository declares its own runtime, the agent is not created until then.')
+  })
+
   it('warns when the instance default itself is not ready', async () => {
     runtimes.defaultRuntime = 'opencode'
     await open()
