@@ -263,7 +263,7 @@ What you get back:
 - **Exit 0** succeeds, and the script's output is the result. Output that is entirely JSON is marked as JSON.
 - **Any other exit** fails, and the output is kept on the failed run.
 - **120 seconds at most.** A run stops at 120 seconds, or at the agent's execution timeout if that is shorter. The limit is enforced inside the container, so the script and anything it started end even if the platform restarts. Long jobs (backups, large data pulls) are not supported yet.
-- Output over 256 KB (errors: 32 KB) is cut and says so. Secrets in it are masked like any other run.
+- Output over 256 KB (errors: 32 KB) is cut and says so: the `[output cut at N bytes]` line gives the bytes actually returned, which can be fewer than the limit, because the cut also drops the last partial line (at least 512 characters) so a masked secret is never left half-shown. Secrets in it are masked like any other run.
 - **Stop** on the run ends the script. A script run is never retried automatically; a schedule's next run is the retry.
 
 The playbook list shows a **script** badge on these playbooks, and MCP `list_playbooks` marks them `script: true`. Each run records which playbook and file ran, the file's sha256, the agent repository's commit and whether the playbook folder had uncommitted changes, the exit code and whether output was cut. The audit log has a row when the run starts, when it ends, and for every refusal.

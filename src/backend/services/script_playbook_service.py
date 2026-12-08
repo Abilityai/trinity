@@ -606,7 +606,10 @@ class _Capped:
                 s = s[:max(0, len(s) - drop)]
         if self.cut:
             s = s.encode("utf-8")[:self.cap].decode("utf-8", errors="ignore")
-            s = (s if s.endswith("\n") or not s else s + "\n") + CUT_MARK.format(n=self.cap)
+            # Review R3: the mark names the output bytes actually returned,
+            # which the tail drop above can make fewer than the cap.
+            kept = len(s.encode("utf-8"))
+            s = (s if s.endswith("\n") or not s else s + "\n") + CUT_MARK.format(n=kept)
         return s
 
 

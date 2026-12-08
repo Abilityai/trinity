@@ -306,7 +306,10 @@ class TestH5RedactionByValue:
         _run(svc, _call(svc, _script(tmp_path, f"printf '%0100d' 0; echo '{secret}'\n")))
         (env, _a, _r), = world.envelopes
         assert secret[:20] not in env.response
-        assert "[output cut at 120 bytes]" in env.response
+        # Review R3: the mark names the bytes returned (at most the cap).
+        import re
+        m = re.search(r"\[output cut at (\d+) bytes\]", env.response)
+        assert m and int(m.group(1)) <= 120
 
     def test_the_reader_takes_the_agent_env_file_and_secret_named_env(self, svc):
         class _Api:

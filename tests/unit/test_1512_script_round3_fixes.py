@@ -104,3 +104,21 @@ class TestR2ShapeSplitTokenUnderTheCut:
         text = c.text(svc._scrubber([]))
         assert "Z" not in text and text.startswith("short\n")
         assert "x" * 1000 in text
+
+
+class TestR3CutMarkStatesBytesReturned:
+    def test_the_mark_names_the_bytes_actually_returned(self, svc):
+        """420 KB of plain output and a long known value (rendition 8000):
+        the tail drop leaves fewer than `cap` bytes, and the mark says so."""
+        import re
+        cap = 262_144
+        c = svc._Capped(cap)
+        c.add(b"plain output line\n" * (420_000 // 18))
+        scrub = svc._scrubber(["Q" * 6000])
+        text = c.text(scrub)
+        m = re.search(r"\[output cut at (\d+) bytes\]$", text)
+        assert m, text[-80:]
+        body = text[:m.start()]
+        # The output bytes kept; the line break before the mark is the mark's.
+        assert int(m.group(1)) in (len(body.encode("utf-8")), len(body.encode("utf-8")) - 1)
+        assert int(m.group(1)) < cap
