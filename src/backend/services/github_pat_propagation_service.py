@@ -374,6 +374,8 @@ async def propagate_github_pat(new_pat: str) -> GithubPatPropagationResult:
     pre_skipped: List[AgentPropagationStatus] = []
     unreadable: List[AgentPropagationStatus] = []
 
+    from services.agent_service.lifecycle import _app_working_branch
+
     for agent in running_agents:
         if db.has_agent_github_pat(agent.name):
             pre_skipped.append(
@@ -408,9 +410,10 @@ async def propagate_github_pat(new_pat: str) -> GithubPatPropagationResult:
         # App never holds the platform PAT, including while its repo is not
         # covered and its container has neither the PAT nor the broker flag.
         # The row decides, so a row that cannot be read gets nothing.
-        from services.agent_service.lifecycle import _app_working_branch
         try:
-            app_working_branch = _app_working_branch(db.get_git_config(agent.name))
+            app_working_branch = _app_working_branch(
+                await asyncio.to_thread(db.get_git_config, agent.name)
+            )
         except Exception:  # noqa: BLE001 — one agent must not break the rotation
             logger.warning(
                 "GITHUB_PAT not propagated to %s: its git config could not be read",
