@@ -388,7 +388,9 @@ _run_pool = ThreadPoolExecutor(max_workers=RUN_WORKERS, thread_name_prefix="scri
 # exec always starts at once and the outer clock never runs on a queued job.
 # The permit goes back when the worker thread ends, not when the await does.
 _run_workers = threading.BoundedSemaphore(RUN_WORKERS)
-_EID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
+# Execution ids are `token_urlsafe(16)`: `-` and `_` may lead (about one id
+# in 32). The id only ever reaches a shell as `$1`, behind a fixed prefix.
+_EID_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$")
 _SCHEDULE_ENV_KEYS = ("TRINITY_SCHEDULE_ID", "TRINITY_SCHEDULE_NAME", "TRINITY_SCHEDULE_FIRED_AT")
 
 # Cancel: end every process of this run in the container. $1 = execution id.

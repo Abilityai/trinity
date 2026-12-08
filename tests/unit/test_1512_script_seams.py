@@ -526,6 +526,24 @@ class TestOneTerminal:
         assert real.db.get_execution_script_run(real.eid)["terminal"] == "cancelled"
         assert _finished(real) == [("script_run_finished", real.eid, "cancelled")]
 
+    @pytest.mark.parametrize("lead", ["-", "_"])
+    def test_an_execution_id_starting_with_dash_or_underscore_runs_and_cancels(
+            self, real, monkeypatch, lead):
+        """Execution ids are `token_urlsafe(16)`: about one in 32 starts with
+        `-` or `_`. Such a run is a real run — the runner and the cancel take
+        it like any other (the flaky late-exit test was this, not a race)."""
+        import secrets
+        from db.schedules import _common
+        monkeypatch.setattr(_common.ScheduleCommonMixin, "_generate_id",
+                            staticmethod(lambda: lead + secrets.token_urlsafe(16)[1:]))
+        row = real.db.create_task_execution(agent_name=AGENT, message=SCRIPT_MSG,
+                                            triggered_by="schedule")
+        assert row.id.startswith(lead)
+        real.db.set_execution_script_run(row.id, {"playbook": "nightly", "script": "run.sh"})
+        self.test_through_the_runner_a_late_exit_writes_no_second_finished_row(
+            SimpleNamespace(db=real.db, svc=real.svc, eid=row.id, actions=real.actions),
+            monkeypatch)
+
     def test_a_refusal_after_a_terminal_writes_nothing(self, real):
         assert _await(real.svc.terminate(AGENT, real.eid)) is True
         _await(real.svc.fail_refused(AGENT, "nightly", real.svc.ScriptPlaybookRefusal(

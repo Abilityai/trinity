@@ -507,7 +507,25 @@ class TestCancel:
         assert argv[:3] == ["sh", "-c", svc._CANCEL_SCRIPT] and argv[-1] == EID
         svc._cancelled.discard(EID)
 
-    @pytest.mark.parametrize("bad", ["", "a b", "x;rm", "$(id)", "-rf", "a" * 200])
+    @pytest.mark.parametrize("eid", ["-rfAb3xYz0123456789abc", "_Ab3xYz0123456789abcde"])
+    def test_an_id_leading_with_dash_is_a_real_id_sent_only_as_dollar_one(
+            self, svc, monkeypatch, eid):
+        """`token_urlsafe(16)` ids may lead with `-` or `_` (about one in 32).
+        The id reaches the shell only as `$1` after the constant script and
+        `$0`, never as an option."""
+        from services import docker_service
+        seen = []
+
+        async def fake(container, command, timeout=60, *, environment=None, user="developer"):
+            seen.append(list(command))
+            return {"exit_code": 0, "output": "0\n", "timed_out": False}
+        monkeypatch.setattr(docker_service, "execute_command_in_container", fake)
+        assert asyncio.run(svc.cancel(AGENT, eid)) == 0
+        (argv,), = [seen]
+        assert argv == ["sh", "-c", svc._CANCEL_SCRIPT, svc._ARGV0, eid]
+        svc._cancelled.discard(eid)
+
+    @pytest.mark.parametrize("bad", ["", "a b", "x;rm", "$(id)", "a/b", "a" * 200])
     def test_a_malformed_id_is_never_sent(self, svc, monkeypatch, bad):
         from services import docker_service
 
