@@ -322,3 +322,28 @@ class TestH5RedactionByValue:
         values = set(svc._agent_secret_values(_Api(), container))
         assert {"postgres://u:longpassword1@h/db", "opaquevalue77", "tok-value-123456"} <= values
         assert "abc" not in values and "/usr/bin:/bin:/usr/local/bin" not in values
+
+
+class TestF2CancelEscalates:
+    def test_cancel_sends_term_then_kill_after_the_grace(self, svc, monkeypatch):
+        sent = []
+
+        async def sweep(container, script, *params):
+            sent.append(script)
+            return {"exit_code": 0, "output": "1"}
+        monkeypatch.setattr(svc, "_exec", sweep)
+        monkeypatch.setattr(svc, "KILL_GRACE_S", 0)
+        assert asyncio.run(svc.cancel(AGENT, EID)) == 1
+        svc._cancelled.discard(EID)
+        assert sent == [svc._CANCEL_SCRIPT, svc._KILL_SCRIPT]
+
+    def test_nothing_signalled_sends_no_kill(self, svc, monkeypatch):
+        sent = []
+
+        async def sweep(container, script, *params):
+            sent.append(script)
+            return {"exit_code": 0, "output": "0"}
+        monkeypatch.setattr(svc, "_exec", sweep)
+        asyncio.run(svc.cancel(AGENT, EID))
+        svc._cancelled.discard(EID)
+        assert sent == [svc._CANCEL_SCRIPT]

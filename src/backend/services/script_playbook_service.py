@@ -972,11 +972,13 @@ async def cancel(agent_name: str, execution_id: str) -> int:
     if not isinstance(execution_id, str) or not _EID_RE.match(execution_id):
         return 0
     _cancelled.add(execution_id)
-    try:
-        result = await _exec(f"agent-{agent_name}", _CANCEL_SCRIPT, execution_id)
-        return int((result.get("output") or "0").strip().splitlines()[-1] or 0)
-    except Exception:  # noqa: BLE001
-        return 0
+    container = f"agent-{agent_name}"
+    n = await _signal(container, _CANCEL_SCRIPT, execution_id)
+    if n > 0:
+        # F2: a script that traps TERM gets KILL after the grace.
+        await asyncio.sleep(KILL_GRACE_S)
+        await _signal(container, _KILL_SCRIPT, execution_id)
+    return n
 
 
 async def terminate(agent_name: str, execution_id: str) -> bool:
