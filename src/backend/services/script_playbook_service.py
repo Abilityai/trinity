@@ -623,6 +623,8 @@ class RunOutput:
 # after the script exits can never pin a runner thread.
 _READ_POLL_S = 0.5
 _DRAIN_S = 1.0
+# Review R1: at most this many chunks wait between the reader and the runner.
+_READ_QUEUE_MAX = 64
 _READ_SLACK_S = 2
 _EOF = object()
 
@@ -738,17 +740,54 @@ def _exec_blocking(container_name: str, argv: list, env: dict, cap: int,
                               workdir="/home/developer")["Id"]
     out, err = _Capped(STDOUT_CAP), _Capped(STDERR_CAP)
     stream = api.exec_start(exec_id, stream=True, demux=True)
-    chunks: queue.Queue = queue.Queue()
+    # Review R1: the reader never outlives the runner. The queue is bounded,
+    # every put is timed and checks `stop`, and once the runner leaves the
+    # read loop (for any reason) the pump discards output and returns at its
+    # next item; the runner also closes the stream where it can.
+    chunks: queue.Queue = queue.Queue(maxsize=_READ_QUEUE_MAX)
+    stop = threading.Event()
+
+    def put(item) -> bool:
+        while not stop.is_set():
+            try:
+                chunks.put(item, timeout=_READ_POLL_S)
+                return True
+            except queue.Full:
+                continue
+        return False
 
     def pump():
         try:
             for item in stream:
-                chunks.put(item)
+                if stop.is_set() or not put(item):
+                    return
         except Exception as e:  # noqa: BLE001 — surfaced on the runner thread
-            chunks.put(e)
+            put(e)
         finally:
-            chunks.put(_EOF)
+            put(_EOF)
     threading.Thread(target=pump, daemon=True, name="script-read").start()
+    try:
+        return _read_loop(api, exec_id, chunks, out, err, scrub, started, cap)
+    finally:
+        stop.set()
+        _close_stream(stream)
+
+
+def _close_stream(stream) -> None:
+    """Close the exec's stream where it can be closed from this thread; a
+    generator another thread is running refuses (`ValueError`), and the stop
+    flag ends that reader at its next item. Never raises."""
+    for target in (stream, getattr(stream, "_response", None)):
+        close = getattr(target, "close", None)
+        if close is None:
+            continue
+        try:
+            close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _read_loop(api, exec_id, chunks, out, err, scrub, started, cap) -> RunOutput:
 
     deadline = started + cap + KILL_GRACE_S + _READ_SLACK_S
     ended_at = None

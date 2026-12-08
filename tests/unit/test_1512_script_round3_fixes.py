@@ -1,0 +1,77 @@
+"""Round-3 review fixes for script playbooks (#1512): R1–R4.
+
+Each test is the reviewer's probe, on the fake world of
+`test_1512_script_runner.py` or on the runner's own pieces.
+"""
+from __future__ import annotations
+
+import os
+import sys
+import threading
+import time
+
+import pytest
+
+os.environ.setdefault("REDIS_URL", "redis://u:p@127.0.0.1:1/0")
+os.environ.setdefault("SECRET_KEY", "test-secret")
+sys.path.insert(0, os.path.dirname(__file__))
+
+from test_1512_script_runner import (  # noqa: E402,F401 — shared fake world
+    AGENT, EID, _call, _run, _script, svc, world,
+)
+from test_1512_script_security_fixes import _install_api  # noqa: E402
+
+pytestmark = pytest.mark.unit
+
+
+class _UnfindableWriterApi:
+    """The script ended, but a child the KILL sweep cannot find (cleared
+    environment) writes every 10 ms; the stream never ends on its own."""
+
+    def __init__(self):
+        self.stop = threading.Event()
+        self.yielded = 0
+
+    def exec_create(self, cid, cmd, **kw):
+        return {"Id": "unfindable"}
+
+    def exec_start(self, exec_id, stream, demux):
+        t0 = time.monotonic()
+        while not self.stop.is_set() and time.monotonic() - t0 < 30:
+            self.yielded += 1
+            yield b"y" * 4096, None
+            time.sleep(0.01)
+
+    def exec_inspect(self, exec_id):
+        return {"Running": False, "ExitCode": 0}
+
+
+def _readers():
+    return [t for t in threading.enumerate() if t.name == "script-read" and t.is_alive()]
+
+
+class TestR1ReaderDoesNotOutliveTheRunner:
+    def test_the_reader_stops_taking_output_once_the_runner_left(
+            self, svc, world, tmp_path, monkeypatch):
+        monkeypatch.setattr(svc, "KILL_GRACE_S", 0)
+        monkeypatch.setattr(svc, "_READ_SLACK_S", 0)
+        api = _UnfindableWriterApi()
+        _install_api(monkeypatch, api)
+
+        async def sweep(container, script, *params):
+            return {"exit_code": 0, "output": "0"}  # the sweep finds nothing
+        monkeypatch.setattr(svc, "_exec", sweep)
+        before = set(_readers())
+        try:
+            _run(svc, _call(svc, _script(tmp_path, "true\n")), timeout_seconds=1)
+            # Bound: within 2 s of the run returning the reader has ended,
+            # and it took at most one more chunk after that.
+            deadline = time.monotonic() + 2
+            while (set(_readers()) - before) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert not (set(_readers()) - before), "the reader outlived the runner"
+            taken = api.yielded
+            time.sleep(0.3)
+            assert api.yielded <= taken + 1, "the reader still takes output"
+        finally:
+            api.stop.set()
