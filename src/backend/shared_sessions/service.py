@@ -18,7 +18,7 @@ import re
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from config import ROOM_SOURCE_CHANNEL
 from services import person_mention_service
@@ -1538,7 +1538,8 @@ def _people_line(participants: Optional[list[dict]]) -> str:
 def _build_turn_prompt(room: dict, agent_name: str, delta: list[dict], cold: bool,
                        user_facing: bool = False,
                        participants: Optional[list[dict]] = None,
-                       ask_block: Optional[str] = None) -> str:
+                       ask_block: Optional[str] = None,
+                       turn_lead: Optional[str] = None) -> str:
     # The old header claimed "Other agents and people are in this room"
     # UNCONDITIONALLY — false in an agent-only room, and far too weak in front of
     # a customer to count as a disclosure (trinity-enterprise#363). It now says
@@ -1554,8 +1555,8 @@ def _build_turn_prompt(room: dict, agent_name: str, delta: list[dict], cold: boo
         + ".\n\n"
         + who
         + _people_line(participants)
-        + (" An ask you raised in this room ended; continue the work that was "
-           "waiting on it." if ask_block else
+        + ((turn_lead or " An ask you raised in this room ended; continue the work "
+                         "that was waiting on it.") if ask_block else
            " You were @mentioned, so it is your turn to reply.")
         + " Reply with your message only — it will be posted to "
         "the room as you. To bring in another participant, @mention them by name. "
@@ -2035,7 +2036,8 @@ _held_wake_locks: contextvars.ContextVar[frozenset] = contextvars.ContextVar(
 
 async def _wake_agent(current_user, room_id: str, agent_name: str, chain_depth: int,
                       ask_block: Optional[str] = None,
-                      ask_request_text: str = ""):
+                      ask_request_text: str = "",
+                      turn_lead: Optional[str] = None):
     """Serialise wakes of one pull-pilot agent in one room, then run the turn (#3114).
 
     Two posts that both mention an agent wake it twice. Unserialised, both
@@ -2049,7 +2051,7 @@ async def _wake_agent(current_user, room_id: str, agent_name: str, chain_depth: 
     from services.session_turn_service import ResumeLock, ResumeLockBusy
 
     # Pull pilots only. Push agents keep their wake behaviour unchanged.
-    turn = dict(ask_block=ask_block, ask_request_text=ask_request_text)
+    turn = dict(ask_block=ask_block, ask_request_text=ask_request_text, turn_lead=turn_lead)
     if not pull_owns_dispatch(agent_name, "room"):
         return await _wake_agent_locked(current_user, room_id, agent_name, chain_depth, **turn)
     key = f"room_wake_lock:{room_id}:{agent_name}"
@@ -2230,7 +2232,8 @@ def _record_gate_hold(room_id: str, agent_name: str, shown: list[dict],
 
 async def _wake_agent_locked(current_user, room_id: str, agent_name: str,
                              chain_depth: int, ask_block: Optional[str] = None,
-                             ask_request_text: str = ""):
+                             ask_request_text: str = "",
+                             turn_lead: Optional[str] = None):
     """One agent turn: delta -> execute_task -> auto-post the reply.
 
     Every wake is an ORDINARY execution through the standard path, so slots, the
@@ -2339,7 +2342,8 @@ async def _wake_agent_locked(current_user, room_id: str, agent_name: str,
         result = await dispatch_and_await_terminal(
             agent_name=agent_name,
             message=turn_prefix + manifest_prefix + _build_turn_prompt(
-                room, agent_name, shown, cold, user_facing, roster, ask_block=ask_block),
+                room, agent_name, shown, cold, user_facing, roster, ask_block=ask_block,
+                turn_lead=turn_lead),
             # trinity-enterprise#751: the skill gate reads what the participants
             # wrote that this agent is SHOWN (the #3210 budget-fitted delta),
             # never the transcript scaffolding.
@@ -2817,14 +2821,29 @@ async def return_ask_to_room(room_id: str, agent_name: str, *, ask_block: str,
     room dispatch raised: a turn may have started, so the caller runs no
     ordinary wake now — but the wake is left re-offerable, so the agent's next
     start may wake it again. Never raises."""
+    return await _room_return(room_id, agent_name, what="ask", block=ask_block,
+                              request_text=request_text,
+                              make_waker=lambda: _ask_waker(room_id, agent_name, actor_email))
+
+
+async def _room_return(room_id: str, agent_name: str, *, what: str, block: str,
+                       make_waker: Callable[[], Waker], request_text: str = "",
+                       turn_lead: Optional[str] = None,
+                       unseated_silently: bool = False) -> RoomReturn:
+    """The one room-return turn behind `return_ask_to_room` and
+    `return_gate_to_room`: the declines in their order, then one engine turn
+    with ``block`` as its content. ``unseated_silently``: an agent with no
+    participant row at all is declined with no line. Never raises."""
     try:
         room = db.get_room(room_id)
         if not room:
             return RoomReturn(RETURN_DECLINED)
+        participant = db.get_participant(room_id, "agent", agent_name)
+        if not participant and unseated_silently:
+            return RoomReturn(RETURN_DECLINED)
         expires_at = room.get("expires_at")
         if room["status"] != "open" or (expires_at and expires_at <= utc_now_iso()):
             return _decline(room_id, agent_name, "the room is closed")
-        participant = db.get_participant(room_id, "agent", agent_name)
         if not participant or participant.get("left_at"):
             return _decline(room_id, agent_name, f"{agent_name} has left the room")
         over = _budget_exceeded_reason(room)
@@ -2837,12 +2856,11 @@ async def return_ask_to_room(room_id: str, agent_name: str, *, ask_block: str,
         # agent continues.
         if not _apply_wake_cap(room_id, "agent", agent_name, [agent_name]):
             return _decline(room_id, agent_name, "its wake limit here is spent")
-        waker = _ask_waker(room_id, agent_name, actor_email)
-        out = await _wake_agent(waker, room_id, agent_name, 0, ask_block=ask_block,
-                                ask_request_text=request_text)
+        out = await _wake_agent(make_waker(), room_id, agent_name, 0, ask_block=block,
+                                ask_request_text=request_text, turn_lead=turn_lead)
     except Exception:  # noqa: BLE001 — the answer must never be lost to the room path
-        logger.warning("room %s: the ask return for %s failed before a turn ran",
-                       room_id, agent_name, exc_info=True)
+        logger.warning("room %s: the %s return for %s failed before a turn ran",
+                       room_id, what, agent_name, exc_info=True)
         return RoomReturn(RETURN_DECLINED)
     if out == LOCK_BUSY:
         return _decline(room_id, agent_name, "it is still busy with an earlier turn here")
@@ -2853,6 +2871,48 @@ async def return_ask_to_room(room_id: str, agent_name: str, *, ask_block: str,
     if out is None:
         return RoomReturn(RETURN_DECLINED)
     return RoomReturn(RETURN_RAN, out)
+
+
+# trinity#4977: the room turn's lead when an AGENT's gated request, made from
+# its own room turn, has an outcome (the ask return keeps its own lead).
+GATE_RETURN_LEAD = (" A request you made in this room for a skill that needs approval has an "
+                    "outcome; continue the work that was waiting on it.")
+
+
+async def return_gate_to_room(room_id: str, agent_name: str, *, gate_block: str) -> RoomReturn:
+    """Continue an AGENT in the room it was answering when it asked for a
+    gated skill on another agent, now that the request has an outcome
+    (trinity#4977): the ask return's room turn (`return_ask_to_room`) — the
+    same declines and clauses, delta, gate-hold filter, budget, wake cap,
+    cursor and mention cascade — with ``gate_block`` (a room-safe outcome,
+    framed as data) as its content.
+
+    The turn runs under a gate `Waker` that names nobody (so the room rule
+    rates it as a shared person's) and adds nothing to the turn's gate scan
+    beyond the shown delta. An agent with no seat in this room at all (a
+    room-stamped delegated child) is declined silently: the room never had it
+    as a participant. Never raises."""
+    return await _room_return(
+        room_id, agent_name, what="gate", block=gate_block, turn_lead=GATE_RETURN_LEAD,
+        unseated_silently=True,
+        make_waker=lambda: Waker(kind="gate", identity=agent_name,
+                                 reach_principal=_reach_principal(room_id)))
+
+
+def post_agent_gate_line(room_id: str, agent_name: str, text: str) -> bool:
+    """One system line about a gated request an AGENT made from its turn in
+    this room (trinity#4977), iff the room still exists and the agent has a
+    seat in it (left or not): a room-stamped child that never sat here gets
+    nothing. Never raises."""
+    try:
+        if not db.get_room(room_id) or not db.get_participant(room_id, "agent", agent_name):
+            return False
+        _post_system(room_id, text)
+        return True
+    except Exception:  # noqa: BLE001
+        logger.warning("room %s: could not post %s's gated request line", room_id, agent_name,
+                       exc_info=True)
+        return False
 
 
 # --- a gated request made in a room (trinity#4549) ----------------------------

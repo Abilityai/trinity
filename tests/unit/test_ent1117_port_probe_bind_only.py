@@ -181,8 +181,9 @@ def _other_local_ipv4() -> str:
     """A local IPv4 address other than 127.0.0.1 that a socket can bind.
 
     Linux routes all of 127.0.0.0/8 to loopback, so 127.0.0.2 always works
-    there; elsewhere use the address of the default route. No address is a
-    failure, not a skip: the wildcard property must be shown, not assumed.
+    there; elsewhere use the address of the default route. A host with
+    neither (macOS with networking off, #4971) skips, saying so: the wildcard
+    property cannot be shown there. Any other failure stays a failure.
     """
     with _RealSocket(socket.AF_INET, socket.SOCK_STREAM) as s:
         try:
@@ -195,9 +196,11 @@ def _other_local_ipv4() -> str:
             u.connect(("192.0.2.1", 9))  # TEST-NET-1; a UDP connect sends nothing
             ip = u.getsockname()[0]
         except OSError as exc:
-            pytest.fail(f"no second local IPv4 address to bind on this host: {exc}")
+            pytest.skip(f"no second local IPv4 address on this host: 127.0.0.2 does not bind and "
+                        f"there is no default route ({exc})")
     if ip.startswith("127.") or ip == "0.0.0.0":
-        pytest.fail(f"no second local IPv4 address to bind on this host (got {ip})")
+        pytest.skip(f"no second local IPv4 address on this host: 127.0.0.2 does not bind and "
+                    f"the default route has none (got {ip})")
     return ip
 
 

@@ -144,7 +144,7 @@ from db.skill_gates import SkillGateOperations
 from db.seat_decisions import SeatDecisionOperations
 from db.seat_ask_class_state import SeatAskClassStateOperations
 from db.skill_sources import SkillSourcesOperations
-from db.public_chat import PublicChatOperations
+from db.public_chat import PublicChatOperations, SessionIdentifierInUseError
 from db.tags import TagOperations
 from db.system_views import SystemViewOperations
 from db.notifications import NotificationOperations
@@ -2627,6 +2627,9 @@ class DatabaseManager:
         return self._skill_gate_request_ops.transition_gate_request(
             request_id, to_state, detail=detail)
 
+    def correct_gate_request_failure(self, request_id: str) -> bool:
+        return self._skill_gate_request_ops.correct_gate_request_failure(request_id)
+
     def mark_gate_request_notified(self, request_id: str) -> bool:
         return self._skill_gate_request_ops.mark_gate_request_notified(request_id)
 
@@ -2644,6 +2647,11 @@ class DatabaseManager:
 
     def list_gate_requests_dispatched_unrecorded(self, claimed_before: str, limit: int = 200):
         return self._skill_gate_request_ops.list_gate_requests_dispatched_unrecorded(claimed_before, limit)
+
+    def list_gate_requests_failed_now_succeeded(self, *, succeeded_after=None,
+                                                succeeded_before=None, limit: int = 200):
+        return self._skill_gate_request_ops.list_gate_requests_failed_now_succeeded(
+            succeeded_after=succeeded_after, succeeded_before=succeeded_before, limit=limit)
 
     def list_gate_requests_without_live_ask(self, created_before: str, limit: int = 200):
         return self._skill_gate_request_ops.list_gate_requests_without_live_ask(created_before, limit)
@@ -3301,11 +3309,16 @@ class DatabaseManager:
     # Public Chat Sessions (delegated to db/public_chat.py) - Phase 12.2.5
     # =========================================================================
 
-    def get_or_create_public_chat_session(self, link_id: str, session_identifier: str, identifier_type: str):
-        return self._public_chat_ops.get_or_create_session(link_id, session_identifier, identifier_type)
+    def get_or_create_public_chat_session(
+        self, link_id: str, session_identifier: str, identifier_type: str,
+        reclaim_identifier: bool = False,
+    ):
+        return self._public_chat_ops.get_or_create_session(
+            link_id, session_identifier, identifier_type, reclaim_identifier=reclaim_identifier
+        )
 
-    def get_public_chat_session_by_identifier(self, link_id: str, session_identifier: str):
-        return self._public_chat_ops.get_session_by_identifier(link_id, session_identifier)
+    def get_public_chat_session_by_identifier(self, link_id: str, session_identifier: str, identifier_type: str):
+        return self._public_chat_ops.get_session_by_identifier(link_id, session_identifier, identifier_type)
 
     def get_public_chat_session(self, session_id: str):
         return self._public_chat_ops.get_session(session_id)
