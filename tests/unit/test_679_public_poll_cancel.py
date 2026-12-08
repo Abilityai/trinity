@@ -39,6 +39,9 @@ def _execution(status: str, *, response: str | None, error: str | None):
     ex = MagicMock()
     ex.id = "exec-679"
     ex.agent_name = "pub-agent"
+    # ent#1436: the route answers only for the link's own turns
+    ex.triggered_by = "public"
+    ex.source_channel = None
     ex.status = status
     ex.response = response
     ex.error = error
@@ -52,6 +55,7 @@ def _poll(execution):
         patch.object(public_mod, "_get_client_ip", return_value="1.2.3.4"),
         patch.object(public_mod, "check_public_link_rate_limit", MagicMock()),
         patch.object(public_mod, "_validate_public_link", return_value={"agent_name": "pub-agent"}),
+        patch.object(public_mod.public_chat_service, "agent_requires_email", return_value=False),
         patch.object(public_mod, "db", MagicMock(get_execution=MagicMock(return_value=execution))),
     ):
         return _await(

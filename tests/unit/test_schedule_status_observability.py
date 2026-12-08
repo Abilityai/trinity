@@ -285,6 +285,7 @@ _EXPECTED_UPDATE_SITES = {
     "park_expired_lease",                  # #1081 Phase 3: AND status == RUNNING + lease-past
     "cancel_queued_execution",
     "cancel_queued_for_agent",
+    "cancel_pending_retry_execution",      # trinity-enterprise#1480: AND status == PENDING_RETRY + retry_scheduled_at IS NOT NULL (no-op proof: test_cancel_pending_retry_against_terminal_row_is_noop)
     "fail_queued_for_agent",
     "fail_all_nonterminal_for_agent",      # trinity-enterprise#69: ghost discard; AND status IN (queued, running, pending_retry) — terminal rows untouched (no-op proof: test_69_ephemeral_agents.py::test_fail_all_nonterminal_for_agent)
     "expire_stale_queued",
@@ -573,6 +574,22 @@ class TestStatusWriteNoOpOnTerminalRow:
         _insert(tmp_db, execution_id="can-term", status="success", error=None)
         assert schedule_ops.cancel_queued_execution("can-term") is False
         assert _get_status(tmp_db, "can-term") == "success"
+
+    @pytest.mark.parametrize("terminal", ["success", "failed", "cancelled", "skipped"])
+    def test_cancel_pending_retry_against_terminal_row_is_noop(
+        self, tmp_db, schedule_ops, terminal
+    ):
+        """trinity-enterprise#1480: cancel_pending_retry_execution only ends a
+        row still waiting on its retry. A terminal row is untouched even with a
+        retry time left on it — the status precondition decides, not the column."""
+        eid = f"cpr-{terminal}"
+        _insert(tmp_db, execution_id=eid, status=terminal, error=None)
+        _hrun(
+            "UPDATE schedule_executions SET retry_scheduled_at = :t WHERE id = :id",
+            t=datetime.now(timezone.utc).isoformat(), id=eid,
+        )
+        assert schedule_ops.cancel_pending_retry_execution(eid) is False
+        assert _get_status(tmp_db, eid) == terminal
 
     def test_watchdog_fail_against_terminal_row_is_noop(self, tmp_db, schedule_ops):
         """mark_execution_failed_by_watchdog only fails a RUNNING row."""

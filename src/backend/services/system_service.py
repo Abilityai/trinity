@@ -91,6 +91,7 @@ _KNOWN_AGENT_KEYS = frozenset({
     "seat", "person_seats",  # trinity-enterprise#1030 CP4
     "deploy",  # trinity-enterprise#1030 CP5
     "credentials",  # trinity-enterprise#1109: variable NAMES the member needs
+    "run_limits",  # trinity-enterprise#1512: turns and time limit
 })
 
 # trinity-enterprise#1030: the per-agent twin of `_UNLISTED_MANIFEST_KEYS` —
@@ -99,7 +100,8 @@ _KNOWN_AGENT_KEYS = frozenset({
 _UNLISTED_AGENT_KEYS = frozenset({"skills", "skill_sets", "grants", "gates",
                                   "seat", "person_seats", "deploy",
                                   "credentials",  # trinity-enterprise#1109
-                                  "runtime", "runtime_model"})  # trinity-enterprise#1383
+                                  "runtime", "runtime_model",  # trinity-enterprise#1383
+                                  "run_limits"})  # trinity-enterprise#1512
 
 # trinity-enterprise#1030 CP5 (T6 = A): nothing platform-side records a
 # `deploy: false` member, so no export can carry one. Every export says so in
@@ -111,7 +113,8 @@ DECLARED_ONLY_EXPORT_HEADER = ("# unobserved: declared-only members (deploy: fal
 # nothing reads — `template` is the only key it is checked against (catalog),
 # and `folders` / explicit `permissions` are refused outright.
 _DECLARED_ONLY_IGNORED_KEYS = ("skills", "skill_sets", "grants", "gates", "seat",
-                               "person_seats", "schedules", "tags", "resources", "kind")
+                               "person_seats", "schedules", "tags", "resources", "kind",
+                               "run_limits")  # trinity-enterprise#1512
 
 # trinity-enterprise#1030 CP3: the fields one `gates:` entry may carry — the
 # gate map's own write request (`SkillGateSetRequest`).
@@ -298,6 +301,12 @@ def parse_manifest(yaml_str: str) -> SystemManifest:
                         f"Agent '{agent_name}' credentials: entry {position} is not a variable "
                         f"name the platform can set ({problem})")
 
+        # trinity-enterprise#1512: refused by name (field and bounds), the
+        # same bounds the guardrails route enforces.
+        from utils import run_limits as _run_limits
+        member_run_limits = _run_limits.parse(
+            agent_config.get("run_limits"), f"Agent '{agent_name}'")
+
         agents[agent_name] = SystemAgentConfig(
             template=agent_config["template"],
             resources=agent_config.get("resources"),
@@ -317,6 +326,7 @@ def parse_manifest(yaml_str: str) -> SystemManifest:
                 agent_name, agent_config.get("person_seats")),
             deploy=agent_config.get("deploy", True),  # trinity-enterprise#1030 CP5
             credentials=credentials,  # trinity-enterprise#1109
+            run_limits=member_run_limits,  # trinity-enterprise#1512
         )
 
     # Parse permissions
@@ -571,6 +581,41 @@ def agent_exists(name: str) -> bool:
     # Check database for ownership record
     owner = db.get_agent_owner(name)
     return owner is not None
+
+
+async def _preview_member_names(
+    agent_names: Dict[str, str],
+    manifest: SystemManifest,
+    current_user: User,
+    preview_failed: list,
+) -> List[str]:
+    """#4889: each member name as the real create will see it. A refused name
+    is appended to `preview_failed` with create's own sentence; a deleted
+    agent's name the caller will take back is returned as a warning."""
+    from services.agent_service import name_claims
+
+    warnings: List[str] = []
+    for short_name, final_name in agent_names.items():
+        try:
+            claim = await name_claims.probe_reuse(await asyncio.to_thread(
+                name_claims.classify_name, final_name, current_user))
+        except Exception as e:  # noqa: BLE001 — unknown is never "free"
+            logger.warning("[#4889] name check for %s failed: %s", final_name, e)
+            preview_failed.append(SystemDeployFailure(
+                name=final_name, short_name=short_name,
+                template=manifest.agents[short_name].template or "",
+                reason=("Could not check whether the name is free "
+                        f"({type(e).__name__} — details in backend logs). Retry."),
+                status_code=503))
+            continue
+        if claim.refused:
+            preview_failed.append(SystemDeployFailure(
+                name=final_name, short_name=short_name,
+                template=manifest.agents[short_name].template or "",
+                reason=claim.message, status_code=409))
+        elif claim.reusable:
+            warnings.append(f"{final_name}: {claim.message}")
+    return warnings
 
 
 def get_next_agent_name(base_name: str) -> str:
@@ -2235,8 +2280,9 @@ def _platform_worded() -> Tuple[type, ...]:
     from services.assignment_provider import SeatWriterUnavailable
     from services.git_service.provisioning import GitInstanceReservationError
     from services.skill_assignment_service import SkillSetUnresolved
-    from services.system_apply import gates, grants, seats
-    return (gates._Refused, grants._Refused, seats._Refused, AgentAuthSecretMissing,
+    from services.system_apply import gates, grants, run_limits, seats
+    return (gates._Refused, grants._Refused, seats._Refused, run_limits._Refused,
+            AgentAuthSecretMissing,
             GitInstanceReservationError, SeatWriterUnavailable, SkillSetUnresolved)
 
 
@@ -2506,6 +2552,12 @@ async def deploy_manifest(
             preview_failed = [
                 failure for failure, _schedules in preflights.values() if failure is not None
             ]
+            # #4889 ruling 3: the name, through the classifier create itself
+            # refuses on — a preview never says `valid` for a name the run
+            # refuses (a renamed agent's former name, a deleted agent the
+            # caller cannot manage), and says when it reuses a deleted one.
+            all_warnings.extend(await _preview_member_names(agent_names, manifest, current_user,
+                                                            preview_failed))
             # trinity-enterprise#591: exactly the members the write refuses.
             preview_failed.extend(
                 SystemDeployFailure(name=final, short_name=short, template=template or "",
@@ -2574,6 +2626,16 @@ async def deploy_manifest(
                 agent_names, manifest.agents, current_user)
             if seats_held_back:
                 all_warnings.append(seats_held_back)
+            # trinity-enterprise#1512: declared run limits this caller's create
+            # will not write.
+            from services.system_apply import run_limits as apply_run_limits
+            limits_held_back = apply_run_limits.deploy_hold_back_warning(
+                agent_names, manifest.agents, current_user)
+            if limits_held_back:
+                all_warnings.append(limits_held_back)
+            limits_raised = apply_run_limits.deploy_raised_warning(agent_names, manifest.agents)
+            if limits_raised:
+                all_warnings.append(limits_raised)
 
             return SystemDeployResponse(
                 # "valid" keeps its meaning — a manifest that will deploy. A
@@ -2645,6 +2707,7 @@ async def deploy_manifest(
                     # trinity-enterprise#1383: the member's runtime, when declared.
                     runtime=config.runtime,
                     runtime_model=config.runtime_model,
+                    run_limits=config.run_limits,  # trinity-enterprise#1512
                 )
 
                 # Create agent using existing internal function
@@ -2854,6 +2917,18 @@ async def deploy_manifest(
                 reason, _ = _failure_reason(e)
                 logger.exception(f"Grant phase failed for system '{manifest.name}'")
                 all_warnings.append(f"Failed to write grants: {reason}")
+
+        # 10c'. trinity-enterprise#1512: run limits the create held back for
+        # this caller (`create_agent_internal` logs it; the deploy says it).
+        if any(cfg.run_limits for cfg in manifest.agents.values()):
+            from services.system_apply import run_limits as apply_run_limits
+            limits_held_back = apply_run_limits.deploy_hold_back_warning(
+                created_map, manifest.agents, current_user)
+            if limits_held_back:
+                all_warnings.append(limits_held_back)
+            limits_raised = apply_run_limits.deploy_raised_warning(created_map, manifest.agents)
+            if limits_raised:
+                all_warnings.append(limits_raised)
 
         # 10d. The seat each created member holds (trinity-enterprise#1030
         # CP4), through the assignment module's optional writer only, and —
@@ -3079,6 +3154,12 @@ class ApplyMemberState:
     # probed: `github:`).
     template_failure: Optional[SystemDeployFailure] = None
     template_schedules: Optional[List[dict]] = None
+    # #4889: the name is a deleted agent's that the caller takes back on create
+    # (`name_claims`); the sentence the plan's warnings carry. None otherwise.
+    name_notice: Optional[str] = None
+    # trinity-enterprise#1512: the stored guardrails (limits + the record of
+    # what was declared), read only when the member declares `run_limits:`.
+    run_limits_stored: Optional[dict] = None
 
 
 @dataclass
@@ -3115,6 +3196,9 @@ class ApplySnapshot:
     # trinity-enterprise#1068: `apply_unassign_on_failed_gate`, read once here
     # so the dry run and the run decide the same consequence.
     unassign_on_failed_gate: bool = True
+    # trinity-enterprise#1512: per member name declaring `run_limits:`, does the
+    # caller pass the guardrails route's gate on it? Write vs. held-back report.
+    run_limits_writers: Dict[str, bool] = field(default_factory=dict)
 
 
 def _member_container(name: str):
@@ -3147,6 +3231,7 @@ async def _restart_pending(name: str, container) -> bool:
     so an override stored by an earlier apply keeps reporting until a restart.
     """
     from services.agent_service.helpers import (
+        check_guardrails_env_matches,
         check_resource_limits_match,
         check_shared_folder_mounts_match,
     )
@@ -3154,7 +3239,10 @@ async def _restart_pending(name: str, container) -> bool:
     # strict: a failed source-volume inspect raises (a read failure, P-B)
     # instead of reading as "mounts match".
     folders_match = await check_shared_folder_mounts_match(container, name, strict=True)
-    return not (resources_match and folders_match)
+    # trinity-enterprise#1512: stored run limits the container does not run
+    # yet (the start path's own GUARD-001 predicate).
+    guardrails_match = check_guardrails_env_matches(container, name)
+    return not (resources_match and folders_match and guardrails_match)
 
 
 def _evidence_remedy(name: str, system_name: str, declared: bool) -> str:
@@ -3298,9 +3386,32 @@ async def read_apply_snapshot(manifest: SystemManifest, current_user: User) -> A
                 or agent_name_is_taken(name)
                 or db.is_volume_base_reserved(name)
             )
+            # #4889: a taken name with no live agent behind it is a deleted
+            # agent's, a renamed agent's former name, or a bare container —
+            # classified by the predicate create refuses on, so this plan and
+            # the run agree (ruling 3) and the refusal says why (ruling 2).
+            claim = None
+            if taken and name not in states and not await asyncio.to_thread(
+                    db.get_agent_owner, name):
+                from services.agent_service import name_claims
+                claim = await name_claims.probe_reuse(await asyncio.to_thread(
+                    name_claims.classify_name, name, current_user))
         except Exception as e:  # noqa: BLE001
             blockers.append(_read_failed(name, f"whether '{name}' exists", e))
             state.blocked = True
+            continue
+        if claim is not None and claim.reusable:
+            # Created like a free name; create moves the deleted agent away.
+            taken = False
+            state.name_notice = f"{name}: {claim.message}"
+        elif claim is not None and claim.refused and manifest.agents[short].deploy:
+            state.status = "unavailable"
+            state.blocked = True
+            uniform = claim.code == "name_unavailable"  # ent#695: nothing about whose
+            blockers.append(_apply_blocker(
+                "member_name_unavailable", name,
+                _NAME_UNAVAILABLE_DETAIL.format(name=name) if uniform else claim.reason,
+                _NAME_UNAVAILABLE_REMEDY if uniform else claim.remedy))
             continue
         if not manifest.agents[short].deploy:  # trinity-enterprise#1030 CP5
             state.declared_only, state.live = True, bool(taken)
@@ -3326,9 +3437,11 @@ async def read_apply_snapshot(manifest: SystemManifest, current_user: User) -> A
                 continue
             # trinity-enterprise#984: create refuses a leftover volume (#1667)
             # through this same function, so the plan refuses it first instead
-            # of planning a `create` that fails with 409.
+            # of planning a `create` that fails with 409. #4889: a reused
+            # deleted name's volumes are the deleted agent's, moved to its
+            # archive name before create probes — never a leftover.
             try:
-                refusal = await crud.create_volume_refusal(name)
+                refusal = None if state.name_notice else await crud.create_volume_refusal(name)
             except Exception as e:  # noqa: BLE001 — never "free" (P-B)
                 blockers.append(_read_failed(name, f"whether '{name}' has a leftover data volume", e))
                 state.blocked = True
@@ -3452,6 +3565,9 @@ async def read_apply_snapshot(manifest: SystemManifest, current_user: User) -> A
                     name, manifest.agents[state.short_name])
                 state.member_seat = apply_seats.read_member_seat(  # trinity-enterprise#1174
                     name, manifest.agents[state.short_name])
+            if manifest.agents[state.short_name].run_limits:  # trinity-enterprise#1512
+                from services.system_apply import run_limits as apply_run_limits
+                state.run_limits_stored = apply_run_limits.read_member(name)
         except Exception as e:  # noqa: BLE001
             blockers.append(_read_failed(name, f"the configuration of '{name}'", e))
             state.blocked = True
@@ -3507,6 +3623,15 @@ async def read_apply_snapshot(manifest: SystemManifest, current_user: User) -> A
             snapshot.default_resources = dict(_manifest_default_resources())
         except Exception as e:  # noqa: BLE001
             blockers.append(_read_failed(None, "the default agent resources", e))
+
+    # trinity-enterprise#1512: the guardrails route's gate, per member that
+    # declares run limits (a member to create is the caller's own).
+    if any(cfg.run_limits for cfg in manifest.agents.values()):
+        from services.system_apply import run_limits as apply_run_limits
+        for st in snapshot.members.values():
+            if manifest.agents[st.short_name].run_limits and not st.blocked:
+                snapshot.run_limits_writers[st.name] = apply_run_limits.may_write(
+                    current_user, st.name, creating=st.status == "absent")
 
     # trinity-enterprise#1068: the per-install switch, once per apply.
     if any(cfg.gates for cfg in manifest.agents.values()):
@@ -3722,6 +3847,10 @@ APPLY_FIELD_CLASSIFICATION: Dict[str, Tuple[str, str]] = {
                                  "(declared_only): template_in_catalog / template_not_in_catalog / "
                                  "declared_only_member_live reported; never created, reconciled "
                                  "or deleted"),
+    "SystemAgentConfig.run_limits": ("reconciled", "written when unset or still the value a "
+                                     "template or manifest declared; a limit set by hand is "
+                                     "reported (run_limit_set_by_hand), never overwritten; "
+                                     "the guardrails route's gate, else run_limits_held_back"),
     "SystemAgentConfig.person_seats": ("report-only", "seats a person must fill, by role and kind, "
                                        "never a person; reported filled / vacant / unobserved, "
                                        "never filled"),
@@ -3739,7 +3868,11 @@ APPLY_FIELD_CLASSIFICATION: Dict[str, Tuple[str, str]] = {
 # skipped write and an attempted one never use two names for one writer.
 _APPLY_OP_STEP = {
     "tag": "tag", "edge": "permissions", "folders": "folders", "resources": "resources",
-    "created_resources": "resources", "schedule_create": "schedules",
+    "created_resources": "resources",
+    # trinity-enterprise#1512: before any start, so a created member's first
+    # start already runs with its declared limits.
+    "run_limits": "run_limits",
+    "schedule_create": "schedules",
     "schedule_update": "schedules", "created_schedules": "schedules",
     # trinity-enterprise#1030 CP3: the approval map BEFORE the skill phases,
     # so a skill is gated before it is delivered (ent#753).
@@ -4370,6 +4503,17 @@ def _plan_grants(mp: ApplyMemberPlan, state: Optional[ApplyMemberState],
         make_op=ApplyOp)
 
 
+def _plan_run_limits(mp: ApplyMemberPlan, state: Optional[ApplyMemberState],
+                     snapshot: ApplySnapshot) -> None:
+    """trinity-enterprise#1512: `run_limits:`. Written when unset or still
+    the declared value, by a caller the guardrails route admits."""
+    from services.system_apply import run_limits as apply_run_limits
+    apply_run_limits.plan(
+        mp, stored=None if state is None else state.run_limits_stored,
+        writer=snapshot.run_limits_writers.get(mp.name, False),
+        apply_change=_apply_change, make_op=ApplyOp)
+
+
 def resolve_apply_plan(manifest: SystemManifest, snapshot: ApplySnapshot) -> ApplyPlan:
     """The per-member verdicts, the drift, every blocker, and the write-set.
 
@@ -4415,6 +4559,7 @@ def resolve_apply_plan(manifest: SystemManifest, snapshot: ApplySnapshot) -> App
             _plan_skills(mp, None, snapshot, blockers)
             _plan_grants(mp, None, snapshot, blockers)
             _plan_seats(mp, None, snapshot)
+            _plan_run_limits(mp, None, snapshot)
             mp.verdict = "create"
         elif state.status == "managed" and not state.blocked:
             _plan_existing_member(mp, state, manifest, snapshot, desired_edges,
@@ -4423,6 +4568,7 @@ def resolve_apply_plan(manifest: SystemManifest, snapshot: ApplySnapshot) -> App
             _plan_skills(mp, state, snapshot, blockers)
             _plan_grants(mp, state, snapshot, blockers)
             _plan_seats(mp, state, snapshot)
+            _plan_run_limits(mp, state, snapshot)
             mp.verdict = "update" if mp.ops else "unchanged"
         else:
             mp.verdict = "blocked"
@@ -4536,6 +4682,14 @@ def resolve_apply_plan(manifest: SystemManifest, snapshot: ApplySnapshot) -> App
     seats_held_back, seats_warning = apply_seats.summarize(members)
     if seats_warning:
         warnings.append(seats_warning)
+    # trinity-enterprise#1512: run limits the caller may not set, the same shape.
+    from services.system_apply import run_limits as apply_run_limits
+    limits_held_back, limits_warning = apply_run_limits.summarize(members)
+    if limits_warning:
+        warnings.append(limits_warning)
+    limits_raised, raised_warning = apply_run_limits.summarize_raised(members)
+    if raised_warning:
+        warnings.append(raised_warning)
     # trinity-enterprise#1030 CP6: one summary per config group, each
     # {write, report, unobserved}; and each member's unobserved groups.
     from services.system_apply import summary as apply_summary
@@ -4544,7 +4698,9 @@ def resolve_apply_plan(manifest: SystemManifest, snapshot: ApplySnapshot) -> App
             mp.unobserved = apply_summary.member_unobserved(mp)
     summary = apply_summary.build(
         members, extras={"grants": {"held_back": grants_summary["held_back"]},
-                         "roles": {"held_back": seats_held_back}})
+                         "roles": {"held_back": seats_held_back},
+                         "run_limits": {"held_back": limits_held_back,
+                                        "raised": limits_raised}})
 
     return ApplyPlan(
         system_name=system, agent_names=agent_names, members=members, drift=drift,
@@ -4715,6 +4871,7 @@ def _member_agent_config(name: str, cfg: SystemAgentConfig,
         kind=cfg.kind,
         runtime=cfg.runtime,
         runtime_model=cfg.runtime_model,
+        run_limits=cfg.run_limits,  # trinity-enterprise#1512
     )
 
 
@@ -4918,6 +5075,9 @@ async def _run_op(op: ApplyOp, current_user: User, out: ApplyOutcome, attempt,
         from services.system_apply import skills as apply_skills
         await apply_skills.run(op, current_user, out, attempt, apply_change=_apply_change,
                                acting_agent=acting_agent_name(current_user))
+    elif op.kind == "run_limits":  # trinity-enterprise#1512
+        from services.system_apply import run_limits as apply_run_limits
+        await apply_run_limits.run(op, out, attempt)
     elif op.kind == "grant":  # trinity-enterprise#1030 CP2
         from services.system_apply import grants as apply_grants
         await apply_grants.run(op, current_user, out, attempt, request=request)
@@ -5128,6 +5288,9 @@ async def apply_manifest(
 
         snapshot = await read_apply_snapshot(manifest, current_user)
         plan = resolve_apply_plan(manifest, snapshot)
+        # #4889: a member that takes back a deleted agent's name says so.
+        warnings = [*warnings, *(m.name_notice for m in snapshot.members.values()
+                                 if m.name_notice)]
         if dry_run:
             return _apply_report(plan, warnings, dry_run=True,
                                  status="invalid" if plan.blockers else "valid")

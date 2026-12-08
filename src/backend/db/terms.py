@@ -78,7 +78,7 @@ class TermsOperations:
         stmt = (
             select(terms_acceptances)
             .where(func.lower(terms_acceptances.c.email) == (email or "").lower())
-            .order_by(terms_acceptances.c.accepted_at.desc())
+            .order_by(terms_acceptances.c.accepted_at.desc(), terms_acceptances.c.id.desc())
         )
         with get_engine().connect() as conn:
             return [dict(r) for r in conn.execute(stmt).mappings().all()]

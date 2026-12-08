@@ -57,8 +57,8 @@ The per-agent voice prompt, voice name and canvas panel routes are listed in [Vo
 |----------|--------|-------------|
 | `/api/public/chat/{token}` | POST | Public chat |
 | `/api/public/history/{token}` | GET | Public history |
-| `/api/public/executions/{token}/{execution_id}/status` | GET | Status of a turn started from this link |
-| `/api/public/executions/{token}/{execution_id}/stream` | GET | Live activity for that turn (SSE) |
+| `/api/public/executions/{token}/{execution_id}/status` | GET | Status of a turn started from this link. It answers only for turns this public link started; any other execution id is `404`. A link with email verification requires the `session_token` of the visitor who started the turn, as a query parameter (`401` without a valid one, `404` for another visitor's turn). |
+| `/api/public/executions/{token}/{execution_id}/stream` | GET | Live activity for that turn (SSE). Same requirements as `status`. |
 | `/api/public/executions/{token}/{execution_id}/terminate` | POST | Stop a turn started from this link. Scoped per link **and** per trigger: it stops only turns this public link started — never a scheduled run, an operator chat, or a Workspace turn on the same agent. A link with email verification requires the same `session_token` that started the turn. |
 | `/api/public/canvas/{token}` | GET | Resolve a canvas share link (the page at `/canvas/s/{token}`). A `public` share renders with no credential; an `authorized` share answers **401** until the viewer signs in and is re-checked against the agent's access list. Unknown, revoked and expired tokens are told apart only where the holder already knew the canvas existed. See [Agent Canvas](../agents/agent-canvas.md#sharing-a-canvas-and-saving-it-as-a-pdf). |
 

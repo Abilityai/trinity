@@ -115,7 +115,18 @@ def _create_archive(root: Path) -> bytes:
         entry = _manifest_entry(full, rel)
         if entry is None:
             return
-        tar.add(str(full), arcname=rel)
+        info = tar.gettarinfo(str(full), arcname=rel)
+        if info.islnk():
+            # A second name of a file already in the archive: tarfile would
+            # store it as a hard-link member, which the backend refuses
+            # (#4939). Ship it as a regular file with its own content.
+            info.type = tarfile.REGTYPE
+            info.linkname = ""
+            info.size = full.stat().st_size
+            with open(full, "rb") as fh:
+                tar.addfile(info, fh)
+        else:
+            tar.add(str(full), arcname=rel)
         manifest.append(entry)
 
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:

@@ -1530,7 +1530,9 @@ async def run_pulled_chat_turn(
     # #4538: a pulled /chat ends through the terminal fan-out, so its caller
     # can be woken; the call's own word on that is kept for the row. (A push
     # /chat never wakes and keeps nothing.)
-    wake_terms = caller_wake_service.call_terms(request, sync=True)
+    # #4818: read once, for both the terms and the receipt below.
+    no_return = await asyncio.to_thread(_no_return_path, current_user, x_source_agent, name)
+    wake_terms = caller_wake_service.call_terms(request, sync=True, no_return_path=no_return)
     if wake_terms and x_source_agent and x_source_agent != name:
         await asyncio.to_thread(
             caller_wake_service.record_call_terms, name, task_execution_id, wake_terms)
@@ -1630,7 +1632,8 @@ async def run_pulled_chat_turn(
                     # ent#1102: the one /chat answer that is a receipt rather
                     # than the reply, so it carries the wake verdict too.
                     **_wake_on_ending_receipt(
-                        x_source_agent, name, declined=_wake_declined(request)),
+                        x_source_agent, name, declined=_wake_declined(request),
+                        no_return_path=no_return),
                 }
                 idempotency_service.complete(idem, execution_id, receipt)
                 idem_done = True
@@ -2751,7 +2754,24 @@ def _wake_declined(request) -> bool:
     return getattr(request, "wake", None) is False
 
 
-def _wake_on_ending_receipt(x_source_agent, target_name, *, declined=False) -> dict:
+def _no_return_path(current_user, x_source_agent, target_name) -> bool:
+    """#4818: whether the turn this call came from has no way to hear of
+    anything after it ends (``caller_wake_service.no_return_path``), read off
+    the same link the callee row records. False with no agent caller or on a
+    self-call, which are woken by nobody anyway. Database reads: call it
+    through a thread, once per dispatch, and hand the one answer to both the
+    call terms and the receipt — two reads could disagree."""
+    if not x_source_agent or x_source_agent == target_name:
+        return False
+    try:
+        link = turn_tier_service.turn_origin_execution_id(db, current_user)
+    except Exception:  # noqa: BLE001 — unknown is the old receipt and wake
+        return False
+    return caller_wake_service.no_return_path(x_source_agent, link)
+
+
+def _wake_on_ending_receipt(x_source_agent, target_name, *, declined=False,
+                            no_return_path=False) -> dict:
     """ent#1102: what a RECEIPT tells the delegating caller about its wake.
 
     A receipt is the one answer that is not the answer, so it is the moment the
@@ -2772,11 +2792,20 @@ def _wake_on_ending_receipt(x_source_agent, target_name, *, declined=False) -> d
     ``declined`` (#4538): the call said ``wake: false``. That is its own layer,
     ``source: "call"``, answered before the policy is read: the receipt
     confirms the caller's choice whatever the owner's switch says.
+
+    ``no_return_path`` (#4818): the call came from a turn whose caller nothing
+    reaches after the turn (a public-link visitor, a paid or an inbound A2A
+    call), and its wake is not run. Its own layer, ``source: "conversation"``,
+    answered after the caller's own decline and before the policy: with the
+    switch off the agent must still read the result in its turn rather than
+    set a reminder whose turn cannot reach the visitor either.
     """
     if not x_source_agent or x_source_agent == target_name:
         return {}
     if declined:
         return {"wake_on_ending": {"effective": False, "source": "call"}}
+    if no_return_path:
+        return {"wake_on_ending": {"effective": False, "source": "conversation"}}
     try:
         verdict = wake_policy.resolve(x_source_agent)
     except Exception:  # noqa: BLE001 — a receipt never fails over its own footnote
@@ -2803,6 +2832,7 @@ async def _dispatch_async(
     image_data,
     idem,
     x_source_agent,
+    no_return_path=False,
 ):
     """Async branch (#95): pre-acquire capacity, then either report queued-202 or
     spawn the background task and report accepted-202."""
@@ -2854,7 +2884,8 @@ async def _dispatch_async(
             **_queue_wait_fields(name, execution_id, pull=cap_result.pull),
             # ent#1102: a queued receipt is a receipt — the caller needs the
             # wake verdict here exactly as it does on `accepted`.
-            **_wake_on_ending_receipt(x_source_agent, name, declined=_wake_declined(request)),
+            **_wake_on_ending_receipt(x_source_agent, name, declined=_wake_declined(request),
+                                      no_return_path=no_return_path),
         }
         idempotency_service.complete(idem, execution_id, _queued_payload)
         return _queued_payload
@@ -2902,16 +2933,22 @@ async def _dispatch_async(
         "async_mode": True,
         # ent#1102: whether a turn is coming when this run ends, and which
         # layer decided. Absent when there is no caller to wake.
-        **_wake_on_ending_receipt(x_source_agent, name, declined=_wake_declined(request)),
+        **_wake_on_ending_receipt(x_source_agent, name, declined=_wake_declined(request),
+                                  no_return_path=no_return_path),
     }
     idempotency_service.complete(idem, execution_id, _accepted_payload)
     return _accepted_payload
 
 
-async def _dispatch_sync_backlog(*, name, execution_id, sync_effective_timeout, idem, pull=False):
+async def _dispatch_sync_backlog(*, name, execution_id, sync_effective_timeout, idem, pull=False,
+                                 x_source_agent=None, declined=False, no_return_path=False):
     """Sync backlog long-poll (#498): wait for the drain terminal, or reconstruct
     a minimal result from the row (non-drain terminal flip), translate failure,
     and build the response. Side effects were handled inside the drain — not repeated.
+
+    ``x_source_agent`` / ``declined`` / ``no_return_path`` are what the
+    ``queued_timeout`` receipt needs for its wake verdict (#4818): that receipt
+    is stored, and a replay answers with it.
     """
     sync_wait_cap = 2 * sync_effective_timeout
     # #3625: a pull pilot always queues; "at capacity" only on a push overflow.
@@ -2976,6 +3013,12 @@ async def _dispatch_sync_backlog(*, name, execution_id, sync_effective_timeout, 
                     f"running; poll GET /api/agents/{name}/executions/{execution_id}."
                 ),
                 "async_mode": True,
+                # ent#1102/#4818: a receipt, so it carries the wake verdict as
+                # the async and the pulled /chat receipts do. The wait just
+                # ended (`caller_stopped_waiting`), so the wake now stands
+                # unless declined or there is no return path.
+                **_wake_on_ending_receipt(x_source_agent, name, declined=declined,
+                                          no_return_path=no_return_path),
             }
             idempotency_service.complete(idem, execution_id, receipt)
             raise ChatDispatchError(504, receipt["message"])
@@ -3105,6 +3148,7 @@ async def _dispatch_sync(
     image_data,
     idem,
     x_source_agent,
+    no_return_path=False,
 ):
     """Sync branch (#498): pre-acquire; on immediate admit run the single
     applier, else long-poll the backlog drain."""
@@ -3131,6 +3175,9 @@ async def _dispatch_sync(
             sync_effective_timeout=sync_effective_timeout,
             idem=idem,
             pull=cap_result.pull,
+            x_source_agent=x_source_agent,
+            declined=_wake_declined(request),
+            no_return_path=no_return_path,
         )
     return await _dispatch_sync_immediate(
         request=request,
@@ -3165,9 +3212,14 @@ async def dispatch_parallel_task(
     to 200/409); raises ChatDispatchError for the HTTP error cases. The router
     keeps the resume-validation + #1068 timeout guards ahead of this call (their
     order + the redis-via-router #1068 helper are boundary concerns — RD10)."""
+    # #4818: whether the turn this call came from can hear of anything after
+    # it ends — read once (a primary-key read), for both the terms and the
+    # receipt.
+    no_return = await asyncio.to_thread(_no_return_path, current_user, x_source_agent, name)
     # #4538: what the call says about its own wake, stamped before anything
     # else — the caller's wait runs from its send, not from the row's insert.
-    wake_terms = caller_wake_service.call_terms(request, sync=not request.async_mode)
+    wake_terms = caller_wake_service.call_terms(
+        request, sync=not request.async_mode, no_return_path=no_return)
     derivation = derive_source_and_trigger(
         name=name,
         x_source_agent=x_source_agent,
@@ -3319,6 +3371,7 @@ async def dispatch_parallel_task(
             image_data=image_data,
             idem=idem,
             x_source_agent=x_source_agent,
+            no_return_path=no_return,
         )
     return await _dispatch_sync(
         request=request,
@@ -3333,6 +3386,7 @@ async def dispatch_parallel_task(
         image_data=image_data,
         idem=idem,
         x_source_agent=x_source_agent,
+        no_return_path=no_return,
     )
 
 
@@ -3440,6 +3494,49 @@ async def _cancel_queued_if_queued(
                 await on_ended("cancelled_while_queued")
             return {"status": "cancelled_while_queued", "execution_id": execution_id}
     return None
+
+
+async def _cancel_pending_retry(
+    name, execution_id, task_execution_id, current_user, actor_kind="operator",
+    on_ended=None,
+):
+    """trinity-enterprise#1480: end a scheduled run that waits on its retry
+    (``pending_retry`` with ``retry_scheduled_at`` set). CANCELLED, the retry
+    time cleared; the scheduler runs nothing for the row when its trigger
+    fires. Returns None when the row is not a waiting retry of this agent — a
+    retry the scheduler has already taken is the retry's own row's to end."""
+    eid = task_execution_id or execution_id
+    try:
+        row = await asyncio.to_thread(db.get_execution, eid)
+    except Exception:
+        row = None
+    if (
+        not row
+        or row.status != TaskExecutionStatus.PENDING_RETRY
+        or getattr(row, "agent_name", None) != name
+    ):
+        return None
+    if not await asyncio.to_thread(
+        db.cancel_pending_retry_execution, eid, reason="Cancelled by user while waiting to retry",
+    ):
+        return None
+    await activity_service.close_execution_activity(
+        eid, TaskExecutionStatus.CANCELLED, error="Cancelled by user while waiting to retry",
+    )
+    await _record_cancel_event(
+        name,
+        current_user,
+        eid,
+        details={
+            "execution_id": execution_id,
+            "task_execution_id": task_execution_id,
+            "status": "cancelled_pending_retry",
+            "actor_kind": actor_kind,
+        },
+    )
+    if on_ended is not None:
+        await on_ended("cancelled_pending_retry")
+    return {"status": "cancelled_pending_retry", "execution_id": execution_id}
 
 
 # #4475: one audit row per ended turn. The CANCELLED CAS cannot decide it:
@@ -3750,6 +3847,17 @@ async def terminate_execution(
     )
     if queued is not None:
         return queued
+
+    # ent#1480: a scheduled run waiting on its retry is ended here — the agent
+    # does not know it (it would 404), and the scheduler's trigger would still
+    # run the retry. Before the container gate: a stopped agent's waiting retry
+    # can be ended too.
+    waiting = await _cancel_pending_retry(
+        name, execution_id, task_execution_id, current_user, actor_kind=actor_kind,
+        on_ended=on_ended,
+    )
+    if waiting is not None:
+        return waiting
 
     # #2433: parked in the backend agent-call queue? The agent has never heard
     # of it (it would 404), so cancel it HERE: flag the dispatcher (this worker

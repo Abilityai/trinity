@@ -112,12 +112,14 @@ Nevermined's own card form and records the mandate id it returns.
    the seconds the server asked for. **Discard** keeps the mandate at
    Nevermined; revoke it there if you do not want it.
 4. A funded agent shows Nevermined's live numbers (remaining, limit, spent,
-   purchases, expiry) and **Revoke at Nevermined**, which asks first.
+   purchases, expiry) and **Revoke at Nevermined**, which asks first. Only the
+   agent's owner (or an admin) sees them. A person the agent is shared with is
+   told that it is funded, and is shown no mandate id, numbers or past mandates.
 
 If the browser blocks Nevermined's embedded form, the panel offers
 **Continue on Nevermined**: Nevermined's own card page opens with a one-time
 session in the address bar and brings you back to the agent's page, where
-Trinity binds the mandate only if the return matches the request this browser
+the page binds the mandate only if the return matches the request this browser
 tab made. The Nevermined widget key's allowed origins must include this Trinity
 instance's address, or Nevermined's form does not start.
 
@@ -141,20 +143,38 @@ first.
 1. Open the Nevermined card widget for the agent
    (`POST /api/nevermined/agents/{agent_name}/widget-session`). Nevermined enrols
    the card and creates the spending mandate in the widget.
-2. Trinity binds the mandate (`POST /api/nevermined/agents/{agent_name}/delegation`),
-   after checking with Nevermined that it exists and is active, and writes
+2. Trinity binds the mandate (`POST /api/nevermined/agents/{agent_name}/delegation`)
+   and writes
    `NVM_DELEGATION_ID`, `NVM_API_KEY` and `NVM_ENVIRONMENT` into the agent's
    `.env`. `NVM_ENVIRONMENT` tells the agent which Nevermined environment
    (`sandbox` or `live`) the key and mandate belong to. The keys take effect at
    the agent's **next execution**.
 3. An agent holds one mandate at a time. To change it, revoke the current one first.
 
+A bind is accepted only when all of these hold:
+
+- **You started the card step for this agent.** Opening the widget (step 1)
+  records it for you and that agent for one hour, and a bind spends it. Without
+  it the answer is `409 enrollment_required`: open the widget again, then bind
+  the same ids. A card step started for one agent does not bind to another, and
+  one person's card step is not another's.
+- **No other agent has ever held the mandate.** One mandate funds one agent. An
+  id on record for another agent — active, revoked, or of a deleted agent — is
+  answered `422 delegation_not_found`, the same answer as an id Nevermined does
+  not know.
+- **Nevermined reports it exists and is active.**
+
+A refused bind is written to the audit log.
+
 **What is left to spend.** `GET /api/nevermined/agents/{agent_name}/delegation`
 (or the `get_agent_spending` MCP tool) returns the remaining budget, the limit,
 purchases used and the expiry — every number straight from Nevermined. If
 Nevermined cannot be reached the status reads `unknown` and the numbers are
 empty; Trinity never estimates them. An agent can read its own budget and no
-other agent's.
+other agent's. The mandate id, the payment method, who enrolled it, the numbers
+and the past mandates go to the agent's owner (or an admin) and to the agent's
+own key. Anyone else the agent is shared with gets `funded` true or false with
+`restricted: true`, and Nevermined is not asked on their behalf.
 
 **Revoke.** `DELETE /api/nevermined/agents/{agent_name}/delegation` (or the
 `revoke_agent_delegation` MCP tool, your own user-scoped key only) revokes the mandate at

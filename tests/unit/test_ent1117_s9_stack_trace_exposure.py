@@ -163,7 +163,10 @@ def test_public_stream_error_frame_is_the_fixed_visitor_sentence(monkeypatch, ca
     monkeypatch.setattr(public, "check_public_link_rate_limit", lambda ip: None)
     monkeypatch.setattr(public, "_validate_public_link", lambda t: {"agent_name": "a1"})
     monkeypatch.setattr(public, "get_agent_container", lambda n: SimpleNamespace(status="running"))
-    monkeypatch.setattr(public, "db", MagicMock(get_execution=lambda e: SimpleNamespace(agent_name="a1")))
+    monkeypatch.setattr(public.public_chat_service, "agent_requires_email", lambda name: False)
+    monkeypatch.setattr(public, "db", MagicMock(
+        get_execution=lambda e: SimpleNamespace(
+            agent_name="a1", triggered_by="public", source_channel=None)))
     monkeypatch.setattr(public, "pull_queue_allowance", lambda n: 0)
     monkeypatch.setattr(public, "agent_httpx_client", _RaisingHttpx(httpx.RemoteProtocolError(SENTINEL)))
     caplog.set_level(logging.ERROR)

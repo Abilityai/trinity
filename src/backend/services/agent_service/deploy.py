@@ -3,6 +3,7 @@ Agent Service Deploy - Local agent deployment logic.
 
 Contains the business logic for deploying local agents via MCP.
 """
+import asyncio
 import base64
 import hashlib
 import json
@@ -923,7 +924,8 @@ def _validate_tar_member(member: tarfile.TarInfo, base_dir: Path) -> tuple[bool,
     Checks:
     - Destination path stays within base_dir
     - No absolute paths
-    - Symlinks/hardlinks only point within base_dir
+    - Symlinks only point within base_dir
+    - No hard-link members
     - No special file types (devices, FIFOs)
     
     Args:
@@ -987,6 +989,19 @@ def _validate_tar_member(member: tarfile.TarInfo, base_dir: Path) -> tuple[bool,
         # Verify hardlink target stays within base_dir
         if not _is_path_within(base_dir, link_target):
             return False, f"Hardlink escapes extraction directory: {member_name} -> {linkname}"
+
+        # Refuse every remaining hard-link member.
+        # The two checks above read the link name before anything is on disk.
+        # Extraction creates the link as a second name for whatever file that
+        # name reaches by then, so a check of the name alone cannot say which
+        # file it will be. The checks on the finished tree run after
+        # extraction has created the link, which is too late, and they treat
+        # a hard link as an ordinary file. This has to stay a pre-extraction
+        # refusal.
+        return False, (
+            f"Hard link not allowed: {member_name} -> {linkname} "
+            f"(replace the link with a copy of the file)"
+        )
     
     return True, ""
 
@@ -1081,6 +1096,20 @@ def _safe_extract_tar(tar: tarfile.TarFile, dest_dir: Path, max_files: int) -> i
     return appledouble_skipped
 
 
+async def _free_or_refuse_version_name(version_name: str, current_user: User) -> None:
+    """Refuse (409, create's own sentence) a version name create would refuse,
+    and move a deleted agent the caller may manage to its archive name, with
+    its real data volumes, before deploy-local writes the new workspace
+    (#4889). A free name passes untouched."""
+    from . import name_claims
+
+    claim = await asyncio.to_thread(name_claims.classify_name, version_name, current_user)
+    if claim.refused:
+        raise claim.http_error()
+    if claim.reusable:
+        await name_claims.free_deleted_name(claim, current_user)
+
+
 async def deploy_local_agent_logic(
     body: DeployLocalRequest,
     current_user: User,
@@ -1167,7 +1196,7 @@ async def deploy_local_agent_logic(
             with tarfile.open(fileobj=BytesIO(archive_bytes), mode='r:gz') as tar:
                 # Security: Safe extraction with full validation
                 # - Validates paths stay within temp_dir
-                # - Blocks symlinks/hardlinks pointing outside
+                # - Blocks symlinks pointing outside, and every hard-link member
                 # - Rejects device files and FIFOs
                 appledouble_skipped = _safe_extract_tar(tar, temp_dir, MAX_FILES)
         except tarfile.TarError as e:
@@ -1330,6 +1359,12 @@ async def deploy_local_agent_logic(
 
         # 7. Version handling
         version_name = get_next_version_name(base_name)
+        # #4889: `get_next_version_name` sees containers only, so it can pick a
+        # soft-deleted agent's name. Settle that name with the predicate create
+        # refuses on BEFORE any side effect — the stop-previous below and,
+        # above all, the workspace volume step (9c), which would otherwise wipe
+        # the deleted agent's home and leave create to archive the template.
+        await _free_or_refuse_version_name(version_name, current_user)
         previous_version = get_latest_version(base_name)
         previous_stopped = False
 

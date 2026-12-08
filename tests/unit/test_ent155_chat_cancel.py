@@ -76,11 +76,14 @@ def test_neither_new_route_re_implements_cancellation():
 
 def test_the_public_route_scopes_by_link_and_by_agent():
     """The token is the credential — the same one required to start the turn —
-    and the execution must belong to the agent behind THIS link."""
+    and the execution must belong to the agent behind THIS link. The agent,
+    origin and visitor checks are the ones `status` and `stream` run
+    (`_visitor_execution`, ent#1436); `test_ent1436_public_execution_reads.py`
+    drives all three routes through them."""
     src = inspect.getsource(__import__("routers.public", fromlist=["public"]).public_terminate_execution)
     assert "check_public_link_rate_limit" in src
     assert "_validate_public_link(token)" in src
-    assert "execution.agent_name != agent_name" in src
+    assert "_visitor_execution(link, execution_id, session_token)" in src
     assert 'actor_kind="public_link"' in src
 
 
@@ -205,16 +208,10 @@ def test_an_agent_side_failure_is_worded_for_a_client(monkeypatch):
 
 
 def test_a_public_link_can_only_cancel_what_a_public_link_produced():
-    """Review finding: the link+agent pair is the right scope for a READ and the
-    wrong one for a destructive write.
-
-    `status` and `stream` let a link holder observe; this route lets them KILL,
-    and every execution on that agent shares the agent name — the owner's own
-    Agent Detail turn, a scheduled run, a loop iteration. Ids are 128-bit so
-    this is not blind-guessable, but one leaked id (a screenshot, a log, a
-    shared browser session) would otherwise let a visitor stop the owner's
-    scheduled work. The symmetry-with-reading argument is sound for a read and
-    does not carry to a write.
+    """Every execution on the agent shares the agent name — the owner's own
+    Agent Detail turn, a scheduled run, a loop iteration — so the link + agent
+    pair is not the scope. A public link stops only a turn a public link
+    started; `status` and `stream` answer for the same set (ent#1436).
 
     Review finding NEW-7: this was `inspect.getsource` plus `assert
     'triggered_by' in src`, which a guard inverted to `== "public"` satisfies
@@ -231,7 +228,7 @@ def test_a_public_link_can_only_cancel_what_a_public_link_produced():
     def _row(triggered_by):
         return SimpleNamespace(
             id="exec-1", agent_name="scribe", triggered_by=triggered_by,
-            status="running", source_user_email=None,
+            source_channel=None, status="running", source_user_email=None,
         )
 
     def _arrange(monkeypatch, row, *, terminated):
@@ -349,18 +346,59 @@ def test_public_terminate_is_not_weaker_than_the_route_that_creates_the_turn():
     write that created its target.
 
     Open links are unchanged — there really is no visitor identity there.
+
+    Driven, not read from the source (ent#1436 moved the checks into
+    `_visitor_execution`, which `status` and `stream` share).
     """
-    import inspect
+    import asyncio
+    from types import SimpleNamespace
+
+    import pytest as _pytest
+    from fastapi import HTTPException
     from routers import public as mod
-    src = inspect.getsource(mod.public_terminate_execution)
-    assert "session_token" in src, "no session gate on the terminate route"
-    assert "public_chat_service.agent_requires_email(agent_name)" in src, (
-        "the gate must apply only to links that HAVE a visitor identity"
-    )
-    assert "source_user_email" in src, "the turn is not bound to its own visitor"
-    # Uniform 404 on a mismatch, never a distinguishable 403 (Invariant #8).
-    body = src[src.index("public_chat_service.agent_requires_email(agent_name)"):]
-    assert "404" in body, "a mismatch must not be distinguishable from absence"
+
+    row = SimpleNamespace(id="exec-1", agent_name="scribe", triggered_by="public",
+                          source_channel=None, status="running",
+                          source_user_email="visitor@example.com")
+    sessions = {"S-visitor": "visitor@example.com", "S-other": "second-visitor@example.com"}
+
+    def _call(mp, *, requires_email, session_token):
+        terminated = []
+        mp.setattr(mod, "_get_client_ip", lambda request: "1.2.3.4")
+        mp.setattr(mod, "check_public_link_rate_limit", lambda ip: None)
+        mp.setattr(mod, "_validate_public_link",
+                   lambda token: {"id": "link-1", "agent_name": "scribe"})
+        mp.setattr(mod.public_chat_service, "agent_requires_email", lambda name: requires_email)
+        mp.setattr(mod.db, "validate_session",
+                   lambda link_id, token: (token in sessions, sessions.get(token)))
+        mp.setattr(mod.db, "get_execution", lambda eid: row)
+
+        async def _term(**kwargs):
+            terminated.append(kwargs)
+            return {"status": "terminated", "execution_id": kwargs["execution_id"]}
+        mp.setattr(mod, "_terminate_execution", _term)
+        try:
+            out = asyncio.run(mod.public_terminate_execution(
+                token="tok", execution_id="exec-1", request=object(), session_token=session_token))
+            return out["status"], terminated
+        except HTTPException as refused:
+            return (refused.status_code, refused.detail), terminated
+
+    cases = [
+        # (email link?, session sent, expected)
+        (True, None, (401, "Session token required for this link")),
+        (True, "made-up", (401, "Invalid or expired session. Please verify your email again.")),
+        # Uniform 404 on a mismatch, never a distinguishable 403 (Invariant #8).
+        (True, "S-other", (404, "Execution not found")),
+        (True, "S-visitor", "terminated"),
+        (False, None, "terminated"),
+    ]
+    for requires_email, session_token, expected in cases:
+        with _pytest.MonkeyPatch.context() as mp:
+            got, terminated = _call(mp, requires_email=requires_email, session_token=session_token)
+        assert got == expected, (requires_email, session_token)
+        assert len(terminated) == (1 if expected == "terminated" else 0), (
+            "a refused cancel must never reach the terminator")
 
 
 def test_the_2320_cancelled_row_comment_matches_its_value():

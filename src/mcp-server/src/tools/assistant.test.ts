@@ -48,6 +48,21 @@ describe("ent#1424 ask_trinity_assistant", () => {
     assert.deepEqual(out.allowance, { messages_left: 9 });
   });
 
+  it("ent#1486: sends each step's turn id back on the next continue, and none it was not given", async () => {
+    const { t, calls } = tools([
+      { status: "working", conversation_id: "c1", text: "", turn: "Tk1-abcdefgh" } as never,
+      { status: "working", conversation_id: "c1", text: "", turn: "Tk1-abcdefgh" } as never,
+      { status: "working", conversation_id: "c1", text: "" },
+      { status: "final", conversation_id: "c1", text: "Done." },
+    ]);
+    await t.execute({ message: "delete scout", conversation_id: "c1" }, {});
+    assert.deepEqual(calls.slice(1).map((c) => c.body), [
+      { conversation_id: "c1", turn: "Tk1-abcdefgh" },
+      { conversation_id: "c1", turn: "Tk1-abcdefgh" },
+      { conversation_id: "c1" },
+    ]);
+  });
+
   it("hands back the conversation when the follow runs past its bound", async () => {
     let clock = 0;
     const { t, calls } = tools(
@@ -227,3 +242,118 @@ describe("ent#1470 the owner's agent can branch on what came back", () => {
     assert.ok(d.includes("instance's own") && d.includes("which changes need the code?"), d);
   });
 });
+
+describe("ent#1475 a resume with nothing working answers idle", () => {
+  it("passes an idle resume through as its own status, with the last answer as its text", async () => {
+    const { t, calls } = tools([{ status: "idle", conversation_id: "c5", cards: [],
+      text: "Nothing is working in this conversation, so there is nothing new. Its last answer was:\n\nBuilt Agency." }]);
+    const out = JSON.parse(await t.execute({ conversation_id: "c5" }, {}));
+    assert.equal(out.success, true);
+    assert.equal(out.status, "idle");
+    assert.ok(out.text.includes("Built Agency."), out.text);
+    assert.equal(calls.length, 1);          // idle is not working: it is not followed again
+  });
+
+  it("names `idle` among its statuses and says what its text is", () => {
+    const d = createAssistantTools({ getBaseUrl: () => "" } as unknown as TrinityClient, false)
+      .ask_trinity_assistant.description;
+    assert.ok(d.includes("`idle` (nothing is working in this conversation"), d);
+    assert.ok(/`idle`[^)]*last answer[^)]*nothing to pick up/.test(d), d);
+    assert.ok(d.length <= 2048, String(d.length));
+  });
+});
+
+describe("ent#1489 a working answer says where the turn is", () => {
+  const STEP1 = ["Preparing the design: step 1 of 3"];
+  const STEP2 = ["Preparing the design: step 2 of 3"];
+
+  it("hands back the instance's activity line when the follow runs past its bound", async () => {
+    let clock = 0;
+    const { t } = tools([{ status: "working", conversation_id: "c1", text: "", activity: STEP1 }], () => clock);
+    const pending = t.execute({ message: "build me a content desk from scratch" }, {});
+    clock = FOLLOW_MS + 1;
+    const out = JSON.parse(await pending);
+    assert.equal(out.status, "working");
+    assert.deepEqual(out.activity, STEP1);
+  });
+
+  it("hands back the latest activity when it stops following after its last step", async () => {
+    const answers: unknown[] = [];
+    for (let i = 0; i < 40; i += 1) answers.push({ status: "working", conversation_id: "c1", text: "", activity: STEP1 });
+    answers.push({ status: "working", conversation_id: "c1", text: "", activity: STEP2 });
+    const { t, calls } = tools(answers, () => 0);
+    const out = JSON.parse(await t.execute({ conversation_id: "c1" }, {}));
+    assert.equal(calls.length, 41);
+    assert.equal(out.status, "working");
+    assert.deepEqual(out.activity, STEP2);
+  });
+
+  it("a finished turn carries no activity", async () => {
+    const { t } = tools([
+      { status: "working", conversation_id: "c1", text: "", activity: STEP2 },
+      // The instance may still send its last activity line with the final answer: it is not handed back.
+      { status: "final", conversation_id: "c1", text: "Built Content desk.", activity: STEP2 },
+    ]);
+    const out = JSON.parse(await t.execute({ message: "build it" }, {}));
+    assert.equal(out.status, "final");
+    assert.equal(out.activity, null);
+  });
+
+  it("names `activity` in its description", () => {
+    const d = tools([]).t.description;
+    assert.ok(d.includes("`activity`"), d);
+  });
+});
+
+describe("ent#1490 the owner's agent sends feedback through the assistant", () => {
+  const sent = { kind: "bug" as const, summary: "Schedules list shows UTC", details: "Seen on the schedules tab." };
+
+  it("posts kind, summary and details in one call and passes the reference through", async () => {
+    const { t, calls } = tools([{ received: true, duplicate: false, reference: "FB-ABCD2345", message: "Received." }]);
+    assert.equal(t.parameters.safeParse({ feedback: sent }).success, true);
+    const out = JSON.parse(await t.execute({ feedback: sent, conversation_id: "c1" }, {}));
+    assert.deepEqual(calls.map((c) => c.path), ["/api/enterprise/assistant/agent/feedback"]);
+    assert.deepEqual(calls[0].body, { ...sent, conversation_id: "c1" });
+    assert.equal(out.success, true);
+    assert.equal(out.received, true);
+    assert.equal(out.reference, "FB-ABCD2345");
+    assert.equal(JSON.stringify(out).includes("Schedules list"), false);   // never echoed
+  });
+
+  it("sends feedback alone: with a message or a code it calls nothing", async () => {
+    for (const extra of [{ message: "hi" }, { code: "ABCD-EFGH", conversation_id: "c1" }]) {
+      const { t, calls } = tools([]);
+      const out = JSON.parse(await t.execute({ feedback: sent, ...extra } as any, {}));
+      assert.equal(out.success, false);
+      assert.equal(calls.length, 0);
+    }
+  });
+
+  it("a named refusal (cap, size, DO_NOT_TRACK) passes its code through", async () => {
+    for (const code of ["feedback_daily_cap", "feedback_too_long", "do_not_track"]) {
+      const status = code === "feedback_daily_cap" ? 429 : code === "feedback_too_long" ? 422 : 403;
+      const { t } = tools([new ApiError(status, JSON.stringify({ detail: { code, message: "Nothing was sent." } }))]);
+      const out = JSON.parse(await t.execute({ feedback: sent }, {}));
+      assert.equal(out.success, false);
+      assert.equal(out.code, code);
+    }
+  });
+
+  it("only takes the three kinds", () => {
+    assert.equal(t0().parameters.safeParse({ feedback: { ...sent, kind: "complaint" } }).success, false);
+  });
+
+  it("its description says feedback, ideas and bug reports can be sent this way, with a reference back", () => {
+    const d = t0().description;
+    assert.ok(d.includes("Pass `feedback` alone") && /a bug, idea or feedback/.test(d) && d.includes("`reference`"), d);
+    assert.ok(d.length <= 2048, String(d.length));
+    const field = (t0().parameters as any).shape.feedback.description as string;
+    for (const words of ["`received`", "`reference`", "feedback_too_long", "feedback_daily_cap", "do_not_track"]) {
+      assert.ok(field.includes(words), words);
+    }
+  });
+});
+
+function t0() {
+  return tools([]).t;
+}

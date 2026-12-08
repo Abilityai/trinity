@@ -260,6 +260,112 @@ class AgentOperations(
             ).first()
             return row is not None
 
+    # ------------------------------------------------------------------
+    # #4889: who holds a name, and moving a deleted agent off its name
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _claim_select():
+        return select(
+            agent_ownership.c.agent_name,
+            agent_ownership.c.owner_id,
+            users.c.username.label("owner_username"),
+            agent_ownership.c.deleted_at,
+            func.coalesce(agent_ownership.c.is_system, 0).label("is_system"),
+            func.coalesce(agent_ownership.c.is_ephemeral, 0).label("is_ephemeral"),
+            agent_ownership.c.volume_base_name,
+        ).select_from(
+            agent_ownership.outerjoin(users, agent_ownership.c.owner_id == users.c.id)
+        )
+
+    def get_name_holder(self, agent_name: str) -> Optional[Dict]:
+        """The ownership row whose NAME is `agent_name`, live or soft-deleted
+        (#4889). LEFT JOIN on users, unlike `get_agent_owner`: a row whose owner
+        user is gone still holds the name, and must still be reported."""
+        with get_engine().connect() as conn:
+            row = conn.execute(
+                self._claim_select().where(agent_ownership.c.agent_name == agent_name)
+            ).mappings().first()
+            return dict(row) if row else None
+
+    def get_volume_base_holder(self, volume_base: str) -> Optional[Dict]:
+        """Another row whose pinned volume base is `volume_base` — the agent
+        that was renamed AWAY from that name and keeps its volumes under it
+        (#1664, #4889). None when no other row pins it."""
+        with get_engine().connect() as conn:
+            row = conn.execute(
+                self._claim_select().where(
+                    agent_ownership.c.volume_base_name == volume_base,
+                    agent_ownership.c.agent_name != volume_base,
+                )
+            ).mappings().first()
+            return dict(row) if row else None
+
+    def move_deleted_agent_to(self, agent_name: str, archive_name: str) -> bool:
+        """Move a SOFT-DELETED agent's record and history from `agent_name` to
+        `archive_name`, in one transaction (#4889).
+
+        The same re-key a rename does (`cascade_rename` over every agent-keyed
+        table + the `reports-to-` tag rewrite), so the deleted agent's history
+        stays its own and nothing of it is inherited by a new agent that takes
+        the name. The row stays soft-deleted: it can still be recovered or
+        purged, under the archive name.
+
+        The caller has already copied the volumes named after `agent_name` to
+        `archive_name`, so the pin is cleared when it pointed at the old name
+        (the volumes now carry the archive's name). A pin to an EARLIER name
+        (the agent was renamed before it was deleted) is kept: that workspace
+        never carried `agent_name` and was not copied.
+
+        Returns False (and changes nothing) when the row is not soft-deleted,
+        or the archive name or its volume base is already held.
+        """
+        from .agent_cleanup import cascade_rename
+        from .tags import rename_reports_to_refs
+
+        with get_engine().begin() as conn:
+            row = conn.execute(
+                select(
+                    agent_ownership.c.deleted_at,
+                    agent_ownership.c.volume_base_name,
+                ).where(agent_ownership.c.agent_name == agent_name)
+            ).first()
+            if row is None or row.deleted_at is None:
+                return False
+            held = conn.execute(
+                select(1).where(
+                    or_(
+                        agent_ownership.c.agent_name == archive_name,
+                        agent_ownership.c.volume_base_name == archive_name,
+                    )
+                )
+            ).first()
+            if held:
+                return False
+            pin = row.volume_base_name
+            # The read above is not a lock: a restore (or a re-pin) can commit
+            # between it and this write. The UPDATE re-asserts both facts it
+            # acted on and must hit exactly the one row, or nothing moves —
+            # a restored, live agent is never re-keyed to an archive name.
+            moved = conn.execute(
+                update(agent_ownership)
+                .where(
+                    agent_ownership.c.agent_name == agent_name,
+                    agent_ownership.c.deleted_at.isnot(None),
+                    agent_ownership.c.volume_base_name.is_(None) if pin is None
+                    else agent_ownership.c.volume_base_name == pin,
+                )
+                .values(
+                    agent_name=archive_name,
+                    volume_base_name=None if pin in (None, agent_name) else pin,
+                )
+            ).rowcount
+            if moved != 1:
+                return False
+            cascade_rename(conn, agent_name, archive_name)
+            rename_reports_to_refs(conn, agent_name, archive_name)
+            return True
+
     def get_volume_base_name(self, agent_name: str) -> Optional[str]:
         """The base name of ``agent_name``'s Docker data volumes (#1664).
 
@@ -516,7 +622,17 @@ class AgentOperations(
         with get_engine().connect() as conn:
             return [row[0] for row in conn.execute(stmt)]
 
-    def delete_agent_ownership(self, agent_name: str) -> bool:
+    def get_agent_row_id(self, agent_name: str) -> Optional[int]:
+        """The ownership row's own id for the row that holds ``agent_name``
+        (live or soft-deleted), or None. A name can pass to another agent
+        (#4889: a deleted agent's name is reused); the id never does, so an
+        action that must hit ONE agent captures this and passes it on."""
+        with get_engine().connect() as conn:
+            return conn.execute(
+                select(agent_ownership.c.id).where(agent_ownership.c.agent_name == agent_name)
+            ).scalar()
+
+    def delete_agent_ownership(self, agent_name: str, *, expected_id: Optional[int] = None) -> bool:
         """Soft-delete the agent ownership row (Issue #834 Phase 1a).
 
         Marks `deleted_at = NOW`. Child rows (sharing, access requests,
@@ -532,13 +648,12 @@ class AgentOperations(
         from utils.helpers import utc_now_iso
 
         with get_engine().begin() as conn:
+            where = [agent_ownership.c.agent_name == agent_name,
+                     agent_ownership.c.deleted_at.is_(None)]
+            if expected_id is not None:  # #4889: this agent, not whoever holds the name now
+                where.append(agent_ownership.c.id == expected_id)
             result = conn.execute(
-                update(agent_ownership)
-                .where(
-                    agent_ownership.c.agent_name == agent_name,
-                    agent_ownership.c.deleted_at.is_(None),
-                )
-                .values(deleted_at=utc_now_iso())
+                update(agent_ownership).where(*where).values(deleted_at=utc_now_iso())
             )
             if result.rowcount > 0:
                 # #1745: revoke the agent's credentials in the SAME transaction.
@@ -553,11 +668,11 @@ class AgentOperations(
                 self._deactivate_agent_keys_in_txn(conn, agent_name, active=False)
                 return True
             # rowcount==0 — either already soft-deleted or doesn't exist
-            row = conn.execute(
-                select(agent_ownership.c.agent_name).where(
-                    agent_ownership.c.agent_name == agent_name
-                )
-            ).first()
+            # (or, with `expected_id`, the name now belongs to another row)
+            where = [agent_ownership.c.agent_name == agent_name]
+            if expected_id is not None:
+                where.append(agent_ownership.c.id == expected_id)
+            row = conn.execute(select(agent_ownership.c.agent_name).where(*where)).first()
             return row is not None
 
     def find_soft_deleted_agents_past_retention(
@@ -660,7 +775,7 @@ class AgentOperations(
         with get_engine().connect() as conn:
             return [dict(row) for row in conn.execute(stmt).mappings()]
 
-    def purge_agent_ownership(self, agent_name: str) -> bool:
+    def purge_agent_ownership(self, agent_name: str, *, expected_id: Optional[int] = None) -> bool:
         """Hard-delete a soft-deleted agent (#834): runs #816 cascade_delete
         on child tables then removes the agent_ownership row itself.
 
@@ -671,10 +786,14 @@ class AgentOperations(
         from db.agent_cleanup import cascade_delete
 
         with get_engine().begin() as conn:
+            where = [agent_ownership.c.agent_name == agent_name]
+            if expected_id is not None:
+                # #4889: purge THIS agent; if its name now belongs to another
+                # row (a new agent took a deleted agent's name), purge nothing.
+                # Row-locked, so a move off the name cannot commit in between.
+                where.append(agent_ownership.c.id == expected_id)
             row = conn.execute(
-                select(agent_ownership.c.deleted_at).where(
-                    agent_ownership.c.agent_name == agent_name
-                )
+                select(agent_ownership.c.deleted_at).where(*where).with_for_update()
             ).mappings().first()
             if not row:
                 return False
@@ -685,11 +804,7 @@ class AgentOperations(
             # cascade_delete() runs SQLAlchemy Core deletes; hand it this
             # Connection so its deletes run inside this same transaction (#300).
             cascade_delete(conn, agent_name)
-            result = conn.execute(
-                delete(agent_ownership).where(
-                    agent_ownership.c.agent_name == agent_name
-                )
-            )
+            result = conn.execute(delete(agent_ownership).where(*where))
             return result.rowcount > 0
 
     def can_user_access_agent(self, username: str, agent_name: str) -> bool:
