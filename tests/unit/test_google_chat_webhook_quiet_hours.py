@@ -64,6 +64,9 @@ class TestValidate:
     @pytest.mark.parametrize("bad, words", [
         (dict(WORKDAY, timezone="Mars/Olympus"), "timezone"),
         (dict(WORKDAY, timezone=""), "timezone"),
+        # A tz database directory, not a zone: some Pythons raise IsADirectoryError (an OSError) for it.
+        (dict(WORKDAY, timezone="America"), "timezone"),
+        (dict(WORKDAY, timezone="Etc"), "timezone"),
         (dict(WORKDAY, days=[]), "days"),
         (dict(WORKDAY, days=["monday"]), "days"),
         (dict(WORKDAY, days="mon"), "days"),
@@ -280,3 +283,14 @@ class TestHttpAnswer:
         assert http.detail["retry_after_seconds"] == 3600
         assert http.headers["Retry-After"] == "3600"
         assert http.headers["X-Trinity-Error-Code"] == "held_quiet_hours"
+
+
+def test_a_tz_directory_that_raises_an_os_error_is_a_400_not_a_500(monkeypatch):
+    # On a system tz database, ZoneInfo("America") can raise IsADirectoryError instead of ZoneInfoNotFoundError.
+    from services import google_chat_quiet_hours as qh
+
+    def _dir(key):
+        raise IsADirectoryError(key)
+    monkeypatch.setattr(qh, "_zone", _dir)
+    with pytest.raises(qh.QuietHoursError, match="timezone"):
+        qh.normalize(dict(WORKDAY, timezone="America"))

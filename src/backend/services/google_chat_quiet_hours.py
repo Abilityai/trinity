@@ -68,7 +68,7 @@ def normalize(raw: Optional[Mapping[str, Any]]) -> Optional[dict]:
             raise KeyError(tz)
         tz = tz.strip()
         _zone(tz)
-    except (KeyError, ValueError, ZoneInfoNotFoundError):
+    except (KeyError, ValueError, OSError, ZoneInfoNotFoundError):
         raise QuietHoursError("quiet_hours.timezone must be an IANA time zone, for example America/Los_Angeles.") from None
     days = raw.get("days")
     if not isinstance(days, (list, tuple)) or not days             or not all(isinstance(d, str) and d.strip().lower() in DAYS for d in days):
