@@ -609,6 +609,52 @@ def test_an_oversized_status_is_treated_as_absent(tmp_path):
     assert _status(_run(tmp_path, "unit", [leg]), "unit") is None
 
 
+def test_a_symlink_inside_the_leg_directory_is_never_read(tmp_path):
+    """The containment check alone accepts a link to a sibling file; the head
+    side must not be able to borrow the base side's clean XML."""
+    leg = _unit_leg()
+    d = _write_leg(tmp_path / "untrusted", "unit", leg, head=None)
+    (d / "junit-head-pr1-12345.xml").symlink_to(d / "junit-base-pr1-12345.xml")
+    assert _status(_run(tmp_path, "unit", [leg]), "unit")["regression"] is True
+
+
+def test_a_fifo_in_place_of_an_xml_does_not_hang_the_verdict(tmp_path):
+    leg = _unit_leg()
+    d = _write_leg(tmp_path / "untrusted", "unit", leg, head=None)
+    os.mkfifo(d / "junit-head-pr1-12345.xml")
+    assert _status(_run(tmp_path, "unit", [leg]), "unit")["regression"] is True
+
+
+_LOL = (
+    '<?xml version="1.0"?><!DOCTYPE l [<!ENTITY a "aaaaaaaaaa">'
+    + "".join(f'<!ENTITY {chr(98 + i)} "{("&" + chr(97 + i) + ";") * 10}">' for i in range(9))
+    + ']><testsuite><testcase classname="t" name="&j;"><failure/></testcase></testsuite>'
+)
+
+
+@pytest.mark.parametrize("head,expected", [
+    (_LOL, "regression"),                       # entity bomb: refused by expat
+    ('<?xml version="1.0"?><!DOCTYPE l [<!ENTITY e SYSTEM "file://{secret}">]>'
+     '<testsuite><testcase classname="t" name="&e;"><failure/></testcase></testsuite>',
+     "regression"),                             # external entity: never resolved
+    ('<?xml version="1.0" encoding="shift_jis"?><testsuite/>', "unverified"),
+])
+def test_a_hostile_xml_costs_only_its_own_leg(tmp_path, head, expected):
+    secret = tmp_path / "secret.txt"
+    secret.write_text("SECRET-MARKER-ent1125")
+    legs = [_int_leg(pr=1), _int_leg(pr=2, sha=_SHA2)]
+    _write_leg(tmp_path / "untrusted", "integration", legs[0],
+               head=head.replace("{secret}", str(secret)))
+    _write_leg(tmp_path / "untrusted", "integration", legs[1])
+    out = _run(tmp_path, "integration", legs)
+    got = _status(out, "integration", pr=1)
+    assert ("unverified" if got is None else
+            "regression" if got["regression"] else "clean") == expected
+    assert _status(out, "integration", pr=2)["regression"] is False
+    for md in out.glob("diff-*.md"):
+        assert "SECRET-MARKER" not in md.read_text()
+
+
 def test_the_flat_root_is_ignored_when_the_matrix_has_more_than_one_leg(tmp_path):
     """One surviving artifact lands flat in the root. With two legs, reading
     the root would let that one artifact answer for every leg."""
