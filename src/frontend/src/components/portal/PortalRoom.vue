@@ -459,7 +459,7 @@ import { noOneCalled, peopleRows, personToken, tagsFor, typeaheadHeading } from 
 import BaseButton from '@/components/base/BaseButton.vue'
 import PortalJumpToLatest from './PortalJumpToLatest.vue'
 import { workSignalFromRoom } from './portalRail'
-import { agentLabels, roomTranscriptComplete } from './portalInbox'
+import { agentLabels, roomTranscriptComplete, agentLabelOf } from './portalInbox'
 import { usePortalFileDrop } from '@/composables/usePortalFileDrop'
 import PortalAttachmentChip from './PortalAttachmentChip.vue'
 import { useComposerDraft } from '@/composables/useComposerDraft'
@@ -509,7 +509,7 @@ const store = useClientPortalStore()
 // #5069: an agent's avatar tile takes its display label, like the sidebar
 // and the header (#4518), so one agent draws one tile everywhere.
 const labels = computed(() => agentLabels(props.roster))
-const labelFor = (name) => labels.value[name] || name
+const labelFor = (name) => agentLabelOf(labels.value, name)
 
 const room = ref(null)
 // ent#473: the header's rename. The shell renames and re-reads the list; the

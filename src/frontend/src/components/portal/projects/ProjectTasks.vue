@@ -116,6 +116,7 @@
               :can-confirm="canConfirm"
               :can-create="canConfirm"
               :hints="lane === lanes[0] ? boardHints : {}"
+              :labels="labels"
               @open="openTask"
               @move="onBoardMove"
               @set-status="onSetStatus"
@@ -132,6 +133,7 @@
           :can-confirm="canConfirm"
           :can-create="canConfirm"
           :hints="boardHints"
+          :labels="labels"
           @open="openTask"
           @move="onBoardMove"
           @set-status="onSetStatus"
@@ -527,6 +529,8 @@ import {
   milestoneLanes, milestoneName, tasksForMilestone } from './projectsUtils'
 
 const props = defineProps({
+  // #5069: agent slug → display label, for the board's agent tile.
+  labels: { type: Object, default: () => ({}) },
   // trinity-enterprise#1132: the page read, for the withheld line and the rule.
   project: { type: Object, default: null },
   projectId: { type: String, required: true },

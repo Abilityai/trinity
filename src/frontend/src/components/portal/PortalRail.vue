@@ -217,7 +217,7 @@ import {
   signalShape,
   railTitle,
 } from './portalRail'
-import { agentLabels } from './portalInbox'
+import { agentLabels, agentLabelOf } from './portalInbox'
 import { useClientPortalStore } from '@/stores/clientPortal'
 // ent#621: the rail's two keys, derived from the map rather than typed here.
 import { keyHint, keyShortcutsFor, hostPlatform } from './portalKeymap'
@@ -296,7 +296,7 @@ const portal = useClientPortalStore()
 // #5069: an agent's avatar tile takes its display label, like the sidebar
 // and the header (#4518), so one agent draws one tile everywhere.
 const labels = computed(() => agentLabels(portal.agents))
-const labelFor = (name) => labels.value[name] || name
+const labelFor = (name) => agentLabelOf(labels.value, name)
 const rows = computed(() =>
   props.participants.length > 1
     ? props.participants.map((agent) => ({ agent, ...participantState(agent, activeSignal.value) }))

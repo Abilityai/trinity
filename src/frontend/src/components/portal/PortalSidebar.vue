@@ -489,7 +489,7 @@ import {
   agentResultsLabel, agentToggleLabel, showAgentToggle, SEARCH_PLACEHOLDER,
   WORKSPACE_INBOX, askBadgeTitle, setupLine,
 } from './portalUtils'
-import { inboxCounts } from './portalInbox'
+import { inboxCounts, agentLabelOf } from './portalInbox'
 // ent#621: every key hint on this sidebar is DERIVED from the one map. A typed
 // glyph here would be a second declaration of the same chord, free to go stale
 // the day the map changes.
@@ -800,5 +800,5 @@ const avatarFor = (name) => avatarByAgent.value[name] || null
 const labelByAgent = computed(() =>
   Object.fromEntries((props.roster || []).map((a) => [a.name, agentLabel(a)])),
 )
-const labelFor = (name) => labelByAgent.value[name] || name
+const labelFor = (name) => agentLabelOf(labelByAgent.value, name)
 </script>

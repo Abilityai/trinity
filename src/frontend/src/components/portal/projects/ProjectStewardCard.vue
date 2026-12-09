@@ -181,6 +181,7 @@
 
 <script setup>
 import { computed, ref } from 'vue'
+import { agentLabelOf } from '../portalInbox'
 import BaseBadge from '@/components/base/BaseBadge.vue'
 import BaseButton from '@/components/base/BaseButton.vue'
 import BaseCard from '@/components/base/BaseCard.vue'
@@ -207,7 +208,7 @@ defineEmits(['open-stewarding'])
 const steward = computed(() => props.project.steward || null)
 // #5069: an agent steward's tile takes its display label, like the sidebar
 // and the header (#4518), so one agent draws one tile everywhere.
-const labelFor = (name) => (props.labels && props.labels[name]) || name
+const labelFor = (name) => agentLabelOf(props.labels, name)
 const rollup = computed(() => props.project.rollup || { by_status: {} })
 const health = computed(() => rollup.value.health || null)
 const isMe = computed(() => steward.value?.kind === 'person' && Boolean(props.myEmail) && steward.value.ref === props.myEmail)

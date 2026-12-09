@@ -157,7 +157,7 @@ import PortalAvatar from './PortalAvatar.vue'
 import PortalSkeleton from './PortalSkeleton.vue'
 import PortalWorkCard from './PortalWorkCard.vue'
 import { groupByParticipant, railEmptyCopy } from './portalRail'
-import { agentLabels } from './portalInbox'
+import { agentLabels, agentLabelOf } from './portalInbox'
 import {
   EARLIER_PREVIEW, askAboutItPrefill, childrenForChat, earlierSlice, earlierSummary,
   liveElapsedSeconds, workView,
@@ -175,7 +175,7 @@ const portal = useClientPortalStore()
 // #5069: an agent's avatar tile takes its display label, like the sidebar
 // and the header (#4518), so one agent draws one tile everywhere.
 const labels = computed(() => agentLabels(portal.agents))
-const labelFor = (name) => labels.value[name] || name
+const labelFor = (name) => agentLabelOf(labels.value, name)
 
 const participants = computed(() => props.participants)
 const visible = computed(() => portal.isPlatformSession && participants.value.length > 0)

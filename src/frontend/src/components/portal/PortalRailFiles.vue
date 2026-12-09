@@ -193,7 +193,7 @@ import PortalAvatar from './PortalAvatar.vue'
 import PortalFilePreview from './PortalFilePreview.vue'
 import PortalSkeleton from './PortalSkeleton.vue'
 import { feedView } from './portalRail'
-import { agentLabels } from './portalInbox'
+import { agentLabels, agentLabelOf } from './portalInbox'
 import {
   defaultUploadTarget,
   errorDetail,
@@ -216,7 +216,7 @@ const portal = useClientPortalStore()
 // #5069: an agent's avatar tile takes its display label, like the sidebar
 // and the header (#4518), so one agent draws one tile everywhere.
 const labels = computed(() => agentLabels(portal.agents))
-const labelFor = (name) => labels.value[name] || name
+const labelFor = (name) => agentLabelOf(labels.value, name)
 
 const dragging = ref(false)
 

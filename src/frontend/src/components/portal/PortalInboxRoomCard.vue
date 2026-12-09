@@ -98,7 +98,7 @@ import PortalAgentBubble from './PortalAgentBubble.vue'
 import { BUBBLE_WRAP_CLASS } from './portalBubble'
 import { useClientPortalStore } from '@/stores/clientPortal'
 import { relativeTime } from './portalUtils'
-import { paneWindow, paneRuns, roomPaneMessages, roomTranscriptComplete } from './portalInbox'
+import { agentLabelOf, paneWindow, paneRuns, roomPaneMessages, roomTranscriptComplete } from './portalInbox'
 import { viewState } from '@/utils/loadingState'
 import { formatLocalDateTime } from '@/utils/timestamps'
 
@@ -120,7 +120,7 @@ let gen = 0
 const view = computed(() => viewState({ hasLoaded: messages.value !== null, error: failed.value }))
 const windowed = computed(() => paneWindow(messages.value || [], props.item.first_unread_message_id, props.item.n))
 const runs = computed(() => paneRuns(windowed.value.shown))
-const labelFor = (name) => (name && props.labels && props.labels[name]) || name || 'Agent'
+const labelFor = (name) => (name && agentLabelOf(props.labels, name)) || 'Agent'
 
 // The room read pages from `since` (oldest first, a bounded batch), so a long
 // room is read to its END before the pane says `rendered`: the new messages

@@ -102,7 +102,7 @@ import PortalAsksWaitingLine from './PortalAsksWaitingLine.vue'
 import { railAskItems, askInboxRoute, railAsksView, ASKS_TAB_ID } from './portalRailAsks'
 import { RAIL_TABS, railEmptyCopy } from './portalRail'
 import { asksHomeRoute, relativeTime } from './portalUtils'
-import { agentLabels } from './portalInbox'
+import { agentLabels, agentLabelOf } from './portalInbox'
 import { askKindIcon } from './portalAskUrgency'
 import { queueTypeLabel } from '@/utils/operatorQueue'
 import { formatLocalDateTime } from '@/utils/timestamps'
@@ -145,7 +145,7 @@ const groups = computed(() => {
 })
 
 const labels = computed(() => agentLabels(portal.agents))
-const labelFor = (name) => labels.value[name] || name
+const labelFor = (name) => agentLabelOf(labels.value, name)
 const kindLabel = (it) => queueTypeLabel(it.ask && it.ask.kind) || 'Ask'
 const relative = (iso) => relativeTime(iso)
 

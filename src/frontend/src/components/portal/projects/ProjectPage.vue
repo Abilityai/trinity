@@ -188,7 +188,7 @@
         @edit-milestone="editMilestone"
       />
 
-      <ProjectTasks v-if="!guest && tab === 'tasks'" v-model:milestone-filter="taskMilestone" :project="p" :project-id="p.id" @open-thread="(t) => $emit('open-thread', t)" :can-contribute="p.can?.contribute === true" :archived="Boolean(p.archived_at)" :my-email="myEmail" :members="p.members || []" :is-creator="p.my_role === 'creator'" />
+      <ProjectTasks v-if="!guest && tab === 'tasks'" v-model:milestone-filter="taskMilestone" :labels="labels" :project="p" :project-id="p.id" @open-thread="(t) => $emit('open-thread', t)" :can-contribute="p.can?.contribute === true" :archived="Boolean(p.archived_at)" :my-email="myEmail" :members="p.members || []" :is-creator="p.my_role === 'creator'" />
       <ProjectLog v-if="!guest && tab === 'log'" :project="p" :project-id="p.id" :can-contribute="p.can?.contribute === true" :archived="Boolean(p.archived_at)" :my-email="myEmail" />
       <ProjectMaterial v-if="!guest && tab === 'material'" :project="p" :my-email="myEmail" :agents="usableAgents" />
       <ProjectRuns v-if="!guest && tab === 'runs'" :project-id="p.id" :agents="p.agents || []" />
@@ -422,7 +422,7 @@ import {
   STATE_BADGE, PROJECT_MODES, projectState, stateLabel, stateBy, lifecycleActions, stopMessage,
   projectMode, modeLabel, modeHint,
 } from './projectsUtils'
-import { agentLabels } from '../portalInbox'
+import { agentLabels, agentLabelOf } from '../portalInbox'
 
 const AGENT_BADGE = { active: 'success', pending: 'warning', declined: 'neutral' }
 
@@ -437,7 +437,7 @@ const portal = useClientPortalStore()
 // #5069: an agent's avatar tile takes its display label, like the sidebar
 // and the header (#4518), so one agent draws one tile everywhere.
 const labels = computed(() => agentLabels(portal.agents))
-const labelFor = (name) => labels.value[name] || name
+const labelFor = (name) => agentLabelOf(labels.value, name)
 const membersOpen = ref(false)
 const editOpen = ref(false)
 const TABS = [

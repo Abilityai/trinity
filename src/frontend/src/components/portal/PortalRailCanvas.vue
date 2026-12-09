@@ -78,7 +78,7 @@ import CanvasPanel from '@/components/canvas/CanvasPanel.vue'
 import PortalAvatar from './PortalAvatar.vue'
 import PortalSkeleton from './PortalSkeleton.vue'
 import { feedView, railEmptyCopy } from './portalRail'
-import { agentLabels } from './portalInbox'
+import { agentLabels, agentLabelOf } from './portalInbox'
 
 const props = defineProps({
   participants: { type: Array, default: () => [] },
@@ -92,7 +92,7 @@ const portal = useClientPortalStore()
 // #5069: an agent's avatar tile takes its display label, like the sidebar
 // and the header (#4518), so one agent draws one tile everywhere.
 const labels = computed(() => agentLabels(portal.agents))
-const labelFor = (name) => labels.value[name] || name
+const labelFor = (name) => agentLabelOf(labels.value, name)
 
 const participants = computed(() => props.participants)
 const view = computed(() => feedView({

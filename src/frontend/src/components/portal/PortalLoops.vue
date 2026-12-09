@@ -181,7 +181,7 @@ import {
   loopStatusTone, startErrorMessage, validateStartForm,
 } from './portalLoopUtils'
 import { feedView, groupByParticipant, loopsSignalFrom, participantState, railEmptyCopy } from './portalRail'
-import { agentLabels } from './portalInbox'
+import { agentLabels, agentLabelOf } from './portalInbox'
 
 const props = defineProps({
   // The chat's participants — the rail passes its own (`railParticipants`).
@@ -196,7 +196,7 @@ const portal = useClientPortalStore()
 // #5069: an agent's avatar tile takes its display label, like the sidebar
 // and the header (#4518), so one agent draws one tile everywhere.
 const labels = computed(() => agentLabels(portal.agents))
-const labelFor = (name) => labels.value[name] || name
+const labelFor = (name) => agentLabelOf(labels.value, name)
 
 const showForm = ref(false)
 const startError = ref(null)

@@ -154,6 +154,51 @@ describe('#5069 room', () => {
     expect(drawn).toContain('bob@example.com')
     expect(drawn).not.toContain('ap-ptl-desk')
   })
+
+  it('the add-agent chips draw each agent that can be added from its label', async () => {
+    store.portalToken = 'tok'
+    const room = JSON.parse(JSON.stringify(ROOM))
+    room.participants = room.participants.filter((p) => p.identity !== 'ap-ptl-desk')
+    room.messages = []; room.working = []
+    store.fetchRoom = vi.fn(async () => room)
+    await router.push('/workspace/r/room_1')
+    wrapper = mount(PortalRoom, { props: { roomId: 'room_1', roster: ROSTER }, global: { plugins: [router] }, attachTo: document.body })
+    await flushPromises()
+    expect(names(wrapper)).not.toContain('Zeta Desk')
+    await wrapper.findAll('button').find((b) => b.text() === '+ Add agent').trigger('click')
+    await flushPromises()
+    expect(names(wrapper)).toContain('Zeta Desk')
+    expect(names(wrapper)).not.toContain('ap-ptl-desk')
+  })
+
+  it("an agent's live work in the room draws its tile from the label", async () => {
+    store.portalToken = 'tok'
+    const room = JSON.parse(JSON.stringify(ROOM))
+    room.messages = []
+    store.fetchRoom = vi.fn(async () => room)
+    const work = usePortalWorkStore()
+    work.hasLoaded = true
+    work.now = [{ id: 'w1', agent_name: 'ap-ptl-desk', chat_id: 'room_1', status: 'running', title: 'Now' }]
+    await router.push('/workspace/r/room_1')
+    wrapper = mount(PortalRoom, { props: { roomId: 'room_1', roster: ROSTER }, global: { plugins: [router], stubs: { PortalWorkCard: { template: '<div />' } } }, attachTo: document.body })
+    await flushPromises()
+    const live = wrapper.find('[data-testid="portal-room-work"]')
+    expect(live.exists()).toBe(true)
+    expect(names(live)).toEqual(['Zeta Desk'])
+  })
+
+  it('an agent that is not on the roster keeps its slug, a slug named like an object member included', async () => {
+    store.portalToken = 'tok'
+    const room = JSON.parse(JSON.stringify(ROOM))
+    room.participants.push({ kind: 'agent', identity: 'constructor' })
+    room.messages = [{ seq: 1, sender_kind: 'agent', sender_identity: 'constructor', content: 'Hello.' }]
+    room.working = []
+    store.fetchRoom = vi.fn(async () => room)
+    await router.push('/workspace/r/room_1')
+    wrapper = mount(PortalRoom, { props: { roomId: 'room_1', roster: ROSTER }, global: { plugins: [router] }, attachTo: document.body })
+    await flushPromises()
+    expect(names(wrapper).filter((n) => n === 'constructor').length).toBeGreaterThanOrEqual(2)
+  })
 })
 
 describe('#5069 project steward card', () => {
@@ -192,6 +237,30 @@ describe('#5069 project steward card', () => {
     expect(names(wrapper.findComponent(ProjectStewardCard))).toEqual(['Zeta Desk'])
     expect(names(wrapper.find('[data-testid="work-on-ap-ptl-desk"]'))).toEqual(['Zeta Desk'])
     expect(names(wrapper.find('[data-testid="work-on-ops-scout"]'))).toEqual(['ops-scout'])
+  })
+  it('the project page hands the labels to its Tasks tab', async () => {
+    const projects = useProjectsStore()
+    projects.fetchProject = vi.fn()
+    projects.fetchTasks = vi.fn()
+    projects.pageState = vi.fn(() => ({ data: {
+      id: 'prj_1', name: 'Q4 launch', goal: 'Ship it.', status: 'active', visibility: 'members',
+      created_by: 'alice@example.com', updated_at: '2026-09-29T10:00:00Z', archived_at: null,
+      steward: { kind: 'person', ref: 'alice@example.com' },
+      rollup: { by_status: {}, health: null, health_due: false }, proposal: null,
+      members: [{ email: 'alice@example.com', role: 'creator' }],
+      agents: [{ agent_name: 'ap-ptl-desk', state: 'active' }],
+      my_chats: [], rooms: [], others_chat_count: 0,
+      can: { manage_members: true, manage_agents: true, edit: true, archive: true, work: true },
+    }, loaded: true, loading: false, error: null, notFound: false }))
+    wrapper = mount(ProjectPage, {
+      props: { projectId: 'prj_1', myEmail: 'alice@example.com' },
+      global: { stubs: { RouterLink: RouterLinkStub, ProjectTasks: true } },
+      attachTo: document.body,
+    })
+    await flushPromises()
+    wrapper.findComponent({ name: 'OverflowTabs' }).vm.$emit('update:modelValue', 'tasks')
+    await flushPromises()
+    expect(wrapper.findComponent({ name: 'ProjectTasks' }).props('labels')).toEqual({ 'ap-ptl-desk': 'Zeta Desk', 'ops-scout': 'ops-scout' })
   })
 })
 
