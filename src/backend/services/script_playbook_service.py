@@ -1374,10 +1374,15 @@ async def dispatch(agent_name: str, message, *, execution_id: Optional[str],
     the model turn starts. When given and the form cannot be read (the
     container is stopped or gone; for ``"script"``, the playbook's SKILL.md is
     gone too), the row ends ``script_form_unreadable`` and nothing runs: that
-    is "cannot tell", never the other form."""
+    is "cannot tell", never the other form. Any other value is refused
+    ``script_form_mismatch`` before anything is read or run."""
     def mismatch(name: str, refusal: Optional[ScriptPlaybookRefusal] = None):
         return fail_refused(agent_name, name, refusal or ScriptPlaybookRefusal(
             "script_form_mismatch", f"expected {expected_form}"), execution_id=execution_id,
+            activity_id=run_kwargs.get("activity_id"))
+    if expected_form not in (None, "script", "model"):
+        return await fail_refused(agent_name, "", ScriptPlaybookRefusal(
+            "script_form_mismatch", "expected_form must be script or model"), execution_id=execution_id,
             activity_id=run_kwargs.get("activity_id"))
     if not isinstance(message, str):
         return await mismatch("") if expected_form == "script" else None

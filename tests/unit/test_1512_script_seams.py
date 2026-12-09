@@ -668,6 +668,21 @@ class TestExpectedForm:
         assert seen == []
 
 
+class TestFormInvalid:
+    """P2r: an ``expected_form`` that is neither ``script`` nor ``model`` is
+    refused before anything is read or run (never treated as absent)."""
+
+    @pytest.mark.parametrize("form", ["Script", "scirpt", "", "MODEL", 1])
+    @pytest.mark.parametrize("msg", [SCRIPT_MSG, MODEL_MSG, PLAIN_MSG])
+    def test_an_unknown_form_is_refused_before_anything_runs(self, script, monkeypatch, form, msg):
+        seen = _refusals(monkeypatch)
+        result, m = _execute(script, msg, expected_form=form, **CALLERS["agent"])
+        assert result.status == "failed"
+        assert [s[1] for s in seen] == ["script_form_mismatch"]
+        assert script.resolved == [] and script.runs == [] and "admission" not in script.log
+        m.post.assert_not_awaited()
+
+
 class TestFormUnreadable:
     """A container the door cannot read (stopped, gone) is "cannot tell", never
     the other form: with a stated form the row ends ``script_form_unreadable``
