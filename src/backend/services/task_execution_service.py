@@ -1850,6 +1850,10 @@ class TaskExecutionService:
         # to the agent, which applies it to `--max-turns`; None ⇒ the agent's
         # own guardrail. Queued for a pull pilot, frozen by the skill gate.
         max_turns: Optional[int] = None,
+        # #1512: the form the caller built `message` for ("script" | "model").
+        # None ⇒ today's behaviour. Given and the other form resolves, the row
+        # ends `script_form_mismatch` before the script or the model turn.
+        expected_form: Optional[str] = None,
         # abilityai/trinity-enterprise#1108: this producer's explicit opt-in to
         # the durable backlog at capacity (`overflow_policy="queue_persistent"`),
         # whether or not the agent is a pull pilot. Off, the #2391 pilot gate
@@ -2072,6 +2076,7 @@ class TaskExecutionService:
                 schedule_env=script_playbook_service.schedule_env_from(schedule_context),
                 message_preview=message[:100] if message else "",
                 slot_held=slot_already_held,
+                expected_form=expected_form,
             )
             if script_result is not None:
                 return _with_switch(script_result, state)

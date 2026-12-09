@@ -1321,7 +1321,8 @@ def schedule_env_from(schedule_context: Optional[dict]) -> Optional[dict]:
 
 
 async def dispatch(agent_name: str, message, *, execution_id: Optional[str],
-                   current_user=None, start_activity=None, **run_kwargs):
+                   current_user=None, start_activity=None, expected_form: Optional[str] = None,
+                   **run_kwargs):
     """The seams' one call (#1512, checkpoint F): None when ``message`` is not
     a script call — the caller continues on its model path, untouched — else
     the run's terminal result. A resolver refusal ends the row through
@@ -1333,19 +1334,31 @@ async def dispatch(agent_name: str, message, *, execution_id: Optional[str],
     terminal writer); without it ``run_kwargs["activity_id"]`` is used.
     ``max_parallel`` may likewise be a zero-argument callable, read (off the
     loop) only once the call resolved: a message that is not a script call
-    reaches admission with no extra read and no thread hop."""
+    reaches admission with no extra read and no thread hop.
+
+    ``expected_form``: the form the caller built ``message`` for, ``"script"``
+    or ``"model"``. None (every caller that does not say) is today's
+    behaviour. When given and the call resolves to the other form, the row
+    ends ``script_form_mismatch`` through `fail_refused` before the script or
+    the model turn starts."""
+    def mismatch(name: str):
+        return fail_refused(agent_name, name, ScriptPlaybookRefusal(
+            "script_form_mismatch", f"expected {expected_form}"), execution_id=execution_id,
+            activity_id=run_kwargs.get("activity_id"))
     if not isinstance(message, str):
-        return None
+        return await mismatch("") if expected_form == "script" else None
     parsed = parse_call(message)
     if parsed is None:
-        return None
+        return await mismatch("") if expected_form == "script" else None
     try:
         call = await resolve(agent_name, message)
     except ScriptPlaybookRefusal as refusal:
         return await fail_refused(agent_name, parsed[0], refusal, execution_id=execution_id,
                                   activity_id=run_kwargs.get("activity_id"))
     if call is None:
-        return None
+        return await mismatch(parsed[0]) if expected_form == "script" else None
+    if expected_form == "model":
+        return await mismatch(call.name)
     if not execution_id:
         return await fail_refused(agent_name, call.name, ScriptPlaybookRefusal(
             "script_run_unavailable", "no execution row"), execution_id=None,
@@ -1376,7 +1389,7 @@ REFUSAL_REASONS = frozenset({
     "skill_not_granted", "script_gate_unreadable", "script_gate_refused",
     "script_no_shell", "script_refused_read_only", "script_refused_tool_profile",
     "script_capacity", "script_run_unavailable", "script_audit_unavailable",
-    "script_changed",
+    "script_changed", "script_form_mismatch",
 })
 
 _AUDIT_SOURCE = "script_playbook"

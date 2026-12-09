@@ -617,3 +617,52 @@ class TestPermitUnderCancel:
         _await(scenario())
         assert svc._agent_runs == {}
         assert svc._run_workers._value == 8
+
+
+# ---------------------------------------------------------------------------
+# expected_form — the caller states the form it built the message for
+# ---------------------------------------------------------------------------
+
+def _refusals(monkeypatch):
+    from services import script_playbook_service as svc
+    seen = []
+
+    async def refused(agent, playbook, refusal, *, execution_id, activity_id=None, **_):
+        seen.append((playbook, refusal.reason, execution_id))
+        return SimpleNamespace(status="failed", execution_id=execution_id)
+    monkeypatch.setattr(svc, "fail_refused", refused)
+    return seen
+
+
+class TestExpectedForm:
+    def test_said_script_found_model_is_refused_before_any_model_turn(self, script, monkeypatch):
+        seen = _refusals(monkeypatch)
+        result, m = _execute(script, MODEL_MSG, expected_form="script", **CALLERS["agent"])
+        assert result.status == "failed"
+        assert seen == [("notes", "script_form_mismatch", EID)]
+        assert "admission" not in script.log and script.runs == []
+        m.post.assert_not_awaited()
+
+    def test_said_model_found_script_is_refused_before_the_script_runs(self, script, monkeypatch):
+        seen = _refusals(monkeypatch)
+        result, m = _execute(script, SCRIPT_MSG, expected_form="model", **CALLERS["agent"])
+        assert result.status == "failed"
+        assert seen == [("nightly", "script_form_mismatch", EID)]
+        assert script.runs == [] and "admission" not in script.log
+        m.post.assert_not_awaited()
+
+    def test_a_matching_form_runs_as_today(self, script, monkeypatch):
+        seen = _refusals(monkeypatch)
+        result, _m = _execute(script, SCRIPT_MSG, expected_form="script", **CALLERS["agent"])
+        assert result.status == "success" and len(script.runs) == 1
+        result, _m = _execute(script, MODEL_MSG, expected_form="model", **CALLERS["agent"])
+        assert result is None and "admission" in script.log
+        assert seen == []
+
+    def test_absent_changes_nothing(self, script, monkeypatch):
+        seen = _refusals(monkeypatch)
+        result, _m = _execute(script, SCRIPT_MSG, **CALLERS["agent"])
+        assert result.status == "success" and len(script.runs) == 1
+        result, _m = _execute(script, MODEL_MSG, **CALLERS["agent"])
+        assert result is None and script.log[-1] == "admission"
+        assert seen == []
