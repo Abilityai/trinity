@@ -260,7 +260,7 @@
             </p>
             <ul class="mt-2 divide-y divide-gray-100 dark:divide-gray-750">
               <li v-for="o in options" :key="o.agent" class="flex items-center gap-3 py-2.5 text-sm" :data-testid="`work-on-${o.agent}`">
-                <PortalAvatar :name="o.agent" :size="24" />
+                <PortalAvatar :name="labelFor(o.agent)" :size="24" />
                 <div class="min-w-0 flex-1">
                   <p class="font-medium text-gray-900 dark:text-gray-100 truncate">{{ o.agent }}</p>
                   <p class="text-xs text-gray-500 dark:text-gray-400">{{ optionNote(o) }}</p>
@@ -303,7 +303,7 @@
 
         <!-- ===================== side stack ===================== -->
         <div class="min-w-0 space-y-4" data-testid="project-overview-side">
-          <ProjectStewardCard v-if="!guest" :project="p" :my-email="myEmail" :steward-outcome="store.stewardOutcomes[p.id] || null" @open-stewarding="$emit('open-stewarding')" />
+          <ProjectStewardCard v-if="!guest" :project="p" :my-email="myEmail" :steward-outcome="store.stewardOutcomes[p.id] || null" :labels="labels" @open-stewarding="$emit('open-stewarding')" />
           <ProjectHealthCard v-if="!guest" :project="p" :my-email="myEmail" />
           <ProjectNeedsYouCard v-if="!guest" :project="p" @open-thread="(t) => $emit('open-thread', t)" />
 
@@ -422,6 +422,7 @@ import {
   STATE_BADGE, PROJECT_MODES, projectState, stateLabel, stateBy, lifecycleActions, stopMessage,
   projectMode, modeLabel, modeHint,
 } from './projectsUtils'
+import { agentLabels } from '../portalInbox'
 
 const AGENT_BADGE = { active: 'success', pending: 'warning', declined: 'neutral' }
 
@@ -433,6 +434,10 @@ const emit = defineEmits(['back', 'open-thread', 'open-room', 'open-stewarding']
 
 const store = useProjectsStore()
 const portal = useClientPortalStore()
+// #5069: an agent's avatar tile takes its display label, like the sidebar
+// and the header (#4518), so one agent draws one tile everywhere.
+const labels = computed(() => agentLabels(portal.agents))
+const labelFor = (name) => labels.value[name] || name
 const membersOpen = ref(false)
 const editOpen = ref(false)
 const TABS = [

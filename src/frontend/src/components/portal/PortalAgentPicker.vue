@@ -37,7 +37,7 @@
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M5 13l4 4L19 7" />
             </svg>
           </span>
-          <PortalAvatar :name="a.name" :avatar-url="a.avatar_url" :size="26" />
+          <PortalAvatar :name="agentDisplayName(a)" :avatar-url="a.avatar_url" :size="26" />
           <span class="min-w-0">
             <span class="block text-sm truncate">{{ a.name }}</span>
             <span v-if="a.description" class="block text-xs text-gray-500 dark:text-gray-400 truncate">{{ a.description }}</span>
@@ -94,6 +94,7 @@
 import { computed, ref, watch } from 'vue'
 import PortalAvatar from './PortalAvatar.vue'
 import { applyAgentSelection, collapseSelection } from './portalUtils'
+import { agentDisplayName } from '@/utils/agentName'
 
 const props = defineProps({
   agents: { type: Array, default: () => [] },

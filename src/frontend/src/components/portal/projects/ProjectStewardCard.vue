@@ -38,7 +38,7 @@
   <BaseCard data-testid="project-steward">
     <h2 class="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">Steward</h2>
     <div class="mt-2 flex items-center gap-2">
-      <PortalAvatar v-if="steward?.kind === 'agent'" :name="steward.ref" :size="24" />
+      <PortalAvatar v-if="steward?.kind === 'agent'" :name="labelFor(steward.ref)" :size="24" />
       <p class="min-w-0 flex-1 truncate text-sm font-medium text-gray-900 dark:text-gray-100">{{ who }}</p>
       <BaseBadge v-if="health" :variant="HEALTH_BADGE[health.state] || 'neutral'" dot>{{ healthLabel(health.state) }}</BaseBadge>
     </div>
@@ -199,10 +199,15 @@ const props = defineProps({
   myEmail: { type: String, default: '' },
   // ent#1169: this session's create/edit answer for the steward's skills.
   stewardOutcome: { type: Object, default: null },
+  // agent name → display label (`agentLabels`), for the steward's tile.
+  labels: { type: Object, default: () => ({}) },
 })
 defineEmits(['open-stewarding'])
 
 const steward = computed(() => props.project.steward || null)
+// #5069: an agent steward's tile takes its display label, like the sidebar
+// and the header (#4518), so one agent draws one tile everywhere.
+const labelFor = (name) => (props.labels && props.labels[name]) || name
 const rollup = computed(() => props.project.rollup || { by_status: {} })
 const health = computed(() => rollup.value.health || null)
 const isMe = computed(() => steward.value?.kind === 'person' && Boolean(props.myEmail) && steward.value.ref === props.myEmail)

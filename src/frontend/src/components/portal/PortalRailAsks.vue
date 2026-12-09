@@ -59,7 +59,7 @@
     <template v-for="[agent, rows] in groups" :key="agent">
       <!-- Room: one rail, every participant gets its row — absence is visible. -->
       <div v-if="grouped" class="mt-3 mb-1.5 flex items-center gap-2 min-w-0" :data-testid="`portal-rail-asks-group-${agent}`">
-        <PortalAvatar :name="agent" :size="18" />
+        <PortalAvatar :name="labelFor(agent)" :size="18" />
         <span class="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 truncate">{{ labelFor(agent) }}</span>
         <span v-if="!rows.length" class="ml-auto text-xs text-gray-500 dark:text-gray-400">nothing waiting</span>
       </div>

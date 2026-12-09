@@ -316,7 +316,7 @@
           @click="$emit('open-thread', { session_id: r.session_id, agent_name: r.agent_name })"
         >
           <div class="flex items-center gap-2">
-            <PortalAvatar :name="r.agent_name" :avatar-url="avatarFor(r.agent_name)" :size="22" />
+            <PortalAvatar :name="labelFor(r.agent_name)" :avatar-url="avatarFor(r.agent_name)" :size="22" />
             <span class="min-w-0 flex-1">
               <span class="block text-sm truncate">{{ r.title || 'Chat' }}</span>
               <span v-if="r.snippet" class="block text-xs truncate" :class="META_INK">{{ r.snippet }}</span>
@@ -357,6 +357,7 @@
             :thread="t"
             :active="isActive(t)"
             :avatar-for="avatarFor"
+            :label-for="labelFor"
             :rename="rename"
             @open="$emit('open-thread', t)"
             @toggle-star="$emit('toggle-star', t)"
@@ -371,6 +372,7 @@
             :thread="t"
             :active="isActive(t)"
             :avatar-for="avatarFor"
+            :label-for="labelFor"
             :rename="rename"
             @open="$emit('open-thread', t)"
             @toggle-star="$emit('toggle-star', t)"
@@ -399,6 +401,7 @@
               :thread="t"
               :active="isActive(t)"
               :avatar-for="avatarFor"
+              :label-for="labelFor"
               :rename="rename"
               @open="$emit('open-thread', t)"
               @toggle-star="$emit('toggle-star', t)"
@@ -792,4 +795,10 @@ const avatarByAgent = computed(() =>
   Object.fromEntries((props.roster || []).map((a) => [a.name, a.avatar_url])),
 )
 const avatarFor = (name) => avatarByAgent.value[name] || null
+// #5069: the same rows draw the tile from the agent row's name (`agentLabel`),
+// so initials and tint match it (#4518); an agent off the roster keeps its slug.
+const labelByAgent = computed(() =>
+  Object.fromEntries((props.roster || []).map((a) => [a.name, agentLabel(a)])),
+)
+const labelFor = (name) => labelByAgent.value[name] || name
 </script>

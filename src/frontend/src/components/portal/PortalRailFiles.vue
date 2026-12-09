@@ -79,7 +79,7 @@
 
       <section v-for="agent in participants" :key="agent" class="space-y-4" :data-testid="`portal-rail-files-${agent}`">
         <div v-if="participants.length > 1" class="flex items-center gap-2 min-w-0">
-          <PortalAvatar :name="agent" :size="18" />
+          <PortalAvatar :name="labelFor(agent)" :size="18" />
           <span class="text-[11px] font-semibold uppercase tracking-wide text-gray-400 truncate">{{ agent }}</span>
           <span class="ml-auto text-xs text-gray-400">{{ countLabel(agent) }}</span>
         </div>
@@ -193,6 +193,7 @@ import PortalAvatar from './PortalAvatar.vue'
 import PortalFilePreview from './PortalFilePreview.vue'
 import PortalSkeleton from './PortalSkeleton.vue'
 import { feedView } from './portalRail'
+import { agentLabels } from './portalInbox'
 import {
   defaultUploadTarget,
   errorDetail,
@@ -212,6 +213,10 @@ const props = defineProps({
 
 const feeds = usePortalRailFeedsStore()
 const portal = useClientPortalStore()
+// #5069: an agent's avatar tile takes its display label, like the sidebar
+// and the header (#4518), so one agent draws one tile everywhere.
+const labels = computed(() => agentLabels(portal.agents))
+const labelFor = (name) => labels.value[name] || name
 
 const dragging = ref(false)
 

@@ -19,7 +19,7 @@
        separate health/availability pair. -->
   <div data-testid="portal-agent-details" class="space-y-6">
     <div class="flex items-center gap-2">
-      <PortalAvatar :name="agentName" :avatar-url="header?.avatar_url" :size="28" />
+      <PortalAvatar :name="label" :avatar-url="header?.avatar_url" :size="28" />
       <div class="min-w-0 flex-1">
         <div class="text-sm font-medium truncate">{{ label }}</div>
         <!-- #2196: health and availability are their OWN labelled facts, never

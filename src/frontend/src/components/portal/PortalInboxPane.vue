@@ -263,7 +263,7 @@
                 >{{ m.content }}</div>
               </div>
               <div v-else class="flex items-start gap-2.5">
-                <PortalAvatar :name="item.agent_name" :size="28" class="mt-0.5" />
+                <PortalAvatar :name="labels[item.agent_name] || item.agent_name" :size="28" class="mt-0.5" />
                 <div class="min-w-0 flex-1 space-y-1.5">
                   <div v-for="(m, i) in run.messages" :key="m.id || i" class="max-w-[85%]" :data-testid="`inbox-pane-message-${m.id || i}`">
                     <!-- Sign-off round 6/8: no Copy here — an arrow that opens the
