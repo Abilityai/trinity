@@ -4615,6 +4615,23 @@ def _migrate_schedule_email_results(cursor, conn):
     conn.commit()
 
 
+def _migrate_execution_script_run(cursor, conn):
+    """#1512 — a script playbook run is marked on its execution row.
+
+    One nullable TEXT column on `schedule_executions` holding a JSON object
+    (playbook, script, exit code, commit, ...). NULL = a model run, so every
+    existing row reads as before; no default, no backfill.
+    PostgreSQL half: Alembic `0128_execution_script_run`.
+    """
+    _safe_add_column(
+        cursor,
+        "schedule_executions",
+        "script_run",
+        "ALTER TABLE schedule_executions ADD COLUMN script_run TEXT",
+    )
+    conn.commit()
+
+
 def _migrate_operator_queue_raise_history(cursor, conn):
     """abilityai/trinity-enterprise#1367 — a re-raised alert keeps its age.
 
@@ -6613,4 +6630,5 @@ MIGRATIONS = [
     ("guardrail_events_table", _migrate_guardrail_events_table),
     ("schedule_email_results", _migrate_schedule_email_results),
     ("operator_queue_raise_history", _migrate_operator_queue_raise_history),
+    ("execution_script_run", _migrate_execution_script_run),
 ]

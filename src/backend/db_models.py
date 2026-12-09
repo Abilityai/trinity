@@ -326,6 +326,8 @@ class ScheduleExecution(BaseModel):
     # ent#1225 — the platform-recorded turn this row continues (a wake, an ask
     # resume or ending, a gate notice; a delegated callee's caller turn).
     continues_execution_id: Optional[str] = None
+    # #1512 — JSON record of a script playbook run; None = a model run.
+    script_run: Optional[str] = None
 
 
 # =========================================================================

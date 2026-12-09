@@ -10853,8 +10853,8 @@
         "guard"
       ],
       "description": "#4971: no unit test reaches the network. tests/network_guard.py (an audit hook on the socket events, installed by tests/unit/conftest.py) refuses a lookup of a public name (str or bytes host), a connect, sendto or sendmsg to a non-loopback address and a reverse lookup, before any packet leaves, as an ordinary OSError (httpx sees ConnectError), and records it; loopback, localhost, AF_UNIX, IP-literal lookups and a UDP connect to a documentation address are allowed; a single-label or reserved name fails like no network and is not recorded. Sample files run in a subprocess show a swallowed refusal becomes a teardown ERROR naming the guard, refusals in module-fixture setup and teardown and in session-fixture teardown are each reported, and a refusal at collection fails that module. The record names the backend frame to stub, and the template registry is off for the unit suite."
-      },
-      {
+    },
+    {
       "file": "unit/test_4977_gate_outcome_reach.py",
       "feature": "trinity#4977",
       "added": "2026-12-05",
@@ -10888,6 +10888,97 @@
         "unit"
       ],
       "description": "abilityai/trinity-enterprise#1436: PublicChat.vue, mounted, with axios stubbed by URL and fetch stubbed for the stream. On an email link the status poll and the stream fetch carry the visitor's session as a URL-encoded session_token query parameter; an open link sends none. A 401 on the poll, or on the stream, mid-turn shows the verify card with the #3406 notice, clears the stored session, stops the poll (no status request is sent without a session) and leaves the sent words out of the input; the same on a link whose policy changed after the page loaded. Any other failed poll is retried and the reply still arrives; a stream refused for another reason leaves the turn on the poll."
+    },
+    {
+      "file": "unit/test_1512_script_run_column.py",
+      "feature": "#1512",
+      "added": "2026-12-08",
+      "categories": [
+        "backend",
+        "database",
+        "unit"
+      ],
+      "description": "#1512: schedule_executions.script_run on both tracks (SQLite migration, Alembic 0128 single head), schema/tables DDL, facade set/get round trip; the one-terminal claim is covered in test_1512_script_seams.py."
+    },
+    {
+      "file": "unit/test_1512_script_resolver.py",
+      "feature": "#1512",
+      "added": "2026-12-08",
+      "categories": [
+        "backend",
+        "skills",
+        "security",
+        "unit"
+      ],
+      "description": "#1512: the script playbook resolver — /name regex, one SKILL.md read, frontmatter script: via the hardened loader, realpath containment in the playbook folder, executable check, shlex argv with limits, named refusals; a stopped container is not asked."
+    },
+    {
+      "file": "unit/test_1512_script_controls.py",
+      "feature": "#1512",
+      "added": "2026-12-08",
+      "categories": [
+        "backend",
+        "skills",
+        "security",
+        "unit"
+      ],
+      "description": "#1512: the controls a script run asks before any exec, each failing closed — skill gate and peer grant on the resolved names, turn tier shell, read-only and tool-access profiles."
+    },
+    {
+      "file": "unit/test_1512_script_runner.py",
+      "feature": "#1512",
+      "added": "2026-12-08",
+      "categories": [
+        "backend",
+        "execution",
+        "unit"
+      ],
+      "description": "#1512: the runner — constant timeout -k prefix, positional argv only (Hypothesis), cap = min(120 s, execution timeout), capped and marked output, redaction, terminal only through apply_result, slot taken before the exec and released once, in-flight registration, cancel, no scheduler retry, restart recovery."
+    },
+    {
+      "file": "unit/test_1512_script_audit.py",
+      "feature": "#1512",
+      "added": "2026-12-08",
+      "categories": [
+        "backend",
+        "audit",
+        "unit"
+      ],
+      "description": "#1512: script_run_started (strict: no row, no exec), script_run_finished and script_run_refused; every refusal reason named in the source is in REFUSAL_REASONS."
+    },
+    {
+      "file": "unit/test_1512_script_seams.py",
+      "feature": "#1512",
+      "added": "2026-12-08",
+      "categories": [
+        "backend",
+        "execution",
+        "chat",
+        "unit"
+      ],
+      "description": "#1512: the seams — per caller (schedule, manual, agent, MCP, fan-out) the real execute_task sends a script playbook to the runner after the gate backstop and never to admission or a model; a playbook with no script: is unchanged; premise 13 slot arguments per caller; /chat push and pull-pilot hand-off (exchange stored, replayable idempotency snapshot, failures through the /task translation); the terminate route reaches script_playbook_service.terminate only for a script row; a running script is not read as parked; exactly one terminal over the real schema when a cancel and an exit both arrive, with one script_run_finished row."
+    },
+    {
+      "file": "unit/test_1512_script_list_mark.py",
+      "feature": "#1512",
+      "added": "2026-12-08",
+      "categories": [
+        "backend",
+        "skills",
+        "unit"
+      ],
+      "description": "#1512: the list mark — agent server SkillInfo.script per-field parse, the /playbooks listing passes it through (live and last-known), the public view does not carry it, the connector/MCP list marks script as a boolean and never sends the file name."
+    },
+    {
+      "file": "../src/frontend/tests/unit/skillScriptBadge.mount.spec.js",
+      "feature": "#1512",
+      "added": "2026-12-08",
+      "categories": [
+        "frontend",
+        "skills",
+        "unit"
+      ],
+      "description": "#1512: SkillCard mounted with cards from the real buildSkillCards — one script badge (file and 120 s cap in its title) on an own playbook and a library-assigned one whose live copy declares script:, none otherwise; scriptOf reads only a non-blank string."
     }
   ]
 }
