@@ -141,7 +141,7 @@
             </div>
             <div class="min-w-0 flex-1">
               <p class="text-xs font-medium text-gray-500 dark:text-gray-400">Cost</p>
-              <p class="text-lg font-semibold text-gray-900 dark:text-white">{{ formatCost(execution.cost || 0) }}</p>
+              <p data-testid="execution-cost" class="text-lg font-semibold text-gray-900 dark:text-white">{{ costText }}</p>
             </div>
           </div>
         </div>
@@ -458,6 +458,14 @@ const streamRetryCount = ref(0)  // Track retry attempts
 const MAX_STREAM_RETRIES = 12  // Max retries (12 * 5s = 60s)
 
 // Computed
+// An ended run whose cost was never recorded (e.g. it died at a timeout) has an
+// unknown cost, not a free one: say so instead of "$0" (#5114).
+const costText = computed(() => {
+  const cost = execution.value?.cost
+  if (cost == null && execution.value?.status !== 'running') return 'Unknown'
+  return formatCost(cost || 0)
+})
+
 const statusClass = computed(() => {
   if (!execution.value) return ''
   const status = execution.value.status
