@@ -86,6 +86,55 @@ async function promptOpen(call) {
   return { sock, mic, started }
 }
 
+// #5089: the call was ended while its start request was still out. The late answer
+// must not open a socket or the microphone for a call nobody is on.
+describe('a Direct call ended while it is still connecting', () => {
+  it('a start answer that arrives after the call was ended opens nothing', async () => {
+    const call = useDirectVoiceSession()
+    const request = deferred()
+    const started = call.startWith(() => request.promise)
+    expect(call.active.value).toBe(true)
+    await call.stop({ flush: false })
+    expect(call.active.value).toBe(false)
+    request.resolve(START)
+    await flush()
+    expect(await started).toBe(false)
+    expect(FakeVoiceSocket.instances.length).toBe(0)
+    expect(audio.micStarts.length).toBe(0)
+    expect(call.active.value).toBe(false)
+    expect(call.error.value).toBe(null)
+  })
+
+  it('a start that fails after the call was ended reports nothing', async () => {
+    const call = useDirectVoiceSession()
+    const request = deferred()
+    const started = call.startWith(() => request.promise)
+    await call.stop({ flush: false })
+    request.reject({ response: { status: 503, data: { detail: 'voice_unavailable' } } })
+    await flush()
+    expect(await started).toBe(false)
+    expect(call.error.value).toBe(null)
+  })
+
+  it('a second call started meanwhile is not touched by the first one\'s late answer', async () => {
+    const call = useDirectVoiceSession()
+    const first = deferred()
+    const second = deferred()
+    const a = call.startWith(() => first.promise)
+    await call.stop({ flush: false })
+    const b = call.startWith(() => second.promise)
+    first.resolve(START)
+    await flush()
+    expect(await a).toBe(false)
+    expect(FakeVoiceSocket.instances.length).toBe(0)
+    expect(call.active.value).toBe(true)            // the second call is still connecting
+    second.resolve(START)
+    await flush()
+    expect(FakeVoiceSocket.instances.length).toBe(1)
+    void b
+  })
+})
+
 describe('a Direct call whose mic prompt outlasts the connect timer', () => {
   it('still starts when the person allows the mic, and Stop then releases it', async () => {
     const call = useDirectVoiceSession()

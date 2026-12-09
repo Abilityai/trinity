@@ -449,7 +449,7 @@ describe('the shell: the canvas takes the right column, and navigation waits', (
     expect(SHELL_CODE).toMatch(
       /const voiceCanvasHasColumn = computed\(\(\) => Boolean\(\s*voiceCall\.value\.active && voiceCall\.value\.voiceSessionId && activeAgent\.value/
     )
-    expect(CODE).toMatch(/watch\(\[anyCallActive, voiceCallActive, \(\) => voice\.voiceSessionId\.value\]/)
+    expect(CODE).toMatch(/watch\(\[anyCallActive, voiceCallActive, \(\) => voice\.voiceSessionId\.value, directCallActive\]/)
     expect(CANVAS_COLUMN).toContain('if (inFlight || !props.voiceSessionId) return')
     // ent#547: there is no details SIBLING to swap out any more — it is the
     // rail's Info tab, so the voice canvas now displaces the rail itself and the
@@ -803,14 +803,22 @@ describe('the status line never sits on the buttons, and M mutes', () => {
 
 // ---- ent#551 QA — leaving the stage mid-call asks first; End call never does ----
 describe('leaving the stage mid-call asks first', () => {
-  it('the copy names the agent, what happens, what is kept and what is dropped (#5089)', () => {
+  it('the copy names the agent, what happens, and what is kept', () => {
     const c = leaveCallCopy('acme-scout')
     expect(c.title).toBe('End the call?')
-    expect(c.message).toBe("You're on a voice call with acme-scout. Leaving here ends it. The chat keeps what was already sent; words not sent yet are dropped.")
+    expect(c.message).toBe("You're on a voice call with acme-scout. Leaving here ends it. What was said stays in the chat.")
     expect(c.confirmText).toBe('End call and leave')
     expect(c.cancelText).toBe('Stay on the call')
     expect(c.variant).toBe('warning')
-    expect(leaveCallCopy().message).toBe("You're on a voice call. Leaving here ends it. The chat keeps what was already sent; words not sent yet are dropped.")
+    expect(leaveCallCopy().message).toBe("You're on a voice call. Leaving here ends it. What was said stays in the chat.")
+  })
+
+  it('on a Direct call the copy says words not sent yet are dropped, and promises no send (#5089)', () => {
+    const c = leaveCallCopy('acme-scout', { direct: true })
+    expect(c.message).toBe("You're on a voice call with acme-scout. Leaving here ends it. The chat keeps what was already sent; words not sent yet are dropped.")
+    expect(c.message).not.toContain('What was said stays')
+    expect(c.confirmText).toBe('End call and leave')
+    expect(leaveCallCopy('', { direct: true }).message).toBe("You're on a voice call. Leaving here ends it. The chat keeps what was already sent; words not sent yet are dropped.")
   })
 
   it('every exit from the stage routes through the one guard, and the guard ends the call through the conversation', () => {

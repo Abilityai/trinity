@@ -284,13 +284,19 @@ export function isMuteHotkey(event, { callActive = false } = {}) {
 // room, New chat or ⌘J is the person going somewhere, and a call ending as a
 // side effect of that — silently, transcript or not — is the bug the operator
 // hit twice (a rail click on the very agent they were talking to). The copy
-// says what will happen, what is kept, and (#5089) that words not sent yet are
-// dropped: leaving does not send them.
-export function leaveCallCopy(agentName = '') {
+// says what will happen and what is kept.
+// #5089: the two kinds of call keep different things. A Live call's words are
+// already with the voice model, and its transcript is saved. A Direct call
+// collects words in the browser first, and leaving drops the ones not sent yet,
+// so its sentence must not read as a promise to send them.
+export function leaveCallCopy(agentName = '', { direct = false } = {}) {
   const who = agentName ? `with ${agentName}` : ''
+  const kept = direct
+    ? 'The chat keeps what was already sent; words not sent yet are dropped.'
+    : 'What was said stays in the chat.'
   return Object.freeze({
     title: 'End the call?',
-    message: `You're on a voice call ${who}`.trim() + '. Leaving here ends it. The chat keeps what was already sent; words not sent yet are dropped.',
+    message: `You're on a voice call ${who}`.trim() + `. Leaving here ends it. ${kept}`,
     confirmText: 'End call and leave',
     cancelText: 'Stay on the call',
     variant: 'warning',

@@ -453,6 +453,16 @@ describe('ent#621 — the suppression ladder', () => {
     expect(endVoiceCall).toHaveBeenCalledWith({ flush: false })
   })
 
+  it('the leave dialog words itself for the kind of call it is ending (#5089)', async () => {
+    const { w } = await boot('/workspace/c/s-main')
+    w.vm.onVoiceCall({ active: true, agentName: 'scout', voiceSessionId: null, direct: true })
+    await w.vm.$nextTick()
+    expect(w.vm.leaveCallText.message).toContain('words not sent yet are dropped')
+    w.vm.onVoiceCall({ active: true, agentName: 'scout', voiceSessionId: 'v1', direct: false })
+    await w.vm.$nextTick()
+    expect(w.vm.leaveCallText.message).toContain('What was said stays in the chat.')
+  })
+
   it('staying on the call ends nothing (#5089)', async () => {
     const { w } = await boot('/workspace/c/s-main')
     w.vm.voiceCall = { active: true, agentName: 'scout', voiceSessionId: 'v1' }

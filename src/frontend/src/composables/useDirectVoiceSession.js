@@ -55,6 +55,10 @@ export function useDirectVoiceSession({ onTranscript, onBargeIn, onStop, onAnswe
   let savedResolve = null
   let savedTimer = null
   let seq = 0
+  // #5089: one identity per start, so an answer that arrives after the call was
+  // ended opens nothing; and once a call is ending, only its shutdown is heard.
+  let startAttempt = 0
+  let ending = false
   // Refs, because whether there is anything to stop is shown (ent#1087).
   const turnRunning = ref(false)
   const pausedForSpeech = ref(false)
@@ -284,6 +288,10 @@ export function useDirectVoiceSession({ onTranscript, onBargeIn, onStop, onAnswe
   }
 
   function handleFrame(msg) {
+    // #5089: the call is ending. A frame still on the wire must not put it back to
+    // "thinking" or "listening", or late words would be sent after the person left.
+    if (ending && msg.type !== 'saved' && msg.type !== 'status') return
+    if (ending && msg.type === 'status' && msg.state !== 'ended') return
     switch (msg.type) {
       case 'audio':
         if (dropAudio) break
@@ -392,8 +400,13 @@ export function useDirectVoiceSession({ onTranscript, onBargeIn, onStop, onAnswe
     speakingExecutionId = null; stopSeq = 0; dropAudio = false
     active.value = true
     status.value = 'connecting'
+    ending = false
+    const my = ++startAttempt
     try {
       const data = await requestFn()
+      // Ended (or unmounted) while the request was out: `stop` already cleaned up,
+      // and a later call may be connecting. Open nothing and touch nothing.
+      if (my !== startAttempt) return false
       voiceSessionId.value = data.voice_session_id
       portalSessionId.value = data.portal_session_id || null
       runtime.value = data.runtime || ''
@@ -496,6 +509,7 @@ export function useDirectVoiceSession({ onTranscript, onBargeIn, onStop, onAnswe
       if (!ok && ws === sock) cleanup()
       return ok
     } catch (err) {
+      if (my !== startAttempt) return false
       error.value = startFailureReason({ status: err?.response?.status, detail: err?.response?.data?.detail })
       cleanup()
       return false
@@ -511,8 +525,10 @@ export function useDirectVoiceSession({ onTranscript, onBargeIn, onStop, onAnswe
   // thread: words still collected were meant for the one they left, and go nowhere.
   async function stop({ flush = true } = {}) {
     if (!active.value) return null
+    startAttempt++
     if (flush) flushHeld()
     else dropHeld()
+    ending = true
     const saved = new Promise((resolve) => { savedResolve = resolve })
     savedTimer = setTimeout(() => { finishSaved(null); cleanup() }, SAVED_TIMEOUT_MS)
     if (!sendFrame({ type: 'end' })) { finishSaved(null); cleanup() }
@@ -534,6 +550,7 @@ export function useDirectVoiceSession({ onTranscript, onBargeIn, onStop, onAnswe
   }
 
   function cleanup() {
+    ending = false
     active.value = false
     status.value = 'idle'
     tool.value = ''

@@ -1356,7 +1356,7 @@ const voicePanelVersion = ref(0)
 // Stay drops it. Every navigation entry routes through this one guard so a new
 // exit cannot forget to.
 const leaveCall = ref({ open: false, run: null })
-const leaveCallText = computed(() => leaveCallCopy(voiceCall.value.agentName || ''))
+const leaveCallText = computed(() => leaveCallCopy(voiceCall.value.agentName || '', { direct: voiceCall.value.direct === true }))
 function guardLeaveCall(run) {
   if (!voiceCall.value.active) return false
   leaveCall.value = { open: true, run }
@@ -1399,7 +1399,7 @@ function stripVoiceQuery() {
 }
 function onVoiceCall(sig) {
   voiceCall.value = sig?.active
-    ? { active: true, agentName: sig.agentName || null, voiceSessionId: sig.voiceSessionId || null }
+    ? { active: true, agentName: sig.agentName || null, voiceSessionId: sig.voiceSessionId || null, direct: sig.direct === true }
     : { active: false, agentName: null, voiceSessionId: null }
   if (!sig?.active) voicePanelVersion.value = 0
 }

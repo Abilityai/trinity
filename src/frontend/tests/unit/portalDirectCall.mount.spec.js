@@ -443,6 +443,45 @@ describe('stopping the agent on a Direct call', () => {
     expect(store.startPortalChat.mock.calls[1][1]).toBe('Start the long job. Actually, list the files.')
   })
 
+  it('leaving with words still behind a settling turn sends nothing once it has settled (#5089)', async () => {
+    let finish
+    store.streamPortalExecution = vi.fn(() => new Promise((resolve) => { finish = resolve }))
+    const socket = await startCall()
+    await say(socket, 1, 'Start the long job.')
+    socket.push({ type: 'speak_state', state: 'thinking', execution_id: 'e1' })
+    hold.ms = 20
+    socket.push({ type: 'transcript_live', seq: 2, text: 'Actually, list the files.' })   // talks over it
+    await flushPromises()
+    await wait(80)                       // the quiet period ends: the words park behind the turn
+    await flushPromises()
+    void wrapper.vm.endVoiceCall({ flush: false })                                          // …and leaves
+    await flushPromises()
+    expect(store.startPortalChat).toHaveBeenCalledTimes(1)
+    // The turn settles BEFORE the bridge's `saved` frame: the call still counts as on.
+    store.fetchHistory = vi.fn(async () => ({ sessionId: SID, messages: [], lastTurnOutcome: { category: 'cancelled', execution_id: 'e1' } }))
+    finish()
+    for (let i = 0; i < 20; i++) { await flushPromises(); await wait(5) }
+    socket.push({ type: 'saved', rows: 0 })
+    await flushPromises()
+    expect(store.startPortalChat).toHaveBeenCalledTimes(1)
+  })
+
+  it('frames that arrive after the person left start nothing (#5089)', async () => {
+    hold.ms = 20
+    const socket = await startCall()
+    void wrapper.vm.endVoiceCall({ flush: false })
+    await flushPromises()
+    socket.push({ type: 'speak_state', state: 'thinking', execution_id: 'e9' })   // a late frame
+    socket.push({ type: 'transcript_live', seq: 7, text: 'Send this anyway.' })    // …and late words
+    await flushPromises()
+    await wait(120)
+    await flushPromises()
+    expect(store.startPortalChat).not.toHaveBeenCalled()
+    socket.push({ type: 'saved', rows: 0 })                                        // shutdown still completes
+    await flushPromises()
+    expect(wrapper.find('[data-testid="direct-call-end"]').exists()).toBe(false)
+  })
+
   it('the composer Stop after End call takes back the words that were waiting (#4456)', async () => {
     // The agent has finished speaking but its turn has not settled, so words said now
     // wait behind it without stopping it. The call ends, then the person presses Stop:
