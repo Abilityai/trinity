@@ -66,6 +66,8 @@ def test_it_never_replaces_a_resolved_user_or_agent(written):
     "trinity-system", "42", "a-alice", "", "schedule:", ":plt_1", "Schedule:plt_1",
     "schedule:plt 1", "schedule:plt_1;drop", "schedule:" + "x" * 65, "s" * 17 + ":plt_1",
     "trinity:system", 5,
+    # P1r: a prefix that reads as another actor kind is reserved too.
+    "user:12", "agent:my-agent", "system:x", "admin:1", "mcp:key", "external:x",
 ])
 def test_a_bad_id_is_refused_and_the_row_keeps_trinity_system(written, bad):
     mod, rows = written

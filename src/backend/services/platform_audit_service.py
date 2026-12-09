@@ -58,9 +58,12 @@ class AuditEventType(str, Enum):
 
 # A caller-named system actor id: ``<prefix>:<name>``. The ``:`` keeps it from
 # reading as an agent name (which cannot hold one) or a user id (digits), and
-# ``trinity-system`` has none, so it can never be spelled.
+# ``trinity-system`` has none, so it can never be spelled. A prefix that names
+# an actor kind (or the platform) is reserved, so a system row's id never reads
+# as a user's, an agent's, a key's or an admin's to a person scanning the column.
 _SYSTEM_ACTOR_ID = re.compile(r"[a-z]{2,16}:[A-Za-z0-9_-]{1,64}")
-_SYSTEM_ACTOR_ID_RESERVED_PREFIXES = frozenset({"trinity"})
+_SYSTEM_ACTOR_ID_RESERVED_PREFIXES = frozenset({
+    "trinity", "user", "agent", "system", "admin", "mcp", "external"})
 
 
 def valid_system_actor_id(value: Any) -> bool:
