@@ -154,6 +154,29 @@ describe('a Direct call ended while it is still connecting', () => {
     expect(sock.sent.at(-1)).toEqual({ type: 'end' })
   })
 
+  it('a call started right after a denied microphone is not ended by the first one\'s shutdown timer', async () => {
+    const call = useDirectVoiceSession()
+    const first = await promptOpen(call)
+    first.mic.reject(new Error('NotAllowedError'))
+    await flush()
+    expect(await first.started).toBe(false)
+
+    const request = deferred()
+    const second = call.startWith(() => request.promise)
+    request.resolve(START)
+    await flush()
+    const sock2 = FakeVoiceSocket.instances.at(-1)
+    sock2.open()
+    sock2.serverSends({ type: 'auth_ok' })
+    await flush()
+    expect(await second).toBe(true)
+
+    vi.advanceTimersByTime(6000)          // past the first call's wait for `saved`
+    await flush()
+    expect(call.active.value).toBe(true)
+    expect(sock2.closedByClient).toBe(false)
+  })
+
   it('a second call started meanwhile is not touched by the first one\'s late answer', async () => {
     const call = useDirectVoiceSession()
     const first = deferred()

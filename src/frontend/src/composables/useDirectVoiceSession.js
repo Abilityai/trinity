@@ -563,6 +563,9 @@ export function useDirectVoiceSession({ onTranscript, onBargeIn, onStop, onAnswe
   }
 
   function cleanup() {
+    // Whatever was waiting on this call's `saved` frame is over with it: a timer left
+    // running would clean up the NEXT call when it fires.
+    finishSaved(null)
     ending = false
     active.value = false
     status.value = 'idle'
