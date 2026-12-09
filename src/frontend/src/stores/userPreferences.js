@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, toRaw } from 'vue'
 import axios from 'axios'
 import { useAuthStore } from './auth'
 
@@ -18,6 +18,9 @@ import { useAuthStore } from './auth'
  *   - `records[key]` is what the SERVER is known to hold (`{ value, updatedAt }`).
  *     It changes on load and on a 409 adoption; `serverGeneration` bumps after
  *     each such change so a consumer can re-apply.
+ *   - `latest(key)` is the value this tab last saved, until the server has
+ *     answered for it; after that, the value in `records[key]`. A consumer that
+ *     keeps no local copy of its own reads this one (#5086).
  *   - `save(key, value, { origin })` is local-first by the consumer, then this
  *     store debounces the network write. Nothing leaves before the initial GET
  *     settles: a write needs to state what it believes the server holds
@@ -47,6 +50,7 @@ export const useUserPreferencesStore = defineStore('userPreferences', () => {
   const principalId = computed(() => authStore.principalId || null)
 
   const records = ref({}) // key → { value, updatedAt } — server-known state
+  const unconfirmed = ref({}) // key → value saved here, not yet answered for
   const loadState = ref('idle') // 'idle' | 'loading' | 'loaded' | 'failed'
   const loadError = ref(null) // string | null (never set on 401)
   const saveError = ref(null) // string | null (never set on 401)
@@ -66,6 +70,22 @@ export const useUserPreferencesStore = defineStore('userPreferences', () => {
     if (rec) next[key] = rec
     else delete next[key]
     records.value = next
+  }
+
+  function latest(key) {
+    return key in unconfirmed.value ? unconfirmed.value[key] : records.value[key]?.value
+  }
+
+  function _setUnconfirmed(key, value) {
+    const next = { ...unconfirmed.value }
+    if (value === undefined) delete next[key]
+    else next[key] = value
+    unconfirmed.value = next
+  }
+
+  /** The server answered for `sent`. A newer save made meanwhile stays. */
+  function _settle(key, sent) {
+    if (toRaw(unconfirmed.value[key]) === toRaw(sent)) _setUnconfirmed(key, undefined)
   }
 
   /** The base a write must carry for `key` right now. */
@@ -126,6 +146,7 @@ export const useUserPreferencesStore = defineStore('userPreferences', () => {
       timer: null,
     }
     _pending.set(key, entry)
+    _setUnconfirmed(key, value)
     if (loadState.value === 'loaded') _arm(key)
     // else: waits for load() to settle, then _flushQueued arms it
   }
@@ -157,6 +178,7 @@ export const useUserPreferencesStore = defineStore('userPreferences', () => {
       )
       if (entry.identity !== principalId.value) return
       _setRecord(key, { value: entry.value, updatedAt: res.data?.updated_at })
+      _settle(key, entry.value)
       saveError.value = null
     } catch (e) {
       if (entry.identity !== principalId.value) return
@@ -169,6 +191,7 @@ export const useUserPreferencesStore = defineStore('userPreferences', () => {
           _pending.set(key, { ...entry, retried: true, timer: null })
           return _push(key)
         }
+        _settle(key, entry.value)
         serverGeneration.value++ // consumer adopts the server record
         return
       }
@@ -186,6 +209,7 @@ export const useUserPreferencesStore = defineStore('userPreferences', () => {
     const prev = _pending.get(key)
     if (prev?.timer) clearTimeout(prev.timer)
     _pending.delete(key)
+    _setUnconfirmed(key, undefined)
     try {
       await axios.delete(`${BASE_URL}/${key}`, { headers: authStore.authHeader })
       if (principalId.value !== pid) return false
@@ -250,6 +274,7 @@ export const useUserPreferencesStore = defineStore('userPreferences', () => {
     }
     _pending.clear()
     records.value = {}
+    unconfirmed.value = {}
     loadState.value = 'idle'
     loadError.value = null
     saveError.value = null
@@ -275,6 +300,7 @@ export const useUserPreferencesStore = defineStore('userPreferences', () => {
     saveError,
     serverGeneration,
     baseFor,
+    latest,
     load,
     save,
     remove,
