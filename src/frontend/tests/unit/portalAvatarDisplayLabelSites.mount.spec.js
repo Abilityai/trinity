@@ -352,3 +352,115 @@ describe('#5069 rail tab bodies in a room (one group per participant)', () => {
     expect(drawn).toEqual(['Zeta Desk', 'ops-scout'])
   })
 })
+
+// A label map is a plain object, so a slug such as `constructor` must be looked up
+// by own property: an inherited member is not a label, and the avatar needs a string.
+describe('#5069 an agent off the roster keeps its slug, a slug named like an object member included', () => {
+  const ODD = 'constructor'
+  const mountBody = async (Comp) => {
+    wrapper = mount(Comp, {
+      props: { participants: [ODD, 'ops-scout'] },
+      global: { plugins: [router], stubs: { CanvasPanel: true, PortalFilePreview: true, PortalWorkCard: { template: '<div />' } } },
+    })
+    await flushPromises()
+    return names(wrapper)
+  }
+
+  it('rail participant rows', async () => {
+    const participants = [ODD, 'ops-scout']
+    const tabs = visibleTabs(RAIL_TABS, { isPlatform: true, participants, askCounts: {} })
+    wrapper = mount(PortalRail, { props: { tabs, activeTab: 'work', open: true, participants, signals: {} }, global: { plugins: [router] } })
+    await flushPromises()
+    expect(names(wrapper.find('[data-testid="portal-rail-rows"]'))).toEqual([ODD, 'ops-scout'])
+  })
+
+  it('rail Asks groups', async () => {
+    store.asks = [{ id: 'a1', agent_name: ODD, kind: 'question', status: 'pending', title: 'Ask a1', created_at: '2026-10-07T10:00:00Z', chat_id: 'main', raised_in_turn: false }]
+    store.asksLoaded = true
+    wrapper = mount(PortalRailAsks, { props: { participants: [ODD, 'ops-scout'] }, global: { plugins: [router] } })
+    await flushPromises()
+    expect(names(wrapper.find(`[data-testid="portal-rail-asks-group-${ODD}"]`))).toEqual([ODD])
+  })
+
+  it('rail Work', async () => {
+    const work = usePortalWorkStore()
+    work.hasLoaded = true
+    work.now = [{ id: 'w1', agent_name: ODD, status: 'running', title: 'Now' }]
+    expect(await mountBody(PortalWork)).toContain(ODD)
+  })
+
+  it('rail Loops', async () => {
+    const loops = usePortalLoopsStore()
+    loops.hasLoaded = true
+    loops.loops = [{ id: 'l1', agent_name: ODD, status: 'running' }]
+    expect(await mountBody(PortalLoops)).toEqual([ODD, 'ops-scout'])
+  })
+
+  it('rail Canvas', async () => {
+    const feeds = usePortalRailFeedsStore()
+    feeds.hasLoaded = true
+    feeds.canvases = { [ODD]: [{ id: 'c1', title: 'Board' }] }
+    expect(await mountBody(PortalRailCanvas)).toEqual([ODD, 'ops-scout'])
+  })
+
+  it('rail Files', async () => {
+    const feeds = usePortalRailFeedsStore()
+    feeds.hasLoaded = true
+    expect(await mountBody(PortalRailFiles)).toEqual([ODD, 'ops-scout'])
+  })
+
+  it('project page: the Work on it list and the steward card', async () => {
+    const projects = useProjectsStore()
+    projects.fetchProject = vi.fn()
+    projects.pageState = vi.fn(() => ({ data: {
+      id: 'prj_1', name: 'Q4 launch', goal: 'Ship it.', status: 'active', visibility: 'members',
+      created_by: 'alice@example.com', updated_at: '2026-09-29T10:00:00Z', archived_at: null,
+      steward: { kind: 'agent', ref: ODD, last_sweep_at: null, schedule: { state: 'hidden' } },
+      rollup: { by_status: {}, health: null, health_due: false }, proposal: null,
+      members: [{ email: 'alice@example.com', role: 'creator' }],
+      agents: [{ agent_name: ODD, state: 'active' }],
+      my_chats: [], rooms: [], others_chat_count: 0,
+      can: { manage_members: true, manage_agents: true, edit: true, archive: true, work: true },
+    }, loaded: true, loading: false, error: null, notFound: false }))
+    wrapper = mount(ProjectPage, { props: { projectId: 'prj_1', myEmail: 'alice@example.com' }, global: { stubs: { RouterLink: RouterLinkStub } }, attachTo: document.body })
+    await flushPromises()
+    expect(names(wrapper.find(`[data-testid="work-on-${ODD}"]`))).toEqual([ODD])
+    expect(names(wrapper.findComponent(ProjectStewardCard))).toEqual([ODD])
+  })
+
+  it('steward card given no labels at all', () => {
+    const project = {
+      id: 'prj_1', created_by: 'alice@example.com',
+      steward: { kind: 'agent', ref: ODD, last_sweep_at: null, schedule: { state: 'hidden' } },
+      rollup: { by_status: {}, health: null, health_due: false }, proposal: null,
+    }
+    wrapper = mount(ProjectStewardCard, { props: { project, myEmail: 'alice@example.com' }, global: { stubs: { RouterLink: RouterLinkStub } } })
+    expect(names(wrapper)).toEqual([ODD])
+  })
+
+  it('inbox chat pane', async () => {
+    const at = (m) => new Date(Date.now() - m * 60_000).toISOString()
+    store.fetchHistory = vi.fn(async () => ({ messages: [
+      { id: 'm1', role: 'user', content: 'hello', created_at: at(3) },
+      { id: 'm2', role: 'assistant', content: 'hi', created_at: at(2) },
+    ] }))
+    store.fetchSessionDeliverablesStrict = vi.fn(async () => [])
+    wrapper = mount(PortalInboxPane, {
+      props: { item: { type: 'thread', key: 'thread:s1', id: 's1', agent_name: ODD, n: 1, first_unread_message_id: 'm2' }, labels: {} },
+      global: { plugins: [router] },
+    })
+    await flushPromises()
+    expect(names(wrapper)).toEqual([ODD])
+  })
+
+  it('inbox room card', async () => {
+    const at = (m) => new Date(Date.now() - m * 60_000).toISOString()
+    store.fetchRoom = vi.fn(async (id) => ({
+      id, name: 'Room', status: 'open', participants: [], own_tags: {}, working: [], message_count: 1,
+      messages: [{ id: 'm1', seq: 1, kind: 'message', sender_kind: 'agent', sender_identity: ODD, content: 'one', created_at: at(5) }],
+    }))
+    wrapper = mount(PortalInboxRoomCard, { props: { item: { type: 'room', key: 'room:r1', id: 'r1', n: 1 }, labels: {} }, global: { plugins: [router] } })
+    await flushPromises()
+    expect(names(wrapper)).toEqual([ODD])
+  })
+})

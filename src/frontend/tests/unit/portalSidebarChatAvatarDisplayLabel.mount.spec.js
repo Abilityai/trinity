@@ -97,6 +97,12 @@ describe('#5069 sidebar chat rows follow the display label', () => {
     expect(tilesIn(w.findComponent(PortalChatRow))).toEqual([{ name: 'gone-agent', text: 'GA' }])
     w.unmount()
   })
+
+  it('an off-roster slug named like an object member keeps its slug too', () => {
+    const w = sidebar({ threads: [{ session_id: 's9', agent_name: 'constructor', title: 'Old', last_message_at: NOW }] })
+    expect(tilesIn(w.findComponent(PortalChatRow)).map((t) => t.name)).toEqual(['constructor'])
+    w.unmount()
+  })
 })
 
 describe('#5069 sidebar chat search results follow the display label', () => {
