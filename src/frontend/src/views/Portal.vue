@@ -1365,7 +1365,10 @@ function guardLeaveCall(run) {
 async function onLeaveCallConfirm() {
   const run = leaveCall.value.run
   leaveCall.value = { open: false, run: null }
-  await conversationRef.value?.endVoiceCall?.()
+  // #5089: the person is leaving, so words the call was still collecting are
+  // dropped, as on the other two leave paths (#4456). Flushing them here sent
+  // half a sentence after the person had gone, into the agent's Main chat.
+  await conversationRef.value?.endVoiceCall?.({ flush: false })
   // The conversation's watcher clears this on the next flush; clear it now so
   // the action below sees the call as over rather than re-arming the dialog.
   voiceCall.value = { active: false, agentName: null, voiceSessionId: null }

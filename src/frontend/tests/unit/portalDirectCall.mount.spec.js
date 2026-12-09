@@ -395,6 +395,22 @@ describe('stopping the agent on a Direct call', () => {
     expect(store.startPortalChat).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['half a sentence', 'Remember that my'],
+    ['a complete sentence', 'Delete the draft.'],
+  ])('leaving through the "End call and leave" dialog sends nothing: %s still collected is dropped (#5089)', async (_, text) => {
+    hold.ms = 60
+    const socket = await startCall()
+    socket.push({ type: 'transcript_live', seq: 1, text })
+    await flushPromises()
+    void wrapper.vm.endVoiceCall({ flush: false })   // what the shell's confirm calls
+    await flushPromises()
+    await wait(150)
+    await flushPromises()
+    expect(socket.of('end').length).toBeGreaterThan(0)      // the call ended
+    expect(store.startPortalChat).not.toHaveBeenCalled()
+  })
+
   it('ending the call by its button sends what was collected (#4456)', async () => {
     hold.ms = 5000
     const socket = await startCall()

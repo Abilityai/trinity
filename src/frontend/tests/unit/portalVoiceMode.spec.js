@@ -803,14 +803,14 @@ describe('the status line never sits on the buttons, and M mutes', () => {
 
 // ---- ent#551 QA — leaving the stage mid-call asks first; End call never does ----
 describe('leaving the stage mid-call asks first', () => {
-  it('the copy names the agent, what happens, and what is kept', () => {
+  it('the copy names the agent, what happens, what is kept and what is dropped (#5089)', () => {
     const c = leaveCallCopy('acme-scout')
     expect(c.title).toBe('End the call?')
-    expect(c.message).toBe("You're on a voice call with acme-scout. Leaving here ends it. What was said stays in the chat.")
+    expect(c.message).toBe("You're on a voice call with acme-scout. Leaving here ends it. The chat keeps what was already sent; words not sent yet are dropped.")
     expect(c.confirmText).toBe('End call and leave')
     expect(c.cancelText).toBe('Stay on the call')
     expect(c.variant).toBe('warning')
-    expect(leaveCallCopy().message).toBe("You're on a voice call. Leaving here ends it. What was said stays in the chat.")
+    expect(leaveCallCopy().message).toBe("You're on a voice call. Leaving here ends it. The chat keeps what was already sent; words not sent yet are dropped.")
   })
 
   it('every exit from the stage routes through the one guard, and the guard ends the call through the conversation', () => {
@@ -824,7 +824,8 @@ describe('leaving the stage mid-call asks first', () => {
     expect(kd.slice(0, 600)).toContain('guardLeaveCall(() => nextTick(() => onGlobalKeydown(e, { resumed: true })))')
     // The guard holds the action and asks; confirm ends the call via the
     // conversation's own exposed action, then runs it.
-    expect(SHELL).toContain("await conversationRef.value?.endVoiceCall?.()")
+    // #5089: and it ends it without sending words still collected.
+    expect(SHELL).toContain("await conversationRef.value?.endVoiceCall?.({ flush: false })")
     expect(SHELL).toMatch(/<ConfirmDialog[\s\S]{0,400}v-model:visible="leaveCall\.open"[\s\S]{0,400}@confirm="onLeaveCallConfirm"/)
     // ent#621 re-pin: `cycleChat` joined the exposed surface (the chat keys walk
     // the strip from here). Still the EXACT string, and still identifiers only —
