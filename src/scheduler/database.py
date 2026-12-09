@@ -253,7 +253,8 @@ class SchedulerDatabase:
             validated_at=parse_scheduler_ts(row["validated_at"])
                 if "validated_at" in row_keys and row["validated_at"] else None,
             validation_execution_id=row["validation_execution_id"] if "validation_execution_id" in row_keys else None,
-            validates_execution_id=row["validates_execution_id"] if "validates_execution_id" in row_keys else None
+            validates_execution_id=row["validates_execution_id"] if "validates_execution_id" in row_keys else None,
+            script_run=row["script_run"] if "script_run" in row_keys else None,
         )
 
     # =========================================================================

@@ -50,6 +50,10 @@ class SkillInfo(BaseModel):
     source: Optional[str] = None    # "platform" (marker present) | "agent"
     dir: Optional[str] = None       # the directory name; the gate fingerprint resolves it first
     approval: Optional[str] = None  # "recommended" | None
+    # #1512 — the frontmatter `script:` file: the playbook runs as a script,
+    # with no model. Display ONLY: the backend resolver reads SKILL.md itself
+    # and decides (containment, controls); this mark decides nothing.
+    script: Optional[str] = None
 
 
 class SkillsResponse(BaseModel):
@@ -342,6 +346,7 @@ def scan_skills_directory(skills_dir: Path) -> List[SkillInfo]:
                 source=_source(entry),
                 dir=entry.name,
                 approval=_approval(skill_md, frontmatter),
+                script=_field(skill_md, 'script', frontmatter.get('script'), _coerce_optional_str),
             )
             skills.append(skill)
 

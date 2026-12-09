@@ -160,6 +160,7 @@ def resolve_exposed_playbooks(
                 description=clean_description(pb.get("description")),
                 argument_hint=pb.get("argument_hint"),
                 automation=pb.get("automation"),
+                script=isinstance(pb.get("script"), str) and bool(pb.get("script").strip()),
             )
         )
     return out

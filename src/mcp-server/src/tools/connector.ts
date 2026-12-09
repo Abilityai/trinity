@@ -179,7 +179,8 @@ export function createConnectorTools(
       description:
         "List the playbooks this agent exposes as actions you can run. " +
         "Each playbook is a named capability with an optional argument hint. " +
-        "Use run_playbook to execute one.",
+        "`script: true` marks a playbook that runs a script with no model " +
+        "(its output is the result). Use run_playbook to execute one.",
       parameters: z.object({
         agent: z
           .string()

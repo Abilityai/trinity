@@ -19,8 +19,9 @@ function fakeClient(chats: Array<{ agent: string; message: string }>) {
   const fake: Partial<TrinityClient> = {
     getBaseUrl: () => "http://localhost:8000",
     getConnectorPlaybooks: async (_agent: string) => [
-      { name: "cso", description: "audit" },
+      { name: "cso", description: "audit", script: false },
       { name: "commit" },
+      { name: "nightly", script: true },
     ],
     chat: async (agent: string, message: string) => {
       chats.push({ agent, message });
@@ -49,7 +50,15 @@ describe("connector tools", () => {
     const out = await tools.listPlaybooks.execute({}, { session: session("agent-1") });
     const parsed = JSON.parse(out);
     assert.equal(parsed.agent, "agent-1");
-    assert.deepEqual(parsed.playbooks.map((p: any) => p.name), ["cso", "commit"]);
+    assert.deepEqual(parsed.playbooks.map((p: any) => p.name), ["cso", "commit", "nightly"]);
+  });
+
+  it("list_playbooks carries the backend's script mark unchanged (#1512)", async () => {
+    const tools = createConnectorTools(fakeClient([]), false);
+    const out = JSON.parse(await tools.listPlaybooks.execute({}, { session: session("agent-1") }));
+    assert.deepEqual(out.playbooks.map((p: any) => [p.name, p.script]),
+      [["cso", false], ["commit", undefined], ["nightly", true]]);
+    assert.match(tools.listPlaybooks.description, /script: true/);
   });
 
   it("run_playbook dispatches an exposed playbook to the bound agent", async () => {
