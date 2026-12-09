@@ -1369,7 +1369,7 @@ async def _script_chat_turn(
         activity_id=chat_activity_id,
         timeout_seconds=chat_timeout,
         triggered_by=triggered_by,
-        max_parallel=await asyncio.to_thread(db.get_max_parallel_tasks, name),
+        max_parallel=lambda: db.get_max_parallel_tasks(name),  # read only for a script call
         message_preview=(request.message or "")[:100],
         slot_held=capacity is not None,
     )

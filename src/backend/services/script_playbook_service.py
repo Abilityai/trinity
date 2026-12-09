@@ -1330,7 +1330,10 @@ async def dispatch(agent_name: str, message, *, execution_id: Optional[str],
 
     ``start_activity``: an awaitable factory the seam passes so the dispatch
     activity opens only for a resolved script call (its id is closed by the
-    terminal writer); without it ``run_kwargs["activity_id"]`` is used."""
+    terminal writer); without it ``run_kwargs["activity_id"]`` is used.
+    ``max_parallel`` may likewise be a zero-argument callable, read (off the
+    loop) only once the call resolved: a message that is not a script call
+    reaches admission with no extra read and no thread hop."""
     if not isinstance(message, str):
         return None
     parsed = parse_call(message)
@@ -1347,6 +1350,8 @@ async def dispatch(agent_name: str, message, *, execution_id: Optional[str],
         return await fail_refused(agent_name, call.name, ScriptPlaybookRefusal(
             "script_run_unavailable", "no execution row"), execution_id=None,
             activity_id=run_kwargs.get("activity_id"))
+    if callable(run_kwargs.get("max_parallel")):
+        run_kwargs["max_parallel"] = await asyncio.to_thread(run_kwargs["max_parallel"])
     if start_activity is not None:
         run_kwargs["activity_id"] = await start_activity()
     return await execute(agent_name, call, execution_id=execution_id,
