@@ -305,7 +305,7 @@ def test_b4_headline_success_rate_is_zero_on_an_empty_agent_unspecified(ops):
     out = ops.get_agent_analytics("agent-with-no-history", 168)
 
     assert out["total_executions"] == 0
-    assert out["success_rate"] == 0.0  # headline: 0.0
+    assert out["success_rate"] is None  # #5127: no finished runs -> None, not 0.0
     assert all(d["success_rate"] is None for d in out["timeline"])  # per-day: None
 
 

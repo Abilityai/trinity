@@ -3038,7 +3038,7 @@ class ScheduleAnalyticsResponse(BaseModel):
     success_count: int
     failed_count: int
     cancelled_count: int
-    success_rate: float
+    success_rate: Optional[float] = None
     duration_ms: DurationPercentiles
     cost: CostTotals
     tool_calls: ToolCallSummary
@@ -3105,7 +3105,7 @@ class AgentAnalyticsResponse(BaseModel):
     total_executions: int
     success_count: int
     failed_count: int
-    success_rate: float
+    success_rate: Optional[float] = None
     duration_ms: DurationStats
     context_avg: Optional[int] = None
     context_pct_avg: Optional[int] = None

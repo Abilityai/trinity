@@ -17,7 +17,7 @@ from ..tables import (
 )
 from models import TaskExecutionStatus
 from utils.helpers import iso_cutoff
-from ._common import _norm_ts
+from ._common import _norm_ts, compute_success_rate
 
 logger = logging.getLogger("db.schedules")
 
@@ -191,11 +191,9 @@ class ScheduleAnalyticsMixin:
 
         total_executions = sum(counts.values())
         success_count = counts.get(TaskExecutionStatus.SUCCESS, 0)
-        failed_count = counts.get(TaskExecutionStatus.FAILED, 0)
+        failed_count = counts.get(TaskExecutionStatus.FAILED, 0) + counts.get("error", 0)
         cancelled_count = counts.get(TaskExecutionStatus.CANCELLED, 0)
-        success_rate = (
-            round(success_count / total_executions, 4) if total_executions else 0.0
-        )
+        success_rate = compute_success_rate(success_count, failed_count)
         cost_total = round(sum(cost_by_status.values()), 4)
 
         sampled = len(detail_rows) > cap
@@ -431,8 +429,7 @@ class ScheduleAnalyticsMixin:
                 cost_total = 0.0
                 avg_duration_ms = context_avg = None
 
-            terminal = success_count + failed_count
-            success_rate = round(success_count / terminal, 4) if terminal else None
+            success_rate = compute_success_rate(success_count, failed_count)
 
             schedules.append({
                 "schedule_id": sid,
@@ -601,10 +598,7 @@ class ScheduleAnalyticsMixin:
             elif row_status in FAILED_STATES:
                 failed_count += n
 
-        terminal_total = success_count + failed_count
-        success_rate = (
-            round(success_count / terminal_total, 4) if terminal_total else 0.0
-        )
+        success_rate = compute_success_rate(success_count, failed_count)
 
         # --- headline p95 (capped pool) ---
         sampled = len(dur_rows) > cap
@@ -657,11 +651,7 @@ class ScheduleAnalyticsMixin:
             c = day_counts.get(iso)
             m = daily_metrics.get(iso, {})
             if c:
-                day_terminal = c["success"] + c["failed"]
-                day_sr = (
-                    round(c["success"] / day_terminal, 4)
-                    if day_terminal else None
-                )
+                day_sr = compute_success_rate(c["success"], c["failed"])
                 by_type = {
                     b: c["by_type"][b]
                     for b in _BUCKET_ORDER if c["by_type"].get(b)

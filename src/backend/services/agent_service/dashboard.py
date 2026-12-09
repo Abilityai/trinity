@@ -50,8 +50,8 @@ def _build_platform_metrics_section(agent_name: str, hours: int = 24) -> dict:
     })
 
     # Success rate metric
-    if exec_stats["task_count"] > 0:
-        success_rate = exec_stats["success_rate"]
+    success_rate = exec_stats["success_rate"]
+    if exec_stats["task_count"] > 0 and success_rate is not None:
         widgets.append({
             "type": "metric",
             "id": "__platform_success_rate",

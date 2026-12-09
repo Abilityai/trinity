@@ -349,7 +349,7 @@ class TestEmptyAgent:
     def test_zero_executions_envelope(self, tmp_db, ops):
         out = ops.get_agent_analytics("agent-1", 24)
         assert out["total_executions"] == 0
-        assert out["success_rate"] == 0.0
+        assert out["success_rate"] is None
         assert out["duration_ms"] == {"avg": None, "p95": None}
         assert out["context_avg"] is None
         assert out["by_type"] == []

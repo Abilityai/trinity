@@ -22,6 +22,31 @@ def _norm_ts(value: Optional[str]) -> Optional[str]:
     """
     return to_utc_iso(parse_iso_timestamp(value)) if value else None
 
+
+def compute_success_rate(
+    success_count: int,
+    failed_count: int,
+    *,
+    as_percent: bool = False,
+    digits: Optional[int] = None,
+) -> Optional[float]:
+    """Compute terminal success rate: ``success / (success + failed)`` (#5127).
+
+    Non-terminal and non-failure statuses (``running``, ``queued``, ``skipped``,
+    ``cancelled``) are excluded from the denominator. Returns ``None`` when
+    there are no finished runs in the window so callers can show unavailable
+    instead of a misleading 0%.
+    """
+    success = success_count or 0
+    failed = failed_count or 0
+    terminal = success + failed
+    if terminal <= 0:
+        return None
+    rate = success / terminal
+    if as_percent:
+        return round(rate * 100, 1 if digits is None else digits)
+    return round(rate, 4 if digits is None else digits)
+
 class ScheduleCommonMixin:
     """Base mixin: MRO-shared static helpers used across schedule slices."""
 
