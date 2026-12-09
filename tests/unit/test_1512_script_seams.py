@@ -666,3 +666,49 @@ class TestExpectedForm:
         result, _m = _execute(script, MODEL_MSG, **CALLERS["agent"])
         assert result is None and script.log[-1] == "admission"
         assert seen == []
+
+
+class TestFormUnreadable:
+    """A container the door cannot read (stopped, gone) is "cannot tell", never
+    the other form: with a stated form the row ends ``script_form_unreadable``
+    and nothing runs; a playbook folder whose SKILL.md is gone is the same for
+    a stated ``script``. Without the argument every caller gets today's answer.
+    Drives the real `resolve` (only Docker and the file read are stubbed)."""
+
+    def _door(self, monkeypatch, state="running", skill_md=None):
+        from services import script_playbook_service as svc
+        seen = _refusals(monkeypatch)
+        monkeypatch.setattr(svc.docker_service, "agent_container_state", lambda _a: state)
+
+        async def read(_c, _f):
+            return skill_md
+        monkeypatch.setattr(svc, "_read_skill_md", read)
+        return svc, seen
+
+    @pytest.mark.parametrize("state", ["stopped", "missing"])
+    @pytest.mark.parametrize("form", ["script", "model"])
+    def test_a_stopped_or_gone_container_is_refused_by_its_own_name(self, monkeypatch, state, form):
+        svc, seen = self._door(monkeypatch, state=state)
+        result = _await(svc.dispatch(AGENT, SCRIPT_MSG, execution_id=EID, expected_form=form))
+        assert result.status == "failed"
+        assert seen == [("nightly", "script_form_unreadable", EID)]
+
+    def test_a_gone_skill_md_with_a_stated_script_form_is_cannot_tell(self, monkeypatch):
+        svc, seen = self._door(monkeypatch, skill_md=None)
+        result = _await(svc.dispatch(AGENT, SCRIPT_MSG, execution_id=EID, expected_form="script"))
+        assert result.status == "failed" and seen == [("nightly", "script_form_unreadable", EID)]
+
+    def test_a_gone_skill_md_with_a_stated_model_form_goes_on_as_today(self, monkeypatch):
+        svc, seen = self._door(monkeypatch, skill_md=None)
+        assert _await(svc.dispatch(AGENT, MODEL_MSG, execution_id=EID, expected_form="model")) is None
+        assert seen == []
+
+    @pytest.mark.parametrize("state,skill_md", [("stopped", None), ("missing", None), ("running", None)])
+    def test_without_a_stated_form_nothing_changes(self, monkeypatch, state, skill_md):
+        svc, seen = self._door(monkeypatch, state=state, skill_md=skill_md)
+        assert _await(svc.dispatch(AGENT, SCRIPT_MSG, execution_id=EID)) is None
+        assert seen == []
+
+    def test_the_name_is_in_the_refusal_list(self):
+        from services import script_playbook_service as svc
+        assert "script_form_unreadable" in svc.REFUSAL_REASONS

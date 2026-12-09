@@ -34,6 +34,7 @@ reach it only as positional parameters.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import posixpath
@@ -246,6 +247,13 @@ async def _contained_path(container: str, folder: str, decl: str) -> Tuple[str, 
     return real_path, sha
 
 
+# Why the last `resolve` in this task answered None without reading a
+# declaration: "stopped" (the container was not running or is gone) or
+# "absent" (no SKILL.md in the playbook folder). `dispatch` reads it to tell
+# "cannot tell the form" from "the model form" when its caller states one.
+_UNREAD: contextvars.ContextVar = contextvars.ContextVar("script_playbook_unread", default=None)
+
+
 async def resolve(agent_name: str, message: str) -> Optional[ScriptCall]:
     """The script playbook ``message`` calls on ``agent_name``, or None.
 
@@ -262,11 +270,13 @@ async def resolve(agent_name: str, message: str) -> Optional[ScriptCall]:
     # asked) is not proof of a stop: the read is tried and its failure named.
     state = await asyncio.to_thread(docker_service.agent_container_state, agent_name)
     if state in ("stopped", "missing"):
+        _UNREAD.set("stopped")
         return None
     container = f"agent-{agent_name}"
     folder = f"{SKILLS_ROOT}/{name}"
     skill_md = await _read_skill_md(container, folder)
     if skill_md is None:
+        _UNREAD.set("absent")
         return None
     found = _declaration(skill_md)
     if found is None:
@@ -1361,9 +1371,12 @@ async def dispatch(agent_name: str, message, *, execution_id: Optional[str],
     or ``"model"``. None (every caller that does not say) is today's
     behaviour. When given and the call resolves to the other form, the row
     ends ``script_form_mismatch`` through `fail_refused` before the script or
-    the model turn starts."""
-    def mismatch(name: str):
-        return fail_refused(agent_name, name, ScriptPlaybookRefusal(
+    the model turn starts. When given and the form cannot be read (the
+    container is stopped or gone; for ``"script"``, the playbook's SKILL.md is
+    gone too), the row ends ``script_form_unreadable`` and nothing runs: that
+    is "cannot tell", never the other form."""
+    def mismatch(name: str, refusal: Optional[ScriptPlaybookRefusal] = None):
+        return fail_refused(agent_name, name, refusal or ScriptPlaybookRefusal(
             "script_form_mismatch", f"expected {expected_form}"), execution_id=execution_id,
             activity_id=run_kwargs.get("activity_id"))
     if not isinstance(message, str):
@@ -1371,11 +1384,17 @@ async def dispatch(agent_name: str, message, *, execution_id: Optional[str],
     parsed = parse_call(message)
     if parsed is None:
         return await mismatch("") if expected_form == "script" else None
+    _UNREAD.set(None)
     try:
         call = await resolve(agent_name, message)
     except ScriptPlaybookRefusal as refusal:
         return await fail_refused(agent_name, parsed[0], refusal, execution_id=execution_id,
                                   activity_id=run_kwargs.get("activity_id"))
+    if call is None and expected_form is not None:
+        unread = _UNREAD.get()
+        if unread == "stopped" or (unread == "absent" and expected_form == "script"):
+            return await mismatch(parsed[0], ScriptPlaybookRefusal(
+                "script_form_unreadable", f"expected {expected_form}, the form could not be read"))
     if call is None:
         return await mismatch(parsed[0]) if expected_form == "script" else None
     if expected_form == "model":
@@ -1410,7 +1429,7 @@ REFUSAL_REASONS = frozenset({
     "skill_not_granted", "script_gate_unreadable", "script_gate_refused",
     "script_no_shell", "script_refused_read_only", "script_refused_tool_profile",
     "script_capacity", "script_run_unavailable", "script_audit_unavailable",
-    "script_changed", "script_form_mismatch",
+    "script_changed", "script_form_mismatch", "script_form_unreadable",
 })
 
 _AUDIT_SOURCE = "script_playbook"
