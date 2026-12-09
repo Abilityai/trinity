@@ -839,13 +839,31 @@ def _read_loop(api, exec_id, chunks, out, err, scrub, started, cap) -> RunOutput
             out.add(o)
         if e:
             err.add(e)
-    info = api.exec_inspect(exec_id)
-    code = None if info.get("Running") else info.get("ExitCode")
+    # Held open: the exec may well still be running — one read, no wait.
+    code = _settled_exit_code(api, exec_id, 0 if held_open else _EXIT_SETTLE_S)
     elapsed = time.monotonic() - started
     timed_out = (code in (_EXIT_TIMEOUT, _EXIT_KILLED) and elapsed >= cap) or (
         held_open and code is None)
     return RunOutput(code, out.text(scrub), err.text(scrub), out.cut, err.cut, timed_out,
                      held_open)
+
+
+# A daemon can answer an inspect with `Running: true, ExitCode: null` for a
+# moment after the exec's stream closed: the code is read again for a short,
+# bounded while before it is taken as unknown (`None` — never a success).
+_EXIT_SETTLE_S = 2.0
+_EXIT_SETTLE_POLL_S = 0.05
+
+
+def _settled_exit_code(api, exec_id, wait_s: float) -> Optional[int]:
+    deadline = time.monotonic() + wait_s
+    while True:
+        info = api.exec_inspect(exec_id)
+        if not info.get("Running") and info.get("ExitCode") is not None:
+            return info.get("ExitCode")
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(_EXIT_SETTLE_POLL_S)
 
 
 def _exec_owned(container_name: str, argv: list, env: dict, cap: int,
@@ -887,6 +905,9 @@ def _terminal_text(o: RunOutput, cap: int) -> tuple:
     if o.timed_out:
         head = f"script timed out after {cap}s"
         code = TaskExecutionErrorCode.TIMEOUT
+    elif o.exit_code is None:
+        head = "script ended with no exit code"
+        code = TaskExecutionErrorCode.AGENT_ERROR
     else:
         head = f"script exited {o.exit_code}"
         code = TaskExecutionErrorCode.AGENT_ERROR
