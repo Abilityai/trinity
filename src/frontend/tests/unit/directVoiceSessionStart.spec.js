@@ -98,7 +98,7 @@ describe('a Direct call ended while it is still connecting', () => {
     expect(call.active.value).toBe(false)
     request.resolve(START)
     await flush()
-    expect(await started).toBe(false)
+    expect(await started).toBe(null)                 // ended by the person: not a failure
     expect(FakeVoiceSocket.instances.length).toBe(0)
     expect(audio.micStarts.length).toBe(0)
     expect(call.active.value).toBe(false)
@@ -112,7 +112,34 @@ describe('a Direct call ended while it is still connecting', () => {
     await call.stop({ flush: false })
     request.reject({ response: { status: 503, data: { detail: 'voice_unavailable' } } })
     await flush()
-    expect(await started).toBe(false)
+    expect(await started).toBe(null)
+    expect(call.error.value).toBe(null)
+  })
+
+  it('ended before the server admits it: a late auth_ok starts no microphone', async () => {
+    const call = useDirectVoiceSession()
+    const request = deferred()
+    const started = call.startWith(() => request.promise)
+    request.resolve(START)
+    await flush()
+    const sock = FakeVoiceSocket.instances.at(-1)
+    sock.open()
+    void call.stop({ flush: false })                 // the person leaves before admission
+    sock.serverSends({ type: 'auth_ok' })
+    await flush()
+    expect(audio.micStarts.length).toBe(0)
+    expect(await started).toBe(null)
+    expect(call.error.value).toBe(null)
+  })
+
+  it('ended while the mic prompt is open: the grant that lands later is released', async () => {
+    const call = useDirectVoiceSession()
+    const { mic, started } = await promptOpen(call)
+    void call.stop({ flush: false })
+    mic.resolve()
+    await flush()
+    expect(await started).toBe(null)
+    expect(audio.micStarts[0].stop).toHaveBeenCalledTimes(1)
     expect(call.error.value).toBe(null)
   })
 
@@ -125,7 +152,7 @@ describe('a Direct call ended while it is still connecting', () => {
     const b = call.startWith(() => second.promise)
     first.resolve(START)
     await flush()
-    expect(await a).toBe(false)
+    expect(await a).toBe(null)
     expect(FakeVoiceSocket.instances.length).toBe(0)
     expect(call.active.value).toBe(true)            // the second call is still connecting
     second.resolve(START)
@@ -212,7 +239,7 @@ describe('a mic grant that lands after the Direct start failed', () => {
     await flush()
 
     expect(audio.micStarts[0].stop).toHaveBeenCalledTimes(1)
-    expect(await first.started).toBe(false)
+    expect(await first.started).toBe(null)    // #5089: ended by the person, not a failed start
     expect(audio.micStarts[1].stop).not.toHaveBeenCalled()
     expect(sock2.closedByClient).toBe(false)
     expect(call.isActive.value).toBe(true)

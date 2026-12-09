@@ -466,6 +466,24 @@ describe('stopping the agent on a Direct call', () => {
     expect(store.startPortalChat).toHaveBeenCalledTimes(1)
   })
 
+  it('the call signal says it is a Direct call, so the leave dialog can word itself (#5089)', async () => {
+    await startCall()
+    const sig = wrapper.emitted('voice-call').at(-1)[0]
+    expect(sig).toMatchObject({ active: true, direct: true, voiceSessionId: null })
+  })
+
+  it('a call ended while it is still connecting shows no "voice is not available" (#5089)', async () => {
+    let answer
+    store.startWorkspaceVoice = vi.fn(() => new Promise((resolve) => { answer = resolve }))
+    await wrapper.get('[data-testid="portal-direct-call"]').trigger('click')
+    await flushPromises()
+    void wrapper.vm.endVoiceCall({ flush: false })
+    await flushPromises()
+    answer(null)
+    for (let i = 0; i < 5; i++) await flushPromises()
+    expect(wrapper.text()).not.toContain('Voice is not available')
+  })
+
   it('frames that arrive after the person left start nothing (#5089)', async () => {
     hold.ms = 20
     const socket = await startCall()

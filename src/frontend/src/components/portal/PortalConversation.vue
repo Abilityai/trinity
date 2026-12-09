@@ -3771,7 +3771,8 @@ async function startVoiceCall(mode = 'live') {
     }
     if (mode === 'direct') {
       const ok = await direct.startWith(() => store.startWorkspaceVoice(props.agent.name, sid, null, 'direct'))
-      if (!ok) voiceError.value = direct.error.value || VOICE_UNAVAILABLE_FALLBACK
+      // `null`: the person ended the call while it was still connecting. Not a failure.
+      if (ok === false) voiceError.value = direct.error.value || VOICE_UNAVAILABLE_FALLBACK
       return
     }
     const ok = await voice.startWith(
