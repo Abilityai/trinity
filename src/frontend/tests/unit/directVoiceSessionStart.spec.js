@@ -143,6 +143,17 @@ describe('a Direct call ended while it is still connecting', () => {
     expect(call.error.value).toBe(null)
   })
 
+  it('a denied microphone is still a failed start, with its reason (not an ended one)', async () => {
+    const call = useDirectVoiceSession()
+    const { sock, mic, started } = await promptOpen(call)
+    mic.reject(new Error('NotAllowedError'))
+    await flush()
+    expect(await started).toBe(false)
+    expect(call.error.value).toBe('Microphone access denied. Please allow microphone access and try again.')
+    expect(call.active.value).toBe(false)          // the stage closes at once, not after a timeout
+    expect(sock.sent.at(-1)).toEqual({ type: 'end' })
+  })
+
   it('a second call started meanwhile is not touched by the first one\'s late answer', async () => {
     const call = useDirectVoiceSession()
     const first = deferred()
