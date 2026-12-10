@@ -9,7 +9,9 @@
  *   an agent's own key; the backend narrows an agent key to pipelines it is a
  *   station of, and answers unknown and not-yours with one 404.
  * - a person's acts (declare, new version, approve, reject, withdraw, start,
- *   pause, resume, cancel): a person's own user key only. An agent key is
+ *   pause, resume, cancel, retry a stopped step): a person's own user key
+ *   only. Overriding a stopped step has no tool: it is a person's act on an
+ *   interactive session only (trinity-enterprise#1552). An agent key is
  *   refused by name in the tool, before any request is sent.
  * - record-output: an agent's own key only, from inside the step's live turn;
  *   the turn id is the platform-supplied execution id of THIS request (#2392),
@@ -271,12 +273,19 @@ export function createDeclaredPipelineTools(client: TrinityClient, requireApiKey
       name: "pause_pipeline",
       canAccess: humanOnlyToolAccess("person"),
       description:
-        "Pause a declared pipeline: no new start, and open runs admit no next station; a step already running " +
-        "finishes. Refuses a caller who is not its owner, stop owner or an admin (one not-found answer)." +
+        "Pause a declared pipeline: no new start, and open runs admit no next station. `live_steps` says what " +
+        "happens to a step already running: `finish` (the default) lets it finish with its real result; `end_now` " +
+        "ends it, and it runs again as a new attempt on resume. Refuses a caller who is not its owner, stop owner " +
+        "or an admin (one not-found answer), and any other mode (`pause_mode_invalid`)." +
         NEVER_RESENT + PERSON_WHO_MAY_CALL,
-      parameters: z.object({ pipeline_id: pipelineId }),
-      execute: async (p: { pipeline_id: string }, ctx?: Ctx) =>
-        run(async () => send(person(ctx, "Pausing a pipeline"), "POST", `${BASE}/${enc(p.pipeline_id)}/pause`)),
+      parameters: z.object({
+        pipeline_id: pipelineId,
+        live_steps: z.enum(["finish", "end_now"]).optional()
+          .describe("What happens to a step already running: finish (default) or end_now."),
+      }),
+      execute: async (p: { pipeline_id: string; live_steps?: "finish" | "end_now" }, ctx?: Ctx) =>
+        run(async () => send(person(ctx, "Pausing a pipeline"), "POST", `${BASE}/${enc(p.pipeline_id)}/pause`,
+          p.live_steps ? { live_steps: p.live_steps } : undefined)),
     },
     resume_pipeline: {
       name: "resume_pipeline",
@@ -294,11 +303,40 @@ export function createDeclaredPipelineTools(client: TrinityClient, requireApiKey
       canAccess: humanOnlyToolAccess("person"),
       description:
         "Cancel a run: nothing new is admitted and its queued or running executions are ended. Refuses a run that " +
-        "is not running and a caller who is not the pipeline's owner, stop owner or an admin." +
+        "is not running and a caller who is not the pipeline's owner, stop owner or an admin. Cancelling from a " +
+        "stop, pass its `stop_no` (from the run or the stop item): once that stop is decided the cancel is refused " +
+        "`stop_already_decided` and the run is left as the decision made it." +
         NEVER_RESENT + PERSON_WHO_MAY_CALL,
-      parameters: z.object({ run_id: runId }),
-      execute: async (p: { run_id: string }, ctx?: Ctx) =>
-        run(async () => send(person(ctx, "Cancelling a pipeline run"), "POST", `${BASE}/runs/${enc(p.run_id)}/cancel`)),
+      parameters: z.object({
+        run_id: runId,
+        stop_no: z.number().int().min(0).optional()
+          .describe("The stop you are cancelling from; the cancel is refused if the run has already left it."),
+      }),
+      execute: async (p: { run_id: string; stop_no?: number }, ctx?: Ctx) =>
+        run(async () => send(person(ctx, "Cancelling a pipeline run"), "POST", `${BASE}/runs/${enc(p.run_id)}/cancel`,
+          p.stop_no === undefined ? undefined : { stop_no: p.stop_no })),
+    },
+    retry_pipeline_step: {
+      name: "retry_pipeline_step",
+      canAccess: humanOnlyToolAccess("person"),
+      description:
+        "Retry the stopped step of a stopped run, as the person you are (the pipeline's owner, its stop owner or " +
+        "an admin): a new attempt of that one step, sent the inputs the stopped attempt was sent; steps already " +
+        "accepted or skipped are not run again. A stop whose work may have started needs " +
+        "`acknowledge_may_have_acted: true`. Pass `idempotency_key` to make a retried call safe: the same key " +
+        "answers with the decision already made (`replayed: true`). Refuses by name: a run that is not stopped, a " +
+        "stop already decided (naming the winning act), a step past the retry limit, a paused pipeline, a withdrawn " +
+        "version, a stop that cannot be retried, and a caller who may not." + NEVER_RESENT + PERSON_WHO_MAY_CALL,
+      parameters: z.object({
+        run_id: runId,
+        acknowledge_may_have_acted: z.boolean().optional()
+          .describe("Confirm you know the stopped step's work may have started and may run again."),
+        idempotency_key: z.string().min(1).max(200).optional(),
+      }),
+      execute: async (p: { run_id: string; acknowledge_may_have_acted?: boolean; idempotency_key?: string }, ctx?: Ctx) =>
+        run(async () => send(person(ctx, "Retrying a pipeline step"), "POST", `${BASE}/runs/${enc(p.run_id)}/retry`,
+          p.acknowledge_may_have_acted === undefined ? {} : { acknowledge_may_have_acted: p.acknowledge_may_have_acted },
+          p.idempotency_key ? { "Idempotency-Key": p.idempotency_key } : undefined)),
     },
 
     // ------------------------------------------------------ the step's agent

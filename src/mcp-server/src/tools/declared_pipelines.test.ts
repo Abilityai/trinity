@@ -55,6 +55,7 @@ const WRITES: Array<[string, Record<string, unknown>, string]> = [
   ["pause_pipeline", { pipeline_id: "p1" }, `POST ${B}/p1/pause`],
   ["resume_pipeline", { pipeline_id: "p1" }, `POST ${B}/p1/resume`],
   ["cancel_pipeline_run", { run_id: "r1" }, `POST ${B}/runs/r1/cancel`],
+  ["retry_pipeline_step", { run_id: "r1" }, `POST ${B}/runs/r1/retry`],
 ];
 
 describe("trinity-enterprise#1550 declared-pipeline reads", () => {
@@ -102,6 +103,14 @@ describe("trinity-enterprise#1550 a person's acts", () => {
     });
   }
 
+  it("cancel_pipeline_run names the stop it was pressed on when it has one (trinity-enterprise#1552 M1)", async () => {
+    await tools().cancel_pipeline_run.execute({ run_id: "r1", stop_no: 2 }, as("user"));
+    assert.deepEqual(sent[0].body, { stop_no: 2 });
+    sent = [];
+    await tools().cancel_pipeline_run.execute({ run_id: "r1" }, as("user"));
+    assert.equal(sent[0].body, undefined);
+  });
+
   it("start_pipeline_run forwards the idempotency key and the fields as the body", async () => {
     await tools().start_pipeline_run.execute({ pipeline_id: "p1", fields: { topic: "x" }, idempotency_key: "k1" }, as("user"));
     assert.equal(sent[0].headers["idempotency-key"], "k1");
@@ -118,6 +127,49 @@ describe("trinity-enterprise#1550 a person's acts", () => {
     const out = JSON.parse(await tools().declare_pipeline.execute(DEF, as("user")));
     assert.equal(out.success, false);
     assert.equal(out.code, "playbook_gated");
+  });
+});
+
+describe("trinity-enterprise#1552 recovering a stopped run, and the pause mode", () => {
+  it("retry_pipeline_step sends the acknowledgement and the idempotency key, nothing else", async () => {
+    await tools().retry_pipeline_step.execute(
+      { run_id: "r1", acknowledge_may_have_acted: true, idempotency_key: "k1" }, as("user"));
+    assert.deepEqual(sent.map((s) => `${s.method} ${s.path}`), [`POST ${B}/runs/r1/retry`]);
+    assert.equal(sent[0].headers["idempotency-key"], "k1");
+    assert.deepEqual(sent[0].body, { acknowledge_may_have_acted: true });
+  });
+
+  it("retry_pipeline_step without the acknowledgement sends an empty body (the backend refuses a may-have-acted stop by name)", async () => {
+    await tools().retry_pipeline_step.execute({ run_id: "r1" }, as("user"));
+    assert.deepEqual(sent[0].body, {});
+    assert.equal(sent[0].headers["idempotency-key"], undefined);
+  });
+
+  it("a backend refusal of a retry passes through by its code", async () => {
+    answer = { status: 409, body: { detail: { code: "may_have_acted_unacknowledged", message: "Acknowledge." } } };
+    const out = JSON.parse(await tools().retry_pipeline_step.execute({ run_id: "r1" }, as("user")));
+    assert.equal(out.success, false);
+    assert.equal(out.code, "may_have_acted_unacknowledged");
+  });
+
+  it("pause_pipeline sends the stated live-steps mode; without one the backend default (finish) applies", async () => {
+    await tools().pause_pipeline.execute({ pipeline_id: "p1", live_steps: "end_now" }, as("user"));
+    assert.deepEqual(sent[0].body, { live_steps: "end_now" });
+    sent = [];
+    await tools().pause_pipeline.execute({ pipeline_id: "p1" }, as("user"));
+    assert.deepEqual(sent.map((s) => `${s.method} ${s.path}`), [`POST ${B}/p1/pause`]);
+    assert.equal(sent[0].body, undefined);
+  });
+
+  it("pause_pipeline's mode is one of the two names", () => {
+    const params = tools().pause_pipeline.parameters;
+    assert.equal(params.safeParse({ pipeline_id: "p1", live_steps: "finish" }).success, true);
+    assert.equal(params.safeParse({ pipeline_id: "p1", live_steps: "end_now" }).success, true);
+    assert.equal(params.safeParse({ pipeline_id: "p1", live_steps: "later" }).success, false);
+  });
+
+  it("there is no override tool: overriding a stopped step is a person's act on an interactive session only", () => {
+    assert.deepEqual(Object.keys(tools()).filter((n) => /override/.test(n)), []);
   });
 });
 
