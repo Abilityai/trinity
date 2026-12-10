@@ -328,6 +328,8 @@ test.describe('grid tile identity (#2358)', () => {
 // a row of its own; from 768 px up nothing moved. Every assertion is relative
 // to the canvas of the SAME render (a pixel count would pin the runner's
 // scrollbar, not the layout).
+// @smoke: CI runs only that tier, and these need no fixture beyond the system
+// agent every install has.
 test.describe('the Grid\'s controls at phone width (#5126)', () => {
   test.beforeEach(async ({ page }) => {
     await clearBrowserGridState(page)
@@ -356,7 +358,7 @@ test.describe('the Grid\'s controls at phone width (#5126)', () => {
     }
   })
 
-  test('every zoom button can be pressed and the whole legend is inside the canvas', async ({ page }) => {
+  test('@smoke every zoom button can be pressed and the whole legend is inside the canvas', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await gotoGrid(page)
     await expect(page.locator('.gv-tile[data-agent="trinity-system"]')).toBeVisible({ timeout: 15000 })
@@ -378,7 +380,7 @@ test.describe('the Grid\'s controls at phone width (#5126)', () => {
     expect(m.legendEntries.every(Boolean)).toBe(true)
   })
 
-  test('from 768 px up they are where they were, and the Grid follows the window across the breakpoint', async ({ page }) => {
+  test('@smoke from 768 px up they are where they were, and the Grid follows the window across the breakpoint', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await gotoGrid(page)
     await expect(page.locator('.gv-tile[data-agent="trinity-system"]')).toBeVisible({ timeout: 15000 })
