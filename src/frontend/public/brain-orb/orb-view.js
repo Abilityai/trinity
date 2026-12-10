@@ -67,7 +67,7 @@ export function fitDistance(width, height, fov, { radius = VIEW.radius, margin =
  * The camera and size wiring of the orb. `camera` needs aspect, fov and
  * updateProjectionMatrix(); `root` needs scale.setScalar(). orb.js calls resize() on load
  * and on every window resize, and frame() once per animation frame; frame() returns the
- * camera's target distance, raised in ambient mode to keep the whole sphere in view.
+ * camera's target distance, raised in ambient mode so the whole sphere fits across the width.
  */
 export function createView({ camera, root, width, height }) {
   let base = 1, w = width, h = height

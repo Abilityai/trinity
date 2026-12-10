@@ -2062,7 +2062,7 @@ function animate(now){
   if(ambientGlow>0) heatBoost=Math.max(heatBoost, ambientGlow);   // ambient soft bloom
   nodeUniforms.uHeatBoost.value += (heatBoost-nodeUniforms.uHeatBoost.value)*Math.min(1,dt*3);
   // #5071: the breath multiplies the eased size and is never fed back; in ambient mode the
-  // camera is kept far enough out that the whole sphere stays in view
+  // camera is kept far enough out that the whole sphere fits across the width
   camTargetDist=view.frame(dt, {target:targetScale, breathe, distance:camTargetDist, ambient:!!(AMBIENT && AMBIENT.active)});
 
   updateWave(dt);
