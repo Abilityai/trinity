@@ -17,7 +17,7 @@
 import {
   STATES, MOODS, MOOD_LEGEND, createNoteMatcher, createClassifier, runName,
   summarizeRuns, deriveMood, titleOf, parseTs, ago, fmt,
-} from './ambient-core.js?v=2026-11-19';
+} from './ambient-core.js?v=2026-12-10';
 
 const POLL_MS = 15000, SCHEDULES_MS = 300000, GRAPH_MS = 900000;
 const IDLE_MS = 40000, REPLAY_MS = 6500, BACKFILL_MS = 1500;

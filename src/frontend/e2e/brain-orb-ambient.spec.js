@@ -67,6 +67,81 @@ test.describe('brain orb — ambient mode, standalone (ent#1302)', () => {
   })
 })
 
+/* ------------------------------------------------------- phone width (#5071) */
+// Glyph boxes of the HUD's words (one rect per line, from a Range over the text),
+// their pairwise intersections, whether the name / mood word are cut, and the page's
+// sideways overflow. Runs in the orb page.
+const HUD_WORDS = () => {
+  const SEL = { caption: '.am-id .am-cap', status: '#amStatus', agent: '#amAgent', verb: '#amVerb', mood: '#amMoodWord', why: '#amMoodWhy' }
+  const boxes = {}
+  for (const [k, s] of Object.entries(SEL)) {
+    const el = document.querySelector(s); const r = document.createRange(); r.selectNodeContents(el)
+    boxes[k] = [...r.getClientRects()].filter((b) => b.width > 0 && b.height > 0).map((b) => ({ x: b.left, y: b.top, r: b.right, b: b.bottom }))
+  }
+  const hit = (a, b) => Math.min(a.r, b.r) - Math.max(a.x, b.x) > 0.5 && Math.min(a.b, b.b) - Math.max(a.y, b.y) > 0.5
+  const overlaps = []
+  const keys = Object.keys(boxes)
+  for (let i = 0; i < keys.length; i++) for (let j = i + 1; j < keys.length; j++) {
+    if (boxes[keys[i]].some((a) => boxes[keys[j]].some((b) => hit(a, b)))) overlaps.push(`${keys[i]} × ${keys[j]}`)
+  }
+  const cut = (s) => { const el = document.querySelector(s); return el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow !== 'ellipsis' }
+  return { overlaps, cut: { agent: cut('#amAgent'), mood: cut('#amMoodWord') }, sideways: document.documentElement.scrollWidth > innerWidth }
+}
+// The sphere's diameter from the orb's own camera: membrane radius 124.8 at the resting 330.
+const SPHERE = () => {
+  const { fov, camDist } = window.orbState()
+  return { fov, d: (2 * Math.tan(Math.asin(124.8 / camDist)) / Math.tan((fov * Math.PI) / 360)) * (innerHeight / 2), w: innerWidth }
+}
+
+test.describe('brain orb — ambient mode at phone width (#5071)', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true })
+
+  test('@smoke the ambient control is a 44 px button, a tap enters, and no word of the HUD prints over another', async ({ page }) => {
+    await openOrb(page)
+    const btn = page.locator('#ambientBtn')
+    await expect(btn).toBeVisible()
+    const b = await btn.boundingBox()
+    expect(b.width).toBeGreaterThanOrEqual(44)
+    expect(b.height).toBeGreaterThanOrEqual(44)
+    await btn.tap()
+    await expect(page.locator('#ambientHud')).toBeVisible()
+    expect((await amb(page)).active).toBe(true)
+    const m = await page.evaluate(HUD_WORDS)
+    expect(m.overlaps).toEqual([])
+    expect(m.cut).toEqual({ agent: false, mood: false })
+    expect(m.sideways).toBe(false)
+  })
+
+  test('the whole sphere fits across the width with a margin, and breathes gently', async ({ page }) => {
+    await openOrb(page)
+    const s = await page.evaluate(SPHERE)
+    expect(s.d).toBeLessThan(s.w * 0.85)
+    // the drawn nodes stay inside that disc while the orb breathes (it used to swell by up to ~60 %)
+    for (let k = 0; k < 6; k++) {
+      const far = await page.evaluate(() => {
+        let m = 0
+        for (let i = 0; i < 5000; i++) { let p; try { p = window.nodeScreen(i) } catch { break } if (!p) break; m = Math.max(m, Math.hypot(p.x - innerWidth / 2, p.y - innerHeight / 2)) }
+        return m
+      })
+      expect(far).toBeLessThan(s.d / 2)
+      await page.waitForTimeout(500)
+    }
+  })
+})
+
+test.describe('brain orb — wide screen keeps its view (#5071)', () => {
+  test.use({ viewport: { width: 1440, height: 900 } })
+
+  test('the camera is unchanged, and the control is reachable by keyboard', async ({ page }) => {
+    await openOrb(page)
+    expect((await page.evaluate(SPHERE)).fov).toBe(52)
+    await page.locator('#ambientBtn').focus()
+    await page.keyboard.press('Enter')
+    await expect(page.locator('#ambientHud')).toBeVisible()
+    expect(await page.evaluate(HUD_WORDS)).toMatchObject({ overlaps: [], sideways: false })
+  })
+})
+
 /* ------------------------------------------------------------------ embedded */
 const HOST = '/__e2e-orb-host'
 const GRAPH = {

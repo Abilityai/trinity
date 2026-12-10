@@ -11,7 +11,8 @@
  *   main loop · boot
  */
 import * as THREE from './vendor/three.module.js';
-import { createAmbient } from './ambient-mode.js?v=2026-11-19';
+import { createAmbient } from './ambient-mode.js?v=2026-12-10';
+import { fitFov, sizeStep, VIEW } from './orb-view.js?v=2026-12-10';
 
 /* ============================ ambient mode — exit seam (trinity-enterprise#1302) ============================ */
 /* Registered FIRST, in the capture phase, so that the click / key / scroll that leaves
@@ -122,8 +123,10 @@ renderer.setSize(innerWidth, innerHeight);
 const scene = new THREE.Scene();
 scene.fog = new THREE.FogExp2(COL.void, 0.0016);
 
-const camera = new THREE.PerspectiveCamera(52, innerWidth/innerHeight, 1, 4000);
-let camDist = 330, camTargetDist = 330;
+// #5071: the fov is vertical, so at a fixed 52° the sphere overflowed a portrait phone on both
+// sides. fitFov widens it on a narrow canvas only; wide screens keep 52° exactly.
+const camera = new THREE.PerspectiveCamera(fitFov(innerWidth, innerHeight), innerWidth/innerHeight, 1, 4000);
+let camDist = VIEW.distance, camTargetDist = VIEW.distance;
 camera.position.set(0,0,camDist);
 
 const root = new THREE.Group();          // everything that rotates/breathes
@@ -759,6 +762,7 @@ const STATES={
   converged:{name:'Converged',dot:'#00e0a0', desc:'a thought-cell reached convergence — it hatches', rot:0.046, breath:0.016, tint:'#00e0a0', tintAmt:0.2},
 };
 let state='idle', cur={rot:0.046,breath:0.009,tintAmt:0,scale:1,tint:new THREE.Color('#63b3ed')};
+let baseScale=1;   // the state's size, eased (sizeStep); breathing multiplies it per frame
 let stateClock=0;
 function setState(s){
   if(!STATES[s]) return; state=s; stateClock=0;
@@ -1894,7 +1898,7 @@ addEventListener('gesturechange',e=>{ e.preventDefault(); if(e.scale) camTargetD
 addEventListener('gestureend',e=>{ e.preventDefault(); markZoom(); });
 
 addEventListener('resize',()=>{
-  camera.aspect=innerWidth/innerHeight; camera.updateProjectionMatrix();
+  camera.aspect=innerWidth/innerHeight; camera.fov=fitFov(innerWidth, innerHeight); camera.updateProjectionMatrix();
   renderer.setSize(innerWidth,innerHeight); nodeUniforms.uPixelRatio.value=renderer.getPixelRatio();
   clampPanels();
 });
@@ -2056,8 +2060,8 @@ function animate(now){
   if(state==='ingesting'){ if(Math.random()<0.5*motionSpeed) spawnParticle(false); }
   if(ambientGlow>0) heatBoost=Math.max(heatBoost, ambientGlow);   // ambient soft bloom
   nodeUniforms.uHeatBoost.value += (heatBoost-nodeUniforms.uHeatBoost.value)*Math.min(1,dt*3);
-  const gs=root.scale.x + (targetScale-root.scale.x)*Math.min(1,dt*1.4);
-  root.scale.setScalar(gs*breathe);
+  const size=sizeStep(baseScale, targetScale, breathe, dt); baseScale=size.base;   // #5071: the breath is never fed back
+  root.scale.setScalar(size.scale);
 
   updateWave(dt);
   updateParticles(dt);
@@ -2087,7 +2091,7 @@ function animate(now){
 // lightweight introspection (handy for debugging the motion/freeze behaviour)
 window.orbState=()=>({motionSpeed:+motionSpeed.toFixed(3), frozen:motionSpeed<0.05,
   sinceZoom:+(performance.now()/1000-lastZoom).toFixed(1),
-  camDist:+camDist.toFixed(1), camTargetDist:+camTargetDist.toFixed(1), focusing});
+  camDist:+camDist.toFixed(1), camTargetDist:+camTargetDist.toFixed(1), focusing, fov:+camera.fov.toFixed(3)});
 window.orbHover=()=>({i:hoverIndex, labels:hoverSet?hoverSet.length:0, lines:!!(hoverLines&&hoverLines.visible)});
 window.nodeScreen=(i)=>{ const v=NODES[i]._pos.clone().applyMatrix4(root.matrixWorld).project(camera);
   return {x:(v.x*0.5+0.5)*innerWidth, y:(-v.y*0.5+0.5)*innerHeight, front:v.z<1}; };
