@@ -232,12 +232,17 @@ describe("createView.frame: the sphere's size and, in ambient mode, the camera d
 })
 
 describe("showAgentName: the orb's title names the agent it shows", () => {
-  it('writes the name into the title and the tab', () => {
+  it('writes the name into the on-page title (not the frame\'s document title, which no tab shows)', () => {
     const el = { textContent: 'BRAIN ORB' }
     const doc = { title: 'Brain Orb — The Self-Rendering Mind', getElementById: (id) => (id === 'orbName' ? el : null) }
     showAgentName(doc, 'research-bot')
     expect(el.textContent).toBe('RESEARCH-BOT')
-    expect(doc.title).toBe('research-bot — The Self-Rendering Mind')
+    expect(doc.title).toBe('Brain Orb — The Self-Rendering Mind')
+  })
+
+  it('a page without the title element is left as it is', () => {
+    const doc = { title: 'x', getElementById: () => null }
+    expect(() => showAgentName(doc, 'research-bot')).not.toThrow()
   })
 
   it('standalone (no agent): leaves the neutral title', () => {

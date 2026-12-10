@@ -74,11 +74,35 @@ describe('#5071 orb.js wires the camera through createView', () => {
   })
 })
 
+describe('#5071 orb.js keeps the panel positions through createPanels', () => {
+  it('builds them over the draggable panels and delegates save / restore / clamp to it', () => {
+    expect(orb).toMatch(/import \{ createPanels \} from '\.\/orb-panels\.js\?v=[\d-]+';/)
+    expect(orb).toContain('const panels=createPanels({win:window, ids:DRAGGABLE});')
+    expect(orb).toContain('function savePanels(){ panels.save(); }')
+    expect(orb).toContain('function restorePanels(){ panels.restore(); }')
+    expect(orb).toContain('function clampPanels(){ panels.clamp(); }')
+    // nothing else in orb.js writes the saved positions
+    expect(orb).not.toMatch(/setItem\('orbPanels'/)
+  })
+
+  it('a pinned panel (the phone\'s ambient button) cannot be dragged', () => {
+    const drag = block(orb, 'function makeDraggable(el)')
+    expect(drag).toContain('if(panels.pinned(el)) return;')
+    expect(drag.indexOf('if(panels.pinned(el)) return;')).toBeLessThan(drag.indexOf('el.style.left=r.left'))
+  })
+
+  it('clamps on load (inside restore) and on every resize', () => {
+    expect(block(orb, "addEventListener('resize',")).toContain('clampPanels();')
+    expect(orb).toMatch(/\nrestorePanels\(\);\n/)
+  })
+})
+
 describe('#5071 the cache tokens move together', () => {
   it('index.html, orb.js and ambient-mode.js carry one ?v= date', () => {
+    // index.html: 3 (styles.css, orb-trinity.css, orb.js); orb.js: 3 (ambient-mode, orb-view, orb-panels); ambient-mode.js: 1
     const tokens = [read('index.html'), orb, read('ambient-mode.js')]
       .flatMap((src) => [...src.matchAll(/\?v=([\d-]+)/g)].map((m) => m[1]))
-    expect(tokens.length).toBe(6)
+    expect(tokens.length).toBe(7)
     expect(new Set(tokens).size).toBe(1)
   })
 })

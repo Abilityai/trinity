@@ -42,8 +42,9 @@ export function fitFov(width, height, { baseFov = VIEW.baseFov, radius = VIEW.ra
  * One frame of the sphere's size. `base` eases toward the visual state's scale (hungry
  * contracts to 0.9) and the breath multiplies only the result. orb.js used to ease from
  * the previous frame's already-breathed scale, so each frame's breath was fed back in and
- * the "gentle breathing" (±0.9 %) compounded with the frame rate — to about 0.7–1.7 × at
- * 60 fps — and the sphere outgrew any margin fitFov leaves.
+ * the "gentle breathing" (±0.9 %) compounded with the frame rate — to 0.72–1.59 × at
+ * 60 fps (0.84–1.23 × at 30, 0.93–1.08 × at 12) — and the sphere outgrew any margin
+ * fitFov leaves.
  */
 export function sizeStep(base, target, breathe, dt) {
   const next = base + (target - base) * Math.min(1, dt * 1.4)
@@ -54,8 +55,11 @@ export function sizeStep(base, target, breathe, dt) {
  * The nearest camera distance at which the whole sphere still fits across the width with
  * the margin, for the fov the camera has. Ambient mode never goes nearer: its note focus
  * (distance 250) and a zoom kept from before the mode would otherwise push the sphere past
- * the edges of a narrow screen. On a wide screen this is nearer than either, so it binds
- * only after a deep manual zoom.
+ * the edges of a narrow screen. It is 330 (the resting distance) wherever fitFov had to
+ * widen the fov (canvases under 1.05 : 1, phones and portrait tablets included), so there
+ * the focus keeps the camera where it is. Between 1.05 : 1 and 1.48 : 1 (1024 × 768: 270,
+ * 1280 × 1024: 285) the focus stops at it. Wider than 1.48 : 1 (1440 × 900: 236,
+ * 1920 × 1080: 219) it is nearer than 250 and binds only after a deep manual zoom.
  */
 export function fitDistance(width, height, fov, { radius = VIEW.radius, margin = VIEW.margin } = {}) {
   if (!(width > 0 && height > 0)) return 0
@@ -87,10 +91,13 @@ export function createView({ camera, root, width, height }) {
   return { resize, frame }
 }
 
-/** The orb's title names the agent whose graph it shows (it read "CORNELIUS" for every agent). */
+/**
+ * The orb's on-page title names the agent whose graph it shows (it read "CORNELIUS" for
+ * every agent). Only the agent page names one, and there the orb runs in a frame, whose
+ * document title no browser tab shows, so the document title is left alone.
+ */
 export function showAgentName(doc, name) {
   if (!name) return
   const el = doc.getElementById('orbName')
   if (el) el.textContent = String(name).toUpperCase()
-  doc.title = `${name} — The Self-Rendering Mind`
 }

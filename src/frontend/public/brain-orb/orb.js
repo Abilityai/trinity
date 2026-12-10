@@ -13,6 +13,7 @@
 import * as THREE from './vendor/three.module.js';
 import { createAmbient } from './ambient-mode.js?v=2026-12-10';
 import { createView, showAgentName, VIEW } from './orb-view.js?v=2026-12-10';
+import { createPanels } from './orb-panels.js?v=2026-12-10';
 
 /* ============================ ambient mode — exit seam (trinity-enterprise#1302) ============================ */
 /* Registered FIRST, in the capture phase, so that the click / key / scroll that leaves
@@ -1910,6 +1911,7 @@ function makeDraggable(el){
   if(!el) return;
   el.style.cursor='move'; el.style.userSelect='none';
   el.addEventListener('pointerdown',e=>{
+    if(panels.pinned(el)) return;   // #5071: under 760 px the legend is the fixed ambient button
     if(e.button!==0 || (e.target.closest && e.target.closest(INTERACTIVE))) return;
     const r=el.getBoundingClientRect();
     el.style.left=r.left+'px'; el.style.top=r.top+'px';
@@ -1931,19 +1933,12 @@ function makeDraggable(el){
 // the on-demand popups (reading = converged conclusion, tensionBox) are floating widgets too
 const DRAGGABLE=['title','brief1','brief2','brief3','stateBox','legend','controls','lensPanel','scopePanel','inspector','voiceTile','reading','tensionBox','dock'];
 // every draggable panel persists its position (a panel only saves once it has actually been moved,
-// so un-dragged panels keep their CSS default placement)
-const PERSIST=DRAGGABLE;
-function savePanels(){ try{ const p={}; PERSIST.forEach(id=>{const el=document.getElementById(id);
-  if(el&&el.style.left) p[id]={l:el.style.left,t:el.style.top};}); localStorage.setItem('orbPanels',JSON.stringify(p)); }catch(e){} }
-function restorePanels(){ try{ const p=JSON.parse(localStorage.getItem('orbPanels')||'{}');
-  for(const id in p){ const el=document.getElementById(id); if(!el)continue;
-    el.style.left=p[id].l; el.style.top=p[id].t; el.style.right='auto'; el.style.bottom='auto'; el.style.transform='none'; }
-  clampPanels(); }catch(e){} }
-function clampPanels(){ DRAGGABLE.forEach(id=>{ const el=document.getElementById(id);
-  if(!el||!el.style.left||el.classList.contains('tile-hidden'))return; const r=el.getBoundingClientRect();
-  if(!r.width && !r.height) return;   // a hidden (display:none) panel reports a 0×0 rect at 0,0 — clamping here would pin it to the corner and WIPE the position restorePanels just set (breaks persistence for scope/lens/reading/tension/voice). It gets clamped when it's actually shown.
-  el.style.left=Math.max(4,Math.min(innerWidth-44,r.left))+'px';
-  el.style.top =Math.max(4,Math.min(innerHeight-30,r.top))+'px'; }); }
+// so un-dragged panels keep their CSS default placement); orb-panels.js keeps them on-screen,
+// and leaves the legend alone while it is the phone's ambient button (#5071)
+const panels=createPanels({win:window, ids:DRAGGABLE});
+function savePanels(){ panels.save(); }
+function restorePanels(){ panels.restore(); }
+function clampPanels(){ panels.clamp(); }
 DRAGGABLE.forEach(id=>makeDraggable(document.getElementById(id)));
 restorePanels();
 

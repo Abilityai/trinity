@@ -461,7 +461,7 @@ export function createAmbient(ctx) {
     document.body.classList.remove('ambient-on');
     hud.setAttribute('aria-hidden', 'true');
     ctx.restore(snap); snap = null;
-    if (opener && opener.isConnected) opener.focus({ preventScroll: true });
+    if (opener) opener.focus({ preventScroll: true });
   }
 
   return {

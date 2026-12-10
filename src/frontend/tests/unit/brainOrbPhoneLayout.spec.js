@@ -33,9 +33,12 @@ const HTML = readFileSync(`${ORB}/index.html`, 'utf8')
 // the order index.html links them in
 const SHEETS = ['styles.css', 'orb-trinity.css'].map((f) => postcss.parse(readFileSync(`${ORB}/${f}`, 'utf8')))
 
-function mediaMatches(params, width) {
+// `pointer` is the primary pointer the page is seen with: 'fine' (a mouse) or 'coarse' (touch)
+function mediaMatches(params, width, pointer = 'fine') {
   return params.split(/\band\b/).map((s) => s.trim()).filter(Boolean).every((p) => {
-    let m = p.match(/^\(\s*max-width\s*:\s*([\d.]+)px\s*\)$/)
+    let m = p.match(/^\(\s*pointer\s*:\s*(fine|coarse|none)\s*\)$/)
+    if (m) return pointer === m[1]
+    m = p.match(/^\(\s*max-width\s*:\s*([\d.]+)px\s*\)$/)
     if (m) return width <= +m[1]
     m = p.match(/^\(\s*min-width\s*:\s*([\d.]+)px\s*\)$/)
     if (m) return width >= +m[1]
@@ -75,7 +78,11 @@ const RULES = []
       if (n.type === 'atrule') { if (n.name === 'media') flatten(n.nodes, [...media, n.params]); continue }
       if (n.type !== 'rule') continue
       const decls = n.nodes.filter((d) => d.type === 'decl').map((d) => ({ prop: d.prop, value: d.value, important: !!d.important, order: ++order }))
-      for (const sel of n.selectors) if (!sel.includes('::')) RULES.push({ sel, sp: specificity(sel), media, decls })
+      // a rule for a pseudo-element (`x::after`) is kept apart: it styles that box, not `x`
+      for (const sel of n.selectors) {
+        const [base, pseudo = null] = sel.split('::')
+        RULES.push({ sel: base, pseudo: pseudo && '::' + pseudo, sp: specificity(base), media, decls })
+      }
     }
   }
   for (const sh of SHEETS) flatten(sh.nodes, [])
@@ -85,14 +92,16 @@ const RULES = []
  * The cascaded (specified) value of `prop` on `el` at viewport `width`, or null.
  * Inline styles (`style=""`, which the orb writes when a panel is dragged) beat every
  * normal rule and lose to an !important one. `states` lists user-action pseudo-classes
- * (e.g. ':focus-visible') to treat as matching.
+ * (e.g. ':focus-visible') to treat as matching; `pointer` is 'fine' or 'coarse'; `pseudo`
+ * ('::after') reads that pseudo-element's box instead of the element's own.
  */
-function cascaded(el, prop, width, { states = [] } = {}) {
+function cascaded(el, prop, width, { states = [], pointer = 'fine', pseudo = null } = {}) {
   let best = null
   const cmp = (x, y) => { for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] - y[i]; return 0 }
   const offer = (key, value) => { if (!best || cmp(key, best.key) > 0) best = { key, value } }
   for (const r of RULES) {
-    if (!r.media.every((m) => mediaMatches(m, width))) continue
+    if (r.pseudo !== pseudo) continue
+    if (!r.media.every((m) => mediaMatches(m, width, pointer))) continue
     let hit = false
     for (const d of r.decls) if (declValue(d, prop) !== undefined) { hit = true; break }
     if (!hit) continue
@@ -106,7 +115,7 @@ function cascaded(el, prop, width, { states = [] } = {}) {
       offer([d.important ? 1 : 0, 0, ...r.sp, d.order], v)
     }
   }
-  const inline = el.getAttribute('style')
+  const inline = !pseudo && el.getAttribute('style')
   if (inline) {
     postcss.parse(`x{${inline}}`).walkDecls((d) => {
       const v = declValue(d, prop); if (v !== undefined) offer([d.important ? 1 : 0, 1, 0, 0, 0, 0], v)
@@ -144,6 +153,19 @@ describe('#5071 the "ambient" control', () => {
     expect(b.textContent).toMatch(/ambient/i)
     expect(b.getAttribute('aria-keyshortcuts')).toBe('M')
     expect(document.querySelectorAll('#ambientBtn').length).toBe(1)
+  })
+
+  it('has a spoken name of its own; the key hint is not read into it', () => {
+    const b = document.getElementById('ambientBtn')
+    // aria-label wins over the contents, so the name is not the run-together "ambientM"
+    expect(b.getAttribute('aria-label')).toBe('Ambient mode')
+    const hint = b.querySelector('.k')
+    expect(hint.textContent).toBe('M')
+    expect(hint.getAttribute('aria-hidden')).toBe('true')
+    // the name contains the words a sighted user reads on it (speech control: "click ambient")
+    const visible = [...b.childNodes].filter((n) => !(n.nodeType === 1 && n.getAttribute('aria-hidden') === 'true')).map((n) => n.textContent).join('').trim()
+    expect(visible).toBe('ambient')
+    expect(b.getAttribute('aria-label').toLowerCase()).toContain(visible)
   })
 
   it.each([[390], [760]])('is shown at %s px and is a 44 px touch target with its own visible edge', (w) => {
@@ -217,6 +239,28 @@ describe('#5071 the "ambient" control', () => {
     expect(focus(1440)('#ambientBtn', 'border-radius')).toBe('4px')
     expect(focus(390)('#ambientBtn', 'border-radius')).toBe(at(390)('#ambientBtn', 'border-radius'))
     expect(at(390)('#ambientBtn', 'border-radius')).toBe('var(--r-pill)')
+  })
+
+  it.each([[761], [1024]])('on a touch screen at %s px (legend shown) its row is still a 44 px tap target, without moving anything', (w) => {
+    const touch = at(w, { pointer: 'coarse' })
+    const hit = at(w, { pointer: 'coarse', pseudo: '::after' })
+    expect(touch('#ambientBtn', 'position')).toBe('relative')
+    expect(hit('#ambientBtn', 'content')).toBe('""')
+    expect(hit('#ambientBtn', 'position')).toBe('absolute')     // out of flow: the legend's rows stay where they are
+    expect(px(hit('#ambientBtn', 'height'))).toBeGreaterThanOrEqual(44)
+    expect(hit('#ambientBtn', 'left')).toBe('0')
+    expect(hit('#ambientBtn', 'right')).toBe('0')               // as wide as the row (97 px)
+    expect(hit('#ambientBtn', 'top')).toBe('50%')
+    expect(hit('#ambientBtn', 'transform')).toBe('translateY(-50%)')   // centred on the row
+    // the row itself is drawn as before
+    expect(touch('#ambientBtn', 'min-height')).toBe(null)
+    expect(touch('#ambientBtn', 'display')).toBe('block')
+  })
+
+  it('with a mouse, and on a phone (where the button is 44 px already), there is no extra tap area', () => {
+    for (const w of [761, 1440]) expect(at(w, { pseudo: '::after' })('#ambientBtn', 'content')).toBe(null)
+    expect(at(390, { pointer: 'coarse', pseudo: '::after' })('#ambientBtn', 'content')).toBe(null)
+    expect(at(1440)('#ambientBtn', 'position')).toBe(null)
   })
 
   it('goes away with every other control while ambient mode is on', () => {
@@ -345,9 +389,11 @@ describe('#5071 the orb\'s title is not a fixed agent\'s name', () => {
     expect(document.querySelectorAll('#title h1').length).toBe(1)
     expect(document.title + h1.textContent).not.toMatch(/cornelius/i)
   })
-  it('once the host names the agent, the title and the tab carry its name', () => {
+  it('once the host names the agent, the on-page title carries its name', () => {
     showAgentName(document, 'research-bot')
     expect(document.querySelector('#title h1').textContent).toBe('◇ RESEARCH-BOT')
-    expect(document.title).toBe('research-bot — The Self-Rendering Mind')
+    // the orb runs in a frame on the agent page: a frame's document title never reaches the
+    // browser tab, so it is left alone
+    expect(document.title).toBe('Brain Orb — The Self-Rendering Mind')
   })
 })
