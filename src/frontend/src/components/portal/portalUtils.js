@@ -32,8 +32,9 @@ const graphemeSegmenter =
   typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null
 function characters(word) {
   if (graphemeSegmenter) return Array.from(graphemeSegmenter.segment(word), (s) => s.segment)
-  // Without Intl.Segmenter: a character and the combining marks that follow it.
-  return word.match(/\P{M}\p{M}*|\p{M}+/gu) || []
+  // Without Intl.Segmenter, an approximation: a character and the combining
+  // marks and joiners that follow it.
+  return word.match(/[^\p{M}\u200C\u200D][\p{M}\u200C\u200D]*/gu) || []
 }
 // An initial stays one character: "ß" upper-cases to "SS", so it is kept as typed.
 function upperInitial(ch) {
@@ -46,8 +47,10 @@ function upperInitial(ch) {
 // marks in any alphabet, not only A-Z and 0-9.
 export function initials(name) {
   // A mark with no letter before it belongs to nothing: it never starts a word.
-  const words = String(name || '').normalize('NFC').split(/[^\p{L}\p{N}\p{M}]+/u)
-    .map((w) => w.replace(/^\p{M}+/u, '')).filter(Boolean)
+  // The two joiners (U+200C, U+200D) sit inside a word in several scripts, so
+  // they do not end one.
+  const words = String(name || '').normalize('NFC').split(/[^\p{L}\p{N}\p{M}\u200C\u200D]+/u)
+    .map((w) => w.replace(/^[\p{M}\u200C\u200D]+/u, '')).filter(Boolean)
   const first = characters(words[0] || '')
   const second = words[1] ? characters(words[1])[0] : first[1]
   return [first[0], second].filter(Boolean).map(upperInitial).join('') || '?'

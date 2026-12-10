@@ -51,6 +51,8 @@ describe('initials() reads letters and digits of every script (#5068)', () => {
     expect(initials('\u0301 Zeta Desk')).toBe('ZD')
     expect(initials('\u0301Zeta Desk')).toBe('ZD')
     expect(initials('Zeta \u0301Desk')).toBe('ZD')
+    expect(initials('\u0301\u0302Zeta \u0301\u0302\u0303Desk')).toBe('ZD')
+    expect(initials('\u200DZeta \u200C\u0301Desk')).toBe('ZD')
   })
 
   it('treats an accent typed as a separate combining mark as part of its letter', () => {
@@ -61,6 +63,21 @@ describe('initials() reads letters and digits of every script (#5068)', () => {
     // the same for the second word's initial
     expect(initials('घर किताब')).toBe('घकि')
     expect(initials('Zola E\u0301mile')).toBe('ZÉ')
+  })
+
+  it('does not break a word at a joiner inside it', () => {
+    // "क्" + ZERO WIDTH JOINER + "ष" is one word; the second initial is the second word's.
+    const out = initials('क्\u200Dष घर')
+    expect(out.startsWith('क्\u200D')).toBe(true)
+    expect(out.endsWith('घ')).toBe(true)
+    // Persian uses ZERO WIDTH NON-JOINER inside a word.
+    expect(initials('می\u200Cخواهم کتاب')).toBe('مک')
+  })
+
+  it('takes a whole character where that is more than a letter and its marks', () => {
+    // Thai "กำ" ends in a spacing vowel sign; half-width "ｶﾞ" ends in a sound mark.
+    expect(initials('กำพล ใจดี')).toBe('กำใ')
+    expect(initials('ｶﾞｸ ﾃﾞｽｸ')).toBe('ｶﾞﾃﾞ')
   })
 
   it('takes whole characters, never half of a surrogate pair', () => {
@@ -118,6 +135,10 @@ describe('initials() without Intl.Segmenter (#5068)', () => {
     ['\u{20000} \u{20001}', '\u{20000}\u{20001}'],
     ['ßeta ßand', 'ßß'],
     ['Zeta Desk', 'ZD'],
+    ['\u0301\u0302Zeta Desk', 'ZD'],
+    ['می\u200Cخواهم کتاب', 'مک'],
+    ['Ελληνικό Γραφείο', 'ΕΓ'],
+    ['日本語デスク', '日本'],
     ['', '?'],
   ]
 
@@ -131,6 +152,13 @@ describe('initials() without Intl.Segmenter (#5068)', () => {
     vi.stubGlobal('Intl', undefined)
     const fn = await load()
     for (const [label, want] of cases) expect(fn(label), label).toBe(want)
+  })
+
+  it('falls back to a letter and its marks where only the Segmenter knows better', async () => {
+    vi.stubGlobal('Intl', { ...Intl, Segmenter: undefined })
+    const fn = await load()
+    expect(fn('กำพล ใจดี')).toBe('กใ')
+    expect(fn('ｶﾞｸ ﾃﾞｽｸ')).toBe('ｶﾃ')
   })
 
   it('and with the Segmenter, for the same labels', async () => {
