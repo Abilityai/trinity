@@ -760,3 +760,93 @@ describe('#5090 — the project page keeps every gate and look it had', () => {
     expect(document.querySelector('[data-testid="project-edit"]')).not.toBeNull()
   })
 })
+
+// ---- focus when the row re-fits around it ------------------------------------------
+describe('#5090 — focus when a re-fit moves the control that holds it', () => {
+  it('focus outside the row stays where it is when the trigger goes', async () => {
+    geo.row = 360
+    await page(SETS[6][0])
+    const input = document.createElement('input')
+    document.body.appendChild(input)
+    input.focus()
+    geo.row = 960
+    await resize()
+    expect(trigger()).toBeNull()
+    expect(document.activeElement).toBe(input)
+  })
+
+  it('a focused trigger that is still needed keeps focus when the row narrows further', async () => {
+    geo.row = 576
+    await page(SETS[7][0])
+    trigger().focus()
+    geo.row = 360
+    await resize()
+    expect(trigger().textContent.trim()).toBe('5 more')
+    expect(document.activeElement).toBe(trigger())
+  })
+
+  it('focus on an item in the open menu stays there when the row narrows and the trigger is still needed', async () => {
+    geo.row = 576
+    await page(SETS[6][0])
+    await openMenu()
+    const item = menu().querySelector('[data-testid="project-members-open"]')
+    item.focus()
+    geo.row = 360
+    await resize()
+    expect(trigger().textContent.trim()).toBe('4 more')
+    expect(document.activeElement).toBe(item)
+  })
+
+  it('focus on an item in the open menu goes to the row\'s last control when everything comes to fit', async () => {
+    geo.row = 360
+    await page(SETS[6][0])
+    await openMenu()
+    menu().querySelector('[data-testid="project-edit"]').focus()
+    geo.row = 960
+    await resize()
+    expect(menu()).toBeNull()
+    expect(document.activeElement?.dataset?.testid).toBe('project-archive')
+  })
+
+  it('focus on the Mode select in the open menu goes to the row\'s last control when everything comes to fit', async () => {
+    geo.row = 300
+    await page(SETS[6][0])
+    await openMenu()
+    menu().querySelector('select').focus()
+    expect(document.activeElement.tagName).toBe('SELECT')
+    geo.row = 960
+    await resize()
+    expect(menu()).toBeNull()
+    expect(document.activeElement?.dataset?.testid).toBe('project-archive')
+  })
+
+  it('a focused Mode select that moves into the menu hands focus to the trigger now in front of it', async () => {
+    geo.row = 576
+    await page(SETS[6][0])
+    row().querySelector('select').focus()
+    geo.row = 300
+    await resize()
+    expect(row().querySelector(':scope > div > select, :scope > div select')).toBeNull()
+    expect(document.activeElement).toBe(trigger())
+  })
+
+  it('a focused button that moves into the menu hands focus to the trigger', async () => {
+    geo.row = 960
+    await page(SETS[6][0])
+    row().querySelector('[data-testid="project-edit"]').focus()
+    geo.row = 360
+    await resize()
+    expect(row().querySelector(':scope > [data-testid="project-edit"]')).toBeNull()
+    expect(document.activeElement).toBe(trigger())
+  })
+
+  it('a focused button that stays in the row keeps focus when the row narrows', async () => {
+    geo.row = 960
+    await page(SETS[6][0])
+    const start = row().querySelector('[data-testid="project-start"]')
+    start.focus()
+    geo.row = 360
+    await resize()
+    expect(document.activeElement).toBe(start)
+  })
+})

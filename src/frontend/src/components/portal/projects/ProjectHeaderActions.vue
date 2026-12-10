@@ -47,7 +47,7 @@
     :class="actions.length ? 'sm:h-11' : ''"
   >
     <template v-for="a in shownActions" :key="a.id">
-      <div v-if="a.slot" :data-action-slot="a.id" :data-action-pinned="a.pinned ? '' : undefined">
+      <div v-if="a.slot" :data-action-slot="a.id" :data-action-id="a.id" :data-action-pinned="a.pinned ? '' : undefined">
         <slot :name="a.id" />
       </div>
       <BaseButton
@@ -56,6 +56,7 @@
         :loading="a.loading"
         :loading-label="a.loadingLabel"
         :data-testid="a.testid"
+        :data-action-id="a.id"
         :data-action-pinned="a.pinned ? '' : undefined"
         @click="a.run"
       >{{ a.label }}</BaseButton>
@@ -243,12 +244,17 @@ function trigger() {
   return rowEl.value?.querySelector('[data-testid="project-actions-more"]')
 }
 
-// When the trigger goes away while it has focus (everything fits again, or an
-// action chosen from the menu, such as Archive, left a set that fits), that
-// focus would fall to the page. It moves to the row's last control instead,
-// which is where the trigger was. A dialog opened from the menu hands focus
-// back to the trigger when it closes, before the server has answered, so this
-// covers that flow too.
+// A re-fit can remove the control that holds focus; focus would then fall to
+// the page. Checked before the DOM changes (flush: 'pre'), while the old
+// controls are still there:
+//   - focus on the trigger or inside the open menu, and the trigger goes
+//     (everything fits again, or Archive chosen from the menu left a set that
+//     fits): focus moves to the row's last control, where the trigger was. A
+//     dialog opened from the menu hands focus back to the trigger when it
+//     closes, before the server has answered, so that flow is covered too;
+//   - focus on a row control that moves into the menu (the row narrowed):
+//     focus moves to the trigger, which now stands in front of it.
+// Focus anywhere else is left alone.
 function focusLastControl() {
   const row = rowEl.value
   if (!row) return
@@ -257,9 +263,12 @@ function focusLastControl() {
     .flatMap((el) => (el.matches('button, select') ? [el] : [...el.querySelectorAll('button, select')]))
   controls[controls.length - 1]?.focus()
 }
-watch(() => hiddenActions.value.length > 0, (has) => {
-  const t = trigger()
-  if (!has && t && document.activeElement === t) nextTick(focusLastControl)
+watch(hiddenIds, (hidden) => {
+  const a = document.activeElement
+  const onTriggerOrMenu = a === trigger() || menuEl.value?.contains(a)
+  if (onTriggerOrMenu && !hidden.size) nextTick(focusLastControl)
+  const item = [...rowEl.value.children].find((el) => el.contains(a))
+  if (hidden.has(item?.dataset.actionId)) nextTick(() => trigger()?.focus())
 }, { flush: 'pre' })
 
 function openMenu() {
