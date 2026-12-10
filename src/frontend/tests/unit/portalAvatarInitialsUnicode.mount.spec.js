@@ -154,6 +154,15 @@ describe('initials() reads letters and digits of every script (#5068)', () => {
     expect(initials('ŉ ŉ')).toBe('ŉŉ')
   })
 
+  it('keeps a Georgian letter as typed rather than as a Mtavruli capital', () => {
+    // toUpperCase() maps Mkhedruli (U+10D0-U+10FF) to Mtavruli (U+1C90-U+1CBF),
+    // a form Georgian keeps for all-caps titles, not for a word's first letter.
+    expect(initials('ქართული მაგიდა')).toBe('ქმ')
+    expect(initials('საქართველო')).toBe('სა')
+    // a Latin letter next to it is still upper-cased
+    expect(initials('ქართული desk')).toBe('ქD')
+  })
+
   it('never returns more than two characters', () => {
     // "ß" upper-cases to "SS"; an initial stays one character.
     for (const label of ['ßeta ßand', 'ŉ ŉ', 'ǆ ǆ', 'Привіт Світ', 'Zeta Desk']) {
@@ -207,6 +216,7 @@ describe('initials() without Intl.Segmenter (#5068)', () => {
     ['می\u200Cخواهم کتاب', 'مک'],
     ['Ελληνικό Γραφείο', 'ΕΓ'],
     ['日本語デスク', '日本'],
+    ['ქართული მაგიდა', 'ქმ'],
     ['', '?'],
   ]
 

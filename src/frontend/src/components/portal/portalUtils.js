@@ -37,7 +37,10 @@ function characters(word) {
   return word.match(/[^\p{M}\u200C\u200D]\p{M}*/gu) || []
 }
 // An initial stays one character: "ß" upper-cases to "SS", so it is kept as typed.
+// A Georgian letter is kept as typed too: its upper case is Mtavruli, the
+// all-caps title form, not how a word starts.
 function upperInitial(ch) {
+  if (/\p{Script=Georgian}/u.test(ch)) return ch
   const up = ch.toUpperCase()
   return characters(up).length === 1 ? up : ch
 }
