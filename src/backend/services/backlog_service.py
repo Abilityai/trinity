@@ -99,6 +99,7 @@ class BacklogService:
         schedule_context: Optional[dict] = None,
         attempt: Optional[int] = None,
         images: Optional[list] = None,
+        expected_form: Optional[str] = None,
     ) -> bool:
         """Persist an async task request as a QUEUED backlog item.
 
@@ -154,6 +155,8 @@ class BacklogService:
             "schedule_context": schedule_context,
             "attempt": attempt,
             "images": images or None,
+            # #1512: an approved gated run's frozen form (absent: none stated).
+            "expected_form": expected_form,
         }
         queued_at = utc_now_iso()
         # #2843: a pilot's worker claims these, so tag the conversation a turn
@@ -362,6 +365,7 @@ class BacklogService:
                 subscription_id=metadata.get("subscription_id"),
                 is_self_task=metadata.get("is_self_task") or False,
                 self_task_activity_id=metadata.get("self_task_activity_id"),
+                expected_form=metadata.get("expected_form"),
             )
         )
 

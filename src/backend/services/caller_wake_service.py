@@ -224,6 +224,7 @@ RESERVED_TRIGGERS = frozenset({
     "operator_response",  # operator_resume_service.TRIGGERED_BY
     "operator_ending",    # operator_resume_service.TRIGGERED_BY_ENDING
     "project_steward",    # trinity-enterprise#1236: the platform's project steward wake
+    "run_step",           # trinity-enterprise#1550: a declared run's step (dispatched wake: false)
 })
 
 # #4733: one wake per caller at a time. A claim with no live wake row behind it

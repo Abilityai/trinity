@@ -675,3 +675,12 @@ describe("#919 client _fetch shared by JSON + text paths", () => {
     );
   });
 });
+
+describe("the two agent-owned read tools say they are agent-owned (abilityai/trinity-enterprise#1550, T1)", () => {
+  it("each description opens with the clarifying line", () => {
+    const { tools } = makeTools({});
+    for (const tool of [tools.listAgentPipelines, tools.getAgentPipelineState]) {
+      assert.match(String(tool.description), /^Agent-owned: this reads a pipeline the agent runs itself; it does not list or read pipelines declared on the platform/);
+    }
+  });
+});

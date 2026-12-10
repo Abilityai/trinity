@@ -34,6 +34,7 @@ reach it only as positional parameters.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import posixpath
@@ -246,6 +247,13 @@ async def _contained_path(container: str, folder: str, decl: str) -> Tuple[str, 
     return real_path, sha
 
 
+# Why the last `resolve` in this task answered None without reading a
+# declaration: "stopped" (the container was not running or is gone) or
+# "absent" (no SKILL.md in the playbook folder). `dispatch` reads it to tell
+# "cannot tell the form" from "the model form" when its caller states one.
+_UNREAD: contextvars.ContextVar = contextvars.ContextVar("script_playbook_unread", default=None)
+
+
 async def resolve(agent_name: str, message: str) -> Optional[ScriptCall]:
     """The script playbook ``message`` calls on ``agent_name``, or None.
 
@@ -262,11 +270,13 @@ async def resolve(agent_name: str, message: str) -> Optional[ScriptCall]:
     # asked) is not proof of a stop: the read is tried and its failure named.
     state = await asyncio.to_thread(docker_service.agent_container_state, agent_name)
     if state in ("stopped", "missing"):
+        _UNREAD.set("stopped")
         return None
     container = f"agent-{agent_name}"
     folder = f"{SKILLS_ROOT}/{name}"
     skill_md = await _read_skill_md(container, folder)
     if skill_md is None:
+        _UNREAD.set("absent")
         return None
     found = _declaration(skill_md)
     if found is None:
@@ -839,13 +849,31 @@ def _read_loop(api, exec_id, chunks, out, err, scrub, started, cap) -> RunOutput
             out.add(o)
         if e:
             err.add(e)
-    info = api.exec_inspect(exec_id)
-    code = None if info.get("Running") else info.get("ExitCode")
+    # Held open: the exec may well still be running — one read, no wait.
+    code = _settled_exit_code(api, exec_id, 0 if held_open else _EXIT_SETTLE_S)
     elapsed = time.monotonic() - started
     timed_out = (code in (_EXIT_TIMEOUT, _EXIT_KILLED) and elapsed >= cap) or (
         held_open and code is None)
     return RunOutput(code, out.text(scrub), err.text(scrub), out.cut, err.cut, timed_out,
                      held_open)
+
+
+# A daemon can answer an inspect with `Running: true, ExitCode: null` for a
+# moment after the exec's stream closed: the code is read again for a short,
+# bounded while before it is taken as unknown (`None` — never a success).
+_EXIT_SETTLE_S = 2.0
+_EXIT_SETTLE_POLL_S = 0.05
+
+
+def _settled_exit_code(api, exec_id, wait_s: float) -> Optional[int]:
+    deadline = time.monotonic() + wait_s
+    while True:
+        info = api.exec_inspect(exec_id)
+        if not info.get("Running") and info.get("ExitCode") is not None:
+            return info.get("ExitCode")
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(_EXIT_SETTLE_POLL_S)
 
 
 def _exec_owned(container_name: str, argv: list, env: dict, cap: int,
@@ -887,6 +915,9 @@ def _terminal_text(o: RunOutput, cap: int) -> tuple:
     if o.timed_out:
         head = f"script timed out after {cap}s"
         code = TaskExecutionErrorCode.TIMEOUT
+    elif o.exit_code is None:
+        head = "script ended with no exit code"
+        code = TaskExecutionErrorCode.AGENT_ERROR
     else:
         head = f"script exited {o.exit_code}"
         code = TaskExecutionErrorCode.AGENT_ERROR
@@ -1321,7 +1352,8 @@ def schedule_env_from(schedule_context: Optional[dict]) -> Optional[dict]:
 
 
 async def dispatch(agent_name: str, message, *, execution_id: Optional[str],
-                   current_user=None, start_activity=None, **run_kwargs):
+                   current_user=None, start_activity=None, expected_form: Optional[str] = None,
+                   **run_kwargs):
     """The seams' one call (#1512, checkpoint F): None when ``message`` is not
     a script call — the caller continues on its model path, untouched — else
     the run's terminal result. A resolver refusal ends the row through
@@ -1333,19 +1365,45 @@ async def dispatch(agent_name: str, message, *, execution_id: Optional[str],
     terminal writer); without it ``run_kwargs["activity_id"]`` is used.
     ``max_parallel`` may likewise be a zero-argument callable, read (off the
     loop) only once the call resolved: a message that is not a script call
-    reaches admission with no extra read and no thread hop."""
+    reaches admission with no extra read and no thread hop.
+
+    ``expected_form``: the form the caller built ``message`` for, ``"script"``
+    or ``"model"``. None (every caller that does not say) is today's
+    behaviour. When given and the call resolves to the other form, the row
+    ends ``script_form_mismatch`` through `fail_refused` before the script or
+    the model turn starts. When given and the form cannot be read (the
+    container is stopped or gone; for ``"script"``, the playbook's SKILL.md is
+    gone too), the row ends ``script_form_unreadable`` and nothing runs: that
+    is "cannot tell", never the other form. Any other value is refused
+    ``script_form_mismatch`` before anything is read or run."""
+    def mismatch(name: str, refusal: Optional[ScriptPlaybookRefusal] = None):
+        return fail_refused(agent_name, name, refusal or ScriptPlaybookRefusal(
+            "script_form_mismatch", f"expected {expected_form}"), execution_id=execution_id,
+            activity_id=run_kwargs.get("activity_id"))
+    if expected_form not in (None, "script", "model"):
+        return await fail_refused(agent_name, "", ScriptPlaybookRefusal(
+            "script_form_mismatch", "expected_form must be script or model"), execution_id=execution_id,
+            activity_id=run_kwargs.get("activity_id"))
     if not isinstance(message, str):
-        return None
+        return await mismatch("") if expected_form == "script" else None
     parsed = parse_call(message)
     if parsed is None:
-        return None
+        return await mismatch("") if expected_form == "script" else None
+    _UNREAD.set(None)
     try:
         call = await resolve(agent_name, message)
     except ScriptPlaybookRefusal as refusal:
         return await fail_refused(agent_name, parsed[0], refusal, execution_id=execution_id,
                                   activity_id=run_kwargs.get("activity_id"))
+    if call is None and expected_form is not None:
+        unread = _UNREAD.get()
+        if unread == "stopped" or (unread == "absent" and expected_form == "script"):
+            return await mismatch(parsed[0], ScriptPlaybookRefusal(
+                "script_form_unreadable", f"expected {expected_form}, the form could not be read"))
     if call is None:
-        return None
+        return await mismatch(parsed[0]) if expected_form == "script" else None
+    if expected_form == "model":
+        return await mismatch(call.name)
     if not execution_id:
         return await fail_refused(agent_name, call.name, ScriptPlaybookRefusal(
             "script_run_unavailable", "no execution row"), execution_id=None,
@@ -1376,7 +1434,7 @@ REFUSAL_REASONS = frozenset({
     "skill_not_granted", "script_gate_unreadable", "script_gate_refused",
     "script_no_shell", "script_refused_read_only", "script_refused_tool_profile",
     "script_capacity", "script_run_unavailable", "script_audit_unavailable",
-    "script_changed",
+    "script_changed", "script_form_mismatch", "script_form_unreadable",
 })
 
 _AUDIT_SOURCE = "script_playbook"

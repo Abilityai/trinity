@@ -1041,7 +1041,10 @@ schedules:
   owns all of that via existing primitives (schedules CRUD, events,
   operator queue, pre-check hook, `dashboard.yaml`). Trinity's only
   contribution is making the agent's pipeline state uniformly
-  discoverable.
+  discoverable. This binds the open-source core and agent-owned
+  pipelines: the core runs no central engine. An edition module may add
+  declared, platform-run pipelines through the documented provider slots
+  (CLAUDE.md rule 8); it never reads or drives an agent-owned pipeline.
 - **File convention** (the canonical contract):
   - `~/.trinity/pipelines/<pipeline_id>.yaml` — pipeline definition
     (DAG, stages, transitions, preconditions, retry/escalation policy)

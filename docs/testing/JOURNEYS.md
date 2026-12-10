@@ -37,8 +37,9 @@ coverage debt is queryable rather than rediscovered.
 | **J24** | My fresh install does not serve MCP to clients outside the machine until I turn it on, and a refused client is told why. | operator | local | journey-smoke | yes | `tests/journeys/test_j24_external_mcp_access_journey.py` | — | abilityai/trinity-enterprise#1101 |
 | **J25** | My company brain is introduced after my first result, set up when I say yes, and the first document I give it comes back as notes I can ask about. | user | local | live-stack | **no** | `tests/journeys/test_j25_company_brain_first_document_journey.py` | — | abilityai/trinity-enterprise#1409 |
 | **J26** | I make my instance private in a few clicks: after I install Tailscale and accept one invitation, it answers only to my devices, and I can reopen it from Settings. | user | local | live-stack | **no** | `tests/journeys/test_j26_private_access_self_serve_journey.py` | — | abilityai/trinity-enterprise#1420 |
+| **J27** | I declare the steps of a piece of work across my agents once, each agent's owner approves their step, and every run I start goes step by step on the version it started on, with a record of who did what that I can read. | user | local | live-stack | **no** | `tests/journeys/test_j27_declared_pipeline_run_journey.py` | — | abilityai/trinity-enterprise#1550 |
 
-**1 of 26 journeys built.** Green/red is NOT recorded here — regenerate with `--junit <dir>` against CI artifacts for a coverage figure.
+**1 of 27 journeys built.** Green/red is NOT recorded here — regenerate with `--junit <dir>` against CI artifacts for a coverage figure.
 
 _Harnesses not present in `tests/registry.json`: J20, J21, J22, J23, J25, J26._
 
