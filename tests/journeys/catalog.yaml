@@ -484,8 +484,14 @@ journeys:
     # scope; none of that is a real run whose stations are real playbook calls
     # on real agents, recorded and read back. Needs a live stack with the
     # edition module mounted and two agents carrying a playbook each.
+    # Extended by abilityai/trinity-enterprise#1552: a step that fails stops
+    # only its run and reaches the stop owner as one Inbox item, who retries it
+    # (same inputs), overrides a failed check with a reason, or cancels; a pause
+    # lets a running step finish unless told to end it now. Module tests prove
+    # each act on file SQLite and PostgreSQL; the real path is still this
+    # journey's to walk.
     issue: "abilityai/trinity-enterprise#1550"
-    promise: "I declare the steps of a piece of work across my agents once, each agent's owner approves their step, and every run I start goes step by step on the version it started on, with a record of who did what that I can read."
+    promise: "I declare the steps of a piece of work across my agents once, each agent's owner approves their step, and every run I start goes step by step on the version it started on, with a record of who did what that I can read; when a step fails, only that run stops and the person named for it can retry, accept or cancel it."
     actor: user
     lanes: [local]
     tier: live-stack
