@@ -645,6 +645,36 @@ describe('#5090 — ProjectHeaderActions on its own', () => {
     }
   })
 
+  it('a person with no actions gets no fixed-height row; one action is enough for it', async () => {
+    bare([])
+    await flushPromises()
+    expect(row().className.split(/\s+/)).not.toContain('sm:h-11')
+    document.body.innerHTML = ''
+    bare([act('x', 'Members & access')])
+    await flushPromises()
+    expect(row().className.split(/\s+/)).toContain('sm:h-11')
+  })
+
+  it('unmounting with the menu open removes its outside-press listener', async () => {
+    geo.row = 120
+    const add = vi.spyOn(document, 'addEventListener')
+    const remove = vi.spyOn(document, 'removeEventListener')
+    try {
+      const w = bare([act('a', 'Mark done'), act('b', 'Members & access'), act('c', 'Archive')])
+      await flushPromises()
+      await openMenu()
+      expect(menu()).not.toBeNull()
+      const handler = add.mock.calls.find(([type]) => type === 'pointerdown')?.[1]
+      expect(handler).toBeTypeOf('function')
+      remove.mockClear()
+      w.unmount()
+      expect(remove.mock.calls.some(([type, fn]) => type === 'pointerdown' && fn === handler)).toBe(true)
+    } finally {
+      add.mockRestore()
+      remove.mockRestore()
+    }
+  })
+
   it('re-fits when a pinned action starts its spinner and its label grows', async () => {
     geo.row = 340
     const actions = reactive([
