@@ -9779,6 +9779,16 @@
       "description": "A hosted upgrade waits up to 90 s for the web container's PROXY-protocol listener before re-rendering Caddy: provision_wait_for_proxy_listener run with probe, sleep and date stubbed (retry count, 90 s default), and the real start.sh --hosted run (ent#873 harness) with the listener published from the 10th check ends on the protected listener in one run; never published falls back to 8081 with the warning after the full wait."
     },
     {
+      "file": "unit/test_5150_caddy_target_retry.py",
+      "feature": "#5150",
+      "added": "2026-12-10",
+      "categories": [
+        "unit",
+        "deploy"
+      ],
+      "description": "A fresh install does not stay on the plain listener after one failed probe: probe-proxy-listener.sh sends the PROXY v2 header and request as one write (100 runs against a listener that, like nginx, needs the whole header in its first read); provision_caddy_target asks a published listener up to three times and an unpublished one once; the real start.sh --hosted run (ent#873 harness) with the probe failing on its second call ends on the protected listener, and with no 8082 port mapping renders 8081 without probing."
+    },
+    {
       "file": "unit/test_ent1258_suspended_workspace_door.py",
       "feature": "trinity-enterprise#1258",
       "added": "2026-11-13",
