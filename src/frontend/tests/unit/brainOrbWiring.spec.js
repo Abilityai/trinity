@@ -31,8 +31,15 @@ function block(src, head) {
 }
 
 describe('#5071 orb.js wires the camera through createView', () => {
-  it('creates the view over the real camera and root, sized to the window', () => {
+  it('still parses (a duplicated or half-removed declaration would stop the whole page)', () => {
+    const body = orb.replace(/^import .*;$/gm, '')
+    expect(() => new Function(body)).not.toThrow()
+  })
+
+  it('creates the camera at the base fov and resting distance, then the view over it and the root, sized to the window', () => {
     expect(orb).toMatch(/import \{[^}]*\bcreateView\b[^}]*\} from '\.\/orb-view\.js\?v=[\d-]+';/)
+    expect(orb).toContain('const camera = new THREE.PerspectiveCamera(VIEW.baseFov, innerWidth/innerHeight, 1, 4000);')
+    expect(orb).toContain('let camDist = VIEW.distance, camTargetDist = VIEW.distance;')
     expect(orb).toContain('const view = createView({camera, root, width:innerWidth, height:innerHeight});')
   })
 
@@ -47,6 +54,7 @@ describe('#5071 orb.js wires the camera through createView', () => {
 
   it('nothing else sets the camera fov or the sphere scale', () => {
     expect(orb).not.toMatch(/camera\.fov\s*=[^=]/)
+    expect(orb).not.toMatch(/camera\.aspect\s*=[^=]/)
     expect(orb).not.toMatch(/root\.scale\.set/)
   })
 
@@ -54,12 +62,15 @@ describe('#5071 orb.js wires the camera through createView', () => {
     expect(block(orb, 'window.orbState=()=>(')).toContain('fov:+camera.fov.toFixed(3)')
   })
 
-  it('names the agent in the title once the host says which agent it is', () => {
+  it('names the agent in the title once the host says which agent it is, and the dock chip says "title"', () => {
     expect(block(orb, 'async function loadData()')).toContain('showAgentName(document, ctx.agentName);')
+    expect(orb).toContain("const TILES=[['title','title'],")
+    expect(orb).not.toMatch(/cornelius'/i)
   })
 
   it('enters ambient mode from the button with the button as the opener (focus returns to it)', () => {
     expect(block(orb, 'function initAmbient()')).toContain("b.addEventListener('click',()=>AMBIENT.enter(b))")
+    expect(block(orb, 'function initAmbient()')).not.toContain('AMBIENT.enter())')
   })
 })
 

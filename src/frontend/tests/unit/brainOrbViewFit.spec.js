@@ -175,6 +175,17 @@ describe("createView.frame: the sphere's size and, in ambient mode, the camera d
     expect(root.scale.v).toBeCloseTo(1.008, 12)
   })
 
+  it('a state that contracts the orb (hungry, 0.9) eases the root there, frame by frame', () => {
+    const { camera, root } = fakes()
+    const view = createView({ camera, root, width: 1440, height: 900 })
+    view.frame(1 / 60, { target: 0.9, distance: 330 })
+    const first = root.scale.v
+    expect(first).toBeLessThan(1)
+    expect(first).toBeGreaterThan(0.9)
+    for (let i = 0; i < 600; i++) view.frame(1 / 60, { target: 0.9, distance: 330 })
+    expect(root.scale.v).toBeCloseTo(0.9, 6)
+  })
+
   it('outside ambient mode the distance is left alone, zoomed or not', () => {
     const { camera, root } = fakes()
     const view = createView({ camera, root, width: 382, height: 795 })

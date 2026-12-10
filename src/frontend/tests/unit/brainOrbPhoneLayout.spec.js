@@ -23,9 +23,10 @@
  */
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import postcss from 'postcss'
 import selectorParser from 'postcss-selector-parser'
+import { showAgentName } from '../../public/brain-orb/orb-view.js'
 
 const ORB = resolve(__dirname, '../../public/brain-orb')
 const HTML = readFileSync(`${ORB}/index.html`, 'utf8')
@@ -142,6 +143,7 @@ describe('#5071 the "ambient" control', () => {
     expect(b.tabIndex).toBe(0)
     expect(b.textContent).toMatch(/ambient/i)
     expect(b.getAttribute('aria-keyshortcuts')).toBe('M')
+    expect(document.querySelectorAll('#ambientBtn').length).toBe(1)
   })
 
   it.each([[390], [760]])('is shown at %s px and is a 44 px touch target with its own visible edge', (w) => {
@@ -149,6 +151,7 @@ describe('#5071 the "ambient" control', () => {
     expect(shown('#ambientBtn', w)).toBe(true)
     expect(px(css('#ambientBtn', 'min-height'))).toBeGreaterThanOrEqual(44)
     expect(px(css('#ambientBtn', 'min-width'))).toBeGreaterThanOrEqual(44)
+    expect(css('#ambientBtn', 'display')).toBe('flex')   // what makes the two lines below centre the label
     expect(css('#ambientBtn', 'align-items')).toBe('center')
     expect(css('#ambientBtn', 'justify-content')).toBe('center')
     expect(css('#ambientBtn', 'border')).not.toMatch(/^(0|none)$/)
@@ -165,6 +168,7 @@ describe('#5071 the "ambient" control', () => {
       expect(css('#controls', 'border')).toBe('0')
       expect(css('#controls', 'background')).toBe('none')
       expect(css('#controls', 'backdrop-filter')).toBe('none')
+      expect(css('#controls', '-webkit-backdrop-filter')).toBe('none')   // Safari
       expect(css('#controls', 'opacity')).toBe('1')
     } finally { x.remove() }
   })
@@ -329,5 +333,21 @@ describe.each([[761], [1440]])('#5071 ambient mode at %s px is the wide layout, 
     ['#amAgent', 'letter-spacing', '.3em'],
   ])('%s %s stays %s', (sel, prop, value) => {
     expect(at(W)(sel, prop)).toBe(value)
+  })
+})
+
+describe('#5071 the orb\'s title is not a fixed agent\'s name', () => {
+  afterEach(() => { document.getElementById('orbName').textContent = 'BRAIN ORB'; document.title = 'Brain Orb — The Self-Rendering Mind' })
+  it('the page ships a neutral title', () => {
+    expect(document.title).toBe('Brain Orb — The Self-Rendering Mind')
+    const h1 = document.querySelector('#title h1')
+    expect(h1.querySelector('#orbName').textContent).toBe('BRAIN ORB')
+    expect(document.querySelectorAll('#title h1').length).toBe(1)
+    expect(document.title + h1.textContent).not.toMatch(/cornelius/i)
+  })
+  it('once the host names the agent, the title and the tab carry its name', () => {
+    showAgentName(document, 'research-bot')
+    expect(document.querySelector('#title h1').textContent).toBe('◇ RESEARCH-BOT')
+    expect(document.title).toBe('research-bot — The Self-Rendering Mind')
   })
 })
