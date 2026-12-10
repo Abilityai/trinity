@@ -1056,7 +1056,7 @@ const RELATION = { up_good: '≥', down_good: '≤', neutral: '=' }
 
 /**
  * The row's one number: the milestone's worst target, against its goal.
- * `{ metric, agent, value, target, relation, unit, reading, note, greyed, met, more }`
+ * `{ metric, agent, value, target, relation, unit, reading, note, short, greyed, met, more }`
  * or null when the milestone has no target. `reading` is one of `current` ·
  * `stale` · `none` (no point yet) · `inactive` (its agent left the project) ·
  * `unknown` (the read failed). Only `current` is ever drawn as a current number.
@@ -1076,6 +1076,9 @@ export function milestoneNumberLine(m) {
     inactive: 'Its agent is no longer on the project',
     unknown: "Couldn't read the metric",
   }
+  // The word the row shows in place of the note (#5070): the row has room for
+  // two lines, so the sentence goes to the hover text and this stays visible.
+  const SHORT = { current: '', stale: 'Stale', none: 'No reading yet', inactive: 'Agent left', unknown: 'Unreadable' }
   return {
     metric: t.label || t.metric,
     agent: t.agent_name,
@@ -1085,6 +1088,7 @@ export function milestoneNumberLine(m) {
     unit: t.unit || '',
     reading,
     note: NOTE[reading],
+    short: SHORT[reading],
     greyed: reading !== 'current',
     met: reading === 'current' ? t.met === true : null,
     at: t.actual_at || null,

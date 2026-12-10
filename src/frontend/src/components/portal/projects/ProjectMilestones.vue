@@ -42,7 +42,7 @@
     </div>
 
     <ol
-      class="max-h-[34rem] overflow-y-auto divide-y divide-gray-100 rounded-lg border border-gray-200 bg-white dark:divide-gray-750 dark:border-gray-750 dark:bg-gray-800"
+      class="[container-type:inline-size] [container-name:milestone-list] max-h-[34rem] overflow-y-auto divide-y divide-gray-100 rounded-lg border border-gray-200 bg-white dark:divide-gray-750 dark:border-gray-750 dark:bg-gray-800"
       data-testid="project-milestone-list"
     >
       <li v-for="row in rows" :key="row.m.id" class="flex items-center gap-2 pr-2" :data-testid="`project-milestone-${row.m.id}`">
@@ -53,28 +53,39 @@
           :data-testid="`project-milestone-open-${row.m.id}`"
           @click="$emit('open-milestone', row.m.id)"
         >
-          <BaseBadge class="flex-none" :variant="row.state.badge" dot size="sm" :data-testid="`project-milestone-state-${row.m.id}`">{{ row.state.label }}</BaseBadge>
-          <span class="min-w-0 flex-1">
-            <span class="block truncate text-sm font-[550] text-gray-900 dark:text-gray-100">{{ row.m.name }}</span>
-            <span v-if="row.m.reached_means" class="block truncate text-xs text-gray-500 dark:text-gray-400" :title="row.m.reached_means">{{ row.m.reached_means }}</span>
+          <!-- One width for every state, so every name starts on one line (#5070). -->
+          <span class="flex w-24 flex-none">
+            <BaseBadge :variant="row.state.badge" dot size="sm" :data-testid="`project-milestone-state-${row.m.id}`">{{ row.state.label }}</BaseBadge>
           </span>
-          <span
-            v-if="row.line"
-            class="flex-none text-right"
-            :data-reading="row.line.reading"
-            :data-testid="`project-milestone-number-${row.m.id}`"
-          >
+          <!--
+            The name and the reading share one column (#5070), so the reading
+            only ever takes width the name can spare. A list narrower than
+            40rem stacks the reading under the name as one line; a wider one
+            puts it beside the name as two right-aligned lines. Either way
+            every row reserves the same height, with or without a reading.
+          -->
+          <span class="grid min-h-[3.25rem] min-w-0 flex-1 grid-cols-[minmax(0,1fr)] content-center [@container_milestone-list_(min-width:40rem)]:min-h-[2.25rem] [@container_milestone-list_(min-width:40rem)]:grid-cols-[minmax(0,1fr)_auto] [@container_milestone-list_(min-width:40rem)]:items-center [@container_milestone-list_(min-width:40rem)]:gap-x-3">
+            <span class="min-w-0">
+              <span class="block truncate text-sm font-[550] text-gray-900 dark:text-gray-100" :title="row.m.name">{{ row.m.name }}</span>
+              <span v-if="row.m.reached_means" class="block truncate text-xs text-gray-500 dark:text-gray-400" :title="row.m.reached_means">{{ row.m.reached_means }}</span>
+            </span>
             <span
-              class="block text-sm tabular-nums"
-              :class="row.line.greyed ? 'text-gray-500 dark:text-gray-400' : 'text-gray-900 dark:text-gray-100'"
-              :title="row.line.at ? `Measured ${absolute(row.line.at)}` : ''"
-            >{{ row.line.value }} <span class="text-gray-500 dark:text-gray-400">{{ row.line.relation }} {{ row.line.target }}</span><span v-if="row.line.unit" class="text-gray-500 dark:text-gray-400"> {{ row.line.unit }}</span></span>
-            <span class="block max-w-[12rem] truncate text-xs text-gray-500 dark:text-gray-400">{{ row.line.metric }}<template v-if="row.line.more"> · +{{ row.line.more }} more</template></span>
-            <span
-              v-if="row.line.note"
-              class="block text-xs text-gray-500 dark:text-gray-400"
-              :data-testid="`project-milestone-reading-${row.m.id}`"
-            >{{ row.line.note }}</span>
+              v-if="row.line"
+              class="flex min-w-0 items-baseline gap-x-1 text-xs [@container_milestone-list_(min-width:40rem)]:block [@container_milestone-list_(min-width:40rem)]:max-w-[12rem] [@container_milestone-list_(min-width:40rem)]:text-right"
+              :data-reading="row.line.reading"
+              :data-testid="`project-milestone-number-${row.m.id}`"
+            >
+              <span
+                class="max-w-full flex-none truncate tabular-nums [@container_milestone-list_(min-width:40rem)]:block [@container_milestone-list_(min-width:40rem)]:text-sm"
+                :class="row.line.greyed ? 'text-gray-500 dark:text-gray-400' : 'text-gray-900 dark:text-gray-100'"
+                :title="row.line.at ? `Measured ${absolute(row.line.at)}` : ''"
+              >{{ row.line.value }} <span class="text-gray-500 dark:text-gray-400">{{ row.line.relation }} {{ row.line.target }}</span><span v-if="row.line.unit" class="text-gray-500 dark:text-gray-400"> {{ row.line.unit }}</span></span>
+              <span class="text-gray-500 dark:text-gray-400 [@container_milestone-list_(min-width:40rem)]:hidden" aria-hidden="true">·</span>
+              <span
+                class="min-w-0 truncate text-gray-500 dark:text-gray-400 [@container_milestone-list_(min-width:40rem)]:block"
+                :title="readingTitle(row.line)"
+              ><template v-if="row.line.short"><span :data-testid="`project-milestone-reading-${row.m.id}`">{{ row.line.short }}</span> · </template>{{ row.line.metric }}<template v-if="row.line.more"> · +{{ row.line.more }} more</template></span>
+            </span>
           </span>
           <span class="hidden w-28 flex-none text-right text-xs tabular-nums text-gray-600 dark:text-gray-300 sm:block" :data-testid="`project-milestone-tasks-${row.m.id}`">{{ row.tasks || 'No tasks yet' }}</span>
           <BaseBadge v-if="row.needsYou" class="flex-none" size="sm" variant="warning" :data-testid="`project-milestone-needs-you-${row.m.id}`">{{ row.needsYou }}</BaseBadge>
@@ -136,6 +147,9 @@ const health = computed(() => rollup.value.health || null)
 const healthDue = computed(() => rollup.value.health_due === true)
 const relative = (t) => (t ? formatRelativeTime(t) : '')
 const absolute = (t) => (t ? formatLocalDateTime(t) : '')
+// The reading's second line in full — the note's whole sentence included —
+// for a person who hovers it when the row has cut it short (#5070).
+const readingTitle = (line) => [line.note, line.metric, line.more ? `+${line.more} more` : ''].filter(Boolean).join(' · ')
 
 const reaching = ref('')
 const error = ref('')
