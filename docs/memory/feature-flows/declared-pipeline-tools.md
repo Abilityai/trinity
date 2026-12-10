@@ -64,6 +64,12 @@ The door is picked from an allow-list over the session's key scope (#848,
   optional `idempotency_key` as the `Idempotency-Key` header. There is no
   override tool: overriding a stopped step is a person's act on an
   interactive session only.
+- `cancel_pipeline_run` takes an optional `stop_no` (trinity-enterprise#1552):
+  the stop being cancelled from, as the run reads it. Given, it
+  is sent as the body `{"stop_no": n}`, and once the run has left that stop the
+  backend refuses the cancel by name (`stop_already_decided`, naming the act
+  that won) and nothing is cancelled. A negative or non-integer value is refused
+  by the schema. Not given, no body is sent and the request is unchanged.
 - The person acts are in the human-only census of the access module (the
   ent#719 count rose by nine, then by one for `retry_pipeline_step`).
 
