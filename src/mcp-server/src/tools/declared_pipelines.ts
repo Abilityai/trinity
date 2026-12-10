@@ -303,11 +303,18 @@ export function createDeclaredPipelineTools(client: TrinityClient, requireApiKey
       canAccess: humanOnlyToolAccess("person"),
       description:
         "Cancel a run: nothing new is admitted and its queued or running executions are ended. Refuses a run that " +
-        "is not running and a caller who is not the pipeline's owner, stop owner or an admin." +
+        "is not running and a caller who is not the pipeline's owner, stop owner or an admin. Cancelling from a " +
+        "stop, pass its `stop_no` (from the run or the stop item): once that stop is decided the cancel is refused " +
+        "`stop_already_decided` and the run is left as the decision made it." +
         NEVER_RESENT + PERSON_WHO_MAY_CALL,
-      parameters: z.object({ run_id: runId }),
-      execute: async (p: { run_id: string }, ctx?: Ctx) =>
-        run(async () => send(person(ctx, "Cancelling a pipeline run"), "POST", `${BASE}/runs/${enc(p.run_id)}/cancel`)),
+      parameters: z.object({
+        run_id: runId,
+        stop_no: z.number().int().min(0).optional()
+          .describe("The stop you are cancelling from; the cancel is refused if the run has already left it."),
+      }),
+      execute: async (p: { run_id: string; stop_no?: number }, ctx?: Ctx) =>
+        run(async () => send(person(ctx, "Cancelling a pipeline run"), "POST", `${BASE}/runs/${enc(p.run_id)}/cancel`,
+          p.stop_no === undefined ? undefined : { stop_no: p.stop_no })),
     },
     retry_pipeline_step: {
       name: "retry_pipeline_step",

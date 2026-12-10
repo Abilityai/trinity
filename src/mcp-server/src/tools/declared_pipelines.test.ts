@@ -103,6 +103,14 @@ describe("trinity-enterprise#1550 a person's acts", () => {
     });
   }
 
+  it("cancel_pipeline_run names the stop it was pressed on when it has one (trinity-enterprise#1552 M1)", async () => {
+    await tools().cancel_pipeline_run.execute({ run_id: "r1", stop_no: 2 }, as("user"));
+    assert.deepEqual(sent[0].body, { stop_no: 2 });
+    sent = [];
+    await tools().cancel_pipeline_run.execute({ run_id: "r1" }, as("user"));
+    assert.equal(sent[0].body, undefined);
+  });
+
   it("start_pipeline_run forwards the idempotency key and the fields as the body", async () => {
     await tools().start_pipeline_run.execute({ pipeline_id: "p1", fields: { topic: "x" }, idempotency_key: "k1" }, as("user"));
     assert.equal(sent[0].headers["idempotency-key"], "k1");
