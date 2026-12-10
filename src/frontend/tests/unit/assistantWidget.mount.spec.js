@@ -510,6 +510,29 @@ describe('assistant panel', () => {
       expect(calls.filter((c) => c.method !== 'get')).toEqual([])
     })
 
+    // #5126: on a phone the hello sits just above the corner button (6rem), where
+    // the Grid keeps its legend's row. A page says how far up it must go instead
+    // (`peekLift`, in px); from 768 px up the hello is by the top bar either way.
+    it('sits in its usual place unless the page keeps a row of its own above the corner', async () => {
+      const hello = wrapper.get('[data-testid="assistant-peek"]')
+      expect(hello.classes()).toEqual(expect.arrayContaining(['bottom-[var(--peek-bottom,6rem)]', 'md:bottom-auto']))
+      expect(hello.classes().filter((c) => /^bottom-/.test(c))).toEqual(['bottom-[var(--peek-bottom,6rem)]'])
+      expect(hello.element.style.getPropertyValue('--peek-bottom')).toBe('')
+    })
+
+    it('goes as far up as the page asks, and back when the page stops asking', async () => {
+      const { useAssistantStore } = await import('@/stores/assistant')
+      const store = useAssistantStore()
+      store.peekLift = 146
+      await flushPromises()
+      const hello = wrapper.get('[data-testid="assistant-peek"]')
+      expect(hello.element.style.getPropertyValue('--peek-bottom')).toBe('146px')
+      expect(hello.classes()).toContain('md:bottom-auto')        // from 768 px up it is by the top bar regardless
+      store.peekLift = 0
+      await flushPromises()
+      expect(wrapper.get('[data-testid="assistant-peek"]').element.style.getPropertyValue('--peek-bottom')).toBe('')
+    })
+
     it('says hello again in a new session while nobody here has started, even in a browser that opened it before', async () => {
       wrapper.unmount()
       localStorage.setItem('trinity-assistant-seen', '1')

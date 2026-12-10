@@ -103,7 +103,8 @@ names a paused brief only when the row's `brief_held` is true.
 
 The backend's #1107 buckets collapse to three groups: **Scheduled** ←
 Scheduled · **Manual·MCP** ← Chat/Tasks, MCP, Loops, Agent-to-agent, Other ·
-**External** ← Channels, Public, Voice. A board-level legend (bottom-right)
+**External** ← Channels, Public, Voice. A board-level legend (bottom-right;
+on a phone a row of its own, see [The corner at phone width](#the-corner-at-phone-width))
 explains the colors once — never repeated per tile.
 
 ## Layout model
@@ -124,7 +125,8 @@ explains the colors once — never repeated per tile.
   `firstLoadFit`: the WHOLE board (every tile, the core group, other agents, the
   system agent) framed inside the canvas at the largest zoom at which no card
   sits under a canvas overlay — corners, not bands: org toolbar + Tiles button
-  top-right, zoom controls + readout bottom-left, legend bottom-right; FleetGrid
+  top-right, zoom controls + readout bottom-left, legend bottom-right (below
+  768 px: zoom controls top-left, legend on its own row, `{ phone: true }`); FleetGrid
   measures them, `firstViewObstacles` gives their CSS positions where nothing can
   be measured — placed as near the top-left as that allows. `firstLoadBoard`
   picks the tile shape per canvas: one row while it frames at
@@ -272,6 +274,50 @@ explains the colors once — never repeated per tile.
   anchored at the layout's own top-left, clamped to the coordinate bound.
   **Reset** restores the deterministic default (system agent first,
   reading-order grid) and drops stale saved entries.
+
+## The corner at phone width
+
+Below 768 px the bottom-left of the screen belongs to the app's own corner
+element: the assistant's button (56 px, fixed) where the assistant is offered,
+the getting-started card (`Dashboard.vue`, floating over all three views)
+where it is not. The Grid's controls leave it (#5126):
+
+| Element | From 768 px | Below 768 px |
+|---|---|---|
+| Zoom buttons, readout | bottom-left, readout beside | top-left, readout under |
+| Legend | bottom-right, clear of the help button | its own row, 88 px up, wraps |
+| Top banners (no departments, assign mode, pair arriving) | top-centre, one line | under the zoom column and readout, wrap |
+| Getting-started card | Grid: 112 px up, above the zoom buttons; List and Timeline: 12 px | 12 px, drawn above the Grid's controls |
+| "Show the example agents" | Grid: 88 px up, above the legend; List and Timeline: 12 px | 12 px, bounded short of the assistant's button |
+| Assistant's first-visit greeting | by the top bar | on the Grid above the legend's row, elsewhere above its button |
+
+- **One answer, two consumers.** `FleetGrid` asks `matchMedia(GRID_PHONE_QUERY)`
+  (`not all and (min-width: 768px)`, Tailwind's `max-md:`; the window, never the
+  canvas, which is also narrow beside an open assistant panel) and that one
+  `phone` ref puts `gv-phone` plus the positions (`--phone-*`, from
+  `PHONE_CORNER` in `utils/gridOrg.js`) on the canvas root and picks
+  `firstViewObstacles(vw, vh, { phone })`. The scoped CSS draws from the
+  variables, so the drawn positions and the first-view fit cannot disagree.
+  `--phone-*` are places, not theme tokens: `--gv-*` stays the theme cascade.
+- **The greeting.** The Dashboard sets `assistantStore.peekLift`
+  (`PHONE_GREETING_BOTTOM`: the legend's row with the legend wrapped to two
+  rows, plus a gap) while the view is Grid and clears it on leaving; keyed on
+  the view, not on the Grid having drawn. `AssistantWidget` reads it through
+  one `bottom` utility, so `md:bottom-auto` still wins from 768 px.
+- **List and Timeline.** The card floats over their bottom-left too. The
+  Dashboard measures it (`ResizeObserver`) and sets `--pane-end-room` on its
+  column; each pane ends its scroll content with a spacer of that height
+  (`md:hidden`), so the last rows scroll out from under the card, collapsed or
+  expanded.
+- **Not arranged:** screens shorter than about 580 px (the greeting covers
+  "Zoom out" and "Fit view" until dismissed), phones narrower than 355 px (the
+  org toolbar reaches the zoom column), landscape phones. "Fit view", Tidy up
+  and Reset centre the board without regard to the controls, as before.
+
+Specs: `gridPhoneCorner5126.spec.js` (the boxes at both widths),
+`fleetGridPhoneCorner5126.mount.spec.js`, `dashboardCorner5126.mount.spec.js`,
+`paneEndRoom5126.mount.spec.js`, `assistantWidget.mount.spec.js` (the
+greeting), and the phone cases in `e2e/dashboard-grid-view.spec.js`.
 
 ## Interaction constants (design of record)
 

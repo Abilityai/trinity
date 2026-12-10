@@ -319,3 +319,80 @@ test.describe('grid tile identity (#2358)', () => {
     expect(await slug.evaluate((el) => Boolean(el.closest('.nodrag')))).toBe(true)
   })
 })
+
+// #5126: at phone width the app's corner element (the assistant's button, or
+// the help button's neighbour, the getting-started card) has the bottom-left of
+// the screen. The zoom buttons sat under it there ("Zoom out" and "Fit view"
+// could not be pressed) and the legend ran off the left edge. Below 768 px the
+// zoom buttons are top-left with the percentage under them and the legend has
+// a row of its own; from 768 px up nothing moved. Every assertion is relative
+// to the canvas of the SAME render (a pixel count would pin the runner's
+// scrollbar, not the layout).
+test.describe('the Grid\'s controls at phone width (#5126)', () => {
+  test.beforeEach(async ({ page }) => {
+    await clearBrowserGridState(page)
+  })
+
+  const measure = (page) => page.evaluate(() => {
+    const box = (el) => {
+      const r = el.getBoundingClientRect()
+      return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }
+    }
+    // Whether the element is what a tap at its own centre reaches.
+    const pressable = (el) => {
+      const r = el.getBoundingClientRect()
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+      return Boolean(hit && (hit === el || el.contains(hit)))
+    }
+    const q = (s) => document.querySelector(s)
+    return {
+      canvas: box(q('.fleet-canvas')),
+      zoom: box(q('.gv-zoomctl')),
+      readout: box(q('.gv-zoomlvl')),
+      legend: box(q('.gv-legend')),
+      pressable: Object.fromEntries(['Zoom in', 'Zoom out', 'Fit view'].map((name) =>
+        [name, pressable(q(`.gv-zoomctl button[aria-label="${name}"]`))])),
+      legendEntries: [...document.querySelectorAll('.gv-legend > span')].map(pressable),
+    }
+  })
+
+  test('every zoom button can be pressed and the whole legend is inside the canvas', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await gotoGrid(page)
+    await expect(page.locator('.gv-tile[data-agent="trinity-system"]')).toBeVisible({ timeout: 15000 })
+    await expect(page.locator('.fleet-canvas')).toHaveClass(/gv-phone/)
+
+    const m = await measure(page)
+    expect(m.pressable).toEqual({ 'Zoom in': true, 'Zoom out': true, 'Fit view': true })
+    // top-left, the percentage under the buttons
+    expect(m.zoom.bottom).toBeLessThan((m.canvas.top + m.canvas.bottom) / 2)
+    expect(m.zoom.right).toBeLessThan((m.canvas.left + m.canvas.right) / 2)
+    expect(m.readout.top).toBeGreaterThanOrEqual(m.zoom.bottom)
+    expect(m.readout.left).toBe(m.zoom.left)
+    // the legend: nothing cut off, every entry readable, below the controls
+    expect(m.legend.left).toBeGreaterThanOrEqual(m.canvas.left)
+    expect(m.legend.right).toBeLessThanOrEqual(m.canvas.right)
+    expect(m.legend.bottom).toBeLessThanOrEqual(m.canvas.bottom)
+    expect(m.legend.top).toBeGreaterThan(m.readout.bottom)
+    expect(m.legendEntries.length).toBeGreaterThan(0)
+    expect(m.legendEntries.every(Boolean)).toBe(true)
+  })
+
+  test('from 768 px up they are where they were, and the Grid follows the window across the breakpoint', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await gotoGrid(page)
+    await expect(page.locator('.gv-tile[data-agent="trinity-system"]')).toBeVisible({ timeout: 15000 })
+    await expect(page.locator('.fleet-canvas')).toHaveClass(/gv-phone/)
+
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await expect(page.locator('.fleet-canvas')).not.toHaveClass(/gv-phone/)
+    const m = await measure(page)
+    expect(m.pressable).toEqual({ 'Zoom in': true, 'Zoom out': true, 'Fit view': true })
+    // bottom-left, the percentage beside the buttons; the legend bottom-right
+    expect(m.zoom.top).toBeGreaterThan((m.canvas.top + m.canvas.bottom) / 2)
+    expect(m.zoom.right).toBeLessThan((m.canvas.left + m.canvas.right) / 2)
+    expect(m.readout.left).toBeGreaterThanOrEqual(m.zoom.right)
+    expect(m.legend.left).toBeGreaterThan((m.canvas.left + m.canvas.right) / 2)
+    expect(m.legend.top).toBeGreaterThan((m.canvas.top + m.canvas.bottom) / 2)
+  })
+})
