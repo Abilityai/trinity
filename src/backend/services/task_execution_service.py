@@ -2048,6 +2048,7 @@ class TaskExecutionService:
                         source_channel_client=source_channel_client,
                         max_turns=max_turns,
                         continues_execution_id=continues_execution_id,
+                        expected_form=expected_form,
                     ),
                 )
 

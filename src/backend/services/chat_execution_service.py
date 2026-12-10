@@ -2020,6 +2020,7 @@ async def run_async_task(
     images: Optional[list] = None,
     dispatch_gate_checked: bool = False,
     triggered_by_override: Optional[str] = None,
+    expected_form: Optional[str] = None,
 ):
     """
     Async /task background wrapper (issue #95).
@@ -2079,6 +2080,7 @@ async def run_async_task(
             # and every enqueue into the backlog happens after a gate check.
             gate_checked=True,
             max_turns=request.max_turns,  # #2328: the caller's per-task turn cap
+            expected_form=expected_form,  # #1512: an approved run's frozen form
         )
 
         execution_time_ms = int((datetime.utcnow() - start_time).total_seconds() * 1000)
