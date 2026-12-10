@@ -92,13 +92,14 @@
       @keydown="onKeydown"
     >
       <template v-for="a in hiddenActions" :key="a.id">
-        <div v-if="a.slot" class="px-2" :data-action-slot="a.id">
+        <div v-if="a.slot" class="px-2" :data-action-slot="a.id" :data-action-id="a.id">
           <slot :name="a.id" />
         </div>
         <button
           v-else
           type="button"
           :data-testid="a.testid"
+          :data-action-id="a.id"
           class="block w-full whitespace-nowrap px-4 py-2 text-left text-sm transition-colors text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700"
           @click="choose(a)"
         >{{ a.label }}</button>
@@ -253,7 +254,10 @@ function trigger() {
 //     dialog opened from the menu hands focus back to the trigger when it
 //     closes, before the server has answered, so that flow is covered too;
 //   - focus on a row control that moves into the menu (the row narrowed):
-//     focus moves to the trigger, which now stands in front of it.
+//     focus moves to the trigger, which now stands in front of it;
+//   - focus on an item inside the open menu that moves back into the row
+//     while the trigger stays (the row widened): focus follows the action to
+//     its control in the row.
 // Focus anywhere else is left alone.
 function focusLastControl() {
   const row = rowEl.value
@@ -263,12 +267,19 @@ function focusLastControl() {
     .flatMap((el) => (el.matches('button, select') ? [el] : [...el.querySelectorAll('button, select')]))
   controls[controls.length - 1]?.focus()
 }
+function focusRowAction(id) {
+  const el = [...(rowEl.value?.children ?? [])].find((c) => c.dataset.actionId === id)
+  const control = el?.matches('button, select') ? el : el?.querySelector('button, select')
+  ;(control ?? trigger())?.focus()
+}
 watch(hiddenIds, (hidden) => {
   const a = document.activeElement
   const onTriggerOrMenu = a === trigger() || menuEl.value?.contains(a)
   if (onTriggerOrMenu && !hidden.size) nextTick(focusLastControl)
   const item = [...rowEl.value.children].find((el) => el.contains(a))
   if (hidden.has(item?.dataset.actionId)) nextTick(() => trigger()?.focus())
+  const fromMenu = menuEl.value?.contains(a) ? a.closest('[data-action-id]')?.dataset.actionId : undefined
+  if (fromMenu && hidden.size && !hidden.has(fromMenu)) nextTick(() => focusRowAction(fromMenu))
 }, { flush: 'pre' })
 
 function openMenu() {

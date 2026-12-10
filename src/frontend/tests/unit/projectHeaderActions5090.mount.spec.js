@@ -840,6 +840,32 @@ describe('#5090 — focus when a re-fit moves the control that holds it', () => 
     expect(document.activeElement).toBe(trigger())
   })
 
+  it('focus on an item in the open menu follows it back into the row when the row widens and the trigger is still needed', async () => {
+    geo.row = 360
+    await page(SETS[6][0])
+    await openMenu()
+    menu().querySelector('[data-testid="project-edit"]').focus()
+    geo.row = 576
+    await resize()
+    expect(trigger().textContent.trim()).toBe('2 more')
+    const edit = row().querySelector(':scope > [data-testid="project-edit"]')
+    expect(edit).not.toBeNull()
+    expect(document.activeElement).toBe(edit)
+  })
+
+  it('focus on the Mode select in the open menu follows it back into the row when the trigger is still needed', async () => {
+    geo.row = 300
+    await page(SETS[6][0])
+    await openMenu()
+    menu().querySelector('select').focus()
+    geo.row = 360
+    await resize()
+    expect(trigger().textContent.trim()).toBe('4 more')
+    const select = row().querySelector(':scope > [data-action-slot="mode"] select')
+    expect(select).not.toBeNull()
+    expect(document.activeElement).toBe(select)
+  })
+
   it('a focused button that stays in the row keeps focus when the row narrows', async () => {
     geo.row = 960
     await page(SETS[6][0])
