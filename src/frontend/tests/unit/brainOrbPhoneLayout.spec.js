@@ -7,17 +7,19 @@
  * no layout, so this spec loads the REAL markup and the REAL two stylesheets and
  * resolves the cascade itself — media queries by viewport width, selector matching
  * by the DOM (`Element.matches`), specificity, !important, source order — to read
- * the value each property takes at a given width. What it asserts is what a person
- * on a phone meets:
- *   - the "ambient" control is a real button, and at 390 px it is shown and at least
- *     44 × 44 px (it sat inside #controls, which is display:none under 760 px);
- *   - in ambient mode at 390 px every panel is a grid item in its own cell, so the
- *     caption, the status line, the agent name, the verb and the mood can no longer
- *     be placed over one another, and the agent name ends in an ellipsis instead of
- *     a hard cut;
- *   - at 1440 px nothing of the wide layout changed.
- * The glyph-box measurements in a real browser are in the PR; this spec is the
- * regression guard that runs on every unit run.
+ * the value each property takes at a given width (inline styles and user-action states
+ * included). What it asserts is what a person on a phone meets:
+ *   - the "ambient" control is a real button, and at 390 / 760 px it is shown, 44 × 44 px
+ *     and in the bottom-right corner, even after the legend was dragged or closed on a
+ *     wide screen (it sat inside #controls, which is display:none under 760 px);
+ *   - in ambient mode at 390 / 760 px every panel is an in-flow grid item in a cell of its
+ *     own, in rows that grow with their content, and a long agent name ends in an
+ *     ellipsis at every width;
+ *   - at 761 / 1440 px the wide layout is unchanged.
+ * SOURCE-DERIVED, and what that leaves out: these are values computed from the two
+ * stylesheets, not a layout. jsdom lays nothing out, so text widths, wrapping and the
+ * actual glyph boxes are measured in a real browser (the PR's numbers) and by
+ * e2e/brain-orb-ambient.spec.js. Spacing sizes (margins, paddings) are left to those.
  */
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -78,34 +80,53 @@ const RULES = []
   for (const sh of SHEETS) flatten(sh.nodes, [])
 }
 
-/** The cascaded (specified) value of `prop` on `el` at viewport `width`, or null. */
-function cascaded(el, prop, width) {
+/**
+ * The cascaded (specified) value of `prop` on `el` at viewport `width`, or null.
+ * Inline styles (`style=""`, which the orb writes when a panel is dragged) beat every
+ * normal rule and lose to an !important one. `states` lists user-action pseudo-classes
+ * (e.g. ':focus-visible') to treat as matching.
+ */
+function cascaded(el, prop, width, { states = [] } = {}) {
   let best = null
   const cmp = (x, y) => { for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] - y[i]; return 0 }
+  const offer = (key, value) => { if (!best || cmp(key, best.key) > 0) best = { key, value } }
   for (const r of RULES) {
     if (!r.media.every((m) => mediaMatches(m, width))) continue
     let hit = false
     for (const d of r.decls) if (declValue(d, prop) !== undefined) { hit = true; break }
     if (!hit) continue
+    let sel = r.sel
+    for (const st of states) sel = sel.split(st).join('')
     let ok = false
-    try { ok = el.matches(r.sel) } catch { ok = false }
+    try { ok = el.matches(sel) } catch { ok = false }
     if (!ok) continue
     for (const d of r.decls) {
       const v = declValue(d, prop); if (v === undefined) continue
-      const key = [d.important ? 1 : 0, ...r.sp, d.order]
-      if (!best || cmp(key, best.key) > 0) best = { key, value: v }
+      offer([d.important ? 1 : 0, 0, ...r.sp, d.order], v)
     }
+  }
+  const inline = el.getAttribute('style')
+  if (inline) {
+    postcss.parse(`x{${inline}}`).walkDecls((d) => {
+      const v = declValue(d, prop); if (v !== undefined) offer([d.important ? 1 : 0, 1, 0, 0, 0, 0], v)
+    })
   }
   return best ? best.value : null
 }
-const at = (width) => (sel, prop) => cascaded(document.querySelector(sel), prop, width)
+const at = (width, opts) => (sel, prop) => cascaded(document.querySelector(sel), prop, width, opts)
 const px = (v) => (v && /^[\d.]+px$/.test(v) ? parseFloat(v) : NaN)
-const shown = (sel, width) => {
-  for (let el = document.querySelector(sel); el && el !== document.documentElement; el = el.parentElement) {
+const em = (v) => (v && /^[\d.]+em$/.test(v) ? parseFloat(v) : NaN)
+const shownEl = (el, width) => {
+  for (; el && el !== document.documentElement; el = el.parentElement) {
     if (cascaded(el, 'display', width) === 'none') return false
   }
   return true
 }
+const shown = (sel, width) => shownEl(document.querySelector(sel), width)
+// split a track list / shorthand at top-level spaces: "minmax(0, 1fr) auto" -> 2 parts
+const parts = (v) => { const out = []; let depth = 0, cur = ''
+  for (const ch of v || '') { if (ch === '(') depth++; if (ch === ')') depth--; if (ch === ' ' && !depth) { if (cur) out.push(cur); cur = '' } else cur += ch }
+  if (cur) out.push(cur); return out }
 
 // the page is parsed once; a test only toggles the ambient-mode class
 beforeAll(() => {
@@ -114,24 +135,84 @@ beforeAll(() => {
 beforeEach(() => document.body.classList.remove('ambient-on'))
 
 describe('#5071 the "ambient" control', () => {
-  it('is a real button, so a keyboard reaches it at every width', () => {
+  it('is a real button, so a keyboard reaches it at every width, and names its key', () => {
     const b = document.getElementById('ambientBtn')
     expect(b.tagName).toBe('BUTTON')
     expect(b.getAttribute('type')).toBe('button')
     expect(b.tabIndex).toBe(0)
     expect(b.textContent).toMatch(/ambient/i)
+    expect(b.getAttribute('aria-keyshortcuts')).toBe('M')
   })
 
-  it('is shown at 390 px and is a 44 px touch target', () => {
-    const css = at(390)
-    expect(shown('#ambientBtn', 390)).toBe(true)
+  it.each([[390], [760]])('is shown at %s px and is a 44 px touch target with its own visible edge', (w) => {
+    const css = at(w)
+    expect(shown('#ambientBtn', w)).toBe(true)
     expect(px(css('#ambientBtn', 'min-height'))).toBeGreaterThanOrEqual(44)
     expect(px(css('#ambientBtn', 'min-width'))).toBeGreaterThanOrEqual(44)
+    expect(css('#ambientBtn', 'align-items')).toBe('center')
+    expect(css('#ambientBtn', 'justify-content')).toBe('center')
+    expect(css('#ambientBtn', 'border')).not.toMatch(/^(0|none)$/)
+    expect(css('#ambientBtn', 'background')).not.toBe('none')
   })
 
-  it('is still shown at 1440 px, and the rest of the key legend with it', () => {
-    expect(shown('#ambientBtn', 1440)).toBe(true)
-    expect(shown('#controls > div:nth-child(1)', 1440)).toBe(true)
+  it.each([[390], [760]])('at %s px the rest of the key legend, and its close ✕, are hidden; no empty panel around the button', (w) => {
+    const ctl = document.getElementById('controls')
+    const x = document.createElement('span'); x.className = 'tile-x'; ctl.appendChild(x)   // orb.js injects this ✕
+    try {
+      for (const el of ctl.children) if (el.id !== 'ambientBtn') expect(shownEl(el, w), el.outerHTML).toBe(false)
+      const css = at(w)
+      expect(css('#controls', 'padding')).toBe('0')
+      expect(css('#controls', 'border')).toBe('0')
+      expect(css('#controls', 'background')).toBe('none')
+      expect(css('#controls', 'backdrop-filter')).toBe('none')
+      expect(css('#controls', 'opacity')).toBe('1')
+    } finally { x.remove() }
+  })
+
+  it.each([[390], [760]])('at %s px it stays in the bottom-right corner even after the legend was dragged and closed on a wide screen', (w) => {
+    const ctl = document.getElementById('controls')
+    // what orb.js restorePanels() and the dock's ✕ leave on the element
+    ctl.setAttribute('style', 'left: 40px; top: 120px; right: auto; bottom: auto; transform: none; cursor: move')
+    ctl.classList.add('tile-hidden')
+    try {
+      expect(shown('#ambientBtn', w)).toBe(true)
+      const css = at(w)
+      expect(css('#controls', 'right')).toBe('16px')
+      expect(css('#controls', 'bottom')).toBe('16px')
+      expect(css('#controls', 'left')).toBe('auto')
+      expect(css('#controls', 'top')).toBe('auto')
+      expect(css('#controls', 'transform')).toBe('none')
+      // on a wide screen the closed legend stays closed, and a dragged one where it was put
+      expect(shown('#ambientBtn', 1440)).toBe(false)
+      ctl.classList.remove('tile-hidden')
+      expect(at(1440)('#controls', 'left')).toBe('40px')
+    } finally { ctl.removeAttribute('style'); ctl.classList.remove('tile-hidden') }
+  })
+
+  it('at 761 px and 1440 px it is a row of the legend again, and the other rows are back', () => {
+    for (const w of [761, 1440]) {
+      expect(shown('#ambientBtn', w)).toBe(true)
+      expect(shown('#controls > div:nth-child(1)', w)).toBe(true)
+      expect(at(w)('#ambientBtn', 'min-height')).toBe(null)
+    }
+  })
+
+  it.each([
+    ['display', 'block'], ['width', '100%'], ['margin', '0'], ['padding', '0'], ['border', '0'], ['background', 'none'],
+    ['color', 'inherit'], ['font', 'inherit'], ['letter-spacing', 'inherit'], ['text-align', 'inherit'], ['cursor', 'pointer'],
+  ])('on a wide screen it is drawn like the legend rows around it: %s %s', (prop, value) => {
+    expect(at(1440)('#ambientBtn', prop)).toBe(value)
+  })
+
+  it('keyboard focus is visible at every width, and the phone pill keeps its shape when focused', () => {
+    const focus = (w) => at(w, { states: [':focus-visible'] })
+    for (const w of [390, 1440]) {
+      expect(focus(w)('#ambientBtn', 'outline')).toMatch(/^1px solid /)
+      expect(focus(w)('#ambientBtn', 'outline-offset')).toBe('2px')
+    }
+    expect(focus(1440)('#ambientBtn', 'border-radius')).toBe('4px')
+    expect(focus(390)('#ambientBtn', 'border-radius')).toBe(at(390)('#ambientBtn', 'border-radius'))
+    expect(at(390)('#ambientBtn', 'border-radius')).toBe('var(--r-pill)')
   })
 
   it('goes away with every other control while ambient mode is on', () => {
@@ -141,7 +222,7 @@ describe('#5071 the "ambient" control', () => {
   })
 })
 
-// parse grid-template-areas into { name: Set("row,col") }
+// parse grid-template-areas into { name: [[row, col], ...] }
 function areaCells(tpl) {
   const rows = [...tpl.matchAll(/"([^"]*)"/g)].map((m) => m[1].trim().split(/\s+/))
   const cells = {}
@@ -149,18 +230,20 @@ function areaCells(tpl) {
   return { rows, cells }
 }
 
-describe('#5071 ambient mode at 390 px: nothing can print over anything else', () => {
+describe.each([[390], [760]])('#5071 ambient mode at %s px: each panel in its own grid cell', (W) => {
   const PANELS = ['.am-id', '.am-clock', '.am-stats', '.am-mood', '.am-status', '.am-ribbon']
   beforeEach(() => document.body.classList.add('ambient-on'))
 
-  it('the HUD is a grid, and every panel is a grid item in a named cell', () => {
-    const css = at(390)
+  it('the HUD is a grid, and every panel is an in-flow grid item in a cell of its own', () => {
+    const css = at(W)
     expect(css('#ambientHud', 'display')).toBe('grid')
     const { cells } = areaCells(css('#ambientHud', 'grid-template-areas') || '')
     const used = new Set()
     for (const p of PANELS) {
       expect(['absolute', 'fixed'], `${p} is taken out of the grid`).not.toContain(css(p, 'position'))
       expect(css(p, 'transform') ?? 'none').toBe('none')
+      // the wide layout's top/right/bottom/left would shift a relatively placed panel onto its neighbour
+      for (const side of ['top', 'right', 'bottom', 'left']) expect(css(p, side), `${p} ${side}`).toBe('auto')
       const area = css(p, 'grid-area')
       expect(cells[area], `${p} has no cell`).toBeTruthy()
       for (const c of cells[area]) {
@@ -170,8 +253,27 @@ describe('#5071 ambient mode at 390 px: nothing can print over anything else', (
     }
   })
 
+  it('rows grow with their content; only the empty middle row (the sphere\'s room) gives way', () => {
+    const css = at(W)
+    const { rows } = areaCells(css('#ambientHud', 'grid-template-areas') || '')
+    const tracks = parts(css('#ambientHud', 'grid-template-rows'))
+    expect(tracks.length).toBe(rows.length)
+    rows.forEach((r, i) => expect(tracks[i], `row ${i}`).toBe(r.every((n) => n === '.') ? 'minmax(0, 1fr)' : 'auto'))
+  })
+
+  it('the name column can shrink to make room for the clock; the clock keeps its width', () => {
+    const css = at(W)
+    expect(parts(css('#ambientHud', 'grid-template-columns'))).toEqual(['minmax(0, 1fr)', 'auto'])
+    expect(css('.am-id', 'min-width')).toBe('0')
+    expect(css('.am-id', 'max-width')).toBe('none')
+    expect(px(css('#ambientHud', 'column-gap')) || parseFloat(css('#ambientHud', 'column-gap'))).toBeGreaterThan(0)
+    const pad = parts(css('#ambientHud', 'padding'))   // top, sides: text keeps off the frame's edges
+    expect(parseFloat(pad[0])).toBeGreaterThan(0)
+    expect(parseFloat(pad[1])).toBeGreaterThan(0)
+  })
+
   it('caption above the status line, mood above the verb, each in its own row', () => {
-    const css = at(390)
+    const css = at(W)
     const { cells } = areaCells(css('#ambientHud', 'grid-template-areas') || '')
     const row = (p) => Math.max(...cells[css(p, 'grid-area')].map(([y]) => y))
     const top = (p) => Math.min(...cells[css(p, 'grid-area')].map(([y]) => y))
@@ -181,22 +283,37 @@ describe('#5071 ambient mode at 390 px: nothing can print over anything else', (
     expect(row('.am-status')).toBeLessThan(top('.am-ribbon'))
   })
 
-  it('the mood gets the whole width, not a quarter of it', () => {
-    const css = at(390)
+  it('the status panel and the mood get the whole width, not a fraction of the screen', () => {
+    const css = at(W)
     const { rows, cells } = areaCells(css('#ambientHud', 'grid-template-areas') || '')
-    expect(cells[css('.am-mood', 'grid-area')].length).toBe(rows[0].length)
-    expect(css('.am-mood', 'width')).not.toMatch(/vw$/)
+    for (const p of ['.am-stats', '.am-mood', '.am-status', '.am-ribbon']) expect(cells[css(p, 'grid-area')].length, p).toBe(rows[0].length)
+    expect(css('.am-mood', 'width')).toBe('auto')
+    expect(css('.am-mood', 'max-width')).toBe('none')
+    expect(css('.am-stats', 'width')).toBe('auto')
+    expect(css('.am-stats', 'min-width')).toBe('0')
+    expect(css('.am-stats', 'max-width')).toBe('none')
   })
 
-  it('a name too long for the row ends in an ellipsis, not a hard cut', () => {
-    const css = at(390)
+  it('the ribbon leaves room under it for its "-30 min / now" labels (1.9em below the track)', () => {
+    expect(em(parts(at(W)('.am-ribbon', 'margin'))[2])).toBeGreaterThanOrEqual(2.6)
+  })
+
+  it('the name is set tighter than on a wide screen, so a typical name fits', () => {
+    expect(em(at(W)('#amAgent', 'letter-spacing'))).toBeLessThan(em(at(1440)('#amAgent', 'letter-spacing')))
+  })
+})
+
+describe('#5071 a name too long for its panel ends in an ellipsis at every width', () => {
+  beforeEach(() => document.body.classList.add('ambient-on'))
+  it.each([[390], [760], [761], [1440]])('%s px', (w) => {
+    const css = at(w)
     expect(css('#amAgent', 'overflow')).toBe('hidden')
     expect(css('#amAgent', 'text-overflow')).toBe('ellipsis')
     expect(css('#amAgent', 'white-space')).toBe('nowrap')
   })
 })
 
-describe('#5071 ambient mode at 1440 px is unchanged', () => {
+describe.each([[761], [1440]])('#5071 ambient mode at %s px is the wide layout, unchanged', (W) => {
   beforeEach(() => document.body.classList.add('ambient-on'))
   it.each([
     ['#ambientHud', 'display', 'block'],
@@ -209,7 +326,8 @@ describe('#5071 ambient mode at 1440 px is unchanged', () => {
     ['.am-status', 'left', '26vw'],
     ['.am-status', 'bottom', '8.4vmin'],
     ['.am-ribbon', 'bottom', '3.6vmin'],
+    ['#amAgent', 'letter-spacing', '.3em'],
   ])('%s %s stays %s', (sel, prop, value) => {
-    expect(at(1440)(sel, prop)).toBe(value)
+    expect(at(W)(sel, prop)).toBe(value)
   })
 })

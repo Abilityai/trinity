@@ -72,6 +72,8 @@ body.ambient-on #amLabels { display: block; position: fixed; inset: 0; pointer-e
 .am-id { top: 3.2vmin; left: 3.6vmin; max-width: 60vw; overflow: hidden; }
 .am-clock { top: 3.2vmin; right: 3.6vmin; text-align: right; }
 .am-clock .am-h1 { letter-spacing: .08em; }
+/* #5071: a name wider than its panel ends in an ellipsis (the element keeps the full name) */
+#amAgent { overflow: hidden; text-overflow: ellipsis; }
 
 .am-panel { width: 24vw; max-width: 34em; min-width: 15em; }
 .am-head { margin-bottom: .9em; }
@@ -113,8 +115,9 @@ body.ambient-on #amLabels { display: block; position: fixed; inset: 0; pointer-e
   text-shadow: 0 0 .8em rgba(0,0,0,.95), 0 0 .3em rgba(0,0,0,.9); }
 
 /* #5071 — on a phone the HUD is a grid of rows: name and clock, the status panel, the
- * sphere's room, the mood, the verb, the ribbon. Every panel is a grid item in its own
- * cell, so none can be placed over another however its text wraps. */
+ * sphere's room, the mood, the verb, the ribbon. Each panel is a grid item in its own
+ * cell and the rows grow with their content, so wrapped text pushes the rows below down
+ * instead of landing on them. */
 @media (max-width: 760px) {
   .am-used, .am-stats .am-grid { display: none; }
   body.ambient-on #ambientHud {
@@ -130,7 +133,7 @@ body.ambient-on #amLabels { display: block; position: fixed; inset: 0; pointer-e
   .am-mood { grid-area: mood; width: auto; max-width: none; }
   .am-status { grid-area: status; margin-top: .6em; }
   .am-ribbon { grid-area: ribbon; margin: 1.2em 0 3.6em; }
-  #amAgent { overflow: hidden; text-overflow: ellipsis; letter-spacing: .16em; }
+  #amAgent { letter-spacing: .16em; }
 }
 
 /* The "ambient" row of the key legend is a real <button> (keyboard-reachable), drawn
@@ -154,4 +157,5 @@ body.ambient-on #amLabels { display: block; position: fixed; inset: 0; pointer-e
     border: 1px solid rgba(99,179,237,.5); background: rgba(15,28,54,.72);
     -webkit-backdrop-filter: blur(7px); backdrop-filter: blur(7px);
     color: var(--color-ice-blue); font-size: 12.5px; letter-spacing: .06em; }
+  #ambientBtn:focus-visible { border-radius: var(--r-pill); }   /* the wide rule's 4 px would square the pill */
 }

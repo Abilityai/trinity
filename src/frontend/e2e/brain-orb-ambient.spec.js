@@ -87,10 +87,12 @@ const HUD_WORDS = () => {
   const cut = (s) => { const el = document.querySelector(s); return el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow !== 'ellipsis' }
   return { overlaps, cut: { agent: cut('#amAgent'), mood: cut('#amMoodWord') }, sideways: document.documentElement.scrollWidth > innerWidth }
 }
-// The sphere's diameter from the orb's own camera: membrane radius 124.8 at the resting 330.
+// The sphere's diameter from the orb's own camera (membrane radius 124.8): `d` where the
+// camera is now, `dTarget` where it is easing to.
 const SPHERE = () => {
-  const { fov, camDist } = window.orbState()
-  return { fov, d: (2 * Math.tan(Math.asin(124.8 / camDist)) / Math.tan((fov * Math.PI) / 360)) * (innerHeight / 2), w: innerWidth }
+  const { fov, camDist, camTargetDist } = window.orbState()
+  const at = (dist) => (2 * Math.tan(Math.asin(Math.min(0.999, 124.8 / dist))) / Math.tan((fov * Math.PI) / 360)) * (innerHeight / 2)
+  return { fov, d: at(camDist), dTarget: at(camTargetDist), w: innerWidth }
 }
 
 test.describe('brain orb — ambient mode at phone width (#5071)', () => {
@@ -106,18 +108,25 @@ test.describe('brain orb — ambient mode at phone width (#5071)', () => {
     await btn.tap()
     await expect(page.locator('#ambientHud')).toBeVisible()
     expect((await amb(page)).active).toBe(true)
-    const m = await page.evaluate(HUD_WORDS)
+    let m = await page.evaluate(HUD_WORDS)
     expect(m.overlaps).toEqual([])
     expect(m.cut).toEqual({ agent: false, mood: false })
     expect(m.sideways).toBe(false)
+    // a name far longer than the row ends in an ellipsis and still lands on nothing
+    await page.evaluate(() => { document.getElementById('amAgent').textContent = 'a-very-long-agent-name-for-the-research-team-2026' })
+    m = await page.evaluate(HUD_WORDS)
+    expect(m.overlaps).toEqual([])
+    expect(m.cut.agent).toBe(false)
+    expect(m.sideways).toBe(false)
   })
 
-  test('the whole sphere fits across the width with a margin, and breathes gently', async ({ page }) => {
+  test('@smoke the whole sphere fits across the width with a margin, also zoomed in, in ambient mode and after a resize', async ({ page }) => {
     await openOrb(page)
-    const s = await page.evaluate(SPHERE)
-    expect(s.d).toBeLessThan(s.w * 0.85)
+    const fits = async () => { const s = await page.evaluate(SPHERE); return s.d <= s.w * 0.8 + 1 }
+    expect(await fits()).toBe(true)
     // the drawn nodes stay inside that disc while the orb breathes (it used to swell by up to ~60 %)
-    for (let k = 0; k < 6; k++) {
+    const s = await page.evaluate(SPHERE)
+    for (let k = 0; k < 4; k++) {
       const far = await page.evaluate(() => {
         let m = 0
         for (let i = 0; i < 5000; i++) { let p; try { p = window.nodeScreen(i) } catch { break } if (!p) break; m = Math.max(m, Math.hypot(p.x - innerWidth / 2, p.y - innerHeight / 2)) }
@@ -126,19 +135,38 @@ test.describe('brain orb — ambient mode at phone width (#5071)', () => {
       expect(far).toBeLessThan(s.d / 2)
       await page.waitForTimeout(500)
     }
+    // zoom all the way in, then enter ambient mode: the mode pulls the camera back until the sphere fits
+    await page.mouse.move(195, 422)
+    for (let k = 0; k < 8; k++) await page.mouse.wheel(0, -600)
+    await expect.poll(() => page.evaluate(() => window.orbState().camTargetDist)).toBeLessThan(200)
+    await page.locator('#ambientBtn').tap()
+    await expect(page.locator('#ambientHud')).toBeVisible()
+    // where the camera is going fits at once; the camera itself eases out to it
+    await expect.poll(async () => { const x = await page.evaluate(SPHERE); return x.dTarget <= x.w * 0.8 + 1 }).toBe(true)
+    await expect.poll(fits, { timeout: 20000 }).toBe(true)
+    // a resize to a wide window and back refits the camera
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await expect.poll(() => page.evaluate(() => window.orbState().fov)).toBe(52)
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect.poll(() => page.evaluate(() => window.orbState().fov)).toBeGreaterThan(52)
+    await expect.poll(fits, { timeout: 20000 }).toBe(true)
   })
 })
 
 test.describe('brain orb — wide screen keeps its view (#5071)', () => {
   test.use({ viewport: { width: 1440, height: 900 } })
 
-  test('the camera is unchanged, and the control is reachable by keyboard', async ({ page }) => {
+  test('@smoke the camera is unchanged, and a keyboard enters from the control and comes back to it with a visible ring', async ({ page }) => {
     await openOrb(page)
     expect((await page.evaluate(SPHERE)).fov).toBe(52)
     await page.locator('#ambientBtn').focus()
     await page.keyboard.press('Enter')
     await expect(page.locator('#ambientHud')).toBeVisible()
     expect(await page.evaluate(HUD_WORDS)).toMatchObject({ overlaps: [], sideways: false })
+    await page.keyboard.press('Escape')
+    await expect(page.locator('#ambientHud')).toBeHidden()
+    const f = await page.evaluate(() => { const a = document.activeElement; return { id: a.id, ring: a.matches(':focus-visible'), outline: getComputedStyle(a).outlineStyle } })
+    expect(f).toEqual({ id: 'ambientBtn', ring: true, outline: 'solid' })
   })
 })
 

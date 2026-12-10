@@ -6,7 +6,9 @@
  * the width: on a phone in portrait it came out 1.7–1.8 × the screen width, cut off on
  * both sides. fitFov keeps the base fov wherever the whole sphere already fits across
  * the width with the margin, and otherwise widens the fov just enough that it does.
- * DOM-free and WebGL-free so it is unit-tested (tests/unit/brainOrbViewFit.spec.js).
+ * createView is the whole of the camera/size wiring orb.js runs (on load, on resize and
+ * every frame); it takes the camera and the root group as plain objects, so it is
+ * unit-tested with fakes (tests/unit/brainOrbViewFit.spec.js) — no WebGL needed.
  */
 
 export const VIEW = {
@@ -46,4 +48,49 @@ export function fitFov(width, height, { baseFov = VIEW.baseFov, radius = VIEW.ra
 export function sizeStep(base, target, breathe, dt) {
   const next = base + (target - base) * Math.min(1, dt * 1.4)
   return { base: next, scale: next * breathe }
+}
+
+/**
+ * The nearest camera distance at which the whole sphere still fits across the width with
+ * the margin, for the fov the camera has. Ambient mode never goes nearer: its note focus
+ * (distance 250) and a zoom kept from before the mode would otherwise push the sphere past
+ * the edges of a narrow screen. On a wide screen this is nearer than either, so it binds
+ * only after a deep manual zoom.
+ */
+export function fitDistance(width, height, fov, { radius = VIEW.radius, margin = VIEW.margin } = {}) {
+  if (!(width > 0 && height > 0)) return 0
+  const tanMax = (width * (1 - 2 * margin) * Math.tan(rad(fov) / 2)) / height
+  return radius / Math.sin(Math.atan(tanMax))
+}
+
+/**
+ * The camera and size wiring of the orb. `camera` needs aspect, fov and
+ * updateProjectionMatrix(); `root` needs scale.setScalar(). orb.js calls resize() on load
+ * and on every window resize, and frame() once per animation frame; frame() returns the
+ * camera's target distance, raised in ambient mode to keep the whole sphere in view.
+ */
+export function createView({ camera, root, width, height }) {
+  let base = 1, w = width, h = height
+  function resize(width, height) {
+    w = width; h = height
+    camera.aspect = h > 0 ? w / h : 1
+    camera.fov = fitFov(w, h)
+    camera.updateProjectionMatrix()
+  }
+  function frame(dt, { target = 1, breathe = 1, distance, ambient = false }) {
+    const size = sizeStep(base, target, breathe, dt)
+    base = size.base
+    root.scale.setScalar(size.scale)
+    return ambient ? Math.max(distance, fitDistance(w, h, camera.fov)) : distance
+  }
+  resize(width, height)
+  return { resize, frame }
+}
+
+/** The orb's title names the agent whose graph it shows (it read "CORNELIUS" for every agent). */
+export function showAgentName(doc, name) {
+  if (!name) return
+  const el = doc.getElementById('orbName')
+  if (el) el.textContent = String(name).toUpperCase()
+  doc.title = `${name} — The Self-Rendering Mind`
 }

@@ -12,7 +12,7 @@
  */
 import * as THREE from './vendor/three.module.js';
 import { createAmbient } from './ambient-mode.js?v=2026-12-10';
-import { fitFov, sizeStep, VIEW } from './orb-view.js?v=2026-12-10';
+import { createView, showAgentName, VIEW } from './orb-view.js?v=2026-12-10';
 
 /* ============================ ambient mode — exit seam (trinity-enterprise#1302) ============================ */
 /* Registered FIRST, in the capture phase, so that the click / key / scroll that leaves
@@ -69,6 +69,7 @@ async function loadData(){
     VOICE_PROXY = (ctx.apiBase || '') + '/api/agents/' + encodeURIComponent(ctx.agentName) + '/brain-orb';
     ORB_HEADERS = ctx.authToken ? { Authorization: 'Bearer ' + ctx.authToken } : {};
     AGENT_NAME = ctx.agentName;
+    showAgentName(document, ctx.agentName);   // #5071: the title names this agent, not "Cornelius"
     SCOPE_ENABLED = true;
     // #60 Phase 3: un-hide the voice tile only when the host says voice is available
     // (platform flag + agent capability). orb-trinity.css keeps it hidden otherwise.
@@ -123,14 +124,15 @@ renderer.setSize(innerWidth, innerHeight);
 const scene = new THREE.Scene();
 scene.fog = new THREE.FogExp2(COL.void, 0.0016);
 
-// #5071: the fov is vertical, so at a fixed 52° the sphere overflowed a portrait phone on both
-// sides. fitFov widens it on a narrow canvas only; wide screens keep 52° exactly.
-const camera = new THREE.PerspectiveCamera(fitFov(innerWidth, innerHeight), innerWidth/innerHeight, 1, 4000);
+const camera = new THREE.PerspectiveCamera(VIEW.baseFov, innerWidth/innerHeight, 1, 4000);
 let camDist = VIEW.distance, camTargetDist = VIEW.distance;
 camera.position.set(0,0,camDist);
 
 const root = new THREE.Group();          // everything that rotates/breathes
 scene.add(root);
+// #5071: the camera's fov (vertical) is fitted to the canvas so the whole sphere fits a
+// portrait phone's width; wide screens keep 52°. view.frame() sizes the sphere each frame.
+const view = createView({camera, root, width:innerWidth, height:innerHeight});
 
 /* ---- glow sprite texture (built at runtime, no external asset) ---- */
 function glowTexture(){
@@ -762,7 +764,6 @@ const STATES={
   converged:{name:'Converged',dot:'#00e0a0', desc:'a thought-cell reached convergence — it hatches', rot:0.046, breath:0.016, tint:'#00e0a0', tintAmt:0.2},
 };
 let state='idle', cur={rot:0.046,breath:0.009,tintAmt:0,scale:1,tint:new THREE.Color('#63b3ed')};
-let baseScale=1;   // the state's size, eased (sizeStep); breathing multiplies it per frame
 let stateClock=0;
 function setState(s){
   if(!STATES[s]) return; state=s; stateClock=0;
@@ -1898,7 +1899,7 @@ addEventListener('gesturechange',e=>{ e.preventDefault(); if(e.scale) camTargetD
 addEventListener('gestureend',e=>{ e.preventDefault(); markZoom(); });
 
 addEventListener('resize',()=>{
-  camera.aspect=innerWidth/innerHeight; camera.fov=fitFov(innerWidth, innerHeight); camera.updateProjectionMatrix();
+  view.resize(innerWidth, innerHeight);
   renderer.setSize(innerWidth,innerHeight); nodeUniforms.uPixelRatio.value=renderer.getPixelRatio();
   clampPanels();
 });
@@ -1947,7 +1948,7 @@ DRAGGABLE.forEach(id=>makeDraggable(document.getElementById(id)));
 restorePanels();
 
 /* ---- tiles: close any HUD panel (✕ on hover) and re-open it from the dock; state persisted ---- */
-const TILES=[['title','cornelius'],['brief1','pulse'],['brief2','health'],['brief3','lists'],
+const TILES=[['title','title'],['brief1','pulse'],['brief2','health'],['brief3','lists'],
              ['stateBox','state'],['legend','legend'],['controls','keys']];
 function loadHidden(){ try{ return new Set(JSON.parse(localStorage.getItem('orbHidden')||'[]')); }catch(e){ return new Set(); } }
 function saveHidden(s){ try{ localStorage.setItem('orbHidden', JSON.stringify([...s])); }catch(e){} }
@@ -2060,8 +2061,9 @@ function animate(now){
   if(state==='ingesting'){ if(Math.random()<0.5*motionSpeed) spawnParticle(false); }
   if(ambientGlow>0) heatBoost=Math.max(heatBoost, ambientGlow);   // ambient soft bloom
   nodeUniforms.uHeatBoost.value += (heatBoost-nodeUniforms.uHeatBoost.value)*Math.min(1,dt*3);
-  const size=sizeStep(baseScale, targetScale, breathe, dt); baseScale=size.base;   // #5071: the breath is never fed back
-  root.scale.setScalar(size.scale);
+  // #5071: the breath multiplies the eased size and is never fed back; in ambient mode the
+  // camera is kept far enough out that the whole sphere stays in view
+  camTargetDist=view.frame(dt, {target:targetScale, breathe, distance:camTargetDist, ambient:!!(AMBIENT && AMBIENT.active)});
 
   updateWave(dt);
   updateParticles(dt);
@@ -2136,7 +2138,7 @@ function initAmbient(){
       grabFocus();
     },
   });
-  const b=$('ambientBtn'); if(b && AMBIENT) b.addEventListener('click',()=>AMBIENT.enter());
+  const b=$('ambientBtn'); if(b && AMBIENT) b.addEventListener('click',()=>AMBIENT.enter(b));   // #5071: focus returns to it on exit
   window.orbAmbient=()=>AMBIENT ? AMBIENT.debug() : null;
 }
 

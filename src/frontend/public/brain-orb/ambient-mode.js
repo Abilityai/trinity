@@ -29,7 +29,7 @@ export function createAmbient(ctx) {
   const hud = $('ambientHud');
   if (!hud) return null;
 
-  let active = false, snap = null, gen = 0;
+  let active = false, snap = null, gen = 0, opener = null;
   let pollT = null, clockT = null;
   let feed = 'connecting';            // connecting | ok | lost | signed-out | no-runs | standalone
   let fails = 0;
@@ -430,9 +430,11 @@ export function createAmbient(ctx) {
 
   /* -------------------------------------------------------------- enter/exit */
   function onVisible() { if (active && !document.hidden) poll(); }
-  function enter() {
+  // `from`: the control the mode was entered from (#5071); focus goes back to it on exit
+  function enter(from) {
     if (active) return;
     active = true; gen++;
+    opener = from && from.focus ? from : null;
     snap = ctx.snapshot();
     feed = ctx.agentBase() ? 'connecting' : 'standalone';
     fails = 0; schedulesAt = 0; graphAt = Date.now(); lastLogId = null; lastLogNotes = false; lastLiveAt = 0; orbState = '';
@@ -459,6 +461,8 @@ export function createAmbient(ctx) {
     document.body.classList.remove('ambient-on');
     hud.setAttribute('aria-hidden', 'true');
     ctx.restore(snap); snap = null;
+    if (opener && opener.isConnected) opener.focus({ preventScroll: true });
+    opener = null;
   }
 
   return {
