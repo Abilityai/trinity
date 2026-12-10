@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   CHART_HEIGHT, DASH,
-  activityColumns, activityReadout, attentionCount, healthBlocks,
+  activityColumns, activityReadout, attentionCount, everRan, healthBlocks,
   firstLine, hoverText, linePaths, measureTiles, monotonePath, sourceSplit, nextRun, nowState, recentRows, runTitle, scheduleRows,
 } from '../../src/utils/overviewShape'
 
@@ -205,17 +205,66 @@ describe('now', () => {
     expect(nowState({ agentStatus: 'running', live: { running_count: 0, queued_count: 2 } }).title).toBe('2 tasks queued')
   })
 
-  it('a new agent is waiting for its first run', () => {
-    expect(nowState({ agentStatus: 'running', live: { running_count: 0, queued_count: 0 }, stats: EMPTY, recent: [] }).kind).toBe('first')
+  it('an agent that has never run is waiting for its first run', () => {
+    const state = nowState({ agentStatus: 'running', live: { running_count: 0, queued_count: 0 }, never: true })
+    expect(state).toMatchObject({ kind: 'first', title: 'Idle, waiting for its first run' })
   })
 
-  it('does not claim "first run" before the analytics read has landed', () => {
-    expect(nowState({ agentStatus: 'running', stats: null, recent: [] }).kind).toBe('idle')
+  // #5125: an empty list and an empty window are what an agent that last ran a
+  // month ago looks like too. Only the caller's `never` may speak of a first run.
+  it('an empty list and an empty window alone do not claim a first run', () => {
+    const state = nowState({ agentStatus: 'running', live: { running_count: 0, queued_count: 0 }, stats: EMPTY, recent: [] })
+    expect(state).toEqual({ kind: 'idle', title: 'Idle', detail: '' })
   })
 
   it('idle says when it last ran', () => {
-    const state = nowState({ agentStatus: 'running', now: NOW, stats: BUSY, recent: [{ status: 'success', started_at: iso(40), completed_at: iso(38) }] })
+    const state = nowState({ agentStatus: 'running', now: NOW, recent: [{ status: 'success', started_at: iso(40), completed_at: iso(38) }] })
     expect(state).toMatchObject({ kind: 'idle', detail: 'last ran 38m ago' })
+  })
+
+  // #5125: on an agent shared with the viewer the list is the viewer's own
+  // runs, so its newest row does not say when the AGENT last ran.
+  it('idle does not date the last run from a list of the viewer\'s own runs', () => {
+    const recent = [{ status: 'success', started_at: iso(40), completed_at: iso(38) }]
+    expect(nowState({ agentStatus: 'running', now: NOW, recent, ownRunsOnly: true })).toEqual({ kind: 'idle', title: 'Idle', detail: '' })
+  })
+})
+
+describe('has this agent ever run (#5125)', () => {
+  const NONE = { total: 0, hours: 0, running_count: 0, queued_count: 0 }
+
+  it('yes, as soon as any source shows a run', () => {
+    expect(everRan({ lifetime: { ...NONE, total: 72 } })).toBe(true)
+    expect(everRan({ lifetime: NONE, recent: [{ id: 'e1' }] })).toBe(true)
+    expect(everRan({ lifetime: NONE, stats: BUSY })).toBe(true)
+    expect(everRan({ lifetime: { ...NONE, running_count: 1 } })).toBe(true)
+    expect(everRan({ lifetime: { ...NONE, queued_count: 2 } })).toBe(true)
+    // a run seen elsewhere is a run even before the count has answered
+    expect(everRan({ lifetime: null, recent: [{ id: 'e1' }] })).toBe(true)
+  })
+
+  it('no, only when the all-time count answered zero and nothing else shows a run', () => {
+    expect(everRan({ lifetime: NONE, recent: [], stats: EMPTY })).toBe(false)
+    expect(everRan({ lifetime: NONE })).toBe(false)
+  })
+
+  it('unknown until the all-time count has answered', () => {
+    expect(everRan()).toBeNull()
+    expect(everRan({ lifetime: null, recent: [], stats: EMPTY })).toBeNull()
+  })
+
+  it('a body that is not an all-time count is unknown, never a zero', () => {
+    // the read answered nothing, or a shape with no count in it
+    expect(everRan({ lifetime: {} })).toBeNull()
+    expect(everRan({ lifetime: { running_count: 0, queued_count: 0 } })).toBeNull()
+    expect(everRan({ lifetime: { ...NONE, total: null } })).toBeNull()
+    // the route fell back to its 24-hour default: zero there says nothing about last month
+    expect(everRan({ lifetime: { ...NONE, hours: 24 } })).toBeNull()
+    expect(everRan({ lifetime: { total: 0, running_count: 0, queued_count: 0 } })).toBeNull()
+  })
+
+  it('a run counted in any window is still a run', () => {
+    expect(everRan({ lifetime: { ...NONE, total: 3, hours: 24 } })).toBe(true)
   })
 })
 

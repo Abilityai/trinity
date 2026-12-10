@@ -38,8 +38,11 @@ stored report refreshes on deploy or when that pane is opened.
         analytics      GET /api/agents/{name}/analytics?window=7d|14d|30d
         summary        GET /api/agents/{name}/schedules/analytics-summary?window=…
         schedules      GET /api/agents/{name}/schedules            (next_run_at, enabled)
-        live           GET /api/executions/stats?agent={name}
-        recent         GET /api/executions?agent={name}&limit=5
+        live           GET /api/executions/stats?agent={name}&hours=0
+                         (running + queued now, and `total`: the all-time run count)
+        recent         GET /api/executions?agent={name}&limit=5&hours=0
+                         (both run routes answer the last 24 h when `hours` is left
+                          out; 0 is all time — #5125)
         notifications  GET /api/agents/{name}/notifications/count
         asks           GET /api/operator-queue?agent_name={name}&status=pending&limit=1
                          (#3302: reads `total`; an unverified total with more rows is
@@ -79,11 +82,32 @@ Each section's state comes from `utils/loadingState.js::viewState` over its
 source: `loading` (no data yet) · `failed` (`LoadFailed` + retry) · `empty`
 (the read succeeded and returned nothing) · `ready`.
 
+### Has this agent ever run (#5125)
+
+One answer, `overviewShape.js::everRan`, feeds Now, the chart readout, the
+three tiles and the Recent work empty face, so they cannot disagree. It is
+**yes** as soon as any source shows a run (a row in the list, a run in the
+window, an all-time `total` above zero, something running or queued), **no**
+only when `live` answered an all-time `total` of zero, and **unknown** until
+then (the count read is out or failed, or its body is not an all-time count:
+the stats route falls back to 24 hours on a window it does not know and echoes
+the window it used). Only a known "no" uses first-run wording.
+
+The answer comes from the count, never from the list alone: on an agent the
+viewer does not own, `/api/executions` returns the viewer's own runs (by
+design), so the list is empty on a busy agent they never ran.
+For the same reason Now does not say "last ran …" to a person the agent is
+shared with (`agent.is_shared`): their newest row is not the agent's.
+
+Limits: "all time" is the rows retention still keeps (`execution_row_retention_days`),
+the same table the header's lifetime count reads; and the list route still
+treats a missing or unknown `hours` as 24.
+
 ### Shaping (`utils/overviewShape.js`, pure)
 
 `activityColumns` / `activityReadout` / `ghostColumns` · `linePaths` (a `null`
 day breaks the line into subpaths — a gap, never a point at zero) ·
-`measureTiles` · `nowState` / `nextRun` · `recentRows` · `scheduleRows` ·
+`measureTiles` · `everRan` · `nowState` / `nextRun` · `recentRows` · `scheduleRows` ·
 `healthBlocks` · `attentionCount`. Three rules live here: a value never
 measured is `—` (never `0` or `0%`); a rate carries its denominator
 ("18 of 20 runs", trinity-enterprise#227); the schedules row states its outcome
@@ -94,10 +118,11 @@ history.
 
 | Surface | No data yet | Succeeded, nothing there |
 |---------|-------------|--------------------------|
-| Activity chart | `ScanlineReveal` track | dashed ghost curve + "Nothing has run yet…" and a dashed source bar with `—` per source; a zero-run day inside an active window is a point on the baseline |
-| Measure tile chart | `ScanlineReveal` track, value `—` | dashed ghost curve, value `—`, "after the first run" |
+| Activity chart | `ScanlineReveal` track | dashed ghost curve and a dashed source bar with `—` per source; "Nothing has run yet…" for an agent that never ran, "No runs in this window." otherwise; a zero-run day inside an active window is a point on the baseline |
+| Measure tile chart | `ScanlineReveal` track, value `—` | dashed ghost curve, value `—`; "after the first run" for an agent that never ran, "no runs in this window" otherwise |
 | Health strip | `ScanlineReveal` track | 24 dashed placeholder blocks |
 | Recent · Schedules · Reported | `SkeletonLoader` | what will appear + one next action |
+| Recent, agent has run (or the count is unknown) | `SkeletonLoader`, held while the list is empty and the count read is still out | "No runs of yours yet" / "Runs you start on this agent are listed here." — no action of its own; the page's primary "New task" is in the Now row |
 
 `ScanlineReveal` adopters are allowlisted in
 `tests/unit/portalLoadingTreatment.spec.js`; the branch lives inside the slot
@@ -231,12 +256,21 @@ the Schedules tab. The list scrolls inside the card past ~5 rows.
 - `tests/unit/test_agent_analytics.py` — the analytics query, including
   `context_pct_avg` (share of each run's own window; runs with no known window
   skipped; `None` when nothing measured) and the locked per-point key set.
-- `src/frontend/tests/unit/overviewShape.spec.js` — the shaping rules.
+- `src/frontend/tests/unit/overviewShape.spec.js` — the shaping rules, including
+  the `everRan` truth table (a body with no count, or a count over another
+  window, is unknown and never a zero).
+- `src/frontend/tests/unit/agentOverviewStore.spec.js` — store level (#5125): the
+  `recent` and `live` reads send `hours: 0` on open, on the 30 s refresh and on
+  retry, against a mock that answers the last 24 hours when `hours` is left out.
 - `src/frontend/tests/unit/overviewPanel.mount.spec.js` — mounted: the new agent
   with nothing to show (every section present, ghosts, dashes, empty copy and
   its actions), the active agent, hover and keyboard readout, window switch
   without re-entering loading, failed reads, retry, and agent-switch isolation
-  (#3815). Also asserts no compatibility read is made.
+  (#3815). Also asserts no compatibility read is made. "has this agent ever
+  run" (#5125): a last run weeks old is listed and dated; an agent with no runs
+  keeps the first-run wording; an agent that has run with no runs of this
+  viewer gets the second empty face and no first-run wording anywhere; a count
+  that is out, failed or for another window claims nothing.
 - `src/frontend/tests/unit/overviewPanelSync.spec.js`,
   `overviewPanelQueueCount3302.spec.js` — the sync line and the attention count,
   ported unchanged in what they assert.

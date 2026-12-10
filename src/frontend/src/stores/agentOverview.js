@@ -25,6 +25,13 @@
  * The two windowed sources record the window their data is FOR (`window` on the
  * source), and a window switch whose read fails puts the control back, so a
  * label never names a window the numbers under it are not from.
+ *
+ * The two run reads name their window (#5125). `/api/executions` and
+ * `/api/executions/stats` answer the last 24 hours when no `hours` is sent, and
+ * neither is a 24-hour question here: `recent` is the last five runs whenever
+ * they were, and `live.total` is what says whether the agent has ever run. The
+ * list cannot say that: on an agent the viewer does not own it is the viewer's
+ * own rows. (`running_count` / `queued_count` are not windowed by the route.)
  */
 import { defineStore } from 'pinia'
 import { reactive, ref } from 'vue'
@@ -40,6 +47,9 @@ export const OVERVIEW_SOURCES = [
 // What changes minute to minute. Everything else is read on open and on a
 // window switch only.
 const LIVE_SOURCES = ['live', 'recent', 'notifications', 'asks']
+
+// `hours` for the run routes: 0 is all time. Left out, they answer the last 24 hours.
+const ALL_TIME = 0
 
 const blank = () => ({ data: null, hasLoaded: false, error: null, window: null })
 const WINDOWED = new Set(['analytics', 'summary'])
@@ -59,8 +69,8 @@ export const useAgentOverviewStore = defineStore('agentOverview', () => {
   const readers = {
     analytics: (name) => api.get(path(name, '/analytics'), { params: { window: window.value } }).then((r) => r.data),
     summary: (name) => api.get(path(name, '/schedules/analytics-summary'), { params: { window: window.value } }).then((r) => r.data),
-    live: (name) => api.get('/api/executions/stats', { params: { agent: name } }).then((r) => r.data),
-    recent: (name) => api.get('/api/executions', { params: { agent: name, limit: 5 } }).then((r) => r.data || []),
+    live: (name) => api.get('/api/executions/stats', { params: { agent: name, hours: ALL_TIME } }).then((r) => r.data),
+    recent: (name) => api.get('/api/executions', { params: { agent: name, limit: 5, hours: ALL_TIME } }).then((r) => r.data || []),
     schedules: (name) => api.get(path(name, '/schedules')).then((r) => r.data || []),
     notifications: (name) => api.get(path(name, '/notifications/count')).then((r) => r.data?.pending_count || 0),
     sync: (name) => api.get(path(name, '/git/sync-state')).then((r) => r.data || null),

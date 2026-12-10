@@ -3,8 +3,12 @@
  * Overview › Recent work (trinity-enterprise#1317).
  *
  * The last five runs: outcome (shape and colour, never colour alone), what was
- * asked, when, how long, and what started it. Empty names what will appear and
- * the one next action.
+ * asked, when, how long, and what started it. Empty names what will appear and,
+ * for an agent that has never run, the one next action.
+ *
+ * The list is the viewer's own runs on an agent shared with them, so an empty
+ * list is not "this agent has done nothing" (#5125): only `never` speaks of a
+ * first task. Every other empty list says no more than "none of yours".
  *
  * Prompts are long and multi-line in practice, so a row's title is the
  * prompt's first line, on up to two lines, with the whole prompt on hover. A
@@ -20,6 +24,8 @@ defineProps({
   state: { type: String, required: true },
   /** `recentRows()` output. */
   rows: { type: Array, default: () => [] },
+  /** The agent has no runs at all — known, not merely an empty list. */
+  never: { type: Boolean, default: false },
 })
 const emit = defineEmits(['open-task', 'navigate', 'retry'])
 
@@ -60,11 +66,12 @@ const glyph = (status) => GLYPH[status] || 'rounded-full bg-gray-400 dark:bg-gra
     />
 
     <div v-else-if="state === 'empty'" class="flex flex-1 flex-col justify-center gap-1 py-6" data-testid="overview-recent-empty">
-      <p class="text-sm font-medium text-gray-900 dark:text-gray-100">No work yet</p>
+      <p class="text-sm font-medium text-gray-900 dark:text-gray-100">{{ never ? 'No work yet' : 'No runs of yours yet' }}</p>
       <p class="text-[12.5px] text-gray-500 dark:text-gray-400">
-        The last five things this agent did will be listed here, each with what started it and how long it took.
+        <template v-if="never">The last five things this agent did will be listed here, each with what started it and how long it took.</template>
+        <template v-else>Runs you start on this agent are listed here.</template>
       </p>
-      <p class="mt-2">
+      <p v-if="never" class="mt-2">
         <button
           type="button"
           class="rounded text-sm font-medium text-action-primary-600 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action-primary-500/40 dark:text-action-primary-400"

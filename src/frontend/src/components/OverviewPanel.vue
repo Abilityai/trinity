@@ -20,7 +20,7 @@ import { useAuthStore } from '../stores/auth'
 import { useAgentOverviewStore } from '../stores/agentOverview'
 import { viewState } from '@/utils/loadingState'
 import {
-  attentionCount, hasRuns, measureTiles, nextRun, nowState, recentRows, scheduleRows,
+  attentionCount, everRan, hasRuns, measureTiles, nextRun, nowState, recentRows, scheduleRows,
 } from '@/utils/overviewShape'
 import OverviewNow from './overview/OverviewNow.vue'
 import OverviewActivity from './overview/OverviewActivity.vue'
@@ -56,8 +56,15 @@ const view = (key, count = 1) => viewState({ hasLoaded: src[key].hasLoaded, erro
 // --- activity + measures (one read, one window) ---
 const stats = computed(() => src.analytics.data)
 const activity = computed(() => view('analytics', hasRuns(stats.value) ? 1 : 0))
-// No runs at all, as far as the recent list knows — not merely none in this window.
-const never = computed(() => src.recent.hasLoaded && (src.recent.data || []).length === 0)
+// Has the agent ever run: true, false, or null while the all-time count is unknown
+// (#5125). `never` is a known "no" — not an empty list, which on an agent shared
+// with the viewer is only their own runs, and not merely none in this window.
+const ran = computed(() => everRan({
+  lifetime: src.live.hasLoaded ? src.live.data : null,
+  recent: src.recent.data || [],
+  stats: stats.value,
+}))
+const never = computed(() => ran.value === false)
 const tiles = computed(() => measureTiles(stats.value, { never: never.value }))
 // Labels name the window the numbers are FROM, which lags the control while a switch is out.
 const shownWindow = computed(() => src.analytics.window || store.window)
@@ -70,7 +77,9 @@ const nowFace = computed(() => {
     agentStatus: props.agent?.status,
     recent: src.recent.data || [],
     live: src.live.data,
-    stats: src.analytics.hasLoaded ? stats.value : null,
+    never: never.value,
+    // The list of an agent shared with the viewer is their own runs.
+    ownRunsOnly: !!props.agent?.is_shared,
     schedules: src.schedules.data || [],
     now: now.value,
   })
@@ -86,7 +95,13 @@ const attention = computed(() => attentionCount({
 
 // --- lists ---
 const recent = computed(() => recentRows(src.recent.data || [], now.value, src.schedules.data || []))
-const recentView = computed(() => view('recent', recent.value.length))
+const recentView = computed(() => {
+  const shown = view('recent', recent.value.length)
+  // An empty list picks its words from the all-time count; while that read is
+  // still out there is no data yet to pick with.
+  const countOut = !src.live.hasLoaded && !src.live.error
+  return shown.state === 'empty' && countOut ? { ...shown, state: 'loading' } : shown
+})
 const schedules = computed(() => scheduleRows(src.summary.data, src.schedules.data || [], { now: now.value, windowLabel: src.summary.window || store.window }))
 const schedulesView = computed(() => view('summary', schedules.value.length))
 
@@ -172,6 +187,7 @@ function retry(...keys) {
         class="min-w-0"
         :state="recentView.state"
         :rows="recent"
+        :never="never"
         @open-task="emit('open-task', $event)"
         @navigate="emit('navigate-tab', $event)"
         @retry="retry('recent')"

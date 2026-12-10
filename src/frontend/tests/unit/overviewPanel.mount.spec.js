@@ -37,6 +37,7 @@ import OverviewPanel from '../../src/components/OverviewPanel.vue'
 import OverviewHealth from '../../src/components/overview/OverviewHealth.vue'
 import OverviewMeasureTile from '../../src/components/overview/OverviewMeasureTile.vue'
 import { useAuthStore } from '../../src/stores/auth'
+import { useAgentOverviewStore } from '../../src/stores/agentOverview'
 
 const NAME = 'scout'
 const day = (date, over = {}) => ({
@@ -69,7 +70,7 @@ function newAgent() {
     '/analytics': EMPTY_ANALYTICS,
     '/schedules/analytics-summary': { window_hours: 168, schedule_count: 0, schedules: [] },
     '/schedules': [],
-    '/api/executions/stats': { running_count: 0, queued_count: 0 },
+    '/api/executions/stats': { total: 0, hours: 0, running_count: 0, queued_count: 0 },
     '/api/executions': [],
     '/notifications/count': { pending_count: 0 },
     '/api/operator-queue': { items: [], count: 0, total: 0 },
@@ -91,7 +92,7 @@ function activeAgent() {
       { schedule_id: 's1', name: 'morning-digest', command: '/digest', cron_expression: '0 9 * * 1-5', enabled: true, total_executions: 10, success_count: 9, failed_count: 1, avg_duration_ms: 112000 },
     ] },
     '/schedules': [{ id: 's1', name: 'morning-digest', enabled: true, next_run_at: soon }],
-    '/api/executions/stats': { running_count: 1, queued_count: 0 },
+    '/api/executions/stats': { total: 21, hours: 0, running_count: 1, queued_count: 0 },
     '/api/executions': [
       { id: 'e1', status: 'running', message: 'Weekly pipeline review', started_at: new Date(Date.now() - 4 * 60000).toISOString(), triggered_by: 'schedule' },
       { id: 'e2', status: 'failed', message: 'Enrich contacts', started_at: new Date(Date.now() - 3 * 3600000).toISOString(), duration_ms: 48000, triggered_by: 'mcp' },
@@ -417,10 +418,154 @@ describe('responses that arrive out of order', () => {
 describe('a brand-new agent versus a quiet window', () => {
   it('an agent with past work and nothing in this window is not told it never ran', async () => {
     routes['/api/executions'] = [{ id: 'old', status: 'success', message: 'Earlier', started_at: new Date(Date.now() - 20 * 86400000).toISOString(), duration_ms: 1000, triggered_by: 'manual' }]
+    routes['/api/executions/stats'] = { total: 1, hours: 0, running_count: 0, queued_count: 0 }
     const wrapper = await mountPanel()
     expect(t(wrapper, 'overview-activity-ghost').exists()).toBe(true)
     expect(t(wrapper, 'overview-activity-readout').text()).toMatch(/No runs in this window/)
     expect(wrapper.text()).not.toMatch(/Nothing has run yet|after the first run|first run/)
+  })
+})
+
+// #5125. The two run routes answer the last 24 hours when no `hours` is sent,
+// and on an agent the viewer does not own the list is the viewer's own rows.
+// These mocks answer the same way, so a read that forgets its window is seen.
+describe('has this agent ever run (#5125)', () => {
+  const FIRST_RUN = /first run|Nothing has run yet|No work yet|first task/i
+  const HOUR = 3600000
+  const started = Date.now() - 21 * 24 * HOUR - 2 * HOUR
+  const OLD_RUN = {
+    id: 'old', status: 'success', message: 'Quarterly review', triggered_by: 'manual',
+    started_at: new Date(started).toISOString(), completed_at: new Date(started + 90000).toISOString(), duration_ms: 90000,
+  }
+  /** The list: `rows` for all time, nothing for the route's default day. */
+  const listed = (rows) => (config) => (config?.params?.hours === 0 ? rows : [])
+  /** The count: `total` for all time, zero for the route's default day; it echoes its window. */
+  const counted = (total) => (config) => {
+    const hours = config?.params?.hours ?? 24
+    return { total: hours === 0 ? total : 0, hours, running_count: 0, queued_count: 0 }
+  }
+  const SHARED = { name: NAME, status: 'running', can_share: false, is_shared: true }
+  const nowText = (wrapper) => t(wrapper, 'overview-now-state').text().replace(/\s+/g, ' ')
+  const tileSubs = (wrapper) => wrapper.findAll('[data-testid="overview-tile-sub"]').map((n) => n.text())
+  const busy = (wrapper) => t(wrapper, 'overview-recent').find('[aria-busy="true"]').exists()
+
+  it('an agent whose last run is weeks old lists it and says when it last ran', async () => {
+    routes['/api/executions'] = listed([OLD_RUN])
+    routes['/api/executions/stats'] = counted(72)
+    const wrapper = await mountPanel()
+    const rows = wrapper.findAll('[data-testid="overview-recent-row"]')
+    expect(rows).toHaveLength(1)
+    expect(rows[0].text()).toMatch(/Quarterly review\s*21d ago · 1m 30s/)
+    expect(nowText(wrapper)).toBe('Idle · last ran 21d ago')
+    expect(t(wrapper, 'overview-activity-readout').text()).toMatch(/No runs in this window\./)
+    expect(tileSubs(wrapper)).toEqual(Array(3).fill('no runs in this window'))
+    expect(wrapper.text()).not.toMatch(FIRST_RUN)
+  })
+
+  it('an agent with no runs keeps the first-run wording', async () => {
+    routes['/api/executions'] = listed([])
+    routes['/api/executions/stats'] = counted(0)
+    const wrapper = await mountPanel()
+    expect(nowText(wrapper)).toBe('Idle, waiting for its first run')
+    expect(t(wrapper, 'overview-activity-readout').text()).toMatch(/Nothing has run yet\. Runs will chart here by day\./)
+    expect(tileSubs(wrapper)).toEqual(Array(3).fill('after the first run'))
+    expect(t(wrapper, 'overview-recent-empty').text()).toMatch(/^No work yet.*Give it a first task$/s)
+  })
+
+  it('an agent that has run, with no runs of this viewer, is not told it never ran', async () => {
+    routes['/api/executions'] = listed([]) // the viewer's own rows: none
+    routes['/api/executions/stats'] = counted(72) // every run on the agent
+    const wrapper = await mountPanel(SHARED)
+    const empty = t(wrapper, 'overview-recent-empty')
+    expect(empty.text()).toMatch(/^No runs of yours yet\s*Runs you start on this agent are listed here\.$/)
+    expect(empty.find('button').exists()).toBe(false)
+    expect(nowText(wrapper)).toBe('Idle')
+    expect(t(wrapper, 'overview-activity-readout').text()).toMatch(/No runs in this window\./)
+    expect(tileSubs(wrapper)).toEqual(Array(3).fill('no runs in this window'))
+    expect(wrapper.text()).not.toMatch(FIRST_RUN)
+  })
+
+  it('a person the agent is shared with is not told when it last ran from their own runs', async () => {
+    routes['/api/executions'] = listed([OLD_RUN])
+    routes['/api/executions/stats'] = counted(72)
+    const wrapper = await mountPanel(SHARED)
+    expect(wrapper.findAll('[data-testid="overview-recent-row"]')).toHaveLength(1)
+    expect(nowText(wrapper)).toBe('Idle')
+  })
+
+  it('while the count is still out, the list waits and nothing claims a first run', async () => {
+    let release
+    const gate = new Promise((r) => { release = r })
+    const realGet = axios.get.getMockImplementation()
+    axios.get.mockImplementation(async (url, config) => {
+      if (url === '/api/executions/stats') await gate
+      return realGet(url, config)
+    })
+    try {
+      const wrapper = await mountPanel() // every other read has landed, the list empty
+      expect(busy(wrapper)).toBe(true)
+      expect(t(wrapper, 'overview-recent-empty').exists()).toBe(false)
+      expect(nowText(wrapper)).toBe('Idle')
+      expect(t(wrapper, 'overview-activity-readout').text()).toMatch(/No runs in this window\./)
+      expect(wrapper.text()).not.toMatch(FIRST_RUN)
+      release()
+      await flushPromises()
+      expect(busy(wrapper)).toBe(false)
+      expect(nowText(wrapper)).toBe('Idle, waiting for its first run')
+      expect(t(wrapper, 'overview-recent-empty').text()).toMatch(/^No work yet/)
+    } finally {
+      release()
+      axios.get.mockImplementation(realGet)
+    }
+  })
+
+  it('a count that could not be read claims nothing', async () => {
+    failing = new Set(['/api/executions/stats'])
+    const wrapper = await mountPanel()
+    expect(busy(wrapper)).toBe(false)
+    expect(t(wrapper, 'overview-recent-empty').text()).toMatch(/^No runs of yours yet/)
+    expect(nowText(wrapper)).toBe('Idle')
+    expect(t(wrapper, 'overview-activity-readout').text()).toMatch(/No runs in this window\./)
+    expect(tileSubs(wrapper)).toEqual(Array(3).fill('no runs in this window'))
+    expect(wrapper.text()).not.toMatch(FIRST_RUN)
+  })
+
+  it('a zero counted over another window is not "never ran"', async () => {
+    routes['/api/executions/stats'] = { total: 0, hours: 24, running_count: 0, queued_count: 0 }
+    const wrapper = await mountPanel()
+    expect(busy(wrapper)).toBe(false)
+    expect(t(wrapper, 'overview-recent-empty').text()).toMatch(/^No runs of yours yet/)
+    expect(wrapper.text()).not.toMatch(FIRST_RUN)
+  })
+
+  it('a count refresh that fails keeps the last answer', async () => {
+    const wrapper = await mountPanel()
+    expect(nowText(wrapper)).toBe('Idle, waiting for its first run')
+    failing = new Set(['/api/executions/stats'])
+    await useAgentOverviewStore().refreshLive()
+    await flushPromises()
+    expect(nowText(wrapper)).toBe('Idle, waiting for its first run')
+    expect(t(wrapper, 'overview-recent-empty').text()).toMatch(/^No work yet/)
+  })
+
+  it("someone else's first run changes the words on the next refresh, with no skeleton", async () => {
+    const wrapper = await mountPanel(SHARED)
+    expect(t(wrapper, 'overview-recent-empty').text()).toMatch(/^No work yet/)
+    routes['/api/executions/stats'] = { total: 1, hours: 0, running_count: 0, queued_count: 0 }
+    await useAgentOverviewStore().refreshLive()
+    await flushPromises()
+    expect(busy(wrapper)).toBe(false)
+    expect(t(wrapper, 'overview-recent-empty').text()).toMatch(/^No runs of yours yet/)
+    expect(wrapper.text()).not.toMatch(FIRST_RUN)
+  })
+
+  it('switching from an agent that never ran to one whose count cannot be read carries nothing over', async () => {
+    const wrapper = await mountPanel()
+    expect(wrapper.text()).toMatch(/waiting for its first run/)
+    failing = new Set(['/api/executions/stats'])
+    await wrapper.setProps({ agent: { name: 'other', status: 'running', can_share: true } })
+    await flushPromises()
+    expect(wrapper.text()).not.toMatch(FIRST_RUN)
   })
 })
 
