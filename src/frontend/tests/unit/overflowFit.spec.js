@@ -32,6 +32,14 @@ describe('computeInlineCount', () => {
     expect(computeInlineCount({ containerWidth: 450, itemWidths: [100, 100, 100, 100, 100], moreWidth: MORE })).toBe(3)
   })
 
+  it('#5090: keepOne=false drops the floor, so the trigger is never pushed past the edge', () => {
+    // 100 fits in 120 on its own, but 100 + gap + the 90px trigger does not:
+    // with the floor the drawn row is 198px in a 120px box and wraps.
+    expect(computeInlineCount({ containerWidth: 120, itemWidths: [100, 100, 100], moreWidth: MORE, gap: 8, keepOne: false })).toBe(0)
+    // Where an item and the trigger do fit, the answer is the same as with the floor.
+    expect(computeInlineCount({ containerWidth: 200, itemWidths: [100, 100, 100], moreWidth: MORE, gap: 8, keepOne: false })).toBe(1)
+  })
+
   it('keeps one item inline whenever the first one fits at all', () => {
     // Container narrower than item + trigger: the packing loop yields 0, and the
     // floor puts the first item back. A nav row that renders only "5 more" is
