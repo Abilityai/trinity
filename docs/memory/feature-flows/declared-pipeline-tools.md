@@ -19,14 +19,14 @@ agent running a step, I record my step's output from inside that step's turn.
 ## Entry Points
 
 - Registered in `src/mcp-server/src/server.ts` via `createDeclaredPipelineTools(client, requireApiKey)`.
-- 14 tools:
+- 15 tools:
 
 | Tool | Kind | Who may call |
 |---|---|---|
 | `list_declared_pipelines`, `get_declared_pipeline`, `list_pipeline_runs`, `get_pipeline_run` | read | a person's user key, or an agent's own key (narrowed by the backend to pipelines the agent is a step of; unknown and not-yours answer one not-found) |
 | `declare_pipeline`, `save_pipeline_version` | person's act | a person's user key only |
 | `approve_pipeline_station`, `reject_pipeline_station`, `withdraw_pipeline_station` | person's act | a person's user key only (the backend requires the owner of that step's agent, or an admin) |
-| `start_pipeline_run`, `pause_pipeline`, `resume_pipeline`, `cancel_pipeline_run` | person's act | a person's user key only |
+| `start_pipeline_run`, `pause_pipeline`, `resume_pipeline`, `cancel_pipeline_run`, `retry_pipeline_step` | person's act | a person's user key only |
 | `record_pipeline_step_output` | step's agent | the step's own agent key only |
 
 ## The door (by key scope)
@@ -55,8 +55,17 @@ The door is picked from an allow-list over the session's key scope (#848,
   turn that is not the step's live execution (`turn_not_live`).
 - Every description says who may call it, and that a call is never re-sent by
   the tool.
+- `pause_pipeline` takes an optional `live_steps`: `finish` (the default; a
+  step already running finishes) or `end_now` (it is ended and re-run as a new
+  attempt on resume). Any other value is refused by the schema, and by the
+  backend as `pause_mode_invalid` (trinity-enterprise#1552).
+- `retry_pipeline_step` (trinity-enterprise#1552) retries the stopped step of
+  a stopped run. It sends `acknowledge_may_have_acted` only when given, and an
+  optional `idempotency_key` as the `Idempotency-Key` header. There is no
+  override tool: overriding a stopped step is a person's act on an
+  interactive session only.
 - The person acts are in the human-only census of the access module (the
-  ent#719 count rose by nine).
+  ent#719 count rose by nine, then by one for `retry_pipeline_step`).
 
 ## Seams behind it
 

@@ -629,6 +629,7 @@ export const TOOL_ACCESS_POLICY: Readonly<Record<string, ToolAccessPolicy>> = {
   pause_pipeline: { kind: "baselined", owner: PERSON_ONLY },
   resume_pipeline: { kind: "baselined", owner: PERSON_ONLY },
   cancel_pipeline_run: { kind: "baselined", owner: PERSON_ONLY },
+  retry_pipeline_step: { kind: "baselined", owner: PERSON_ONLY }, // trinity-enterprise#1552
   record_pipeline_step_output: { kind: "baselined", owner: "trinity-enterprise#1550: assert_own_agent first, then the caller's platform-stamped acting turn must be the step's live execution (turn_not_live)" },
   // --- platform_files.ts ---
   list_platform_files: { kind: "in-tool", how: ACT_AS + " — a space id; the backend resolves the space's access for the calling agent on every call (uniform 404 otherwise) (ent#1237)" },

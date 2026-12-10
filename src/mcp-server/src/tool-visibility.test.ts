@@ -822,8 +822,9 @@ describe("ent#719 human-only tools are listed exactly to the keys their backend 
     // revoke_agent_delegation `enforce`); the first test above pins those three.
     // Plus the five person-only project tools (trinity-enterprise#1322), and
     // set_agent_autonomy (#4902), and set_agent_run_limits (trinity-enterprise#1512).
-    // Plus the nine person's acts on a declared pipeline (trinity-enterprise#1550).
-    assert.equal(rows, 26, "the rows naming a human-only rule are not the twenty-six this guard expects");
+    // Plus the nine person's acts on a declared pipeline (trinity-enterprise#1550),
+    // and retrying a stopped step (trinity-enterprise#1552).
+    assert.equal(rows, 27, "the rows naming a human-only rule are not the twenty-seven this guard expects");
   });
 
   it("each description says who may call it and fits the 2,048-character cap, hidden tools included", async () => {
@@ -1078,6 +1079,7 @@ describe("trinity-enterprise#1550 declared-pipeline tools are listed to exactly 
   const PERSON = [
     "declare_pipeline", "save_pipeline_version", "approve_pipeline_station", "reject_pipeline_station",
     "withdraw_pipeline_station", "start_pipeline_run", "pause_pipeline", "resume_pipeline", "cancel_pipeline_run",
+    "retry_pipeline_step", // trinity-enterprise#1552
   ];
   const EXPECTED: Record<string, string[]> = {
     ...Object.fromEntries(READS.map((t) => [t, ["agent", "user"]])),
