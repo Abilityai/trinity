@@ -44,9 +44,19 @@ function upperInitial(ch) {
 
 // Most vowel-killing signs are non-spacing marks; a few scripts (Tagalog,
 // Hanunoo, Balinese, Sundanese, Batak, Rejang, Javanese, Sharada, Khojki,
-// Grantha, Tulu-Tigalari, Takri, Dives Akuru, Kawi) use a spacing one. Any other non-spacing mark at the end gets the same invisible
-// separator, which changes nothing on screen.
-const ENDS_IN_KILLER = /[\p{Mn}\u1715\u1734\u1B44\u1BAA\u1BF2\u1BF3\uA953\uA9C0\u{111C0}\u{11235}\u{1134D}\u{113CF}\u{116B6}\u{1193D}\u{11F41}]$/u
+// Grantha, Tulu-Tigalari, Takri, Dives Akuru, Kawi) use a spacing one. Any
+// other non-spacing mark at the end gets the same invisible separator, which
+// changes nothing on screen.
+// The last code point is tested on its own: a character class that holds a
+// code point above U+FFFF and is followed by "$" does not match in some engines.
+const SPACING_KILLERS = new Set([
+  0x1715, 0x1734, 0x1b44, 0x1baa, 0x1bf2, 0x1bf3, 0xa953, 0xa9c0,
+  0x111c0, 0x11235, 0x1134d, 0x113cf, 0x116b6, 0x1193d, 0x11f41,
+])
+function endsInKiller(ch) {
+  const last = Array.from(ch).pop() || ''
+  return /\p{Mn}/u.test(last) || SPACING_KILLERS.has(last.codePointAt(0))
+}
 
 // The tile's initials come from the display label (#4569), and a label can be in
 // any script (#5068): a word is a run of letters, digits and their combining
@@ -68,7 +78,7 @@ export function initials(name) {
   // An initial that ends in a vowel-killing sign is a bare consonant (Kannada
   // "ಪ್"), which would fuse with the next initial into a syllable the label does
   // not contain. A zero-width non-joiner keeps the two apart.
-  return picked.join(picked.length === 2 && ENDS_IN_KILLER.test(picked[0]) ? '\u200C' : '') || '?'
+  return picked.join(picked.length === 2 && endsInKiller(picked[0]) ? '\u200C' : '') || '?'
 }
 
 // Group threads into Today / Yesterday / Previous 7 days / Older buckets, in a
