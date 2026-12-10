@@ -33,8 +33,8 @@ const graphemeSegmenter =
 function characters(word) {
   if (graphemeSegmenter) return Array.from(graphemeSegmenter.segment(word), (s) => s.segment)
   // Without Intl.Segmenter, an approximation: a character and the combining
-  // marks and joiners that follow it.
-  return word.match(/[^\p{M}\u200C\u200D][\p{M}\u200C\u200D]*/gu) || []
+  // marks that follow it (a joiner is never a character of its own).
+  return word.match(/[^\p{M}\u200C\u200D]\p{M}*/gu) || []
 }
 // An initial stays one character: "ß" upper-cases to "SS", so it is kept as typed.
 function upperInitial(ch) {
@@ -48,12 +48,19 @@ function upperInitial(ch) {
 export function initials(name) {
   // A mark with no letter before it belongs to nothing: it never starts a word.
   // The two joiners (U+200C, U+200D) sit inside a word in several scripts, so
-  // they do not end one.
-  const words = String(name || '').normalize('NFC').split(/[^\p{L}\p{N}\p{M}\u200C\u200D]+/u)
-    .map((w) => w.replace(/^[\p{M}\u200C\u200D]+/u, '')).filter(Boolean)
+  // they do not end one. Thai and Lao store a vowel that is written before its
+  // consonant in front of it (เ ก for "เก"); the initial is the consonant.
+  // Emoji presentation and keycap marks are decoration, not part of a letter or
+  // digit ("2" + keycap reads 2, as it always did).
+  const words = String(name || '').normalize('NFC').replace(/[\uFE0E\uFE0F\p{Me}]/gu, '').split(/[^\p{L}\p{N}\p{M}\u200C\u200D]+/u)
+    .map((w) => w.replace(/^[\p{M}\u200C\u200D\p{Logical_Order_Exception}]+/u, '')).filter(Boolean)
   const first = characters(words[0] || '')
   const second = words[1] ? characters(words[1])[0] : first[1]
-  return [first[0], second].filter(Boolean).map(upperInitial).join('') || '?'
+  const picked = [first[0], second].filter(Boolean).map((ch) => upperInitial(ch.replace(/[\u200C\u200D]+$/u, '')))
+  // An initial that ends in a non-spacing mark can be a consonant with its vowel
+  // killed (Kannada "ಪ್"), which would fuse with the next initial into a syllable
+  // the label does not contain. A zero-width non-joiner keeps the two apart.
+  return picked.join(picked.length === 2 && /\p{Mn}$/u.test(picked[0]) ? '\u200C' : '') || '?'
 }
 
 // Group threads into Today / Yesterday / Previous 7 days / Older buckets, in a

@@ -67,16 +67,56 @@ describe('initials() reads letters and digits of every script (#5068)', () => {
 
   it('does not break a word at a joiner inside it', () => {
     // "क्" + ZERO WIDTH JOINER + "ष" is one word; the second initial is the second word's.
-    const out = initials('क्\u200Dष घर')
-    expect(out.startsWith('क्\u200D')).toBe(true)
-    expect(out.endsWith('घ')).toBe(true)
+    // Read whole where the browser knows the conjunct; otherwise the dead "क्"
+    // is kept apart from the next initial. Never fused into "क्घ".
+    expect(['क्\u200Dषघ', 'क्\u200Cघ']).toContain(initials('क्\u200Dष घर'))
     // Persian uses ZERO WIDTH NON-JOINER inside a word.
     expect(initials('می\u200Cخواهم کتاب')).toBe('مک')
   })
 
+  it('keeps a vowel-less consonant apart from the next initial', () => {
+    // Kannada, Gurmukhi, Tamil, Sinhala: the first character ends in the sign
+    // that kills its vowel; joined directly it would draw a syllable that is
+    // not in the label.
+    expect(initials('ಪ್ರಿಯಾ ತಂಡ')).toBe('ಪ್\u200Cತಂ')
+    expect(initials('ਪ੍ਰੀਤ ਟੀਮ')).toBe('ਪ੍\u200Cਟੀ')
+    expect(initials('ஸ்ரீ தேவி')).toBe('ஸ்\u200Cதே')
+    expect(initials('ප්\u200Dරියා කණ්ඩායම')).toBe('ප්\u200Cක')
+    // an initial that ends in a letter or a spacing sign is joined as before
+    expect(initials('किताब घर')).toBe('किघ')
+    expect(initials('Привіт Світ')).toBe('ПС')
+  })
+
+  it('skips a Thai or Lao vowel that is written before its consonant', () => {
+    // Stored vowel-first ("โ" then "ร"), read consonant-first.
+    expect(initials('โรงเรียน ไทย')).toBe('รท')
+    expect(initials('เกม ดี')).toBe('กดี')
+    expect(initials('ใจดี')).toBe('จดี')
+    expect(initials('ໂຮງຮຽນ ລາວ')).toBe('ຮລ')
+    // a consonant-first word is untouched
+    expect(initials('กรุงเทพ ธนบุรี')).toBe('กธ')
+  })
+
+  it('takes the first written letter, not a per-language abbreviation', () => {
+    // The Arabic article is part of the word, as "The" is in "The Hague Desk".
+    expect(initials('مكتب الدعم')).toBe('ما')
+    expect(initials('The Hague Desk')).toBe('TH')
+  })
+
+  it('leaves emoji decoration out of an initial', () => {
+    expect(initials('Desk 2\uFE0F\u20E3')).toBe('D2')
+    expect(initials('1\uFE0F\u20E3 Desk')).toBe('1D')
+    expect(initials('Zeta\uFE0F Desk')).toBe('ZD')
+  })
+
+  it('counts characters, not code units, when it upper-cases', () => {
+    // "ǰ" upper-cases to J + a combining caron: still one character.
+    expect(initials('ǰ x')).toBe('J\u030C\u200CX')
+  })
+
   it('takes a whole character where that is more than a letter and its marks', () => {
     // Thai "กำ" ends in a spacing vowel sign; half-width "ｶﾞ" ends in a sound mark.
-    expect(initials('กำพล ใจดี')).toBe('กำใ')
+    expect(initials('กำพล ขยัน')).toBe('กำข')
     expect(initials('ｶﾞｸ ﾃﾞｽｸ')).toBe('ｶﾞﾃﾞ')
   })
 
@@ -130,7 +170,11 @@ describe('initials() without Intl.Segmenter (#5068)', () => {
     ['Émile Zola Desk', 'ÉZ'],
     ['E\u0301mile Zola', 'ÉZ'],
     ['किताब घर', 'किघ'],
-    ['q\u0323\u0301uality Desk', 'Q\u0323\u0301D'],
+    ['q\u0323\u0301uality Desk', 'Q\u0323\u0301\u200CD'],
+    ['प्रिया देसाई', null],
+    ['ප්\u200Dරියා කණ්ඩායම', 'ප්\u200Cක'],
+    ['می\u200Cخواهم', 'می'],
+    ['โรงเรียน ไทย', 'รท'],
     ['\u{20000}\u{20001}', '\u{20000}\u{20001}'],
     ['\u{20000} \u{20001}', '\u{20000}\u{20001}'],
     ['ßeta ßand', 'ßß'],
@@ -145,24 +189,27 @@ describe('initials() without Intl.Segmenter (#5068)', () => {
   it('gives the same answers in a browser that has Intl but no Segmenter', async () => {
     vi.stubGlobal('Intl', { ...Intl, Segmenter: undefined })
     const fn = await load()
-    for (const [label, want] of cases) expect(fn(label), label).toBe(want)
+    for (const [label, want] of cases) if (want !== null) expect(fn(label), label).toBe(want)
   })
 
   it('gives the same answers with no Intl at all', async () => {
     vi.stubGlobal('Intl', undefined)
     const fn = await load()
-    for (const [label, want] of cases) expect(fn(label), label).toBe(want)
+    for (const [label, want] of cases) if (want !== null) expect(fn(label), label).toBe(want)
   })
 
   it('falls back to a letter and its marks where only the Segmenter knows better', async () => {
     vi.stubGlobal('Intl', { ...Intl, Segmenter: undefined })
     const fn = await load()
-    expect(fn('กำพล ใจดี')).toBe('กใ')
+    // a conjunct the Segmenter may read whole is a dead consonant here, kept apart
+    expect(fn('प्रिया देसाई')).toBe('प्\u200Cदे')
+    expect(fn('क्\u200Dष घर')).toBe('क्\u200Cघ')
+    expect(fn('กำพล ขยัน')).toBe('กข')
     expect(fn('ｶﾞｸ ﾃﾞｽｸ')).toBe('ｶﾃ')
   })
 
   it('and with the Segmenter, for the same labels', async () => {
     const fn = await load()
-    for (const [label, want] of cases) expect(fn(label), label).toBe(want)
+    for (const [label, want] of cases) if (want !== null) expect(fn(label), label).toBe(want)
   })
 })
