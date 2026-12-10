@@ -36,7 +36,9 @@ export const FIT_EPSILON = 1
  *   for a strip that IS the row). `false` for a row whose other, always-shown
  *   controls already took their share of `containerWidth` (#5090's project
  *   actions): there the floor pushes the trigger past the edge and the row
- *   overflows, which is the defect the menu exists to prevent.
+ *   overflows, which is the defect the menu exists to prevent. Such a
+ *   caller also owns the "not measured yet" case: with `keepOne: false` a
+ *   width of zero or less means nothing fits, not "draw everything".
  * @returns {number} count of leading items to render inline
  */
 export function computeInlineCount({ containerWidth, itemWidths, moreWidth, gap = 0, epsilon = FIT_EPSILON, keepOne = true }) {
@@ -45,7 +47,9 @@ export function computeInlineCount({ containerWidth, itemWidths, moreWidth, gap 
   // the all-inline answer and never zero: a container that has not been measured
   // yet is the first-paint case, and collapsing there is the flicker the mirror
   // row exists to avoid.
-  if (!(containerWidth > 0)) return widths.length
+  // With `keepOne: false` the caller has already decided the row is laid out,
+  // so no width left means nothing fits: everything goes to the menu.
+  if (!(containerWidth > 0)) return keepOne ? widths.length : 0
   const total = widths.reduce((a, b) => a + b, 0) + gap * Math.max(0, widths.length - 1)
   if (total <= containerWidth + epsilon) return widths.length // fits — no More button
 

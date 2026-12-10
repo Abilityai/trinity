@@ -49,10 +49,21 @@ import ProjectCreateModal from '@/components/portal/projects/ProjectCreateModal.
 import ProjectMilestoneModal from '@/components/portal/projects/ProjectMilestoneModal.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 
-globalThis.ResizeObserver = globalThis.ResizeObserver || class {
-  observe() {}
+import ProjectHeaderActions from '@/components/portal/projects/ProjectHeaderActions.vue'
+
+// A ResizeObserver the test can fire: `resize()` reports a size change to
+// every observer, as the browser does when the row's width changes.
+const roCallbacks = new Set()
+globalThis.ResizeObserver = class {
+  constructor(cb) { this.cb = cb }
+  observe() { roCallbacks.add(this.cb) }
   unobserve() {}
-  disconnect() {}
+  disconnect() { roCallbacks.delete(this.cb) }
+}
+async function resize() {
+  for (const cb of [...roCallbacks]) cb([])
+  await new Promise((r) => setTimeout(r, 40)) // the row re-measures on the next frame
+  await nextTick()
 }
 
 // ---- supplied geometry --------------------------------------------------------------
@@ -179,6 +190,7 @@ async function openMenu() {
 }
 
 beforeEach(async () => {
+  roCallbacks.clear()
   document.body.innerHTML = ''
   localStorage.clear()
   setActivePinia(createPinia())
@@ -463,5 +475,288 @@ describe('#5090 — the Mode select leaves the row last, and works the same in t
     await nextTick()
     expect(menu()).toBeNull()
     expect(document.activeElement).toBe(trigger())
+  })
+})
+
+// ---- focus survives a change of state (principle 5) -----------------------------------
+describe('#5090 — focus stays on the control when the project changes under it', () => {
+  it('Archive becoming Restore keeps focus on the same button', async () => {
+    geo.row = 960
+    const p = reactive(project({ milestones: [MILESTONE] }))
+    await page(p)
+    const btn = row().querySelector('[data-testid="project-archive"]')
+    btn.focus()
+    p.archived_at = '2026-11-01T00:00:00Z'
+    await flushPromises()
+    expect(document.activeElement).toBe(btn)
+    expect(document.activeElement.dataset.testid).toBe('project-restore')
+  })
+
+  it('Start project becoming Stop project keeps focus on the same button', async () => {
+    geo.row = 960
+    const p = reactive(project({ milestones: [MILESTONE] }))
+    await page(p)
+    const btn = row().querySelector('[data-testid="project-start"]')
+    btn.focus()
+    p.state = 'running'
+    p.status = 'active'
+    await flushPromises()
+    expect(document.activeElement).toBe(btn)
+    expect(document.activeElement.dataset.testid).toBe('project-stop')
+  })
+
+  it('Archive chosen from the menu: when the archived set fits and the trigger goes, focus lands on Restore, the last control', async () => {
+    geo.row = 360
+    const p = reactive(project({ milestones: [MILESTONE] }))
+    const w = await page(p)
+    // The server answers after the dialog has closed, as it does for real.
+    let answer
+    projects.setArchived = vi.fn(() => new Promise((resolve) => {
+      answer = () => { p.archived_at = '2026-11-01T00:00:00Z'; resolve({}) }
+    }))
+    await openMenu()
+    menu().querySelector('[data-testid="project-archive"]').click()
+    await flushPromises()
+    const confirm = w.findAllComponents(ConfirmDialog).find((c) => c.props('title') === 'Archive this project?')
+    expect(confirm.props('visible')).toBe(true)
+    document.querySelector('[data-testid="confirm-dialog-confirm"]').click()
+    await flushPromises()
+    // The dialog hands focus back to the trigger it was opened from...
+    expect(document.activeElement).toBe(trigger())
+    expect(projects.setArchived).toHaveBeenCalledWith('prj_1', true)
+    answer()
+    await flushPromises()
+    await nextTick()
+    // ...and when the trigger goes, focus goes to the row's last control, Restore.
+    expect(trigger()).toBeNull()
+    expect(document.activeElement?.dataset?.testid).toBe('project-restore')
+  })
+
+  it('a focused trigger that goes away because everything now fits hands focus to the last control in the row', async () => {
+    geo.row = 360
+    await page(SETS[6][0])
+    trigger().focus()
+    geo.row = 960
+    await resize()
+    expect(trigger()).toBeNull()
+    expect(document.activeElement?.dataset?.testid).toBe('project-archive')
+  })
+})
+
+// ---- the menu's own contract, line by line -------------------------------------------
+describe('#5090 — the row and its menu', () => {
+  it('the row is the positioned box the panel and the mirror hang from', async () => {
+    geo.row = 360
+    await page(SETS[7][0])
+    expect(row().className.split(/\s+/)).toContain('relative')
+    await openMenu()
+    const cls = menu().className.split(/\s+/)
+    for (const c of ['absolute', 'right-0', 'top-full']) expect(cls).toContain(c)
+  })
+
+  it('the trigger is named for what it holds: "N more actions"', async () => {
+    geo.row = 360
+    await page(SETS[7][0])
+    expect(trigger().getAttribute('aria-label')).toBe('5 more actions')
+  })
+
+  it('a press inside the row or menu leaves the menu open; outside closes it', async () => {
+    geo.row = 360
+    await page(SETS[7][0])
+    await openMenu()
+    menu().querySelector('button').dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    trigger().dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    await nextTick()
+    expect(menu()).not.toBeNull()
+    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    await nextTick()
+    expect(menu()).toBeNull()
+  })
+
+  it('Escape that closes the menu is consumed, so it does not also close what is around it', async () => {
+    geo.row = 360
+    await page(SETS[7][0])
+    await openMenu()
+    const ev = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    menu().querySelector('button').dispatchEvent(ev)
+    expect(ev.defaultPrevented).toBe(true)
+  })
+
+  it('the row re-fits when its width changes', async () => {
+    geo.row = 960
+    await page(SETS[7][0])
+    expect(trigger()).toBeNull()
+    geo.row = 360
+    await resize()
+    expect(trigger().textContent.trim()).toBe('5 more')
+    expect(drawnWidth()).toBeLessThanOrEqual(360)
+  })
+
+  it('a menu open when the window drops below 640px is closed, and does not reopen by itself above it', async () => {
+    geo.row = 360
+    await page(SETS[7][0])
+    await openMenu()
+    geo.wide = false
+    await resize()
+    expect(menu()).toBeNull()
+    geo.wide = true
+    await resize()
+    expect(trigger()).not.toBeNull()
+    expect(menu()).toBeNull()
+    expect(trigger().getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('a menu open when everything comes to fit is closed, and does not reopen when the row narrows again', async () => {
+    geo.row = 360
+    await page(SETS[7][0])
+    await openMenu()
+    geo.row = 960
+    await resize()
+    expect(trigger()).toBeNull()
+    geo.row = 360
+    await resize()
+    expect(menu()).toBeNull()
+    expect(trigger().getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('a tiny row puts every movable action in the menu rather than all of them in the row', async () => {
+    geo.row = 120
+    await page(SETS[7][0])
+    expect(inRow()).toEqual(['Start project'])
+    expect(trigger().textContent.trim()).toBe('6 more')
+  })
+})
+
+// ---- the component on its own: widths it cannot get from the project page -----------
+function bare(actions) {
+  return mount(ProjectHeaderActions, { props: { actions }, attrs: { 'data-testid': 'project-actions' }, attachTo: document.body })
+}
+const act = (id, label, extra = {}) => ({ id, label, variant: 'ghost', testid: `a-${id}`, run: vi.fn(), ...extra })
+
+describe('#5090 — ProjectHeaderActions on its own', () => {
+  it('measures the widest trigger it can need, so a two-digit count never overflows', async () => {
+    const actions = Array.from({ length: 11 }, (_, i) => act(`x${i}`, `Act ${i + 1}`))
+    for (let width = 90; width <= 900; width += 13) {
+      document.body.innerHTML = ''
+      geo.row = width
+      bare(actions)
+      await flushPromises()
+      expect(drawnWidth(), `row ${width}px`).toBeLessThanOrEqual(width)
+    }
+  })
+
+  it('re-fits when a pinned action starts its spinner and its label grows', async () => {
+    geo.row = 340
+    const actions = reactive([
+      act('go', 'Go', { pinned: true, loading: false, loadingLabel: 'Working on it, please wait' }),
+      act('a', 'Alpha'), act('b', 'Beta'), act('c', 'Gamma'),
+    ])
+    bare(actions)
+    await flushPromises()
+    expect(trigger()).toBeNull()
+    actions[0].loading = true
+    await flushPromises()
+    expect(drawnWidth()).toBeLessThanOrEqual(340)
+    expect(trigger().textContent.trim()).toBe('3 more')
+  })
+
+  it('re-fits once the web fonts have loaded (text widths change, the row does not)', async () => {
+    let fontsLoaded
+    Object.defineProperty(document, 'fonts', { configurable: true, value: { ready: new Promise((r) => { fontsLoaded = r }) } })
+    try {
+      geo.row = 960
+      bare([act('a', 'Alpha'), act('b', 'Beta'), act('c', 'Gamma'), act('d', 'Delta')])
+      await flushPromises()
+      expect(trigger()).toBeNull()
+      geo.row = 200 // what the swapped font now needs, with no resize event
+      fontsLoaded()
+      await flushPromises()
+      expect(trigger()).not.toBeNull()
+      expect(drawnWidth()).toBeLessThanOrEqual(200)
+    } finally {
+      delete document.fonts
+    }
+  })
+
+  it('an action chosen from the menu runs with focus already back on the trigger', async () => {
+    geo.row = 200
+    let focusedWhenRun = null
+    const run = vi.fn(() => { focusedWhenRun = document.activeElement })
+    bare([act('a', 'Alpha'), act('b', 'Beta'), act('c', 'Gamma', { run }), act('d', 'Delta')])
+    await flushPromises()
+    await openMenu()
+    menu().querySelector('[data-testid="a-c"]').click()
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(focusedWhenRun).toBe(trigger())
+  })
+})
+
+// ---- ProjectPage: what the row offers, and how the primary behaves --------------------
+describe('#5090 — the project page keeps every gate and look it had', () => {
+  // The look BaseButton gives each variant: primary is the filled action colour,
+  // secondary the bordered white/gray-800 button.
+  const looks = (id) => {
+    const cls = row().querySelector(`[data-testid="${id}"]`).className.split(/\s+/)
+    if (cls.includes('bg-action-primary-600')) return 'primary'
+    if (cls.includes('border-gray-300') && cls.includes('bg-white')) return 'secondary'
+    return 'other'
+  }
+
+  it('the row sits above the name from sm up', async () => {
+    await page(SETS[7][0])
+    expect(row().className.split(/\s+/)).toContain('sm:order-first')
+  })
+
+  it('Start project is the primary look; Stop project is the secondary look', async () => {
+    geo.row = 960
+    const p = reactive(project({ milestones: [MILESTONE] }))
+    await page(p)
+    expect(looks('project-start')).toBe('primary')
+    p.state = 'running'
+    p.status = 'active'
+    await flushPromises()
+    expect(looks('project-stop')).toBe('secondary')
+  })
+
+  it('Start project shows its spinner and "Starting…" while the start is under way', async () => {
+    geo.row = 960
+    await page(project({ milestones: [MILESTONE] }))
+    projects.startProject = vi.fn(() => new Promise(() => {}))
+    row().querySelector('[data-testid="project-start"]').click()
+    await flushPromises()
+    const b = row().querySelector('[data-testid="project-start"]')
+    expect(b.getAttribute('aria-busy')).toBe('true')
+    expect(b.textContent.trim()).toBe('Starting…')
+    expect(b.disabled).toBe(true)
+  })
+
+  it('Stop project asks first, then shows its spinner and "Stopping…"', async () => {
+    geo.row = 960
+    await page(project({ state: 'running', status: 'active', milestones: [MILESTONE] }))
+    projects.stopProject = vi.fn(() => new Promise(() => {}))
+    row().querySelector('[data-testid="project-stop"]').click()
+    await flushPromises()
+    expect(projects.stopProject).not.toHaveBeenCalled()
+    document.querySelector('[data-testid="confirm-dialog-confirm"]').click()
+    await flushPromises()
+    const b = row().querySelector('[data-testid="project-stop"]')
+    expect(b.getAttribute('aria-busy')).toBe('true')
+    expect(b.textContent.trim()).toBe('Stopping…')
+  })
+
+  it('an archived project offers neither Edit nor Add milestones, even to an editor', async () => {
+    geo.row = 960
+    await page(project({ archived_at: '2026-11-01T00:00:00Z' }))
+    expect(inRow()).toEqual(['Members & access', 'Restore'])
+    expect(document.querySelector('[data-testid="project-edit"]')).toBeNull()
+    expect(document.querySelector('[data-testid="project-milestones-start"]')).toBeNull()
+  })
+
+  it('a guest is offered neither Add milestones nor Members & access, even with edit rights', async () => {
+    geo.row = 960
+    await page(project({ guest: true, can: { edit: true, archive: false } }))
+    expect(document.querySelector('[data-testid="project-milestones-start"]')).toBeNull()
+    expect(document.querySelector('[data-testid="project-members-open"]')).toBeNull()
+    expect(document.querySelector('[data-testid="project-edit"]')).not.toBeNull()
   })
 })

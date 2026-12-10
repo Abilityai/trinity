@@ -40,6 +40,15 @@ describe('computeInlineCount', () => {
     expect(computeInlineCount({ containerWidth: 200, itemWidths: [100, 100, 100], moreWidth: MORE, gap: 8, keepOne: false })).toBe(1)
   })
 
+  it('#5090: keepOne=false with no width left overflows everything instead of drawing it all', () => {
+    // A caller whose pinned controls already used the whole row passes zero or
+    // less. With the floor off, "not measured yet" is the caller's to decide.
+    expect(computeInlineCount({ containerWidth: 0, itemWidths: [100, 100], moreWidth: MORE, keepOne: false })).toBe(0)
+    expect(computeInlineCount({ containerWidth: -15.5, itemWidths: [100, 100], moreWidth: MORE, keepOne: false })).toBe(0)
+    // The default keeps the first-paint answer every existing strip relies on.
+    expect(computeInlineCount({ containerWidth: 0, itemWidths: [100, 100], moreWidth: MORE })).toBe(2)
+  })
+
   it('keeps one item inline whenever the first one fits at all', () => {
     // Container narrower than item + trigger: the packing loop yields 0, and the
     // floor puts the first item back. A nav row that renders only "5 more" is

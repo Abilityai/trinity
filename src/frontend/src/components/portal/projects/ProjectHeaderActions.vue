@@ -29,6 +29,9 @@
       and only when it does not fit even beside the primary and the trigger —
       the panel is a disclosure of controls, so the same select works there;
     - the rest leave from the end of the row.
+  An action's `id` names its SLOT, not its verb: Start and Stop project are one
+  id, Archive and Restore another, so when the project's state flips the same
+  button is patched in place and keeps the focus (principle 5).
   A `slot` item is a control the parent renders in the slot named by its id;
   it is drawn in exactly one place, the row or the panel, never both, and its
   width is read where it is drawn (a native select is as wide as its widest
@@ -180,6 +183,11 @@ const widthOf = (el) => (el ? el.getBoundingClientRect().width : 0)
 function measure() {
   const row = rowEl.value
   if (!row || !mirrorEl.value) return
+  // Not laid out yet (or hidden): draw everything, the first-paint answer.
+  if (!(row.clientWidth > 0)) {
+    inlineCount.value = Number.POSITIVE_INFINITY
+    return
+  }
   for (const el of row.querySelectorAll(':scope > [data-action-slot]')) slotWidths.set(el.dataset.actionSlot, widthOf(el))
   if (!wide()) {
     inlineCount.value = Number.POSITIVE_INFINITY
@@ -234,6 +242,25 @@ function onResize() {
 function trigger() {
   return rowEl.value?.querySelector('[data-testid="project-actions-more"]')
 }
+
+// When the trigger goes away while it has focus (everything fits again, or an
+// action chosen from the menu, such as Archive, left a set that fits), that
+// focus would fall to the page. It moves to the row's last control instead,
+// which is where the trigger was. A dialog opened from the menu hands focus
+// back to the trigger when it closes, before the server has answered, so this
+// covers that flow too.
+function focusLastControl() {
+  const row = rowEl.value
+  if (!row) return
+  const controls = [...row.children]
+    .filter((el) => el.getAttribute('aria-hidden') !== 'true' && el.id !== MENU_ID)
+    .flatMap((el) => (el.matches('button, select') ? [el] : [...el.querySelectorAll('button, select')]))
+  controls[controls.length - 1]?.focus()
+}
+watch(() => hiddenActions.value.length > 0, (has) => {
+  const t = trigger()
+  if (!has && t && document.activeElement === t) nextTick(focusLastControl)
+}, { flush: 'pre' })
 
 function openMenu() {
   open.value = true

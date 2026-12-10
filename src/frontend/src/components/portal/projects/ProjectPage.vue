@@ -541,7 +541,8 @@ const archive = () => guarded(() => store.setArchived(props.projectId, true))
 const restore = () => guarded(() => store.setArchived(props.projectId, false))
 
 // #5090: the header's actions in row order, each with the handler its button
-// always had. The lifecycle verb is the view's primary action, so it is
+// always had. Ids name slots, not verbs (Start/Stop, Archive/Restore), so a
+// state flip patches the focused button in place. The lifecycle verb is the view's primary action, so it is
 // `pinned` and never moves to the overflow menu; the Mode select is `keep`, the
 // last to move — only when it does not fit even beside the primary and the
 // trigger, and then the same select sits in the menu.
@@ -551,7 +552,7 @@ const headerActions = computed(() => {
   if (primary) {
     const stop = primary.verb === 'stop'
     list.push({
-      id: primary.verb, pinned: true, label: primary.label, variant: stop ? 'secondary' : 'primary',
+      id: 'lifecycle', pinned: true, label: primary.label, variant: stop ? 'secondary' : 'primary',
       loading: lifecycleBusy.value, loadingLabel: stop ? 'Stopping…' : 'Starting…', testid: `project-${primary.verb}`,
       run: () => (stop ? (stopConfirm.value = true) : startProject()),
     })
@@ -567,7 +568,7 @@ const headerActions = computed(() => {
   if (p.value.can?.archive) {
     const archived = Boolean(p.value.archived_at)
     list.push({
-      id: archived ? 'restore' : 'archive', label: archived ? 'Restore' : 'Archive', variant: 'ghost',
+      id: 'archive', label: archived ? 'Restore' : 'Archive', variant: 'ghost',
       testid: archived ? 'project-restore' : 'project-archive',
       run: () => (archived ? restore() : (archiveConfirm.value = true)),
     })
