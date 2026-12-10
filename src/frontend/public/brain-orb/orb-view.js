@@ -43,7 +43,7 @@ export function fitFov(width, height, { baseFov = VIEW.baseFov, radius = VIEW.ra
  * contracts to 0.9) and the breath multiplies only the result. orb.js used to ease from
  * the previous frame's already-breathed scale, so each frame's breath was fed back in and
  * the "gentle breathing" (±0.9 %) compounded with the frame rate — to 0.72–1.59 × at
- * 60 fps (0.84–1.23 × at 30, 0.93–1.08 × at 12) — and the sphere outgrew any margin
+ * 60 fps (0.84–1.23 × at 30, 0.89–1.14 × at 12) — and the sphere outgrew any margin
  * fitFov leaves.
  */
 export function sizeStep(base, target, breathe, dt) {
