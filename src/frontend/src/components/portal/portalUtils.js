@@ -26,9 +26,27 @@ export function agentColor(name) {
   return `hsl(${h}, 45%, 45%)`
 }
 
+// One user-perceived character at a time: a letter together with the marks
+// that belong to it, and never half of a surrogate pair.
+const graphemeSegmenter =
+  typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null
+function characters(word) {
+  return graphemeSegmenter ? Array.from(graphemeSegmenter.segment(word), (s) => s.segment) : Array.from(word)
+}
+// An initial stays one character: "ß" upper-cases to "SS", so it is kept as typed.
+function upperInitial(ch) {
+  const up = ch.toUpperCase()
+  return characters(up).length === 1 ? up : ch
+}
+
+// The tile's initials come from the display label (#4569), and a label can be in
+// any script (#5068): a word is a run of letters, digits and their combining
+// marks in any alphabet, not only A-Z and 0-9.
 export function initials(name) {
-  const p = (name || '?').replace(/[^A-Za-z0-9]+/g, ' ').trim().split(' ')
-  return ((p[0]?.[0] || '') + (p[1]?.[0] || p[0]?.[1] || '')).toUpperCase() || '?'
+  const words = String(name || '').normalize('NFC').split(/[^\p{L}\p{N}\p{M}]+/u).filter((w) => /[\p{L}\p{N}]/u.test(w))
+  const first = characters(words[0] || '')
+  const second = words[1] ? characters(words[1])[0] : first[1]
+  return [first[0], second].filter(Boolean).map(upperInitial).join('') || '?'
 }
 
 // Group threads into Today / Yesterday / Previous 7 days / Older buckets, in a
