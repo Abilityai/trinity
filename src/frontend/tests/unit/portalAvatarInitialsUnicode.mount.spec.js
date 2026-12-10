@@ -5,7 +5,7 @@
  * label's own letters, not "?" and not the label with its accented letters
  * dropped.
  */
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi, afterEach } from 'vitest'
 import { mount } from '@vue/test-utils'
 
 import PortalAvatar from '../../src/components/portal/PortalAvatar.vue'
@@ -35,6 +35,8 @@ describe('initials() reads letters and digits of every script (#5068)', () => {
     expect(initials('zeta')).toBe('ZE')
     expect(initials('a')).toBe('A')
     expect(initials('3d printer')).toBe('3P')
+    // a label that is not a string is read as its text
+    expect(initials(42)).toBe('42')
     expect(initials('  --  alpha__beta  ')).toBe('AB')
   })
 
@@ -47,6 +49,8 @@ describe('initials() reads letters and digits of every script (#5068)', () => {
     // a combining mark with no letter under it is not a word
     expect(initials('\u0301 \u0301')).toBe('?')
     expect(initials('\u0301 Zeta Desk')).toBe('ZD')
+    expect(initials('\u0301Zeta Desk')).toBe('ZD')
+    expect(initials('Zeta \u0301Desk')).toBe('ZD')
   })
 
   it('treats an accent typed as a separate combining mark as part of its letter', () => {
@@ -54,12 +58,21 @@ describe('initials() reads letters and digits of every script (#5068)', () => {
     expect(initials('Émile Zola')).toBe('ÉZ')
     // A letter that only exists with its sign (Devanagari "कि") stays whole.
     expect(initials('किताब घर')).toBe('किघ')
+    // the same for the second word's initial
+    expect(initials('घर किताब')).toBe('घकि')
+    expect(initials('Zola E\u0301mile')).toBe('ZÉ')
   })
 
   it('takes whole characters, never half of a surrogate pair', () => {
     // U+20000 and U+20001 (CJK Extension B) are two UTF-16 units each.
     expect(initials('\u{20000}\u{20001}')).toBe('\u{20000}\u{20001}')
     expect(initials('\u{20000} \u{20001}')).toBe('\u{20000}\u{20001}')
+  })
+
+  it('keeps a letter as typed when its upper case is two letters', () => {
+    expect(initials('ßeta ßand')).toBe('ßß')
+    expect(initials('ßeta')).toBe('ßE')
+    expect(initials('ŉ ŉ')).toBe('ŉŉ')
   })
 
   it('never returns more than two characters', () => {
@@ -82,5 +95,46 @@ describe('PortalAvatar tile (#5068)', () => {
   })
   it('is unchanged for a Latin label', () => {
     expect(tile('Zeta Desk')).toBe('ZD')
+  })
+})
+
+describe('initials() without Intl.Segmenter (#5068)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.resetModules()
+  })
+
+  const load = async () => {
+    vi.resetModules()
+    return (await import('../../src/components/portal/portalUtils')).initials
+  }
+  const cases = [
+    ['Привіт Світ', 'ПС'],
+    ['Émile Zola Desk', 'ÉZ'],
+    ['E\u0301mile Zola', 'ÉZ'],
+    ['किताब घर', 'किघ'],
+    ['q\u0323\u0301uality Desk', 'Q\u0323\u0301D'],
+    ['\u{20000}\u{20001}', '\u{20000}\u{20001}'],
+    ['\u{20000} \u{20001}', '\u{20000}\u{20001}'],
+    ['ßeta ßand', 'ßß'],
+    ['Zeta Desk', 'ZD'],
+    ['', '?'],
+  ]
+
+  it('gives the same answers in a browser that has Intl but no Segmenter', async () => {
+    vi.stubGlobal('Intl', { ...Intl, Segmenter: undefined })
+    const fn = await load()
+    for (const [label, want] of cases) expect(fn(label), label).toBe(want)
+  })
+
+  it('gives the same answers with no Intl at all', async () => {
+    vi.stubGlobal('Intl', undefined)
+    const fn = await load()
+    for (const [label, want] of cases) expect(fn(label), label).toBe(want)
+  })
+
+  it('and with the Segmenter, for the same labels', async () => {
+    const fn = await load()
+    for (const [label, want] of cases) expect(fn(label), label).toBe(want)
   })
 })
