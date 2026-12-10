@@ -95,6 +95,12 @@ describe('initials() reads letters and digits of every script (#5068)', () => {
     expect(initials('ໂຮງຮຽນ ລາວ')).toBe('ຮລ')
     // a consonant-first word is untouched
     expect(initials('กรุงเทพ ธนบุรี')).toBe('กธ')
+    // Thai and Lao are written without spaces: in a one-word label the second
+    // initial is the next consonant, never a vowel on its own.
+    expect(initials('สเปน')).toBe('สป')
+    expect(initials('ผู้เชี่ยวชาญ')).toBe('ผู้\u200Cชี่')
+    expect(initials('ສເປນ')).toBe('ສປ')
+    expect(initials('ກເຣັກ')).toBe('ກຣັ')
   })
 
   it('takes the first written letter, not a per-language abbreviation', () => {
@@ -107,6 +113,17 @@ describe('initials() reads letters and digits of every script (#5068)', () => {
     expect(initials('Desk 2\uFE0F\u20E3')).toBe('D2')
     expect(initials('1\uFE0F\u20E3 Desk')).toBe('1D')
     expect(initials('Zeta\uFE0F Desk')).toBe('ZD')
+    expect(initials('Zeta\uFE0E Desk')).toBe('ZD')
+    // between letters or digits such a mark still ends the word, as it always did
+    expect(initials('1\uFE0F\u20E3Support Desk')).toBe('1S')
+    expect(initials('Team1\uFE0F\u20E3Alpha Bravo')).toBe('TA')
+    expect(initials('Zeta\uFE0FDesk Ops')).toBe('ZD')
+    expect(initials('Zeta\uFE0EDesk Ops')).toBe('ZD')
+  })
+
+  it('drops every joiner at the end of an initial', () => {
+    expect(initials('a\u200D\u200D b')).toBe('AB')
+    expect(initials('a\u200C\u200D b\u200D')).toBe('AB')
   })
 
   it('counts characters, not code units, when it upper-cases', () => {
@@ -175,6 +192,8 @@ describe('initials() without Intl.Segmenter (#5068)', () => {
     ['ප්\u200Dරියා කණ්ඩායම', 'ප්\u200Cක'],
     ['می\u200Cخواهم', 'می'],
     ['โรงเรียน ไทย', 'รท'],
+    ['สเปน', 'สป'],
+    ['a\u200D\u200D b', 'AB'],
     ['\u{20000}\u{20001}', '\u{20000}\u{20001}'],
     ['\u{20000} \u{20001}', '\u{20000}\u{20001}'],
     ['ßeta ßand', 'ßß'],
@@ -204,6 +223,11 @@ describe('initials() without Intl.Segmenter (#5068)', () => {
     // a conjunct the Segmenter may read whole is a dead consonant here, kept apart
     expect(fn('प्रिया देसाई')).toBe('प्\u200Cदे')
     expect(fn('क्\u200Dष घर')).toBe('क्\u200Cघ')
+    // a joiner is never a character of its own: the second initial is the next letter
+    expect(fn('क्\u200Dष')).toBe('क्\u200Cष')
+    // Javanese and Balinese kill the vowel with a spacing sign; still kept apart
+    expect(fn('ꦱ꧀ꦫꦶ ꦢꦺ')).toBe('ꦱ꧀\u200Cꦢꦺ')
+    expect(fn('ᬰ᭄ᬭᬶ ᬤᬾ')).toBe('ᬰ᭄\u200Cᬤᬾ')
     expect(fn('กำพล ขยัน')).toBe('กข')
     expect(fn('ｶﾞｸ ﾃﾞｽｸ')).toBe('ｶﾃ')
   })
