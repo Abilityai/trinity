@@ -1,29 +1,39 @@
 // @vitest-environment jsdom
 /**
- * #5070 — a milestone row with a target reading must keep its name and stay
- * inside the card at any width.
+ * #5070 — a milestone row must keep its name, its freshness word and every
+ * part of its reading inside the card at any width.
  *
- * The reading used to be a `flex-none` column of three lines beside the name:
- * the value, the metric (`max-w-[12rem]`, left-aligned in a right-aligned
- * column) and the stale note (no cap at all). The note set the column's width,
- * so at 390 px the name column gave up all of its space, the column ran past
- * the card under Edit, and the row was a line taller than the others. The
- * state badge was as wide as its label, so the names started at three x's.
+ * The defect: the reading was a `flex-none` column of three lines beside the
+ * name — the value, the metric (`max-w-[12rem]`, left-aligned inside a
+ * right-aligned column) and the stale note with no cap. The note set the
+ * column's width, so in a narrow list the name got no width at all, the
+ * reading ran past the card under Edit, and that row was a line taller than
+ * the rest. The state badge was as wide as its label, so the names started at
+ * three different x positions. An editable row that suggests "reached" adds a
+ * wide attention badge and a "Mark reached" button on the same line, which
+ * squeezed the name to nothing even in a wide list.
  *
- * jsdom has no layout engine; the measured numbers are in the PR. What this
- * pins is what decides them, read off the mounted rows:
- *   - the reading is two lines (number; state · metric), the stale sentence
- *     moves to the hover text instead of a third line;
- *   - the reading sits inside the name's own column, so it can only take
- *     width the name can spare, and its width cap is on the column, not on
- *     one line, so the lines share one right edge;
- *   - every row reserves the same height, with or without a reading;
- *   - the badge sits in a column of one width, so every name starts at one x;
- *   - a name or a reading cut short keeps its full text on hover.
+ * jsdom has no layout engine and evaluates no media or container query, so a
+ * mount alone cannot see a layout. This spec does what it CAN do for real, as
+ * `agentListLayoutSwitch.spec.js` does (#3465):
+ *   1. mounts `ProjectMilestones` and reads the rendered rows (text, titles,
+ *      structure), and
+ *   2. compiles exactly the rendered classes through the real
+ *      `tailwind.config.js` and resolves the cascade per element for a
+ *      simulated (window, list) width — source order, `@media`, `@container`
+ *      and the dark variant included — so each assertion is about the style
+ *      the browser computes, not about a class being spelled somewhere.
+ * What it cannot prove is how wide a piece of text renders; those numbers
+ * (row heights, name widths, overlaps) are browser measurements in the PR.
  */
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { setActivePinia, createPinia } from 'pinia'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import postcss from 'postcss'
+import tailwindcss from 'tailwindcss'
+import loadConfig from 'tailwindcss/loadConfig.js'
 
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({ isAuthenticated: true, authHeader: {}, logout: vi.fn() }),
@@ -45,6 +55,8 @@ vi.mock('axios', () => {
 
 import ProjectMilestones from '@/components/portal/projects/ProjectMilestones.vue'
 
+const HERE = dirname(fileURLToPath(import.meta.url))
+const REM = 16
 const STALE_SENTENCE = 'Stale — no new reading in over twice its cadence'
 const LONG_NAME = 'Every regional team has moved its weekly reporting onto the shared assistant and retired the old spreadsheet'
 
@@ -71,93 +83,416 @@ const MILESTONES = [
   milestone('ms_e', 'Ten partners', { worst: target({ label: 'Design partners', actual: 4, target: 10 }), targets: [target()] }),
   // no reading, no "reached means", a long name
   milestone('ms_f', LONG_NAME, { state: 'not_started' }),
+  // everything at once: a stale reading with a long unit, a long name, and a
+  // "reached" suggestion (its attention badge and the Mark reached button)
+  milestone('ms_g', `${LONG_NAME} again`, {
+    reached_means: 'Every target met for a month.', suggest_reached: true,
+    worst: target({ stale: true, freshness: 'stale', unit: 'satisfaction points on the five-point scale' }),
+    targets: [target({ stale: true, freshness: 'stale', unit: 'satisfaction points on the five-point scale' })],
+  }),
 ]
 const IDS = MILESTONES.map((m) => m.id)
+
+// The widths the PR measures: [window, list] — a phone, a 768 window (the
+// list is about 440px there), a 1440 window.
+const PHONE = { viewport: 390, list: 341 }
+const TABLET = { viewport: 768, list: 439 }
+const DESKTOP = { viewport: 1440, list: 958 }
 
 let w
 const q = (id) => w.element.querySelector(`[data-testid="${id}"]`)
 const openBtn = (id) => q(`project-milestone-open-${id}`)
+const li = (id) => q(`project-milestone-${id}`)
 const nameEl = (id) => {
   const name = MILESTONES.find((m) => m.id === id).name
   return [...openBtn(id).querySelectorAll('span')].find((s) => s.childElementCount === 0 && s.textContent.trim() === name)
 }
-// the block that holds the name (and its "reached means" line): the first
-// child of the open button that is not the state badge's column
+// the child of the open button that holds the name
 const textBlock = (id) => {
   const btn = openBtn(id)
   let el = nameEl(id)
   while (el.parentElement !== btn) el = el.parentElement
   return el
 }
-const classes = (el) => (el.getAttribute('class') || '').split(/\s+/).filter(Boolean)
-// a fixed cap of its own (`max-w-full` only keeps a line inside its column)
-const hasWidthCap = (el) => classes(el).some((c) => /(^|:)max-w-(?!full$)/.test(c))
+const reading = (id) => q(`project-milestone-number-${id}`)
+// The reading's parts: the value is the tabular number; the run holds the
+// value and the metric; the word is the part holding the freshness word.
+const parts = (id) => {
+  const num = reading(id)
+  const value = num.querySelector('.tabular-nums')
+  const run = value.parentElement
+  const metric = value.nextElementSibling
+  const word = q(`project-milestone-reading-${id}`)
+  return {
+    num, value, run, metric,
+    word: word ? [...num.children].find((k) => k.contains(word)) : null,
+    // the stacked line's separator between the value and the metric
+    sep: metric && [...metric.children].find((k) => k.getAttribute('aria-hidden') === 'true'),
+  }
+}
+// what a reader sees as words (decorative separators left out)
+const said = (el) => [...el.childNodes].map((n) => (n.nodeType === 3 ? n.textContent : n.getAttribute('aria-hidden') === 'true' ? '' : said(n))).join('')
+const needsWrap = (id) => q(`project-milestone-needs-you-${id}`).parentElement
+const reachWrap = (id) => q(`project-milestone-reach-${id}`).parentElement
 
+// ---- the cascade ---------------------------------------------------------
+
+let css
+async function compile(html) {
+  const config = loadConfig(resolve(HERE, '../../tailwind.config.js'))
+  const result = await postcss([
+    tailwindcss({ ...config, content: [{ raw: html }], corePlugins: { preflight: false } }),
+  ]).process('@tailwind utilities;', { from: undefined })
+  return result.root
+}
+
+const unescape = (s) => s
+  .replace(/\\([0-9a-fA-F]{1,6})\s?/g, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+  .replace(/\\(.)/g, '$1')
+
+/** Does this at-rule hold for the simulated widths? Unknown shapes throw. */
+function atRuleHolds(node, ctx) {
+  if (node.name === 'media') {
+    const m = node.params.match(/^\(min-width:\s*([\d.]+)px\)$/)
+    if (!m) throw new Error(`unmodelled @media ${node.params}`)
+    return ctx.viewport >= Number(m[1])
+  }
+  if (node.name === 'container') {
+    const m = node.params.match(/^milestone-list\s+\((?:min-width:\s*([\d.]+)rem|width\s*>=\s*([\d.]+)rem)\)$/)
+    if (!m) throw new Error(`unmodelled @container ${node.params}`)
+    return ctx.list >= Number(m[1] || m[2]) * REM
+  }
+  throw new Error(`unmodelled at-rule @${node.name}`)
+}
+
+const EXPAND = {
+  padding: ['padding-top', 'padding-right', 'padding-bottom', 'padding-left'],
+  margin: ['margin-top', 'margin-right', 'margin-bottom', 'margin-left'],
+}
+function setDecl(out, prop, value) {
+  if (EXPAND[prop]) {
+    const v = value.split(/\s+/)
+    const four = [v[0], v[1] ?? v[0], v[2] ?? v[0], v[3] ?? v[1] ?? v[0]]
+    EXPAND[prop].forEach((p, i) => { out[p] = four[i] })
+  } else if (prop === 'flex') {
+    const v = value === 'none' ? ['0', '0', 'auto'] : value.split(/\s+/)
+    out['flex-grow'] = v[0]; out['flex-shrink'] = v[1]; out['flex-basis'] = v[2]
+  } else out[prop] = value
+}
+
+/**
+ * The declarations an element computes from its own utility classes, for a
+ * (window, list, theme): every utility here is one class (equal specificity),
+ * so the last matching rule in source order whose conditions hold wins.
+ * Hover / focus states never hold.
+ */
+let rules
+function index() {
+  rules = []
+  css.walkRules((rule) => {
+    const at = []
+    for (let p = rule.parent; p && p.type === 'atrule'; p = p.parent) at.push(p)
+    const decls = []
+    rule.walkDecls((d) => decls.push([d.prop, d.value]))
+    for (const sel of rule.selectors) {
+      const dark = sel.endsWith(':is(.dark *)')
+      const bare = dark ? sel.slice(0, -':is(.dark *)'.length) : sel
+      if (!bare.startsWith('.')) continue
+      rules.push({ cls: unescape(bare.slice(1)), dark, at, decls })
+    }
+  })
+}
+function styleOf(el, ctx = DESKTOP) {
+  const classes = new Set(el.classList)
+  const out = {}
+  for (const r of rules) {
+    if (!classes.has(r.cls)) continue
+    if (r.dark && !ctx.dark) continue
+    if (!r.at.every((a) => atRuleHolds(a, ctx))) continue
+    for (const [prop, value] of r.decls) setDecl(out, prop, value)
+  }
+  return out
+}
+const rem = (v) => {
+  if (v === undefined) return undefined
+  const m = String(v).match(/^(-?[\d.]+)(rem|px)$/)
+  if (!m) return String(v) === '0' ? 0 : NaN
+  return m[2] === 'rem' ? Number(m[1]) : Number(m[1]) / REM
+}
+const lineHeight = (el, ctx) => {
+  for (let p = el; p; p = p.parentElement) { const lh = styleOf(p, ctx)['line-height']; if (lh) return rem(lh) }
+  return NaN
+}
+const inkOf = (el, ctx) => {
+  for (let p = el; p; p = p.parentElement) { const c = styleOf(p, ctx).color; if (c) return c }
+  return 'inherit'
+}
+
+function mountRows(milestones = MILESTONES) {
+  return mount(ProjectMilestones, {
+    props: { project: { id: 'prj_1', milestones, can: { edit: true, contribute: true }, rollup: {} }, myEmail: 'eva@example.com' },
+    attachTo: document.body,
+  })
+}
+
+beforeAll(async () => {
+  setActivePinia(createPinia())
+  const probe = mountRows()
+  css = await compile(probe.html())
+  index()
+  probe.unmount()
+}, 60000)
 beforeEach(() => {
   document.body.innerHTML = ''
   setActivePinia(createPinia())
-  w = mount(ProjectMilestones, {
-    props: { project: { id: 'prj_1', milestones: MILESTONES, can: { edit: true }, rollup: {} }, myEmail: 'eva@example.com' },
-    attachTo: document.body,
-  })
+  w = mountRows()
 })
+afterEach(() => w.unmount())
 
-describe('#5070 — the reading is two lines, the stale sentence is on hover', () => {
-  it('the stale row shows the number and "Stale · Satisfaction · +1 more", not a third line', () => {
-    const num = q('project-milestone-number-ms_d')
+// ---- what the row says ---------------------------------------------------
+
+describe('#5070 — the reading says less, and nothing is lost', () => {
+  it('the stale row shows "Stale", the number and "Satisfaction · +1 more", not the sentence', () => {
+    const num = reading('ms_d')
     expect(num.dataset.reading).toBe('stale')
     const text = num.textContent.replace(/\s+/g, ' ')
     expect(text).toMatch(/4\.1 ≥ 4\.5/)
     expect(q('project-milestone-reading-ms_d').textContent.trim()).toBe('Stale')
-    expect(text).toMatch(/Stale · Satisfaction · \+1 more/)
+    expect(said(parts('ms_d').metric).trim()).toBe('Satisfaction · +1 more')
     // the long sentence is not drawn: it would set the column's width again
     expect(text).not.toContain('over twice its cadence')
-    // but it is still there for a person who hovers the line
-    const titles = [...num.querySelectorAll('[title]')].map((e) => e.getAttribute('title'))
-    expect(titles.some((t) => t.includes(STALE_SENTENCE) && t.includes('Satisfaction') && t.includes('+1 more'))).toBe(true)
   })
 
-  it('the stale number is still greyed (never drawn as current)', () => {
-    const value = q('project-milestone-number-ms_d').querySelector('span')
-    expect(value.textContent).toMatch(/^4\.1/)
-    expect(value.className).toContain('text-gray-500')
-    expect(value.className).toContain('dark:text-gray-400')
+  it('hovering the word or the metric gives the whole sentence with the metric and the count', () => {
+    const { word, metric } = parts('ms_d')
+    for (const el of [word, metric]) expect(el.getAttribute('title')).toBe(`${STALE_SENTENCE} · Satisfaction · +1 more`)
+  })
+
+  it('the value reads as one phrase, its unit after a space', () => {
+    expect(parts('ms_g').value.textContent).toBe('4.1 ≥ 4.5 satisfaction points on the five-point scale')
+    expect(parts('ms_d').value.textContent).toBe('4.1 ≥ 4.5')
+  })
+
+  it('hovering the value gives the whole reading, unit and time included', () => {
+    const value = parts('ms_g').value
+    expect(value.getAttribute('title')).toMatch(/^4\.1 ≥ 4\.5 satisfaction points on the five-point scale · Measured \S/)
+    expect(parts('ms_d').value.getAttribute('title')).toMatch(/^4\.1 ≥ 4\.5 · Measured \S/)
+  })
+
+  it('the stale number is still greyed (never drawn as current), a current one is not', () => {
+    for (const dark of [false, true]) {
+      expect(inkOf(parts('ms_d').value, { ...DESKTOP, dark })).not.toBe(inkOf(parts('ms_e').value, { ...DESKTOP, dark }))
+      expect(inkOf(parts('ms_d').value, { ...DESKTOP, dark })).toBe(inkOf(parts('ms_d').metric, { ...DESKTOP, dark }))
+    }
+  })
+
+  it('the word and the separators share the reading\'s secondary ink, in both themes', () => {
+    const { word, sep, metric } = parts('ms_d')
+    for (const dark of [false, true]) {
+      const ink = inkOf(metric, { ...DESKTOP, dark })
+      expect(ink).toMatch(/rgb/)
+      expect(inkOf(word, { ...DESKTOP, dark })).toBe(ink)
+      expect(inkOf(sep, { ...DESKTOP, dark })).toBe(ink)
+    }
   })
 
   it('a current reading with one target shows its metric and no state word or "more"', () => {
-    const num = q('project-milestone-number-ms_e')
+    const num = reading('ms_e')
     expect(num.dataset.reading).toBe('current')
     expect(num.textContent).toContain('Design partners')
     expect(num.textContent).not.toMatch(/more|Stale/)
     expect(q('project-milestone-reading-ms_e')).toBeNull()
+    expect(parts('ms_e').metric.getAttribute('title')).toBe('Design partners')
   })
 
   it('a row without a target has no reading at all', () => {
-    for (const id of ['ms_a', 'ms_b', 'ms_c', 'ms_f']) expect(q(`project-milestone-number-${id}`)).toBeNull()
+    for (const id of ['ms_a', 'ms_b', 'ms_c', 'ms_f']) expect(reading(id)).toBeNull()
+  })
+
+  it('a long name is cut short in the row and keeps its full text on hover', () => {
+    const name = nameEl('ms_f')
+    expect(styleOf(name, PHONE)['text-overflow']).toBe('ellipsis')
+    expect(name.getAttribute('title')).toBe(LONG_NAME)
   })
 })
 
-describe('#5070 — the reading cannot take the name\'s width or leave the row', () => {
-  it('the reading sits in the name\'s own column, which can shrink to the row', () => {
-    for (const id of ['ms_d', 'ms_e']) {
-      const block = textBlock(id)
-      expect(block.contains(q(`project-milestone-number-${id}`))).toBe(true)
-      expect(classes(block)).toContain('min-w-0')
-      expect(classes(block)).toContain('flex-1')
-      // the reading itself may shrink: it is never a fixed-size flex column
-      expect(classes(q(`project-milestone-number-${id}`))).not.toContain('flex-none')
+describe('#5070 — every other note keeps a short visible word and its sentence on hover', () => {
+  it.each([
+    ['none', 'No reading yet', 'No reading yet', target({ actual: null, actual_at: null, freshness: 'never' })],
+    ['inactive', 'Agent left', 'Its agent is no longer on the project', target({ agent_inactive: true, actual: null, freshness: 'unknown' })],
+    ['unknown', 'Unreadable', "Couldn't read the metric", target({ actual: null, freshness: 'unknown' })],
+  ])('%s: "%s" in the row, the full note on hover', (kind, word, sentence, worst) => {
+    w.unmount()
+    w = mountRows([milestone('ms_x', 'Reading', { worst, targets: [worst] })])
+    expect(reading('ms_x').dataset.reading).toBe(kind)
+    expect(q('project-milestone-reading-ms_x').textContent.trim()).toBe(word)
+    expect(parts('ms_x').word.getAttribute('title')).toBe(`${sentence} · Satisfaction`)
+  })
+})
+
+// ---- the layout ----------------------------------------------------------
+
+describe('#5070 — the row follows the list\'s width, not the window\'s', () => {
+  it('the list is the size container every switch asks about', () => {
+    const s = styleOf(q('project-milestone-list'))
+    expect(s['container-type']).toBe('inline-size')
+    expect(s['container-name']).toBe('milestone-list')
+  })
+
+  it('the reading moves beside the name at exactly 40rem of list', () => {
+    expect(styleOf(reading('ms_d'), { viewport: 768, list: 639 }).display).toBe('flex')
+    expect(styleOf(reading('ms_d'), { viewport: 768, list: 640 }).display).toBe('grid')
+    // a 1440 window's list is beside-the-name; a 768 window's is stacked
+    expect(styleOf(reading('ms_d'), DESKTOP).display).toBe('grid')
+    expect(styleOf(reading('ms_d'), TABLET).display).toBe('flex')
+  })
+
+  it('the attention badge and Mark reached join the row\'s line at exactly 58rem of list', () => {
+    expect(styleOf(needsWrap('ms_g'), { viewport: 1440, list: 927 })['flex-basis']).toBe('100%')
+    expect(styleOf(needsWrap('ms_g'), { viewport: 1440, list: 928 })['flex-basis']).toBe('auto')
+    expect(styleOf(reachWrap('ms_g'), { viewport: 1440, list: 927 })['flex-basis']).toBe('100%')
+    expect(styleOf(reachWrap('ms_g'), { viewport: 1440, list: 928 })['flex-basis']).toBe('auto')
+  })
+})
+
+describe('#5070 — names on one vertical line', () => {
+  it('every state badge sits in a column of one fixed width (6rem), whatever its label', () => {
+    for (const ctx of [PHONE, TABLET, DESKTOP]) {
+      const cols = IDS.map((id) => q(`project-milestone-state-${id}`).parentElement)
+      for (const [i, col] of cols.entries()) {
+        expect(col.parentElement).toBe(openBtn(IDS[i]))
+        const s = styleOf(col, ctx)
+        expect(s.display).toBe('flex')
+        expect(rem(s.width)).toBe(6)
+        expect(s['flex-shrink']).toBe('0')
+      }
+    }
+    // the labels differ, the column does not
+    expect(new Set(IDS.map((id) => q(`project-milestone-state-${id}`).textContent.trim())).size).toBe(3)
+  })
+})
+
+describe('#5070 — rows of one height', () => {
+  it('stacked (below 40rem): every row reserves the name, its second line and the reading line', () => {
+    for (const ctx of [PHONE, TABLET]) {
+      const s = styleOf(textBlock('ms_d'), ctx)
+      expect(s.display).toBe('grid')
+      expect(s['grid-template-columns']).toBe('minmax(0,1fr)')
+      // rows without a reading sit centred in the same height
+      expect(s['align-content']).toBe('center')
+      const lines = lineHeight(nameEl('ms_d'), ctx) + lineHeight(nameEl('ms_d').nextElementSibling, ctx) + lineHeight(reading('ms_d'), ctx)
+      expect(lines).toBe(3.25)
+      expect(rem(s['min-height'])).toBe(lines)
     }
   })
 
-  it('the width cap is on the reading, not on one of its lines, and every line truncates', () => {
-    const num = q('project-milestone-number-ms_d')
-    expect(hasWidthCap(num)).toBe(true)
-    const lines = [...num.children].filter((c) => c.textContent.trim() && c.getAttribute('aria-hidden') !== 'true')
-    expect(lines).toHaveLength(2)
-    for (const line of lines) {
-      expect(hasWidthCap(line)).toBe(false)
-      expect(classes(line)).toContain('truncate')
+  it('side by side (from 40rem): every row reserves two lines, the taller of name and reading', () => {
+    const s = styleOf(textBlock('ms_d'), DESKTOP)
+    expect(s.display).toBe('grid')
+    expect(s['grid-template-columns']).toBe('minmax(0,1fr) auto')
+    expect(s['align-items']).toBe('center')
+    expect(rem(s['column-gap'])).toBe(0.75)
+    const nameLines = lineHeight(nameEl('ms_d'), DESKTOP) + lineHeight(nameEl('ms_d').nextElementSibling, DESKTOP)
+    const readingLines = lineHeight(parts('ms_d').value, DESKTOP) + lineHeight(parts('ms_d').metric, DESKTOP)
+    expect(nameLines).toBe(2.25)
+    expect(readingLines).toBe(2.25)
+    expect(rem(s['min-height'])).toBe(Math.max(nameLines, readingLines))
+  })
+
+  it('the reservation is the same for every row, with or without a reading or a second line', () => {
+    for (const ctx of [PHONE, DESKTOP]) {
+      const heights = IDS.map((id) => styleOf(textBlock(id), ctx)['min-height'])
+      expect(new Set(heights).size).toBe(1)
     }
+  })
+
+  it('the name and its second line are one grid item; the reading is the other', () => {
+    for (const id of ['ms_d', 'ms_e', 'ms_g']) {
+      const kids = [...textBlock(id).children]
+      expect(kids).toHaveLength(2)
+      expect(kids[0].contains(nameEl(id))).toBe(true)
+      expect(kids[1]).toBe(reading(id))
+    }
+  })
+})
+
+describe('#5070 — the reading only takes width the name can spare', () => {
+  it('the reading sits in the name\'s column, which can shrink to the row', () => {
+    for (const id of ['ms_d', 'ms_e', 'ms_g']) {
+      const s = styleOf(textBlock(id), PHONE)
+      expect(textBlock(id).contains(reading(id))).toBe(true)
+      expect(rem(s['min-width'])).toBe(0)
+      expect(s['flex-grow']).toBe('1')
+      expect(styleOf(reading(id), PHONE)['min-width']).toBe('0px')
+    }
+  })
+
+  it('stacked: one baseline-aligned line — the word first and never shrinking, then value and metric cut at the end', () => {
+    for (const ctx of [PHONE, TABLET]) {
+      const { num, value, run, word, sep, metric } = parts('ms_g')
+      const s = styleOf(num, ctx)
+      expect(s.display).toBe('flex')
+      expect(s['align-items']).toBe('baseline')
+      expect(rem(s['font-size'])).toBe(0.75)
+      // the reading holds exactly the run and the word
+      expect([...num.children]).toEqual([run, word])
+      const o = (el) => Number(styleOf(el, ctx).order ?? 0)
+      expect(o(word)).toBeLessThan(o(run))
+      // the word: never shrinks or wraps
+      expect(styleOf(word, ctx)['flex-shrink']).toBe('0')
+      expect(styleOf(word, ctx)['white-space']).toBe('nowrap')
+      // the run takes what is left and is cut at its end with an ellipsis ...
+      const r = styleOf(run, ctx)
+      expect(r['min-width']).toBe('0px')
+      expect(r.overflow).toBe('hidden')
+      expect(r['text-overflow']).toBe('ellipsis')
+      expect(r['white-space']).toBe('nowrap')
+      expect(Number(r['flex-shrink'] ?? 1)).toBeGreaterThan(0)
+      expect(r.display).toBeUndefined()
+      // ... and holds the value then the metric as inline text, so the metric goes first
+      expect([...run.children]).toEqual([value, metric])
+      for (const el of [value, metric]) expect(styleOf(el, ctx).display).toBeUndefined()
+      // the stacked line separates value and metric with a dot that goes when the metric does
+      expect(metric.contains(sep)).toBe(true)
+      expect(styleOf(sep, ctx).display).toBeUndefined()
+      expect(rem(styleOf(sep, ctx)['padding-left'])).toBeGreaterThan(0)
+      expect(rem(styleOf(sep, ctx)['padding-right'])).toBeGreaterThan(0)
+      // the word's own dot, after it
+      const wordDot = word.lastElementChild
+      expect(wordDot.getAttribute('aria-hidden')).toBe('true')
+      expect(rem(styleOf(wordDot, ctx)['padding-left'])).toBeGreaterThan(0)
+    }
+  })
+
+  it('beside the name: two right-aligned lines under one 12rem cap that share one right edge', () => {
+    const { num, value, run, word, sep, metric } = parts('ms_d')
+    const s = styleOf(num, DESKTOP)
+    expect(s.display).toBe('grid')
+    expect(s['max-width']).toBe('12rem')
+    expect(s['text-align']).toBe('right')
+    // two tracks: the word, then the metric, which is the last track and gives way first
+    expect(s['grid-template-columns']).toBe('auto minmax(0,max-content)')
+    // the stacked run dissolves: value and metric are the grid's own items
+    expect(styleOf(run, DESKTOP).display).toBe('contents')
+    // line 1: the value spans both tracks, so it ends where line 2 ends
+    expect(styleOf(value, DESKTOP)['grid-column']).toBe('span 2 / span 2')
+    expect(rem(styleOf(value, DESKTOP)['font-size'])).toBe(0.875)
+    // line 2: the word hugs the metric, which ends in the last track
+    expect(styleOf(word, DESKTOP)['grid-row-start']).toBe('2')
+    expect(styleOf(word, DESKTOP)['grid-column-start']).toBe('1')
+    expect(styleOf(word, DESKTOP)['justify-self']).toBe('end')
+    expect(styleOf(word, DESKTOP).order).toBe('0')
+    expect(styleOf(metric, DESKTOP)['grid-row-start']).toBe('2')
+    expect(styleOf(metric, DESKTOP)['grid-column-start']).toBe('2')
+    // each line cuts itself short with an ellipsis
+    for (const el of [value, metric]) {
+      expect(styleOf(el, DESKTOP).overflow).toBe('hidden')
+      expect(styleOf(el, DESKTOP)['text-overflow']).toBe('ellipsis')
+      expect(styleOf(el, DESKTOP)['white-space']).toBe('nowrap')
+    }
+    // the stacked line's separator goes; the word's own dot stays between word and metric
+    expect(styleOf(sep, DESKTOP).display).toBe('none')
+    expect(styleOf(word.lastElementChild, DESKTOP).display).toBeUndefined()
   })
 
   it('the Edit button stays outside the row\'s opening button (it never shares its width)', () => {
@@ -165,63 +500,50 @@ describe('#5070 — the reading cannot take the name\'s width or leave the row',
   })
 })
 
-describe('#5070 — rows of one height, names on one vertical line', () => {
-  it('every row reserves the same height, with or without a reading or a second line', () => {
-    const blocks = IDS.map((id) => textBlock(id).getAttribute('class'))
-    expect(new Set(blocks).size).toBe(1)
-    // a floor for the stacked (narrow) layout and one for the side-by-side one
-    expect(classes(textBlock('ms_a')).filter((c) => /(^|:)min-h-/.test(c)).length).toBe(2)
-  })
-
-  it('every state badge sits in a column of one fixed width, whatever its label', () => {
-    const cols = IDS.map((id) => q(`project-milestone-state-${id}`).parentElement)
-    for (const [i, col] of cols.entries()) {
-      expect(col).not.toBe(openBtn(IDS[i]))
-      expect(classes(col).some((c) => /^w-/.test(c))).toBe(true)
-      expect(classes(col)).toContain('flex-none')
+describe('#5070 — attention badge and Mark reached never share the name\'s line in a narrow list', () => {
+  it('below 58rem the attention badge takes a line of its own, starting under the name', () => {
+    for (const ctx of [PHONE, TABLET, { viewport: 1024, list: 700 }]) {
+      const btn = styleOf(openBtn('ms_g'), ctx)
+      expect(btn['flex-wrap']).toBe('wrap')
+      expect(rem(btn['column-gap'])).toBe(0.75)
+      expect(rem(btn['row-gap'])).toBe(0.25)
+      const s = styleOf(needsWrap('ms_g'), ctx)
+      expect(s['flex-basis']).toBe('100%')
+      const badgeCol = rem(styleOf(q('project-milestone-state-ms_g').parentElement, ctx).width)
+      expect(rem(s['padding-left'])).toBe(badgeCol + rem(btn['column-gap']))
     }
-    expect(new Set(cols.map((c) => c.getAttribute('class'))).size).toBe(1)
-    // the labels differ, the column does not
-    expect(new Set(IDS.map((id) => q(`project-milestone-state-${id}`).textContent.trim())).size).toBe(3)
   })
 
-  it('a long name is cut short in the row and keeps its full text on hover', () => {
-    const name = nameEl('ms_f')
-    expect(classes(name)).toContain('truncate')
-    expect(name.getAttribute('title')).toBe(LONG_NAME)
+  it('below 58rem Mark reached takes a line of its own after Edit\'s, starting under the name', () => {
+    for (const ctx of [PHONE, TABLET]) {
+      const row = styleOf(li('ms_g'), ctx)
+      expect(row['flex-wrap']).toBe('wrap')
+      expect(rem(row['column-gap'])).toBe(0.5)
+      const s = styleOf(reachWrap('ms_g'), ctx)
+      expect(reachWrap('ms_g').parentElement).toBe(li('ms_g'))
+      expect(s['flex-basis']).toBe('100%')
+      expect(Number(s.order)).toBeGreaterThan(Number(styleOf(q('project-milestone-edit-ms_g'), ctx).order ?? 0))
+      const btn = styleOf(openBtn('ms_g'), ctx)
+      const badgeCol = rem(styleOf(q('project-milestone-state-ms_g').parentElement, ctx).width)
+      expect(rem(s['padding-left'])).toBe(rem(btn['padding-left']) + badgeCol + rem(btn['column-gap']))
+      expect(rem(s['padding-bottom'])).toBe(rem(btn['padding-bottom']))
+    }
   })
-})
 
-describe('#5070 — every other note keeps a short visible word and its sentence on hover', () => {
-  const remount = (worst) => {
-    w.unmount()
-    w = mount(ProjectMilestones, {
-      props: { project: { id: 'prj_1', milestones: [milestone('ms_x', 'Reading', { worst, targets: [worst] })], can: { edit: true }, rollup: {} } },
-      attachTo: document.body,
-    })
-  }
-  it.each([
-    ['none', 'No reading yet', 'No reading yet', target({ actual: null, actual_at: null, freshness: 'never' })],
-    ['inactive', 'Agent left', 'Its agent is no longer on the project', target({ agent_inactive: true, actual: null, freshness: 'unknown' })],
-    ['unknown', 'Unreadable', "Couldn't read the metric", target({ actual: null, freshness: 'unknown' })],
-  ])('%s: "%s" in the row, the full note on hover', (reading, word, sentence, worst) => {
-    remount(worst)
-    const num = q('project-milestone-number-ms_x')
-    expect(num.dataset.reading).toBe(reading)
-    expect(q('project-milestone-reading-ms_x').textContent.trim()).toBe(word)
-    const titles = [...num.querySelectorAll('[title]')].map((e) => e.getAttribute('title'))
-    expect(titles).toContain(`${sentence} · Satisfaction`)
+  it('from 58rem both sit on the row\'s line, at their own width', () => {
+    const n = styleOf(needsWrap('ms_g'), DESKTOP)
+    expect(n['flex-shrink']).toBe('0')
+    expect(rem(n['padding-left'])).toBe(0)
+    const r = styleOf(reachWrap('ms_g'), DESKTOP)
+    expect(r['flex-shrink']).toBe('0')
+    expect(r.order).toBe('0')
+    expect(rem(r['padding-left'])).toBe(0)
+    expect(rem(r['padding-bottom'])).toBe(0)
   })
-})
 
-describe('#5070 — the layout switches on the list\'s width, not the window\'s', () => {
-  it('the list is the size container the rows\' wide layout asks about', () => {
-    const list = q('project-milestone-list')
-    expect(classes(list)).toContain('[container-type:inline-size]')
-    const name = classes(list).find((c) => c.startsWith('[container-name:')).slice('[container-name:'.length, -1)
-    // every row-level switch names that container
-    const switches = classes(textBlock('ms_d')).concat(classes(q('project-milestone-number-ms_d'))).filter((c) => c.startsWith('[@container'))
-    expect(switches.length).toBeGreaterThan(0)
-    for (const c of switches) expect(c.startsWith(`[@container_${name}_`)).toBe(true)
+  it('the attention badge stays inside the row button; Mark reached stays outside it', () => {
+    expect(openBtn('ms_g').contains(q('project-milestone-needs-you-ms_g'))).toBe(true)
+    expect(openBtn('ms_g').contains(q('project-milestone-reach-ms_g'))).toBe(false)
+    expect(q('project-milestone-needs-you-ms_g').textContent).toContain('Targets met')
   })
 })

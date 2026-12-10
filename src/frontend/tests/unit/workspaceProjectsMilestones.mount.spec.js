@@ -130,11 +130,12 @@ describe('ent#1233 — milestones on the Overview', () => {
     const stale = byTestId('project-milestone-number-ms_c')
     expect(stale.dataset.reading).toBe('stale')
     expect(byTestId('project-milestone-reading-ms_c').textContent).toMatch(/Stale/)
-    expect(stale.querySelector('span').className).toContain('text-gray-500')
+    // #5070: the value is the reading's tabular number (no longer its first span)
+    expect(stale.querySelector('.tabular-nums').className).toContain('text-gray-500')
     const fresh = byTestId('project-milestone-number-ms_b')
     expect(fresh.dataset.reading).toBe('current')
     expect(byTestId('project-milestone-reading-ms_b')).toBeNull()
-    expect(fresh.querySelector('span').className).toContain('text-gray-900')
+    expect(fresh.querySelector('.tabular-nums').className).toContain('text-gray-900')
   })
 
   it('an overdue health update sits above the list and says it is overdue', async () => {
