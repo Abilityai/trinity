@@ -72,8 +72,9 @@ export function initials(name) {
   // those vowels are left out wherever they stand in the word.
   // Emoji presentation and keycap marks are decoration, not part of a letter or
   // digit: they end a word like any other symbol ("2" + keycap reads 2, as it
-  // always did).
-  const words = String(name || '').normalize('NFC').replace(/[\uFE0E\uFE0F\p{Me}]/gu, ' ').split(/[^\p{L}\p{N}\p{M}\u200C\u200D]+/u)
+  // always did). The Hangul fillers U+3164 and U+FFA0 are letters to Unicode
+  // but draw nothing, so they are spaces here: a label of fillers alone reads "?".
+  const words = String(name || '').normalize('NFC').replace(/[\uFE0E\uFE0F\p{Me}\u3164\uFFA0]/gu, ' ').split(/[^\p{L}\p{N}\p{M}\u200C\u200D]+/u)
     .map((w) => w.replace(/\p{Logical_Order_Exception}/gu, '').replace(/^[\p{M}\u200C\u200D]+/u, '')).filter(Boolean)
   const first = characters(words[0] || '')
   const second = words[1] ? characters(words[1])[0] : first[1]

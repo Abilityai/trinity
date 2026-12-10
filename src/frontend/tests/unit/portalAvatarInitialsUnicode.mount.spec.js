@@ -55,6 +55,19 @@ describe('initials() reads letters and digits of every script (#5068)', () => {
     expect(initials('\u200DZeta \u200C\u0301Desk')).toBe('ZD')
   })
 
+  it('does not count a Hangul filler as a letter', () => {
+    // U+3164 and its halfwidth twin U+FFA0 are letters to Unicode but draw
+    // nothing: a label made of them alone would give a blank tile.
+    expect(initials('\u3164')).toBe('?')
+    expect(initials('\uFFA0')).toBe('?')
+    expect(initials('\u3164\uFFA0 \u3164')).toBe('?')
+    // between words a filler is a space
+    expect(initials('\u3164Zeta\u3164Desk')).toBe('ZD')
+    expect(initials('\uFFA0Zeta')).toBe('ZE')
+    // real Hangul is untouched
+    expect(initials('한국 데스크')).toBe('한데')
+  })
+
   it('treats an accent typed as a separate combining mark as part of its letter', () => {
     // "É" as E + U+0301: the mark is not a word break and is not dropped.
     expect(initials('Émile Zola')).toBe('ÉZ')
@@ -217,6 +230,8 @@ describe('initials() without Intl.Segmenter (#5068)', () => {
     ['Ελληνικό Γραφείο', 'ΕΓ'],
     ['日本語デスク', '日本'],
     ['ქართული მაგიდა', 'ქმ'],
+    ['\u3164', '?'],
+    ['\u3164Zeta\uFFA0Desk', 'ZD'],
     ['', '?'],
   ]
 
