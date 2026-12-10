@@ -101,6 +101,9 @@ describe('initials() reads letters and digits of every script (#5068)', () => {
     expect(initials('ผู้เชี่ยวชาญ')).toBe('ผู้\u200Cชี่')
     expect(initials('ສເປນ')).toBe('ສປ')
     expect(initials('ກເຣັກ')).toBe('ກຣັ')
+    // every such vowel in the word goes, not only the first
+    expect(initials('โอเค')).toBe('อค')
+    expect(initials('เกเร')).toBe('กร')
   })
 
   it('takes the first written letter, not a per-language abbreviation', () => {
@@ -114,6 +117,8 @@ describe('initials() reads letters and digits of every script (#5068)', () => {
     expect(initials('1\uFE0F\u20E3 Desk')).toBe('1D')
     expect(initials('Zeta\uFE0F Desk')).toBe('ZD')
     expect(initials('Zeta\uFE0E Desk')).toBe('ZD')
+    // a keycap mark with no presentation selector before it
+    expect(initials('Desk 2\u20E3')).toBe('D2')
     // between letters or digits such a mark still ends the word, as it always did
     expect(initials('1\uFE0F\u20E3Support Desk')).toBe('1S')
     expect(initials('Team1\uFE0F\u20E3Alpha Bravo')).toBe('TA')
@@ -228,6 +233,23 @@ describe('initials() without Intl.Segmenter (#5068)', () => {
     // Javanese and Balinese kill the vowel with a spacing sign; still kept apart
     expect(fn('ꦱ꧀ꦫꦶ ꦢꦺ')).toBe('ꦱ꧀\u200Cꦢꦺ')
     expect(fn('ᬰ᭄ᬭᬶ ᬤᬾ')).toBe('ᬰ᭄\u200Cᬤᬾ')
+  })
+
+  it('keeps a bare consonant apart for every spacing vowel-killing sign', async () => {
+    vi.stubGlobal('Intl', { ...Intl, Segmenter: undefined })
+    const fn = await load()
+    // [consonant, sign]: Tagalog, Hanunoo, Balinese, Sundanese, Batak (two),
+    // Rejang, Javanese, Sharada, Khojki, Grantha, Tulu-Tigalari, Takri,
+    // Dives Akuru, Kawi
+    const signs = [
+      ['\u1703', '\u1715'], ['\u1723', '\u1734'], ['\u1B13', '\u1B44'], ['\u1B8A', '\u1BAA'],
+      ['\u1BC0', '\u1BF2'], ['\u1BC0', '\u1BF3'], ['\uA930', '\uA953'], ['\uA98F', '\uA9C0'],
+      ['\u{11191}', '\u{111C0}'], ['\u{11208}', '\u{11235}'], ['\u{11315}', '\u{1134D}'],
+      ['\u{11390}', '\u{113CF}'], ['\u{1168A}', '\u{116B6}'], ['\u{1190C}', '\u{1193D}'], ['\u{11F12}', '\u{11F41}'],
+    ]
+    for (const [c, sign] of signs) {
+      expect(fn(`${c}${sign}${c} ${c}`), sign.codePointAt(0).toString(16)).toBe(`${c}${sign}\u200C${c}`)
+    }
     expect(fn('กำพล ขยัน')).toBe('กข')
     expect(fn('ｶﾞｸ ﾃﾞｽｸ')).toBe('ｶﾃ')
   })

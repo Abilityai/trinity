@@ -42,11 +42,11 @@ function upperInitial(ch) {
   return characters(up).length === 1 ? up : ch
 }
 
-// Most vowel-killing signs are non-spacing marks; a few scripts (Balinese,
-// Sundanese, Batak, Rejang, Javanese, Sharada, Khojki, Grantha, Takri) use a
-// spacing one. Any other non-spacing mark at the end gets the same invisible
+// Most vowel-killing signs are non-spacing marks; a few scripts (Tagalog,
+// Hanunoo, Balinese, Sundanese, Batak, Rejang, Javanese, Sharada, Khojki,
+// Grantha, Tulu-Tigalari, Takri, Dives Akuru, Kawi) use a spacing one. Any other non-spacing mark at the end gets the same invisible
 // separator, which changes nothing on screen.
-const ENDS_IN_KILLER = /[\p{Mn}\u1B44\u1BAA\u1BF2\u1BF3\uA953\uA9C0\u{111C0}\u{11235}\u{1134D}\u{116B6}]$/u
+const ENDS_IN_KILLER = /[\p{Mn}\u1715\u1734\u1B44\u1BAA\u1BF2\u1BF3\uA953\uA9C0\u{111C0}\u{11235}\u{1134D}\u{113CF}\u{116B6}\u{1193D}\u{11F41}]$/u
 
 // The tile's initials come from the display label (#4569), and a label can be in
 // any script (#5068): a word is a run of letters, digits and their combining
@@ -60,15 +60,15 @@ export function initials(name) {
   // Emoji presentation and keycap marks are decoration, not part of a letter or
   // digit: they end a word like any other symbol ("2" + keycap reads 2, as it
   // always did).
-  const words = String(name || '').normalize('NFC').replace(/[︎️\p{Me}]/gu, ' ').split(/[^\p{L}\p{N}\p{M}‌‍]+/u)
-    .map((w) => w.replace(/\p{Logical_Order_Exception}/gu, '').replace(/^[\p{M}‌‍]+/u, '')).filter(Boolean)
+  const words = String(name || '').normalize('NFC').replace(/[\uFE0E\uFE0F\p{Me}]/gu, ' ').split(/[^\p{L}\p{N}\p{M}\u200C\u200D]+/u)
+    .map((w) => w.replace(/\p{Logical_Order_Exception}/gu, '').replace(/^[\p{M}\u200C\u200D]+/u, '')).filter(Boolean)
   const first = characters(words[0] || '')
   const second = words[1] ? characters(words[1])[0] : first[1]
-  const picked = [first[0], second].filter(Boolean).map((ch) => upperInitial(ch.replace(/[‌‍]+$/u, '')))
+  const picked = [first[0], second].filter(Boolean).map((ch) => upperInitial(ch.replace(/[\u200C\u200D]+$/u, '')))
   // An initial that ends in a vowel-killing sign is a bare consonant (Kannada
   // "ಪ್"), which would fuse with the next initial into a syllable the label does
   // not contain. A zero-width non-joiner keeps the two apart.
-  return picked.join(picked.length === 2 && ENDS_IN_KILLER.test(picked[0]) ? '‌' : '') || '?'
+  return picked.join(picked.length === 2 && ENDS_IN_KILLER.test(picked[0]) ? '\u200C' : '') || '?'
 }
 
 // Group threads into Today / Yesterday / Previous 7 days / Older buckets, in a
