@@ -20,6 +20,7 @@ import { STATUS_VARIANT } from './workflowWords'
 import WorkflowPageState from './WorkflowPageState.vue'
 import WorkflowFlowTab from './WorkflowFlowTab.vue'
 import WorkflowBoardTab from './WorkflowBoardTab.vue'
+import WorkflowSetupTab from './WorkflowSetupTab.vue'
 
 const route = useRoute()
 const store = useWorkflowsStore()
@@ -111,9 +112,10 @@ async function act(verb) {
       >
         <WorkflowFlowTab v-if="tab === 'flow'" :wf="wf" :slug="slug" @board="tab = 'board'" />
         <WorkflowBoardTab v-else-if="tab === 'board'" :wf="wf" :slug="slug" />
+        <WorkflowSetupTab v-else-if="tab === 'setup'" :slug="slug" />
         <BaseCard v-else>
           <p class="text-sm text-gray-600 dark:text-gray-300" data-testid="workflow-tab-not-built">
-            This view is not built yet. The Flow tab shows the steps.
+            Measures is not built yet. The Flow tab shows the steps.
           </p>
         </BaseCard>
       </WorkflowPageState>

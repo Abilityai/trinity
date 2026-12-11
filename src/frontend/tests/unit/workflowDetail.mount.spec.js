@@ -211,3 +211,63 @@ describe('Board tab', () => {
     expect(w.text()).not.toMatch(NEVER)
   })
 })
+
+const SETUP = {
+  id: 'wf-id-1', slug: 'release-note-x1', name: 'Release note', status: 'active', status_text: 'Active',
+  describes_version_no: 3, read_only_text: 'Read-only. To change it, ask an agent.',
+  plain_words: ['ruby runs Draft the note first.', 'After Draft the note, the primary of corbin approves or rejects at Approve.'],
+  steps: STEPS, schedule_text: 'Weekdays at 09:00 UTC, or by hand, or by an agent.',
+  limits_text: 'At most 5 open runs; more starts wait in a queue.',
+  versions: [
+    { version_no: 2, current: true, state: 'active', state_text: 'In use', saved_by_email: 'owner@example.com', saved_at: '2026-12-01T09:00:00Z',
+      accepted_by_email: ['dana@example.com'], accepted_at: '2026-12-01T10:00:00Z', change_text: 'Added Approve after Draft the note.' },
+    { version_no: 1, current: false, state: 'superseded', state_text: 'Replaced by a later version', saved_by_email: 'owner@example.com',
+      saved_at: '2026-11-20T09:00:00Z', accepted_by_email: [], accepted_at: null, change_text: 'First version.' },
+  ],
+  may_do: [{ step: 'Draft the note', station_key: 'st_draft', agent: 'ruby', state: 'approved', state_text: 'Allowed', text: 'ruby may run only its Draft note skill for Draft the note.' }],
+}
+
+describe('Setup tab', () => {
+  it('loading, then failed with the server sentence', async () => {
+    let fail
+    setReader({ workflow: async () => OVERVIEW(), setup: () => new Promise((_, rej) => { fail = rej }) })
+    const w = mountView()
+    await flushPromises()
+    await openTab(w, 'Setup')
+    expect(w.find('[data-testid="workflow-page-loading"]').exists()).toBe(true)
+    fail(new Error('Workflow not found.'))
+    await flushPromises()
+    expect(w.get('[data-testid="load-failed"]').text()).toContain('Workflow not found.')
+  })
+
+  it('empty when there is no version and no step', async () => {
+    setReader({ workflow: async () => OVERVIEW(), setup: async () => ({ ...SETUP, steps: [], versions: [], plain_words: [], may_do: [] }) })
+    const w = mountView()
+    await flushPromises()
+    await openTab(w, 'Setup')
+    expect(w.get('[data-testid="workflow-page-empty"]').text()).toContain('Nothing is set up yet')
+  })
+
+  it('ready: plain words, steps, starts and limits, versions with saved and accepted, may do; read-only, no proposal banner', async () => {
+    setReader({ workflow: async () => OVERVIEW(), setup: async () => SETUP })
+    const w = mountView()
+    await flushPromises()
+    await openTab(w, 'Setup')
+    const s = w.get('[data-testid="workflow-setup"]')
+    expect(s.get('[data-testid="workflow-setup-words"]').findAll('li').map((l) => l.text())).toEqual(SETUP.plain_words)
+    expect(s.get('[data-testid="workflow-setup-steps"]').text()).toContain('The primary of corbin decides')
+    expect(s.get('[data-testid="workflow-setup-steps"]').text()).toContain('Cannot be undone.')
+    expect(s.get('[data-testid="workflow-setup-starts"]').text()).toContain('Weekdays at 09:00 UTC')
+    expect(s.get('[data-testid="workflow-setup-limits"]').text()).toContain('At most 5 open runs')
+    const v = s.get('[data-testid="workflow-setup-versions"]').text()
+    expect(v).toMatch(/Version 2\s*Current/)
+    expect(v).toContain('Accepted by dana@example.com')
+    expect(v).toContain('Added Approve after Draft the note.')
+    expect(v).toContain('Replaced by a later version')
+    expect(s.get('[data-testid="workflow-setup-may-do"]').text()).toContain('ruby may run only its Draft note skill')
+    expect(s.text()).toContain('Read-only. To change it, ask an agent.')
+    expect(s.findAll('button')).toHaveLength(0)
+    expect(w.text()).not.toMatch(/proposed|Review and accept/i)
+    expect(w.text()).not.toMatch(NEVER)
+  })
+})
