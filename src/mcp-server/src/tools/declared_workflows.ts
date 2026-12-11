@@ -396,8 +396,9 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         "a caller not seated (`approver_not_seated`), the person who started the run when the approval releases " +
         "an irreversible station (`approver_is_starter`), a step already decided (`approval_already_decided`, " +
         "naming the act that stands), a run that is not running (`run_not_running`), an approver agent re-created or " +
-        "re-owned since it was approved for the station (`station_agent_changed`; the run keeps waiting), and a run " +
-        "you may not see (one not-found answer)." + NEVER_RESENT + PERSON_WHO_MAY_CALL,
+        "re-owned since it was approved for the station (`station_agent_changed`; the run keeps waiting), a station " +
+        "that is not an approval station (`station_not_an_approval`), and a run you may not see (one not-found " +
+        "answer)." + NEVER_RESENT + PERSON_WHO_MAY_CALL,
       parameters: z.object({ run_id: runId, station_key: stationKey, idempotency_key: z.string().min(1).max(200).optional() }),
       execute: async (p: { run_id: string; station_key: string; idempotency_key?: string }, ctx?: Ctx) =>
         run(async () => send(person(ctx, "Approving a workflow step"), "POST",
