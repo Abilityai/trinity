@@ -55,6 +55,11 @@ export function useDirectVoiceSession({ onTranscript, onBargeIn, onStop, onAnswe
   let savedResolve = null
   let savedTimer = null
   let seq = 0
+  // #5089: one identity per start, so an answer that arrives after the call was
+  // ended opens nothing; and once a call is ending, only its shutdown is heard.
+  let startAttempt = 0
+  let cancelStart = null
+  let ending = false
   // Refs, because whether there is anything to stop is shown (ent#1087).
   const turnRunning = ref(false)
   const pausedForSpeech = ref(false)
@@ -284,6 +289,10 @@ export function useDirectVoiceSession({ onTranscript, onBargeIn, onStop, onAnswe
   }
 
   function handleFrame(msg) {
+    // #5089: the call is ending. A frame still on the wire must not put it back to
+    // "thinking" or "listening", or late words would be sent after the person left.
+    if (ending && msg.type !== 'saved' && msg.type !== 'status') return
+    if (ending && msg.type === 'status' && msg.state !== 'ended') return
     switch (msg.type) {
       case 'audio':
         if (dropAudio) break
@@ -392,8 +401,14 @@ export function useDirectVoiceSession({ onTranscript, onBargeIn, onStop, onAnswe
     speakingExecutionId = null; stopSeq = 0; dropAudio = false
     active.value = true
     status.value = 'connecting'
+    ending = false
+    const my = ++startAttempt
     try {
       const data = await requestFn()
+      // Ended (or unmounted) while the request was out: `stop` already cleaned up,
+      // and a later call may be connecting. Open nothing and touch nothing. `null`,
+      // not `false`: the person ended it, nothing failed.
+      if (my !== startAttempt) return null
       voiceSessionId.value = data.voice_session_id
       portalSessionId.value = data.portal_session_id || null
       runtime.value = data.runtime || ''
@@ -425,6 +440,10 @@ export function useDirectVoiceSession({ onTranscript, onBargeIn, onStop, onAnswe
         settle(ok)
       }
       const authTimer = setTimeout(() => finishOpen(false, VOICE_TIMEOUT_REASON), VOICE_CONNECT_TIMEOUT_MS)
+      // #5089: `stop` settles a start that is still on its way (not admitted yet, or
+      // waiting on the mic prompt), so nothing after it opens the microphone.
+      let endedByPerson = false
+      cancelStart = () => { endedByPerson = true; finishOpen(false) }
       // After `auth_ok`: player and mic, then listening only if this start is still the
       // live one. A mic grant that lands after the start failed (the socket closed while
       // the permission prompt was open, or the call was cleaned up) is stopped at once.
@@ -457,6 +476,8 @@ export function useDirectVoiceSession({ onTranscript, onBargeIn, onStop, onAnswe
             return
           }
           finishOpen(false, 'Microphone access denied. Please allow microphone access and try again.')
+          // A failed start, not one the person ended: this `stop` only tells the bridge.
+          cancelStart = null
           await stop()
         }
       }
@@ -480,6 +501,7 @@ export function useDirectVoiceSession({ onTranscript, onBargeIn, onStop, onAnswe
         if (!authed) {
           // The timer covers admission only: time on the mic-permission prompt is the
           // person's, not the connection's.
+          if (settled) return             // ended before admission: start nothing
           if (frame?.type === 'auth_ok') { authed = true; clearTimeout(authTimer); void startMedia() }
           else if (frame?.type === 'status' && frame.state === 'ended') finishOpen(false, frame.message || VOICE_NOT_VERIFIED_REASON)
           return
@@ -492,10 +514,14 @@ export function useDirectVoiceSession({ onTranscript, onBargeIn, onStop, onAnswe
         finishSaved(null); cleanup()
       }
       const ok = await opened
+      if (cancelStart && my === startAttempt) cancelStart = null
+      // Ended by the person meanwhile: `stop` owns the shutdown from here.
+      if (endedByPerson) return null
       // Only this start's own socket: a later call may already own `ws`.
       if (!ok && ws === sock) cleanup()
       return ok
     } catch (err) {
+      if (my !== startAttempt) return null
       error.value = startFailureReason({ status: err?.response?.status, detail: err?.response?.data?.detail })
       cleanup()
       return false
@@ -511,8 +537,11 @@ export function useDirectVoiceSession({ onTranscript, onBargeIn, onStop, onAnswe
   // thread: words still collected were meant for the one they left, and go nowhere.
   async function stop({ flush = true } = {}) {
     if (!active.value) return null
+    startAttempt++
+    if (cancelStart) { const cancel = cancelStart; cancelStart = null; cancel() }
     if (flush) flushHeld()
     else dropHeld()
+    ending = true
     const saved = new Promise((resolve) => { savedResolve = resolve })
     savedTimer = setTimeout(() => { finishSaved(null); cleanup() }, SAVED_TIMEOUT_MS)
     if (!sendFrame({ type: 'end' })) { finishSaved(null); cleanup() }
@@ -534,6 +563,10 @@ export function useDirectVoiceSession({ onTranscript, onBargeIn, onStop, onAnswe
   }
 
   function cleanup() {
+    // Whatever was waiting on this call's `saved` frame is over with it: a timer left
+    // running would clean up the NEXT call when it fires.
+    finishSaved(null)
+    ending = false
     active.value = false
     status.value = 'idle'
     tool.value = ''

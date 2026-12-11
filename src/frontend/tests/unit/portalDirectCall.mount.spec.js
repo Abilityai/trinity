@@ -395,6 +395,22 @@ describe('stopping the agent on a Direct call', () => {
     expect(store.startPortalChat).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['half a sentence', 'Remember that my'],
+    ['a complete sentence', 'Delete the draft.'],
+  ])('leaving through the "End call and leave" dialog sends nothing: %s still collected is dropped (#5089)', async (_, text) => {
+    hold.ms = 60
+    const socket = await startCall()
+    socket.push({ type: 'transcript_live', seq: 1, text })
+    await flushPromises()
+    void wrapper.vm.endVoiceCall({ flush: false })   // what the shell's confirm calls
+    await flushPromises()
+    await wait(150)
+    await flushPromises()
+    expect(socket.of('end').length).toBeGreaterThan(0)      // the call ended
+    expect(store.startPortalChat).not.toHaveBeenCalled()
+  })
+
   it('ending the call by its button sends what was collected (#4456)', async () => {
     hold.ms = 5000
     const socket = await startCall()
@@ -425,6 +441,63 @@ describe('stopping the agent on a Direct call', () => {
     for (let i = 0; i < 20; i++) { await flushPromises(); await wait(5) }
     expect(store.startPortalChat).toHaveBeenCalledTimes(2)
     expect(store.startPortalChat.mock.calls[1][1]).toBe('Start the long job. Actually, list the files.')
+  })
+
+  it('leaving with words still behind a settling turn sends nothing once it has settled (#5089)', async () => {
+    let finish
+    store.streamPortalExecution = vi.fn(() => new Promise((resolve) => { finish = resolve }))
+    const socket = await startCall()
+    await say(socket, 1, 'Start the long job.')
+    socket.push({ type: 'speak_state', state: 'thinking', execution_id: 'e1' })
+    hold.ms = 20
+    socket.push({ type: 'transcript_live', seq: 2, text: 'Actually, list the files.' })   // talks over it
+    await flushPromises()
+    await wait(80)                       // the quiet period ends: the words park behind the turn
+    await flushPromises()
+    void wrapper.vm.endVoiceCall({ flush: false })                                          // …and leaves
+    await flushPromises()
+    expect(store.startPortalChat).toHaveBeenCalledTimes(1)
+    // The turn settles BEFORE the bridge's `saved` frame: the call still counts as on.
+    store.fetchHistory = vi.fn(async () => ({ sessionId: SID, messages: [], lastTurnOutcome: { category: 'cancelled', execution_id: 'e1' } }))
+    finish()
+    for (let i = 0; i < 20; i++) { await flushPromises(); await wait(5) }
+    socket.push({ type: 'saved', rows: 0 })
+    await flushPromises()
+    expect(store.startPortalChat).toHaveBeenCalledTimes(1)
+  })
+
+  it('the call signal says it is a Direct call, so the leave dialog can word itself (#5089)', async () => {
+    await startCall()
+    const sig = wrapper.emitted('voice-call').at(-1)[0]
+    expect(sig).toMatchObject({ active: true, direct: true, voiceSessionId: null })
+  })
+
+  it('a call ended while it is still connecting shows no "voice is not available" (#5089)', async () => {
+    let answer
+    store.startWorkspaceVoice = vi.fn(() => new Promise((resolve) => { answer = resolve }))
+    await wrapper.get('[data-testid="portal-direct-call"]').trigger('click')
+    await flushPromises()
+    void wrapper.vm.endVoiceCall({ flush: false })
+    await flushPromises()
+    answer(null)
+    for (let i = 0; i < 5; i++) await flushPromises()
+    expect(wrapper.text()).not.toContain('Voice is not available')
+  })
+
+  it('frames that arrive after the person left start nothing (#5089)', async () => {
+    hold.ms = 20
+    const socket = await startCall()
+    void wrapper.vm.endVoiceCall({ flush: false })
+    await flushPromises()
+    socket.push({ type: 'speak_state', state: 'thinking', execution_id: 'e9' })   // a late frame
+    socket.push({ type: 'transcript_live', seq: 7, text: 'Send this anyway.' })    // …and late words
+    await flushPromises()
+    await wait(120)
+    await flushPromises()
+    expect(store.startPortalChat).not.toHaveBeenCalled()
+    socket.push({ type: 'saved', rows: 0 })                                        // shutdown still completes
+    await flushPromises()
+    expect(wrapper.find('[data-testid="direct-call-end"]').exists()).toBe(false)
   })
 
   it('the composer Stop after End call takes back the words that were waiting (#4456)', async () => {
