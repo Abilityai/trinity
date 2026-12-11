@@ -258,7 +258,7 @@ The four `terms_*` keys are refused on `PUT` and `DELETE /api/settings/{key}` (4
 | POST | `/api/token` | Admin login — `username` accepts `admin` OR the admin's registered email + password (#82); form-encoded. `client=web` (the SPA) mints `interactive: true`, the claim the terms gate asks (ent#1107); the CLI sends nothing |
 | POST | `/api/auth/email/request` / `/verify` | Request email code / verify and login |
 | POST | `/api/auth/logout` | Revoke the caller's JWT — blacklists its `jti` in Redis until the token's own expiry, so an exfiltrated 7-day token dies on logout (#187). Idempotent; MCP-key callers are a no-op (keys revoke via key management) |
-| GET | `/api/auth/validate` | Validate JWT (for nginx auth_request) — also rejects a `jti` revoked via logout (#187) |
+| GET | `/api/auth/validate` | Is this bearer a live platform session (written for nginx auth_request). Answers through `decode_token`: 401 for a `jti` revoked via logout (#187), a token of another kind, a deactivated account and an MCP key (trinity-enterprise#1459) |
 | GET | `/api/users/me` | Current user |
 | PUT | `/api/users/me/email` | Bind a sign-in email to the caller's own account (#82 transition; 409 if taken). No verification email sent |
 | GET | `/api/users/me/preferences` | Every stored per-user UI preference of the caller — `{preferences: {key: {value, updated_at}}}` (trinity-enterprise#413). Interactive JWT only (`reject_non_interactive_principal`) |

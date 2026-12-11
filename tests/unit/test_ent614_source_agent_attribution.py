@@ -732,6 +732,45 @@ class TestTriggerSubscription:
         with pytest.raises(TypeError):
             asyncio.run(eds.trigger_subscription(SimpleNamespace(), SimpleNamespace()))
 
+    def test_the_loopback_request_ignores_a_proxy_named_in_the_environment(self, monkeypatch):
+        """The dispatcher's client takes no proxy from the environment. The real
+        client is built here with the dispatcher's own arguments, in an
+        environment that names one; `send` is stubbed, so whatever method the
+        dispatcher calls, nothing leaves the process."""
+        import urllib.request
+
+        import httpx
+        from services import event_dispatch_service as eds
+
+        built: list = []
+        sent: list = []
+
+        class _RealClientThatSendsNothing(httpx.AsyncClient):
+            def __init__(self, *a, **k):
+                super().__init__(*a, **k)
+                built.append(self)
+
+            async def send(self, request, **k):
+                sent.append(str(request.url))
+                return httpx.Response(200, request=request)
+
+        for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+            monkeypatch.setenv(name, "http://proxy.invalid:3128")
+        for name in ("NO_PROXY", "no_proxy"):
+            monkeypatch.delenv(name, raising=False)
+        assert urllib.request.getproxies().get("http") == "http://proxy.invalid:3128", (
+            "the control failed: the environment must name a proxy for this test to mean anything"
+        )
+
+        sub = SimpleNamespace(id="s1", subscriber_agent="orch", target_message="done")
+        event = SimpleNamespace(id="e1", source_agent="worker-a", event_type="prediction.resolved", payload={})
+        with patch("httpx.AsyncClient", _RealClientThatSendsNothing):
+            asyncio.run(eds.trigger_subscription(sub, event, agent_originated=True))
+
+        assert sent == ["http://localhost:8000/api/agents/orch/task"]
+        assert len(built) == 1
+        assert built[0].trust_env is False
+
 
 @contextmanager
 def _emit_env():
