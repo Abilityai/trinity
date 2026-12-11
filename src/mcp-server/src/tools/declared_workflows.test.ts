@@ -356,6 +356,16 @@ describe("trinity-enterprise#1553 M5 declaring approval stations and limits", ()
   });
 });
 
+describe("trinity-enterprise#1551 a station's readable name", () => {
+  const shape = (name: unknown) => ({ slug: "s", name: "S", stations: [{ key: "draft", agent: "alpha", playbook: "/fetch", name }] });
+  it("declare_workflow takes a station name up to 80 characters and refuses a longer one", () => {
+    const params = tools().declare_workflow.parameters as z.ZodType;
+    assert.equal(params.safeParse(shape("Draft the post")).success, true);
+    assert.equal(params.safeParse(shape("x".repeat(81))).success, false);
+    assert.equal(params.safeParse(shape(5)).success, false);
+  });
+});
+
 describe("trinity-enterprise#1553 L10 the decision and run-read descriptions", () => {
   it("reject_workflow_step names the admin-seat case and the reason bound; both name a changed approver agent", () => {
     const t = tools();

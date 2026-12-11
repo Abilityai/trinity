@@ -47,6 +47,8 @@ export const useWorkflowsStore = defineStore('workflows', {
     run: blank(),        // data: { title, workflowName, summary?, steps: [...], states }
     workflowSlug: null,
     runRef: null,
+    changes: 0,
+    lastChange: null,
   }),
   actions: {
     async loadList() {
@@ -66,6 +68,13 @@ export const useWorkflowsStore = defineStore('workflows', {
         this.runRef = ref
       }
       await runLoad(this.run, reader?.run && (() => reader.run(slug, runNo)))
+    },
+    // The run screens follow a thin ``workflow_changed`` event (ids only, #918).
+    onWorkflowChanged(data) {
+      const workflowId = data?.workflow_id
+      if (!workflowId) return
+      this.lastChange = { workflowId, runId: data.run_id ?? null }
+      this.changes += 1
     },
   },
 })

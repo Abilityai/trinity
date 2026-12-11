@@ -72,6 +72,9 @@ const runId = id("The run id (from list_workflow_runs or start_workflow_run).");
 // refusals come back by their own code.
 const station = z.object({
   key: z.string().min(1).max(64),
+  // trinity-enterprise#1551: a readable name for people; absent, one is made from the key.
+  name: z.string().min(1).max(80).optional().describe(
+    "A readable name people see for this step (1-80 characters). Optional: left out, one is made from the key."),
   kind: z.enum(["playbook", "approval"]).optional().describe(
     "`playbook` (the default) runs a playbook; `approval` runs nothing and waits for a person in its approver role."),
   agent: z.string().min(1).max(200).optional().describe("The station's agent. Required for a playbook station."),
@@ -222,7 +225,8 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
       name: "list_workflow_runs",
       canAccess: projectToolAccess,
       description:
-        "List a declared workflow's runs, newest first, each with its steps' states and wait reasons. Refuses " +
+        "List a declared workflow's runs, newest first, each with its number within the workflow (`run_no`, " +
+        "1 for the first run, never reused) and its steps' states and wait reasons. Refuses " +
         "(one not-found answer) a workflow that does not exist or is not yours to see." + NEVER_RESENT + READ_WHO_MAY_CALL +
         NOT_THE_HARNESS,
       parameters: z.object({ workflow_id: workflowId, limit: z.number().int().min(1).max(200).optional() }),
@@ -233,7 +237,8 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
       name: "get_workflow_run",
       canAccess: projectToolAccess,
       description:
-        "Read one run: its state, why it stopped (a named reason and station), and each step's state, attempt and " +
+        "Read one run: its number within the workflow (`run_no`), its state, why it stopped (a named reason and " +
+        "station), and each step's state, attempt and " +
         "wait reason. A stopped run carries `stop_item`: whether its Inbox item is pending, and while none could be " +
         "raised, the count of tries and the last try. Refuses (one not-found answer) a run that does not exist or " +
         "is not yours to see." +
