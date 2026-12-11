@@ -28,13 +28,18 @@ import stat
 import sys
 import textwrap
 import uuid
+from asyncio import Lock
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import HTTPException
 
+from agent_server.models import ChatRequest, ExecutionMetadata
+from agent_server.routers import chat as chat_router
 from agent_server.services import gemini_cli_args, gemini_runtime  # noqa: E402
+from agent_server.services.codex_runtime import CodexRuntime
+from agent_server.services.opencode_runtime import OpenCodeRuntime
 from agent_server.state import agent_state  # noqa: E402
 
 pytestmark = pytest.mark.unit
@@ -48,7 +53,7 @@ def _owner_turn(monkeypatch):
     from agent_server.services import turn_scope
 
     async def owner(agent, run):
-        return "owner", True, None
+        return "owner", True, None, None
     monkeypatch.setattr(turn_scope, "fetch_turn", owner)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -116,8 +121,9 @@ class FakeGemini:
     session id with a non-zero code models a run that dies before `init`.
     """
 
-    def __init__(self, script):
+    def __init__(self, script, *, stats=None):
         self.script = list(script)
+        self.stats = stats or {}
         self.calls = []  # (argv, stdin_text)
 
     def popen(self, cmd, *a, **k):
@@ -127,7 +133,7 @@ class FakeGemini:
             lines += [
                 json.dumps({"type": "init", "session_id": session_id}) + "\n",
                 json.dumps({"type": "message", "role": "assistant", "content": "ok"}) + "\n",
-                json.dumps({"type": "result", "stats": {}}) + "\n",
+                json.dumps({"type": "result", "stats": self.stats}) + "\n",
             ]
         lines.append("")
         written = []
@@ -507,3 +513,60 @@ async def test_chat_transcript_does_not_carry_the_prepended_system_prompt(runtim
     user_msgs = [m for m in raw if m.get("type") == "message" and m.get("role") == "user"]
     assert user_msgs and [m["content"] for m in user_msgs] == ["hello"]
     assert "PLATFORM SECRET-ISH CONTEXT" not in json.dumps(raw)
+
+
+@pytest.fixture(params=["gemini", "codex", "opencode"])
+def chat_runtime_4847(request, monkeypatch):
+    if request.param == "gemini":
+        runtime = gemini_runtime.GeminiRuntime()
+        fake_cli = FakeGemini(
+            [("12345678-1234-1234-1234-123456789abc", 0, "")],
+            stats={"input_tokens": 100, "output_tokens": 40},
+        )
+        monkeypatch.setattr(gemini_runtime.subprocess, "Popen", fake_cli.popen)
+        monkeypatch.setattr(gemini_runtime, "kill_cgroup_orphans", lambda **kwargs: 0)
+        monkeypatch.setattr(gemini_runtime.gemini_settings, "ensure_usage_statistics_disabled", lambda: None)
+        monkeypatch.setenv("GEMINI_API_KEY", "fake-key-for-test")
+        monkeypatch.setenv("AGENT_RUNTIME_MODEL", "gemini-3-flash")
+    else:
+        metadata = ExecutionMetadata(cost_usd=0.25, output_tokens=40)
+        turn = AsyncMock(return_value=("ok", [], metadata, [], None))
+        if request.param == "codex":
+            runtime = CodexRuntime()
+            monkeypatch.setattr(runtime, "_execute_codex", turn)
+        else:
+            runtime = OpenCodeRuntime()
+            monkeypatch.setattr(runtime, "_execute_with_stall_retry", turn)
+
+    monkeypatch.setattr(runtime, "is_available", lambda: True)
+    return runtime
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("isolated", [False, True], ids=["shared", "isolated"])
+async def test_4847_chat_session_totals(chat_runtime_4847, isolated, monkeypatch):
+    monkeypatch.setattr(chat_router, "get_runtime", lambda: chat_runtime_4847)
+    monkeypatch.setattr(chat_router, "_retain_terminal", lambda *args: None)
+    monkeypatch.setattr(chat_router, "get_execution_lock", Lock)
+    monkeypatch.setattr(agent_state, "record_task_start", lambda: None)
+    monkeypatch.setattr(agent_state, "record_task_finish", lambda **kwargs: None)
+    monkeypatch.setattr(agent_state, "conversation_history", [])
+    monkeypatch.setattr(agent_state, "current_model", None)
+    monkeypatch.setattr(agent_state, "opencode_chat_session_id", None)
+    monkeypatch.setattr(agent_state, "opencode_chat_session_model", None)
+    monkeypatch.setattr(agent_state, "session_context_tokens", 0)
+    monkeypatch.setattr(agent_state, "session_context_window", 0)
+    monkeypatch.setattr(agent_state, "session_total_cost", 2.0)
+    monkeypatch.setattr(agent_state, "session_total_output_tokens", 100)
+
+    reply = await chat_router.chat(ChatRequest(
+        message="hello", execution_id="exec-4847", isolated_session=isolated,
+    ))
+
+    metadata = reply["metadata"]
+    assert metadata["cost_usd"] > 0
+    assert metadata["output_tokens"] == 40
+    expected_cost = 2.0 if isolated else 2.0 + metadata["cost_usd"]
+    expected_tokens = 100 if isolated else 140
+    assert reply["session"]["total_cost_usd"] == pytest.approx(expected_cost)
+    assert agent_state.session_total_output_tokens == expected_tokens

@@ -16,7 +16,10 @@
       "abilityai/trinity-enterprise#1108",
       "abilityai/trinity-enterprise#1102",
       "abilityai/trinity#4284",
-      "abilityai/trinity-enterprise#1202"
+      "abilityai/trinity-enterprise#1202",
+      "abilityai/trinity-enterprise#1391",
+      "abilityai/trinity-enterprise#1416",
+      "abilityai/trinity-enterprise#1512"
     ]
   },
   "cases": {
@@ -76,7 +79,8 @@
             "full_capabilities": false,
             "fork_to_own": null,
             "import_intent": null,
-            "ephemeral": null
+            "ephemeral": null,
+            "run_limits": null
           },
           "as_user": "admin",
           "skip_name_sanitization": true,
@@ -110,7 +114,8 @@
             "full_capabilities": false,
             "fork_to_own": null,
             "import_intent": null,
-            "ephemeral": null
+            "ephemeral": null,
+            "run_limits": null
           },
           "as_user": "admin",
           "skip_name_sanitization": true,
@@ -144,7 +149,8 @@
             "full_capabilities": false,
             "fork_to_own": null,
             "import_intent": null,
-            "ephemeral": null
+            "ephemeral": null,
+            "run_limits": null
           },
           "as_user": "admin",
           "skip_name_sanitization": true,
@@ -349,6 +355,9 @@
               "deleted_at": null,
               "deliver_to_workspace_email": null,
               "description": null,
+              "email_results_error": null,
+              "email_results_error_at": null,
+              "email_results_user_id": null,
               "enabled": 1,
               "id": "<generated agent_schedules.id: gold-lead/daily-report>",
               "last_run_at": null,
@@ -378,6 +387,9 @@
               "deleted_at": null,
               "deliver_to_workspace_email": null,
               "description": "Monday sync",
+              "email_results_error": null,
+              "email_results_error_at": null,
+              "email_results_user_id": null,
               "enabled": 0,
               "id": "<generated agent_schedules.id: gold-lead/weekly-sync>",
               "last_run_at": null,
@@ -530,7 +542,8 @@
             "full_capabilities": false,
             "fork_to_own": null,
             "import_intent": null,
-            "ephemeral": null
+            "ephemeral": null,
+            "run_limits": null
           },
           "as_user": "admin",
           "skip_name_sanitization": true,
@@ -564,7 +577,8 @@
             "full_capabilities": false,
             "fork_to_own": null,
             "import_intent": null,
-            "ephemeral": null
+            "ephemeral": null,
+            "run_limits": null
           },
           "as_user": "admin",
           "skip_name_sanitization": true,
@@ -598,7 +612,8 @@
             "full_capabilities": false,
             "fork_to_own": null,
             "import_intent": null,
-            "ephemeral": null
+            "ephemeral": null,
+            "run_limits": null
           },
           "as_user": "admin",
           "skip_name_sanitization": true,
@@ -728,6 +743,9 @@
               "deleted_at": null,
               "deliver_to_workspace_email": null,
               "description": null,
+              "email_results_error": null,
+              "email_results_error_at": null,
+              "email_results_user_id": null,
               "enabled": 1,
               "id": "<generated agent_schedules.id: part-worker-a/nightly>",
               "last_run_at": null,
@@ -838,7 +856,8 @@
             "full_capabilities": false,
             "fork_to_own": null,
             "import_intent": null,
-            "ephemeral": null
+            "ephemeral": null,
+            "run_limits": null
           },
           "as_user": "admin",
           "skip_name_sanitization": true,
@@ -872,7 +891,8 @@
             "full_capabilities": false,
             "fork_to_own": null,
             "import_intent": null,
-            "ephemeral": null
+            "ephemeral": null,
+            "run_limits": null
           },
           "as_user": "admin",
           "skip_name_sanitization": true,
@@ -906,7 +926,8 @@
             "full_capabilities": false,
             "fork_to_own": null,
             "import_intent": null,
-            "ephemeral": null
+            "ephemeral": null,
+            "run_limits": null
           },
           "as_user": "admin",
           "skip_name_sanitization": true,
@@ -949,7 +970,8 @@
             "full_capabilities": false,
             "fork_to_own": null,
             "import_intent": null,
-            "ephemeral": null
+            "ephemeral": null,
+            "run_limits": null
           },
           "as_user": "admin",
           "skip_name_sanitization": true,
@@ -983,7 +1005,8 @@
             "full_capabilities": false,
             "fork_to_own": null,
             "import_intent": null,
-            "ephemeral": null
+            "ephemeral": null,
+            "run_limits": null
           },
           "as_user": "admin",
           "skip_name_sanitization": true,
@@ -1091,7 +1114,8 @@
             "full_capabilities": false,
             "fork_to_own": null,
             "import_intent": null,
-            "ephemeral": null
+            "ephemeral": null,
+            "run_limits": null
           },
           "as_user": "maker",
           "skip_name_sanitization": true,
@@ -1125,7 +1149,8 @@
             "full_capabilities": false,
             "fork_to_own": null,
             "import_intent": null,
-            "ephemeral": null
+            "ephemeral": null,
+            "run_limits": null
           },
           "as_user": "maker",
           "skip_name_sanitization": true,
@@ -1159,7 +1184,8 @@
             "full_capabilities": false,
             "fork_to_own": null,
             "import_intent": null,
-            "ephemeral": null
+            "ephemeral": null,
+            "run_limits": null
           },
           "as_user": "maker",
           "skip_name_sanitization": true,
@@ -1364,6 +1390,9 @@
               "deleted_at": null,
               "deliver_to_workspace_email": null,
               "description": null,
+              "email_results_error": null,
+              "email_results_error_at": null,
+              "email_results_user_id": null,
               "enabled": 1,
               "id": "<generated agent_schedules.id: gold-lead_2/daily-report>",
               "last_run_at": null,
@@ -1393,6 +1422,9 @@
               "deleted_at": null,
               "deliver_to_workspace_email": null,
               "description": "Monday sync",
+              "email_results_error": null,
+              "email_results_error_at": null,
+              "email_results_user_id": null,
               "enabled": 0,
               "id": "<generated agent_schedules.id: gold-lead_2/weekly-sync>",
               "last_run_at": null,
@@ -1854,7 +1886,8 @@
             "full_capabilities": false,
             "fork_to_own": null,
             "import_intent": null,
-            "ephemeral": null
+            "ephemeral": null,
+            "run_limits": null
           },
           "as_user": "admin",
           "skip_name_sanitization": true,
@@ -1888,7 +1921,8 @@
             "full_capabilities": false,
             "fork_to_own": null,
             "import_intent": null,
-            "ephemeral": null
+            "ephemeral": null,
+            "run_limits": null
           },
           "as_user": "admin",
           "skip_name_sanitization": true,
@@ -1922,7 +1956,8 @@
             "full_capabilities": false,
             "fork_to_own": null,
             "import_intent": null,
-            "ephemeral": null
+            "ephemeral": null,
+            "run_limits": null
           },
           "as_user": "admin",
           "skip_name_sanitization": true,
@@ -2183,6 +2218,11 @@
         },
         "system_settings": {
           "added": [
+            {
+              "key": "chief_of_staff_fresh",
+              "updated_at": "<timestamp>",
+              "value": "true"
+            },
             {
               "key": "default_system_seed_info",
               "updated_at": "<timestamp>",

@@ -12,7 +12,7 @@ import smtplib
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 import logging
-from typing import Optional, Sequence, Tuple
+from typing import Awaitable, Callable, Optional, Sequence, Tuple
 
 from config import (
     EMAIL_PROVIDER,
@@ -33,6 +33,54 @@ def _console_body_allowed() -> bool:
 # Socket timeout for each SMTP connect/read (#3637). Without it a slow or
 # unreachable server holds the send thread until the OS gives up on the socket.
 SMTP_TIMEOUT_SECONDS = 30
+
+
+# -- relay -------------------------------------------------------------------
+# An install with no mail provider configured cannot deliver anything itself:
+# the `console` provider prints the message to the log. A module may register a
+# relay, something able to deliver a small set of STRUCTURED mails for this
+# install (a kind and a few short fields, never a subject or a body, so the
+# relay words the mail itself). It is consulted only when no provider of this
+# install's own can deliver; a configured provider always wins.
+_relay: Optional[dict] = None
+
+
+class EmailRefused(Exception):
+    """The relay refused a mail and said why (trinity-enterprise#1391).
+
+    ``code`` is the relay's reason code, ``message`` a sentence written for the
+    person. A relay's ``send`` may raise this instead of answering False; it
+    reaches only a caller that asked for it (``send_html(raise_refusal=True)``),
+    every other caller still reads False."""
+
+    def __init__(self, code: str, message: str, status_code: int = 422):
+        super().__init__(message)
+        self.code, self.message, self.status_code = code, message, status_code
+
+
+# A module reads this before passing ``withheld`` (an older platform has no such
+# argument), so either side may be upgraded first (trinity-enterprise#1320).
+RELAY_SUPPORTS_WITHHELD = True
+
+
+def register_relay(available: Callable[[], bool], send: Callable[[str, str, dict], Awaitable[bool]],
+                   withheld: Callable[[], str | None] | None = None) -> None:
+    """Register the relay. ``available()`` is cheap and synchronous (it is read
+    on the unauthenticated auth-mode path); ``send(kind, to, fields)`` delivers
+    one mail and answers whether it did. ``available`` may not raise; ``send``
+    may raise only ``EmailRefused``, for a refusal with a reason.
+
+    ``withheld()``, when given, answers why the relay is not delivering for
+    this install, as a sentence written for the admin, or None. It is cheap,
+    synchronous and may not raise; the platform shows it beside the email
+    provider setting and words nothing of its own (trinity-enterprise#1320)."""
+    global _relay
+    _relay = {"available": available, "send": send, "withheld": withheld}
+
+
+def clear_relay() -> None:
+    global _relay
+    _relay = None
 
 
 class EmailService:
@@ -80,7 +128,61 @@ class EmailService:
         return provider == "console" and _console_body_allowed()
 
     def can_deliver(self) -> bool:
-        """Can this install actually deliver an email right now? (#3655)
+        """Can this install deliver an email right now, by a provider of its own
+        or through a registered relay?"""
+        return self._provider_can_deliver() or self._relay_available()
+
+    @staticmethod
+    def _relay_available() -> bool:
+        if not _relay:
+            return False
+        try:
+            return bool(_relay["available"]())
+        except Exception:  # noqa: BLE001 - a relay that cannot answer is not there
+            logger.warning("[email] the relay could not say whether it is available", exc_info=True)
+            return False
+
+    def relay_withheld(self) -> str | None:
+        """Why the registered relay is not delivering for this install, as the
+        relay words it for the admin; None when there is nothing to say.
+
+        Only when a relay is registered with a ``withheld``, it answers a
+        non-empty sentence, and no provider of this install's own can deliver
+        (a configured provider always wins, so there is nothing to tell). A
+        ``withheld`` that raises reads as None. With nothing registered (an
+        open-source build) this is always None (trinity-enterprise#1320)."""
+        withheld = (_relay or {}).get("withheld")
+        if not withheld or self._provider_can_deliver():
+            return None
+        try:
+            reason = withheld()
+        except Exception:  # a relay that cannot say why says nothing
+            logger.warning("[email] the relay could not say why it is withheld", exc_info=True)
+            return None
+        return reason if isinstance(reason, str) and reason.strip() else None
+
+    async def _relayed(self, kind: str, to_email: str, fields: dict, *,
+                       raise_refusal: bool = False) -> Optional[bool]:
+        """Deliver through the relay when this install has no provider of its
+        own. None when the relay does not apply (the caller sends as before);
+        otherwise whether it delivered. A relay that fails is NOT reported as
+        sent: the `console` provider answering True for a mail nobody received
+        is the thing `can_deliver` exists to stop (#3655)."""
+        if self._provider_can_deliver() or not self._relay_available():
+            return None
+        try:
+            return bool(await _relay["send"](kind, to_email, fields))
+        except EmailRefused as refused:
+            logger.warning("[email] relay refused a %s mail: %s", kind, refused.code)
+            if raise_refusal:
+                raise
+            return False
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[email] relay failed for a %s mail: %s", kind, type(e).__name__)
+            return False
+
+    def _provider_can_deliver(self) -> bool:
+        """Can a provider of this install's own deliver an email right now? (#3655)
 
         False when the provider resolved per send is `console`, unknown, or
         missing what it needs. None of those sends anything: `console` logs
@@ -126,6 +228,16 @@ class EmailService:
             subject = f'Your Trinity access code for "{agent_name}"'
         else:
             subject = f"Your {context_label or 'Trinity'} verification code"
+
+        relayed = await self._relayed("code", to_email, {
+            "code": code, "label": f"Trinity ({agent_name})" if agent_name else (context_label or "Trinity")})
+        if relayed is not None:
+            if not relayed:
+                # Say it was not sent, and nothing more: a sign-in code written to the log is one
+                # hop from whoever reads the logs. (The `console` provider prints one only when a
+                # developer set EMAIL_CONSOLE_LOG_BODY; a relay that refused is not that choice.)
+                logger.warning("Verification code not sent: the mail relay refused or did not answer.")
+            return relayed
 
         body = self._get_verification_email_body(code, agent_name=agent_name, context_label=context_label)
         html_body = self._get_verification_email_html(code, agent_name=agent_name, context_label=context_label)
@@ -252,6 +364,8 @@ If you didn't request this code, you can safely ignore this email.
         intro: str,
         paragraphs: Optional[Sequence[Optional[str]]] = None,
         cta: Optional[Tuple[str, str]] = None,
+        relay: Optional[Tuple[str, dict]] = None,
+        raise_refusal: bool = False,
     ) -> bool:
         """Send a mail rendered on the shared shell, with a plain-text twin.
 
@@ -262,7 +376,17 @@ If you didn't request this code, you can safely ignore this email.
         plain-text body is the same content unescaped, with ``label: url`` for
         the call to action. Delivery goes through ``send_email`` (provider
         resolution, best-effort semantics) unchanged.
+
+        ``relay`` is the same mail as ``(kind, fields)`` for a registered relay,
+        which words it itself. Used only when this install has no provider of
+        its own; a mail given no ``relay`` is never relayed. With
+        ``raise_refusal`` a relay's refusal raises ``EmailRefused`` (its reason
+        reaches the person) instead of answering False.
         """
+        if relay:
+            relayed = await self._relayed(relay[0], to_email, relay[1], raise_refusal=raise_refusal)
+            if relayed is not None:
+                return relayed
         from html import escape
 
         lines = [p.strip() for p in (paragraphs or []) if p and p.strip()]

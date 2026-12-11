@@ -26,6 +26,8 @@ from models import (
 from database import db
 from db.users import EmailInUseError
 from services.platform_audit_service import AuditEventType, platform_audit_service
+from services.admin_email_allowlist import allow_list_admin_email
+from utils.admin_identity import admin_username
 from dependencies import (
     require_admin,
     get_current_user,
@@ -176,6 +178,9 @@ async def update_my_email(
         _refuse(409, "email_in_use", "That email is already associated with another account")
     if not updated:
         raise HTTPException(status_code=404, detail="User not found")
+    # #4693: the setup admin's new address joins the allow-list, as at setup.
+    if current_user.username == admin_username():
+        allow_list_admin_email(email)
 
     await platform_audit_service.log(
         event_type=AuditEventType.AUTHENTICATION,
@@ -204,10 +209,12 @@ async def change_my_password(
     revokes the ones this person minted, otherwise the response says how many
     still work. Audited either way; no password reaches the audit row.
     """
-    from jose import jwt
+    import jwt
 
+    # The auth dependency already verified this bearer; only its `mode` claim is
+    # copied into the fresh token, so the read is deliberately unverified.
     try:
-        mode = jwt.get_unverified_claims(token).get("mode")
+        mode = jwt.decode(token, options={"verify_signature": False}).get("mode")
     except Exception:
         mode = None
     audit = dict(

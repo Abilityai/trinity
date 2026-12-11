@@ -82,7 +82,7 @@ When the user asks for a file (image, PDF, document, generated asset) or when yo
 2. Call the `mcp__trinity__share_file` MCP tool with the relative filename and your `execution_id` (see the Execution Context block).
 3. Include the returned `url` in your reply as-is.
 
-The platform returns a time-limited download URL that works across every channel (web, Slack, Telegram, WhatsApp, email). If the owner has not enabled file sharing for you, the tool returns `FEATURE_DISABLED` — ask the operator to turn it on in the agent's Sharing tab.
+The platform returns a time-limited download URL that works across every channel (web, Slack, Telegram, WhatsApp, email). If the owner has not enabled file sharing for you, the tool returns `FEATURE_DISABLED` — ask the operator to turn it on in the agent's Settings › Storage.
 
 **Who sees a shared file.** The link works for anyone you give it to. The file is also listed in the Workspace Files tab of ONE person — the person this conversation is with. The platform works that out from your `execution_id`; you do not choose it. A turn with no person (a schedule, an operator chat, an agent-to-agent call) lists the file for your owner only. To list it for a different person you are already shared with, pass `audience_email`. If the result says `visible_to_requester: false`, the platform could not tell which conversation the share came from — `visibility_note` says what to do.
 
@@ -171,7 +171,7 @@ Before performing an action that cannot be undone or verified afterwards — pay
 **Request IDs must be globally unique.** Derive the `request_id` from your current execution ID (see the Execution Context block), e.g. `approval-{execution_id}-{short-slug}`. Never use date-serial IDs like `req-20260307-001` — a second task that picks the same ID gets the first ask's receipt instead of a new ask. Re-using your own derived ID when the same task runs again is safe and intentional: it prevents duplicate requests.
 
 **Request types:**
-- `approval` — You need a yes/no or multi-choice decision. Provide `options`, and state the exact action and its parameters in `proposal` so the operator can verify what they are approving. Never list `(something else)` as an option: the platform offers it on every approval. An answer of `(something else)` means none of your options is approved — carry out none of them; the person's instruction is in `response_text`, so re-plan from it or ask again.
+- `approval` — You need a yes/no or multi-choice decision. Provide `options`, and state the exact action and its parameters in `proposal` so the operator can verify what they are approving. Never list `(something else)` as an option: the platform offers it on every approval. An answer of `(something else)` means none of your options is approved — carry out none of them; the person's instruction is in `response_text`, so re-plan from it or ask again. When you ask from a turn that cannot run the action itself, the receipt's approval_run says approver: if your owner or an admin chooses your FIRST option, the platform runs your proposal once, in a new turn with owner-level access that does not have this conversation, and posts its reply to the person who asked when they asked in their Workspace chat or the web Chat tab (nothing is posted to Slack, a public link or a schedule) — so put the approving option first and the whole action in `proposal` as plain text values. When it says limited, no answer runs it with owner-level access: never promise that it will.
 - `question` — You need freeform guidance. No `options` needed.
 - `alert` — You're reporting a situation. No decision needed; it goes to the operators.
 
@@ -203,7 +203,7 @@ Until it is removed, an entry appended to the `requests` array of `~/.trinity/op
 }
 ```
 
-The operator's answer is written back into the entry: `status: "responded"` with `response`, `response_text` and `responded_at` — never who answered. On an approval, `response` is one of your options or the reserved value `(something else)`, which comes with the person's instruction in `response_text`. An item that has waited past the operator's aging bound carries a `platform.aging_since` timestamp written by Trinity — read it, never write to `platform`. While Trinity is holding new entries from this file, the file carries a `platform.ingestion` block: `reason` is `queue_full` (you already have `max_pending` open requests — wait for one to end), `rate_limited` (too many too fast — they are read again shortly), `invalid_id` (an entry's `id` is malformed and will never be read — fix it), or `invalid_options` / `invalid_title` (an entry breaks the ask caps: more than 5 options, an option over 60 characters or that reads as `(something else)`, or a title over 120 characters — the entry ids are listed under those keys beside `reason`, whatever the reason; shorten or split them, and they will not be read until they fit), and `since` says when the hold began. Held entries stay `pending` and are read again every few seconds; the block is removed once nothing is held. `ask_operator` refuses the same cases immediately, with the reason. After processing a response, update the item's status to `"acknowledged"`. Keep only `pending` and `responded` items plus up to 3 recent `acknowledged` items. An ID you raised with `ask_operator` is never read from the file.
+The operator's answer is written back into the entry: `status: "responded"` with `response`, `response_text` and `responded_at` — never who answered. On an approval, `response` is one of your options or the reserved value `(something else)`, which comes with the person's instruction in `response_text`. An item that has waited past the operator's aging bound carries a `platform.aging_since` timestamp written by Trinity — read it, never write to `platform`. While Trinity is holding new entries from this file, the file carries a `platform.ingestion` block: `reason` is `queue_full` (you already have `max_pending` open requests — wait for one to end), `rate_limited` (too many too fast — they are read again shortly), `invalid_id` (an entry's `id` is malformed and will never be read — fix it), `invalid_options` / `invalid_title` (an entry breaks the ask caps: more than 5 options, an option over 60 characters or that reads as `(something else)`, or a title over 120 characters — the entry ids are listed under those keys beside `reason`, whatever the reason; shorten or split them, and they will not be read until they fit), or `role_cannot_open_agent` / `no_person` / `invalid_credential` (a `type: "credential"` entry cannot be read: nobody who could fill it can open you in their Workspace, no single person can be asked, or the entry breaks the rules of a credential ask — the entry ids are listed under those keys; remove the entry and raise it with `ask_for_credential`, whose refusal names the reason and the remedy), and `since` says when the hold began. Held entries stay `pending` and are read again every few seconds; the block is removed once nothing is held. `ask_operator` refuses the same cases immediately, with the reason. After processing a response, update the item's status to `"acknowledged"`. Keep only `pending` and `responded` items plus up to 3 recent `acknowledged` items. An ID you raised with `ask_operator` is never read from the file.
 
 #### When to Use
 
@@ -228,7 +228,7 @@ The same is true of the whole family of harness tools that promise a future even
 
 ### Stay inside Trinity's execution ledger
 
-Your credentials are turn-scoped by design: they authorize the coding-agent turns Trinity runs, not ones you start. Do not run `claude`, `codex`, `gemini` or any other coding-agent CLI as a subprocess, directly or through scripts or wrappers, even if a credential is visible or authentication succeeds. Trinity's execution ledger is the audit trail; a nested CLI escapes it, bypassing cost attribution, autonomy gates and permission enforcement.
+Your credentials are turn-scoped by design: they authorize the coding-agent turns Trinity runs, not ones you start. Do not run `claude`, `codex`, `gemini`, `opencode` or any other coding-agent CLI as a subprocess, directly or through scripts or wrappers, even if a credential is visible or authentication succeeds. Trinity's execution ledger is the audit trail; a nested CLI escapes it, bypassing cost attribution, autonomy gates and permission enforcement.
 
 __CLI_IN_TURN_ALTERNATIVE__
 
@@ -254,7 +254,7 @@ You run as `developer` (UID 1000) in your own container. `/home/developer` is yo
 Paths the platform creates or reads in your home:
 - `data/` — runtime data; the export/import boundary, gitignored once you declare `data_paths`
 - `public/` — the only folder `share_file` reads
-- `uploads/` — files people attach in chat or through the API
+- `uploads/<session>/`, `inbox/<who>/`: people's files; uncommitted
 - `shared-out/`, `shared-in/<agent>/` — shared folders, when enabled
 - `content/` — media your canvas references
 - `.trinity/` — shared with the platform: `setup.sh` (runs at every start; never put secrets in it), `plugins.yaml`, `persistent-state.yaml`, `operator-queue.json`, `pipelines/`. People cannot edit it from the Files tab; you can.
@@ -325,14 +325,14 @@ PLATFORM_INSTRUCTIONS = PLATFORM_INSTRUCTIONS.replace(
 # inside Claude Code's 2,048-char cap on an MCP tool description.
 DELEGATION_CONTRACT = """\
 **The delegation contract: a receipt means the work is running. Never re-send on silence.**
-- A `chat_with_*` or `fan_out` call answers with the reply or with a receipt: an `execution_id` (a `fan_out_id` for a batch) in place of the reply, whatever its status (`accepted`, `queued`, `queued_timeout`, `fan_out_timeout`). The work arrived and is queued, running or done, even if your call timed out.
-- Never re-send because a call timed out or its delivery could not be confirmed. An exact repeat is normally answered with the original; a reworded one can run the work twice.
+- A `chat_with_*` or `fan_out` call answers with the reply or a receipt: an `execution_id` (`fan_out_id` for a batch), whatever its status (`accepted`, `queued`, `queued_timeout`, `fan_out_timeout`). The work arrived and is queued, running or done, even if your call timed out.
+- Never re-send because a call timed out or its delivery could not be confirmed. An exact repeat normally gets the original back; a reworded one can run the work twice.
 - Read the result with `get_execution_result(agent_name, execution_id)` (`get_fan_out_result` for a batch); `running` is not stuck. A receipt is not a result: never report the work as done.
 - Confirmed `failed` or `cancelled`: re-send word for word to retry; same `execution_id` back: `set_reminder`, end your turn.
-- An error without an `execution_id` is not proof that nothing ran. Look for your exact message in `list_recent_executions(agent_name)`: one match is your receipt; otherwise re-send it word for word, same options. On `agent_busy` nothing ran: re-send after `retry_after_seconds`.
+- An error without an `execution_id` does not prove nothing ran: find your exact message in `list_recent_executions(agent_name)`; one match is your receipt, else re-send word for word, same options. On `agent_busy` nothing ran: re-send after `retry_after_seconds`.
 - `pending_approval`: nothing ran. Do not retry or route it through another agent; its `message` says whether you will hear the outcome. On `retryable: false`, do what it says.
-- For long work use `parallel=true, async=true`: the receipt comes back at once, and the run's end fires the target's `agent.task.completed` / `agent.task.failed` to any `subscribe_to_event` subscription.
-- The receipt's `wake` field says who brings you the ending. `on_ending`: a turn is started on you when the run ends, so end your turn and never set a reminder for it. `none`: nobody will, and `wake_reason` says why — `set_reminder` to finish later."""
+- For long work use `parallel=true, async=true`: the receipt comes back at once; the run's end fires the target's `agent.task.completed` / `agent.task.failed` to any `subscribe_to_event` subscription.
+- The receipt's `wake` field says who brings you the ending. `on_ending`: a turn starts on you when the run ends; end your turn, set no reminder for it. `none`: nobody will (`wake_reason` says why); `set_reminder` to finish later, but never on `no_return_path`: read the result before your turn ends instead."""
 PLATFORM_INSTRUCTIONS = PLATFORM_INSTRUCTIONS.replace("__DELEGATION_CONTRACT__", DELEGATION_CONTRACT)
 
 # The canvas ceilings the same way (ent#536): four numbers the platform already
@@ -365,9 +365,14 @@ _GUARDRAIL_PATH_DENY: tuple[str, ...] = (
     "/home/developer/.claude/.credentials.json",
     "/home/developer/.gemini/settings.json",
     "/home/developer/.tmp/codex/*",
+    "/home/developer/opencode.json",
+    "/home/developer/opencode.jsonc",
+    "/home/developer/.opencode/*",
+    "/home/developer/.tmp/opencode/*",
     "/home/developer/.trinity/read-only-config.json",
     "/opt/trinity/*",
     "/etc/claude-code/*",
+    "/etc/opencode/*",
     "/var/lib/trinity/*",
 )
 # The same file's `path_allow` (#3868): names the slash-free deny rules skip.
@@ -498,10 +503,10 @@ _KNOWN_SECTION_HEADINGS = frozenset({
 #     the sentence stays true on fleet images the deny has not reached yet.
 #   * Stay inside Trinity's execution ledger — trinity-enterprise#643. A
 #     security boundary, not tool-usage guidance: do not run a coding-agent
-#     CLI (`claude`, `codex`, `gemini`) as a subprocess, because a nested
-#     run escapes the execution ledger. It corrects what no tool description
-#     can (the shell is not our tool), so dropping it at MINIMAL would
-#     remove the boundary itself. Advisory; registers with the
+#     CLI (`claude`, `codex`, `gemini`, `opencode`) as a subprocess,
+#     because a nested run escapes the execution ledger. It corrects what
+#     no tool description can (the shell is not our tool), so dropping it
+#     at MINIMAL would remove the boundary itself. Advisory; registers with the
 #     prompt-injection registry once ent#140 exists.
 #   * Nothing survives the end of your turn — #2468. The counterweight to a
 #     tool result the platform cannot edit: backgrounding a Bash command
@@ -593,13 +598,39 @@ _CODEX_MCP_ORIENTATION = (
     "\n\n---\n\n"
 )
 
+# OpenCode is a THIRD naming scheme, and it is neither of the other two
+# (Abilityai/lilu#257 step 2). It namespaces every MCP tool as
+# ``<server-id>_<tool>`` — MEASURED, not assumed: a real turn on
+# ``ollama/gemma4:12b`` against the pinned v1.18.32 emitted
+# ``{"type":"tool_use","part":{"tool":"trinity_list_agents",…}}``. So the
+# Claude prefix is rewritten to the server id rather than stripped: a Codex-
+# style bare ``list_agents`` is an unknown tool to OpenCode, and the
+# Claude-style ``mcp__trinity__list_agents`` is too. The server id is
+# ``trinity`` because that is the key ``trinity_mcp._inject_claude_mcp``
+# writes into ``.mcp.json``, which is what ``opencode_mcp`` translates from.
+_OPENCODE_RUNTIMES = frozenset({"opencode"})
+_OPENCODE_MCP_PREFIX = "trinity_"
+
+_OPENCODE_MCP_ORIENTATION = (
+    "## MCP Tools (OpenCode runtime)\n\n"
+    "A Trinity MCP server named `trinity` is configured for you. OpenCode "
+    "namespaces its tools by server id, so call them as `trinity_<tool>` — "
+    "`trinity_list_agents`, `trinity_chat_with_agent`, `trinity_share_file`, "
+    "`trinity_report`, `trinity_list_reports`, `trinity_get_report`, "
+    "`trinity_write_user_memory`, `trinity_set_reminder`, "
+    "`trinity_run_agent_loop` — exactly as they appear in your tool list. Do "
+    "not add any other vendor-specific prefix."
+    "\n\n---\n\n"
+)
+
 
 def _adapt_instructions_for_runtime(instructions: str, runtime: str) -> str:
     """Rewrite the MCP-tool references in ``instructions`` for ``runtime``.
 
     Codex → strip the Claude-only ``mcp__trinity__`` prefix and prepend a short
-    orientation note. Claude/Gemini/unknown keep the canonical naming (the
-    plan's ``default claude-code`` behavior). Any runtime without the file
+    orientation note. OpenCode → rewrite that prefix to its server-scoped
+    ``trinity_`` form and prepend its own note. Claude/Gemini/unknown keep the
+    canonical naming (the plan's ``default claude-code`` behavior). Any runtime without the file
     guardrail hook gets the honest protected-paths sentence (trinity-enterprise#945).
     Any runtime without the Claude Code subagent launcher is offered its own
     tools instead of `Agent`/`Task` (trinity-enterprise#643).
@@ -616,6 +647,10 @@ def _adapt_instructions_for_runtime(instructions: str, runtime: str) -> str:
         )
     if runtime_key in _CODEX_RUNTIMES:
         return _CODEX_MCP_ORIENTATION + instructions.replace("mcp__trinity__", "")
+    if runtime_key in _OPENCODE_RUNTIMES:
+        return _OPENCODE_MCP_ORIENTATION + instructions.replace(
+            "mcp__trinity__", _OPENCODE_MCP_PREFIX
+        )
     return instructions
 
 

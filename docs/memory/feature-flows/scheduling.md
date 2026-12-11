@@ -23,6 +23,7 @@ The Agent Scheduling feature enables users to automate agent tasks by configurin
 - **Make Repeatable** - Create schedule from existing task execution (2026-01-12)
 - **Configurable Timeout** - Per-schedule timeout (5m, 15m, 30m, 1h, 2h) (2026-02-20)
 - **Tool Restrictions** - Per-schedule allowed tools list (null = all tools) (2026-02-20)
+- **Run tier on every read** - each schedule says what access its runs get and why (`runs_as`, `runs_as_reason`, `created_by_you`, `created_by`), computed live from its creator; switching on a shared-person schedule on a Gemini/Codex agent is refused (#4281, see "Run Tier" below)
 
 **Refactored (2025-12-31):**
 - Access control via `AuthorizedAgent` dependency (not inline checks)
@@ -135,6 +136,120 @@ schedules                         validate cron expression          INSERT agent
 - `src/backend/routers/schedules.py:85-113` - create_schedule endpoint
 - `src/backend/db/schedules.py:99-168` - create_schedule() with next_run_at calculation
 - `src/scheduler/service.py:224-316` - _sync_schedules() auto-detects new schedules
+
+### 1a. Run Tier (#4281)
+
+A schedule's runs are rated by its creator (`agent_schedules.owner_id`): an admin or the agent's owner gives owner-tier runs, anyone else a shared person's (no shell, no owner-added tools). A run a skill gate held keeps its schedule when it is approved and replayed, so the replay is rated the same way (trinity-enterprise#1437, [skill-gate.md](skill-gate.md) §3). Every read says which, computed live:
+
+```
+GET/POST/PUT /api/agents/{name}/schedules[/{id}]      routers/schedules.py
+POST .../enable | .../disable                          _ScheduleView (once per request:
+GET /api/ops/schedules (routers/ops.py)                  viewer tier, "you", RunTierLookups memo)
+        |                                                       |
+        v                                                       v
+turn_tier_service.schedule_read_fields(lookups, agent, schedule, show_creator, viewer_id)
+        -> schedule_run_tier(lookups, agent, schedule) -> RunTier(tier, kind, cause, creator_id)
+             _schedule_tier  (the creator rule; turn_actor reads the same function)
+             schedule_run_cause (total: a failed lookup -> "unknown", the tier stands)
+        -> {runs_as, runs_as_reason{code,message}, created_by_you, created_by}
+```
+
+- `runs_as`: `owner` | `shared_person` | null (the tier lookup failed; never a guessed owner).
+- Causes: `creator_owner_tier`, `no_recorded_creator` (owner); `creator_not_owner_tier`, `creator_missing`, `agent_has_no_owner` (shared person); `unknown`.
+- `created_by` (display name, else username) only for viewer tier owner or key; a share holder, or an agent key acting for one, gets `created_by_you` only.
+- The fleet read preloads the memo with `db.get_agent_owners` + `db.get_users_by_ids` (two queries in all).
+- Create (enabled), `POST .../enable` and a PUT that turns a disabled schedule on: on a Gemini/Codex agent, a shared-person rating is 409 `schedule_cannot_run_for_creator_on_runtime` (`_refuse_if_it_could_never_run`). On Claude Code it is allowed and the response says so. The runtime comes from `docker_utils.agent_runtime_async`, which falls back to Claude Code.
+- The agent's hook reads the same answer at run time: `GET /api/agents/{name}/executions/{id}/turn-tier` adds `cause`, `schedule`, `creator`, `remedy` (`take_over` | `repair_agent_owner`) for a schedule-backed shared turn (`turn_tier_service.turn_tier_answer`).
+
+#### Take-over (#4281)
+
+The remedy for a creator-caused `shared_person` rating: the agent's owner or an admin becomes the creator.
+
+```
+POST /api/agents/{name}/schedules/{id}/take-over        routers/schedules.py::take_over_schedule
+  dependencies=[require_person]  (agent/system/connector keys, loopback -> 403 person_required)
+  name: OwnedAgent               (owner or admin; uniform 404 — also for an agent whose owner user row is gone)
+  body ScheduleTakeOverRequest {expected_updated_at, reviewed{message, allowed_tools, model,
+                                validation_enabled, validation_prompt}, delivery?, keep_delivery_to?}
+        |
+        v
+services/schedule_take_over_service.take_over(db, agent, schedule, taker, body)
+  taker already creator           -> no-op (200, no audit)
+  schedule_run_tier == owner      -> 409 schedule_not_restricted
+  delivery to someone else        -> clear | keep + echoed address, else 409 schedule_delivers_to_another_person
+        |
+        v
+db.reassign_schedule_creator (db/schedules/crud.py)
+  _take_over_snapshot -> compare owner_id, updated_at (as an instant), reviewed fields, delivery
+  one UPDATE pinned to that snapshot (IS NOT DISTINCT FROM per column) AND NOT EXISTS
+     an execution in queued/running/pending_retry
+  SET owner_id=taker, webhook columns revoked (_webhook_revoked_values, shared with revoke_webhook_token),
+      delivery NULL when cleared, updated_at=now
+  rowcount 0 -> in_progress (409 schedule_run_in_progress) | changed (409 schedule_changed_since_review)
+        |
+        v
+audit authorization/schedule_taken_over {schedule_id, previous_creator_id, new_creator_id,
+                                         webhook_revoked, delivery_cleared}
+-> ScheduleResponse (runs_as owner)
+```
+
+- **The former creator's in-flight writes**: `update_schedule` and `delete_schedule` add `owner_id = <caller>` for a non-admin; `generate_webhook_token(schedule_id, creator_id=)` adds it when the router allowed the caller at share tier (as creator). A write authorized just before the take-over gets rowcount 0 → 403.
+- **`ScheduleResponse.can_take_over`** (`schedule_take_over_service.can_take_over`): a person at owner tier (`_ScheduleView.owner_tier_person`), not the creator, `runs_as == shared_person` with cause `creator_not_owner_tier` or `creator_missing`.
+- **Run now**: `trigger_schedule` calls `_refuse_key_run_of_a_shared_persons_schedule` — a non-person principal on a schedule not rated owner → 409 `schedule_runs_as_shared_person` before the scheduler hop. A person's manual run has the person's tier. MCP `trigger_agent_schedule` tells the 409s apart (`schedules.ts::triggerConflictDetail`): the scheduler's running lock (body exactly `{"detail": "Schedule is already executing"}`) → `already_running`; any other 409 → `refused` with the backend's `code` and `message` (test: `src/mcp-server/src/tools/schedules.trigger-conflict.test.ts`). The backend sends that lock detail only when the scheduler's 409 says `status: already_running` (`_scheduler_conflict_body`); any other scheduler 409 is relayed as `{code, message}`, `code` defaulting to `scheduler_conflict`. **In flight, not just locked (#4892):** the scheduler lock covers only the dispatch (released once the backend accepts the run), so `_trigger_handler` also reads `get_inflight_execution_for_schedule` (`running`/`queued`, any `triggered_by`) under the lock and answers 409 `already_running` with that run's `execution_id`; the backend relays the id as `X-Execution-Id` (detail string unchanged) and in the 409 body beside the unchanged detail (`execution_id`, `message` naming the run), and the MCP tool returns it as `execution_id` (tests: `tests/unit/test_4892_schedule_trigger_dedup.py`). A run that died without ending holds triggers until the cleanup sweep fails it (agent timeout + `SLOT_TTL_BUFFER`; `queued` rows: backlog expiry, 24 h). A cron fire while a MANUAL run of the schedule is in flight records a `skipped` row naming that run and advances only `next_run_at` (`_execute_schedule_with_lock`); an earlier cron run in flight still overlaps as before (#132) (tests: `tests/unit/test_4892_stuck_run_and_cron_overlap.py`). Create and a real rename (trimmed, case-folded name changes) refuse a name another live schedule of the agent has — `_refuse_taken_schedule_name`, run off the event loop, 409 `schedule_name_taken`; an unchanged name is never checked, so pre-existing duplicates stay savable through the full form (`tests/unit/test_4892_schedule_name_taken_and_trigger_relay.py`).
+- Tests: `tests/unit/test_4281_schedule_take_over.py`.
+
+**A restricted run says so, and the operator is told once per creator:**
+
+```
+apply_result / pull apply_task_result      (task_execution_service.py, pull_coordination_service.py)
+   -> schedule_tier_alerts.run_restriction(db, agent, execution)
+        turn_tier_service.schedule_backed_run_tier -> RunTier   (None: not schedule-backed)
+   -> turn_integrity.restricted_turn = {tier, kind, cause, schedule_id, creator_id, shell:false}
+   -> (CAS won) schedule_tier_alerts.after_run -> sync(agent, creator_id)
+
+create | PUT | enable | disable | delete    (routers/schedules.py, after the write)
+admin pause | resume                        (routers/ops.py)
+emergency stop                              (services/fleet_ops_service.py)
+POST /api/internal/execute-task             (routers/internal.py, at_dispatch, off the loop)
+   -> schedule_tier_alerts.sync(agent, creator_id)
+        creator's LIVE enabled schedules on the agent, rated with schedule_run_tier
+        any shared person -> platform_alerts.observe(agent, "schedule_runs_restricted", creator_id)
+        none              -> platform_alerts.clear(...)
+```
+
+- One row per agent × creator: subject `schedule_runs_restricted:<creator id>`, id prefix `schedule-restricted-`, priority `medium`, 30-day net lifetime. Context: `cause`, `remedy`, `creator_id`, `schedule_ids` (≤20), `schedule_count`. The text names the creator (display name, else username), the cause, the remedy and up to 5 schedules.
+- A person's ending is final for that cause (`person_ending_is_final`, material key `cause`); a new cause files again.
+- The prefix is reserved, about-a-person and owner-only: the agent's owner tier sees it, a share holder and machine keys do not.
+- A schedule that cannot be read mid-run (deleted) is stamped `schedule_unreadable` with no creator and files no row.
+- Take-over calls `schedule_tier_alerts.sync` for the former and the new creator after its write.
+
+#### On the Schedules tab (#4281)
+
+```
+AgentDetail.vue  <SchedulesPanel :owner-tier="!!agent.can_share">
+SchedulesPanel.vue
+  row: utils/scheduleRunTier.js::runTierView(schedule)    runs_as shared_person only (owner/null -> nothing)
+       -> BaseBadge "Runs without shell" + runs_as_reason.message
+       -> "Created by {created_by}" | "You created this schedule" (created_by_you) | none
+       -> [Take over] when schedule.can_take_over === true
+  Take over -> openTakeOver(schedule): a COPY of the read, so a refetch cannot change what is sent
+       -> stores/schedules.js::fetchWebhookStatus   (live | none | failed, all said in the review)
+       -> ScheduleTakeOverDialog.vue (BaseModal): full prompt, tools, model, validation + prompt,
+          Workspace delivery (another person's -> clear (default) | keep), webhook, what changes
+       -> confirm: utils/scheduleRunTier.js::takeOverBody(copy, {viewerEmail, delivery})
+       -> stores/schedules.js::takeOver -> POST .../take-over (shared api client)
+          200 -> close, reload list
+          409/404 -> takeOverRefusalText(code) in the dialog; changed_since_review / not_restricted /
+                 delivers_to_another_person (decided before the version, so a delivery added after
+                 the open arrives as this code) / schedule_not_found reload the list and show the
+                 current version (confirm disabled if nothing to adopt, or if the reload fails)
+  Run now -> requestRun: warnsOnRunNow(schedule, ownerTier) -> ConfirmDialog "this one run has your access"
+  create dialog: !ownerTier -> the share-holder notice; a named refusal on save shows detail.message
+  history row / execution modal: RestrictedRunMarker (badge / line) from exec.turn_integrity.restricted_turn
+```
+
+- `TasksPanel.vue` rows and `ExecutionDetail.vue` carry the same marker (`task-run-restricted`, `execution-restricted-line`).
+- Tests: `src/frontend/tests/unit/scheduleRunTier4281.spec.js`, `schedulesPanelRunTier4281.mount.spec.js`, `restrictedRunMarker4281.mount.spec.js`.
 
 ### 1b. Make Repeatable Flow (Create Schedule from Task)
 
@@ -645,34 +760,52 @@ CREATE TABLE schedule_executions (
 
 ## WebSocket Events
 
-Broadcast via dedicated scheduler -> Redis pub/sub -> backend WebSocket relay for real-time UI updates:
+The scheduler sends no events of its own (#4813). It dispatches a run through `POST /api/internal/execute-task`, so the run's live signal is the backend's `agent_activity` for its dispatch activity, on both `/ws` and `/ws/events`. The same holds for a manual or webhook-triggered run; only `details.triggered_by` differs.
 
-### schedule_execution_started
-**Source**: Dedicated scheduler (`src/scheduler/service.py`) via Redis `scheduler:events` channel
-
-```json
-{
-  "type": "schedule_execution_started",
-  "agent": "agent-name",
-  "schedule_id": "abc123",
-  "execution_id": "def456",
-  "schedule_name": "Daily Report"
-}
-```
-
-### schedule_execution_completed
-**Source**: Dedicated scheduler (`src/scheduler/service.py`) via Redis `scheduler:events` channel
+### Run started
+**Source**: `activity_service.track_activity`, called by `TaskExecutionService` (`start_dispatch_activity`)
 
 ```json
 {
-  "type": "schedule_execution_completed",
-  "agent": "agent-name",
-  "schedule_id": "abc123",
-  "execution_id": "def456",
-  "status": "success",          // or "failed"
-  "error": null                 // error message if failed
+  "type": "agent_activity",
+  "agent_name": "agent-name",
+  "activity_id": "9f1c…",
+  "activity_type": "chat_start",
+  "activity_state": "started",
+  "details": {
+    "execution_id": "def456",
+    "triggered_by": "schedule"
+  }
 }
 ```
+
+### Run ended
+**Source**: `activity_service.complete_activity`, closing the same `activity_id`
+
+```json
+{
+  "type": "agent_activity",
+  "agent_name": "agent-name",
+  "activity_id": "9f1c…",
+  "activity_type": "chat_start",
+  "activity_state": "completed",   // or "failed", "cancelled"
+  "error": null                    // error message if failed
+}
+```
+
+The end event does not repeat `execution_id` or `triggered_by`: match it to its start by `activity_id`.
+
+One run normally sends exactly these two events; there are no updates in between. Two cases send more: a run re-delivered from the durable queue opens a new activity for each delivery attempt (one start and one end per attempt), and a late result can correct a provisional `failed` close, which sends a second end event (`completed`) for the same `activity_id`.
+
+### Runs with no live signal
+
+The events above belong to the run's dispatch activity, so a run that never reaches dispatch sends none:
+
+- **Skipped.** A run a gate held back (the previous run still going, a sync freeze, the agent's pre-check, the readiness gate) is a `skipped` row the scheduler writes itself, and nothing broadcasts it. `GET /api/agents/{name}/executions` lists it with `status: "skipped"`; the reason is in `error` on `GET /api/agents/{name}/schedules/{schedule_id}/executions` and `GET /api/agents/{name}/executions/{execution_id}` (MCP: `get_schedule_executions` with a `schedule_id`).
+- **Refused before dispatch.** When the backend's admission gate refuses a run (no free slot, an open circuit breaker, a spent ephemeral budget), the row is written `failed` before any activity opens.
+- **Queued.** A run handed to the durable queue has no event until a worker claims it, and none at all if it is cancelled while still queued.
+
+A listener waiting on a start or end event for one of these waits forever: read the run's row from the executions API instead.
 
 ---
 
@@ -957,24 +1090,9 @@ JOIN schedule_executions e ON a.related_execution_id = e.id
 WHERE e.agent_name = ?;
 ```
 
-### WebSocket Events
+### Activity Events
 
-Activity events broadcast in addition to existing schedule events:
-```json
-{
-  "type": "agent_activity",
-  "agent_name": "my-agent",
-  "activity_id": "uuid-123",
-  "activity_type": "schedule_start",
-  "activity_state": "started",
-  "action": "Running: Daily Report",
-  "timestamp": "2025-12-02T09:00:00.000Z",
-  "details": {
-    "schedule_name": "Daily Report",
-    "schedule_id": "sched-456"
-  }
-}
-```
+The activity record above is what clients receive live: its opening and its close are the two `agent_activity` events shown under [WebSocket Events](#websocket-events). There is no separate schedule event.
 
 ### Query Examples
 
@@ -988,14 +1106,15 @@ sqlite3 ~/trinity-data/trinity.db "SELECT * FROM agent_activities WHERE agent_na
 SELECT a.*, se.response, se.error, se.cost, se.tool_calls
 FROM agent_activities a
 JOIN schedule_executions se ON a.related_execution_id = se.id
-WHERE a.activity_type = 'schedule_start'
+WHERE a.activity_type = 'chat_start'
+  AND a.triggered_by = 'schedule'
   AND a.agent_name = 'my-agent'
 ORDER BY a.started_at DESC
 ```
 
-**Cross-agent schedule timeline**:
+**Cross-agent run timeline** (scheduled runs are the rows whose `triggered_by` is `schedule`):
 ```bash
-curl "http://localhost:8000/api/activities/timeline?activity_types=schedule_start&start_time=2025-12-02T00:00:00"
+curl "http://localhost:8000/api/activities/timeline?activity_types=chat_start&start_time=2025-12-02T00:00:00"
 ```
 
 ### Benefits
@@ -1246,53 +1365,21 @@ if (props.schedules && props.schedules.length > 0) {
 
 ---
 
-## Trinity Connect Integration (Added 2026-02-05)
+## Trinity Connect Integration
 
-Schedule execution events are now broadcast to Trinity Connect clients via the filtered WebSocket endpoint.
-
-### Event Publishing Pattern
-
-> **Note (2026-02-11)**: The dedicated scheduler publishes events to Redis pub/sub channel `scheduler:events`. The backend subscribes and relays to WebSocket managers.
-
-**Location**: `src/scheduler/service.py:387-401`
-
-```python
-async def _publish_event(self, event: dict):
-    """Publish an event to Redis for WebSocket compatibility."""
-    if not config.publish_events:
-        return
-    try:
-        event_json = json.dumps(event)
-        self.redis.publish("scheduler:events", event_json)
-        logger.debug(f"Published event: {event['type']}")
-    except Exception as e:
-        logger.error(f"Failed to publish event: {e}")
-```
-
-### Events Broadcast to Trinity Connect
-
-| Event Type | Trigger | Agent Name Field |
-|------------|---------|------------------|
-| `schedule_execution_started` | Schedule begins execution | `agent` |
-| `schedule_execution_completed` | Schedule completes (success or failure) | `agent` |
-
-### Backend Event Relay
-
-**Location**: `src/backend/main.py` (Redis subscriber)
-
-The backend subscribes to the `scheduler:events` Redis channel and relays events to both WebSocket managers:
-- Main WebSocket Manager: All UI clients
-- Filtered WebSocket Manager: Trinity Connect clients (server-side agent filtering)
+A scheduled run reaches Trinity Connect clients (`/ws/events`) as the backend's `agent_activity` for its dispatch activity: see [WebSocket Events](#websocket-events). The scheduler sends no event of its own, and a skipped run has no live signal (#4813).
 
 ### Use Case: Event-Driven Coordination
 
-External Claude Code instances can listen for schedule completion events to coordinate work:
+External Claude Code instances can listen for an agent's run to finish:
 
 ```bash
-# Wait for my-agent's scheduled task to complete
+# Wait for the next activity of my-agent that completes
 ./trinity-listen.sh my-agent completed
 # On event: Claude Code receives JSON, can fetch results, continue work
 ```
+
+The listener matches on the agent and on `activity_state`, whatever started the run. To pick out a scheduled run, take the start event whose `details.triggered_by` is `"schedule"` and wait for the same `activity_id` to close.
 
 ### Related Documentation
 

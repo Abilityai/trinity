@@ -177,6 +177,12 @@ PULL_UNPULLED_TRIGGERS: Dict[str, str] = {
         "background summarizer (trinity-enterprise#962); it is never an "
         "execution's trigger and dispatches no agent work"
     ),
+    "approved_action": (
+        "an owner's or admin's approval running as their own turn "
+        "(trinity-enterprise#1437) must run at most once, and a pull queue "
+        "re-delivers a turn whose lease expired; it is pushed, and on a pull "
+        "pilot it is not queued at capacity either"
+    ),
 }
 
 

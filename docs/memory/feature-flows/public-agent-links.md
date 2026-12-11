@@ -107,13 +107,16 @@ Public User -> POST /api/public/chat/{token}  {async_mode: true}
             -> Spawn _execute_public_chat_background()
             -> Return {status: "accepted", execution_id, agent_name}
 
-Frontend -> GET /api/public/executions/{token}/{execution_id}/stream
+Frontend -> GET /api/public/executions/{token}/{execution_id}/stream[?session_token=…]
          -> SSE proxy: agent status events (Reading file, Running command, etc.)
          -> Frontend maps events to loading labels via getStatusFromStreamEvent()
 
-Frontend -> GET /api/public/executions/{token}/{execution_id}/status (polling, 5s)
+Frontend -> GET /api/public/executions/{token}/{execution_id}/status[?session_token=…] (polling, 5s)
          -> Returns {status, response, error}
          -> Frontend displays assistant response on success
+
+(both reads answer only for a turn the link started; on an email link they take
+ the visitor's session — see "What the turn's status, stream and Stop require")
 
 Background -> TaskExecutionService.execute_task(triggered_by="public")
            -> Acquire capacity slot (429 if at capacity)
@@ -172,7 +175,7 @@ Public User -> POST /api/public/chat/{token}
 
 #### When the visitor's session ends (#3406)
 
-The verified session lives in `localStorage['public_session_<token>']` and lasts 24 hours (`session_hours=24` in `confirm_verification_code`). After that, every route that checks it — intro, history, session clear (`DELETE /session`), chat send and Stop (`POST /executions/{token}/{id}/terminate`) — answers a **bare** 401 (no `WWW-Authenticate` header). The page reacts in one place:
+The verified session lives in `localStorage['public_session_<token>']` and lasts 24 hours (`session_hours=24` in `confirm_verification_code`). After that, every route that checks it — intro, history, session clear (`DELETE /session`), chat send, the turn's status poll and activity stream (`GET /executions/{token}/{id}/status` and `/stream`) and Stop (`POST /executions/{token}/{id}/terminate`) — answers a **bare** 401 (no `WWW-Authenticate` header). The page reacts in one place:
 
 ```
 any of those 401s -> PublicChat.vue endPublicSession()
@@ -182,11 +185,26 @@ any of those 401s -> PublicChat.vue endPublicSession()
    -> verify card, email step, red box: "Session expired. Please verify your email again."
    -> transcript cleared; it reloads from the server after the visitor verifies again
    -> on a send: the unsent words go back into the input (restoreDraft)
+   -> on the status poll or the stream, mid-turn: the poll stops and nothing goes back
+      into the input (the message was sent; the turn finishes server-side)
 ```
 
 - `fetchIntro()` does nothing on an email link with no session (a guaranteed 401), so a history 401 on load is not followed by a second request.
 - Stop sends `session_token` as a **query** parameter on email links (the route has no body model). Before #3406 it sent none, so Stop there always 401'd. A Stop 401 ends the session only on an email link: elsewhere the route checks no session and passes the agent's own status through.
 - Escape on the verify card does not try to stop the in-flight turn.
+- The status poll sends nothing while the verify card is up: a request without the session could only 401 again and reset the form. A turn that was still running when the session ended shows its reply the next time the transcript loads.
+
+#### What the turn's status, stream and Stop require (trinity-enterprise#1436)
+
+`GET /executions/{token}/{id}/status`, `/stream` and `POST .../terminate` go through one function, `routers/public.py::_visitor_execution`. In order:
+
+1. Rate limit, then the link token (`404 Invalid or expired link`).
+2. On a link whose agent requires an email: the visitor's session, sent as the `session_token` query parameter. Missing or not valid is a bare `401`, decided before the execution is read, so the answer is the same for every execution id.
+3. The execution. One `404 Execution not found` unless all of these hold: it is on this link's agent; a public link started it (`triggered_by == "public"` and no `source_channel` — the Workspace records its turns with the same origin and stamps `source_channel`); and, on an email link, its `source_user_email` equals the session's email (compared trimmed and lower-cased).
+
+An open link has no visitor identity, so its scope is the link token plus the id of a public-link turn on the agent. `stream` runs these checks before it looks up the container, so a refused request reads nothing else and a stopped agent answers `503` only for a turn the caller may read.
+
+On the page, `executionReadUrl()` builds both URLs and appends the session on an email link, the way Stop does.
 - The quick actions (`GET /api/public/playbooks/{token}`, link-checked only) load whether or not the visitor is verified, so they are there after an in-page verification without a reload.
 - **Never the operator `/login`.** `PublicChat.vue` uses the global axios, whose 401 interceptor reports to the platform-session verdict (`utils/platformSession.js`). On `/chat/` a bare 401 is `ignore`: the visitor stays on the page, and an operator whose live JWT rode the request stays signed in. A **Bearer-challenged** 401 (the operator's own token is dead — `/api/users/me`, the ws ticket, the history dropdown's `/api/public/sessions/*`) ends that platform session in place, without navigating. See [workspace-session-signout.md](workspace-session-signout.md) → One verdict.
 
@@ -196,7 +214,7 @@ any of those 401s -> PublicChat.vue endPublicSession()
 
 | File | Line | Description |
 |------|------|-------------|
-| `src/frontend/src/components/SharingPanel.vue` | 82-83 | Embeds PublicLinksPanel within Channels tab |
+| `src/frontend/src/components/SharingPanel.vue` | 82-83 | Embeds PublicLinksPanel within Settings › Channels |
 | `src/frontend/src/components/SharingPanel.vue` | 92 | Import statement for PublicLinksPanel |
 | `src/frontend/src/components/PublicLinksPanel.vue` | 1-503 | Owner management panel |
 | `src/frontend/src/views/PublicChat.vue` | 1-786 | Public chat interface (PUB-003 intro, PUB-004 header metadata, PUB-005 session persistence, PUB-006 bottom-aligned messages, THINK-001 dynamic status) |
@@ -300,10 +318,10 @@ import { getStatusFromStreamEvent, MIN_LABEL_DISPLAY_MS, HEARTBEAT_TIMEOUT_MS } 
 | `POST /api/public/chat/{token}` | `public.py:547` | `public_chat()` (supports `async_mode` for THINK-001) |
 | `GET /api/public/intro/{token}` | `public.py:577` | `get_agent_intro()` |
 | `GET /api/public/playbooks/{token}` | `public.py:409` | `get_public_playbooks()` — the agent's live skills for the chat's `/` menu (placeholder "Type your message or / for skills..."), read through `services/agent_skills_listing.py::fetch_live`. `public_view` keeps each skill to the pre-#754 fields (`name`, `description`, `path`, `user_invocable`, `automation`, `allowed_tools`, `argument_hint`, `has_schedule`) and the top level to `skills` / `count` / `skill_paths`, so `source` / `dir` / `approval` never reach a visitor; never the last-known list; stopped → 503 "Agent is not running"; an agent error keeps its status with one fixed sentence, "The agent could not list its skills", and a 200 that is not a skills list is 502 with it" (trinity-enterprise#754, [skills-tab.md](skills-tab.md)) |
-| `GET /api/public/executions/{token}/{execution_id}/stream` | `public.py:805` | `public_stream_execution()` (THINK-001 SSE proxy) |
-| `GET /api/public/executions/{token}/{execution_id}/status` | `public.py:877` | `public_execution_status()` (THINK-001 polling) |
+| `GET /api/public/executions/{token}/{execution_id}/stream` | `public.py` | `public_stream_execution()` (THINK-001 SSE proxy). Only a turn the link started; `session_token` query parameter on an email link, and then only the visitor's own turn (`_visitor_execution`, trinity-enterprise#1436) |
+| `GET /api/public/executions/{token}/{execution_id}/status` | `public.py` | `public_execution_status()` (THINK-001 polling). Same requirements as `stream` |
 | `GET /api/public/sessions/{token}` | `public.py` | `list_public_sessions()` — JWT required; returns caller's last 20 sessions for this agent link with `preview` field (#587) |
-| `GET /api/public/sessions/{token}/{session_id}` | `public.py` | `get_public_session()` — JWT required; returns session detail with messages; validates session belongs to caller and correct agent (#587) |
+| `GET /api/public/sessions/{token}/{session_id}` | `public.py` | `get_public_link_session_detail()` — JWT required; returns session detail with messages; one `404 Session not found` unless the session exists, is on this link's agent and is the caller's own (#587, trinity-enterprise#1436) |
 
 ### Database Operations
 
@@ -1062,8 +1080,8 @@ Return {response, session_id (for anonymous), message_count}
 |--------|------|-------------|
 | id | TEXT PK | Session UUID (`secrets.token_urlsafe(16)`) |
 | link_id | TEXT FK | Parent public link |
-| session_identifier | TEXT | Email (lowercase) or anonymous token |
-| identifier_type | TEXT | 'email' or 'anonymous' |
+| session_identifier | TEXT | Email (lowercase) or anonymous token; `retired:<row id>` for a retired row |
+| identifier_type | TEXT | The session's kind: 'email', 'anonymous' or 'retired' (channel sessions, keyed by agent name, use the channel name) |
 | created_at | TEXT | ISO timestamp |
 | last_message_at | TEXT | ISO timestamp |
 | message_count | INTEGER | Total messages in session |
@@ -1163,8 +1181,8 @@ class PublicChatMessage(BaseModel):
 
 | Method | Line | Description |
 |--------|------|-------------|
-| `get_or_create_session()` | 47 | Get existing or create new session |
-| `get_session_by_identifier()` | 99 | Lookup by link_id + identifier |
+| `get_or_create_session()` | 47 | Get the session of one kind for a link and identifier, or create it |
+| `get_session_by_identifier()` | 99 | Lookup by link_id + identifier + kind |
 | `get_session()` | 115 | Get session by ID |
 | `add_message()` | 123 | Add message and update session stats |
 | `get_session_messages()` | 172 | Get messages oldest-first (all) |
@@ -1188,10 +1206,10 @@ class PublicChatMessage(BaseModel):
 1. Validate link token
 2. Determine session identifier
    - Email links: validate session_token, extract email
-   - Anonymous links: use provided session_id or generate new
+   - Anonymous links: use the provided session_id when it is a session id (see Session Identifier Strategy), else generate new
 3. Rate limit check
 4. Check agent availability
-5. Get or create session
+5. Get or create session, by identifier and kind (before the upload step: the upload folder is named after the session row)
 6. **Build context-enriched prompt** (#539: must happen BEFORE storing user message to avoid duplication)
 7. Store user message
 8. Record usage
@@ -1283,6 +1301,15 @@ onMounted(async () => {
 |-----------|------------|---------|------------|
 | Email Required | `email.lower()` | Server (via session_token validation) | N/A |
 | Anonymous | `secrets.token_urlsafe(16)` | localStorage `public_chat_session_id_{token}` | Backend generates, frontend stores |
+
+**A session is addressed by its identifier and its kind** (trinity-enterprise#1559). The table is unique on `(link_id, session_identifier)`, and `identifier_type` says what the identifier is. Every lookup names the kind it wants:
+
+- `get_session_by_identifier(link_id, identifier, kind)` and `get_or_create_session(link_id, identifier, kind)` match on all three. The email branch of history, chat and clear asks for `email` (the address, in any case); the anonymous branch asks for `anonymous` (the exact string).
+- An anonymous session id is 1-128 characters of the alphabet the server mints from (`A-Z a-z 0-9 _ -`), decided by `public_chat_service.anonymous_session_identifier()`. A `session_id` of any other shape is answered as an id nobody holds, with no lookup: history is empty, clear removes nothing, and chat starts a session under a server-minted id, which the answer carries.
+- A create that finds its key held by another kind never returns that row (`SessionIdentifierInUseError` from the db layer). The anonymous branch then starts a session under a fresh server-minted id. The email branch passes `reclaim_identifier=True`: an `anonymous` row stored under the address is retired (kind `retired`, re-keyed `retired:<its row id>`, messages kept) and the `email` session is created. No lookup asks for `retired`.
+- The history and clear routes pass the kind to the db lookup, after asking `anonymous_session_identifier()` on the anonymous branch.
+- Uploads from a public link go into a folder named after the session row's id, not the identifier.
+- Channel sessions (Slack, Telegram, WhatsApp) use the same functions with `link_id` = agent name and the channel as the kind; they get the row they always got.
 
 ### Context Injection
 
@@ -1641,13 +1668,13 @@ PublicChat.vue                         Backend (public.py)              Agent Co
 **SSE stream proxy** (`public.py:674-730`):
 - `GET /api/public/executions/{token}/{execution_id}/stream`
 - Validates public link token (no JWT required)
-- Verifies execution belongs to the agent associated with the link
+- Runs `_visitor_execution` (see "What the turn's status, stream and Stop require"), then checks the agent is running
 - Proxies SSE stream from `http://agent-{name}:8000/api/executions/{id}/stream`
 - Returns `StreamingResponse` with `text/event-stream` media type
 
 **Execution status polling** (`public.py:733-762`):
 - `GET /api/public/executions/{token}/{execution_id}/status`
-- Validates public link token
+- Validates public link token, then runs `_visitor_execution`
 - Returns `{execution_id, status, response, error}`
 - `response` only populated when status is `success` or `failed`
 
@@ -2063,8 +2090,8 @@ exitHistoryView():
 1. Validate public link token.
 2. Resolve `agent_name`.
 3. Require JWT.
-4. Fetch session by `session_id`; return 404 if not found.
-5. Assert `session.agent_name == agent_name` and `session.user_id == current_user.id`; return 403 otherwise.
+4. Fetch session by `session_id`.
+5. One `404 Session not found` unless the session exists, `session.agent_name == agent_name` and `session.user_id == current_user.id` (strict-self: the admin role opens nobody else's session).
 6. Fetch all messages for the session ordered by `timestamp ASC`.
 7. Return session metadata + messages array.
 
@@ -2151,6 +2178,7 @@ const viewingHistorySession = ref(null)   // non-null = read-only history mode
 
 | Date | Changes |
 |------|---------|
+| 2026-12-07 | **trinity-enterprise#1436**: `GET /api/public/executions/{token}/{id}/status` and `/stream` answer only for a turn the public link started (`triggered_by == "public"`, no `source_channel`), and on a link whose agent requires an email take the visitor's `session_token` (bare 401) and answer only for that visitor's own turn; every other case is one `404 Execution not found`. Stop (`POST .../terminate`) runs the same function (`_visitor_execution`), so it checks the session before it reads the execution. `PublicChat.vue` sends the session with both requests and treats a 401 as an ended session (#3406). `GET /api/public/sessions/{token}/{session_id}` answers one `404 Session not found` for every refusal. |
 | 2026-10-08 | **trinity-enterprise#754**: `GET /api/public/playbooks/{token}` reads through the shared listing service and answers only the pre-#754 per-skill fields (`agent_skills_listing.public_view`); the `/` placeholder says "skills". |
 | 2026-05-18 | **#895 MEM-001 split storage + channel injection**: `public_user_memory.memory_text` now holds JSON `{agent_notes, conversation_summary}`; the agent-deliberate `write_user_memory` tool (#888) and the every-5-message background summarizer each update their own section so they cannot clobber each other. Legacy plaintext rows surface as `conversation_summary` transparently. Channel adapters (Slack/Telegram/WhatsApp) now mirror the web injection — memory is read, formatted, and passed as `system_prompt=` to `execute_task`, gated on `verified_email and not is_group` (group mode excluded to prevent PII leak from the unlocker's memory). Counter + summarizer trigger added to the channel path on the same gate. Summarizer extracted to `services/platform_prompt_service.summarize_user_memory_background` so web and channel share it. `format_user_memory_block(dict)` rewritten to render both sections; returns `None` when both are empty so callers skip injection. No schema migration. |
 | 2026-05-18 | **#890**: `request_verification_code()` now passes `agent_name` to `email_service.send_verification_code()` so the verification email subject and body name the agent. |
@@ -2174,3 +2202,4 @@ const viewingHistorySession = ref(null)   // non-null = read-only history mode
 | 2026-03-19 | **MEM-001 Per-User Persistent Memory** (#147): Added `public_user_memory` table (schema.py:363-374, migration #28). Email-verified sessions inject per-user memory via `format_user_memory_block()` (platform_prompt_service.py:97) as `system_prompt` kwarg to `execute_task()` — both sync (public.py:368) and async paths (public.py:683). Background summarization via `_summarize_user_memory()` (public.py:725-782) fires every 5th message using `claude-haiku-4-5-20251001`. New DB methods on `PublicLinkOperations` (public_links.py:439-522). Architecture diagram updated to include `public_user_memory`. Anonymous sessions unaffected. |
 | 2026-03-04 | **THINK-001 Dynamic Thinking Status for Public Chat**: Added async mode (`async_mode` field in `PublicChatRequest`), SSE stream proxy (`GET /api/public/executions/{token}/{id}/stream`), execution status polling (`GET /api/public/executions/{token}/{id}/status`), and background task function (`_execute_public_chat_background`). Frontend updated: `sendMessage()` uses async mode, `subscribeToStream()` for SSE, `pollExecution()` for completion, `updateLoadingText()` with anti-flicker timing, `resetHeartbeat()` fallback. Updated endpoints table, data flow, methods table, components, files. public.py now 764 lines, PublicChat.vue now 786 lines. |
 | 2026-10-08 | **#3406 Expired visitor sessions end on the verify card**: a 401 from intro, history, session clear, chat or Stop now runs `endPublicSession()` (key removed, verify card with the existing "Session expired" copy, transcript reloaded after re-verify, unsent words restored). Stop sends `session_token` as a query parameter on email links. Quick actions load before verification. The global 401 verdict no longer sends `/chat/` visitors to the operator `/login`, and ends a dead operator token in place only on a Bearer-challenged 401. |
+| 2026-12-07 | **A public chat session is looked up by its identifier and its kind** (trinity-enterprise#1559): `get_session_by_identifier` takes the kind; `get_or_create_session` selects by kind and never returns a row of another kind (`SessionIdentifierInUseError`, or with `reclaim_identifier` an `anonymous` row under a verified address is retired and the `email` session created); an anonymous `session_id` is 1-128 characters of the minted alphabet, anything else is answered as an id nobody holds; the history and clear routes pass the kind; the session is created before the upload step and the upload folder is named after the session row. Tests: `tests/unit/test_ent1559_public_session_kind.py`. |

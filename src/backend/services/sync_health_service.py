@@ -6,7 +6,7 @@ response (which now carries dual ahead/behind + persisted sync-state from
 the auto-sync heartbeat), upserts `agent_sync_state`, and reports
 `sync_failing` through the platform-alert seam (#3254) while the
 consecutive-failures counter is at or over the alert threshold, ending it
-when the counter falls back.
+on the first poll that proves the sync recovered (#4509).
 
 Lifecycle mirrors `OperatorQueueSyncService`:
   - `start()` kicks off `_poll_loop`
@@ -53,6 +53,7 @@ from typing import Dict, Optional, Set, Tuple
 from database import db
 from redis_breaker_util import get_breaker_redis
 from services import git_service
+from services import loop_health
 from services import platform_alerts
 from services import sync_freeze_policy
 from services.sync_health_view import sync_view
@@ -66,8 +67,9 @@ ALERT_THRESHOLD = 3  # emit sync_failing entry after N consecutive failures
 
 # #3254 (R9): how often a condition that persists is re-read through the
 # platform-alert seam. Each re-read moves its row's deadline, so a lifetime only
-# ends a condition nobody re-read (a clear lost to a fault), never one that still
-# holds. #3255's base-image alarm cooldown is the precedent.
+# ends a row nobody reads again (an agent that stops answering), never one that
+# still holds. #3255's base-image alarm cooldown is the precedent. #4509: also
+# how long a recovering poll trusts "no row to end" before it looks again.
 ALERT_REFRESH_SECONDS = 6 * 60 * 60
 
 # #3254: the git error a sync_failing alert carries. The agent server writes at
@@ -111,8 +113,8 @@ def _poll_interval_seconds() -> int:
 # #1595: git-bloat alerting — the killed-auto-gc failure class was "completely
 # silent until the disk fills"; a column behind an API nobody queries
 # reproduces that. Both thresholds compare prior DB row → new value: the
-# crossing reports the condition and the falling edge ends it (#3254, the
-# sync_failing pattern).
+# crossing reports the condition, and a measurement back under the threshold
+# ends it (#3254, #4509, the sync_failing pattern).
 GIT_DIR_ALERT_BYTES = int(os.getenv("GIT_DIR_ALERT_BYTES", str(10 * 1024**3)))
 MAINTENANCE_FAILURES_ALERT_THRESHOLD = 3
 
@@ -387,6 +389,15 @@ class SyncHealthService:
         # A miss is trusted for ALERT_REFRESH_SECONDS, not for the episode:
         # another worker may raise the row while this one is not the leader.
         self._divergence_looked_up: Dict[str, Tuple[str, float]] = {}
+        # #4509: when a recovering poll last looked up a level-cleared
+        # condition's row and found none, `(kind, agent) -> monotonic seconds`.
+        # A recovery ends a row on any poll that proves it, not only on the
+        # falling edge this process saw, so a row from before an upgrade or one
+        # whose clear was lost still ends. Trusted for ALERT_REFRESH_SECONDS, so
+        # a healthy fleet costs one lookup per kind and agent every 6 h; dropped
+        # whenever the condition reads true and on a new leadership stint, since
+        # another worker may have filed a row meanwhile.
+        self._no_row_seen_at: Dict[Tuple[str, str], float] = {}
         # #3254 (R10): agents whose maintenance streak fell under the threshold
         # without the agent's own "repacked …" outcome. Its server reports a
         # zero streak whenever sync-state.json is missing, oversized or corrupt,
@@ -483,7 +494,8 @@ class SyncHealthService:
     async def _poll_loop(self):
         while self._running:
             try:
-                await self._poll_cycle()
+                with loop_health.tick("sync_health"):
+                    await self._poll_cycle()
             except asyncio.CancelledError:
                 break
             except Exception:
@@ -511,6 +523,8 @@ class SyncHealthService:
             logger.info(
                 "Sync health loop acquired leadership (worker %s)", self._worker_id
             )
+            # #4509: rows may have been filed while another worker led.
+            self._no_row_seen_at.clear()
         elif not leader and self._is_leader:
             logger.info(
                 "Sync health loop yielded leadership (worker %s)", self._worker_id
@@ -646,16 +660,22 @@ class SyncHealthService:
 
         # #3254: sync failing is a condition on the platform-alert seam —
         # reported on the crossing, re-read while it lasts (R9), and ended by the
-        # platform on the falling edge. The counter resets on a `success` and on
-        # nothing else, so the falling edge is evidence the sync recovered (R10).
+        # platform once the sync recovers. A `success` cycle is that evidence
+        # (R10: it resets the counter, nothing else does); `never` and a new
+        # streak's first failures are not. #4509: any such poll ends a pending
+        # row, not only the falling edge, so a row from before an upgrade or a
+        # lost clear still ends.
         new_failures = updated["consecutive_failures"]
         if new_failures >= ALERT_THRESHOLD:
+            self._no_row_seen_at.pop(("sync_failing", agent_name), None)
             if self._reading_due("sync_failing", agent_name,
                                  edge=prior_failures < ALERT_THRESHOLD):
                 self._observe_sync_failing(agent_name, updated)
-        elif prior_failures >= ALERT_THRESHOLD:
-            platform_alerts.clear(agent_name, "sync_failing", agent_name)
+        elif last_sync_status == "success":
             self._forget_reading("sync_failing", agent_name)
+            if self._row_to_end("sync_failing", agent_name,
+                                edge=prior_failures >= ALERT_THRESHOLD):
+                platform_alerts.clear(agent_name, "sync_failing", agent_name)
 
         # trinity-enterprise#706: a divergence freeze in force is one condition
         # per agent, raised once per episode when divergence is the freeze cause
@@ -664,8 +684,9 @@ class SyncHealthService:
         # moving away is not the divergence ending: an episode this process
         # reported is still re-read under the precedence, from the policy's
         # verdict with the precedence lifted, and the platform ends the row only
-        # when the `diverged_since` episode itself ends (R10). Sync failing has
-        # its own row, so a precedence never RAISES a divergence alert.
+        # when the `diverged_since` episode itself ends (R10): a computable tuple
+        # with no episode, on any poll (#4509), never an uncomputable one. Sync
+        # failing has its own row, so a precedence never RAISES a divergence alert.
         verdict = sync_view(updated, config)
         episode = updated.get("diverged_since")
         if verdict["freeze_cause"] == "divergence":
@@ -677,10 +698,14 @@ class SyncHealthService:
             underneath = sync_view({**updated, "consecutive_failures": 0}, config)
             if underneath["freeze_cause"] == "divergence":
                 self._observe_sync_diverged(agent_name, updated, underneath)
-        if (prior or {}).get("diverged_since") and not episode:
-            platform_alerts.clear(agent_name, "sync_diverged", agent_name)
+        if episode:
+            self._no_row_seen_at.pop(("sync_diverged", agent_name), None)
+        elif ahead_raw is not None:
             self._forget_reading("sync_diverged", agent_name)
             self._divergence_looked_up.pop(agent_name, None)
+            if self._row_to_end("sync_diverged", agent_name,
+                                edge=bool((prior or {}).get("diverged_since"))):
+                platform_alerts.clear(agent_name, "sync_diverged", agent_name)
 
         # #2742: a self-healed wedge, announced once. No operator-queue item
         # and no DB column — the boot reap already fixed it, so this is a log
@@ -718,11 +743,13 @@ class SyncHealthService:
 
         # #1595: git bloat and failing maintenance are two conditions with two
         # subjects (#3254 AC 5), each reported on its crossing, re-read while
-        # over (R9), and ended by the platform when the agent's own measurement
-        # falls back under the threshold. An absent or garbage value keeps the
-        # stored one (upsert), so it never reads as a recovery (R10).
+        # over (R9), and ended by the platform on a poll whose own measurement
+        # is under the threshold (#4509: any such poll, not only the falling
+        # edge). An absent or garbage value keeps the stored one (upsert), so it
+        # never reads as a recovery (R10).
         new_git_dir_bytes = updated.get("git_dir_bytes") or 0
         if new_git_dir_bytes >= GIT_DIR_ALERT_BYTES:
+            self._no_row_seen_at.pop(("git_bloat_size", agent_name), None)
             if self._reading_due("git_bloat_size", agent_name,
                                  edge=prior_git_dir_bytes < GIT_DIR_ALERT_BYTES):
                 self._observe_git_bloat(
@@ -732,9 +759,11 @@ class SyncHealthService:
                         f"(alert threshold {GIT_DIR_ALERT_BYTES / 1024**3:.1f} GiB)"
                     ),
                 )
-        elif prior_git_dir_bytes >= GIT_DIR_ALERT_BYTES:
-            platform_alerts.clear(agent_name, "git_bloat_size", agent_name)
+        elif git_dir_bytes is not None:  # measured this poll, and under
             self._forget_reading("git_bloat_size", agent_name)
+            if self._row_to_end("git_bloat_size", agent_name,
+                                edge=prior_git_dir_bytes >= GIT_DIR_ALERT_BYTES):
+                platform_alerts.clear(agent_name, "git_bloat_size", agent_name)
         new_maintenance_failures = updated.get("maintenance_failures") or 0
         if new_maintenance_failures >= MAINTENANCE_FAILURES_ALERT_THRESHOLD:
             self._maintenance_drop_unconfirmed.discard(agent_name)
@@ -831,6 +860,38 @@ class SyncHealthService:
         self._divergence_looked_up[agent_name] = (episode, time.monotonic())
         return False
 
+    def _row_to_end(self, kind: str, agent_name: str, *, edge: bool) -> bool:
+        """#4509: does this recovering poll have a pending `kind` row to end?
+
+        Looked up, not inferred from this process's history: a row filed before
+        an upgrade, by another worker, or whose clear was lost has no edge here
+        to end it. A "no row" answer is trusted for ALERT_REFRESH_SECONDS, except
+        on the falling edge of the stored value, which always looks. Only a
+        lookup that returned no row is remembered, never a fault and never a
+        found row (its ending write may fail), so both are retried on the next
+        poll. Nor is a falling-edge lookup that found none: a second fail-open
+        leader may be filing the row in this same cycle, so the next poll looks
+        again. The caller ends the row with its own `clear` call, whose kind the
+        platform-alert registry guard reads at the call site.
+        """
+        key = (kind, agent_name)
+        seen = self._no_row_seen_at.get(key)
+        if (not edge and seen is not None
+                and time.monotonic() - seen < ALERT_REFRESH_SECONDS):
+            return False
+        self._no_row_seen_at.pop(key, None)
+        try:
+            row = db.find_pending_operator_queue_by_subject(
+                agent_name, platform_alerts.subject_for(kind, agent_name))
+        except Exception:
+            logger.warning("could not look up %s's %s alert", agent_name, kind, exc_info=True)
+            return False  # looked up again on the next poll
+        if not row:
+            if not edge:
+                self._no_row_seen_at[key] = time.monotonic()
+            return False
+        return True
+
     def _forget_agents_not_in(self, live: Set[str]) -> None:
         """#3254: the process memos follow the live git-enabled fleet, not its
         history, so a deleted agent or one whose git was switched off leaves no
@@ -838,6 +899,7 @@ class SyncHealthService:
         self._alert_read_at = {k: v for k, v in self._alert_read_at.items() if k[1] in live}
         self._divergence_looked_up = {
             a: v for a, v in self._divergence_looked_up.items() if a in live}
+        self._no_row_seen_at = {k: v for k, v in self._no_row_seen_at.items() if k[1] in live}
         self._maintenance_drop_unconfirmed &= live
 
     def _forget_reading(self, kind: str, agent_name: str) -> None:

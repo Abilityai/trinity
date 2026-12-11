@@ -205,6 +205,21 @@ class NeverminedDelegationOperations:
             for r in rows
         ]
 
+    def delegation_bound_elsewhere(self, delegation_id: str, agent_name: str) -> bool:
+        """Whether this delegation id is on record for ANY other agent — active,
+        revoked, or kept after its agent was deleted. One mandate funds one
+        agent: an id another agent ever held is never bound a second time."""
+        with get_engine().connect() as conn:
+            hit = conn.execute(
+                select(agent_delegations.c.id)
+                .where(
+                    agent_delegations.c.delegation_id == delegation_id,
+                    agent_delegations.c.agent_name != agent_name,
+                )
+                .limit(1)
+            ).first()
+        return hit is not None
+
     def insert_delegation(
         self,
         agent_name: str,

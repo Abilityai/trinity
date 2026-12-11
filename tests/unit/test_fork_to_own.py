@@ -620,6 +620,8 @@ def _patch_repo_validation(monkeypatch, crud, default_branch="main"):
             return _FakeRepoInfo(True, default_branch)
 
     monkeypatch.setattr(crud, "GitHubService", _CrudFakeGH)
+    from unit._offline_network import stub_github_reads
+    stub_github_reads(monkeypatch, crud)
 
 
 @pytest.mark.asyncio
@@ -762,6 +764,33 @@ async def test_non_fork_github_creation_unchanged(crud_env, monkeypatch):
     assert "GIT_SYNC_AUTO" not in env
     ctx["db"].set_agent_github_pat.assert_not_called()
     ctx["db"].set_git_auto_sync_enabled.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_creation_on_a_covered_repo_bakes_the_broker_flag_and_no_pat(crud_env, monkeypatch):
+    """trinity-enterprise#1278: the whole creation path, to the container's env.
+
+    Pins both the `wants_broker` assignment in `create_agent_internal` and the
+    `token_broker=` argument in `_build_env_vars`. The uncovered half is
+    `test_non_fork_github_creation_unchanged` above."""
+    crud, ctx = crud_env
+    _script_github_template(ctx)
+    _patch_repo_validation(monkeypatch, crud)
+
+    class _Covers:
+        async def token_for_repo(self, repo, permissions=None):
+            return MagicMock()
+
+    monkeypatch.setattr(crud.github_token_provider, "_provider", _Covers())
+    await crud.create_agent_internal(
+        AgentConfig(name="broker-gh", template="github:Abilityai/cornelius", kind="deployment"),
+        _user(), MagicMock())
+
+    env = ctx["docker_utils"].containers_run.call_args.kwargs["environment"]
+    assert env[crud.github_token_provider.BROKER_ENV] == "1"
+    assert env["GITHUB_REPO"] == "Abilityai/cornelius"
+    assert not {"GITHUB_PAT", "GH_TOKEN", "GITHUB_TOKEN"} & set(env)
+    assert "platform-pat" not in env.values()
 
 
 @pytest.mark.asyncio

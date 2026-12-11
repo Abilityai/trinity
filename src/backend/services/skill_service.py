@@ -809,9 +809,18 @@ class SkillService:
         """The git half of `sync_library`, run under the cross-worker lock.
 
         `sources` arrives already resolved and filtered by the caller —
-        re-reading it here would re-query rows that may have changed after the
+        re-listing it here would re-query rows that may have changed after the
         lock was taken, so the set that is synced would not be the set that was
         admitted (ent#236's rationale, kept per-source by ent#237).
+
+        Each admitted row IS re-read by id once the lock is held (#5017): its
+        commit is the comparison base, and a row read before the lock can be a
+        sync behind. Two workers that both found a never-synced source at
+        start-up would otherwise both clone it, the second against a stale
+        `None` commit, and report the library moved twice — a second fleet
+        sweep. (Each sync still writes its own audit row; the re-read does not
+        prevent that.) The set stays the admitted one; only each member's
+        bookkeeping is fresh.
 
         `single_source` is the caller's INTENT, not `len(sources) == 1`: a
         full sweep of an install that happens to have one source is still a
@@ -829,6 +838,7 @@ class SkillService:
             self._reclaim_orphan_checkouts()
 
         for src in sources:
+            src = self._reread_source(src)
             try:
                 clone = SkillSourceClone(
                     src.id, src.url, src.ref, src.ref_type, self.library_root
@@ -951,6 +961,18 @@ class SkillService:
             "last_sync": self._last_sync.isoformat() if self._last_sync else None,
             "error": error,
         }
+
+    @staticmethod
+    def _reread_source(src):
+        """The row as it is now, under the sync lock (#5017). Falls back to the
+        admitted row when the read fails or the row is gone (a deleted source's
+        checkout is reclaimed by `_reclaim_orphan_checkouts`)."""
+        try:
+            fresh = db.get_skill_source(src.id)
+        except Exception:  # noqa: BLE001 — the admitted row is still usable
+            logger.warning("could not re-read skill source %s", src.id, exc_info=True)
+            return src
+        return fresh if getattr(fresh, "id", None) == src.id else src
 
     @staticmethod
     def _normalized_url(url: str) -> str:
@@ -1470,6 +1492,31 @@ class SkillService:
     # Library Status
     # =========================================================================
 
+    @staticmethod
+    def _checkout_behind(src) -> bool:
+        """Does this enabled source owe a sync to its row's current target? (#5017)
+
+        No commit recorded for the row's target means one of two things, and
+        both are behind:
+
+        * a retarget — an admin ref edit, or the ent#529 boot follow — voided
+          `last_commit_sha` but left the old checkout on disk, so the listing
+          keeps serving the previous tag's skills until a sync;
+        * the source was never synced at all — the seeded default on a fresh
+          install, or an admin-added source — so it contributes no skills, and
+          anything that assigns library skills by name assigns none of them.
+
+        A disabled source owes nothing: it is out of the listing either way.
+        """
+        return bool(src.enabled and not src.last_commit_sha)
+
+    def sources_behind(self) -> List[str]:
+        """Ids of enabled sources that owe a sync to their row's target (#5017)."""
+        return [
+            src.id for src in db.list_skill_sources(enabled_only=True)
+            if self._checkout_behind(src)
+        ]
+
     def get_library_status(self) -> Dict[str, Any]:
         """
         Get the current status of the skills library (ent#237: per source).
@@ -1492,6 +1539,15 @@ class SkillService:
         for src in sources:
             clone = clones.get(src.id)
             cloned = bool(clone and (clone.path / ".git").exists())
+            # #5017: `never` beside a ref that looks current hid a checkout
+            # still on the previous target, and on a fresh install a library
+            # with no skills that nothing was going to sync. `failed` stays as
+            # it is — the error is the more useful thing to show — with the
+            # flag beside it (the start-up retry is still trying).
+            sync_pending = self._checkout_behind(src)
+            sync_status = src.last_sync_status
+            if sync_pending and sync_status in (None, "never"):
+                sync_status = "pending"
             source_status.append({
                 "id": src.id,
                 "name": src.name,
@@ -1514,7 +1570,8 @@ class SkillService:
                 "skills_root": clone.skills_rel_root() if cloned else None,
                 "layout_conflict": bool(clone.dual_layout) if cloned else False,
                 "last_sync": src.last_sync_at.isoformat() if src.last_sync_at else None,
-                "last_sync_status": src.last_sync_status,
+                "last_sync_status": sync_status,
+                "sync_pending": sync_pending,
                 "commit_sha": src.last_commit_sha,
                 "last_error": src.last_error,
                 # trinity-enterprise#529: whether the boot follow still moves
@@ -3226,15 +3283,6 @@ print(json.dumps(out))
         Claude to invoke `/skill-name`.
         """
         try:
-            # Read current CLAUDE.md (path is relative to /home/developer)
-            result = await client.read_file("CLAUDE.md")
-
-            if not result.get("success"):
-                logger.warning(f"Could not read CLAUDE.md: {result.get('error')}")
-                return
-
-            content = result.get("content") or ""
-
             lines = []
             for skill in sorted(skill_names):
                 entry = f"- `/{skill}` - Use with /{skill} command"
@@ -3262,34 +3310,64 @@ This agent has the following skills installed in `~/.claude/skills/`:
 Use these skills by invoking their slash commands (e.g., `/{sorted(skill_names)[0] if skill_names else 'skill-name'}`).
 """
 
-            # Remove existing Platform Skills section if present — anchored on
-            # a line boundary so `### Platform Skills` never false-matches.
-            marker = re.search(r"(?m)^## Platform Skills\s*$", content)
-            if marker:
-                start_idx = marker.start()
-                rest = content[marker.end():]
-                next_section = re.search(r"(?m)^## ", rest)
-                if next_section:
-                    content = content[:start_idx].rstrip() + "\n\n" + rest[next_section.start():]
-                else:
-                    content = content[:start_idx].rstrip()
+            # #4890: the write is a compare-and-swap on what was read, so it
+            # can never erase what another writer (the instructions given at
+            # creation, a person's edit) put in CLAUDE.md after this read. On
+            # a 412 it re-reads once and rebuilds the section on the new text;
+            # a second 412 leaves CLAUDE.md as the other writer made it.
+            for _attempt in range(2):
+                # Read current CLAUDE.md (path is relative to /home/developer)
+                result = await client.read_file("CLAUDE.md")
+                if not result.get("success"):
+                    logger.warning(f"Could not read CLAUDE.md: {result.get('error')}")
+                    return
+                read_text = result.get("content") or ""
+                content = self._claude_md_with_skills_section(
+                    read_text, skill_names, skills_section)
 
-            # Append skills section — unless there is nothing left to advertise,
-            # in which case the strip above IS the whole update (ent#236).
-            if skill_names:
-                content = content.rstrip() + skills_section
-            else:
-                content = content.rstrip() + "\n"
-
-            # Write back (path is relative to /home/developer)
-            write_result = await client.write_file("CLAUDE.md", content)
-            if write_result.get("success"):
-                logger.info(f"Updated CLAUDE.md with {len(skill_names)} skills")
-            else:
-                logger.warning(f"Failed to update CLAUDE.md: {write_result.get('error')}")
+                # Write back (path is relative to /home/developer)
+                write_result = await client.write_file(
+                    "CLAUDE.md", content,
+                    if_match=hashlib.sha256(read_text.encode("utf-8")).hexdigest(),
+                )
+                if write_result.get("success"):
+                    logger.info(f"Updated CLAUDE.md with {len(skill_names)} skills")
+                    return
+                if write_result.get("status_code") != 412:
+                    logger.warning(f"Failed to update CLAUDE.md: {write_result.get('error')}")
+                    return
+            logger.warning(
+                "CLAUDE.md changed twice while its Platform Skills section was "
+                "being updated; left as it is")
 
         except Exception as e:
             logger.warning(f"Failed to update CLAUDE.md with skills: {e}")
+
+    @staticmethod
+    def _claude_md_with_skills_section(
+        content: str, skill_names: List[str], skills_section: str,
+    ) -> str:
+        """`content` with its Platform Skills section replaced by
+        `skills_section`, or removed when `skill_names` is empty (ent#236)."""
+        # Remove existing Platform Skills section if present — anchored on
+        # a line boundary so `### Platform Skills` never false-matches.
+        marker = re.search(r"(?m)^## Platform Skills\s*$", content)
+        if marker:
+            start_idx = marker.start()
+            rest = content[marker.end():]
+            next_section = re.search(r"(?m)^## ", rest)
+            if next_section:
+                content = content[:start_idx].rstrip() + "\n\n" + rest[next_section.start():]
+            else:
+                content = content[:start_idx].rstrip()
+
+        # Append skills section — unless there is nothing left to advertise,
+        # in which case the strip above IS the whole update (ent#236).
+        if skill_names:
+            content = content.rstrip() + skills_section
+        else:
+            content = content.rstrip() + "\n"
+        return content
 
 
 # Global service instance

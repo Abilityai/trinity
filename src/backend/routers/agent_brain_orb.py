@@ -31,7 +31,7 @@ from dependencies import (
     require_interactive,
     require_person,
 )
-from services import brain_orb_postprocess, brain_orb_voice_service, idempotency_service, rate_limiter
+from services import brain_orb_postprocess, brain_orb_query, brain_orb_voice_service, idempotency_service, rate_limiter
 # Runtime-resolved flags (#85): system_settings override → BRAIN_ORB_* env
 # opt-in → OFF. Imported as module-level names so tests can monkeypatch the
 # gate seam (`monkeypatch.setattr(bo, "is_brain_orb_enabled", ...)`).
@@ -211,10 +211,18 @@ async def post_brain_orb_tool(agent_name: AuthorizedAgentByName, request: Reques
     """Read-only KB-search broker (#58 Phase 3). Proxies to the agent-server, which
     runs the agent's ``~/.trinity/brain-orb/search`` convention hook (scope-aware,
     read-only). Read access (``AuthorizedAgentByName``) — search never writes. 404
-    when the agent ships no ``search`` hook."""
+    when the agent ships no ``search`` hook. The hook receives the request
+    rebuilt by ``brain_orb_query.normalise_tool_request``; 400 when the body is
+    not a search request."""
     body = await request.body()
     if len(body) > _MAX_TOOL_BODY:
         raise HTTPException(status_code=413, detail="Request too large")
+    # This is the one read-tier hook that takes request input, and the hook is
+    # the agent repository's own script: it is sent plain search text, never the raw body.
+    try:
+        body = brain_orb_query.normalise_tool_request(body)
+    except brain_orb_query.InvalidToolRequest as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     response = await _agent_request(agent_name, "POST", "/api/brain-orb/tool", content=body, timeout=30.0)
     return _passthrough(response, not_found="KB search not supported")
 

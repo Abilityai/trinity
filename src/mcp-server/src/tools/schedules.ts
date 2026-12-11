@@ -7,13 +7,78 @@
 import { z } from "zod";
 import { ApiError, TrinityClient, depthRefusalFromError } from "../client.js";
 import type { McpAuthContext } from "../types.js";
-import { accessDenied } from "../access.js";
+import { accessDenied, humanOnlyToolAccess, HUMAN_ONLY_WHO_MAY_CALL } from "../access.js";
+import { NARROWED_DESCRIPTION, narrowedField } from "../read-narrowing.js";
+
+/**
+ * #4281: the `detail` the backend's trigger route sends on its running-lock 409
+ * (`routers/schedules.py::trigger_schedule`, #1968). The lock is exactly
+ * `{"detail": "<this>"}`; the same words in any other shape are not it. If the
+ * backend ever rewords it, the lock degrades to a refusal that still carries
+ * the backend's text, never to "poll for a run" on a refusal.
+ */
+const RUNNING_LOCK_DETAIL = "Schedule is already executing";
+
+/**
+ * #4281: a trigger 409's code and message, read defensively (this runs on an
+ * error path). A coded refusal is `detail: {code, message}`; the lock and any
+ * uncoded conflict are a plain string; a body that is not JSON is its own text.
+ */
+function triggerConflictDetail(body: string): { lock: boolean; code: string | null; message: string } {
+  let detail: unknown;
+  try {
+    detail = (JSON.parse(body) as { detail?: unknown })?.detail;
+  } catch {
+    return { lock: false, code: null, message: body };
+  }
+  if (typeof detail === "string") {
+    return { lock: detail === RUNNING_LOCK_DETAIL, code: null, message: detail };
+  }
+  if (detail && typeof detail === "object" && !Array.isArray(detail)) {
+    const d = detail as { code?: unknown; message?: unknown };
+    const code = typeof d.code === "string" && d.code ? d.code : null;
+    const message = typeof d.message === "string" && d.message ? d.message : body;
+    return { lock: false, code, message };
+  }
+  return { lock: false, code: null, message: body };
+}
 
 /**
  * Create schedule management tools with the given client
  * @param client - Base Trinity client (provides base URL, no auth when requireApiKey=true)
  * @param requireApiKey - Whether API key authentication is enabled
  */
+/**
+ * #4902: whether a schedule will fire, and when it will not, why. The backend
+ * computes it on every schedule answer (`services/schedule_fire_state.py`):
+ * the agent's autonomy being off holds every enabled schedule, and its
+ * `next_run_at` is then null so it is never read as a coming run. Absent
+ * fields (an older backend) stay absent rather than being guessed.
+ */
+function fireFields(row: {
+  will_fire?: boolean | null;
+  held_by?: string | null;
+  will_fire_reason?: string | null;
+}): Record<string, unknown> {
+  if (row.will_fire === undefined) return {};
+  return {
+    will_fire: row.will_fire,
+    held_by: row.held_by ?? null,
+    will_fire_reason: row.will_fire_reason ?? null,
+  };
+}
+
+/** The sentence every schedule tool's description carries (#4902). */
+const FIRE_STATE_DESCRIPTION =
+  "Every answer says whether the schedule will fire: `will_fire`, `held_by` and `will_fire_reason`, a plain sentence " +
+  "with the next step. `held_by` names what holds it, in the order a fire meets it: `schedule_disabled`, " +
+  "`autonomy_off` (the agent's owner can turn autonomy on with set_agent_autonomy), `sync_frozen` (its git sync is " +
+  "failing and the owner froze schedules on that), `workspace_unreachable` (it delivers to a Workspace address that " +
+  "can no longer reach the agent) or `agent_stopped` (start the agent with start_agent). A held schedule will not run " +
+  "and its `next_run_at` is null; `will_fire: null` means it could not be worked out. Tell the user when a schedule is " +
+  "held, and why. Not predicted, because they are decided at each fire: the companion readiness gate, the agent's own " +
+  "pre-check, capacity, and the run itself failing. ";
+
 export function createScheduleTools(
   client: TrinityClient,
   requireApiKey: boolean
@@ -93,8 +158,12 @@ export function createScheduleTools(
     listAgentSchedules: {
       name: "list_agent_schedules",
       description:
+        FIRE_STATE_DESCRIPTION +
         "List all schedules configured for an agent with their status, last/next execution times. " +
         "Returns schedule details including cron expression, message, enabled status, and timezone. " +
+        "Each schedule also says what access its runs get: `runs_as` is `owner` or `shared_person` (runs with no shell " +
+        "and no owner-added tools, because its creator is not the agent's owner or an admin), with `runs_as_reason` " +
+        "{code, message}; `created_by_you`, and `created_by` (the creator's name) when the caller may see it. " +
         "Access control: agents can only list schedules on self or permitted agents.",
       parameters: z.object({
         agent_name: z.string().describe("Name of the agent to list schedules for"),
@@ -134,6 +203,7 @@ export function createScheduleTools(
     createAgentSchedule: {
       name: "create_agent_schedule",
       description:
+        FIRE_STATE_DESCRIPTION +
         "Create a new cron-based schedule for an agent. " +
         "With an agent key, changing ANOTHER agent's schedule needs the schedule-management permission an instance admin grants; without it the call is refused with `schedule_management_not_permitted`. " +
         "The schedule will automatically trigger the agent with the specified message at the configured times. " +
@@ -303,6 +373,7 @@ export function createScheduleTools(
             timezone: schedule.timezone,
             next_run_at: schedule.next_run_at,
             deliver_to_workspace_email: schedule.deliver_to_workspace_email,
+            ...fireFields(schedule),
           },
         }, null, 2);
       },
@@ -314,7 +385,9 @@ export function createScheduleTools(
     getAgentSchedule: {
       name: "get_agent_schedule",
       description:
+        FIRE_STATE_DESCRIPTION +
         "Get detailed information about a specific schedule including full configuration and execution history timestamps. " +
+        "Includes `runs_as` (`owner` | `shared_person`), `runs_as_reason`, `created_by_you` and, when the caller may see it, `created_by`. " +
         "Access control: agents can only get schedules on self or permitted agents.",
       parameters: z.object({
         agent_name: z.string().describe("Agent name"),
@@ -351,6 +424,7 @@ export function createScheduleTools(
     updateAgentSchedule: {
       name: "update_agent_schedule",
       description:
+        FIRE_STATE_DESCRIPTION +
         "Update an existing schedule's configuration. Only specified fields will be updated. " +
         "With an agent key, changing ANOTHER agent's schedule needs the schedule-management permission an instance admin grants; without it the call is refused with `schedule_management_not_permitted`. " +
         "Access control: agents can only update their own schedules.",
@@ -505,6 +579,7 @@ export function createScheduleTools(
             cron_expression: schedule.cron_expression,
             enabled: schedule.enabled,
             next_run_at: schedule.next_run_at,
+            ...fireFields(schedule),
           },
         }, null, 2);
       },
@@ -568,6 +643,7 @@ export function createScheduleTools(
     toggleAgentSchedule: {
       name: "toggle_agent_schedule",
       description:
+        FIRE_STATE_DESCRIPTION +
         "Enable or disable a schedule without deleting it. Disabled schedules won't run but preserve their configuration. " +
         "With an agent key, changing ANOTHER agent's schedule needs the schedule-management permission an instance admin grants; without it the call is refused with `schedule_management_not_permitted`. " +
         "Access control: agents can toggle schedules on self or permitted agents. An agent's own key " +
@@ -605,7 +681,8 @@ export function createScheduleTools(
           status: enabled ? "enabled" : "disabled",
           schedule_id,
           schedule_name: result.schedule_name,
-          next_run_at: result.next_run_at,
+          next_run_at: result.next_run_at ?? null,
+          ...fireFields(result),
         }, null, 2);
       },
     },
@@ -618,7 +695,11 @@ export function createScheduleTools(
       description:
         "Manually trigger immediate execution of a schedule, regardless of its cron timing. " +
         "Creates an execution record with triggered_by='manual'. The execution goes through the standard queue. " +
-        "Access control: agents can trigger schedules on self or permitted agents.",
+        "Access control: agents can trigger schedules on self or permitted agents. " +
+        "Returns status 'already_running' with the in-flight run's execution_id when a run of this " +
+        "schedule is starting or in flight (no second run is started), or " +
+        "'refused' with the backend's code and message on any other 409 conflict " +
+        "(e.g. schedule_runs_as_shared_person: a key cannot run a shared person's schedule); no run was started.",
       parameters: z.object({
         agent_name: z.string().describe("Agent name"),
         schedule_id: z.string().describe("Schedule ID to trigger"),
@@ -663,15 +744,37 @@ export function createScheduleTools(
           // raw ApiError would hand the calling agent a stack-shaped string it
           // has to parse; a structured status lets it decide to wait and poll
           // instead of retrying into the same lock.
+          // #4281: only the running-lock 409 means that. Any other 409 (the
+          // backend's `schedule_runs_as_shared_person`, or a later one) is a
+          // refusal: no run exists, so "poll for it" would send the agent after
+          // nothing and hide that it was refused.
           if (error instanceof ApiError && error.status === 409) {
-            console.log(`[trigger_agent_schedule] Schedule '${schedule_id}' is already executing`);
+            const conflict = triggerConflictDetail(error.body);
+            if (conflict.lock) {
+              console.log(`[trigger_agent_schedule] Schedule '${schedule_id}' is already executing`);
+              // #4892: the backend names the run in flight; hand it back so the
+              // caller follows that run instead of polling for it.
+              const inflight = error.executionId;
+              return JSON.stringify({
+                status: "already_running",
+                schedule_id,
+                agent_name,
+                ...(inflight ? { execution_id: inflight } : {}),
+                message: inflight
+                  ? `This schedule is already executing, so no new run was started. ` +
+                    `Follow the run in flight with get_execution_result (execution_id '${inflight}').`
+                  : "This schedule is already executing, so no new run was started. " +
+                    "Poll list_recent_executions for the run in flight.",
+              }, null, 2);
+            }
+            console.log(`[trigger_agent_schedule] Refused for schedule '${schedule_id}': ${conflict.code ?? "uncoded 409"}`);
             return JSON.stringify({
-              status: "already_running",
+              status: "refused",
               schedule_id,
               agent_name,
-              message:
-                "This schedule is already executing, so no new run was started. " +
-                "Poll list_recent_executions for the run in flight.",
+              code: conflict.code,
+              message: conflict.message,
+              retryable: false,
             }, null, 2);
           }
           // #2973: a chain-depth refusal is a result to stop on, not an error.
@@ -714,6 +817,7 @@ export function createScheduleTools(
       description:
         "Get execution history for a specific schedule or all schedules on an agent. " +
         "Returns status, timing, cost, and context usage for each execution. " +
+        NARROWED_DESCRIPTION + " " +
         "Access control: agents can only view executions on self or permitted agents.",
       parameters: z.object({
         agent_name: z.string().describe("Agent name"),
@@ -758,7 +862,69 @@ export function createScheduleTools(
           schedule_id: schedule_id || null,
           execution_count: executions.length,
           executions,
+          ...narrowedField(),
         }, null, 2);
+      },
+    },
+
+    // ========================================================================
+    // get_agent_autonomy - Read an agent's autonomy switch (#4902)
+    // ========================================================================
+    getAgentAutonomy: {
+      name: "get_agent_autonomy",
+      description:
+        "Read an agent's autonomy switch: the master gate for its scheduled work. While `autonomy_enabled` is false " +
+        "no schedule on the agent fires and no run is recorded, whatever each schedule's own `enabled` says. " +
+        "Also returns `total_schedules` and `enabled_schedules`. (This is the agent-level switch; `get_autonomy` " +
+        "is a different thing, the seat's per-ask dial, for an agent's own key.) " +
+        "Access control: agents can read self or permitted agents.",
+      parameters: z.object({
+        agent_name: z.string().describe("Agent name"),
+      }),
+      execute: async (
+        { agent_name }: { agent_name: string },
+        context?: { session?: McpAuthContext }
+      ) => {
+        const authContext = context?.session;
+        const apiClient = getClient(authContext);
+
+        const accessCheck = await checkAgentAccess(apiClient, authContext, agent_name, "read");
+        if (!accessCheck.allowed) {
+          console.log(`[get_agent_autonomy] Access denied: ${accessCheck.reason}`);
+          return accessDenied(context, { error: "Access denied", reason: accessCheck.reason });
+        }
+
+        const status = await apiClient.getAgentAutonomy(agent_name);
+        return JSON.stringify(status, null, 2);
+      },
+    },
+
+    // ========================================================================
+    // set_agent_autonomy - Turn an agent's autonomy on or off (#4902)
+    // ========================================================================
+    setAgentAutonomy: {
+      name: "set_agent_autonomy",
+      description:
+        "Turn an agent's autonomy on or off. Autonomy is the master gate for the agent's scheduled work: while it is " +
+        "off no schedule fires; turned on, every schedule that is itself enabled fires from its next cron time. " +
+        "Each schedule's own on/off setting is left exactly as it is, in both directions. " +
+        "The answer says how many schedules will now run. " +
+        HUMAN_ONLY_WHO_MAY_CALL.person,
+      canAccess: humanOnlyToolAccess("person"),
+      parameters: z.object({
+        agent_name: z.string().describe("Agent name"),
+        enabled: z.boolean().describe("True to turn autonomy on, false to turn it off"),
+      }),
+      execute: async (
+        { agent_name, enabled }: { agent_name: string; enabled: boolean },
+        context?: { session?: McpAuthContext }
+      ) => {
+        const authContext = context?.session;
+        const apiClient = getClient(authContext);
+
+        const result = await apiClient.setAgentAutonomy(agent_name, enabled);
+        console.log(`[set_agent_autonomy] Autonomy ${enabled ? "on" : "off"} for agent '${agent_name}'`);
+        return JSON.stringify(result, null, 2);
       },
     },
   };

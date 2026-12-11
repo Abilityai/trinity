@@ -26,6 +26,13 @@ entered from ``dispatched`` — or from ``dispatching`` when the run ends before
 the dispatch was recorded. The compare-and-set that lands is the one that
 tells the requester, so the completion notice is sent once per run.
 
+A ``failed`` record may still become ``succeeded`` (trinity#4977), but never
+through the lattice above: a lease reaper's failure can be overwritten by the
+run's own late success, and ``correct_gate_request_failure`` is the one
+compare-and-set for that edge. ``_ENTERED_FROM[SUCCEEDED]`` stays without
+``failed``, so a reporter holding an older ``dispatched`` snapshot can never
+take a corrected failure for an ordinary success.
+
 A ``self_approved`` row (trinity-enterprise#752) is outside the lattice: an
 approver's own request ran at once, and the row records which run it cleared
 (``dispatched_execution_id``) for which skills — the clearance the in-container
@@ -41,6 +48,7 @@ from sqlalchemy.exc import IntegrityError
 
 from .engine import get_engine, make_insert
 from .tables import operator_queue, schedule_executions, skill_gate_requests
+from utils import request_memo
 from utils.helpers import utc_now_iso
 
 logger = logging.getLogger(__name__)
@@ -171,11 +179,30 @@ class SkillGateRequestOperations:
                         dispatched_execution_id)
             return False
 
+    @request_memo.memoized_method
     def get_gate_request(self, request_id: str) -> Optional[Dict]:
         stmt = select(skill_gate_requests).where(skill_gate_requests.c.request_id == request_id)
         with get_engine().connect() as conn:
             r = conn.execute(stmt).first()
         return _row(r) if r else None
+
+    def get_gate_requests(self, request_ids) -> Dict[str, Optional[Dict]]:
+        """`{request id: record or None}` in ONE query (#4671) — the batch
+        form of `get_gate_request`. Inside a `request_memo.scope()` it also
+        answers the per-id read for the rest of the scope, so a list of gate
+        approvals reads their records once instead of per card."""
+        ids = [i for i in dict.fromkeys(request_ids or []) if isinstance(i, str) and i]
+        found: Dict[str, Dict] = {}
+        if ids:
+            stmt = select(skill_gate_requests).where(skill_gate_requests.c.request_id.in_(ids))
+            with get_engine().connect() as conn:
+                for r in conn.execute(stmt):
+                    record = _row(r)
+                    found[record["request_id"]] = record
+        out = {i: found.get(i) for i in ids}
+        for request_id, record in out.items():
+            self.get_gate_request.prime(request_id, value=record)
+        return out
 
     def get_gate_request_by_dispatched_execution(self, execution_id: str) -> Optional[Dict]:
         """The record whose approved run is `execution_id`, if any."""
@@ -278,6 +305,18 @@ class SkillGateRequestOperations:
         with get_engine().begin() as conn:
             return conn.execute(stmt).rowcount == 1
 
+    def correct_gate_request_failure(self, request_id: str) -> bool:
+        """`failed → succeeded` for a run whose row now reads `success`
+        (trinity#4977: a reaper failure the run's own late result overturned).
+        Its own edge, outside `_ENTERED_FROM`; the caller checks the row. True
+        only for the caller whose write landed, so the correction is told once."""
+        stmt = (update(skill_gate_requests)
+                .where(and_(skill_gate_requests.c.request_id == request_id,
+                            skill_gate_requests.c.state == FAILED))
+                .values(state=SUCCEEDED, state_detail="success"))
+        with get_engine().begin() as conn:
+            return conn.execute(stmt).rowcount == 1
+
     def mark_gate_request_notified(self, request_id: str) -> bool:
         """Stamp that the requester was told. True only the first time."""
         stmt = (update(skill_gate_requests)
@@ -351,6 +390,31 @@ class SkillGateRequestOperations:
         stmt = (select(skill_gate_requests)
                 .where(and_(skill_gate_requests.c.state.in_((DISPATCHING, DISPATCHED)),
                             run_ended))
+                .order_by(skill_gate_requests.c.decided_at)
+                .limit(limit))
+        with get_engine().connect() as conn:
+            return [_row(r) for r in conn.execute(stmt)]
+
+    def list_gate_requests_failed_now_succeeded(self, *, succeeded_after: Optional[str] = None,
+                                                succeeded_before: Optional[str] = None,
+                                                limit: int = 200) -> List[Dict]:
+        """`failed` records whose approved run now reads `success` (trinity#4977)
+        — a late result overturned the failure and its terminal fan-out never
+        reached the gate (the worker died). The sweep corrects them.
+        `succeeded_after`: only a success written at or after it (the sweep
+        announces those). `succeeded_before`: only one written before it, or
+        with no end time (the sweep corrects those silently). Neither: all."""
+        ended = schedule_executions.c.completed_at
+        when = []
+        if succeeded_after is not None:
+            when.append(ended >= succeeded_after)
+        if succeeded_before is not None:
+            when.append(or_(ended < succeeded_before, ended.is_(None)))
+        succeeded = exists().where(and_(
+            schedule_executions.c.id == skill_gate_requests.c.dispatched_execution_id,
+            schedule_executions.c.status == "success", *when))
+        stmt = (select(skill_gate_requests)
+                .where(and_(skill_gate_requests.c.state == FAILED, succeeded))
                 .order_by(skill_gate_requests.c.decided_at)
                 .limit(limit))
         with get_engine().connect() as conn:

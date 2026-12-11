@@ -197,17 +197,74 @@ export function zoneAt(zones, x, y) {
   return best
 }
 
-function edgePath(ax, ay, bx, by, vertical) {
-  const k = Math.min(120, Math.max(28, (vertical ? Math.abs(by - ay) : Math.abs(bx - ax)) * 0.4))
-  if (vertical) {
-    const s = by > ay ? 1 : -1
-    return `M ${ax} ${ay} C ${ax} ${ay + s * k}, ${bx} ${by - s * k}, ${bx} ${by}`
+/**
+ * Reporting-line routing (#2066). Lines are an org chart: they leave a
+ * manager at BOTTOM-centre and enter a report at TOP-centre, always, and run
+ * only through the lattice gaps:
+ *
+ *   - BUS_DROP: the horizontal "bus" sits this far below the manager row. It
+ *     is the corridor between a zone frame's bottom chrome and the next row's
+ *     zone header (ZONE_CHROME contract), so a bus never crosses a zone label.
+ *     Every report of one manager shares that bus, so siblings read as one
+ *     tree, not a fan of separate curves.
+ *   - LANE_X: vertical detours run this far right of a column's right edge:
+ *     the corridor between a zone frame's right chrome and the next column's
+ *     half-out avatar (AVATAR_OVERHANG).
+ *   - ELBOW_R: corner radius of every turn.
+ *   - ARRIVAL_SPREAD: a report with several managers gets one arrival point
+ *     per manager, this far apart and centred on top-centre, so each line
+ *     keeps its own final drop (its own hover/click target).
+ */
+const AVATAR_OVERHANG = 26 // AgentTile's .gtile-avatar: 52px, centred on the tile's left edge
+export const BUS_DROP = Math.round((ZONE_CHROME.bottom + GAP_Y - ZONE_CHROME.top) / 2)
+export const LANE_X = Math.round((ZONE_CHROME.right + GAP_X - AVATAR_OVERHANG) / 2)
+export const ELBOW_R = 8
+export const ARRIVAL_SPREAD = 16
+
+/**
+ * SVG path through orthogonal waypoints with rounded corners. Repeated and
+ * collinear waypoints are dropped first; each corner's radius is clamped to
+ * half of its shorter neighbouring segment so short jogs stay well-formed.
+ */
+export function orthogonalPath(points, r = ELBOW_R) {
+  const pts = []
+  for (const p of points) {
+    const last = pts[pts.length - 1]
+    if (last && last.x === p.x && last.y === p.y) continue
+    if (pts.length >= 2) {
+      const prev = pts[pts.length - 2]
+      if ((prev.x === last.x && last.x === p.x) || (prev.y === last.y && last.y === p.y)) {
+        pts[pts.length - 1] = p
+        continue
+      }
+    }
+    pts.push(p)
   }
-  const s = bx > ax ? 1 : -1
-  return `M ${ax} ${ay} C ${ax + s * k} ${ay}, ${bx - s * k} ${by}, ${bx} ${by}`
+  if (pts.length === 0) return ''
+  let d = `M ${pts[0].x} ${pts[0].y}`
+  for (let i = 1; i < pts.length - 1; i++) {
+    const p0 = pts[i - 1]
+    const p1 = pts[i]
+    const p2 = pts[i + 1]
+    const lenIn = Math.abs(p1.x - p0.x) + Math.abs(p1.y - p0.y)
+    const lenOut = Math.abs(p2.x - p1.x) + Math.abs(p2.y - p1.y)
+    const k = Math.min(r, lenIn / 2, lenOut / 2)
+    const ux = Math.sign(p1.x - p0.x)
+    const uy = Math.sign(p1.y - p0.y)
+    const vx = Math.sign(p2.x - p1.x)
+    const vy = Math.sign(p2.y - p1.y)
+    d += ` L ${p1.x - ux * k} ${p1.y - uy * k} Q ${p1.x} ${p1.y} ${p1.x + vx * k} ${p1.y + vy * k}`
+  }
+  const end = pts[pts.length - 1]
+  if (pts.length > 1) d += ` L ${end.x} ${end.y}`
+  return d
 }
 
-/** Arrowhead polygon at the endpoint, oriented along the arrival axis. */
+/**
+ * Arrowhead polygon at the endpoint, oriented along the arrival axis.
+ * Reporting lines always arrive from above (`vertical`, `s = 1`); the other
+ * orientations are kept for callers drawing non-org arrows.
+ */
 export function arrowheadPath(bx, by, vertical, s) {
   if (vertical) {
     return `M ${bx} ${by} L ${bx - 4} ${by - s * 8} L ${bx + 4} ${by - s * 8} Z`
@@ -215,53 +272,174 @@ export function arrowheadPath(bx, by, vertical, s) {
   return `M ${bx} ${by} L ${bx - s * 8} ${by - 4} L ${bx - s * 8} ${by + 4} Z`
 }
 
+/** x of the vertical lane just right of column `c` (inside the gap). */
+function laneRightOf(c) {
+  return cellXY(c, 0)[0] + CELL_W + LANE_X
+}
+
 /**
- * Reporting edges as world-space cubic paths, manager → report (arrowhead at
- * the report — direction IS the payload, so every edge carries `ah`).
- * Anchors sit on the facing tile edges along the dominant axis. Edges whose
- * endpoint isn't placed (dangling tag, filtered roster) are skipped.
+ * Waypoints for one reporting line, manager cell `m` → report cell `r`,
+ * arriving at `bx` on the report's top edge. Three shapes:
+ *
+ *   1. Report one row below, or further below with every cell in between in
+ *      its column empty: trunk down to the bus, along the bus, straight drop.
+ *   2. Report further below with a tile in the way: trunk, bus, then down the
+ *      lane beside the report's column to the gap above its row, then in.
+ *   3. Report on the same row or above (the layout is the user's, so this
+ *      happens): trunk, bus, up the lane beside the manager's column to the
+ *      gap above the report's row, then in from above. The line loops, which
+ *      is the honest picture of an upside-down pair; Tidy / Group by dept
+ *      keep it rare.
  */
-export function computeEdges(layout, agents) {
-  const placed = new Set(Object.keys(layout))
-  const edges = []
-  for (const a of agents) {
-    for (const manager of managersOf(a)) {
-      if (manager === a.name) continue
-      if (!placed.has(a.name) || !placed.has(manager)) continue
-      const mp = layout[manager]
-      const rp = layout[a.name]
-      const [mx0, my0] = cellXY(mp.c, mp.r)
-      const [rx0, ry0] = cellXY(rp.c, rp.r)
-      const mx = mx0 + CELL_W / 2
-      const my = my0 + CELL_H / 2
-      const rx = rx0 + CELL_W / 2
-      const ry = ry0 + CELL_H / 2
-      const vertical = Math.abs(ry - my) >= Math.abs(rx - mx)
-      let ax, ay, bx, by, s
-      if (vertical) {
-        s = ry > my ? 1 : -1
-        ax = mx
-        ay = my + (s * CELL_H) / 2
-        bx = rx
-        by = ry - (s * CELL_H) / 2
-      } else {
-        s = rx > mx ? 1 : -1
-        ax = mx + (s * CELL_W) / 2
-        ay = my
-        bx = rx - (s * CELL_W) / 2
-        by = ry
+function routePoints(m, r, bx, occupied) {
+  const [mx0, my0] = cellXY(m.c, m.r)
+  const [, ry0] = cellXY(r.c, r.r)
+  const ax = mx0 + CELL_W / 2
+  const ay = my0 + CELL_H
+  const by = ry0
+  const busY = ay + BUS_DROP
+  const approachY = by - GAP_Y + BUS_DROP
+  const start = [{ x: ax, y: ay }, { x: ax, y: busY }]
+
+  if (r.r > m.r) {
+    let blocked = false
+    for (let row = m.r + 1; row < r.r; row++) {
+      if (occupied.has(`${r.c},${row}`)) {
+        blocked = true
+        break
       }
-      edges.push({
-        id: `${a.name}→${manager}`,
+    }
+    if (!blocked) return [...start, { x: bx, y: busY }, { x: bx, y: by }]
+    // Lane on the side of the report's column that faces the manager.
+    const lane = m.c <= r.c ? laneRightOf(r.c - 1) : laneRightOf(r.c)
+    return [...start, { x: lane, y: busY }, { x: lane, y: approachY }, { x: bx, y: approachY }, { x: bx, y: by }]
+  }
+
+  // Same row or above: detour up the lane on the report's side of the manager.
+  const lane = r.c < m.c ? laneRightOf(m.c - 1) : laneRightOf(m.c)
+  return [...start, { x: lane, y: busY }, { x: lane, y: approachY }, { x: bx, y: approachY }, { x: bx, y: by }]
+}
+
+/**
+ * Reporting edges as world-space orthogonal paths, manager → report
+ * (arrowhead at the report: direction IS the payload, so every edge carries
+ * `ah`). Every edge leaves the manager's bottom-centre and enters the
+ * report's top-centre (#2066); see `routePoints` for the three shapes.
+ *
+ * `d` is the full line. `hit` is the hover/click target: the line's tail
+ * back to the last point where it runs along any other line (`ownTail`). An
+ * only report gets its whole line; siblings that share a trunk, a bus or a
+ * lane get everything after it. A hover or a click-to-remove therefore always
+ * names one line, never an arbitrary sibling. `mid` sits on the final drop,
+ * for the hover chip.
+ *
+ * Known limit: two managers on the same row whose reports sit in the gap
+ * between them draw their buses at the same height, so those buses can
+ * overlap for part of their run. Each line stays readable by its own trunk
+ * and drop, and `hit` excludes the overlap.
+ *
+ * Obstacles are the placed agents and widget tiles only: a layout key left
+ * behind by a deleted agent never forces a detour.
+ * Edges whose endpoint isn't placed (dangling tag, filtered roster) are skipped.
+ */
+const segKey = (a, b) => (a.x === b.x ? `v${a.x}` : `h${a.y}`)
+
+/**
+ * The part of `pts` (a polyline ending at its report) that no other line
+ * runs along: walk back from the end and stop at the first collinear overlap.
+ * `lines` maps segKey → [{ lo, hi, id }] for every edge's segments.
+ */
+function ownTail(pts, id, lines) {
+  const out = [pts[pts.length - 1]]
+  for (let i = pts.length - 1; i > 0; i--) {
+    const q = pts[i]
+    const p = pts[i - 1]
+    if (p.x === q.x && p.y === q.y) continue
+    const along = p.x === q.x ? 'y' : 'x'
+    const dir = Math.sign(p[along] - q[along])
+    const segLo = Math.min(p[along], q[along])
+    const segHi = Math.max(p[along], q[along])
+    let stop = null
+    for (const o of lines.get(segKey(p, q)) || []) {
+      if (o.id === id) continue
+      const lo = Math.max(o.lo, segLo)
+      const hi = Math.min(o.hi, segHi)
+      if (hi - lo < 1) continue // disjoint, or touching at a corner
+      const near = dir > 0 ? lo : hi
+      if (stop === null || (dir > 0 ? near < stop : near > stop)) stop = near
+    }
+    if (stop !== null) {
+      if (stop !== q[along]) out.unshift(along === 'y' ? { x: q.x, y: stop } : { x: stop, y: q.y })
+      return out
+    }
+    out.unshift(p)
+  }
+  return out
+}
+
+export function computeEdges(layout, agents) {
+  const placed = new Set(agents.filter((a) => layout[a.name]).map((a) => a.name))
+  const occupied = new Set(
+    [...[...placed].map((n) => layout[n]), ...Object.values(nonAgentEntries(layout, agents))]
+      .map((p) => `${p.c},${p.r}`)
+  )
+  const edges = []
+  const routes = []
+  const lines = new Map()
+  for (const a of agents) {
+    if (!placed.has(a.name)) continue
+    const managers = managersOf(a).filter((m) => m !== a.name && placed.has(m))
+    managers.forEach((manager, i) => {
+      const rp = layout[a.name]
+      const [rx0, ry0] = cellXY(rp.c, rp.r)
+      const bx = rx0 + CELL_W / 2 + (i - (managers.length - 1) / 2) * ARRIVAL_SPREAD
+      const by = ry0
+      const pts = routePoints(layout[manager], rp, bx, occupied)
+      const id = `${a.name}→${manager}`
+      for (let k = 1; k < pts.length; k++) {
+        const [p, q] = [pts[k - 1], pts[k]]
+        if (p.x === q.x && p.y === q.y) continue
+        const along = p.x === q.x ? 'y' : 'x'
+        const key = segKey(p, q)
+        if (!lines.has(key)) lines.set(key, [])
+        lines.get(key).push({ lo: Math.min(p[along], q[along]), hi: Math.max(p[along], q[along]), id })
+      }
+      // The final drop: from the last turn into the report's top edge.
+      const turn = pts[pts.length - 2]
+      const edge = {
+        id,
         manager,
         report: a.name,
-        d: edgePath(ax, ay, bx, by, vertical),
-        ah: arrowheadPath(bx, by, vertical, s),
-        mid: { x: (ax + bx) / 2, y: (ay + by) / 2 },
-      })
-    }
+        d: orthogonalPath(pts),
+        hit: '',
+        ah: arrowheadPath(bx, by, true, 1),
+        mid: { x: bx, y: (turn.y + by) / 2 },
+      }
+      edges.push(edge)
+      routes.push([edge, pts])
+    })
   }
+  for (const [edge, pts] of routes) edge.hit = orthogonalPath(ownTail(pts, edge.id, lines))
   return edges
+}
+
+/**
+ * Edges bucketed for painting: dimmed first, then normal, then highlighted,
+ * so a highlighted line is never painted over by a sibling that shares its
+ * trunk or bus. Each tier is drawn as ONE translucent group, which keeps a
+ * segment shared by several edges the same tone as an unshared one (per-path
+ * opacity would stack and darken every shared trunk).
+ * `classOf(edge)` returns 'hot', 'dim' or '' (the overlay's edgeClass).
+ */
+export function paintTiers(edges, classOf) {
+  const tiers = { dim: [], base: [], hot: [] }
+  for (const e of edges) {
+    const cls = classOf(e)
+    tiers[cls === 'hot' || cls === 'dim' ? cls : 'base'].push(e)
+  }
+  return ['dim', 'base', 'hot']
+    .filter((cls) => tiers[cls].length > 0)
+    .map((cls) => ({ cls, edges: tiers[cls] }))
 }
 
 function blockCols(n) {
@@ -380,3 +558,535 @@ export function newcomerOrigin(name, layout, agents, meta) {
 /* GAP re-export so the chrome-budget unit test pins the contract in one
    place: ZONE_CHROME must fit inside the lattice gaps. */
 export { GAP_X, GAP_Y }
+
+/**
+ * The Grid on first load, before anyone has arranged it (trinity-enterprise#1416).
+ *
+ * A pure function of the roster, recomputed on every reconcile until the person
+ * makes a gesture (drag, tidy, group) — from then on their saved layout wins
+ * and newcomers are placed beside it as before. Shape:
+ *
+ *   row -1   info tiles, left to right in one row (directly above the agents —
+ *            no empty band between them, which is what left a large gap before);
+ *            with `tileCols`, rows of that many ending at row -1
+ *   row  0+  the person's agents in department blocks, packed left to right:
+ *              1. the block holding the core agents (`core`, in that order —
+ *                 the Chief of Staff, then the Company Brain), which share one
+ *                 named group and stand in one column, the Brain below;
+ *              2. other named departments, largest first;
+ *              3. agents in no department (e.g. one built in the first session)
+ *                 — so a new agent lands next to the core pair, never on top of
+ *                 it and never off screen;
+ *            then one empty column, then the system agent(s): set apart.
+ *
+ * A core agent whose department tag has not arrived yet is still placed in the
+ * first block, so the pair does not jump when the tags land a poll later.
+ * Blocks wrap onto a new band past MAX_COLS like `arrangeByDept`.
+ */
+/**
+ * The lead of a department on first load (trinity-enterprise#1446): the one
+ * member that other members report to and that reports to no member itself.
+ * None when no member, or more than one, is that.
+ */
+function groupLead(names, agents) {
+  if (names.length < 2) return null
+  const inGroup = new Set(names)
+  const byName = new Map(agents.map((a) => [a.name, a]))
+  const reports = new Map()
+  const managed = new Set()
+  for (const n of names) {
+    for (const m of managersOf(byName.get(n) || {})) {
+      if (!inGroup.has(m) || m === n) continue
+      reports.set(m, (reports.get(m) || 0) + 1)
+      managed.add(n)
+    }
+  }
+  const tops = [...reports.keys()].filter((m) => !managed.has(m))
+  return tops.length === 1 ? tops[0] : null
+}
+
+export function firstLoadLayout(agents, widgetKeys = [], meta = null, core = [], { tileCols = null } = {}) {
+  const m = meta || orgMeta(agents)
+  const coreNames = (core || []).filter((n) => agents.some((a) => a.name === n && !a.is_system))
+  const CORE_GROUP = '\u0000core'
+  let coreDept = null
+  for (const n of coreNames) {
+    const d = deptOf(agents.find((a) => a.name === n), m)
+    if (d) { coreDept = d; break }
+  }
+  const groups = new Map()
+  for (const a of agents) {
+    if (a.is_system) continue
+    let g = deptOf(a, m) || ''
+    if (coreNames.includes(a.name) && (!g || g === coreDept)) g = CORE_GROUP
+    else if (coreDept && g === coreDept) g = CORE_GROUP
+    if (!groups.has(g)) groups.set(g, [])
+    groups.get(g).push(a.name)
+  }
+  const rank = (n) => {
+    const i = coreNames.indexOf(n)
+    return i === -1 ? coreNames.length : i
+  }
+  for (const list of groups.values()) list.sort((x, y) => rank(x) - rank(y) || x.localeCompare(y))
+  const order = [...groups.entries()].sort((x, y) => {
+    if (x[0] === CORE_GROUP) return -1
+    if (y[0] === CORE_GROUP) return 1
+    if (!x[0]) return 1
+    if (!y[0]) return -1
+    return y[1].length - x[1].length || x[0].localeCompare(y[0])
+  })
+
+  const MAX_COLS = 8
+  const out = {}
+  let blockC = 0
+  let blockR = 0
+  let bandRows = 0
+  for (const [g, names] of order) {
+    // The core block is a column: the Chief of Staff on top, the Brain directly
+    // below, so the reporting line is one short straight arrow down the gap
+    // (#2066 lines leave a bottom and enter a top; side by side drew a loop).
+    // Others in the core department fill further columns of the same height.
+    const coreRows = g === CORE_GROUP ? Math.max(1, coreNames.length) : 0
+    // trinity-enterprise#1446: a department with a lead (a built system
+    // template: everyone else reports to it) puts the lead alone on the top
+    // row and its reports below, so every line runs down, as on an org chart.
+    // Its reports go three to a row from five up, so the block is wide rather
+    // than tall and the board still reads with the assistant open. A lead that
+    // reports to the Chief of Staff starts one row down, level with the Brain,
+    // so that line runs down too.
+    const lead = coreRows ? null : groupLead(names, agents)
+    const rest = lead ? names.filter((n) => n !== lead) : names
+    const drop = lead && coreNames.length && managersOf(agents.find((a) => a.name === lead) || {})
+      .some((m) => coreNames.includes(m)) ? 1 : 0
+    const cols = coreRows ? Math.ceil(names.length / coreRows)
+      : lead && rest.length >= 5 ? 3 : Math.max(1, blockCols(rest.length))
+    const rows = coreRows
+      ? Math.min(coreRows, names.length)
+      : (lead ? 1 + drop : 0) + Math.ceil(rest.length / cols)
+    if (blockC > 0 && blockC + cols > MAX_COLS) {
+      blockC = 0
+      blockR += bandRows
+      bandRows = 0
+    }
+    if (lead) out[lead] = { c: blockC, r: blockR + drop }
+    const top = blockR + (lead ? 1 + drop : 0)
+    ;(coreRows ? names : rest).forEach((n, i) => {
+      out[n] = coreRows
+        ? { c: blockC + Math.floor(i / coreRows), r: blockR + (i % coreRows) }
+        : { c: blockC + (i % cols), r: top + Math.floor(i / cols) }
+    })
+    blockC += cols
+    bandRows = Math.max(bandRows, rows)
+  }
+
+  const system = agents.filter((a) => a.is_system).map((a) => a.name).sort()
+  if (system.length) {
+    let c = blockC > 0 ? blockC + 1 : 0
+    let r = blockR
+    if (c + system.length > MAX_COLS && blockC > 0) {
+      c = 0
+      r = blockR + Math.max(bandRows, 1)
+    }
+    system.forEach((n, i) => { out[n] = { c: c + i, r } })
+  }
+
+  // One row of info tiles by default; `tileCols` (a narrow canvas, see
+  // `firstLoadBoard`) wraps them into rows of that many, the last row
+  // directly above the agents.
+  const keys = widgetKeys || []
+  const perRow = tileCols && tileCols > 0 ? tileCols : Math.max(1, keys.length)
+  const tileRows = Math.ceil(keys.length / perRow)
+  keys.forEach((k, i) => { out[k] = { c: i % perRow, r: Math.floor(i / perRow) - tileRows } })
+  return out
+}
+
+/**
+ * What the first view must keep clear of (trinity-enterprise#1416): FleetGrid's
+ * own canvas overlays, as rectangles in canvas pixels. FleetGrid measures the
+ * real ones (`getBoundingClientRect`); these defaults are their CSS positions
+ * with the sizes measured in a real run of the page, used where nothing can be
+ * measured (before the first paint, or under jsdom). They are corners, not
+ * bands: the org toolbar and the Tiles button top-right, the zoom controls and
+ * their readout bottom-left, the legend bottom-right (clear of the help button).
+ */
+export function firstViewObstacles(vw, vh) {
+  return [
+    { x: vw - 16 - 270, y: 14, w: 270, h: 36 },   // .gv-orgctl
+    { x: vw - 16 - 60, y: 58, w: 60, h: 30 },     // .gv-tilesctl
+    { x: 14, y: vh - 14 - 86, w: 30, h: 86 },     // .gv-zoomctl
+    { x: 50, y: vh - 18 - 20, w: 32, h: 20 },     // .gv-zoomlvl
+    { x: vw - 84 - 320, y: vh - 14 - 30, w: 320, h: 30 },   // .gv-legend
+  ]
+}
+
+/** The zoom a new person can read the cards at (trinity-enterprise#1416). */
+export const FIRST_VIEW_MIN_ZOOM = 0.7
+
+/**
+ * The view for the automatic first-load board (trinity-enterprise#1416).
+ *
+ * Frames the WHOLE board (every info tile, the core group, the other agents and
+ * the system agent) inside the canvas, at the largest zoom (up to `zMax`) at
+ * which no card sits under one of FleetGrid's overlays (`obstacles`), placed as
+ * near the top-left as that allows (never centred: a centred fit left an empty
+ * band above the board). Each card counts its avatar (`overhang`, hanging off
+ * its left edge) and the Headquarters group's frame around it.
+ * Returns `{ z, tx, ty }` for the world transform.
+ */
+export function firstLoadFit(layout, vw, vh, {
+  obstacles = firstViewObstacles(vw, vh), margin = 14, clearance = 6,
+  overhang = 28, zMax = 1.1, zMin = 0.15, step = 0.005, zones = [],
+} = {}) {
+  const cells = Object.values(layout || {})
+  if (!cells.length) cells.push({ c: 0, r: 0 })
+  const boxes = cells.map((p) => {
+    const [x, y] = cellXY(p.c, p.r)
+    return { x0: x - overhang, y0: y, x1: x + CELL_W + ZONE_CHROME.right, y1: y + CELL_H + ZONE_CHROME.bottom }
+  })
+  // trinity-enterprise#1446: a department's frame, its header band above the
+  // top row of cards included, is framed with the cards, so the header is
+  // never left above the canvas, under the toolbar.
+  for (const z of zones || []) boxes.push({ x0: z.x, y0: z.y, x1: z.x + z.w, y1: z.y + z.h })
+  const bx = Math.min(...boxes.map((b) => b.x0))
+  const by = Math.min(...boxes.map((b) => b.y0))
+  const keepOut = (obstacles || []).filter((o) => o && o.w > 0 && o.h > 0)
+    .map((o) => ({ x0: o.x - clearance, y0: o.y - clearance, x1: o.x + o.w + clearance, y1: o.y + o.h + clearance }))
+  // Where the board's top-left corner may go: the margin, or just past an overlay.
+  const lefts = [...new Set([margin, ...keepOut.map((o) => o.x1)])].filter((v) => v >= margin && v < vw).sort((a, b) => a - b)
+  const tops = [...new Set([margin, ...keepOut.map((o) => o.y1)])].filter((v) => v >= margin && v < vh).sort((a, b) => a - b)
+  const fits = (z, left, top) => boxes.every((b) => {
+    const r = { x0: left + (b.x0 - bx) * z, y0: top + (b.y0 - by) * z, x1: left + (b.x1 - bx) * z, y1: top + (b.y1 - by) * z }
+    if (r.x1 > vw - margin || r.y1 > vh - margin) return false
+    return keepOut.every((o) => r.x1 <= o.x0 || r.x0 >= o.x1 || r.y1 <= o.y0 || r.y0 >= o.y1)
+  })
+  for (let z = zMax; z >= zMin - 1e-9; z = Math.round((z - step) * 1000) / 1000) {
+    for (const top of tops) {
+      for (const left of lefts) {
+        if (fits(z, left, top)) return { z, tx: left - bx * z, ty: top - by * z }
+      }
+    }
+  }
+  return { z: zMin, tx: margin - bx * zMin, ty: margin - by * zMin }
+}
+
+/**
+ * The first-load board for this canvas (trinity-enterprise#1416). `build(cols)`
+ * returns the arrangement with the info tiles `cols` to a row (null: one row).
+ * One row while it can be read (`FIRST_VIEW_MIN_ZOOM` or more); on a canvas too
+ * narrow for that (the assistant open beside it) the tiles go two to a row,
+ * when that frames the board larger.
+ */
+export function firstLoadBoard(build, vw, vh, fitOptions = {}, agents = null) {
+  const one = build(null)
+  if (!vw || !vh) return one
+  const z1 = firstLoadView(one, agents, vw, vh, fitOptions).z
+  if (z1 >= FIRST_VIEW_MIN_ZOOM) return one
+  const two = build(2)
+  const z2 = firstLoadView(two, agents, vw, vh, fitOptions).z
+  return z2 > z1 ? two : one
+}
+
+/**
+ * Whether some agent sits in a department that is not the core agents' own: a
+ * built system, which opens as the org chart (`orgChartBoard`, ent#1453).
+ */
+export function hasOwnDepartment(agents) {
+  const m = orgMeta(agents)
+  const depts = new Set(agents.filter((a) => !a.is_system).map((a) => deptOf(a, m)).filter(Boolean))
+  return depts.size > 1
+}
+
+/**
+ * The view of a first-load board (trinity-enterprise#1446): the whole board
+ * (`firstLoadFit`), except on the org chart (ent#1453), where the info tiles and the
+ * system agent sit in a row below every one of the person's agents: there,
+ * when the whole board cannot be read, the person's agents are framed and
+ * the row below is one scroll away. `agents` names who is a person's agent;
+ * without it the whole board is framed, as before.
+ */
+export function firstLoadView(layout, agents, vw, vh, fitOptions = {}) {
+  if (agents && !fitOptions.zones) fitOptions = { ...fitOptions, zones: computeZones(layout || {}, agents) }
+  const whole = firstLoadFit(layout, vw, vh, fitOptions)
+  if (!agents || whole.z >= FIRST_VIEW_MIN_ZOOM) return whole
+  const people = new Set(agents.filter((a) => !a.is_system).map((a) => a.name))
+  const mine = {}
+  const others = []
+  for (const [k, p] of Object.entries(layout || {})) {
+    if (people.has(k)) mine[k] = p
+    else others.push(p)
+  }
+  const rows = Object.values(mine).map((p) => p.r)
+  if (!rows.length || !others.length || !others.every((p) => p.r > Math.max(...rows))) return whole
+  const framed = firstLoadFit(mine, vw, vh, fitOptions)
+  return framed.z > whole.z ? framed : whole
+}
+
+/**
+ * The org chart (trinity-enterprise#1453): a top-down tree read from the
+ * `reports-to-*` lines, on the same lattice.
+ *
+ *   - The Chief of Staff (`core[0]`) is the top of the tree; the Company Brain
+ *     (`core[1]`, when it answers to the Chief or to nobody) stands directly
+ *     under the Chief, as on the first-load board, so its line is one straight
+ *     drop (#2066 lines leave a bottom and enter a top; side by side is a loop).
+ *   - Everyone else stands one row under the person they report to, each
+ *     parent over the middle of its children (the left one of the middle two,
+ *     on the lattice, so the parent always stands over one of them).
+ *   - Siblings stand in department groups, so a department is never split by
+ *     another department's tiles.
+ *   - With no Chief, the agents that report to nobody here (or to an agent
+ *     that is not here) form the top row.
+ *   - Agents with no line (no `reports-to-*` tag and nobody reporting to them)
+ *     stand in a row of their own under the tree, each department clear of
+ *     the others and under its own frame (`placeLoners`).
+ *   - The info tiles and the system agent stand in a row below everything,
+ *     like the column board of #1446, so `firstLoadView` frames the people.
+ *
+ * The lattice is 384px cells; a 1440x900 screen reads four columns at 70%. A
+ * department whose reports are all leaves may therefore stand in rows of
+ * `wraps[group]` (group = `<parent>|<department>`); a line into its second row
+ * runs down the gap beside the column, never across a tile. `flip` mirrors
+ * the order of the departments. `orgChartBoard` picks both for a canvas.
+ */
+function orgTree(agents, meta, core) {
+  const m = meta || orgMeta(agents)
+  const people = agents.filter((a) => !a.is_system)
+  const byName = new Map(people.map((a) => [a.name, a]))
+  const coreNames = (core || []).filter((n) => byName.has(n))
+  const chief = coreNames[0] || null
+  const parent = new Map()
+  const names = people.map((a) => a.name).sort()
+  const reaches = (from, to) => {
+    const seen = new Set()
+    for (let n = from; n && !seen.has(n); n = parent.get(n)) {
+      if (n === to) return true
+      seen.add(n)
+    }
+    return false
+  }
+  for (const n of names) {
+    const p = managersOf(byName.get(n)).find((x) => x !== n && byName.has(x))
+    if (p && !reaches(p, n)) parent.set(n, p)   // a loop is cut where it closes
+  }
+  const second = coreNames[1]
+  const brain = chief && second && (!parent.has(second) || parent.get(second) === chief) ? second : null
+  if (brain) parent.set(brain, chief)
+  const children = new Map()
+  for (const [n, p] of parent) {
+    if (!children.has(p)) children.set(p, [])
+    children.get(p).push(n)
+  }
+  const dept = (n) => deptOf(byName.get(n), m) || ''
+  const size = (n) => 1 + (children.get(n) || []).reduce((s, k) => s + size(k), 0)
+  const roots = []
+  const loners = []
+  for (const n of names) {
+    if (parent.has(n)) continue
+    const lined = n === chief || children.has(n) || managersOf(byName.get(n)).length > 0
+    ;(lined ? roots : loners).push(n)
+  }
+  roots.sort((x, y) => (x === chief ? -1 : y === chief ? 1 : 0))
+  return { chief, brain, children, roots, loners, dept, size }
+}
+
+/** Siblings in department groups: the larger first, then by name, no department last. */
+function deptGroups(kids, t, flip) {
+  const groups = new Map()
+  for (const k of kids) {
+    const d = t.dept(k)
+    if (!groups.has(d)) groups.set(d, [])
+    groups.get(d).push(k)
+  }
+  const weight = (list) => list.reduce((s, k) => s + t.size(k), 0)
+  const order = [...groups.entries()].sort((x, y) => {
+    if (!x[0] !== !y[0]) return x[0] ? -1 : 1
+    return weight(y[1]) - weight(x[1]) || x[0].localeCompare(y[0])
+  })
+  if (flip) {
+    const named = order.filter(([d]) => d)
+    order.splice(0, named.length, ...named.reverse())
+  }
+  return order
+}
+
+/** The departments whose reports are all leaves, with how many: what may wrap. */
+function leafGroups(t) {
+  const out = []
+  for (const [p, kids] of t.children) {
+    const leaves = kids.filter((k) => !t.children.has(k) && k !== t.brain)
+    const byDept = new Map()
+    for (const k of leaves) byDept.set(t.dept(k), (byDept.get(t.dept(k)) || 0) + 1)
+    for (const [d, n] of byDept) if (n > 1) out.push({ id: `${p}|${d}`, n })
+  }
+  return out.sort((a, b) => a.id.localeCompare(b.id))
+}
+
+export function orgChartLayout(agents, widgetKeys = [], meta = null, core = [], { wraps = {}, flip = false } = {}) {
+  const t = orgTree(agents, meta, core)
+  // A block: { w, h, cells: [[name, c, r]] }, its top-left at 0,0.
+  const side = (blocks) => {
+    const cells = []
+    let w = 0
+    let h = 0
+    for (const b of blocks) {
+      for (const [n, c, r] of b.cells) cells.push([n, c + w, r])
+      w += b.w
+      h = Math.max(h, b.h)
+    }
+    return { w, h, cells }
+  }
+  const leafBlock = (names, cols) => ({
+    w: cols,
+    h: Math.ceil(names.length / cols),
+    cells: names.map((n, i) => [n, i % cols, Math.floor(i / cols)]),
+  })
+  const block = (n) => {
+    const kids = (t.children.get(n) || []).filter((k) => k !== t.brain)
+    const pieces = []
+    for (const [d, list] of deptGroups(kids, t, flip)) {
+      const inner = list.filter((k) => t.children.has(k)).sort()
+      const leaves = list.filter((k) => !t.children.has(k)).sort()
+      const cols = Math.max(1, Math.min(leaves.length, wraps[`${n}|${d}`] || leaves.length))
+      pieces.push(side([...inner.map(block), ...(leaves.length ? [leafBlock(leaves, cols)] : [])]))
+    }
+    if (n === t.chief && t.brain) {
+      // The Brain goes in the middle of the row under the Chief, the Chief over it.
+      const total = pieces.reduce((s, b) => s + b.w, 0)
+      let at = 0
+      let best = Infinity
+      for (let i = 0, x = 0; i <= pieces.length; x += (pieces[i] ? pieces[i].w : 0), i++) {
+        const off = Math.abs(x - total / 2)
+        if (off < best) { best = off; at = i }
+      }
+      pieces.splice(at, 0, { w: 1, h: 1, cells: [[t.brain, 0, 0]] })
+    }
+    if (!pieces.length) return { w: 1, h: 1, cells: [[n, 0, 0]] }
+    const row = side(pieces)
+    const pc = n === t.chief && t.brain
+      ? row.cells.find(([x]) => x === t.brain)[1]
+      : Math.floor((row.w - 1) / 2)
+    return { w: row.w, h: 1 + row.h, cells: [[n, pc, 0], ...row.cells.map(([x, c, r]) => [x, c, r + 1])] }
+  }
+  const tree = side(deptGroups(t.roots, t, flip).flatMap(([, list]) => list.map(block)))
+  const out = {}
+  for (const [n, c, r] of tree.cells) out[n] = { c, r }
+  // No line: rows of their own under the tree, one clear block per department (placeLoners).
+  let below = tree.h
+  if (t.loners.length) below = placeLoners(out, t, tree.h, Math.max(tree.w, 4))
+  const keys = widgetKeys || []
+  keys.forEach((k, i) => { out[k] = { c: i, r: below } })
+  const system = agents.filter((a) => a.is_system).map((a) => a.name).sort()
+  system.forEach((n, i) => { out[n] = { c: (keys.length ? keys.length + 1 : 0) + i, r: below } })
+  return out
+}
+
+/**
+ * The agents with no line, placed into `out` from row `top` (trinity-enterprise#1453).
+ * A department's frame is the hull of ALL its agents, the tree's included, so
+ * a no-line agent placed blindly stretches its department's frame over
+ * whatever stands between. Each group (a department, or none) is one block:
+ *   - never beside another group's agent (a free column between them);
+ *   - never inside another department's frame;
+ *   - never stretching its own frame over an agent of another department or none.
+ * Departments that already have a frame in the tree go first (they have the
+ * fewest places to stand: under their frame), the rest fill around them.
+ * Where no place keeps a frame clean (the tree itself interleaves that
+ * department with another), the group still stands clear of its neighbours.
+ * Returns the first row under the no-line agents.
+ */
+function placeLoners(out, t, top, per) {
+  const groups = deptGroups(t.loners, t, false).map(([d, l]) => [d, [...l].sort()])
+  const framed = (d) => d && Object.keys(out).some((n) => t.dept(n) === d)
+  groups.sort((x, y) => (framed(y[0]) ? 1 : 0) - (framed(x[0]) ? 1 : 0))
+  const taken = new Map()
+  for (const [n, p] of Object.entries(out)) taken.set(`${p.c},${p.r}`, n)
+  const hull = (d, extra = []) => {
+    const cells = Object.keys(out).filter((n) => t.dept(n) === d).map((n) => out[n]).concat(extra)
+    if (!cells.length) return null
+    return {
+      c0: Math.min(...cells.map((p) => p.c)), c1: Math.max(...cells.map((p) => p.c)),
+      r0: Math.min(...cells.map((p) => p.r)), r1: Math.max(...cells.map((p) => p.r)),
+    }
+  }
+  const inside = (h, p) => h && p.c >= h.c0 && p.c <= h.c1 && p.r >= h.r0 && p.r <= h.r1
+  const depts = () => new Set(Object.keys(out).map((n) => t.dept(n)).filter(Boolean))
+  const span = t.loners.length * 2 + per
+  for (const [d, list] of groups) {
+    const cellsAt = (c, r, cols) => list.map((_, i) => ({ c: c + (i % cols), r: r + Math.floor(i / cols) }))
+    const clear = (cells) => cells.every((p) => !taken.has(`${p.c},${p.r}`) &&
+      [-1, 1].every((dx) => {
+        const n = taken.get(`${p.c + dx},${p.r}`)
+        return !n || (t.dept(n) || '') === d
+      }))
+    const clean = (cells) => {
+      for (const e of depts()) {
+        if (e !== d && cells.some((p) => inside(hull(e), p))) return false
+      }
+      if (!d) return true
+      const h = hull(d, cells)
+      return Object.keys(out).every((n) => t.dept(n) === d || !inside(h, out[n]))
+    }
+    let at = null
+    let fallback = null
+    // One row as wide as it needs (up to the tree's width), then narrower and
+    // taller (a frame in the tree may be narrower than the group); within the
+    // tree's width first, then past it; row by row from the top.
+    for (let cols = Math.min(list.length, per); cols >= 1 && !at; cols--) {
+      for (const [lo, hi] of [[0, per - cols], [per - cols + 1, span]]) {
+        for (let r = top; r <= top + t.loners.length && !at; r++) {
+          for (let c = lo; c <= hi && !at; c++) {
+            const cells = cellsAt(c, r, cols)
+            if (!clear(cells)) continue
+            if (!fallback) fallback = cells
+            if (clean(cells)) at = cells
+          }
+        }
+        if (at) break
+      }
+    }
+    list.forEach((n, i) => {
+      const p = (at || fallback)[i]
+      out[n] = { c: p.c, r: p.r }
+      taken.set(`${p.c},${p.r}`, n)
+    })
+  }
+  return Math.max(...t.loners.map((n) => out[n].r)) + 1
+}
+
+/** How many lines a choice bends (a leaf past the first row of its wrapped group). */
+function bentLines(groups, wraps) {
+  return groups.reduce((s, g) => s + g.n - Math.min(g.n, wraps[g.id] || g.n), 0)
+}
+
+/**
+ * The org chart for this canvas (trinity-enterprise#1453): of the ways the
+ * leaf departments may wrap (and the departments' order, mirrored or not), the
+ * one that reads at FIRST_VIEW_MIN_ZOOM with the fewest bent lines; when none
+ * does, the one framed largest. Without a canvas, the tree with no wraps.
+ */
+export function orgChartBoard(agents, widgetKeys = [], meta = null, core = [], vw = 0, vh = 0, fitOptions = {}) {
+  const build = (o) => orgChartLayout(agents, widgetKeys, meta, core, o)
+  if (!vw || !vh) return build({})
+  const groups = leafGroups(orgTree(agents, meta, core))
+  let combos = [{}]
+  const total = groups.reduce((p, g) => p * g.n, 1)
+  for (const g of groups) {
+    const ks = total <= 256 ? Array.from({ length: g.n }, (_, i) => i + 1) : [g.n, Math.ceil(g.n / 2), 1]
+    combos = combos.flatMap((w) => ks.map((k) => ({ ...w, [g.id]: k })))
+  }
+  let best = null
+  for (const wraps of combos) {
+    for (const flip of [false, true]) {
+      const layout = build({ wraps, flip })
+      const z = firstLoadView(layout, agents, vw, vh, fitOptions).z
+      const reads = z >= FIRST_VIEW_MIN_ZOOM - 1e-9
+      const bent = bentLines(groups, wraps)
+      const better = !best ||
+        (reads !== best.reads ? reads
+          : reads ? bent < best.bent || (bent === best.bent && z > best.z)
+          : z > best.z || (z === best.z && bent < best.bent))
+      if (better) best = { layout, z, reads, bent }
+    }
+  }
+  return best.layout
+}

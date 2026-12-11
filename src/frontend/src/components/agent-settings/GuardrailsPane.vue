@@ -36,6 +36,11 @@
           <span v-else-if="rules.state === 'failed'" class="text-[12.5px] text-gray-600 dark:text-gray-400">Couldn't load the rules.</span>
           <span v-else class="text-[12.5px] tabular-nums text-gray-700 dark:text-gray-300">{{ rulesSummary }}</span>
         </template>
+        <!-- trinity-enterprise#1512: Gemini CLI and Codex have no turn cap; the
+             read names the runtime so the summary never reads as enforced. -->
+        <template v-if="turnLimitNote" #hint>
+          <p class="mt-1 text-[12.5px] text-gray-600 dark:text-gray-400" data-testid="guardrails-turn-limit-note">{{ turnLimitNote }}</p>
+        </template>
         <template #action>
           <BaseButton variant="secondary" size="sm" :aria-expanded="String(rulesOpen)" @click="rulesOpen = !rulesOpen">
             {{ rulesOpen ? 'Close' : 'Manage rules' }}
@@ -124,6 +129,10 @@
         <PersonMemorySection :agent-name="agentName" :notify="notify" />
       </div>
     </SettingsSection>
+
+    <!-- trinity-enterprise#165 S4: what the guardrails refused or hid, last 24 h.
+         Last in the pane, so its bounded list never moves the sections above. -->
+    <GuardrailEventsSection :agent-name="agentName" :runtime="runtime" :is-system="isSystem" />
   </div>
 </template>
 
@@ -146,6 +155,7 @@ import ToolAccessSection from './ToolAccessSection.vue'
 import SelfChangePermissionsPanel from '../settings/SelfChangePermissionsPanel.vue'
 import CrossModelValidationPanel from '../CrossModelValidationPanel.vue'
 import ReliabilityPanel from '../ReliabilityPanel.vue'
+import GuardrailEventsSection from './GuardrailEventsSection.vue'
 
 const props = defineProps({
   agentName: { type: String, required: true },
@@ -154,6 +164,8 @@ const props = defineProps({
   notify: { type: Function, default: null },
   // trinity-enterprise#341: the page's copy of the profile (the header toggle).
   toolAccessProfile: { type: String, default: '' },
+  // trinity-enterprise#165 S4: the agent's runtime, for the "no hooks" notice.
+  runtime: { type: String, default: '' },
 })
 const emit = defineEmits(['navigate-tab', 'tool-access-saved'])
 
@@ -168,6 +180,10 @@ const crossModelEntitled = computed(() => enterprise.isEntitled('cross_model_val
 // ---- guardrail rules summary ------------------------------------------------
 const rulesOpen = ref(false)
 const rules = reactive({ state: 'loading', data: null })
+// GET /guardrails `run_limits` (trinity-enterprise#1512): null on an enforcing runtime.
+const runLimits = ref(null)
+const turnLimitNote = computed(() =>
+  runLimits.value && runLimits.value.turn_limit_enforced === false ? runLimits.value.note || null : null)
 const rulesSummary = computed(() => {
   const g = rules.data || {}
   const chat = g.max_turns_chat ?? 'default'
@@ -179,6 +195,7 @@ async function loadRules() {
   try {
     const r = await agentsStore.getGuardrails(props.agentName)
     rules.data = r?.guardrails || {}
+    runLimits.value = r?.run_limits || null
     rules.state = 'loaded'
   } catch {
     if (!rules.data) rules.state = 'failed'

@@ -54,6 +54,7 @@ export const COPY = Object.freeze({
   binding: 'Binding the Nevermined mandate to this agent…',
   overlayOpen: 'The Nevermined card form is open over this page. Press Esc to close it.',
   funded: 'Funded through Nevermined. The agent can spend from the mandate at its next run.',
+  fundedRestricted: 'This agent is funded through Nevermined. Its owner sees the mandate and what is left on it.',
   apiKeyKept: 'The agent already held a Nevermined API key — only the Nevermined mandate id was added.',
   alreadyFunded: 'This agent was already funded through Nevermined.',
   mandateExists: 'The mandate already exists at Nevermined; if you do not retry, revoke it there.',
@@ -270,6 +271,9 @@ export function spendingView({
   if (state === 'ready') {
     if (!data?.configured) state = 'not_configured'
     else if (!data.funded) state = 'not_funded'
+    // A reader below owner tier is told funded-or-not and is sent no numbers
+    // (trinity-enterprise#1454): that is not Nevermined failing to answer.
+    else if (data.restricted) state = 'funded'
     else state = isUnavailable(data.live) ? 'funded_unavailable' : 'funded'
   }
   const running = agentStatus === 'running'
@@ -277,6 +281,7 @@ export function spendingView({
   const funded = state === 'funded' || state === 'funded_unavailable'
   return {
     state,
+    restricted: Boolean(state === 'funded' && data?.restricted),
     stale: base.stale,
     canEnroll: Boolean(canEdit && running && notFunded),
     enrollBlocked: canEdit && notFunded && !running ? 'not_running' : null,
@@ -345,7 +350,7 @@ export function expiryParts(iso, now = Date.now()) {
  * @param {string|null} code   `detail.code`, or null (429 string detail, network)
  * @param {number|undefined} status
  * @param {'read'|'mint'|'bind'|'revoke'} phase  the step that failed
- * @returns {'reread'|'retry_mint'|'retry_bind'|'retry_revoke'|'new_mandate'|'none'}
+ * @returns {'reread'|'retry_mint'|'retry_bind'|'retry_revoke'|'new_mandate'|'renew_enrollment'|'none'}
  */
 export function recoveryFor(code, status, phase = 'read') {
   const retry = { read: 'reread', mint: 'retry_mint', bind: 'retry_bind', revoke: 'retry_revoke' }[phase] || 'reread'
@@ -363,10 +368,15 @@ export function recoveryFor(code, status, phase = 'read') {
       // The mandate already exists at Nevermined: fix the agent (start it, or
       // remove its hand-set NVM_API_KEY), then bind the same ids.
       return 'retry_bind'
+    case 'enrollment_required':
+      // The server's record of this card step ran out (or this is another tab's
+      // pending record): ask for a new one, then bind the same ids.
+      return phase === 'bind' ? 'renew_enrollment' : 'none'
     case 'nevermined_busy':
     case 'nevermined_unreachable':
     case 'nevermined_rejected':
     case 'agent_unreachable':
+    case 'enrollment_unavailable':
       return retry
     case null:
     case undefined:

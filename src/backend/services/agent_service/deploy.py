@@ -3,6 +3,7 @@ Agent Service Deploy - Local agent deployment logic.
 
 Contains the business logic for deploying local agents via MCP.
 """
+import asyncio
 import base64
 import hashlib
 import json
@@ -37,6 +38,7 @@ from services.template_service import (
 from services.docker_service import get_agent_container
 from services.docker_utils import container_stop, container_start, agent_volume_labels
 from utils.helpers import sanitize_agent_name
+from utils.template_runtime import template_runtime
 from utils.log_masking import masked_traceback
 from dependencies import agent_may_reach
 from services.settings_service import get_agent_quota_for_role
@@ -1094,6 +1096,20 @@ def _safe_extract_tar(tar: tarfile.TarFile, dest_dir: Path, max_files: int) -> i
     return appledouble_skipped
 
 
+async def _free_or_refuse_version_name(version_name: str, current_user: User) -> None:
+    """Refuse (409, create's own sentence) a version name create would refuse,
+    and move a deleted agent the caller may manage to its archive name, with
+    its real data volumes, before deploy-local writes the new workspace
+    (#4889). A free name passes untouched."""
+    from . import name_claims
+
+    claim = await asyncio.to_thread(name_claims.classify_name, version_name, current_user)
+    if claim.refused:
+        raise claim.http_error()
+    if claim.reusable:
+        await name_claims.free_deleted_name(claim, current_user)
+
+
 async def deploy_local_agent_logic(
     body: DeployLocalRequest,
     current_user: User,
@@ -1343,6 +1359,12 @@ async def deploy_local_agent_logic(
 
         # 7. Version handling
         version_name = get_next_version_name(base_name)
+        # #4889: `get_next_version_name` sees containers only, so it can pick a
+        # soft-deleted agent's name. Settle that name with the predicate create
+        # refuses on BEFORE any side effect — the stop-previous below and,
+        # above all, the workspace volume step (9c), which would otherwise wipe
+        # the deleted agent's home and leave create to archive the template.
+        await _free_or_refuse_version_name(version_name, current_user)
         previous_version = get_latest_version(base_name)
         previous_stopped = False
 
@@ -1471,15 +1493,9 @@ async def deploy_local_agent_logic(
         verified = manifest_entries is not None
 
         # 10. Create agent
-        # Extract runtime config from template
-        runtime_config = template_data.get("runtime", {})
-        runtime_type = None
-        runtime_model = None
-        if isinstance(runtime_config, dict):
-            runtime_type = runtime_config.get("type")
-            runtime_model = runtime_config.get("model")
-        elif isinstance(runtime_config, str):
-            runtime_type = runtime_config
+        # The template's runtime, through the one reader every create path
+        # uses (#4723). The `local:` create below reads the same block again.
+        runtime_type, runtime_model = template_runtime(template_data)
 
         agent_config = AgentConfig(
             name=version_name,

@@ -109,6 +109,13 @@ _POLL_DEADLINE_WHEN_NULL = 7200
 # became able to land on the durable pull queue.
 _NON_TERMINAL_POLL_STATES = (ExecutionStatus.RUNNING, ExecutionStatus.QUEUED)
 
+# #4410: the runs this scheduler is following to their terminal, kept in Redis
+# so a restart can pick them up again. Field = execution id, value = JSON with
+# the agent name and the poll budget. A run is added when its poll starts and
+# removed when the poll ends on its own; a poll cancelled by shutdown (or lost
+# to a kill) leaves its entry, which is what boot recovery reads.
+_FOLLOWED_EXECUTIONS_KEY = "scheduler:followed_executions"
+
 
 # #3993: the code a pull terminal folds into the row's error text
 # (`pull_coordination_service`: "[<error_code>] <text>"; there is no error_code
@@ -131,7 +138,6 @@ class SchedulerService:
     Key features:
     - APScheduler with AsyncIO for non-blocking execution
     - Distributed locking to prevent duplicate executions
-    - Event publishing for WebSocket compatibility
     - Periodic sync to detect new/updated/deleted schedules
     """
 
@@ -147,7 +153,7 @@ class SchedulerService:
         Args:
             database: Database access instance
             lock_manager: Distributed lock manager
-            redis_url: Redis URL for event publishing
+            redis_url: Redis URL
         """
         self.db = database or SchedulerDatabase()
         self.lock_manager = lock_manager or get_lock_manager()
@@ -170,10 +176,13 @@ class SchedulerService:
 
         # Issue #132: Track active background polling tasks for graceful shutdown
         self._active_poll_tasks: set = set()
+        # ent#1391: the dropped-retry notices a restart sends (see
+        # _recover_pending_retries); held so a notice is not collected mid-flight.
+        self._retry_drop_reports: set = set()
 
     @property
     def redis(self) -> redis.Redis:
-        """Get or create Redis connection for events."""
+        """Get or create the Redis connection."""
         if self._redis is None:
             self._redis = redis.from_url(self.redis_url, decode_responses=True)
         return self._redis
@@ -232,6 +241,14 @@ class SchedulerService:
 
         # RETRY-001: Recover any pending retries from before restart
         self._recover_pending_retries()
+
+        # #4410: follow again the runs that were in flight at the last stop, so
+        # their retry and validation still happen. Own try: a recovery error
+        # must never stop the scheduler from booting.
+        try:
+            self._recover_followed_executions()
+        except Exception as e:
+            logger.error(f"In-flight run recovery failed (continuing): {e}")
 
         # #1296: recover/arm reminder jobs after restart (own try — a reminder
         # error, or a not-yet-migrated agent_reminders table, must never crash
@@ -684,7 +701,6 @@ class SchedulerService:
         self,
         schedule_id: str,
         skip_reason: str = "Previous execution still running (max_instances reached)",
-        event_reason: str = "Previous execution still running",
     ):
         """
         Record a skipped agent schedule execution in the database.
@@ -692,10 +708,9 @@ class SchedulerService:
         Creates an execution record with status='skipped' so it appears in
         the execution history and provides an audit trail.
 
-        `skip_reason` / `event_reason` are parameterised (#1808) so the
-        sync-freeze gate can reuse this exact audit path; the defaults preserve
-        the original max_instances wording for the EVENT_JOB_MAX_INSTANCES
-        caller.
+        `skip_reason` is parameterised (#1808) so the sync-freeze gate can
+        reuse this exact audit path; the default preserves the original
+        max_instances wording for the EVENT_JOB_MAX_INSTANCES caller.
         """
         try:
             schedule = self.db.get_schedule(schedule_id)
@@ -714,16 +729,6 @@ class SchedulerService:
 
             if execution:
                 logger.info(f"Recorded skipped execution {execution.id} for schedule {schedule.name}")
-
-                # Publish event for WebSocket notification
-                asyncio.create_task(self._publish_event({
-                    "type": "schedule_execution_skipped",
-                    "agent": schedule.agent_name,
-                    "schedule_id": schedule.id,
-                    "execution_id": execution.id,
-                    "schedule_name": schedule.name,
-                    "reason": event_reason
-                }))
             else:
                 logger.error(f"Failed to create skipped execution record for schedule {schedule_id}")
 
@@ -767,7 +772,6 @@ class SchedulerService:
             self._record_skipped_agent_schedule(
                 schedule_id,
                 skip_reason="Previous execution still running (distributed lock held)",
-                event_reason="Previous execution still running",
             )
             return
 
@@ -897,7 +901,6 @@ class SchedulerService:
             self._record_skipped_agent_schedule(
                 schedule_id,
                 skip_reason=f"Git sync frozen: {freeze_reason}",
-                event_reason="Git sync frozen (schedules paused)",
             )
             # Same projection advance as the autonomy branch (#1472) so the
             # schedule never renders a receding "Next: Nd ago" while frozen.
@@ -906,6 +909,43 @@ class SchedulerService:
                 execution, f"Git sync frozen before the run started: {freeze_reason}"
             )
             return
+
+        # #4891: a stopped agent. Without this the fire became a running row
+        # that failed with "HTTP error: ConnectError". Cron only — a manual
+        # trigger is refused up front by the backend router, with the same
+        # check. Recorded as skipped with the reason, never lost. An agent
+        # being started is let through (the dispatch retries carry it), and any
+        # doubt fires as before.
+        if not await self._apply_run_state_gate(schedule, triggered_by):
+            self._abandon_precreated_execution(execution, "Agent is stopped")
+            return
+
+        # #4892: a manual run of this schedule in flight. The schedule lock
+        # covers only the dispatch and is released once the backend accepts the
+        # run, so a cron tick landing during a manual run found it free and
+        # started a second run of the same schedule. Cron only, and only
+        # against a MANUAL run: an earlier cron run still in flight keeps
+        # today's overlap behaviour (#132). Recorded like the freeze gate: a
+        # skipped row naming the run, the projection advanced, last_run_at
+        # untouched (nothing ran).
+        if triggered_by == "schedule" and execution is None:
+            manual_run = self.db.get_inflight_execution_for_schedule(
+                schedule_id, started_by="manual"
+            )
+            if manual_run:
+                logger.warning(
+                    f"Schedule {schedule_id} skipped: manual run {manual_run.id} "
+                    "is still in flight"
+                )
+                self._record_skipped_agent_schedule(
+                    schedule_id,
+                    skip_reason=(
+                        f"A manual run of this schedule is still in flight "
+                        f"(execution {manual_run.id})"
+                    ),
+                )
+                self._advance_next_run_only(schedule)
+                return
 
         # Readiness gate (trinity-enterprise#689): a calibrating companion's cron
         # seat brief is held until its owner marks it ready. Same shape as the
@@ -969,16 +1009,6 @@ class SchedulerService:
         _fire_next = self._get_next_run_time(schedule.cron_expression, schedule.timezone)
         self.db.update_schedule_run_times(schedule.id, last_run_at=_fire_now, next_run_at=_fire_next)
 
-        # Broadcast execution started
-        await self._publish_event({
-            "type": "schedule_execution_started",
-            "agent": schedule.agent_name,
-            "schedule_id": schedule.id,
-            "execution_id": execution.id,
-            "schedule_name": schedule.name,
-            "triggered_by": triggered_by
-        })
-
         await self._dispatch_and_record_outcome(schedule, execution, effective_message, triggered_by)
 
     async def _apply_pre_check_gate(self, schedule, triggered_by: str) -> tuple[bool, str]:
@@ -986,11 +1016,11 @@ class SchedulerService:
         triggers from the UI are an explicit operator decision and always fire.
 
         Returns ``(should_fire, effective_message)``. On a ``fire=false``
-        decision this records a skipped execution, advances the schedule run
-        times, and publishes the skipped event, then returns
-        ``(False, ...)`` — the caller aborts. A string ``message`` override is
-        threaded back as ``effective_message``. Fail-open: a ``None`` decision
-        (no hook, or the call errored) falls through to normal firing.
+        decision this records a skipped execution and advances the schedule
+        run times, then returns ``(False, ...)`` — the caller aborts. A string
+        ``message`` override is threaded back as ``effective_message``.
+        Fail-open: a ``None`` decision (no hook, or the call errored) falls
+        through to normal firing.
         """
         effective_message = schedule.message
         if triggered_by != "schedule":
@@ -1003,7 +1033,7 @@ class SchedulerService:
         if not decision.get("fire", True):
             reason = decision.get("reason") or "pre-check returned fire=false"
             await self._record_gate_skip(
-                schedule, triggered_by, skip_reason=f"pre-check: {reason}", reason=reason,
+                schedule, triggered_by, skip_reason=f"pre-check: {reason}",
             )
             logger.info(
                 f"Schedule {schedule.name} skipped by pre-check: {reason}"
@@ -1019,11 +1049,11 @@ class SchedulerService:
             )
         return True, effective_message
 
-    async def _record_gate_skip(self, schedule, triggered_by: str, *, skip_reason: str, reason: str) -> None:
+    async def _record_gate_skip(self, schedule, triggered_by: str, *, skip_reason: str) -> None:
         """One skip recording for every pre-dispatch gate (#454 pre-check,
-        ent#689 readiness): a skipped execution carrying the reason, the run
-        times advanced, and the skipped event — so the gates cannot drift."""
-        skipped = self.db.create_skipped_execution(
+        ent#689 readiness): a skipped execution carrying the reason and the run
+        times advanced — so the gates cannot drift."""
+        self.db.create_skipped_execution(
             schedule_id=schedule.id,
             agent_name=schedule.agent_name,
             message=schedule.message,
@@ -1037,14 +1067,53 @@ class SchedulerService:
         self.db.update_schedule_run_times(
             schedule.id, last_run_at=now, next_run_at=next_run
         )
-        await self._publish_event({
-            "type": "schedule_execution_skipped",
-            "agent": schedule.agent_name,
-            "schedule_id": schedule.id,
-            "execution_id": skipped.id if skipped else None,
-            "schedule_name": schedule.name,
-            "reason": reason,
-        })
+
+    async def _apply_run_state_gate(self, schedule, triggered_by: str) -> bool:
+        """Skip a cron fire for a stopped agent (abilityai/trinity#4891).
+
+        Returns False — after recording the skip with the backend's sentence —
+        only when the backend says ``stopped``; everything else fires.
+        """
+        if triggered_by != "schedule":
+            return True
+        verdict = await self._run_state(schedule.agent_name)
+        if not verdict or verdict.get("state") != "stopped":
+            return True
+        reason = verdict.get("detail") or f"Agent '{schedule.agent_name}' is stopped"
+        await self._record_gate_skip(schedule, triggered_by, skip_reason=reason)
+        logger.info(f"Schedule {schedule.name} skipped: {reason}")
+        return False
+
+    async def _run_state(self, agent_name: str) -> Optional[dict]:
+        """The backend's run-state verdict for ``agent_name``, or None
+        (fail-open) on any error."""
+        headers = {}
+        if config.internal_api_secret:
+            headers["X-Internal-Secret"] = config.internal_api_secret
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.get(
+                    f"{config.backend_url}/api/internal/agents/{agent_name}/run-state",
+                    headers=headers,
+                    timeout=config.run_state_check_timeout,
+                )
+        except Exception as e:
+            logger.warning(
+                f"[run-state] backend call for {agent_name} failed "
+                f"({_describe_exception(e)}) — fail-open"
+            )
+            return None
+        if response.status_code != 200:
+            logger.warning(
+                f"[run-state] backend returned {response.status_code} for {agent_name} — fail-open"
+            )
+            return None
+        try:
+            data = response.json()
+        except Exception as e:
+            logger.warning(f"[run-state] malformed backend response for {agent_name} ({e}) — fail-open")
+            return None
+        return data if isinstance(data, dict) else None
 
     async def _apply_readiness_gate(self, schedule, triggered_by: str) -> bool:
         """Readiness gate on a companion's proactive brief (trinity-enterprise#689).
@@ -1060,7 +1129,7 @@ class SchedulerService:
         if decision is None or decision.get("fire", True) is not False:
             return True
         reason = decision.get("reason") or "held: the companion is not marked ready"
-        await self._record_gate_skip(schedule, triggered_by, skip_reason=reason, reason=reason)
+        await self._record_gate_skip(schedule, triggered_by, skip_reason=reason)
         logger.info(f"Schedule {schedule.name} held by the readiness gate: {reason}")
         return False
 
@@ -1100,7 +1169,7 @@ class SchedulerService:
         meter) and record the outcome.
 
         Handles the three result modes — fire-and-forget ``dispatched`` (#132,
-        advance run times + return, the background poll emits completion),
+        advance run times + return, the background poll follows the run),
         ``success``, and failure — plus the exception path's SCHED-ASYNC-001
         anti-overwrite guard (don't clobber an execution the backend already
         finalized).
@@ -1124,7 +1193,7 @@ class SchedulerService:
             # When status == "dispatched", the backend accepted the task and a
             # background poll task is running. Update last_run_at immediately
             # (to ensure missed schedule detection works on restart) and return.
-            # The background task will handle completion events.
+            # The background task follows the run to its terminal.
             if status == "dispatched":
                 # #1472: run-time projection already advanced at fire time in
                 # _execute_schedule_with_lock; the background poll finalizes.
@@ -1132,20 +1201,11 @@ class SchedulerService:
                     f"Schedule {schedule.name} dispatched (fire-and-forget), "
                     f"execution_id={execution.id}, background poll running"
                 )
-                return  # Background task handles completion events
+                return  # The background poll follows the run to its terminal
 
             if status == ExecutionStatus.SUCCESS:
                 # #1472: run-time projection already advanced at fire time.
                 logger.info(f"Schedule {schedule.name} executed successfully")
-
-                # Broadcast execution completed
-                await self._publish_event({
-                    "type": "schedule_execution_completed",
-                    "agent": schedule.agent_name,
-                    "schedule_id": schedule.id,
-                    "execution_id": execution.id,
-                    "status": "success"
-                })
             else:
                 # TaskExecutionService already updated the execution record with
                 # failure status. The run-time projection was advanced at fire
@@ -1159,15 +1219,6 @@ class SchedulerService:
                         logger.error(f"Schedule {schedule.name} execution failed: {error_msg}")
                 else:
                     logger.error(f"Schedule {schedule.name} execution failed (no error detail)")
-
-                await self._publish_event({
-                    "type": "schedule_execution_completed",
-                    "agent": schedule.agent_name,
-                    "schedule_id": schedule.id,
-                    "execution_id": execution.id,
-                    "status": "failed",
-                    "error": error_msg
-                })
 
         except Exception as e:
             # #1022: never persist a blank error — the cron path's only handler
@@ -1186,37 +1237,25 @@ class SchedulerService:
                     f"Schedule {schedule.name} execution {execution.id} already finalized "
                     f"as '{current.status}' — not overwriting with 'failed'"
                 )
-                actual_status = current.status
-            elif current is None or self.db.update_execution_status(
+            elif current is not None and not self.db.update_execution_status(
                 execution_id=execution.id,
                 status=ExecutionStatus.FAILED,
                 error=error_msg,
                 expected_status=ExecutionStatus.RUNNING,
                 require_unclaimed=True,
             ):
-                # Genuinely failed — nothing else owns the row
-                actual_status = ExecutionStatus.FAILED
-            else:
                 # #2514: the row is `queued` or claimed — the backend handed it
                 # to the durable queue before the dispatch call failed, and a
                 # pull worker owns it (or it finished between the read and the
-                # write). Poll it to its real terminal, which publishes the
-                # completion and runs retry/validation.
+                # write). Poll it to its real terminal, which runs
+                # retry/validation.
                 logger.info(
                     f"Schedule {schedule.name} execution {execution.id} is owned by "
                     f"the pull queue ('{current.status}') — polling for its terminal"
                 )
                 self._spawn_poll(execution.id, schedule.timeout_seconds, schedule.agent_name)
-                return
-
-            await self._publish_event({
-                "type": "schedule_execution_completed",
-                "agent": schedule.agent_name,
-                "schedule_id": schedule.id,
-                "execution_id": execution.id,
-                "status": actual_status,
-                "error": error_msg if actual_status == ExecutionStatus.FAILED else None
-            })
+            # Otherwise the run genuinely failed and nothing else owns the row:
+            # the FAILED write above landed, or the row is gone.
 
     async def _run_pre_check(self, agent_name: str, schedule=None) -> Optional[dict]:
         """Run the agent's optional pre-check hook (#454, SCHED-COND-001).
@@ -1427,7 +1466,12 @@ class SchedulerService:
         return result
 
     def _spawn_poll(self, execution_id: str, timeout_seconds: Optional[int], agent_name: str):
-        """Start `_poll_and_finalize` in the background, tracked for graceful shutdown."""
+        """Start `_poll_and_finalize` in the background, tracked for graceful shutdown.
+
+        #4410: the run is also recorded in Redis before the poll starts, so a
+        scheduler that stops while the run is in flight follows it again at boot.
+        """
+        self._record_followed(execution_id, timeout_seconds, agent_name)
         task = asyncio.create_task(
             self._poll_and_finalize(
                 execution_id=execution_id,
@@ -1437,6 +1481,110 @@ class SchedulerService:
         )
         self._active_poll_tasks.add(task)
         task.add_done_callback(self._active_poll_tasks.discard)
+        task.add_done_callback(
+            lambda finished, eid=execution_id: self._on_poll_done(eid, finished)
+        )
+
+    def _record_followed(self, execution_id: str, timeout_seconds: Optional[int], agent_name: str) -> None:
+        """Remember that this run is being followed (#4410). Fail-open: a Redis
+        fault costs restart recovery for this run, never the run itself."""
+        try:
+            self.redis.hset(
+                _FOLLOWED_EXECUTIONS_KEY,
+                execution_id,
+                json.dumps({"agent_name": agent_name, "timeout_seconds": timeout_seconds}),
+            )
+        except Exception as e:
+            logger.warning(
+                f"Could not record execution {execution_id} as followed — "
+                f"a restart will not pick it up again: {e}"
+            )
+
+    def _forget_followed(self, execution_id: str) -> None:
+        """Drop a run from the followed set (#4410)."""
+        try:
+            self.redis.hdel(_FOLLOWED_EXECUTIONS_KEY, execution_id)
+        except Exception as e:
+            logger.warning(f"Could not clear followed execution {execution_id}: {e}")
+
+    def _on_poll_done(self, execution_id: str, task) -> None:
+        """A poll that ended on its own has done its post-terminal work (or gave
+        up at its deadline); only then is the run forgotten. A poll cancelled by
+        shutdown keeps its entry so the next boot follows the run again (#4410)."""
+        if task.cancelled():
+            return
+        self._forget_followed(execution_id)
+
+    def _recover_followed_executions(self) -> None:
+        """Follow again the runs that were in flight when the scheduler last
+        stopped (#4410).
+
+        The poll task is what applies retry (RETRY-001) and validation
+        (VALIDATE-001) when a run ends. It lives in this process, so a restart
+        during a run used to skip both for that run.
+
+        Two sources, merged by execution id:
+
+        1. The Redis record `_spawn_poll` writes. It also covers a run that
+           reached its terminal while the scheduler was down: the poll sees the
+           terminal on its first read and handles it.
+        2. Rows still `running` or `queued` that a cron fire or a retry created.
+           This covers a lost Redis record, and the first boot after this change.
+           Other triggers are left out: nothing says this scheduler was following
+           them, and a validation run must not gain a retry.
+
+        A row already `pending_retry` has had its retry decided (the status is
+        written by `schedule_retry` and never reverted) and is owned by
+        `_recover_pending_retries`, so it is dropped here.
+        """
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            logger.warning("No event loop — in-flight runs are not followed again this boot")
+            return
+
+        followed: Dict[str, dict] = {}
+        try:
+            raw = self.redis.hgetall(_FOLLOWED_EXECUTIONS_KEY) or {}
+            for execution_id, value in dict(raw).items():
+                try:
+                    meta = json.loads(value)
+                except (TypeError, ValueError):
+                    meta = {}
+                followed[str(execution_id)] = meta if isinstance(meta, dict) else {}
+        except Exception as e:
+            logger.warning(f"Could not read the followed-execution record: {e}")
+
+        try:
+            for row in self.db.get_inflight_scheduled_executions() or []:
+                if row.id in followed:
+                    continue
+                schedule = self.db.get_schedule(row.schedule_id)
+                followed[row.id] = {
+                    "agent_name": row.agent_name,
+                    "timeout_seconds": schedule.timeout_seconds if schedule else None,
+                }
+        except Exception as e:
+            logger.warning(f"Could not read in-flight scheduled executions: {e}")
+
+        rearmed = 0
+        for execution_id, meta in followed.items():
+            execution = self.db.get_execution(execution_id)
+            if not execution or execution.status == ExecutionStatus.PENDING_RETRY:
+                self._forget_followed(execution_id)
+                continue
+            timeout_seconds = meta.get("timeout_seconds")
+            if not isinstance(timeout_seconds, int) or isinstance(timeout_seconds, bool):
+                timeout_seconds = None
+            self._spawn_poll(
+                execution_id,
+                timeout_seconds,
+                meta.get("agent_name") or execution.agent_name,
+            )
+            rearmed += 1
+
+        if rearmed:
+            logger.info(f"Following {rearmed} in-flight execution(s) again after restart")
 
     async def _poll_execution_completion(
         self,
@@ -1477,8 +1625,7 @@ class SchedulerService:
             # #2391: `queued` is NOT a terminal. A pull-pilot agent's scheduled
             # row is handed to the durable queue and sits there until a worker
             # claims it back to `running`; treating that as "completed" would
-            # publish a bogus schedule_execution_completed(status=queued),
-            # classify it as a failure (anything != success is), and hand it to
+            # classify it as a failure (anything != success is) and hand it to
             # `_maybe_schedule_retry` — a duplicate run of work that is queued
             # and about to run. Poll through it like `running`.
             if execution.status not in _NON_TERMINAL_POLL_STATES:
@@ -1515,7 +1662,8 @@ class SchedulerService:
         agent_name: str,
     ):
         """
-        Background task that polls for execution completion and publishes events.
+        Background task that polls for execution completion, then runs
+        validation (on success) or schedules a retry (on failure).
 
         Issue #132: This runs as a fire-and-forget background task so the
         APScheduler job function can return immediately, preventing
@@ -1526,7 +1674,7 @@ class SchedulerService:
             timeout_seconds: Task timeout for polling deadline. None ⇒ use
                 _POLL_DEADLINE_WHEN_NULL (#913 — schedule inherits per-agent
                 value, which the scheduler does not have locally).
-            agent_name: Agent name for logging and events
+            agent_name: Agent name for logging and validation
         """
         try:
             result = await self._poll_execution_completion(
@@ -1537,19 +1685,11 @@ class SchedulerService:
             status = result.get("status", ExecutionStatus.FAILED)
             error_msg = result.get("error")
 
-            # Look up schedule_id from execution record for WebSocket event
+            # The row the validation and retry steps below act on
             execution = self.db.get_execution(execution_id)
-            schedule_id = execution.schedule_id if execution else None
 
             if status == ExecutionStatus.SUCCESS:
                 logger.info(f"Background poll: execution {execution_id} succeeded")
-                await self._publish_event({
-                    "type": "schedule_execution_completed",
-                    "agent": agent_name,
-                    "schedule_id": schedule_id,
-                    "execution_id": execution_id,
-                    "status": "success"
-                })
 
                 # VALIDATE-001: Check if validation is enabled and trigger it
                 await self._maybe_trigger_validation(
@@ -1567,15 +1707,6 @@ class SchedulerService:
                         logger.error(f"Background poll: execution {execution_id} failed: {error_msg}")
                 else:
                     logger.error(f"Background poll: execution {execution_id} failed (no error detail)")
-
-                await self._publish_event({
-                    "type": "schedule_execution_completed",
-                    "agent": agent_name,
-                    "schedule_id": schedule_id,
-                    "execution_id": execution_id,
-                    "status": "failed",
-                    "error": error_msg
-                })
 
                 # RETRY-001: Check if retry is eligible and schedule it
                 await self._maybe_schedule_retry(
@@ -1764,6 +1895,23 @@ class SchedulerService:
         # Clear the retry_scheduled_at from the failed execution
         self.db.clear_retry_scheduled(failed_execution_id)
 
+        # trinity-enterprise#1480: a person may have ended the waiting run
+        # (cancel_execution / terminate). Read AFTER the clear above: a cancel
+        # that lands later finds the retry already taken and leaves the row
+        # alone, one that landed earlier is seen here. Fail-open on a read
+        # error, as the origin read below is.
+        try:
+            failed_row = self.db.get_execution(failed_execution_id)
+        except Exception as exc:  # noqa: BLE001
+            failed_row = None
+            logger.warning(f"Could not re-read {failed_execution_id} before its retry: {exc}")
+        if failed_row is not None and failed_row.status != ExecutionStatus.PENDING_RETRY:
+            logger.info(
+                f"Retry for schedule {schedule_id} not run: execution {failed_execution_id} "
+                f"now reads {failed_row.status} (ended while waiting to retry)"
+            )
+            return
+
         # Check if agent still exists (in case it was deleted while retry was pending)
         schedule = self.db.get_schedule(schedule_id)
         if not schedule or not schedule.enabled:
@@ -1771,6 +1919,7 @@ class SchedulerService:
                 f"Schedule {schedule_id} no longer exists or is disabled, "
                 "skipping retry execution"
             )
+            await self._report_retry_dropped(failed_execution_id)
             return
 
         # #1970: a retry inherits the original run's attribution. The retry has
@@ -1819,6 +1968,7 @@ class SchedulerService:
                     f"Retry for schedule {schedule_id} dropped: agent {agent_name} "
                     "autonomy is disabled"
                 )
+                await self._report_retry_dropped(failed_execution_id)
                 return
             freeze_reason = self.db.sync_freeze_reason(agent_name)
             if freeze_reason:
@@ -1826,21 +1976,14 @@ class SchedulerService:
                     f"Retry for schedule {schedule_id} skipped: agent {agent_name} "
                     f"git sync frozen ({freeze_reason})"
                 )
-                skipped = self.db.create_skipped_execution(
+                self.db.create_skipped_execution(
                     schedule_id=schedule_id,
                     agent_name=agent_name,
                     message=message,
                     triggered_by="retry",
                     skip_reason=f"Git sync frozen: {freeze_reason}",
                 )
-                await self._publish_event({
-                    "type": "schedule_execution_skipped",
-                    "agent": agent_name,
-                    "schedule_id": schedule_id,
-                    "execution_id": skipped.id if skipped else None,
-                    "schedule_name": schedule.name,
-                    "reason": "Git sync frozen (schedules paused)",
-                })
+                await self._report_retry_dropped(failed_execution_id)
                 return
 
         # Create a new execution record for the retry
@@ -1891,6 +2034,35 @@ class SchedulerService:
                 expected_status=ExecutionStatus.RUNNING,
             )
 
+    async def _report_retry_dropped(self, failed_execution_id: str) -> None:
+        """abilityai/trinity-enterprise#1391: tell the backend this failed
+        attempt's retry will never run, so a schedule that mails its results
+        mails the failure it held back for the retry. Fire-and-forget: a
+        backend that cannot be reached never disturbs the scheduler."""
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                await client.post(
+                    f"{config.backend_url}/api/internal/schedule-retry-dropped",
+                    json={"execution_id": failed_execution_id},
+                    headers={"X-Internal-Secret": config.internal_api_secret},
+                )
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"Could not report the dropped retry of {failed_execution_id}: {e}")
+
+    def _spawn_retry_dropped_report(self, failed_execution_id: str) -> None:
+        """Send `_report_retry_dropped` from sync code that runs inside the
+        scheduler's event loop (`initialize()` is called from the async main)."""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            logger.warning(
+                f"No event loop to report the dropped retry of {failed_execution_id}"
+            )
+            return
+        task = loop.create_task(self._report_retry_dropped(failed_execution_id))
+        self._retry_drop_reports.add(task)
+        task.add_done_callback(self._retry_drop_reports.discard)
+
     def _recover_pending_retries(self):
         """Recover pending retries after scheduler restart.
 
@@ -1913,6 +2085,11 @@ class SchedulerService:
                     f"clearing retry for execution {execution.id}"
                 )
                 self.db.clear_retry_scheduled(execution.id)
+                # ent#1391: the retry never runs, so say so, as _execute_retry's
+                # drop paths do. A schedule turned off while the scheduler was
+                # down then mails its held-back failure once; a deleted one
+                # mails nothing (the backend decides).
+                self._spawn_retry_dropped_report(execution.id)
                 continue
 
             retry_at = execution.retry_scheduled_at
@@ -2302,26 +2479,6 @@ class SchedulerService:
                 WHERE id = ?
             """, (business_status, to_utc_iso(datetime.utcnow()), execution_id))
             conn.commit()
-
-    # =========================================================================
-    # Event Publishing
-    # =========================================================================
-
-    async def _publish_event(self, event: dict):
-        """
-        Publish an event to Redis for WebSocket compatibility.
-
-        Events are published to a channel that the backend can subscribe to.
-        """
-        if not config.publish_events:
-            return
-
-        try:
-            event_json = json.dumps(event)
-            self.redis.publish("scheduler:events", event_json)
-            logger.debug(f"Published event: {event['type']}")
-        except Exception as e:
-            logger.error(f"Failed to publish event: {e}")
 
     # =========================================================================
     # Status & Health

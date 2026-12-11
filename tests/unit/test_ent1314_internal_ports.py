@@ -184,6 +184,7 @@ def test_a_verification_code_goes_through_the_same_door(monkeypatch, caplog, cap
     monkeypatch.delenv("EMAIL_CONSOLE_LOG_BODY", raising=False)
     service = module.EmailService()
     monkeypatch.setattr(service, "_runtime_config", lambda: ("console", "", "noreply@example.com"))
+    monkeypatch.setattr(module.EmailService, "_relay_available", staticmethod(lambda: False))
     caplog.set_level(logging.DEBUG)
     assert asyncio.run(service.send_verification_code("person@example.com", CODE, context_label="Trinity login")) is True
     out = capsys.readouterr()

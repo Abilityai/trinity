@@ -56,6 +56,7 @@ def _service(*, original_trigger="schedule", autonomy=True, freeze=None, deliver
         svc.db.get_execution.side_effect = RuntimeError("db down")
     else:
         svc.db.get_execution.return_value = SimpleNamespace(
+            status="pending_retry",  # ent#1480: the failed row is re-read at fire time
             triggered_by=original_trigger, source_user_id=None, source_user_email=None,
             source_agent_name=None, source_mcp_key_id=None, source_mcp_key_name=None,
             chain_depth=None,
@@ -65,7 +66,6 @@ def _service(*, original_trigger="schedule", autonomy=True, freeze=None, deliver
     svc.db.create_execution.return_value = SimpleNamespace(id="retry-1")
     svc.db.create_skipped_execution.return_value = SimpleNamespace(id="skipped-1")
     svc._call_backend_execute_task = AsyncMock(return_value={"status": "dispatched"})
-    svc._publish_event = AsyncMock()
     return svc
 
 

@@ -73,5 +73,42 @@ if switched_off "${BUG_REPORTING_ENABLED:-true}"; then
 fi
 mv -f "${HEADERS_OUTPUT}.tmp" "$HEADERS_OUTPUT"
 
+# --- the request-header buffers ----------------------------------------------
+# An authenticating reverse proxy in front of Trinity (oauth2-proxy and the
+# like) keeps its session in cookies split into chunks of up to 4 KB, plus one
+# CSRF cookie per sign-in it starts; with the cookies other applications set on
+# a parent domain, the Cookie header passes nginx's default 4 x 8k and every
+# request fails with "400 Request Header Or Cookie Too Large". The shared server
+# body includes this file, so both listeners read headers with these buffers.
+# TRINITY_CLIENT_HEADER_BUFFER_SIZE picks one of four sizes (default 32k); the
+# variable's value is never copied into the configuration, only one of the
+# fixed lines below, and any other value stops the container.
+BUFFERS_OUTPUT="${TRINITY_CLIENT_HEADER_BUFFERS_OUTPUT:-$(dirname "$HEADERS_OUTPUT")/client-header-buffers.conf}"
+case "$(printf '%s' "${TRINITY_CLIENT_HEADER_BUFFER_SIZE:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+    8k)      BUFFERS_LINE='large_client_header_buffers 4 8k;' ;;
+    16k)     BUFFERS_LINE='large_client_header_buffers 4 16k;' ;;
+    32k|'')  BUFFERS_LINE='large_client_header_buffers 4 32k;' ;;
+    64k)     BUFFERS_LINE='large_client_header_buffers 4 64k;' ;;
+    *)
+        echo "render-nginx: TRINITY_CLIENT_HEADER_BUFFER_SIZE must be 8k, 16k, 32k or 64k; refusing to start" >&2
+        exit 1 ;;
+esac
+printf '# Written by render-nginx.sh at start; see TRINITY_CLIENT_HEADER_BUFFER_SIZE.\n%s\n' "$BUFFERS_LINE" > "${BUFFERS_OUTPUT}.tmp"
+mv -f "${BUFFERS_OUTPUT}.tmp" "$BUFFERS_OUTPUT"
+
+# --- the setup page's headers (trinity-enterprise#1312) ------------------------
+# The /setup location sends `Referrer-Policy: no-referrer` itself, so it needs
+# the served headers WITHOUT their own Referrer-Policy line (two policies would
+# be resolved differently by different browsers). Derived from the rendered copy
+# above, so the vendor-host switches apply here too. Written beside it, in
+# /etc/nginx/generated/security-headers-noreferrer.conf by default.
+NOREFERRER_OUTPUT="${TRINITY_HEADERS_NOREFERRER_OUTPUT:-$(dirname "$HEADERS_OUTPUT")/security-headers-noreferrer.conf}"
+if [ "$(grep -c '^[[:space:]]*add_header Referrer-Policy ' "$HEADERS_OUTPUT")" != "1" ]; then
+    echo "render-nginx: ${HEADERS_SOURCE} must set exactly one Referrer-Policy" >&2
+    exit 1
+fi
+grep -v '^[[:space:]]*add_header Referrer-Policy ' "$HEADERS_OUTPUT" > "${NOREFERRER_OUTPUT}.tmp"
+mv -f "${NOREFERRER_OUTPUT}.tmp" "$NOREFERRER_OUTPUT"
+
 [ "$#" -gt 0 ] || set -- nginx -g "daemon off;"
 exec "$@"

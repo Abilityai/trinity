@@ -32,7 +32,7 @@ from db_models import WebFileUpload, SessionMessageInsert
 from dependencies import AuthorizedAgent, get_current_user
 from models import CreateSessionRequest, SessionMessageRequest, User
 from services import dispatch_admission_service
-from services.docker_service import get_agent_container
+from services.docker_service import get_agent_container, get_agent_runtime
 from services.model_catalog import InvalidModelError, validate_dispatch_model
 from services.session_cleanup_service import get_session_cleanup_service
 from services.session_turn_service import (
@@ -298,8 +298,11 @@ async def send_session_message(
     # `run_resumable_turn` splats this value into `execute_task` on BOTH the
     # initial attempt and the cold retry, so validating the single source here
     # covers both call sites.
+    # Abilityai/lilu#652: runtime-aware — an OpenCode agent takes `provider/model`.
     try:
-        body.model = validate_dispatch_model(body.model)
+        body.model = validate_dispatch_model(
+            body.model, runtime=get_agent_runtime(name)
+        )
     except InvalidModelError as e:
         raise HTTPException(status_code=422, detail=str(e))
 
@@ -415,6 +418,11 @@ async def send_session_message(
             on_resume_failure=_on_resume_failure,
             source_user_id=turn_tier_service.turn_origin_user_id(db, current_user),
             source_user_email=turn_tier_service.turn_origin_email(db, current_user, user_email),
+            # #4818: the key the request came through, as `/chat` and `/task`
+            # record it, so a session turn an agent's key started is not read
+            # as the person's own (`turn_tier_service.persons_conversation_turn`).
+            source_mcp_key_id=getattr(current_user, "mcp_key_id", None),
+            source_mcp_key_name=getattr(current_user, "mcp_key_name", None),
             model=body.model,
             timeout_seconds=body.timeout_seconds,
             subscription_id=session.subscription_id,

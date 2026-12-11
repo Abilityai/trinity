@@ -6,6 +6,7 @@ Contains functions used across multiple agent operations.
 import fnmatch
 import json
 import logging
+import re
 import asyncio
 from typing import Optional, List, Callable, Any, Literal
 
@@ -22,6 +23,7 @@ from services.docker_service import (
     list_all_agents,
     list_all_agents_fast,
     get_agent_container,
+    agent_container_states,
 )
 from services.docker_utils import volume_get, image_get
 from services.agent_auth import derive_agent_token, merge_auth_headers
@@ -53,7 +55,53 @@ def is_claude_runtime(runtime: Optional[str]) -> bool:
 # #1187: every runtime the platform can launch. Mirrors the agent-side
 # `runtime_adapter.KNOWN_RUNTIMES` (which lives in the base image and isn't
 # importable from the backend). Keep the two in sync when adding a runtime.
-KNOWN_RUNTIME_NAMES = CLAUDE_RUNTIME_NAMES | frozenset({"gemini-cli", "gemini", "codex"})
+KNOWN_RUNTIME_NAMES = CLAUDE_RUNTIME_NAMES | frozenset(
+    {"gemini-cli", "gemini", "codex", "opencode"}
+)
+
+# Abilityai/lilu#257: OpenCode's `-m` takes `provider/model`, not a bare model
+# id. A bare id is not simply rejected — it is AMBIGUOUS, and the CLI's own
+# complaint arrives one container spawn and one failed turn later, attributed
+# to the agent rather than to the create request that caused it. Validated at
+# the boundary instead, with a named 400. Mirrors
+# `agent_server/services/opencode_runtime.py::validate_provider_model`; the
+# backend cannot import the base image, so the two are a parity pair.
+_OPENCODE_MODEL_RE = re.compile(
+    r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][\w./:@+-]*$"
+)
+
+
+def validate_runtime_model(runtime: Optional[str], model: Optional[str]) -> None:
+    """Reject a runtime-model pairing the runtime cannot accept.
+
+    Only OpenCode constrains the SHAPE today. Empty/unset is always valid — it
+    means "no pin", and the CLI's own default applies.
+
+    Raises:
+        HTTPException(400): with a reason naming what is wrong and what a
+            valid id looks like.
+    """
+    if not model or (runtime or "").lower() != "opencode":
+        return
+    candidate = model.strip()
+    if "/" not in candidate:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"OpenCode model {model!r} is missing a provider prefix. Use "
+                "'provider/model' (e.g. 'anthropic/claude-sonnet-5', "
+                "'ollama/qwen3.6:27b')."
+            ),
+        )
+    if not _OPENCODE_MODEL_RE.match(candidate):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"OpenCode model {model!r} is not a valid 'provider/model' "
+                "identifier: both halves must be non-empty and the provider may "
+                "contain only letters, digits, '.', '_' and '-'."
+            ),
+        )
 
 
 def validate_runtime(runtime: Optional[str]) -> None:
@@ -336,6 +384,40 @@ def get_accessible_agents(current_user: User) -> list:
         )
 
         accessible_agents.append(agent_dict)
+
+    # trinity-enterprise#1486: an agent with a live row and no container (just recovered: #834 recovery is
+    # metadata-only, the container comes back at start; or a container pruned, #1747) is listed as stopped
+    # with `needs_start`, the shape `GET /api/agents/{name}` already answers, so it can be seen and started.
+    # Only when Docker answered (#2196): with Docker unreadable nothing is made up.
+    listed = {a.get("name") for a in accessible_agents} | {
+        (a.dict() if hasattr(a, "dict") else dict(a)).get("name") for a in all_agents}
+    missing = [n for n in all_metadata if n not in listed and (reach is None or n in reach)]
+    if missing:
+        states = agent_container_states()
+        for agent_name in (missing if states is not None else []):
+            if agent_name in states:
+                continue
+            metadata = all_metadata[agent_name]
+            owner_username = metadata.get("owner_username")
+            is_owner = owner_username == current_user.username
+            is_shared = bool(metadata.get("is_shared_with_user"))
+            if not (is_admin or is_owner or is_shared):
+                continue
+            accessible_agents.append({
+                "name": agent_name, "status": "stopped", "port": 0, "created": metadata.get("created_at"),
+                "resources": {}, "container_id": None, "template": None, "runtime": "claude-code",
+                "base_image_version": None, "kind": None, "needs_start": True,
+                "owner": owner_username, "is_owner": is_owner,
+                "is_shared": is_shared and not is_owner and not is_admin,
+                "is_system": metadata.get("is_system", False),
+                "autonomy_enabled": metadata.get("autonomy_enabled", False),
+                "read_only_enabled": metadata.get("read_only_enabled", False),
+                "tool_access_profile": tool_access_profiles.resolve(
+                    metadata.get("guardrails_config"), metadata.get("read_only_enabled", False))["profile"],
+                "github_repo": metadata.get("github_repo"), "memory_limit": metadata.get("memory_limit"),
+                "cpu_limit": metadata.get("cpu_limit"), "mcp_exposed": metadata.get("mcp_exposed", False),
+                "a2a_exposed": metadata.get("a2a_exposed", False), "avatar_url": None,
+            })
 
     return accessible_agents
 
@@ -709,7 +791,9 @@ def check_guardrails_env_matches(container, agent_name: str) -> bool:
     # trinity-enterprise#341: `tool_access` records the owner's profile choice;
     # what it enforces is already in `disallowed_tools` and the read-only layer
     # (live), so a change to the record alone must not recreate the container.
-    live = {"visitor_shell", "tool_access"}
+    # trinity-enterprise#1512: `run_limits_declared` records what a template or
+    # manifest wrote; the limits themselves are the keys beside it.
+    live = {"visitor_shell", "tool_access", "run_limits_declared"}
     desired = {k: v for k, v in (db.get_guardrails_config(agent_name) or {}).items() if k not in live}
 
     if not desired and not current:
@@ -895,18 +979,38 @@ def needs_per_agent_pat_injection(agent_name: str) -> bool:
     return bool(db.get_agent_github_pat(agent_name)) and bool(db.get_git_config(agent_name))
 
 
-def check_github_pat_env_matches(container, agent_name: str) -> bool:
+def check_github_pat_env_matches(
+    container, agent_name: str, coverage: Optional[bool] = False
+) -> bool:
     """
     Check if container's GITHUB_PAT env var matches the effective PAT for this agent.
     Returns True if env matches (or agent has no PAT), False if recreation needed.
     Checks per-agent PAT first, then falls back to platform PAT.
     """
     from routers.git import get_github_pat_for_agent
+    from services.github_token_provider import BROKER_ENV, wants_broker
 
     env_list = container.attrs.get("Config", {}).get("Env", [])
     env_dict = {e.split("=", 1)[0]: e.split("=", 1)[1] for e in env_list if "=" in e}
 
     container_pat = env_dict.get("GITHUB_PAT")
+    # trinity-enterprise#1278: `coverage` is the repo-token provider's answer
+    # for this agent's repo (True, False, None for unknown). A broker-mode
+    # container holds no PAT, so there is nothing to compare; it needs a
+    # recreate only when the mode itself should change. `wants_broker` is the
+    # same function the recreate env writer uses.
+    carried_flag = env_dict.get(BROKER_ENV) == "1"
+    if carried_flag or coverage:
+        want = wants_broker(
+            coverage=coverage,
+            carried_flag=carried_flag,
+            would_bake_pat=bool(container_pat),
+            has_own_pat=bool(db.get_agent_github_pat(agent_name)),
+        )
+        if want != carried_flag:
+            return False
+        if want:
+            return True
     if not container_pat:
         # #1264: a tokenless container needs a recreate ONLY when a per-agent PAT
         # is configured (so creation/recreate will inject it). A global-only PAT

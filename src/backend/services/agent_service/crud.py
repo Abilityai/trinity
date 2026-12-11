@@ -19,7 +19,7 @@ from typing import Optional, Union
 import yaml
 from fastapi import HTTPException, Request
 
-from models import AgentConfig, AgentStatus, User
+from models import AgentConfig, AgentCreateStatus, AgentStatus, User
 from db_models import ScheduleCreate
 from database import db
 from services.docker_service import (
@@ -47,10 +47,12 @@ from services.template_service import (
 )
 from services.template_schedules import normalize_declared_schedules
 from services.template_plugins import normalize_declared_plugins
+from services.template_skills import normalize_declared_library_skills
 from services import metric_registry
 from services import agent_model_seed
 from services import git_service
-from services.settings_service import get_anthropic_api_key, resolve_github_pat, resolve_github_pat_candidates, get_agent_full_capabilities, get_agent_quota_for_role, get_agent_default_resources, get_agent_default_require_email, get_ephemeral_agent_quota, get_ephemeral_ttl_ceiling_seconds
+from services import github_token_provider
+from services.settings_service import apply_opencode_provider_env, get_anthropic_api_key, resolve_github_pat, resolve_github_pat_candidates, get_agent_full_capabilities, get_agent_quota_for_role, get_agent_default_resources, get_agent_default_require_email, get_ephemeral_agent_quota, get_ephemeral_ttl_ceiling_seconds
 from services.entitlement_service import entitlement_service
 from services import rate_limiter
 from services import template_source_policy
@@ -59,6 +61,7 @@ from services.github_service import GitHubService, GitHubError, github_error_wor
 from services.agent_auth import derive_agent_token
 from utils.helpers import parse_iso_timestamp, sanitize_agent_name, to_utc_iso, utc_now_iso
 from utils.safe_yaml import HardenedYamlError, load_template_yaml
+from utils import run_limits as run_limits_policy  # trinity-enterprise#1512
 from utils import avatar_paths
 from utils.log_masking import masked_traceback
 from .fork_to_own import (
@@ -66,7 +69,9 @@ from .fork_to_own import (
     saved_token_needs_a_session,
 )
 from . import snapshot_import
-from .helpers import validate_base_image, is_claude_runtime, validate_runtime
+from . import custom_instructions  # #4890
+from .helpers import validate_base_image, is_claude_runtime, validate_runtime, validate_runtime_model
+from utils.template_runtime import template_runtime
 from .lifecycle import RESTRICTED_CAPABILITIES, FULL_CAPABILITIES
 from .capabilities import (
     AGENT_TMPFS_MOUNT,
@@ -75,6 +80,7 @@ from .capabilities import (
     AGENT_RESTART_POLICY,
     normalize_cpu,
     normalize_memory,
+    VALID_MEMORY,
 )
 from services.agent_ssh_binding import (
     AgentSshBindAddressError,
@@ -389,6 +395,9 @@ class _TemplateResolution:
     github_repo_for_agent: Optional[str] = None
     github_pat_for_agent: Optional[str] = None
     github_pat_tier: str = "none"  # ent#162: per_user/fork → persist per-agent PAT
+    # trinity-enterprise#1278: bake the token-broker flag where the platform
+    # PAT would have been baked.
+    git_token_broker: bool = False
     git_instance_id: Optional[str] = None
     git_working_branch: Optional[str] = None
     fork_upstream_repo: Optional[str] = None
@@ -419,11 +428,19 @@ class _TemplateResolution:
     # reconcile, not a no-op: a template that DROPPED its block retires the
     # rows it used to declare.
     declared_metrics: list = field(default_factory=list)
+    # §21.3.4: NORMALIZED declared `library_skills:` (skills-library names to
+    # assign at creation), fed by ALL THREE resolver branches — the same
+    # one-carrier shape as `declared_plugins`, for the same reason. Empty = none.
+    declared_library_skills: list = field(default_factory=list)
     # #4442: the model the template declares (`runtime.model`, else a top-level
     # `model:`), fed by both resolver branches. Seeds the agent's own model
-    # (`default_model`) at registration; the `github:` path never set
-    # `config.runtime_model`, so its agents' wakes ran on the platform default.
+    # (`default_model`) at registration. Before #4442 nothing did on the
+    # `github:` path, so its agents' wakes ran on the platform default; since
+    # #4723 that path also gives the container the same model.
     declared_model: Optional[str] = None
+    # trinity-enterprise#1512: the template's `run_limits:` (validated, named
+    # 400 on a bad one), fed by every resolver branch. None = not declared.
+    declared_run_limits: Optional[dict] = None
     # trinity-enterprise#15: staged backend-materialized snapshot for the
     # "copy" import intent. When set, `github_repo_for_agent` stays None by
     # design — the container gets NO GitHub env, no git-config row, no PAT.
@@ -591,24 +608,60 @@ class CreateVolumeRefusal:
     detail: str  # create's 409 text, also apply's blocker detail
 
 
+async def side_volumes_present(name: str) -> list[str]:
+    """#4889: which of `agent-<name>-public` / `-shared` exist. Create mounts
+    both by name (get-then-create), so a leftover one would hand a new agent
+    another agent's files. RAISES when it cannot answer (no Docker client, or
+    Docker cannot say): unknown is never "absent"."""
+    if not docker_client:
+        raise RuntimeError("Docker is not available")
+    present = []
+    for suffix in ("public", "shared"):
+        vol = f"agent-{name}-{suffix}"
+        try:
+            await volume_get(vol)
+        except docker.errors.NotFound:
+            continue
+        present.append(vol)
+    return present
+
+
+def leftover_side_volumes_detail(name: str, present: list[str]) -> str:
+    """Create's 409 for leftover public/shared volumes (#4889)."""
+    return (
+        f"Data volume(s) {', '.join(present)} still exist from an earlier agent "
+        f"named '{name}', so the new agent would mount them. Refusing until "
+        "they are removed: labelled volumes are reclaimed automatically after a grace "
+        "period, an admin can remove them now (docker volume rm), or pick a different name.")
+
+
 async def create_volume_refusal(name: str) -> Optional[CreateVolumeRefusal]:
     """Does create refuse `name` over a leftover volume? None -> it proceeds.
 
     The one answer both callers use, so they agree by construction
-    (trinity-enterprise#984): create's guard raises it as a 409
-    (`_guard_leftover_workspace_volume`), and apply's snapshot
-    (`system_service.read_apply_snapshot`) refuses the member before its dry
-    run can say `create`. A new create-time volume refusal goes HERE.
+    (trinity-enterprise#984): create's guards raise it as a 409
+    (`_guard_leftover_workspace_volume`, `_guard_leftover_side_volumes`), and
+    apply's snapshot (`system_service.read_apply_snapshot`) refuses the member
+    before its dry run can say `create`. A new create-time volume refusal goes
+    HERE.
 
     RAISES when it cannot answer (including no Docker client); each caller
-    picks its own policy: create proceeds, apply refuses with a retryable
-    read failure.
+    picks its own policy: create proceeds on a workspace probe error and
+    refuses (503) on a public/shared one, apply refuses with a retryable read
+    failure.
     """
     if await workspace_volume_exists(name):
         return CreateVolumeRefusal(
             kind="workspace_volume_leftover",
             volume=f"agent-{name}-workspace",
             detail=leftover_workspace_volume_detail(name),
+        )
+    present = await side_volumes_present(name)
+    if present:
+        return CreateVolumeRefusal(
+            kind="data_volume_leftover",
+            volume=" ".join(present),
+            detail=leftover_side_volumes_detail(name, present),
         )
     return None
 
@@ -636,6 +689,31 @@ async def _guard_leftover_workspace_volume(
             return
         if refusal is not None:
             raise HTTPException(status_code=409, detail=refusal.detail)
+
+
+async def _guard_leftover_side_volumes(config: AgentConfig) -> None:
+    """#4889 (trinity-pm ruling): refuse a name while
+    `agent-<name>-public` or `-shared` still exists — for EVERY caller and
+    whatever the adopt flag, which only ever covers the workspace deploy-local
+    just wrote. The classic case is a deleted agent's originals that could not
+    be removed after its record moved to an archive name. The name is blocked
+    until they are gone (the orphan sweep reclaims a labelled one; an admin
+    removes the rest). The probe and the 409 text are `create_volume_refusal`'s
+    (`side_volumes_present`), so apply's dry run refuses the same name. Fails
+    CLOSED when Docker is reachable but cannot answer; no Docker client at all
+    builds nothing."""
+    if config.ephemeral or not docker_client:
+        return
+    try:
+        present = await side_volumes_present(config.name)
+    except Exception as e:  # noqa: BLE001 — unknown is never "absent"
+        logger.warning("[#4889] could not probe the data volumes of %s: %s", config.name, e)
+        raise HTTPException(status_code=503, detail=(
+            f"Could not check whether the name '{config.name}' still has "
+            "another agent's data volumes; nothing was created. Retry."))
+    if present:
+        raise HTTPException(
+            status_code=409, detail=leftover_side_volumes_detail(config.name, present))
 
 
 # ent#123: owner/repo charset guard. The repo path is interpolated into
@@ -882,6 +960,45 @@ def _declared_plugins_for_snapshot(snapshot) -> dict:
             snapshot.source_repo, e,
         )
         return {}
+
+
+def _template_for_snapshot(snapshot) -> dict:
+    """The staged tree's parsed `template.yaml` for a copy-intent agent, or `{}`
+    when it is absent or unreadable (#4723). Read for the runtime and the
+    declared model, which this branch used to leave at the defaults. Non-fatal,
+    like its siblings: `{}` declares nothing, so both stay as they were."""
+    template_yaml = Path(snapshot.staging_dir) / "template.yaml"
+    if not template_yaml.is_file():
+        return {}
+    try:
+        metadata = load_template_yaml(template_yaml.read_text(encoding="utf-8"))
+    except Exception as e:  # noqa: BLE001 — advisory, never fatal
+        logger.warning(
+            "snapshot-import: could not read template.yaml runtime for %s: %s",
+            snapshot.source_repo, e,
+        )
+        return {}
+    return metadata if isinstance(metadata, dict) else {}
+
+
+def _declared_library_skills_for_snapshot(snapshot) -> list:
+    """Normalized `library_skills:` for a copy-intent agent, read from the
+    STAGED tree (§21.3.4) — twin of `_declared_plugins_for_snapshot`. Non-fatal:
+    any read failure yields the empty declaration."""
+    template_yaml = Path(snapshot.staging_dir) / "template.yaml"
+    if not template_yaml.is_file():
+        return []
+    try:
+        metadata = load_template_yaml(template_yaml.read_text(encoding="utf-8"))
+        if not isinstance(metadata, dict):
+            return []
+        return normalize_declared_library_skills(metadata.get("library_skills"))
+    except Exception as e:  # noqa: BLE001 — advisory, never fatal
+        logger.warning(
+            "snapshot-import: could not read template.yaml library_skills for %s: %s",
+            snapshot.source_repo, e,
+        )
+        return []
 
 
 def _declared_metrics_for_snapshot(snapshot) -> list:
@@ -1633,6 +1750,42 @@ async def _reserve_git_instance(
     return git_instance_id, git_working_branch
 
 
+def _apply_template_runtime(config: AgentConfig, template_data) -> None:
+    """Take the container's runtime and model from the template (#4723).
+
+    Shared by the `local:` and the `github:` create paths. What the template
+    declares wins over the request; what it does not declare leaves the
+    request's value (or the default) in place. The `github:` branches check
+    the result at once (`_check_runtime`), before the fork and the reservation;
+    `create_agent_internal` checks it again for every path.
+    """
+    declared_type, declared_model = template_runtime(template_data)
+    if declared_type is not None:
+        config.runtime = declared_type
+    if declared_model is not None:
+        config.runtime_model = declared_model
+
+
+def _check_runtime(config: AgentConfig) -> None:
+    """Refuse an unknown runtime or a runtime/model pair that cannot run (400),
+    and store the runtime lowercased. Idempotent.
+
+    #1187: `validate_runtime` accepts mixed case and does not normalize, while
+    the `AGENT_RUNTIME` env var and the `trinity.agent-runtime` label are read
+    by exact-case checks (startup.sh's Codex block, the Gemini key injection),
+    so a template `runtime: Codex` would pass and then skip its setup.
+
+    #2981: the pairing is checked after the lowercase, so a template
+    `runtime: OpenCode` is checked and not skipped. OpenCode's `-m` takes
+    `provider/model`; a bare id would otherwise fail inside the container long
+    after creation reported success.
+    """
+    validate_runtime(config.runtime)
+    if config.runtime:
+        config.runtime = config.runtime.lower()
+    validate_runtime_model(config.runtime, config.runtime_model)
+
+
 def _resolve_local_template_dir(raw_name: str) -> Path:
     """Curated root first, then the deploy-local store (#950) — the single
     definition of "where does `local:<raw_name>` live".
@@ -1750,12 +1903,7 @@ def _resolve_local_template(config: AgentConfig) -> tuple[dict, Optional[dict]]:
             if mcp_servers:
                 config.mcp_servers = mcp_servers
             # Multi-runtime support - extract runtime config from template
-            runtime_config = template_data.get("runtime", {})
-            if isinstance(runtime_config, dict):
-                config.runtime = runtime_config.get("type", config.runtime)
-                config.runtime_model = runtime_config.get("model", config.runtime_model)
-            elif isinstance(runtime_config, str):
-                config.runtime = runtime_config
+            _apply_template_runtime(config, template_data)
             # Phase 9.11: Extract shared folder config from template
             shared_folders_config = template_data.get("shared_folders", {})
             if shared_folders_config:
@@ -1919,7 +2067,8 @@ async def _resolve_template(
                 # copy never pushes. `github_repo_for_agent` stays None so the
                 # container gets no GitHub env, no git-config row is reserved,
                 # and the PAT-persist site below never fires.
-                gh_template = get_github_template(template_lookup)
+                # #4671: a network read on a cache miss, so off the event loop.
+                gh_template = await asyncio.to_thread(get_github_template, template_lookup)
                 if (gh_template or {}).get("fork_to_own") == "required":
                     raise HTTPException(
                         status_code=400,
@@ -1970,6 +2119,15 @@ async def _resolve_template(
                 tr.declared_metrics = _declared_metrics_for_snapshot(
                     tr.copy_snapshot
                 )
+                tr.declared_library_skills = _declared_library_skills_for_snapshot(
+                    tr.copy_snapshot
+                )
+                # #4723: a copy of a `github:` source is a `github:` create too.
+                _snapshot_template = _template_for_snapshot(tr.copy_snapshot)
+                tr.declared_model = agent_model_seed.declared_model(_snapshot_template)
+                tr.declared_run_limits = _template_run_limits(_snapshot_template)  # ent#1512
+                _apply_template_runtime(config, _snapshot_template)
+                _check_runtime(config)
                 return tr
 
             (
@@ -1977,8 +2135,11 @@ async def _resolve_template(
                 tr.github_repo_for_agent,
                 tr.github_pat_for_agent,
                 tr.github_pat_tier,
-            ) = _resolve_github_repo_and_pat(
-                config, current_user, template_lookup, repo_path
+            ) = await asyncio.to_thread(
+                # #4671: reads the template from GitHub on a cache miss (227 ms
+                # measured on the event loop), so it runs in a thread.
+                _resolve_github_repo_and_pat,
+                config, current_user, template_lookup, repo_path,
             )
             # Read the SOURCE template's declarations here, before
             # `_apply_fork_to_own` swaps in the user's fork + PAT: this pairing
@@ -2038,7 +2199,24 @@ async def _resolve_template(
             tr.declared_metrics = metric_registry.declared_metrics_from_template(
                 source_metadata
             )
+            tr.declared_library_skills = normalize_declared_library_skills(
+                source_metadata.get("library_skills")
+            )
             tr.declared_model = agent_model_seed.declared_model(source_metadata)
+            tr.declared_run_limits = _template_run_limits(source_metadata)  # ent#1512
+            # #4723: the container's runtime and model, from the same read. A
+            # `github:` create used to set neither, so a Gemini, Codex or
+            # OpenCode template got a Claude Code container, and a Claude one
+            # chatted on the CLI default while its backend turns ran on the
+            # declared model. An unreadable template is `{}` here and declares
+            # nothing, so both stay as they were.
+            _apply_template_runtime(config, source_metadata)
+            # Checked now, not only once the template is resolved: the fork
+            # and the `agent_git_config` reservation come next, and a 400
+            # raised after them is before the rollback handles exist. A typo
+            # in the template's runtime would leave the reserved row behind
+            # and fail the next create under that name.
+            _check_runtime(config)
             (
                 tr.github_repo_for_agent,
                 tr.github_pat_for_agent,
@@ -2129,8 +2307,73 @@ async def _resolve_template(
             tr.declared_metrics = metric_registry.declared_metrics_from_template(
                 tr.template_data
             )
+            tr.declared_library_skills = normalize_declared_library_skills(
+                tr.template_data.get("library_skills")
+            )
             tr.declared_model = agent_model_seed.declared_model(tr.template_data)
+            tr.declared_run_limits = _template_run_limits(tr.template_data)  # ent#1512
     return tr
+
+
+def _apply_memory_ceiling(config: AgentConfig, ceiling: str) -> None:
+    """Cap ``config.resources['memory']`` at ``ceiling`` (trinity-enterprise#1416).
+
+    Runs after the template's resources are applied and before
+    `_stage_config_files` normalizes and writes them, so the config file,
+    labels and container limit all carry the capped value. A smaller
+    declared limit is kept. An invalid declared value is left for the
+    normalizer's named 400. A fresh dict is assigned, never an in-place
+    write: `config.resources` may be the template catalog's own dict.
+    """
+    try:
+        cap = normalize_memory(ceiling, ceiling)
+        current = normalize_memory(
+            (config.resources or {}).get("memory"), _get_default_resource("memory")
+        )
+    except ValueError:
+        return
+    if VALID_MEMORY.index(current) > VALID_MEMORY.index(cap):
+        config.resources = {**(config.resources or {}), "memory": cap}
+
+
+def _check_custom_instructions(config: AgentConfig) -> None:
+    """#4890: refuse instructions that cannot reach the agent's CLAUDE.md.
+
+    Blank text is treated as none. A `github:` agent that stays git-synced
+    (clone, fork) is refused with a named 422: its CLAUDE.md is a tracked file
+    of the repository, so writing into it would be pushed upstream by an
+    auto-syncing agent or collide with the next pull. A `copy` import has no
+    git tie and takes them like any other workspace; the refusal says that a
+    copy is cut off from the repository, and does not offer it to an
+    ephemeral agent, which cannot be a copy.
+    """
+    text = config.custom_instructions
+    if not isinstance(text, str):
+        return
+    if not text.strip():
+        config.custom_instructions = None
+        return
+    template = config.template
+    if isinstance(template, str) and template.startswith("github:") and config.import_intent != "copy":
+        reason = (
+            "custom_instructions cannot be applied to an agent that stays "
+            "git-synced with its repository: its CLAUDE.md belongs to the "
+            "repository. Put the instructions in the repository's CLAUDE.md"
+        )
+        if config.ephemeral:
+            # A copy import cannot be ephemeral, so offering it here would only
+            # lead to a second refusal.
+            remedy = ", or create the helper without them."
+        else:
+            remedy = (
+                ", or create with import_intent='copy'. A copy takes the "
+                "repository's files once and cuts the agent off from the "
+                "repository for good: it never pulls from it again."
+            )
+        raise HTTPException(
+            status_code=422,
+            detail={"error": reason + remedy, "code": "CUSTOM_INSTRUCTIONS_NOT_APPLICABLE"},
+        )
 
 
 def _stage_config_files(
@@ -2289,6 +2532,10 @@ def _build_base_env(config: AgentConfig) -> dict:
         'TMPDIR': AGENT_DEFAULT_TMPDIR,
     }
 
+    # Abilityai/lilu#653: the platform OpenCode provider tier (OpenRouter key,
+    # default Ollama base URL) — `runtime == opencode` only; a no-op otherwise.
+    apply_opencode_provider_env(env_vars, config.runtime)
+
     # #1369: operator-configurable headless per-tool stall-watchdog ceiling.
     # Only propagate when the backend env sets it — an unset value leaves the
     # agent-side default (1800s). Baked at create like AGENT_TMP_SIZE; existing
@@ -2309,6 +2556,11 @@ def _build_base_env(config: AgentConfig) -> dict:
     # GUARD-001: per-agent guardrails overrides (empty by default; baseline
     # is always applied inside the container).
     _guardrails = db.get_guardrails_config(config.name)
+    # trinity-enterprise#1512: a new agent has no row yet; its declared run
+    # limits are baked here and stored by `_store_declared_run_limits`, so the
+    # first start already runs with them (and the drift check agrees).
+    if not _guardrails and config.run_limits:
+        _guardrails = dict(config.run_limits)
     if _guardrails:
         import json as _json
         env_vars['AGENT_GUARDRAILS'] = _json.dumps(_guardrails)
@@ -2417,6 +2669,7 @@ def _apply_github_env(
     github_pat_for_agent: Optional[str],
     fork_upstream_repo: Optional[str],
     git_working_branch: Optional[str],
+    token_broker: bool = False,
 ) -> None:
     """Bake the GitHub sync env (#1574/#93/#389) for a GitHub-native agent —
     repo/PAT/gh-CLI tokens, upstream remote, auto-sync heartbeat flag, and
@@ -2424,7 +2677,11 @@ def _apply_github_env(
     public-template clone) gets repo + sync flags but NO token vars."""
     if github_repo_for_agent:
         env_vars['GITHUB_REPO'] = github_repo_for_agent
-        if github_pat_for_agent:
+        if token_broker:
+            # trinity-enterprise#1278: no token is baked. The credential
+            # helper fetches a short-lived one per git operation.
+            env_vars[github_token_provider.BROKER_ENV] = '1'
+        elif github_pat_for_agent:
             env_vars['GITHUB_PAT'] = github_pat_for_agent
             # #1574: the SAME managed token also authenticates the `gh` CLI
             # and the REST API (which read GH_TOKEN/GITHUB_TOKEN), not just
@@ -2505,6 +2762,7 @@ def _build_env_vars(
         tr.github_pat_for_agent,
         tr.fork_upstream_repo,
         tr.git_working_branch,
+        token_broker=tr.git_token_broker,
     )
 
     # #946 / #1081 Phase 2: opt an allowlisted pilot agent into the pull worker
@@ -2816,17 +3074,18 @@ _BUNDLED_AVATAR_NAMES = ("avatar.webp", "avatar.png")
 _BUNDLED_AVATAR_MAX_BYTES = 2 * 1024 * 1024
 
 
-def _install_bundled_avatar(config: AgentConfig) -> None:
+def _install_bundled_avatar(config: AgentConfig) -> bool:
     """#2693: copy a `local:` template's bundled `avatar.webp`/`avatar.png` into
     the avatar store, so an agent has a face with no Gemini key and no network.
 
-    Stored as a DEFAULT avatar (the caller writes `is_default_avatar=1`), so
-    Settings → Generate Default Avatars still overwrites it once a key exists.
-    Always re-encoded through `optimize_avatar`: the deploy-local root holds
+    Returns True only when a file was written. #4750: the caller then stamps it
+    as a KEPT avatar (`is_default_avatar=0`) — a shipped image is the author's
+    choice, so Generate Default Avatars leaves it alone; nothing written means
+    the caller seeds a default as before. Always re-encoded through `optimize_avatar`: the deploy-local root holds
     user-uploaded templates, and a decode/re-encode is what keeps an arbitrary
     file from being served verbatim on the unauthenticated avatar route."""
     if not config.template or not config.template.startswith("local:"):
-        return
+        return False
     # Both paths come from request fields. `_resolve_local_template_dir` and
     # agent-name validation already contain them, but CodeQL's
     # `py/path-injection` can't follow those callees — so the destination goes
@@ -2836,12 +3095,12 @@ def _install_bundled_avatar(config: AgentConfig) -> None:
     template_roots = tuple(os.path.join(str(r.resolve()), "") for r in _LOCAL_TEMPLATE_ROOTS)
     dest = avatar_paths.avatar_path_or_none(config.name, ".webp")
     if dest is None:
-        return
+        return False
     template_dir = str(_resolve_local_template_dir(config.template[6:]))
     for filename in _BUNDLED_AVATAR_NAMES:
         source = os.path.normpath(os.path.join(template_dir, filename))
         if not source.startswith(template_roots):
-            return
+            return False
         if not os.path.isfile(source) or os.path.getsize(source) > _BUNDLED_AVATAR_MAX_BYTES:
             continue
         from PIL import Image
@@ -2853,11 +3112,14 @@ def _install_bundled_avatar(config: AgentConfig) -> None:
         with Image.open(io.BytesIO(data)) as img:
             if img.width * img.height > 4096 * 4096:
                 raise ValueError(f"bundled avatar is {img.width}x{img.height}, max 4096x4096")
+        # Re-encode before opening `dest`: a failure must not leave a 0-byte file.
+        out = optimize_avatar(data)
         avatar_paths.ensure_avatar_store()
         with open(dest, "wb") as f:
-            f.write(optimize_avatar(data))
+            f.write(out)
         logger.info(f"[AVATAR-003] Installed bundled avatar from {config.template} for {config.name}")
-        return
+        return True
+    return False
 
 
 def _fetch_github_file_bytes(
@@ -2898,24 +3160,28 @@ def _stamp_bundled_avatar(agent_name: str, prompt: Optional[str]) -> None:
 
     `db.get_avatar_identity` ignores a row whose identity prompt is empty, so a
     template that ships the file without an `avatar_prompt` still needs a
-    prompt for `avatar_url` to resolve; it is also what Regenerate starts from.
+    prompt for `avatar_url` to resolve.
+    #4750: stamped as KEPT (`set_avatar_identity`, is_default_avatar=0), not as
+    a default — Generate Default Avatars leaves a shipped image alone, and the
+    Workspace shows it (#4609). The owner replaces it with Generate or Delete.
     Log-and-continue: the agent is registered and works without an avatar.
     """
     identity_prompt = prompt or f"an AI agent named {agent_name}"
     try:
-        db.set_default_avatar(agent_name, identity_prompt, datetime.now(timezone.utc).isoformat())
-        logger.info(f"[AVATAR-003] Stamped GitHub bundled avatar as default for {agent_name}")
+        db.set_avatar_identity(agent_name, identity_prompt, datetime.now(timezone.utc).isoformat())
+        logger.info(f"[AVATAR-003] Stamped GitHub bundled avatar as kept (not a default) for {agent_name}")
     except Exception as e:
         logger.warning(f"[AVATAR-003] Failed to stamp GitHub bundled avatar for {agent_name}: {e}")
 
 
-def _install_bundled_avatar_bytes(agent_name: str, data: bytes) -> None:
+def _install_bundled_avatar_bytes(agent_name: str, data: bytes) -> bool:
     """ent#1173 (AC-2): install a GitHub template's bundled avatar from raw bytes.
 
     Unlike the `local:` path (which reads from a filesystem path), the GitHub
     path delivers raw bytes fetched from the API. Same size/pixel caps as the
-    local version. Stored as a default avatar (is_default_avatar=1) so
-    Settings → Generate Default Avatars can still overwrite it.
+    local version. Returns True only when a file was written, like the `local:`
+    installer; the caller stamps it as kept (`_stamp_bundled_avatar`, #4750)
+    only on True, so a refused destination leaves the row unstamped.
     """
     import io as _io
     from PIL import Image
@@ -2923,14 +3189,57 @@ def _install_bundled_avatar_bytes(agent_name: str, data: bytes) -> None:
 
     dest = avatar_paths.avatar_path_or_none(agent_name, ".webp")
     if dest is None:
-        return
+        return False
     with Image.open(_io.BytesIO(data)) as img:
         if img.width * img.height > 4096 * 4096:
             raise ValueError(f"bundled avatar is {img.width}x{img.height}, max 4096x4096")
+    # Re-encode before opening `dest`: a failure must not leave a 0-byte file.
+    out = optimize_avatar(data)
     avatar_paths.ensure_avatar_store()
     with open(dest, "wb") as f:
-        f.write(optimize_avatar(data))
+        f.write(out)
     logger.info(f"[AVATAR-003] Installed GitHub bundled avatar for {agent_name}")
+    return True
+
+
+def _template_run_limits(metadata) -> Optional[dict]:
+    """A template's `run_limits:` (trinity-enterprise#1512), validated against
+    the guardrails route's bounds. A bad one refuses the create with its
+    named code: an agent built without the limits its template declares
+    would run with the wrong ones and nobody would know."""
+    from utils import run_limits
+    if not isinstance(metadata, dict):
+        return None
+    try:
+        return run_limits.parse(metadata.get("run_limits"), "The template's")
+    except run_limits.RunLimitsError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+def _run_limits_admitted(current_user) -> bool:
+    """trinity-enterprise#1512: may this caller write the new agent's run
+    limits? The guardrails route's own gate (`require_person_or_capability(
+    "agents.manage")` + owner). The creator owns what it creates, so the owner
+    half holds by construction; an agent key needs the grant."""
+    from dependencies import _is_capability_agent_key, capability_refusal, is_person_principal
+    if _is_capability_agent_key(current_user):
+        return capability_refusal(current_user, "agents.manage") is None
+    return is_person_principal(current_user) and not getattr(
+        current_user, "vouched_source_agent", None)
+
+
+def _store_declared_run_limits(agent_name: str, limits: dict) -> None:
+    """Store the declared run limits on the row `_register_agent` just made,
+    with the record of what was declared (trinity-enterprise#1512).
+    Best-effort like the other post-registration writes: the container
+    already runs with them (baked into AGENT_GUARDRAILS), so a failed write
+    is logged, never a failed create."""
+    try:
+        db.set_guardrails_config(
+            agent_name,
+            run_limits_policy.stored_with_declared(db.get_guardrails_config(agent_name), limits))
+    except Exception as e:
+        logger.warning("Could not store run limits for %s: %s", agent_name, e)
 
 
 def _register_agent(
@@ -3027,16 +3336,24 @@ def _register_agent(
     # durable-identity nicety a disposable agent never benefits from)
     _avatar_prompt = (template_data.get("avatar_prompt") if template_data else None) if not config.ephemeral else None
     if _avatar_prompt:
+        _installed = False
         try:
             # #2693: install the template's bundled image BEFORE the DB row, so
             # `avatar_url` never points at a file that isn't there yet. A bad
             # image must not cost the prompt seed — that is the regeneration path.
-            _install_bundled_avatar(config)
+            _installed = _install_bundled_avatar(config)
         except Exception as e:
             logger.warning(f"[AVATAR-003] Failed to install bundled avatar for {config.name}: {e}")
         try:
-            db.set_default_avatar(config.name, _avatar_prompt, datetime.now(timezone.utc).isoformat())
-            logger.info(f"[AVATAR-003] Seeded avatar prompt from template for {config.name}")
+            _now = datetime.now(timezone.utc).isoformat()
+            if _installed:
+                # #4750: a shipped image is kept — Generate Default Avatars
+                # leaves it alone and the Workspace shows it (#4609).
+                db.set_avatar_identity(config.name, _avatar_prompt, _now)
+                logger.info(f"[AVATAR-003] Stamped bundled avatar as kept (not a default) for {config.name}")
+            else:
+                db.set_default_avatar(config.name, _avatar_prompt, _now)
+                logger.info(f"[AVATAR-003] Seeded avatar prompt from template for {config.name}")
         except Exception as e:
             logger.warning(f"[AVATAR-003] Failed to seed avatar prompt for {config.name}: {e}")
 
@@ -3131,6 +3448,180 @@ def reconcile_declared_schedules(
     )
 
 
+# §21.3.4 — template-declared library skills ----------------------------------
+
+# Creation starts the container directly (not via `start_agent_internal`), so
+# nothing else delivers assigned skills until the agent's next start. Startup can
+# install plugins and clone repos, so the readiness wait is generous. A constant,
+# not a setting: a missed delivery is repaired by the next start anyway.
+LIBRARY_SKILLS_READY_TIMEOUT_S = 900
+
+# Strong refs for the fire-and-forget deliveries (the asyncio `create_task`
+# garbage-collection footgun; same pattern as `spawn_gitignore_merge_after_clone`).
+_inflight_library_skill_deliveries: set = set()
+
+
+async def _permitted_library_skills(
+    request: Optional[Request], current_user, declared: list, agent_name: str,
+) -> list:
+    """The declared names this creator may have assigned — all or none.
+
+    The §21.3.1 fence, applied at creation: assigning skills is the
+    `skills.manage` capability. People, user keys and the system key pass; an
+    agent key passes only while its agent holds the grant; every other scope,
+    and a principal with no scope at all, is refused. Without this, any agent
+    key could obtain library skills by creating an agent from a template that
+    names them. A refusal costs the skills, never the creation.
+
+    Audited like the route fence: a refusal leaves a `capability_refused` row
+    and an agent key the grant admits leaves a `capability_used` row. Both
+    writers are best-effort and safe with `request=None`.
+    """
+    if not declared:
+        return []
+    try:
+        from db.capability_grants import CAPABILITY_SKILLS_MANAGE
+        from dependencies import (
+            _audit_capability, capability_refusal, record_capability_use,
+        )
+
+        refusal = capability_refusal(current_user, CAPABILITY_SKILLS_MANAGE)
+        if refusal is None:
+            await record_capability_use(
+                request, current_user, CAPABILITY_SKILLS_MANAGE, target=agent_name,
+            )
+            return list(declared)
+        logger.warning(
+            "[§21.3.4] Not assigning template library_skills %s: the creating key "
+            "lacks skills.manage (%s). The agent is created without them.",
+            declared, refusal[0],
+        )
+        await _audit_capability(
+            request, current_user, "capability_refused", CAPABILITY_SKILLS_MANAGE,
+            agent_name, code=refusal[0], library_skills=list(declared),
+        )
+    except Exception as e:  # noqa: BLE001 — runs inside the creation fence
+        logger.warning(
+            "[§21.3.4] Could not check skills.manage for template library_skills "
+            "(%s); the agent is created without them.", e,
+        )
+    return []
+
+
+def _library_skills_attribution(current_user) -> Optional[str]:
+    """`dependencies.acting_agent_name`, never raising (it runs inside the
+    creation fence). None for a person, the agent for an agent or system key."""
+    try:
+        from dependencies import acting_agent_name
+
+        return acting_agent_name(current_user)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+async def _assign_declared_library_skills(
+    agent_name: str, declared: list, owner_username: str,
+    assigned_by_agent: Optional[str],
+    *,
+    current_user=None,
+    request: Optional[Request] = None,
+) -> list:
+    """Assign each declared name the library has, as the owner. Returns the
+    names now assigned. Names the library lacks are skipped and logged; the
+    route's own rule (assign only what the library has) applies here too.
+
+    The gates follow the rows before anything is delivered (ent#753), as on
+    every other `agent_skills` writer; the reconcile never raises. It runs as
+    `current_user`, the creating principal, so a default gate applied here is
+    set by and audited to whoever created the agent, with the request's ip,
+    endpoint and id when there is a request (a system deploy has none). A
+    caller that supplies no principal gets the actor-less `system` context."""
+    from services import skill_gate_map_service
+    from services.skill_service import skill_service
+
+    assigned: list = []
+    missing: list = []
+    for name in declared:
+        if not skill_service.get_skill(name):
+            missing.append(name)
+            continue
+        db.assign_skill(
+            agent_name, name, owner_username, assigned_by_agent=assigned_by_agent,
+        )
+        assigned.append(name)
+    if missing:
+        logger.warning(
+            "[§21.3.4] Template library_skills not in the skills library, skipped "
+            "for %s: %s", agent_name, missing,
+        )
+    if assigned:
+        if current_user is None:
+            gate_ctx = skill_gate_map_service.GateContext(trigger="assignment")
+        else:
+            # Built as `skill_assignment_service.sync_gates` builds it.
+            gate_ctx = skill_gate_map_service.gate_context(
+                current_user, trigger="assignment",
+                ip=request.client.host if request is not None and request.client else None,
+                endpoint=request.scope.get("path") if request is not None else None,
+                request_id=(
+                    getattr(request.state, "request_id", None)
+                    if request is not None else None
+                ),
+            )
+        await skill_gate_map_service.reconcile_library_gates(agent_name, ctx=gate_ctx)
+        logger.info("[§21.3.4] Assigned library skills to %s: %s", agent_name, assigned)
+    return assigned
+
+
+async def _deliver_library_skills_when_ready(agent_name: str) -> None:
+    """Wait for the new agent's server, then run the start-path injection.
+
+    Reuses `lifecycle.inject_assigned_skills`, so sets, gates and the prune
+    behave exactly as on a start. Never raises: assignments are already in the
+    DB, so the next agent start delivers anything this misses.
+    """
+    from . import lifecycle
+
+    try:
+        ready = await lifecycle.wait_for_agent_ready(
+            agent_name, timeout_s=LIBRARY_SKILLS_READY_TIMEOUT_S
+        )
+        if not ready:
+            logger.warning(
+                "[§21.3.4] %s was not ready within %ss; its library skills will "
+                "be delivered on its next start.",
+                agent_name, LIBRARY_SKILLS_READY_TIMEOUT_S,
+            )
+            return
+        result = await lifecycle.inject_assigned_skills(agent_name)
+        logger.info(
+            "[§21.3.4] Delivered library skills to %s: %s",
+            agent_name, (result or {}).get("status"),
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.warning(
+            "[§21.3.4] Could not deliver library skills to %s (%s); they will be "
+            "delivered on its next start.", agent_name, e,
+        )
+
+
+def _spawn_library_skill_delivery(agent_name: str) -> None:
+    """Fire `_deliver_library_skills_when_ready` without delaying creation.
+    With no running loop the coroutine is closed and logged, never raised."""
+    coro = _deliver_library_skills_when_ready(agent_name)
+    try:
+        task = asyncio.create_task(coro)
+    except RuntimeError as e:
+        coro.close()
+        logger.info(
+            "[§21.3.4] Library skill delivery for %s deferred to its next start "
+            "(no event loop: %s).", agent_name, e,
+        )
+        return
+    _inflight_library_skill_deliveries.add(task)
+    task.add_done_callback(_inflight_library_skill_deliveries.discard)
+
+
 async def _materialize_agent_files(
     config: AgentConfig,
     template_data: dict,
@@ -3141,12 +3632,24 @@ async def _materialize_agent_files(
     owner_username: str = "",
     declared_plugins: Optional[dict] = None,
     declared_metrics: Optional[list] = None,
-) -> None:
+    *,
+    declared_library_skills: Optional[list] = None,
+    library_skills_assigned_by_agent: Optional[str] = None,
+    current_user=None,
+    request: Optional[Request] = None,
+    defer_library_skill_delivery: bool = False,
+) -> bool:
     """Materialize the S4 persistent-state allowlist (#383), the declared
     data_paths (#1169), the declared `plugins:` (#1704) and the declared
     `schedules:` (trinity-enterprise#89) into the agent, reconcile the declared
     `metrics:` into the registry (ent#477), then opt non-source-mode GitHub
-    agents into the auto-sync heartbeat (#389). All are non-fatal."""
+    agents into the auto-sync heartbeat (#389). All are non-fatal.
+
+    #4890: with `defer_library_skill_delivery`, assigned library skills are
+    not delivered from here; the return value is True when a delivery is owed,
+    and the caller starts it (`_spawn_library_skill_delivery`) once the
+    instructions given at creation are in CLAUDE.md."""
+    library_skill_delivery_owed = False
     # S4 (#383): Materialize persistent-state allowlist into the agent.
     # Runtime sync/reset paths read `.trinity/persistent-state.yaml`;
     # template.yaml is only read at creation (10-min cache), so this
@@ -3202,6 +3705,31 @@ async def _materialize_agent_files(
         except Exception as e:
             logger.warning(
                 f"[#1704] Failed to materialize plugins.yaml for "
+                f"{config.name}: {e}"
+            )
+
+    # §21.3.4: assign the template's declared `library_skills:` as the owner,
+    # reconcile the agent's skill gates as the creating principal
+    # (`current_user`, with `request` for the audit row; both optional), then
+    # deliver them once the agent is ready. `declared_library_skills` has
+    # already passed the §21.3.1 fence (`_permitted_library_skills`). Ghost-
+    # skipped (an ephemeral agent never persists an assignment), and non-fatal
+    # inside the rollback fence: a raise must never cost a successful creation.
+    if declared_library_skills and not config.ephemeral:
+        try:
+            assigned = await _assign_declared_library_skills(
+                config.name, declared_library_skills, owner_username,
+                library_skills_assigned_by_agent,
+                current_user=current_user, request=request,
+            )
+            if assigned:
+                if defer_library_skill_delivery:
+                    library_skill_delivery_owed = True
+                else:
+                    _spawn_library_skill_delivery(config.name)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(
+                f"[§21.3.4] Failed to assign template library skills to "
                 f"{config.name}: {e}"
             )
 
@@ -3299,6 +3827,7 @@ async def _materialize_agent_files(
         config, github_repo_for_agent, github_pat_for_agent, fork_upstream_repo
     ):
         git_service.spawn_gitignore_merge_after_clone(config.name)
+    return library_skill_delivery_owed
 
 
 def _rollback_failed_creation(handles: _RollbackHandles) -> None:
@@ -3765,41 +4294,34 @@ def agent_name_is_taken(name: str) -> bool:
     )
 
 
-def _check_name_availability(config: AgentConfig) -> None:
+def _check_name_availability(config: AgentConfig, current_user: User):
     """Refuse a name already taken (#834 existence guard, incl. soft-deleted) or
     whose data volumes another agent still owns after a rename (#1664). Both
-    raise 409 before any side effect."""
-    # #834: the name-reservation check must also catch soft-deleted agents.
-    # `get_agent_owner` filters them out (user-facing 404 transparency), so
-    # we use the unfiltered `is_agent_name_reserved` here. Without this the
-    # create flow walks past the existence guard, the container ends up
-    # created, and the agent_ownership INSERT hits a UNIQUE constraint
-    # IntegrityError leaving the system half-built.
-    if agent_name_is_taken(config.name):
-        raise HTTPException(status_code=409, detail="Agent already exists")
+    raise 409 before any side effect, with a sentence that says why and what
+    to do (#4889 ruling 2).
 
-    # #1664: the name being free does NOT mean its volumes are. Rename frees the
-    # NAME while the agent keeps its volumes under the old base (Docker can
-    # rename neither a volume nor its label), so `agent-{name}-workspace` can
-    # still be a live agent's `/home/developer`. The volume block below is
-    # get-then-create — an existing volume is REUSED, not rejected — so without
-    # this gate a new agent created under a freed name silently boots on the
-    # renamed agent's home volume: its `.env`, its `.credentials.enc`, its
-    # workspace, with both containers writing the same disk. The owners need not
-    # be the same person, which makes it a cross-tenant credential disclosure,
-    # not just corruption. Refuse instead: the volumes are somebody's live data
-    # until their owning row is purged.
-    # Ghosts are exempt: they are volume-less by construction (the volume block
-    # below is `if not config.ephemeral`), so there is nothing to collide with —
-    # and this would put a DB read on the burst-spawn path for no reason.
-    if not config.ephemeral and db.is_volume_base_reserved(config.name):
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                "Agent name unavailable: its data volumes still belong to "
-                "another agent (it was renamed). Pick a different name."
-            ),
-        )
+    #4889 ruling 1: a name held by a soft-deleted agent this caller may manage
+    (its owner, or an admin) is NOT refused — the returned claim is
+    `reusable`, and the create path moves that agent to an archive name
+    (`name_claims.free_deleted_name`) once its own pre-gates have passed.
+
+    The answer comes from `name_claims.classify_name`, the one predicate the
+    deploy/apply previews read too, so a dry run cannot say `valid` where this
+    refuses (ruling 3). It still covers every source the old check did: a live
+    or soft-deleted ownership row (#834 — without it the INSERT hits the UNIQUE
+    constraint after the container exists), another row's pinned volume base
+    (#1664 — a new agent would boot on the renamed agent's home volume, a
+    cross-tenant credential disclosure), and a container with no row.
+    """
+    from . import name_claims
+
+    # Ghosts are volume-less and server-suffixed: no volume-base read on the
+    # burst-spawn path, and never a reuse (a ghost name is never a person's).
+    claim = name_claims.classify_name(
+        config.name, current_user, ephemeral=bool(config.ephemeral))
+    if claim.refused:
+        raise claim.http_error()
+    return claim
 
 
 def _enforce_role_quota(config: AgentConfig, current_user: User) -> None:
@@ -3885,11 +4407,15 @@ async def create_agent_internal(
     ws_manager=None,
     adopt_existing_workspace: bool = False,
     allow_unforked_pull_only: bool = False,
+    memory_ceiling: Optional[str] = None,
 ) -> AgentStatus:
     """
     Internal function to create an agent.
 
     Used by both the API endpoint and system deployment.
+
+    `memory_ceiling` (trinity-enterprise#1416) caps the memory limit the
+    template declares; it never raises one. Only the first-run seeders pass it.
 
     `request` is optional: the HTTP request object is not dereferenced anywhere
     in this function, so boot-time / background callers with no live request
@@ -3926,6 +4452,10 @@ async def create_agent_internal(
     if not config.name:
         raise HTTPException(status_code=400, detail="Invalid agent name - must contain at least one alphanumeric character")
 
+    # #4890: instructions given at creation reach CLAUDE.md or the call is
+    # refused here, before any side effect — never a success that drops them.
+    _check_custom_instructions(config)
+
     # trinity-enterprise#591: the template-source bound — the choke point every
     # creation path shares (fork, copy, clone, system-deploy members). Before the
     # ghost pre-gates, which spend a per-parent spawn-rate token.
@@ -3937,14 +4467,18 @@ async def create_agent_internal(
     ephemeral_expires_at = _apply_ephemeral_pregates(config, current_user)
 
     # #834 existence guard + #1664 volume-base guard (both 409, pre-side-effect).
-    _check_name_availability(config)
+    name_claim = _check_name_availability(config, current_user)
+    reuse_deleted_name = bool(name_claim is not None and name_claim.reusable)
 
     # #1667: the gate above covers a volume some ROW still claims (the rename
     # case). This covers the volume NOTHING claims — refuse a leftover workspace
     # volume unless the caller (deploy-local #950) explicitly declares an adopt.
     # Raised HERE, before the docker try-block, so the 409 isn't flattened to a
     # generic 500 (nothing is built yet, so nothing to roll back).
-    await _guard_leftover_workspace_volume(config, adopt_existing_workspace)
+    # #4889: a reusable deleted name still has the deleted agent's volumes, so
+    # its guard runs after they are moved to the archive (below).
+    if not reuse_deleted_name:
+        await _guard_leftover_workspace_volume(config, adopt_existing_workspace)
 
     # #1560: reaching here means the name is free — but `is_agent_name_reserved`
     # only stops matching once the retention purge hard-deletes the row, and the
@@ -3959,12 +4493,29 @@ async def create_agent_internal(
     # `clear_agent_breakers`: that also runs on every start.
     from services import agent_skills_listing
     agent_skills_listing.forget(config.name)
+    # trinity-enterprise#165: and the guardrail-event reporter record, for the
+    # same two reasons (a teardown whose fail-open Redis clear failed, or an
+    # ingest in flight during the delete writing it back). Its
+    # `first_report_at` would otherwise date the new agent's coverage before
+    # the agent existed: history it never reported would read as covered.
+    from services import guardrail_event_service
+    guardrail_event_service.clear_reporter(config.name)
 
     # QUOTA-001: per-role durable-agent quota (429; ephemeral agents bypass it).
     _enforce_role_quota(config, current_user)
 
     # SEC-172: Validate base image against allowlist before any Docker operations
     validate_base_image(config.base_image)
+
+    # #4889 ruling 1: the name belongs to a soft-deleted agent this caller may
+    # manage. Every cheap pre-gate has passed, so move that agent (record,
+    # history and data volumes) to an archive name now; the new agent then
+    # inherits nothing of it. Raises (409/503, nothing lost) when it cannot.
+    if reuse_deleted_name:
+        from . import name_claims
+        await name_claims.free_deleted_name(name_claim, current_user)
+        await _guard_leftover_workspace_volume(config, adopt_existing_workspace)
+    await _guard_leftover_side_volumes(config)
 
     # Resolve template (github incl. fork-to-own, or local). The whole github
     # phase — including the real fork-to-own GitHub write and its structured
@@ -3975,18 +4526,9 @@ async def create_agent_internal(
     # #1187: runtime is final here (request value, possibly overridden by the
     # template). Reject an unknown one now (clear 400) instead of letting the
     # agent container crash-loop on boot when get_runtime() can't resolve it.
-    validate_runtime(config.runtime)
-
-    # #1187: normalize the stored runtime to lowercase so the AGENT_RUNTIME env
-    # var and the `trinity.agent-runtime` label agree with the exact-case checks
-    # downstream — startup.sh's `[ "${AGENT_RUNTIME}" = "codex" ]` Codex setup
-    # block and the Gemini key-injection branch below (`config.runtime ==
-    # 'gemini-cli'`). validate_runtime() accepts mixed case (it lowercases only
-    # for the membership test) but does not normalize the stored value, so a
-    # template `runtime: Codex` would pass validation yet silently skip Codex's
-    # startup setup (AGENTS.md mirror / CODEX_HOME) or Gemini's credential inject.
-    if config.runtime:
-        config.runtime = config.runtime.lower()
+    # The `github:` branches already checked a template's declaration before
+    # reserving anything; this covers `local:` and a request with no template.
+    _check_runtime(config)
 
     # #2215: the SSH-port allocation moved INTO the docker try-block below (just
     # before the container run) — see the comment there. `config.port` is
@@ -3998,6 +4540,9 @@ async def create_agent_internal(
     # The agent starts without credentials and they are added via Quick Inject
     # or imported from .credentials.enc files.
 
+    if memory_ceiling:
+        _apply_memory_ceiling(config, memory_ceiling)
+
     (
         config_path,
         credentials_path,
@@ -4008,6 +4553,41 @@ async def create_agent_internal(
     # Phase: Agent-to-Agent Collaboration — mint the agent-scoped MCP key
     # (a rollback handle, rolled back in the except below).
     agent_mcp_key, trinity_mcp_url = _mint_agent_mcp_key(config, current_user)
+
+    # trinity-enterprise#1278: a covered repo takes the broker flag only where
+    # the platform PAT would have been baked. Unknown coverage bakes the PAT;
+    # the next start's drift check converts the container. The container
+    # authenticates its token fetch with the agent key, so no key means no
+    # broker.
+    tr.git_token_broker = github_token_provider.wants_broker(
+        coverage=(
+            await github_token_provider.coverage(tr.github_repo_for_agent)
+            if tr.github_repo_for_agent and tr.github_pat_tier == "global" and agent_mcp_key
+            else False
+        ),
+        carried_flag=False,
+        would_bake_pat=bool(tr.github_pat_for_agent),
+        has_own_pat=False,
+    )
+    # trinity-enterprise#1512: the run limits this agent is created with — the
+    # caller's (a manifest member's) over the template's, field by field —
+    # written only for a caller the guardrails route would let set them.
+    _declared_limits = run_limits_policy.merge_declared(tr.declared_run_limits, config.run_limits)
+    if _declared_limits and not _run_limits_admitted(current_user):
+        logger.warning(
+            "run_limits_held_back: %s is created with the default run limits; the "
+            "declared ones need the guardrails route's gate (a person, or an agent "
+            "holding agents.manage)", config.name)
+        _declared_limits = {}
+    # Operator ruling 2026-12-05: a declared turn limit below the platform
+    # default is raised to it (never refused: a refused build blocks the
+    # client), and the create answer says so. Every create — a template, a
+    # manifest member, a caller's body — passes this one funnel.
+    _limits_raised = run_limits_policy.raised(_declared_limits)
+    if _limits_raised:
+        logger.info("run_limit_raised_to_default: %s — %s", config.name,
+                    run_limits_policy.raised_listing(_limits_raised))
+    config.run_limits = run_limits_policy.floored(_declared_limits) or None
 
     env_vars, auto_assigned_subscription_id = _build_env_vars(
         config, agent_mcp_key, trinity_mcp_url, tr
@@ -4134,6 +4714,7 @@ async def create_agent_internal(
             # Set after the broadcast on purpose: /ws is unfiltered (#918) and the
             # reason names the repo, so it rides the create response only.
             agent_status.git_mode = tr.git_mode_decision
+            agent_status.run_limits_raised = _limits_raised or None  # ent#1512
             _register_agent(
                 config,
                 current_user,
@@ -4142,23 +4723,34 @@ async def create_agent_internal(
                 auto_assigned_subscription_id,
                 declared_model=tr.declared_model,
             )
+            if config.run_limits:
+                await asyncio.to_thread(_store_declared_run_limits, config.name, config.run_limits)
+            # Nothing is assigned to an ephemeral agent, so the fence is not
+            # run for one: it would leave a capability audit row for a
+            # capability that was neither used nor refused.
+            permitted_library_skills = [] if config.ephemeral else (
+                await _permitted_library_skills(
+                    request, current_user, tr.declared_library_skills, config.name,
+                )
+            )
             # ent#1173 (AC-2): install a GitHub template's bundled avatar bytes
             # (fetched during _resolve_template). Best-effort — the agent is
             # already registered and fully functional without an avatar.
             if tr.bundled_avatar_bytes and not config.ephemeral:
                 try:
-                    _install_bundled_avatar_bytes(config.name, tr.bundled_avatar_bytes)
+                    _gh_installed = _install_bundled_avatar_bytes(config.name, tr.bundled_avatar_bytes)
                 except Exception as _e:
+                    _gh_installed = False
                     logger.warning(f"[AVATAR-003] Failed to install GitHub avatar for {config.name}: {_e}")
-                else:
+                if _gh_installed:
                     # #4570: the file alone is invisible — `avatar_url` is built
                     # only from a row with a non-empty identity prompt and a
-                    # timestamp. Stamp it as a DEFAULT avatar, like the `local:`
-                    # path, so Generate Default Avatars may still replace it.
+                    # timestamp. Stamp it as KEPT, like the `local:` path
+                    # (#4750), so Generate Default Avatars leaves it alone.
                     # Only after a successful install: a URL to a file that was
                     # never written breaks the image instead of showing initials.
                     _stamp_bundled_avatar(config.name, tr.bundled_avatar_prompt)
-            await _materialize_agent_files(
+            library_skill_delivery_owed = await _materialize_agent_files(
                 config,
                 tr.template_data,
                 tr.github_repo_for_agent,
@@ -4168,8 +4760,14 @@ async def create_agent_internal(
                 current_user.username,
                 tr.declared_plugins,
                 tr.declared_metrics,
+                declared_library_skills=permitted_library_skills,
+                library_skills_assigned_by_agent=_library_skills_attribution(current_user),
+                current_user=current_user,
+                request=request,
+                # #4890: the library-skills delivery rewrites CLAUDE.md, so on
+                # a create that carries instructions it starts after them.
+                defer_library_skill_delivery=bool(config.custom_instructions),
             )
-            return agent_status
         except Exception as e:
             _rollback_failed_creation(handles)
             # ent#313: and the container + its name-keyed Redis state, which the
@@ -4182,6 +4780,23 @@ async def create_agent_internal(
             _cleanup_copy_artifacts(handles)
             logger.error(f"Failed to create agent {config.name}: {e}")
             raise HTTPException(status_code=500, detail="Failed to create agent. Please try again.")
+        # #4890: after the rollback fence on purpose. The agent exists whatever
+        # happens here, and the answer says plainly whether the instructions
+        # reached CLAUDE.md. The delivery never raises.
+        if config.custom_instructions:
+            verdict = await custom_instructions.deliver_custom_instructions(
+                config.name, config.custom_instructions
+            )
+            # Only this answer carries the verdict: AgentStatus itself has no
+            # such key, so every other payload keeps its shape.
+            agent_status = AgentCreateStatus(
+                **agent_status.model_dump(), custom_instructions_delivery=verdict
+            )
+        # The skill delivery starts only once the instructions are in
+        # CLAUDE.md (validation z9dvuNP3tut); both writes also compare.
+        if library_skill_delivery_owed:
+            _spawn_library_skill_delivery(config.name)
+        return agent_status
     else:
         _release_ephemeral_on_no_docker(handles)
         raise HTTPException(

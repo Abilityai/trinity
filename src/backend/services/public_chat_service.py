@@ -19,13 +19,17 @@ routes — one definition, not a copy.
 """
 import asyncio
 import logging
+import re
 import secrets
 from types import SimpleNamespace
+from typing import Optional
 
 from database import db
 # PublicChatRequest stays router-side (it types the route body);
 # the response model is shared through the same home the router uses.
 from database import PublicChatResponse
+# Through the facade: the class the facade's own db module raises.
+from database import SessionIdentifierInUseError
 from services.docker_service import get_agent_container
 from services import memory_service
 from services.platform_prompt_service import (
@@ -60,9 +64,11 @@ PUBLIC_TURN_REFUSED_MESSAGE = (
     "Please contact its owner."
 )
 # The agent server's refusal sentences (agent_server/services/turn_scope.py
-# REFUSED / REFUSED_VISITOR). A push terminal stores only this text, so the
-# async status read recognises it; a parity test pins both.
-_TURN_REFUSED_MARKERS = ("cannot limit what such a turn may do", "has not allowed those to run on")
+# REFUSED / REFUSED_VISITOR, and managed_hooks.py's for a Claude agent whose
+# guardrails are not running, trinity-enterprise#1176). A push terminal stores
+# only this text, so the async status read recognises it; a parity test pins them.
+_TURN_REFUSED_MARKERS = ("cannot limit what such a turn may do", "has not allowed those to run on",
+                         "guardrails are not running")
 
 
 def is_turn_refused(error_code, error_text) -> bool:
@@ -135,6 +141,25 @@ def agent_requires_email(agent_name: str) -> bool:
 def agent_allows_open_access(agent_name: str) -> bool:
     """Agent-level open-access flag: any verified email may chat without approval."""
     return bool(db.get_access_policy(agent_name).get("open_access"))
+
+
+# An anonymous session id: the alphabet `secrets.token_urlsafe` mints from, up to
+# 128 characters. The public chat page only sends back an id the server minted.
+_ANONYMOUS_SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+
+
+def anonymous_session_identifier(session_id: Optional[str]) -> Optional[str]:
+    """The session id an anonymous caller may address, or None.
+
+    A string of any other shape (an address, a channel key, an over-long value)
+    names no anonymous session, whether or not a session of another kind is
+    stored under it: history is empty, clear removes nothing, and chat starts a
+    session under a server-minted id. Fails closed: an id that is not accepted
+    is never looked up.
+    """
+    if session_id and _ANONYMOUS_SESSION_ID.fullmatch(session_id):
+        return session_id
+    return None
 
 
 async def _execute_public_chat_background(
@@ -274,11 +299,11 @@ async def run_public_chat(link: dict, chat_request, client_ip: str):
                 detail="Your access request is pending approval. You'll be notified once the agent owner responds."
             )
     else:
-        # Anonymous: use provided session_id or generate new one
-        if chat_request.session_id:
-            session_identifier = chat_request.session_id
-        else:
-            session_identifier = secrets.token_urlsafe(16)
+        # Anonymous: continue the session the caller names, or start one under
+        # a server-minted id (also when what was sent is not a session id).
+        session_identifier = (
+            anonymous_session_identifier(chat_request.session_id) or secrets.token_urlsafe(16)
+        )
         identifier_type = "anonymous"
 
     # Rate limiting by IP (primary) — pentest 3.2.4: uses real TCP peer, not spoofable header
@@ -305,6 +330,26 @@ async def run_public_chat(link: dict, chat_request, client_ip: str):
             detail="Agent is not available. Please try again later."
         )
 
+    # Get or create the chat session, by identifier AND kind. Before the upload
+    # step: the upload folder is named after the session row.
+    for second_try in (False, True):
+        try:
+            chat_session = db.get_or_create_public_chat_session(
+                link_id=link["id"],
+                session_identifier=session_identifier,
+                identifier_type=identifier_type,
+                # A verified address takes its key: an anonymous session stored
+                # under it is retired, never continued.
+                reclaim_identifier=identifier_type == "email",
+            )
+            break
+        except SessionIdentifierInUseError:
+            if identifier_type != "anonymous" or second_try:
+                raise
+            # The id names a session of another kind: start one under a fresh
+            # id, which the answer carries (as it does for a first message).
+            session_identifier = secrets.token_urlsafe(16)
+
     # (#364) File upload processing for public chat.
     # Rate-limited by existing IP check above. Files must be processed
     # synchronously before the async/sync fork so bytes are in the container.
@@ -326,7 +371,9 @@ async def run_public_chat(link: dict, chat_request, client_ip: str):
             raw_files=raw_files,
             agent_name=agent_name,
             container=container,
-            session_id=session_identifier,
+            # The session row's id, not the identifier: two identifiers can
+            # sanitise to one folder name.
+            session_id=chat_session.id,
             uploader=uploader,
             source="public",
             max_files=WEB_MAX_FILES,
@@ -340,13 +387,6 @@ async def run_public_chat(link: dict, chat_request, client_ip: str):
                 detail="File upload failed: could not write to agent workspace."
             )
         _pub_file_descs = file_descs
-
-    # Get or create chat session
-    chat_session = db.get_or_create_public_chat_session(
-        link_id=link["id"],
-        session_identifier=session_identifier,
-        identifier_type=identifier_type
-    )
 
     # Build context from prior history before storing the new user message.
     # Must happen first — storing the user message then reading it back would

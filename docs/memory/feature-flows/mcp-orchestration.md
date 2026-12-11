@@ -196,7 +196,7 @@ async def get_current_user(request: Request, token: str = Depends(oauth2_scheme)
         if username is None:
             raise credentials_exception
         # ... return User object
-    except JWTError:
+    except PyJWTError:
         # JWT failed, try MCP API key
         pass
 
@@ -387,6 +387,7 @@ console.log(`Registered ${totalTools} tools`);
 | `get_agent_logs` | 297-326 | `{agent_name, lines?}` | `GET /api/agents/{name}/logs` |
 | `fan_out` | 390-590 | `{agent_name, tasks[], timeout_seconds?, max_concurrency?, model?, system_prompt?, allowed_tools?}` | `POST /api/agents/{name}/fan-out` |
 | `get_fan_out_result` | `tools/executions.ts` | `{agent_name, fan_out_id}` | `GET /api/agents/{name}/fan-out/{fan_out_id}` (#2670) |
+| `cancel_execution` | `tools/executions.ts` | `{agent_name, execution_id}` | `POST /api/agents/{name}/executions/{id}/terminate`, then `GET …/executions/{id}` read-back (trinity-enterprise#1480) |
 
 > **Chain-depth refusal (#2806)**: when the backend refuses an agent-to-agent hop with 403 `inter_agent_depth_exceeded`, `client.chat` / `task` / `fanOut` return a typed `DepthRefusal` (`parseDepthRefusal`) instead of throwing, and `chat_with_agent` (sequential, parallel, pull-routed) and `fan_out` return `{status: "inter_agent_depth_exceeded", agent, depth, max_depth, retryable: false, message}`. Any other 403 still throws `API error (403)`. Since #2973 `run_agent_loop`, `trigger_agent_schedule` and `emit_event` render the same refusal through `client.ts::depthRefusalFromError`. Tests: `src/mcp-server/src/chat-depth.test.ts`, `src/mcp-server/src/tools/depth-refusal.test.ts`.
 
@@ -989,7 +990,8 @@ async def validate_mcp_api_key_http_endpoint(request: Request):
         "user_email": result.get("user_email"),
         "key_name": result.get("key_name"),
         "agent_name": result.get("agent_name"),  # For agent-to-agent
-        "scope": result.get("scope", "user")  # 'user' or 'agent'
+        "scope": result.get("scope", "user"),  # 'user' or 'agent'
+        "user_role": result.get("user_role", "user"),  # The key OWNER's role, on every scope (#4654)
     }
 ```
 

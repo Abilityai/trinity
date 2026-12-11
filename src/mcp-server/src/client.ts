@@ -21,6 +21,10 @@ import type {
   ScheduleUpdate,
   ScheduleExecution,
   ScheduleToggleResult,
+  AgentAutonomyStatus,
+  AgentRunLimits,
+  AgentRunLimitsUpdate,
+  AgentRunLimitsSetResult,
   ScheduleTriggerResult,
   ActivityTimelineResponse,
   OperatorQueueAskReadback,
@@ -100,6 +104,11 @@ export class ApiError extends Error {
    * breaks the day the message format changes, so it is kept as a field.
    */
   readonly body: string;
+  /**
+   * #4892: the run a refusal points at — the schedule trigger's
+   * `already_running` 409 names the run in flight in `X-Execution-Id`.
+   */
+  readonly executionId?: string;
 
   constructor(status: number, body: string, headers?: Headers) {
     super(`API error (${status}): ${body}`);
@@ -108,6 +117,7 @@ export class ApiError extends Error {
     this.body = body;
     this.conflictType = headers?.get("X-Conflict-Type") ?? undefined;
     this.conflictClass = headers?.get("X-Conflict-Class") ?? undefined;
+    this.executionId = headers?.get("X-Execution-Id") || undefined;
   }
 }
 
@@ -1164,6 +1174,23 @@ export class TrinityClient {
   }
 
   /**
+   * Agents a delete put aside and the instance still holds, newest first, each with its purge date
+   * (admin route, #834; trinity-enterprise#1486).
+   */
+  async listDeletedAgents(): Promise<
+    Array<{ agent_name: string; owner_id: number | null; created_at: string | null; deleted_at: string; purge_eta: string | null }>
+  > {
+    return this.request("GET", "/api/admin/soft-deleted/agents");
+  }
+
+  /**
+   * Bring back a deleted agent the instance still holds (admin route, #834). The container is rebuilt by start.
+   */
+  async recoverAgent(name: string): Promise<{ message: string; agent_name: string }> {
+    return this.request("POST", `/api/admin/soft-deleted/agents/${encodeURIComponent(name)}/recover`);
+  }
+
+  /**
    * Start a stopped agent
    */
   async startAgent(name: string): Promise<StartAgentResult> {
@@ -1193,6 +1220,7 @@ export class TrinityClient {
     message: string;
     old_name: string;
     new_name: string;
+    status: string;
     was_running: boolean;
     note?: string;
   }> {
@@ -1200,6 +1228,7 @@ export class TrinityClient {
       message: string;
       old_name: string;
       new_name: string;
+      status: string;
       was_running: boolean;
       note?: string;
     }>("PUT", `/api/agents/${encodeURIComponent(name)}/rename`, {
@@ -1355,7 +1384,9 @@ export class TrinityClient {
     idempotencyKey?: string,
     turn?: string,
     /** ent#1105: the project to attribute the execution to; sent only when set. */
-    projectId?: string
+    projectId?: string,
+    /** #4538: `wake: false` declines the caller's wake for this run; sent only then. */
+    options?: { wake?: boolean }
   ): Promise<
     | Replayable<ChatResponse>
     | { error: string; queue_status: "busy" | "queue_full"; retry_after: number; agent: string; details?: Record<string, unknown> }
@@ -1427,7 +1458,14 @@ export class TrinityClient {
       response = await turnFetch(`${this.baseUrl}/api/agents/${encodeURIComponent(name)}/chat`, {
         method: "POST",
         headers,
-        body: JSON.stringify(projectId ? { message, project_id: projectId } : { message }),
+        body: JSON.stringify({
+          message,
+          ...(projectId ? { project_id: projectId } : {}),
+          // #4538: how long this server holds the call open. A run that ends
+          // inside it was answered inline, so the backend wakes nobody for it.
+          caller_wait_ms: timeoutMs,
+          ...(options?.wake === false ? { wake: false } : {}),
+        }),
         signal: controller.signal,
       });
     } catch (err) {
@@ -1661,6 +1699,8 @@ export class TrinityClient {
       parent_execution_id?: string;
       // ent#1105: the project to attribute the execution to; sent only when set.
       project_id?: string;
+      // #4538: `false` declines the caller's wake for this run; sent only then.
+      wake?: boolean;
     },
     sourceAgent?: string,
     mcpKeyInfo?: { keyId?: string; keyName?: string },
@@ -1728,6 +1768,7 @@ export class TrinityClient {
       chat_session_id: options?.chat_session_id,
       parent_execution_id: options?.parent_execution_id,   // ent#224
       ...(options?.project_id ? { project_id: options.project_id } : {}),  // ent#1105
+      ...(options?.wake === false ? { wake: false } : {}),  // #4538
     };
 
     // #2661: sync mode is bounded by the MCP-server ceiling, not the platform
@@ -1760,7 +1801,9 @@ export class TrinityClient {
       response = await turnFetch(`${this.baseUrl}/api/agents/${encodeURIComponent(name)}/task`, {
         method: "POST",
         headers,
-        body: JSON.stringify(body),
+        // #4538: a sync call says how long this server waits for the reply (an
+        // async one is answered with a receipt and declares no wait).
+        body: JSON.stringify(options?.async_mode ? body : { ...body, caller_wait_ms: timeoutMs }),
         signal: controller.signal,
       });
     } catch (err) {
@@ -2344,6 +2387,44 @@ export class TrinityClient {
     );
   }
 
+  /** An agent's autonomy switch and its schedule counts (#4902). */
+  async getAgentAutonomy(agentName: string): Promise<AgentAutonomyStatus> {
+    return this.request<AgentAutonomyStatus>(
+      "GET",
+      `/api/agents/${encodeURIComponent(agentName)}/autonomy`
+    );
+  }
+
+  /** An agent's run limits: the `run_limits` block of GET /guardrails (trinity-enterprise#1512). */
+  async getAgentRunLimits(agentName: string): Promise<{ agent_name: string } & AgentRunLimits> {
+    const res = await this.request<{ agent_name: string; run_limits: AgentRunLimits }>(
+      "GET",
+      `/api/agents/${encodeURIComponent(agentName)}/guardrails`
+    );
+    return { agent_name: res.agent_name ?? agentName, ...res.run_limits };
+  }
+
+  /**
+   * Set an agent's run limits alone (trinity-enterprise#1512): PUT /run-limits
+   * keeps every other guardrail, where PUT /guardrails would replace them.
+   */
+  async setAgentRunLimits(agentName: string, limits: AgentRunLimitsUpdate): Promise<AgentRunLimitsSetResult> {
+    return this.request<AgentRunLimitsSetResult>(
+      "PUT",
+      `/api/agents/${encodeURIComponent(agentName)}/run-limits`,
+      limits
+    );
+  }
+
+  /** Turn an agent's autonomy on or off (#4902). Backend: require_person + owner or admin. */
+  async setAgentAutonomy(agentName: string, enabled: boolean): Promise<AgentAutonomyStatus> {
+    return this.request<AgentAutonomyStatus>(
+      "PUT",
+      `/api/agents/${encodeURIComponent(agentName)}/autonomy`,
+      { enabled }
+    );
+  }
+
   /**
    * Disable a schedule
    */
@@ -2466,6 +2547,20 @@ export class TrinityClient {
     return this.request<ScheduleExecution>(
       "GET",
       `/api/agents/${encodeURIComponent(agentName)}/executions/${encodeURIComponent(executionId)}`
+    );
+  }
+
+  /**
+   * End one execution on an agent (trinity-enterprise#1480): a running turn is
+   * terminated, a queued or parked one withdrawn; the agent keeps running.
+   */
+  async terminateExecution(
+    agentName: string,
+    executionId: string
+  ): Promise<{ status?: string; execution_id?: string; [k: string]: unknown }> {
+    return this.request(
+      "POST",
+      `/api/agents/${encodeURIComponent(agentName)}/executions/${encodeURIComponent(executionId)}/terminate`
     );
   }
 
@@ -4404,10 +4499,13 @@ export class TrinityClient {
     return this.projectRequest("GET", this.projectPath(projectId), turn);
   }
 
-  async listProjectTasks(projectId: string, status = "open", turn?: string, view?: string): Promise<Array<Record<string, unknown>>> {
+  async listProjectTasks(projectId: string, status = "open", turn?: string, view?: string,
+                         milestone?: string): Promise<Array<Record<string, unknown>>> {
     const viewQuery = view ? `&view=${encodeURIComponent(view)}` : "";
+    // trinity-enterprise#1233: one milestone's tasks (`none`: under no milestone); sent only when set.
+    const milestoneQuery = milestone ? `&milestone=${encodeURIComponent(milestone)}` : "";
     const res = await this.projectRequest<{ tasks: Array<Record<string, unknown>> }>(
-      "GET", this.projectPath(projectId, `/tasks?status=${encodeURIComponent(status)}${viewQuery}`), turn);
+      "GET", this.projectPath(projectId, `/tasks?status=${encodeURIComponent(status)}${viewQuery}${milestoneQuery}`), turn);
     return res.tasks;
   }
 
@@ -4523,6 +4621,11 @@ export class TrinityClient {
   /** trinity-enterprise#980: the steward proposes people and owners; the creator approves once. */
   async proposeProjectChanges(projectId: string, body: Record<string, unknown>, turn?: string): Promise<Record<string, unknown>> {
     return this.projectRequest("POST", this.projectPath(projectId, "/proposals"), turn, body);
+  }
+
+  /** trinity-enterprise#1234: the steward's kickoff plan, for a person to approve once. */
+  async proposeProjectPlan(projectId: string, body: Record<string, unknown>, turn?: string): Promise<Record<string, unknown>> {
+    return this.projectRequest("POST", this.projectPath(projectId, "/plan-proposals"), turn, body);
   }
 
   // --- Role assignments (trinity-enterprise#500) ----------------------------

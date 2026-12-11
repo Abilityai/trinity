@@ -7,7 +7,7 @@ Deterministic safety enforcement inside the agent's container. Catches destructi
 - **Baseline** -- Platform-wide safety rules baked into the agent base image. All agents inherit these rules.
 - **Hooks** -- Claude Code `PreToolUse` and `PostToolUse` hooks that intercept tool calls before and after execution.
 - **Per-Agent Overrides** -- Optional configuration that tightens (never loosens) the baseline for specific agents.
-- **Fail-Closed** -- If a hook encounters an error, the tool call is blocked by default.
+- **Fail-Closed** -- If a hook encounters an error, the tool call is blocked by default. The output scanner runs after the tool, so it cannot block; on an error it withholds the output instead.
 
 ## How It Works
 
@@ -34,7 +34,7 @@ The `PreToolUse` hook on `Bash` matches commands against a deny-list of dangerou
 
 When a command is blocked, the agent sees a clear denial message with the reason. The event is logged to `/logs/guardrails.jsonl`.
 
-On an agent with [gated skills](../guides/keeping-agents-in-bounds.md), the deny-list also refuses starting a coding-agent CLI: `claude`, `codex` or `gemini` as a command, for example `claude -p "hello"` or `cd repo && codex exec "fix it"`. Naming one is fine (`ls .claude`, `grep claude notes.md`, `which codex`), and so is a command that starts no session: `--version`, `--help`, `mcp`, and `plugin` on `claude` and `codex`. Adding `-p` or `--print` to `mcp` or `plugin` starts a session, so that is refused. The rule applies to the whole agent while it has at least one gate, from the moment the gate is saved, and per-agent overrides cannot remove it. An agent with no gates is not affected. Any skill on a gated agent that runs `claude -p` for a sub-step stops working, not only the gated one; rewrite that step as described in the [Recommended Trinity Prompt](recommended-fleet-prompt.md#what-the-trinity-prompt-is).
+On an agent with [gated skills](../guides/keeping-agents-in-bounds.md), the deny-list also refuses starting a coding-agent CLI: `claude`, `codex`, `gemini` or `opencode` as a command, for example `claude -p "hello"` or `cd repo && codex exec "fix it"`. Naming one is fine (`ls .claude`, `grep claude notes.md`, `which codex`), and so is a command that starts no session: `--version`, `--help`, `mcp`, and `plugin` on `claude` and `codex`. Adding `-p` or `--print` to `mcp` or `plugin` starts a session, so that is refused. The rule applies to the whole agent while it has at least one gate, from the moment the gate is saved, and per-agent overrides cannot remove it. An agent with no gates is not affected. Any skill on a gated agent that runs `claude -p` for a sub-step stops working, not only the gated one; rewrite that step as described in the [Recommended Trinity Prompt](recommended-fleet-prompt.md#what-the-trinity-prompt-is).
 
 ### 2. Credential File Protection
 
@@ -52,26 +52,47 @@ The `PreToolUse` hook on `Edit`, `Write`, `MultiEdit`, and `NotebookEdit` blocks
 - `/opt/trinity/*` -- Platform guardrail hook scripts
 - `/etc/claude-code/*` -- The managed settings that register the hooks
 
-### 3. Credential Leak Detection
+### 3. Credential Hiding in Tool Output
 
-The `PostToolUse` hook on `Bash` scans command output for leaked credentials:
+When a `Bash` command prints something that looks like a credential, the agent's model sees a placeholder instead of the value. The same applies to a file it reads (`Read`), a search (`Grep`), a fetched web page (`WebFetch`), and a tool from an MCP server the owner added. A credential in that output could otherwise reach the people the agent talks to, a file it commits or a tool it calls next.
 
-| Pattern | Example |
-|---------|---------|
-| Anthropic API keys and OAuth tokens | `sk-ant-...`, `sk-ant-oat01-...` |
-| OpenAI API keys | `sk-proj-...` |
-| GitHub PATs | `ghp_...`, `github_pat_...` |
-| AWS access keys | `AKIA...` |
-| Slack tokens | `xoxb-...`, `xoxp-...` |
-| Google API keys | `AIza...` |
+| Shape | Example | The model sees |
+|-------|---------|----------------|
+| Anthropic, OpenAI and other `sk-` keys | `sk-ant-...`, `sk-proj-...`, `sk-svcacct-...` | `[REDACTED:sk]` |
+| GitHub tokens | `ghp_...`, `github_pat_...`, `gho_...`, `ghs_...`, `ghr_...` | `[REDACTED:github]` |
+| Slack tokens (20+ characters after the prefix) | `xoxb-...`, `xoxp-...`, `xoxa-...` | `[REDACTED:slack]` |
+| AWS access keys | `AKIA...` | `[REDACTED:aws]` |
+| Trinity MCP keys | `trinity_mcp_...` | `[REDACTED:trinity_mcp]` |
+| 1Password service-account tokens | `ops_eyJ...` | `[REDACTED:ops]` |
+| DigitalOcean tokens | `dop_v1_...` | `[REDACTED:dop]` |
+| Google API keys | `AIza...` | `[REDACTED:google]` |
 
-Matches are logged (pattern name only, not the actual value) for security review.
+Only the matched text is replaced; the rest of the output reaches the model unchanged. Only known key prefixes count: a `KEY=value` line is not hidden unless its value has one of these shapes. A prefix inside a longer word, such as `task-runner-...` or `flask-...`, is not read as a key, and a short placeholder such as `xoxb-your-token-here` passes. A key is still hidden when it follows `_` (`KEY_sk-...`), colour codes (`grep --color`, `rg`), a `\n` or `\t` escape in JSON text, or a URL escape such as `%3D`; the colour codes stay around the placeholder. The same holds when colour codes land inside a key, as `grep --color=always sk-ant` does to the part it matched: the whole key is hidden, and the colour codes stay. A Trinity MCP key is hidden whole, including keys that hold `-` or `_`. Output too large to show inline is saved to a file the agent can read; the scanner hides the key in that file too. Images and PDFs the agent reads are passed through untouched.
+
+What the agent can rely on:
+
+- **The command has already run.** The scanner changes only what the model sees, never what the command did.
+- **If the scanner fails, or the output is over 8 MiB, the model sees nothing of it:** a notice says the output was withheld and that the command should not be run again (or, for other tools, the output not fetched another way) to see it.
+- **The agent can still read its own config.** Reading `.env`, `.mcp.json` or another config file works; known-prefix keys in it show as placeholders, and values without a known prefix are shown as they are.
+- **The placeholder is not written back.** A file edit or a command that contains `[REDACTED:` is refused, because it would replace the real value with the placeholder. The refusal tells the agent to edit only the lines it needs (with `Edit`) and leave the hidden value's line alone, so changing another setting in the same file works and the real key stays. The agent cannot write `.env`, `.mcp.json` or its credentials file with its file tools at all. This also refuses a search for the placeholder itself, such as `grep -r '\[REDACTED:'`.
+- **Each hidden key is recorded** in the agent's guardrail log, with the shape's name only and never the value.
+
+What it does not cover:
+
+- **A command that fails** (exits non-zero), or an MCP tool that returns an error: Claude Code does not promise that hooks can change this output. With the Claude Code version Trinity ships, the key is still hidden, but the model sees the result without its error flag; the text still starts with `Error: Exit code N`. The model is also told the output held a credential it must not repeat, store or send, and the event is recorded. A later Claude Code version may stop hiding it.
+- **Tools it is not registered for:** `Glob`, `WebSearch`, MCP resource reads and subagent results are not scanned.
+- **Trinity's own MCP tools:** not scanned here, because some of them hand the agent a credential on purpose. That also leaves output such as an agent's container logs (`get_agent_logs`) unscanned.
+- **Another hook that also rewrites the output:** a hook the agent or a template adds in its own settings can bring the original back. The scanner's change is not final in that case.
+- **A scanner that cannot run in time** (30 seconds) or whose change Claude Code rejects: the original output goes through.
+- **Codex and Gemini agents:** these hooks run on Claude Code only.
+
+Trinity also redacts credentials again on the way out: in chat replies from Claude Code and Codex agents, and in stored execution logs on every runtime. That protects what leaves the agent, not what the model has already read.
 
 ### 4. A Shared Person's Turn
 
 When someone the agent is shared with is chatting with it, a `PreToolUse` hook on `Read`, `Grep`, `Glob`, `NotebookRead`, `Write`, `Edit`, `MultiEdit` and `NotebookEdit` holds the file tools to the paths that person could open in the [Files tab](agent-files.md), and the `Bash` tool is refused. The hook asks the platform whose turn is running; only an owner-tier turn (the owner, an admin, or work the owner set up) gets past an owner-tier path or the shell. If the platform cannot answer, the call is refused. What a shared person's turn may do is described in [Agent Sharing](../sharing-and-access/agent-sharing.md#what-the-agent-does-for-someone-you-share-it-with).
 
-Gemini CLI and Codex run no Claude Code hooks, so on those runtimes the agent refuses a shared person's turn before the CLI starts, with a message saying the owner can switch the agent to Claude Code.
+Gemini CLI, Codex and OpenCode run no Claude Code hooks, so on those runtimes the agent refuses a shared person's turn before the CLI starts, with a message saying the owner can switch the agent to Claude Code.
 
 ### 5. Turn Limits
 
@@ -83,6 +104,14 @@ Every Claude Code invocation enforces a maximum turn count via `--max-turns`. Ge
 | Task/Headless | 200 turns | 1-500 |
 
 This prevents runaway loops that burn through API credits.
+
+### 6. Shell Lines in Skills and Commands Are Off
+
+A Claude Code skill or custom command can contain a shell line: `` !`command` `` at the start of a line or after a space, or a fenced block that opens with ```` ```! ````. Claude Code would run these while it loads the skill, before the model sees the text, and no hook sees them, so the Bash deny-list, the shared-person rule and the output scanner would all be skipped. On Trinity agents they are turned off: each line is replaced with `[shell command execution disabled by policy]` and the rest of the skill loads as usual. This covers skills and commands in the agent's workspace, its home folder and its plugins, whether a person types `/name` or the model loads the skill.
+
+The setting lives in a root-owned file outside the agent's workspace, and Trinity also passes it on every turn, so a value in the agent's own `.claude/settings.json`, `.claude/settings.local.json` or `~/.claude/settings.json` cannot turn the lines back on.
+
+If one of your skills relies on a shell line for live output (for example `` !`git status` ``), move that command into a step the skill asks the agent to run. It then goes through the Bash tool and its guardrails. Claude Code's own built-in commands (such as `/commit` and `/security-review`) and its bundled skills are not affected; they run their fixed commands as before.
 
 ### How the Hooks Run
 
@@ -116,10 +145,10 @@ The read-only part applies at once; the tool list applies when the agent restart
 
 Under **Settings › Guardrails › Bounds › Manage rules**, the **Channel and public visitors may run commands** switch decides what the agent may do for conversations from Slack, Telegram, WhatsApp, a public link, voice or a paid call:
 
-- **On** (the default, so channel agents keep working as before): those conversations can use the shell, schedule standing work, and a Gemini or Codex agent answers them. The shell reaches everything the agent can, so turn this off if those visitors should not.
-- **Off**: they get answers without running commands. On a Gemini or Codex agent, a visitor's message is refused; a public-link visitor sees *This agent isn't taking conversations from public links right now. Please contact its owner.*
+- **On** (the default, so channel agents keep working as before): those conversations can use the shell, schedule standing work, and a Gemini, Codex or OpenCode agent answers them. The shell reaches everything the agent can, so turn this off if those visitors should not.
+- **Off**: they get answers without running commands. On a Gemini, Codex or OpenCode agent, a visitor's message is refused; a public-link visitor sees *This agent isn't taking conversations from public links right now. Please contact its owner.*
 
-The switch saves as soon as you change it and applies to the next message, with no restart. People you share the agent with never get the shell, whatever this switch says.
+The switch saves as soon as you change it and applies to the next message, with no restart. People you share the agent with never get the shell, whatever this switch says. If Trinity cannot read the agent's guardrail settings (for example, the stored settings are damaged), it treats the switch as **off** for that message and records a warning in the backend log (`visitor_shell_unreadable`).
 
 ## Per-Agent Configuration
 
@@ -178,6 +207,25 @@ curl -X PUT http://localhost:8000/api/agents/my-agent/guardrails \
 
 After updating guardrails, stop and start the agent to apply changes. The container is recreated with the new configuration.
 
+## Guardrail events
+
+Each refusal or redaction a guardrail hook makes is an event, and the platform keeps a record of it for 90 days. An event records what happened (for example *Refused* or *Credential hidden*), which hook acted, its reason code, the tool, and the time. It never records the command or the output itself.
+
+- **Settings › Guardrails › Recent events** (owners) lists this agent's events from the last 24 hours, newest first, with up to 50 shown.
+- **Operations › Health › Guardrails (24 h)** (admins) counts them across the fleet. See [Monitoring](../operations/monitoring.md#guardrails-card).
+
+An empty list is not taken as good news. Both places say which kind of silence it is:
+
+| What it says | Meaning |
+|---|---|
+| No guardrail events in the last 24 h | The agent is reporting and nothing was refused or hidden. |
+| This agent isn't reporting guardrail events (older image) | No report has ever arrived. Recreate the agent on a current image. |
+| The system agent doesn't report guardrail events | Shown for the built-in system agent, which runs without a connection back to the platform's event store by design. Nothing to fix. |
+| Not reporting since *time* | The agent reported before and has been silent for more than 15 minutes. Events it sent earlier are still listed. |
+| Guardrail hooks run on the Claude Code runtime only | A Codex or Gemini agent. These hooks don't run on those runtimes, so they produce no events. |
+
+The agent itself reports its events, so this is a view for honest agents and misconfigured ones. It is not a tamper-proof audit trail: an agent acting deliberately can hide its own events. Events not yet sent when a container stops are lost.
+
 ## For Agents
 
 Headless runs (tasks, schedules, loops, MCP calls) also withhold a fixed family of Claude Code tools that promise an event after the turn ends; that list is platform-wide and merges with the per-agent disallowed tools above — see [Agent Runtimes](agent-runtimes.md#headless-runs-on-claude-code).
@@ -206,6 +254,8 @@ The agent can acknowledge the denial and try an alternative approach.
 |----------|--------|-------------|
 | `/api/agents/{name}/guardrails` | GET | Get per-agent guardrails config |
 | `/api/agents/{name}/guardrails` | PUT | Set per-agent guardrails overrides |
+| `/api/agents/{name}/guardrail-events` | GET | The agent's guardrail events and reporting state (owners and admins) |
+| `/api/ops/guardrail-stats` | GET | Guardrail event counts across the agents you own, or the whole fleet for an admin |
 | `/api/agents/{name}/tool-access` | GET | The agent's tool access profile, whether it is applied, and the five cards with each one's coverage line for the agent's runtime (owner tier) |
 | `/api/agents/{name}/tool-access` | PUT | Select a profile — body `{profile, custom?: {read_only, disallowed_tools}}`, `profile` one of `full`, `workspace_only`, `read_only_report`, `strict_read_only`, `custom`. The owner or an admin, or another agent holding **Manage other agents** (never the agent on itself). A change that races another answers `409` |
 | `/api/agents/{name}/read-only` | PUT | The read-only shortcut (on selects Strict read-only, off returns to the previous profile) |
@@ -219,6 +269,7 @@ See [Backend API Docs](http://localhost:8000/docs) for full request/response sch
 - **Baseline cannot be relaxed** -- Per-agent overrides only add restrictions, never remove them.
 - **Restart required** -- Guardrail changes require stopping and starting the agent; the bar at the top of Settings lists the pending save and restarts the agent for you. The rule for gated skills is the exception: it follows the agent's gates with no restart.
 - **Pattern matching** -- Bash deny-list uses regex patterns; creative command reformulation may evade detection. The patterns do not parse quotes, so text inside a quoted string or heredoc that reads like a command can be refused too.
+- **Built-in commands keep their shell lines** -- Claude Code's built-in commands and bundled skills still run their own fixed commands as they load, with no hook. Shell lines in your own and installed skills are off (see above).
 - **Claude Code only** -- The hooks and the turn limit apply to Claude Code. Codex honours read-only mode through its sandbox; Gemini CLI turns are not covered.
 - **Partial UI coverage** -- Settings › Guardrails manages tool access, turn limits and the visitor switch, and Settings › General the execution timeout; the extra deny lists are configured via the API.
 
@@ -226,6 +277,6 @@ See [Backend API Docs](http://localhost:8000/docs) for full request/response sch
 
 - [Agent Configuration](agent-configuration.md) -- Other per-agent settings
 - [Managing Agents](managing-agents.md) -- Start/stop to apply changes
-- [Monitoring](../operations/monitoring.md) -- View guardrail events in logs
+- [Monitoring](../operations/monitoring.md#guardrails-card) -- The fleet's guardrail event counts on the Health tab
 - [How Trinity Keeps Agents in Bounds](../guides/keeping-agents-in-bounds.md) -- The guardrails approach: where the real boundary sits, and what is available now
 - [Recommended Trinity Prompt](recommended-fleet-prompt.md) -- Fleet rules for behaviour that guardrails can't block

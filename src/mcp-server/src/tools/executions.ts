@@ -10,6 +10,8 @@ import { TrinityClient } from "../client.js";
 import type { McpAuthContext } from "../types.js";
 import { accessDenied } from "../access.js";
 import { ApiError } from "../client.js";
+import { toolFailed } from "../audit.js";
+import { NARROWED_DESCRIPTION, narrowedField, readNarrowing } from "../read-narrowing.js";
 
 /**
  * #2958: `compact_metadata` is stored as a JSON string. Parse it for the
@@ -22,6 +24,27 @@ function parseCompactMetadata(raw: string | null | undefined): unknown {
   } catch {
     return null;
   }
+}
+
+/**
+ * #4281: a run restricted by its own schedule's creator is stamped
+ * `turn_integrity.restricted_turn`. `turn_integrity` is a JSON string; only
+ * that key is shown, and only when the run carries it (absent, never null).
+ */
+function restrictedTurnField(raw: string | null | undefined): { restricted_turn?: unknown } {
+  const parsed = parseCompactMetadata(raw);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+  const stamp = (parsed as Record<string, unknown>).restricted_turn;
+  return stamp && typeof stamp === "object" ? { restricted_turn: stamp } : {};
+}
+
+/**
+ * trinity-enterprise#978: under a narrowed view, "not found" covers a run that
+ * exists but is outside the view. The backend answers both the same on purpose;
+ * the tool returns that answer with the reason instead of a bare API error.
+ */
+function isNarrowedNotFound(e: unknown): boolean {
+  return e instanceof ApiError && e.status === 404 && readNarrowing() !== undefined;
 }
 
 /**
@@ -96,6 +119,7 @@ export function createExecutionTools(
         "List recent executions for an agent across all trigger types (schedule, manual, MCP, chat). " +
         "Returns execution summaries with status, timing, cost, and context usage. " +
         "Use this to check what tasks ran recently or to find an execution_id for get_execution_result. " +
+        NARROWED_DESCRIPTION + " " +
         "Access control: agents can only list executions on self or permitted agents.",
       parameters: z.object({
         agent_name: z.string().describe("Name of the agent to list executions for"),
@@ -139,6 +163,7 @@ export function createExecutionTools(
           agent_name,
           execution_count: filtered.length,
           executions: filtered,
+          ...narrowedField(),
         }, null, 2);
       },
     },
@@ -154,6 +179,12 @@ export function createExecutionTools(
         "Optionally include the full execution transcript (tool calls, thinking, responses). " +
         "A long `duration_ms` with a non-null `compact_metadata` is a one-off context auto-compaction " +
         "(its trigger, pre/post tokens and duration), not a degraded agent. " +
+        "`restricted_turn` is present when the run was held to a shared person's access by the schedule " +
+        "that started it (no shell commands, no tools the owner added). " +
+        NARROWED_DESCRIPTION + " A run outside that view answers `error: \"Execution not found\"` with `narrowed`; " +
+        "your own turn's run and a run that turn started stay readable, and in a person's own chat, Session tab " +
+        "or Workspace a run you started for that person in an earlier turn reads as its result only (no log, " +
+        "transcript, message or cost). " +
         "Access control: agents can only view executions on self or permitted agents.",
       parameters: z.object({
         agent_name: z.string().describe("Name of the agent that ran the execution"),
@@ -180,7 +211,17 @@ export function createExecutionTools(
           });
         }
 
-        const execution = await apiClient.getExecution(agent_name, execution_id);
+        let execution: Awaited<ReturnType<TrinityClient["getExecution"]>>;
+        try {
+          execution = await apiClient.getExecution(agent_name, execution_id);
+        } catch (e) {
+          if (!isNarrowedNotFound(e)) throw e;
+          return toolFailed(
+            context,
+            { error: "Execution not found", agent_name, execution_id, ...narrowedField() },
+            "HTTP 404: not found in a narrowed view"
+          );
+        }
 
         console.log(`[get_execution_result] Retrieved execution ${execution_id} for agent '${agent_name}' (status=${execution.status})`);
 
@@ -200,9 +241,11 @@ export function createExecutionTools(
           context_max: execution.context_max || null,
           model_used: execution.model_used || null,
           compact_metadata: parseCompactMetadata(execution.compact_metadata),
+          ...restrictedTurnField(execution.turn_integrity),
           // ent#1105: only when the platform attributed the run to a project
           // this reader may see; absent otherwise (never a null placeholder).
           ...(execution.project_id ? { project_id: execution.project_id } : {}),
+          ...narrowedField(),
         };
 
         if (include_log) {
@@ -216,6 +259,140 @@ export function createExecutionTools(
         }
 
         return JSON.stringify(result, null, 2);
+      },
+    },
+
+    // ========================================================================
+    // cancel_execution - End one run; the agent keeps running (ent#1480)
+    // ========================================================================
+    cancelExecution: {
+      name: "cancel_execution",
+      description:
+        "End ONE run on an agent by its execution_id: a running run is stopped, a queued run that has not " +
+        "started, or a scheduled run waiting on its retry, is withdrawn (its retry will not run). The run ends `cancelled`; the agent keeps running and its other runs are " +
+        "untouched — use this instead of stop_agent when one run is stuck. The answer says what was ended and " +
+        "reads the run back (`status`, `still_running`), or names why nothing was ended: `already_finished`, " +
+        "`not_endable` (it still reads live but there was nothing here to end — e.g. its retry already started as " +
+        "another run), `not_found` (no such run, another agent's, or not one you may end), `agent_not_running`. " +
+        "Find the id with list_recent_executions(status=\"running\"). " +
+        "Access: a person who can manage the agent ends any of its runs; a person it is shared with ends only " +
+        "turns they started; an agent key only on itself or an agent it spawned.",
+      parameters: z.object({
+        agent_name: z.string().describe("Name of the agent the run is on"),
+        execution_id: z.string().describe("The run to end (from list_recent_executions or a chat_with_agent receipt)"),
+      }),
+      execute: async (
+        { agent_name, execution_id }: { agent_name: string; execution_id: string },
+        context?: { session?: McpAuthContext }
+      ) => {
+        const apiClient = getClient(context?.session);
+
+        // The row as it reads now; null when it is not readable (unknown, foreign or not yours).
+        const readBack = async (): Promise<{ status: string; completed_at?: string | null } | null> => {
+          try {
+            const row = await apiClient.getExecution(agent_name, execution_id);
+            return { status: row.status, completed_at: row.completed_at ?? null };
+          } catch (e) {
+            if (e instanceof ApiError && e.status === 404) return null;
+            throw e;
+          }
+        };
+        // The real in-flight statuses (models.TaskExecutionStatus): a scheduled run
+        // waiting on its retry is `pending_retry` and will run again.
+        const LIVE = new Set(["running", "queued", "pending_retry"]);
+
+        let outcome: string | undefined;
+        try {
+          const res = await apiClient.terminateExecution(agent_name, execution_id);
+          outcome = typeof res?.status === "string" ? res.status : undefined;
+        } catch (e) {
+          if (!(e instanceof ApiError)) throw e;
+          if (e.status === 404) {
+            // The agent no longer knows the run: either it already finished (readable,
+            // terminal) or it is not a run this caller may end. Read back to tell them apart.
+            const row = await readBack();
+            if (row && LIVE.has(row.status)) {
+              // Readable and still live, yet nothing here to end (e.g. its retry was
+              // already started as another run). Never "already finished".
+              return toolFailed(context, {
+                ended: false, reason: "not_endable", agent_name, execution_id, status: row.status,
+                message:
+                  `Run ${execution_id} on '${agent_name}' still reads ${row.status}, but there was nothing here to ` +
+                  `end` + (row.status === "pending_retry"
+                    ? ` — its retry has already started as another run; find it with list_recent_executions and end that one.`
+                    : `.`) + ` Nothing was ended.`,
+              }, "not_endable");
+            }
+            if (row) {
+              return toolFailed(context, {
+                ended: false, reason: "already_finished", agent_name, execution_id,
+                status: row.status, completed_at: row.completed_at,
+                message: `Run ${execution_id} on '${agent_name}' had already finished (${row.status}); nothing was ended.`,
+              }, "already_finished");
+            }
+            return toolFailed(context, {
+              ended: false, reason: "not_found", agent_name, execution_id,
+              message:
+                `No run ${execution_id} on '${agent_name}' that you may end — it does not exist, belongs to ` +
+                `another agent, or is not yours. Nothing was ended.`,
+            }, "HTTP 404: not found");
+          }
+          if (e.status === 503) {
+            // A row orphaned on a stopped agent can still read `running`: say the run
+            // could not be ended, never that there is no run.
+            const row = await readBack();
+            const status = row?.status ?? null;
+            return toolFailed(context, {
+              ended: false, reason: "agent_not_running", agent_name, execution_id, status,
+              message:
+                `'${agent_name}' is not running, so run ${execution_id} could not be ended` +
+                (status ? `; it still reads ${status}` : "") + `. Nothing was ended.`,
+            }, "HTTP 503: agent not running");
+          }
+          return toolFailed(context, {
+            ended: false, reason: "failed", agent_name, execution_id, http_status: e.status,
+            message: `Ending run ${execution_id} on '${agent_name}' failed: ${e.message}`,
+          }, `HTTP ${e.status}`);
+        }
+
+        const row = await readBack();
+        const status = row?.status ?? null;
+        if (outcome === "already_finished" && status === "pending_retry") {
+          return toolFailed(context, {
+            ended: false, reason: "not_endable", agent_name, execution_id, status,
+            message:
+              `Run ${execution_id} on '${agent_name}' still reads pending_retry — its retry has already started as ` +
+              `another run; find it with list_recent_executions and end that one. Nothing was ended.`,
+          }, "not_endable");
+        }
+        if (outcome === "already_finished") {
+          return toolFailed(context, {
+            ended: false, reason: "already_finished", agent_name, execution_id, status,
+            message: `Run ${execution_id} on '${agent_name}' had already finished${status ? ` (${status})` : ""}; nothing was ended.`,
+          }, "already_finished");
+        }
+        const stillRunning = status !== null && LIVE.has(status);
+        const withdrawn = outcome === "cancelled_while_queued" || outcome === "cancelled_while_parked";
+        const retryWithdrawn = outcome === "cancelled_pending_retry";
+        console.log(`[cancel_execution] ${agent_name}/${execution_id}: ${outcome} (read back: ${status})`);
+        return JSON.stringify({
+          ended: true,
+          outcome: outcome ?? null,
+          agent_name,
+          execution_id,
+          status,
+          still_running: stillRunning,
+          agent_keeps_running: true,
+          message:
+            (retryWithdrawn
+              ? `Ended run ${execution_id} on '${agent_name}' while it waited to retry; its retry will not run.`
+              : withdrawn
+              ? `Withdrew run ${execution_id} on '${agent_name}'; it had not started.`
+              : `Ended run ${execution_id} on '${agent_name}'.`) +
+            (stillRunning
+              ? ` It still reads ${status} — read it again with get_execution_result before saying it stopped.`
+              : ` It now reads ${status ?? "unreadable"}. The agent keeps running.`),
+        }, null, 2);
       },
     },
 
@@ -235,7 +412,9 @@ export function createExecutionTools(
         "`failed`, …), so a subtask waiting for a slot is distinguishable from one that ran. " +
         "\n\nAccess control: agents can only read batches on self or permitted agents. " +
         "An unknown fan_out_id, one belonging to another agent, and a malformed one are " +
-        "the same 'not found'.",
+        "the same 'not found'. " + NARROWED_DESCRIPTION +
+        " A batch outside that view answers `error: \"Fan-out not found\"` with `narrowed`; " +
+        "a batch your own turn started stays readable.",
       parameters: z.object({
         agent_name: z.string().describe("Name of the agent that ran the fan-out"),
         fan_out_id: z
@@ -262,12 +441,22 @@ export function createExecutionTools(
           });
         }
 
-        const batch = await apiClient.getFanOutResult(agent_name, fan_out_id);
+        let batch: Awaited<ReturnType<TrinityClient["getFanOutResult"]>>;
+        try {
+          batch = await apiClient.getFanOutResult(agent_name, fan_out_id);
+        } catch (e) {
+          if (!isNarrowedNotFound(e)) throw e;
+          return toolFailed(
+            context,
+            { error: "Fan-out not found", agent_name, fan_out_id, ...narrowedField() },
+            "HTTP 404: not found in a narrowed view"
+          );
+        }
         console.log(
           `[get_fan_out_result] ${agent_name}/${fan_out_id}: ${batch.status} ` +
           `(${batch.completed}/${batch.total} done, ${batch.running} running)`
         );
-        return JSON.stringify(batch, null, 2);
+        return JSON.stringify({ ...batch, ...narrowedField() }, null, 2);
       },
     },
 
@@ -280,6 +469,7 @@ export function createExecutionTools(
         "Get a high-level activity summary for an agent over a time window. " +
         "Returns counts of activities by type and state (e.g., 5 chat_start completed, 2 schedule_start failed). " +
         "Useful for monitoring agents, checking if scheduled tasks ran, and building dashboards. " +
+        NARROWED_DESCRIPTION + " " +
         "Access control: agents can only view activity for self or permitted agents.",
       parameters: z.object({
         agent_name: z
@@ -346,6 +536,7 @@ export function createExecutionTools(
           total_activities: activities.length,
           by_type: byType,
           by_agent: agent_name ? undefined : byAgent,
+          ...narrowedField(),
         }, null, 2);
       },
     },

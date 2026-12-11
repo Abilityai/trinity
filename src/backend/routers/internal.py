@@ -20,6 +20,7 @@ from database import db
 from models import (
     InternalAuditRequest,
     InternalPreCheckRequest,
+    InternalScheduleRetryDroppedRequest,
     InternalTaskExecutionRequest,
     PullTaskResultRequest,
     TaskExecutionStatus,
@@ -27,11 +28,12 @@ from models import (
 )
 from services import execution_attribution  # ent#1105
 from services.activity_service import activity_service
-from services.task_execution_service import get_task_execution_service
+from services.task_execution_service import get_task_execution_service, settle_cancelled_dispatch
 from services.skill_gate_errors import SkillGateError
 from services.platform_audit_service import platform_audit_service, AuditEventType
 from services import (
-    heartbeat_service, idempotency_service, schedule_seat_memory, schedule_workspace_delivery,
+    heartbeat_service, idempotency_service, schedule_seat_memory, schedule_tier_alerts,
+    schedule_workspace_delivery,
 )
 from services.runtime_secret_scrub import get_staged_values, scrub_text
 from utils.credential_sanitizer import redact_url_userinfo, sanitize_text
@@ -355,6 +357,22 @@ async def internal_agent_brief_readiness(agent_name: str):
     return {"agent_name": agent_name, "fire": verdict.fire, "reason": verdict.reason, "basis": verdict.basis}
 
 
+@router.get("/agents/{agent_name}/run-state")
+async def internal_agent_run_state(agent_name: str):
+    """Whether new work can reach ``agent_name`` (abilityai/trinity#4891).
+
+    Asked by the scheduler before a cron fire creates an execution row: it
+    has no Docker client, and without this a fire for a stopped agent became a
+    running row that failed with ConnectError. Thin passthrough over `services/agent_run_state.py`, the check every other
+    start path uses. ``state`` is running | starting | stopped | unknown; the
+    scheduler acts only on ``stopped`` and fails open on everything else.
+    """
+    from services import agent_run_state
+
+    verdict = await asyncio.to_thread(agent_run_state.run_state, agent_name)
+    return {"agent_name": agent_name, "state": verdict.state, "detail": verdict.detail}
+
+
 # =============================================================================
 # Task Execution Endpoint (for dedicated scheduler)
 # =============================================================================
@@ -436,6 +454,14 @@ async def execute_task_internal(
             "idempotent_replay": True,
         }
     idempotency_service.attach_execution(idem, request.execution_id)
+
+    # #4281: every schedule-backed run passes here, whatever terminal path it
+    # takes later (the watchdog and the scheduler's own failure writers never
+    # reach `apply_result`), so a schedule that came to run as a shared person
+    # after it was created is raised on its next run. Off the event loop: it
+    # reads the creator's schedules and rates them. Never raises.
+    await asyncio.to_thread(
+        schedule_tier_alerts.at_dispatch, request.agent_name, request.execution_id)
 
     # Audit schedule-triggered execution (source=scheduler, actor=system)
     if request.triggered_by == "schedule":
@@ -671,39 +697,14 @@ async def _execute_task_internal_background(
         )
     except asyncio.CancelledError:
         # Python 3.11+: CancelledError is BaseException, bypasses except Exception.
-        # On backend shutdown, in-flight background tasks are cancelled; close the
-        # record synchronously so cleanup_service doesn't inflate duration (#767).
-        if request.execution_id:
-            try:
-                existing = db.get_execution(request.execution_id)
-                if existing and existing.status not in (
-                    TaskExecutionStatus.SUCCESS,
-                    TaskExecutionStatus.FAILED,
-                    TaskExecutionStatus.CANCELLED,
-                ):
-                    won = db.update_execution_status(
-                        execution_id=request.execution_id,
-                        status=TaskExecutionStatus.FAILED,
-                        result=ExecutionResult(
-                            error="Execution cancelled (backend shutdown)",
-                        ),
-                    )
-                    logger.info(f"Updated execution {request.execution_id} to FAILED on cancel")
-                    # #1804: the second backend-shutdown terminal writer (the
-                    # first is task_execution_service's own CancelledError
-                    # handler). Both wrote the execution terminal and left the
-                    # paired activity open — and because the row is now `failed`,
-                    # startup recovery never revisits it, so nothing but the
-                    # 120-minute duration-fabricating backstop ever closed it.
-                    # No activity_id in scope here; the helper looks it up.
-                    if won:
-                        await activity_service.close_execution_activity(
-                            request.execution_id,
-                            TaskExecutionStatus.FAILED,
-                            error="Execution cancelled (backend shutdown)",
-                        )
-            except Exception as db_err:
-                logger.error(f"Failed to update execution status on cancel: {db_err}")
+        # The second place a shutdown cancellation lands (the first is
+        # execute_task's own handler), for a cancel that arrives outside that
+        # function's try. One rule for both (#4408): a turn the agent already
+        # holds stays `running` for the result path; one that never reached the
+        # agent is closed now, with its activity (#767, #1804).
+        outcome = await settle_cancelled_dispatch(request.execution_id)
+        if outcome == "failed":
+            logger.info(f"Updated execution {request.execution_id} to FAILED on cancel")
         raise
 
     except SkillGateError as e:
@@ -727,7 +728,7 @@ async def _execute_task_internal_background(
                     TaskExecutionStatus.FAILED,
                     TaskExecutionStatus.CANCELLED,
                 ):
-                    db.update_execution_status(
+                    won = db.update_execution_status(
                         execution_id=request.execution_id,
                         status=TaskExecutionStatus.FAILED,
                         result=ExecutionResult(
@@ -735,6 +736,15 @@ async def _execute_task_internal_background(
                         ),
                     )
                     logger.info(f"Updated execution {request.execution_id} to FAILED")
+                    # #1804: this writer left its activity open. The cancel
+                    # handler's close used to sit in the same function, which is
+                    # all the per-function parity scan could see (#4408).
+                    if won:
+                        await activity_service.close_execution_activity(
+                            request.execution_id,
+                            TaskExecutionStatus.FAILED,
+                            error=error_msg,
+                        )
             except Exception as db_err:
                 logger.error(f"Failed to update execution status: {db_err}")
 
@@ -814,6 +824,18 @@ async def _run_validation_background(
         )
     except Exception as e:
         logger.error(f"Validation failed for execution {execution_id}: {e}")
+
+
+@router.post("/schedule-retry-dropped")
+async def schedule_retry_dropped(request: InternalScheduleRetryDroppedRequest):
+    """abilityai/trinity-enterprise#1391: the scheduler dropped a pending retry
+    (the schedule was turned off or removed, autonomy went off, a sync freeze).
+    The failed attempt was not mailed because a retry was coming; mail it now,
+    once per chain. Always 200: the notice is fire-and-forget for the scheduler."""
+    from services import schedule_result_email
+
+    mailed = await schedule_result_email.deliver(execution_id=request.execution_id, retry_dropped=True)
+    return {"mailed": bool(mailed)}
 
 
 # =============================================================================

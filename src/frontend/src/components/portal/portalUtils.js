@@ -1208,17 +1208,37 @@ export function assistantStarting(progress) {
 // The set-up landing's one line, said the same way on the stage and in the
 // sidebar; past the ceiling both say it is taking longer.
 export const SETUP_PENDING_LINE = 'Your assistant is being set up'
-export const SETUP_OVERDUE_LINE = "This is taking longer than usual — we're looking into it."
+export const SETUP_OVERDUE_LINE = 'This is taking longer than usual.'
+// trinity-enterprise#1226: said only when the roster says the set-up failed
+// and the team has been told. The overdue line above promises nothing, so it
+// stays true when no one was told.
+export const SETUP_STALLED_LINE = "We couldn't set up your assistant yet — the team has been told."
+
+// The one place that picks the line, for the stage and the sidebar alike.
+// Stalled wins at once, without waiting for the ceiling; overdue comes next.
+export function setupLine({ stalled, overdue } = {}) {
+  if (stalled === true) return SETUP_STALLED_LINE
+  return overdue ? SETUP_OVERDUE_LINE : SETUP_PENDING_LINE
+}
 
 // The set-up landing's poll (ent#1201). While the roster says the viewer's
 // agent is being set up, the shell re-reads it every few seconds, for at most
-// three minutes; past that it stops and says so rather than polling forever.
-// 'poll' | 'overdue' | 'idle' — idle once the flag clears, whatever the clock.
+// three minutes; past that it says it is taking longer. trinity-enterprise#1226:
+// it then keeps a slow phase, one read a minute up to thirty minutes, so a
+// failure filed after the fast phase still reaches the page, and stops for good
+// after that rather than polling forever.
+// 'poll' | 'slow' | 'overdue' | 'idle' — idle once the flag clears, whatever
+// the clock; the overdue line shows during 'slow' and 'overdue'.
 export const SETUP_POLL_CEILING_MS = 3 * 60 * 1000
+export const SETUP_SLOW_POLL_MS = 60 * 1000
+export const SETUP_SLOW_POLL_CEILING_MS = 30 * 60 * 1000
 
-export function setupPollVerdict({ pending, elapsedMs, ceilingMs = SETUP_POLL_CEILING_MS } = {}) {
+export function setupPollVerdict({
+  pending, elapsedMs, ceilingMs = SETUP_POLL_CEILING_MS, slowCeilingMs = SETUP_SLOW_POLL_CEILING_MS,
+} = {}) {
   if (!pending) return 'idle'
-  return elapsedMs >= ceilingMs ? 'overdue' : 'poll'
+  if (elapsedMs < ceilingMs) return 'poll'
+  return elapsedMs < slowCeilingMs ? 'slow' : 'overdue'
 }
 
 // A turn refused because the agent is not running (the server's 502 whose copy
@@ -2282,12 +2302,26 @@ export function composerAvailabilityNotice(agent, { memberTier = viewerIsMemberT
 //     promise the turn succeeded. A failure after this point surfaces as a
 //     FAILED execution row and an audit entry on the operator's side.
 //
+//   * #4502 — an agent that is NOT RUNNING is not picking anything up.
+//     `resume_requested` says a wake was requested; whether it could be
+//     delivered is `wake_state`, which the answer response never carries (the
+//     dispatch that learns the agent is stopped runs after it). So the caller
+//     passes the roster's `availability` for the agent: `stopped` and
+//     `unavailable` say only "Sent.", and so does a row that already reads
+//     `wake_state: 'pending'`. `unknown` (Docker could not be asked) and an
+//     agent the roster does not list keep the sentence — the dispatch itself
+//     still tries in that case. And `verified: false` — the caller could not
+//     read the roster just now — says only "Sent.": a roster from page load is
+//     not evidence the agent is still running.
+//
 // Returns null when there is nothing honest to say, so the caller renders
 // nothing rather than an empty line.
-export function answerConfirmation(answered, agentLabel = null) {
+const NOT_RUNNING = new Set(['stopped', 'unavailable'])
+export function answerConfirmation(answered, agentLabel = null, { availability = null, verified = true } = {}) {
   if (!answered || answered.status !== 'answered') return null
   const who = (agentLabel || answered.agent_name || 'the agent')
-  return answered.resume_requested === true
+  const deferred = answered.wake_state === 'pending' || NOT_RUNNING.has(availability) || verified === false
+  return answered.resume_requested === true && !deferred
     ? `Sent — ${who} is picking this up.`
     : 'Sent.'
 }
@@ -2522,15 +2556,19 @@ function replyFields(row) {
 // turn's earlier replies). A reply stays where it is when its question is not
 // in the window or carries no id, or when the move would cross a voice call's
 // rows, whose folding depends on their position.
-export function pairRepliesWithQuestions(messages) {
+// trinity-enterprise#594: `executionIdOf` reads the turn id off a row — the
+// stored `execution_id` by default, the mapped `executionId` when the rows are
+// the transcript's own (a page prepended above the window is paired again).
+const storedExecutionId = (m) => m?.execution_id
+export function pairRepliesWithQuestions(messages, { executionIdOf = storedExecutionId } = {}) {
   const out = []
   for (const m of Array.isArray(messages) ? messages : []) {
-    const eid = m && m.role === 'assistant' && !m.source ? m.execution_id : null
+    const eid = m && m.role === 'assistant' && !m.source ? executionIdOf(m) : null
     if (eid) {
-      const qi = out.findIndex((x) => x && x.role === 'user' && !x.source && x.execution_id === eid)
+      const qi = out.findIndex((x) => x && x.role === 'user' && !x.source && executionIdOf(x) === eid)
       if (qi !== -1) {
         let at = qi + 1
-        while (at < out.length && out[at]?.execution_id === eid) at += 1
+        while (at < out.length && executionIdOf(out[at]) === eid) at += 1
         if (at < out.length && out.slice(at).every((x) => !x?.source)) {
           out.splice(at, 0, m)
           continue

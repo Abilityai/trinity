@@ -85,7 +85,9 @@ _TITLE_MAX_CHARS = 200
 # idempotency claim released so the agent's next start re-dispatches it. The
 # platform never reached the container (`network`), never admitted the turn
 # (`capacity` — a full durable backlog too, `circuit_open`,
-# `ephemeral_exhausted`), or the agent could not start one (`auth`, `billing`).
+# `ephemeral_exhausted`), or the agent could not start one (`auth`, `billing`,
+# and `turn_check_unavailable`: it could not ask the platform whose turn it
+# was, which an older image answered as an `auth` 503 — trinity-enterprise#978).
 # Every other class is a turn that ran and ended badly, which its own execution
 # row reports: a `timeout` in particular means a turn ran. Spelled from the
 # enum so a renamed member fails at import, never silently stops matching.
@@ -96,6 +98,7 @@ NO_TURN_ERROR_CODES = frozenset({
     TaskExecutionErrorCode.BILLING.value,
     TaskExecutionErrorCode.AUTH.value,
     TaskExecutionErrorCode.EPHEMERAL_EXHAUSTED.value,
+    TaskExecutionErrorCode.TURN_CHECK_UNAVAILABLE.value,
 })
 
 # Strong refs for background dispatches: a bare create_task can be garbage
@@ -449,6 +452,18 @@ async def maybe_dispatch_resume(
         )
         return None
 
+    # trinity-enterprise#1437: the owner's or an admin's approval of an action
+    # the agent proposed in a turn that cannot run it runs as the approver's own
+    # turn instead of this wake — once, whatever re-offers this answer later.
+    from services import approver_run_service
+    if approver_run_service.may_lift({**item, "response": response}):
+        handled, run_id = await _approver_run(
+            item, response=response, response_text=response_text,
+            responded_by_email=responded_by_email, idem=idem,
+        )
+        if handled:
+            return run_id
+
     # abilityai/trinity-enterprise#1135: an ask raised in a room is continued IN
     # that room, as a room turn. Declined (closed, departed, over budget, capped,
     # busy), it falls through to today's wake below: the answer is never lost.
@@ -569,6 +584,111 @@ async def maybe_dispatch_resume(
     return result.execution_id
 
 
+async def _approver_run(
+    item: Dict[str, Any], *, response: str, response_text: Optional[str],
+    responded_by_email: Optional[str], idem,
+) -> Tuple[bool, Optional[str]]:
+    """Dispatch an approval as the approver's own turn (trinity-enterprise#1437).
+
+    `(handled, execution id)`: handled False means the answer wakes the agent as
+    before (no lift, or a lapsed approval after the requester was told). Once:
+    when the approval's run exists the answer is never dispatched again, as
+    anything — it is reported if it ended. Never retried: a run that could not
+    start is a FAILED row and the requester is told."""
+    from database import db
+    from services import approver_run_service as ars
+    from services.platform_audit_service import AuditEventType, platform_audit_service
+    from services.pull_pilot import is_pull_pilot_agent
+    from services.task_execution_service import dispatch_and_await_terminal
+
+    agent_name, item_id = item["agent_name"], item["id"]
+    run_id = ars.run_id_for(item_id)
+    try:
+        existing = await asyncio.to_thread(ars.existing_run, item)
+    except Exception:  # noqa: BLE001 — unknown whether it ran: dispatch nothing now
+        logger.warning("operator-resume: run of item=%s unreadable; left owed", item_id,
+                       exc_info=True)
+        await asyncio.to_thread(_release_claim, idem)
+        await asyncio.to_thread(_set_wake_state, db, item_id, "pending")
+        return True, None
+    if existing is not None:
+        await asyncio.to_thread(_complete_claim, idem, run_id)
+        await asyncio.to_thread(_set_wake_state, db, item_id, "woken")
+        await ars.report_on_terminal(run_id)
+        return True, None
+
+    decision = await asyncio.to_thread(ars.decide, item, response=response,
+                                       responded_by_email=responded_by_email)
+    if not decision.lift:
+        if decision.reason == ars.TOO_OLD:
+            await ars.report_lapse(item, decision)
+        return False, None
+
+    targets = await asyncio.to_thread(ars.reply_targets, item, decision.origin)
+    message = ars.frame(item, decision.option, response_text, targets, decision.origin)
+    try:
+        created = await asyncio.to_thread(ars.create_run, item, decision, message)
+    except Exception:  # noqa: BLE001 — unknown whether it exists: dispatch nothing now
+        logger.warning("operator-resume: run of item=%s not created; left owed", item_id,
+                       exc_info=True)
+        await asyncio.to_thread(_release_claim, idem)
+        await asyncio.to_thread(_set_wake_state, db, item_id, "pending")
+        return True, None
+    if not created:
+        await asyncio.to_thread(_complete_claim, idem, run_id)   # a concurrent dispatch created it
+        await asyncio.to_thread(_set_wake_state, db, item_id, "woken")
+        return True, None
+    pilot = await asyncio.to_thread(is_pull_pilot_agent, agent_name)
+    extra = {"run_as": "approver", "approved_by": f"user:{decision.approver}",
+             "origin_execution_id": getattr(decision.origin, "id", None)}
+    try:
+        result = await dispatch_and_await_terminal(
+            agent_name=agent_name,
+            message=message,
+            # The skill gate scans what the approver wrote (the #751 rule).
+            request_text="\n".join(t for t in (response, response_text) if t),
+            triggered_by=ars.TRIGGER,
+            execution_id=run_id,
+            source_user_id=decision.approver,
+            # A busy agent queues it on the push backlog (the wake's own rule).
+            # Not on a pull pilot, whose queue re-delivers a lease that expired.
+            queue_on_capacity=not pilot,
+        )
+    except Exception as exc:
+        logger.exception("operator-resume: approved run %s raised for agent=%s", run_id, agent_name)
+        try:
+            await ars.fail_run(run_id, f"The approved run could not start ({type(exc).__name__}).")
+        except Exception:  # noqa: BLE001 — the stale-run sweep ends it; never re-run
+            logger.warning("operator-resume: run %s not marked failed", run_id, exc_info=True)
+        await asyncio.to_thread(_complete_claim, idem, run_id)
+        await asyncio.to_thread(_set_wake_state, db, item_id, "woken")
+        await _audit(platform_audit_service, AuditEventType, agent_name, item_id, responded_by_email,
+                     execution_id=run_id, status="dispatch_error", error=type(exc).__name__,
+                     extra=extra)
+        await ars.report_on_terminal(run_id)
+        return True, run_id
+
+    await asyncio.to_thread(_complete_claim, idem, run_id)
+    await asyncio.to_thread(_set_wake_state, db, item_id, "woken")
+    await _audit(platform_audit_service, AuditEventType, agent_name, item_id, responded_by_email,
+                 execution_id=run_id, status=result.status, error=result.error, extra=extra)
+    # Reports now when the run already ended; the terminal fan-out covers the rest.
+    await ars.report_on_terminal(run_id)
+    return True, run_id
+
+
+def _release_claim(idem) -> None:
+    """Free an answer's claim so its next offer dispatches it (best-effort)."""
+    from services import idempotency_service
+
+    if idem is None:
+        return
+    try:
+        idempotency_service.fail(idem)
+    except Exception:  # noqa: BLE001
+        logger.exception("operator-resume: idempotency release failed")
+
+
 def _never_reached_the_agent(result) -> bool:
     """A result whose failure is one of `NO_TURN_ERROR_CODES` (ent#1108 AC #4):
     no turn started on the agent, so the wake is still owed. Read off the
@@ -651,10 +771,32 @@ async def mark_carried_wakes(execution_id: Optional[str], terminal_status: Any) 
     agent_name, ids = entry
     try:
         from database import db
+        ids = await asyncio.to_thread(_carried_by, db, agent_name, execution_id, ids)
+        if not ids:
+            return
         db.mark_operator_queue_wakes_woken(agent_name, list(ids))
     except Exception:  # noqa: BLE001
         logger.warning("operator-resume: carried wakes not marked woken for execution=%s",
                        execution_id, exc_info=True)
+
+
+def _carried_by(db, agent_name: str, execution_id: str, request_ids) -> List[str]:
+    """The answers a turn that listed them may mark `woken`
+    (trinity-enterprise#1437): all but an approval that runs as its approver's
+    own turn. That one is the platform's to run (once, `ar-<id>`) and to report
+    to the person who asked, whatever tier the listing turn had: a turn that
+    merely read the answer would otherwise drop that run for good. Every other
+    answer — a shared person's own first-option answer included — is carried as
+    before. `execution_id` is the listing turn (kept for the census)."""
+    from services import approver_run_service
+
+    kept = []
+    for request_id in request_ids:
+        row = db.get_operator_queue_item_for_agent_by_request_id(agent_name, request_id)
+        if row and approver_run_service.runs_as_approver(row):
+            continue
+        kept.append(request_id)
+    return kept
 
 
 async def redispatch_pending_wakes(agent_name: str, boot_reoffer: bool = False) -> int:
@@ -1131,8 +1273,11 @@ async def _audit(
     audit_service, event_types,
     agent_name: str, item_id: str, actor_email: Optional[str],
     *, execution_id: Optional[str], status: str, error: Optional[str],
+    extra: Optional[Dict[str, Any]] = None,
 ) -> None:
-    """Record the dispatch attempt. Best-effort — auditing must not swallow work."""
+    """Record the dispatch attempt. Best-effort — auditing must not swallow work.
+    `extra` (trinity-enterprise#1437): an approval's run says whose it is — ids
+    and enums only."""
     try:
         await audit_service.log(
             event_type=event_types.EXECUTION,
@@ -1148,6 +1293,7 @@ async def _audit(
                 # Never the answer text itself — this row is broadly readable and
                 # the answer can carry whatever a Workspace client typed.
                 "error": error,
+                **(extra or {}),
             },
         )
     except Exception:

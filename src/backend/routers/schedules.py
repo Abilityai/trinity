@@ -1,3 +1,4 @@
+# mcp: schedules.ts (schedule CRUD, toggle, trigger, executions) + executions.ts (list_recent_executions → GET /{name}/executions; get_execution_result → GET /{name}/executions/{id}, /log); none for take-over — a human-only grant, refused to agent keys (#4281), or for email-me — a person-only grant that mails as the platform (ent#1391)
 """
 Schedule management routes for the Trinity backend.
 
@@ -9,8 +10,11 @@ defined BEFORE dynamic routes like /{name}/schedules to avoid FastAPI matching
 """
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
+from fastapi.responses import JSONResponse
 from typing import List, Optional
 from datetime import datetime
+from types import SimpleNamespace
+import asyncio
 import json
 import os
 import logging
@@ -21,19 +25,29 @@ from models import (
     ExecutionResponse,
     ExecutionSummary,
     ScheduleAnalyticsResponse,
+    ScheduleEmailMeRequest,
     ScheduleResponse,
+    ScheduleTakeOverRequest,
     ScheduleUpdateRequest,
     User,
     WebhookStatusResponse,
 )
 from dependencies import (
+    acting_turn_reach,
+    acting_turn_user_id,
     agent_may_reach,
     agent_principal_name,
     capability_fence,
+    is_person_principal,
     person_or_capability_admits,
+    require_person,
     require_person_or_capability,
     agent_viewer_tier,
+    VIEWER_KEY,
+    VIEWER_OWNER,
     VIEWER_SHARE,
+    row_is_acting_turns,
+    row_is_persons_earlier_run,
     row_is_viewers,
     viewer_row_scope,
     get_current_user,
@@ -46,9 +60,19 @@ from dependencies import (
     resolve_source_agent,
 )
 from database import db, Schedule, ScheduleCreate, ScheduleExecution
-from services import dispatch_admission_service, skill_gate_map_service
+from services import (
+    dispatch_admission_service,
+    schedule_fire_state,
+    schedule_take_over_service,
+    schedule_tier_alerts,
+    skill_gate_map_service,
+    turn_tier_service,
+)
 from services import execution_attribution  # ent#1105
+from services import schedule_result_email  # ent#1391
+from services import agent_run_state  # #4891
 from services.platform_audit_service import platform_audit_service, AuditEventType
+from utils import request_memo
 from utils.public_url import public_base_url
 from services.schedule_validation import (
     ScheduleValidationError,
@@ -111,6 +135,45 @@ async def get_scheduler_status(
 # Schedule CRUD Endpoints
 
 
+def _schedule_name_key(schedule_name: Optional[str]) -> str:
+    """#4892: two schedule names are the same name when they match trimmed and
+    case-folded."""
+    return (schedule_name or "").strip().casefold()
+
+
+def _refuse_taken_schedule_name(
+    agent_name: str, requested_name: Optional[str], exclude_id: Optional[str] = None
+) -> None:
+    """#4892: one live schedule per name on an agent.
+
+    Two schedules named "Weekly digest" on one agent could only be told apart
+    by their ids — in the UI, in a schedule list over MCP, in a notification.
+    Names are compared trimmed and case-insensitively, so "weekly digest " is
+    the same name; soft-deleted schedules do not count (`list_agent_schedules`
+    excludes them). `exclude_id` is the schedule being renamed, which never
+    clashes with itself. Check-then-write: two creates racing in the same
+    instant can still both land — there is no unique index, which existing
+    duplicates would block.
+    """
+    if not requested_name:
+        return
+    wanted = _schedule_name_key(requested_name)
+    for existing in db.list_agent_schedules(agent_name):
+        if existing.id == exclude_id:
+            continue
+        if _schedule_name_key(existing.name) == wanted:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "schedule_name_taken",
+                    "message": (
+                        f'This agent already has a schedule named "{existing.name}". '
+                        "Choose a different name, or change that schedule instead."
+                    ),
+                },
+            )
+
+
 def _enforce_timeout_below_agent_cap(agent_name: str, requested_seconds: int) -> None:
     """#929 Approach A: refuse a schedule timeout above the agent cap.
 
@@ -140,7 +203,7 @@ def _enforce_timeout_below_agent_cap(agent_name: str, requested_seconds: int) ->
         )
 
 
-def _can_manage_webhook(schedule, agent_name: str, current_user: User) -> bool:
+def _can_manage_webhook(schedule, agent_name: str, current_user: User, viewer_tier: Optional[str] = None) -> bool:
     """The share-tier half of who may mint, rotate, revoke or read a schedule's
     webhook (ent#875).
 
@@ -152,10 +215,11 @@ def _can_manage_webhook(schedule, agent_name: str, current_user: User) -> bool:
     (trinity-enterprise#719: a person, or an agent key holding the grant on an
     agent its owner owns; the system key is refused). A share holder needs to
     be the creator (`agent_schedules.owner_id`). A schedule with no recorded
-    creator is the owner's alone."""
+    creator is the owner's alone. `viewer_tier` is the caller's
+    `agent_viewer_tier`, when the request already computed it."""
     if _is_agent_third_party(current_user, getattr(schedule, "deliver_to_workspace_email", None)):
         return False
-    if agent_viewer_tier(current_user, agent_name) != VIEWER_SHARE:
+    if (viewer_tier if viewer_tier is not None else agent_viewer_tier(current_user, agent_name)) != VIEWER_SHARE:
         return True
     uid = getattr(current_user, "id", None)
     owner_id = getattr(schedule, "owner_id", None)
@@ -176,17 +240,137 @@ def _assert_can_manage_webhook(schedule, agent_name: str, current_user: User) ->
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=dict(_WEBHOOK_FORBIDDEN_DETAIL))
 
 
-def _schedule_response(schedule, agent_name: str, current_user: User) -> ScheduleResponse:
+class _ScheduleView:
+    """What one request knows about its caller on `agent_name`, computed once
+    for every schedule it answers (a list must not pay a viewer-tier or a
+    creator lookup per row, #4281)."""
+
+    def __init__(self, agent_name: str, current_user: User):
+        self.tier = agent_viewer_tier(current_user, agent_name)
+        self.admits_webhook = person_or_capability_admits(current_user, "schedules.manage", agent_name)
+        # Who "you" is: the person an agent key is acting for, else the caller.
+        acting = acting_turn_user_id(current_user)
+        self.viewer_id = acting if acting is not None else getattr(current_user, "id", None)
+        # The creator is named to the owner tier and to an agent key outside a
+        # shared person's turn (whose tier reads as share, ent#926), not to a
+        # share holder (#4281).
+        self.show_creator = self.tier in (VIEWER_OWNER, VIEWER_KEY)
+        # Who may take a schedule over: a person at the owner tier (#4281).
+        self.owner_tier_person = self.tier == VIEWER_OWNER and _is_person(current_user)
+        self.lookups = turn_tier_service.RunTierLookups(db)
+        # #4902: what the fire answer needs about the agent, read once per
+        # request and off the event loop (`load_fire_facts`).
+        self.fire_facts: Optional[schedule_fire_state.AgentFireFacts] = None
+
+    async def load_fire_facts(self, agent_name: str, schedules=()) -> None:
+        """Read autonomy, the container, the sync freeze and each delivery
+        address once, in a worker thread: db and Docker reads never run on
+        the event loop (#4902, #4674)."""
+        emails = [getattr(s, "deliver_to_workspace_email", None) for s in schedules]
+        self.fire_facts = await asyncio.to_thread(
+            schedule_fire_state.read_agent_facts, agent_name, emails)
+
+    def fire_fields(self, enabled: bool, next_run_at, deliver_to: Optional[str] = None) -> dict:
+        """`will_fire`, `held_by`, `will_fire_reason`, and the `next_run_at`
+        to show: null for a schedule that will not fire (#4902)."""
+        state = schedule_fire_state.fire_state(bool(enabled), self.fire_facts, deliver_to)
+        return {**state, "next_run_at": schedule_fire_state.shown_next_run_at(next_run_at, state)}
+
+    def run_tier_fields(self, schedule, agent_name: str) -> dict:
+        return turn_tier_service.schedule_read_fields(
+            self.lookups, agent_name, schedule, show_creator=self.show_creator, viewer_id=self.viewer_id)
+
+    def can_take_over(self, schedule, read_fields: dict) -> bool:
+        return schedule_take_over_service.can_take_over(
+            owner_tier_person=self.owner_tier_person, viewer_id=self.viewer_id,
+            schedule=schedule, read_fields=read_fields)
+
+
+def _is_person(current_user) -> bool:
+    """`assert_person`'s rule, as a predicate: a JWT or the person's own `user`
+    key, never an agent, system or connector key or the event loopback."""
+    return is_person_principal(current_user) and not getattr(current_user, "vouched_source_agent", None)
+
+
+def _schedule_response(schedule, agent_name: str, current_user: User,
+                       view: Optional[_ScheduleView] = None) -> ScheduleResponse:
     """The response, with `can_manage_webhook` computed by both checks the
     webhook routes enforce — the decorator's principal rule and the share-tier
     rule — so it is true exactly when this caller's webhook call would pass
-    (ent#875, trinity-enterprise#719). The client has no numeric user id to compare."""
+    (ent#875, trinity-enterprise#719). The client has no numeric user id to compare.
+    Also what tier the schedule's runs get, and who created it (#4281)."""
+    if view is None:
+        # A caller outside a handler (a sync path): read the facts here. Every
+        # async handler passes a view it loaded off the event loop (#4902).
+        view = _ScheduleView(agent_name, current_user)
+        view.fire_facts = schedule_fire_state.read_agent_facts(
+            agent_name, [getattr(schedule, "deliver_to_workspace_email", None)])
+    run_tier = view.run_tier_fields(schedule, agent_name)
+    row = schedule.model_dump()
     return ScheduleResponse(
-        **schedule.model_dump(),
+        **{
+            **row,
+            # #4902: will it fire, and if not why; `next_run_at` hidden when not.
+            **view.fire_fields(row.get("enabled"), row.get("next_run_at"),
+                               row.get("deliver_to_workspace_email")),
+        },
         can_manage_webhook=(
-            person_or_capability_admits(current_user, "schedules.manage", agent_name)
-            and _can_manage_webhook(schedule, agent_name, current_user)
+            view.admits_webhook
+            and _can_manage_webhook(schedule, agent_name, current_user, viewer_tier=view.tier)
         ),
+        can_take_over=view.can_take_over(schedule, run_tier),
+        # ent#1391: whether runs are mailed and whether to this caller; never
+        # the address (a person the agent is shared with must not read it).
+        email_results=getattr(schedule, "email_results_user_id", None) is not None,
+        email_results_to_me=(getattr(schedule, "email_results_user_id", None) is not None
+                             and schedule.email_results_user_id == view.viewer_id),
+        **run_tier,
+    )
+
+
+# #4281: Gemini CLI, Codex and OpenCode run no turn-tier hook, so they refuse a
+# shared person's turn before it starts (`agent_server/services/turn_scope.py`;
+# OpenCode since trinity-enterprise#1384, before which this refusal was the only
+# thing in its way).
+# A shared-person schedule switched on there would only ever fail.
+_CANNOT_RUN_ON_RUNTIME = "schedule_cannot_run_for_creator_on_runtime"
+
+
+async def _refuse_if_it_could_never_run(name: str, schedule, view: _ScheduleView) -> None:
+    """409 when switching `schedule` on would give runs that cannot start: a
+    shared-person rating on an agent that does not run on Claude Code.
+
+    On Claude Code it is allowed and the response says how it runs. The
+    runtime read never raises and falls back to Claude Code, so a Docker fault
+    warns rather than refuses. A rating that cannot be computed refuses
+    nothing here; the response shows it as not computed."""
+    try:
+        rated = turn_tier_service.schedule_run_tier(view.lookups, name, schedule)
+    except Exception as exc:  # noqa: BLE001 - the read fields show it as not computed
+        logger.warning("[#4281] could not rate a schedule on %s before enabling it: %s", name, exc)
+        return
+    if rated.tier == turn_tier_service.OWNER:
+        return
+    from services.docker_utils import agent_runtime_async
+    from services.agent_service.helpers import CLAUDE_RUNTIME_NAMES
+    runtime = ((await agent_runtime_async(name)) or "claude-code").lower()
+    if runtime in CLAUDE_RUNTIME_NAMES:  # every spelling that selects Claude Code
+        return
+    way_out = ("An admin needs to restore the agent's owner first."
+               if rated.cause == turn_tier_service.AGENT_HAS_NO_OWNER
+               else "The agent's owner or an admin can take it over.")
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail={
+            "code": _CANNOT_RUN_ON_RUNTIME,
+            "message": (
+                f"This schedule's runs would have the access of a person the agent is shared with, "
+                f"and this agent runs on {runtime}, which cannot hold a run to that access, so they "
+                f"would never start. {way_out}"
+            ),
+            "runtime": runtime,
+            "cause": rated.cause,
+        },
     )
 
 
@@ -194,7 +378,14 @@ def _schedule_response(schedule, agent_name: str, current_user: User) -> Schedul
 async def list_agent_schedules(name: AuthorizedAgent, current_user: User = Depends(get_current_user)):
     """List all schedules for an agent."""
     schedules = db.list_agent_schedules(name)
-    return [_schedule_response(s, name, current_user) for s in schedules]
+    # #4672: `can_manage_webhook` asks the caller's tier on this agent once per
+    # schedule, and the answer is the same for every row. One memo scope: the
+    # predicate runs per row as before and reads the user, owner and share once.
+    # #4281's `_ScheduleView` is built inside it so its reads share the memo.
+    with request_memo.scope():
+        view = _ScheduleView(name, current_user)
+        await view.load_fire_facts(name, schedules)
+        return [_schedule_response(s, name, current_user, view) for s in schedules]
 
 
 _AGENT_THIRD_PARTY = {
@@ -334,6 +525,15 @@ async def create_schedule(
     _enforce_delivery_target_authority(
         current_user, name, schedule_data.deliver_to_workspace_email)
 
+    # #4892: off the loop — it reads every schedule of the agent (#4674).
+    await asyncio.to_thread(_refuse_taken_schedule_name, name, schedule_data.name)
+
+    view = _ScheduleView(name, current_user)
+    if schedule_data.enabled:
+        # The creator is the caller (`db.create_schedule` records them).
+        await _refuse_if_it_could_never_run(
+            name, SimpleNamespace(id=None, agent_name=name, owner_id=getattr(current_user, "id", None)), view)
+
     schedule = db.create_schedule(name, current_user.username, schedule_data)
     if not schedule:
         raise HTTPException(
@@ -344,7 +544,10 @@ async def create_schedule(
     # Dedicated scheduler syncs from database automatically
     # No need to notify it directly - it will pick up new schedules on next sync cycle
 
-    return _schedule_response(schedule, name, current_user)
+    # #4281: a shared person's schedule is a platform condition (one row per creator).
+    schedule_tier_alerts.sync_for(name, schedule)
+    await view.load_fire_facts(name, [schedule])
+    return _schedule_response(schedule, name, current_user, view)
 
 
 @router.get(
@@ -440,7 +643,9 @@ async def get_schedule(
             detail="Schedule not found"
         )
 
-    return _schedule_response(schedule, name, current_user)
+    view = _ScheduleView(name, current_user)
+    await view.load_fire_facts(name, [schedule])
+    return _schedule_response(schedule, name, current_user, view)
 
 
 @router.put("/{name}/schedules/{schedule_id}", response_model=ScheduleResponse, dependencies=[Depends(capability_fence("schedules.manage", own_agent_exempt=True))])
@@ -521,6 +726,24 @@ async def update_schedule(
         _enforce_delivery_target_authority(
             current_user, name, update_dict["deliver_to_workspace_email"])
 
+    # #4892: a rename onto a name another schedule of this agent has. Access is
+    # checked first, so the refusal says nothing to a caller who could not see
+    # the agent's schedules anyway. Only a real rename is checked: the
+    # Schedules panel PUTs the whole form, name included, on every save, and an
+    # agent may already hold same-named schedules (written before this rule, or
+    # by a template / `apply_system`, which bypass it) — each must stay savable.
+    if update_dict.get("name") is not None and (
+        _schedule_name_key(update_dict["name"]) != _schedule_name_key(schedule.name)
+    ):
+        assert_agent_access(current_user, name)
+        await asyncio.to_thread(
+            _refuse_taken_schedule_name, name, update_dict["name"], schedule_id
+        )
+
+    view = _ScheduleView(name, current_user)
+    if update_dict.get("enabled") is True and not schedule.enabled:
+        await _refuse_if_it_could_never_run(name, schedule, view)
+
     updated_schedule = db.update_schedule(schedule_id, current_user.username, update_dict)
     if not updated_schedule:
         raise HTTPException(
@@ -531,7 +754,9 @@ async def update_schedule(
     # Dedicated scheduler syncs from database automatically
     # It will detect the update on next sync cycle
 
-    return _schedule_response(updated_schedule, name, current_user)
+    schedule_tier_alerts.sync_for(name, updated_schedule)  # #4281
+    await view.load_fire_facts(name, [updated_schedule])
+    return _schedule_response(updated_schedule, name, current_user, view)
 
 
 @router.delete("/{name}/schedules/{schedule_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(capability_fence("schedules.manage", own_agent_exempt=True))])
@@ -557,6 +782,7 @@ async def delete_schedule(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Cannot delete schedule - access denied"
         )
+    schedule_tier_alerts.sync_for(name, schedule)  # #4281
 
 
 # Schedule Control Endpoints
@@ -571,7 +797,7 @@ async def enable_schedule(
     schedule_id: str,
     current_user: User = Depends(get_current_user),
 ):
-    """Enable a schedule."""
+    """Enable a schedule. The body also says what tier its runs get (#4281)."""
     schedule = db.get_schedule(schedule_id)
     if not schedule or schedule.agent_name != name:
         raise HTTPException(
@@ -579,11 +805,21 @@ async def enable_schedule(
             detail="Schedule not found"
         )
     _refuse_agent_third_party(current_user, getattr(schedule, "deliver_to_workspace_email", None))
+    view = _ScheduleView(name, current_user)
+    if not schedule.enabled:
+        await _refuse_if_it_could_never_run(name, schedule, view)
 
     # Update database - dedicated scheduler syncs automatically
     db.set_schedule_enabled(schedule_id, True)
+    schedule_tier_alerts.sync_for(name, schedule)  # #4281
 
-    return {"status": "enabled", "schedule_id": schedule_id}
+    # #4902: the answer says whether it will now fire, read off the event loop.
+    fresh = await asyncio.to_thread(db.get_schedule, schedule_id) or schedule
+    await view.load_fire_facts(name, [fresh])
+    return {"status": "enabled", "schedule_id": schedule_id, "schedule_name": schedule.name,
+            **view.fire_fields(True, getattr(fresh, "next_run_at", None),
+                               getattr(fresh, "deliver_to_workspace_email", None)),
+            **view.run_tier_fields(schedule, name)}
 
 
 @router.post("/{name}/schedules/{schedule_id}/disable", dependencies=[Depends(capability_fence("schedules.manage", own_agent_exempt=True))])
@@ -596,7 +832,7 @@ async def disable_schedule(
     schedule_id: str,
     current_user: User = Depends(get_current_user),
 ):
-    """Disable a schedule."""
+    """Disable a schedule. The body also says what tier its runs get (#4281)."""
     schedule = db.get_schedule(schedule_id)
     if not schedule or schedule.agent_name != name:
         raise HTTPException(
@@ -607,8 +843,85 @@ async def disable_schedule(
 
     # Update database - dedicated scheduler syncs automatically
     db.set_schedule_enabled(schedule_id, False)
+    schedule_tier_alerts.sync_for(name, schedule)  # #4281
 
-    return {"status": "disabled", "schedule_id": schedule_id}
+    view = _ScheduleView(name, current_user)
+    return {"status": "disabled", "schedule_id": schedule_id, "schedule_name": schedule.name,
+            **view.fire_fields(False, None),  # #4902: switched off needs no read
+            **view.run_tier_fields(schedule, name)}
+
+
+@router.post("/{name}/schedules/{schedule_id}/email-me",
+             dependencies=[Depends(require_person),
+                           Depends(capability_fence("schedules.manage", own_agent_exempt=True))])
+async def email_me_schedule_results(
+    name: OwnedAgent,
+    schedule_id: str,
+    body: ScheduleEmailMeRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """abilityai/trinity-enterprise#1391: mail each run of this schedule to the
+    caller, at their own account's address, and this schedule's latest finished
+    run now (a plain confirmation when it has none yet); or stop. The address is
+    never a parameter, so this cannot point a schedule at anyone else. A person
+    only (the grant sends mail as the platform), at the owner tier, behind the
+    schedules fence like every other schedule write."""
+    schedule = await asyncio.to_thread(db.get_schedule, schedule_id)
+    if not schedule or schedule.agent_name != name:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Schedule not found")
+    if not body.enabled:
+        out = await schedule_result_email.disable(schedule=schedule)
+    else:
+        try:
+            out = await schedule_result_email.enable(agent_name=name, schedule=schedule, user=current_user)
+        except schedule_result_email.EmailResultsRefused as refusal:
+            raise HTTPException(status_code=refusal.status_code,
+                                detail={"code": refusal.reason, "message": refusal.detail})
+    # The grant mails as the platform, so each change is a row: who turned it
+    # on or off, for which schedule. Never the address (the actor is the person).
+    await platform_audit_service.log(
+        event_type=AuditEventType.CONFIGURATION,
+        event_action="schedule_email_results_enabled" if body.enabled else "schedule_email_results_disabled",
+        source="api",
+        actor_user=current_user,
+        target_type="agent",
+        target_id=name,
+        endpoint=f"/api/agents/{name}/schedules/{schedule_id}/email-me",
+        details={"schedule_id": schedule_id, "sent_execution_id": out.get("sent_execution_id")},
+    )
+    return {"schedule_id": schedule_id, **out}
+
+
+# #4281: a manual run carries the caller as its person, so it has the
+# caller's tier, not the creator's. For a person at owner tier that is a
+# deliberate act (the UI warns). For a key it would be a per-run take-over,
+# which the take-over route refuses keys for good.
+_RUNS_AS_SHARED_PERSON = {
+    "code": "schedule_runs_as_shared_person",
+    "message": ("This schedule's runs have the access of the person who created it, who is not the "
+                "agent's owner or an admin. A key cannot run it now with the owner's access; a person "
+                "at the agent's owner tier can, or can take it over."),
+}
+
+
+def _refuse_key_run_of_a_shared_persons_schedule(name: str, schedule, current_user) -> None:
+    """409 when a non-person (an agent, system or connector key) asks to run
+    a schedule rated as a shared person's. A rating that cannot be computed
+    raises: a key is not given owner tier on a guess."""
+    if _is_person(current_user):
+        return
+    if turn_tier_service.schedule_run_tier(db, name, schedule).tier != turn_tier_service.OWNER:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=dict(_RUNS_AS_SHARED_PERSON))
+
+
+def _scheduler_conflict_body(response) -> dict:
+    """The scheduler's 409 body as a dict, or {} when it is not a JSON object.
+    Read on an error path, so a malformed body is a refusal, never a crash."""
+    try:
+        body = response.json()
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
 
 
 @router.post("/{name}/schedules/{schedule_id}/trigger")
@@ -638,6 +951,7 @@ async def trigger_schedule(
             detail="Schedule not found"
         )
     _refuse_agent_third_party(current_user, getattr(schedule, "deliver_to_workspace_email", None))
+    _refuse_key_run_of_a_shared_persons_schedule(name, schedule, current_user)
 
     # #1970: the authenticated caller is in scope HERE and nowhere downstream —
     # the scheduler hop carried only the schedule id, so every manually
@@ -665,6 +979,13 @@ async def trigger_schedule(
         current_user, x_source_agent, endpoint=f"/api/agents/{name}/schedules/trigger"
     )
     _source_agent = current_user.agent_name or _resolved_source
+
+    # #4891: a stopped agent is refused here, before the scheduler hop records
+    # a run that would only fail with ConnectError.
+    _stopped = agent_run_state.stopped_refusal(name)
+    if _stopped:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=_stopped.detail,
+                            headers=_stopped.headers)
 
     # #2973: inherit the caller's chain depth; refuse past the max (named 403,
     # main.py) before the try below could turn it into a 500.
@@ -711,9 +1032,44 @@ async def trigger_schedule(
                 # the 500 below, because it is not a failure — it is the answer
                 # to the caller's question, and the old handler's silent
                 # `"status": "triggered"` for this case is the bug.
+                # #4281: only the lock denial (`status: already_running`) is
+                # relayed as the lock. The MCP tool reads this exact detail as
+                # "a run is in flight, poll for it", so any other scheduler 409
+                # goes out as a coded refusal instead.
+                body = _scheduler_conflict_body(response)
+                if body.get("status") == "already_running":
+                    # #4892: the scheduler names the run in flight. It rides a
+                    # header so `detail` stays the exact string the MCP tool
+                    # matches as the lock (#4281).
+                    # The body also names it, beside the unchanged `detail`,
+                    # so any caller reading the 409 sees which run holds it.
+                    inflight_id = body.get("execution_id")
+                    if isinstance(inflight_id, str) and inflight_id:
+                        return JSONResponse(
+                            status_code=status.HTTP_409_CONFLICT,
+                            content={
+                                "detail": "Schedule is already executing",
+                                "execution_id": inflight_id,
+                                "message": (
+                                    f"Run {inflight_id} of this schedule is still in "
+                                    "flight, so no new run was started. Follow that run."
+                                ),
+                            },
+                            headers={"X-Execution-Id": inflight_id},
+                        )
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Schedule is already executing",
+                    )
+                code = body.get("code")
+                message = body.get("message")
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
-                    detail="Schedule is already executing"
+                    detail={
+                        "code": code if isinstance(code, str) and code else "scheduler_conflict",
+                        "message": (message if isinstance(message, str) and message
+                                    else "The scheduler refused to start this run."),
+                    },
                 )
             elif response.status_code != 200:
                 logger.error(f"Scheduler trigger failed: {response.status_code} - {response.text}")
@@ -770,6 +1126,74 @@ async def trigger_schedule(
         )
 
 
+@router.post("/{name}/schedules/{schedule_id}/take-over", response_model=ScheduleResponse,
+             dependencies=[Depends(require_person)])
+async def take_over_schedule(
+    name: OwnedAgent,
+    schedule_id: str,
+    body: ScheduleTakeOverRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+):
+    """Take over a share holder's schedule in place (#4281): the caller becomes
+    its creator, so its runs have the owner's access from now on.
+
+    A grant, so a person only (`require_person`: agent, system and connector
+    keys are refused) at the agent's owner tier (`OwnedAgent`). The body echoes
+    the `updated_at` and the prompt fields of the `ScheduleResponse` the caller
+    reviewed; the schedule is adopted exactly as reviewed, or not at all
+    (409 `schedule_changed_since_review`). Also 409 while a run is in flight
+    (`schedule_run_in_progress`), when its runs already have owner tier
+    (`schedule_not_restricted`), and for an undecided delivery to another
+    person's Workspace (`schedule_delivers_to_another_person`). The webhook is
+    revoked. A caller who already is the creator gets the schedule unchanged.
+    """
+    # #4674: a new async route reads the db off the event loop.
+    schedule = await asyncio.to_thread(db.get_schedule, schedule_id)
+    if not schedule or schedule.agent_name != name:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Schedule not found")
+    try:
+        done = schedule_take_over_service.take_over(db, name, schedule, current_user, body)
+    except schedule_take_over_service.TakeOverRefused as refused:
+        raise HTTPException(status_code=refused.status_code, detail=refused.detail)
+
+    if done.changed:
+        # #4281: the creator changed without the other schedule routes, so the
+        # restricted-schedule alert is decided again for both: the former
+        # creator's row ends once no shared-person schedule of theirs is left,
+        # and the taker (owner tier) files nothing. Never raises.
+        schedule_tier_alerts.sync(name, done.previous_creator_id)
+        schedule_tier_alerts.sync(name, current_user.id)
+        logger.info("[#4281] schedule %s on %s taken over by user %s from user %s",
+                    schedule_id, name, current_user.id, done.previous_creator_id)
+        await platform_audit_service.log(
+            event_type=AuditEventType.AUTHORIZATION,
+            event_action="schedule_taken_over",
+            source="api",
+            actor_user=current_user,
+            actor_ip=request.client.host if request.client else None,
+            target_type="agent",
+            target_id=name,
+            endpoint=f"/api/agents/{name}/schedules/{schedule_id}/take-over",
+            request_id=getattr(request.state, "request_id", None),
+            details={
+                "schedule_id": schedule_id,
+                "previous_creator_id": done.previous_creator_id,
+                "new_creator_id": current_user.id,
+                "webhook_revoked": done.webhook_revoked,
+                "delivery_cleared": done.delivery_cleared,
+                "email_results_cleared": done.email_results_cleared,
+            },
+        )
+
+    fresh = await asyncio.to_thread(db.get_schedule, schedule_id)
+    if fresh is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Schedule not found")
+    view = _ScheduleView(name, current_user)
+    await view.load_fire_facts(name, [fresh])
+    return _schedule_response(fresh, name, current_user, view)
+
+
 # Webhook Management Endpoints (WEBHOOK-001, #291)
 #
 # Every webhook route, the read included, takes a person or an agent holding
@@ -822,7 +1246,13 @@ async def generate_webhook(
     if not db.is_agent_live(name):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
 
-    token = db.generate_webhook_token(schedule_id)
+    # #4281: a share holder is allowed here as the schedule's creator, so the
+    # write is bound to that: a mint authorized just before a take-over cannot
+    # leave a live URL on a schedule whose runs now have owner tier.
+    as_creator = current_user.id if agent_viewer_tier(current_user, name) == VIEWER_SHARE else None
+    token = db.generate_webhook_token(schedule_id, creator_id=as_creator)
+    if not token and as_creator is not None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=dict(_WEBHOOK_FORBIDDEN_DETAIL))
     if not token:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -1058,6 +1488,24 @@ async def get_agent_executions(
     return executions
 
 
+# #4818: what the detail read answers when the only
+# grant is a later turn of the person reading a run the agent dispatched for
+# them (`row_is_persons_earlier_run`). An allowlist, never "everything but the
+# log": a field added to the model later stays out until it is named here. The
+# model's required `message` comes back empty (it is the submitted message).
+# Everything else keeps its default: no transcript, tool calls, source
+# identities, session, retry, validation or fan-out ids, cost, context or model.
+LATER_TURN_RESULT_FIELDS = (
+    "id", "schedule_id", "agent_name", "status", "started_at", "completed_at",
+    "duration_ms", "response", "error", "triggered_by",
+)
+
+
+def _later_turn_result(execution) -> ExecutionResponse:
+    row = execution.model_dump()
+    return ExecutionResponse(message="", **{field: row[field] for field in LATER_TURN_RESULT_FIELDS})
+
+
 @router.get("/{name}/executions/{execution_id}", response_model=ExecutionResponse)
 async def get_execution(
     name: AuthorizedAgent,
@@ -1065,18 +1513,39 @@ async def get_execution(
     current_user: User = Depends(get_current_user),
 ):
     """Get details of a specific execution."""
+    # trinity-enterprise#978: the view is decided BEFORE the row is read, so an
+    # id that does not exist and a row outside the view cost the same lookups
+    # and carry the same narrowed-read marker.
+    scope = viewer_row_scope(current_user, name)
+    # #4173: an agent key acting in a shared person's or a visitor's turn also
+    # reads that turn's own row and the runs it started. Decided here, before
+    # the row, for the same reason as the scope.
+    reach = acting_turn_reach(current_user, scope)
     execution = db.get_execution(execution_id)
-    if (
-        not execution
-        or execution.agent_name != name
+    in_full = bool(
+        execution
+        and execution.agent_name == name
+        and (row_is_viewers(scope, execution.source_user_id)
+             or row_is_acting_turns(reach, execution))
+    )
+    # #4818: a later turn of the person reads the RESULT of a run the agent
+    # dispatched for them, on this read only. A compare against the reach
+    # decided above: no lookup after the row.
+    result_only = bool(
+        not in_full
+        and execution
+        and execution.agent_name == name
+        and row_is_persons_earlier_run(reach, execution)
+    )
+    if not (in_full or result_only):
         # ent#875: a row that is not the share holder's answers the same 404 as
         # an id that does not exist, so it cannot be told apart from one.
-        or not row_is_viewers(viewer_row_scope(current_user, name), execution.source_user_id)
-    ):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Execution not found"
         )
+    if result_only:
+        return _later_turn_result(execution)
 
     # trinity-enterprise#754: "ran without approval", as on the list.
     self_approved, by_viewer = skill_gate_map_service.self_approved_flags(
@@ -1101,11 +1570,14 @@ async def get_execution_log(
     Returns the raw Claude Code execution transcript as JSON array.
     This includes all tool calls, thinking, and responses.
     """
+    scope = viewer_row_scope(current_user, name)  # before the row: see get_execution
+    reach = acting_turn_reach(current_user, scope)  # #4173, also before the row
     execution = db.get_execution(execution_id)
     if (
         not execution
         or execution.agent_name != name
-        or not row_is_viewers(viewer_row_scope(current_user, name), execution.source_user_id)
+        or not (row_is_viewers(scope, execution.source_user_id)
+                or row_is_acting_turns(reach, execution))
     ):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

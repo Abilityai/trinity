@@ -565,6 +565,51 @@ describe("#3247 ask_operator replaces", () => {
 });
 
 // ---------------------------------------------------------------------------
+// trinity-enterprise#1367 — a re-raised alert keeps its age: the two queue reads
+// name the fields a machine key now gets, and the replaces parameter tells the
+// agent what replacing its own pending alert means.
+// ---------------------------------------------------------------------------
+
+describe("trinity-enterprise#1367 a re-raised alert's history", () => {
+  const tools = createOperatorQueueTools({} as unknown as TrinityClient, false);
+
+  it("both queue reads name first_raised_at and raise_count, inside the client's cap", () => {
+    for (const t of [tools.listOperatorQueue, tools.getOperatorQueueItem]) {
+      assert.ok(t.description.includes("first_raised_at"), t.name);
+      assert.ok(t.description.includes("raise_count"), t.name);
+      assert.ok(t.description.length <= 2048, `${t.name} description is ${t.description.length} characters`);
+    }
+  });
+
+  it("names approval_run where a key reads or answers an ask, and where an agent raises one (trinity-enterprise#1437)", () => {
+    // A person's key answers with no card: the tool text IS the card there.
+    for (const t of [tools.listOperatorQueue, tools.getOperatorQueueItem, tools.respondToOperatorQueue]) {
+      assert.ok(t.description.includes("approval_run"), t.name);
+      assert.ok(t.description.includes("owner-level access"), t.name);
+      assert.ok(t.description.length <= 2048, `${t.name} description is ${t.description.length} characters`);
+    }
+    // The agent learns it from its receipt; the tool description stays at its cap.
+    const requestId = (tools.askOperator.parameters as any).shape.request_id.description as string;
+    for (const word of ["approval_run", "approver", "limited", "approval_run_reason", "FIRST option",
+      "Workspace chat or the web Chat tab"]) {
+      assert.ok(requestId.includes(word), word);
+    }
+    assert.ok(tools.askOperator.description.length <= 1800);
+  });
+
+  it("the replaces parameter says a repeated alert keeps its age and stays quiet", () => {
+    const param = (tools.askOperator.parameters as any).shape.replaces.description as string;
+    assert.ok(param.includes("first raised"));
+    assert.ok(param.includes("unless you raise its priority"));
+    // a replace is trusted as the same condition, so the text must say what a
+    // different one is: a new alert, never a replace
+    assert.ok(param.includes("a different condition is a new alert, raised without replaces"));
+    // the rule lives in the parameter: the tool description is at its cap
+    assert.ok(tools.askOperator.description.length <= 1800);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // trinity-enterprise#901 — withdraw_ask: an agent ends one of its OWN pending
 // asks with a reason and no successor. Self-acting like get_my_ask: the agent
 // comes from the key, only {reason} travels, and a refusal comes back as its
@@ -981,6 +1026,11 @@ describe("trinity-enterprise#1066 ask_for_credential", () => {
     assert.match(d, /never repeat/i);
     assert.match(d, /no_person/);
     assert.match(d, /role_cannot_open_agent/);
+    // #4599: the platform picks the reader (the primary, else the owner); the
+    // text used to say the ask reaches "the person of the current chat".
+    assert.match(d, /your primary person, else your owner/);
+    assert.doesNotMatch(d, /person of the current chat/);
+    assert.match(d, /could not check/);
     assert.match(d, /get_my_ask/);
     assert.doesNotMatch(d, /mcp__trinity__/);
   });

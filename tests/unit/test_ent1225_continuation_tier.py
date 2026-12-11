@@ -752,8 +752,11 @@ def test_a_shared_person_answering_their_own_ask_stands_as_their_turn(world, end
     assert T.turn_actor(db, A, woken) == (T.SHARE, T.PERSON, world.ids[MATE])
 
 
-def test_the_owner_answering_a_shared_persons_ask_stands_as_that_person(world, ended):
-    """Following the link never rates above the answerer."""
+def test_the_owner_answering_a_shared_persons_question_stands_as_that_person(world, ended):
+    """Following the link never rates above the answerer. The ask is a question
+    with no proposed action, so the answer continues the asking turn. An
+    approval whose proposed action the owner approves runs as the owner's own
+    turn instead (trinity-enterprise#1437, `test_ent1437_approver_run.py`)."""
     woken = ended("shared", OWNER_EMAIL)
     assert T.turn_actor(db, A, woken) == (T.SHARE, T.PERSON, world.ids[MATE])
 

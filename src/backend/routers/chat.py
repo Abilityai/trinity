@@ -1,4 +1,4 @@
-# mcp: chat.ts (chat_with_agent → /chat, /task, /executions/{id}/report-back; get_chat_history → /chat/history) + connector.ts (run_playbook, ask → /chat); the session, activity, model, running-executions, terminate and stream routes are UI-only — no tool calls them
+# mcp: chat.ts (chat_with_agent → /chat, /task, /executions/{id}/report-back; get_chat_history → /chat/history) + connector.ts (run_playbook, ask → /chat); executions.ts (cancel_execution → /executions/{id}/terminate, ent#1480); the session, activity, model, running-executions and stream routes are UI-only — no tool calls them
 """
 Agent chat and activity routes for the Trinity backend.
 
@@ -15,6 +15,7 @@ from typing import NoReturn, Optional
 
 from models import User, ChatMessageRequest, ModelChangeRequest, ParallelTaskRequest, ReportBackRequest, TaskExecutionStatus
 from dependencies import check_requested_project  # ent#1105
+import dependencies  # ent#1480: agent_may_reach through the module object
 from services import execution_attribution  # ent#1105
 from dependencies import (
     assert_not_share_viewer,
@@ -26,11 +27,14 @@ from dependencies import (
     is_fleet_admin,
     resolve_source_agent,
     ops_write_route,
+    acting_turn_reach,
+    row_is_acting_turns,
     row_is_viewers,
     viewer_row_scope,
 )
 from services.agent_auth import agent_httpx_client
-from services.docker_service import get_agent_container
+from services.docker_service import get_agent_container, get_agent_runtime
+from services import agent_run_state  # #4891
 from services.agent_model_service import resolve_default_model
 from services import sync_waiter
 from services.pull_pilot import is_pull_pilot_agent, pull_queue_allowance
@@ -230,15 +234,23 @@ async def chat_with_agent(
         raise HTTPException(status_code=404, detail="Agent not found")
 
     if container.status != "running":
-        raise HTTPException(status_code=503, detail="Agent is not running")
+        # #4891: the one refusal every work-starting path answers — stopped,
+        # or being started (retry shortly), never one for the other.
+        _refusal = agent_run_state.run_state(name, container)
+        raise HTTPException(status_code=503,
+                            detail=_refusal.detail or agent_run_state.not_running_detail(name, container.status),
+                            headers=_refusal.headers or None)
 
     # #2796: shape-check the caller-supplied model BEFORE the admission gate —
     # `admit_chat_request` begins the idempotency claim, and a request refused
     # after that point would burn the key (the RD11 upload-path quirk this
     # deliberately does not repeat). Normalised in place so the execution row
     # and the dispatch payload cannot disagree about the value.
+    # Abilityai/lilu#652: runtime-aware — an OpenCode agent takes `provider/model`.
     try:
-        request.model = validate_dispatch_model(request.model)
+        request.model = validate_dispatch_model(
+            request.model, runtime=get_agent_runtime(name)
+        )
     except InvalidModelError as e:
         raise HTTPException(status_code=422, detail=str(e))
 
@@ -426,7 +438,12 @@ async def execute_parallel_task(
         raise HTTPException(status_code=404, detail="Agent not found")
 
     if container.status != "running":
-        raise HTTPException(status_code=503, detail="Agent is not running")
+        # #4891: the one refusal every work-starting path answers — stopped,
+        # or being started (retry shortly), never one for the other.
+        _refusal = agent_run_state.run_state(name, container)
+        raise HTTPException(status_code=503,
+                            detail=_refusal.detail or agent_run_state.not_running_detail(name, container.status),
+                            headers=_refusal.headers or None)
 
     # EXEC-023 (#1672): validate + authorize a resume target before it becomes
     # `claude --resume <id>` (or `codex resume <id>`) in the container.
@@ -477,8 +494,11 @@ async def execute_parallel_task(
     # the Chat tab actually posts to, and its `model` reaches the runtime as a
     # `--model` argv element by the same path. Normalised in place, exactly like
     # the timeout below.
+    # Abilityai/lilu#652: runtime-aware — an OpenCode agent takes `provider/model`.
     try:
-        request.model = validate_dispatch_model(request.model)
+        request.model = validate_dispatch_model(
+            request.model, runtime=get_agent_runtime(name)
+        )
     except InvalidModelError as e:
         raise HTTPException(status_code=422, detail=str(e))
 
@@ -1174,6 +1194,13 @@ async def terminate_agent_execution(
     if not task_execution_id:
         task_execution_id = execution_id
 
+    # ent#1480: an agent key ends runs only where it may MANAGE — itself or an
+    # agent it spawned, never through a "may call" edge (ent#629's owner tier).
+    # `get_authorized_agent` admits the use tier; ending another agent's work is
+    # not a use. Uniform 404, the answer for an unknown id. A person is unchanged.
+    if not dependencies.agent_may_reach(current_user, name, manage=True):
+        raise HTTPException(status_code=404, detail="Execution not found in agent")
+
     # ent#875: below the owner tier a caller may end only a turn they started.
     # Both ids must be rows of THIS agent that are the caller's (the agent
     # process is addressed by one, the database row by the other), and a missing
@@ -1266,6 +1293,10 @@ async def get_agent_running_executions(
 
     Returns execution IDs, start times, and metadata for running processes.
     """
+    # trinity-enterprise#978: the view is decided before the container is looked
+    # at, so an answer that never reaches the agent (no container, stopped,
+    # unreachable) carries the narrowed-read marker like any other.
+    scope = viewer_row_scope(current_user, name)
     container = get_agent_container(name)
     if not container:
         raise HTTPException(status_code=404, detail="Agent not found")
@@ -1285,7 +1316,6 @@ async def get_agent_running_executions(
 
     # ent#875: a share holder sees only the turns they started. An entry with no
     # row of this agent's (or no id) is dropped, never passed through.
-    scope = viewer_row_scope(current_user, name)
     if scope is not None and isinstance(data, dict):
         kept = []
         for entry in data.get("executions") or []:
@@ -1325,11 +1355,16 @@ async def stream_execution_log(
     # check precedes the stream, so nothing of another person's turn is read.
     scope = viewer_row_scope(current_user, name)
     if scope is not None:
+        # #4173: an agent key acting in a shared person's or a visitor's turn
+        # also streams that turn's own row and the runs it started. Checked
+        # once, when the stream opens.
+        reach = acting_turn_reach(current_user, scope)
         _row = db.get_execution(execution_id)
         if (
             not _row
             or getattr(_row, "agent_name", None) != name
-            or not row_is_viewers(scope, getattr(_row, "source_user_id", None))
+            or not (row_is_viewers(scope, getattr(_row, "source_user_id", None))
+                    or row_is_acting_turns(reach, _row, live=True))
         ):
             raise HTTPException(status_code=404, detail="Execution not found")
 

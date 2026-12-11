@@ -1,6 +1,6 @@
 # Agent Sharing & Access
 
-Two owner-only surfaces on the Agent Detail page control who can reach an agent: **Settings › People** (the former Access tab) manages the *people the agent is shared with* (they use it in the Workspace), and the **Channels** tab manages *external clients* (outside users reaching the agent through Slack, Telegram, WhatsApp, voice calls, or public links).
+Two owner-only surfaces on the Agent Detail page control who can reach an agent: **Settings › People** (the former Access tab) manages the *people the agent is shared with* (they use it in the Workspace), and the **Settings › Channels** manages *external clients* (outside users reaching the agent through Slack, Telegram, WhatsApp, voice calls, or public links).
 
 ## Concepts
 
@@ -52,8 +52,8 @@ The per-recipient DM toggle above is complemented on the channel side by the per
 An agent acts for whoever is chatting with it, so Trinity holds the agent to that person's limits for the length of their turn. Trinity decides this from the execution record, not from anything the person or the agent says:
 
 - **The owner, an admin, or work the owner set up** (a schedule, reminder, loop, webhook or event subscription the owner created) — the agent can do everything it normally can.
-- **A person the agent is shared with** — the agent's file tools reach only the paths that person could open in the Files tab, so it will not edit its own instructions, skills or startup files for them. It gets **no shell**. It cannot set up standing work for them (schedules, loops, reminders, event subscriptions), create or deploy agents, or read anyone else's executions. On a **Gemini CLI or Codex** agent their message is refused before it runs, with a reason that says the owner can switch the agent to Claude Code; those runtimes cannot limit what a turn does.
-- **A channel or public-link visitor** (Slack, Telegram, WhatsApp, a public link, voice, a paid call) — the file tools reach the share paths. Whether the agent may also use the shell, run on Gemini or Codex, and set up standing work depends on the owner's **Channel and public visitors may run commands** switch under **Settings › Guardrails** (on by default). See [Agent Guardrails](../agents/agent-guardrails.md#visitors-and-the-shell).
+- **A person the agent is shared with** — the agent's file tools reach only the paths that person could open in the Files tab, so it will not edit its own instructions, skills or startup files for them. It gets **no shell**. It cannot set up standing work for them (schedules, loops, reminders, event subscriptions), create or deploy agents, or read anyone else's executions. On a **Gemini CLI, Codex or OpenCode** agent their message is refused before it runs, with a reason that says the owner can switch the agent to Claude Code; those runtimes cannot limit what a turn does.
+- **A channel or public-link visitor** (Slack, Telegram, WhatsApp, a public link, voice, a paid call) — the file tools reach the share paths. Whether the agent may also use the shell, run on Gemini, Codex or OpenCode, and set up standing work depends on the owner's **Channel and public visitors may run commands** switch under **Settings › Guardrails** (on by default). See [Agent Guardrails](../agents/agent-guardrails.md#visitors-and-the-shell).
 
 When the agent refuses something for these reasons it says so, so the person can ask the owner. A turn the platform starts to continue earlier work (for example the agent waking up when an ask it raised is answered, or when a delegated run finishes) is held to the same limits as the turn it continues. If the person who answered an ask could not stand as the asking turn (a shared person answering the owner's ask, say), the wake-up is held to a shared person's limits.
 
@@ -63,11 +63,11 @@ Enforcement notes:
 - Shared users see only their own chat messages. Admins see all messages.
 - Deleting an agent cascades to remove all associated sharing records.
 
-## Channels Tab — External Clients
+## **Settings › Channels** — External Clients
 
-The **Channels** tab is organized around "who outside the team can reach this agent, and through what." Sections, top to bottom:
+The **Settings › Channels** is organized around "who outside the team can reach this agent, and through what." Sections, top to bottom:
 
-### Who can chat with this agent?
+### Who can chat
 
 A single **Restricted ↔ Open** control:
 
@@ -116,9 +116,7 @@ Each row has its own controls:
 
 Each action affects this agent only, is available to the agent's owner (and admins), and is recorded in the audit log.
 
-### Distribution
-
-One collapsible panel for distributing the agent's output rather than granting access:
+### Web
 
 - **Public links** — shareable chat URLs; see [Public Links](public-links.md).
 

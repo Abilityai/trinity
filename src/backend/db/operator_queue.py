@@ -26,6 +26,7 @@ from sqlalchemy.exc import IntegrityError
 from .engine import get_engine, make_insert
 from .tables import operator_queue
 from .queue_mentions import not_a_tag_clause
+from utils import request_memo
 from utils.helpers import utc_now_iso, iso_cutoff, parse_iso_timestamp, to_utc_iso
 
 logger = logging.getLogger(__name__)
@@ -144,6 +145,34 @@ _EXPIRY_BATCH_MAX = 500
 
 # #3247 T8: how many of the agent's pending proposals the duplicate guard reads.
 _PENDING_PROPOSAL_SCAN = 200
+
+
+# abilityai/trinity-enterprise#1367: how far back a re-raised alert's chain of
+# `replaces` links is walked when its predecessor carries no history yet (a
+# chain raised before the columns existed). One primary-key read per link,
+# under the create's per-agent lock; a longer chain counts from where it stops.
+_RAISE_CHAIN_WALK_MAX = 100
+
+
+def _iso_z_or_none(value) -> Optional[str]:
+    """A stored timestamp as ISO-Z, or None when it is empty or does not parse.
+    `first_raised_at` is sorted and compared as text beside `created_at`
+    (Invariant #16), so only a normalised value is ever copied into it."""
+    if not value:
+        return None
+    try:
+        return to_utc_iso(parse_iso_timestamp(str(value)))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _raise_count_of(row) -> int:
+    """How many raises a row already stands for; anything unreadable is one."""
+    try:
+        count = int(row["raise_count"] or 1)
+    except (TypeError, ValueError, KeyError):
+        return 1
+    return count if count > 0 else 1
 
 
 def _canon_json(value) -> str:
@@ -275,6 +304,9 @@ class OperatorQueueOperations:
             "replaced_by": row["replaced_by"],
             # abilityai/trinity-enterprise#1108 AC #4 — the answer wake's status
             "wake_state": row["wake_state"],
+            # abilityai/trinity-enterprise#1367 — a re-raised alert's history
+            "first_raised_at": row["first_raised_at"],
+            "raise_count": row["raise_count"],
         }
 
     # Columns selected for a full queue-item record, in the canonical order.
@@ -325,6 +357,8 @@ class OperatorQueueOperations:
         operator_queue.c.replaces,  # #3247 — the replace link
         operator_queue.c.replaced_by,
         operator_queue.c.wake_state,  # abilityai/trinity-enterprise#1108 AC #4
+        operator_queue.c.first_raised_at,  # abilityai/trinity-enterprise#1367
+        operator_queue.c.raise_count,
     )
 
     def create_item(
@@ -410,6 +444,7 @@ class OperatorQueueOperations:
         exclude_request_id_prefixes=None,
         replaces: Optional[str] = None,
         guard_pending_proposal: bool = False,
+        carry_raise_history: bool = False,
     ) -> Dict:
         """Create an agent-raised ask, atomically per agent (trinity-enterprise#611).
 
@@ -473,6 +508,13 @@ class OperatorQueueOperations:
         count, so two concurrent raises with one proposal have exactly one
         winner; a refusal rolls the CAS back with everything else. The caller
         decides when it applies (an agent's approval with a non-empty proposal).
+
+        `carry_raise_history` (abilityai/trinity-enterprise#1367) — the caller
+        ALLOWS a replace to count as the same condition raised again; whether
+        it is one is decided here, on the rows this transaction holds: an
+        `alert` whose won compare-and-set ended an `alert`. The successor then
+        carries `first_raised_at` and `raise_count` (`_raise_history`), written
+        by the same insert, so every rollback above writes neither.
         """
         request_id, values = self._insert_values(
             agent_name, item, channel=channel, raised_by=raised_by,
@@ -504,6 +546,9 @@ class OperatorQueueOperations:
                     if refusal is not None:
                         # commits: the only write on this path is the expire-now
                         early = {**refusal, "row": None, "predecessor": predecessor}
+                    elif carry_raise_history:
+                        values.update(self._raise_history(
+                            conn, agent_name, predecessor, values["type"]))
                 if early is None:
                     if guard_pending_proposal and proposal is not None:
                         dup = self._pending_proposal_match(conn, agent_name, proposal)
@@ -564,6 +609,56 @@ class OperatorQueueOperations:
         if refusal["outcome"] == "not_own":
             return row, {"outcome": "replaces_not_own"}
         return row, {"outcome": "replaces_ended", "expired_now": refusal["expired_now"]}
+
+    @staticmethod
+    def _raise_history(conn, agent_name: str, pred: Dict, new_type: str) -> Dict:
+        """The `first_raised_at` / `raise_count` a successor carries when it is
+        the same condition raised again (abilityai/trinity-enterprise#1367), or
+        `{}` when it is not: only an `alert` replacing an `alert`.
+
+        Read off the predecessor when it already carries a count. Otherwise the
+        chain was raised before the columns existed, and it is counted here by
+        walking `replaces` backwards on the create's own connection: a link
+        counts only while it is this agent's `alert` and its `replaced_by`
+        names the row we came from, so another agent's row, a different kind
+        and a broken link all end the walk — as do a row retention already
+        deleted, a link seen before and `_RAISE_CHAIN_WALK_MAX` links. A link
+        that already carries a count ends it too, and hands over its own.
+        """
+        if new_type != "alert" or pred.get("type") != "alert":
+            return {}
+        first = _iso_z_or_none(pred.get("first_raised_at"))
+        count = _raise_count_of(pred)
+        if pred.get("raise_count") is None:
+            first = _iso_z_or_none(pred.get("created_at"))
+            seen = {pred["id"]}
+            child_id, link = pred["id"], pred.get("replaces")
+            for _ in range(_RAISE_CHAIN_WALK_MAX):
+                if not link or link in seen:
+                    break
+                older = conn.execute(
+                    select(
+                        operator_queue.c.id, operator_queue.c.agent_name, operator_queue.c.type,
+                        operator_queue.c.created_at, operator_queue.c.replaces,
+                        operator_queue.c.replaced_by, operator_queue.c.first_raised_at,
+                        operator_queue.c.raise_count,
+                    ).where(operator_queue.c.id == link)
+                ).mappings().first()
+                if (older is None or older["agent_name"] != agent_name
+                        or older["type"] != "alert" or older["replaced_by"] != child_id):
+                    break
+                seen.add(older["id"])
+                if older["raise_count"] is not None:
+                    first = (_iso_z_or_none(older["first_raised_at"])
+                             or _iso_z_or_none(older["created_at"]) or first)
+                    count += _raise_count_of(older)
+                    break
+                first = _iso_z_or_none(older["created_at"]) or first
+                count += 1
+                child_id, link = older["id"], older["replaces"]
+        elif first is None:
+            first = _iso_z_or_none(pred.get("created_at"))
+        return {"first_raised_at": first, "raise_count": count + 1}
 
     def _end_own_pending(
         self, conn, agent_name: str, row_id: str, *,
@@ -812,6 +907,27 @@ class OperatorQueueOperations:
             row = self._find_pending_by_subject(conn, agent_name, subject)
         return self._row_to_item(row) if row else None
 
+    def list_pending_by_subject_prefix(self, subject_prefix: str) -> List[Dict]:
+        """Every pending row whose `subject` starts with `subject_prefix`, any
+        agent (#4635) — a platform emitter's view of its own open alerts, e.g.
+        `"dispatch_queue_stalled:"`. Platform-internal: never route-exposed.
+
+        Matched with `substr`, which is exact and case-sensitive on SQLite and
+        PostgreSQL alike; a LIKE pattern would treat each `_` as a wildcard and,
+        on SQLite, ignore case. No limit: the partial unique index keeps one
+        pending row per subject, so a kind's prefix returns at most one row per
+        key. (The stall monitor's reconcile used to read 1,000 pending rows of
+        every kind and filter them here in Python, which missed its own rows on
+        a busy queue.)"""
+        stmt = select(*self._SELECT_COLS).where(and_(
+            operator_queue.c.status == "pending",
+            operator_queue.c.subject.isnot(None),
+            func.substr(operator_queue.c.subject, 1, len(subject_prefix)) == subject_prefix,
+        ))
+        with get_engine().connect() as conn:
+            rows = conn.execute(stmt).mappings().all()
+        return [self._row_to_item(r) for r in rows]
+
     def _find_pending_by_subject(self, conn, agent_name: str, subject: str):
         return conn.execute(
             select(*self._SELECT_COLS).where(and_(
@@ -1044,6 +1160,7 @@ class OperatorQueueOperations:
         _note_commit_lag(now)
         return {"batch_id": batch_id, "rows": [self._row_to_item(r) for r in rows]}
 
+    @request_memo.memoized_method
     def get_item(self, item_id: str) -> Optional[Dict]:
         """Get a single queue item by ID."""
         stmt = select(*self._SELECT_COLS).where(operator_queue.c.id == item_id)
@@ -1053,6 +1170,24 @@ class OperatorQueueOperations:
         if not row:
             return None
         return self._row_to_item(row)
+
+    def get_items(self, item_ids) -> Dict[str, Optional[Dict]]:
+        """`{id: item or None}` in ONE query (#4671) — the batch form of
+        `get_item`. Inside a `request_memo.scope()` it also answers the per-id
+        read for the rest of the scope, so a list resolves the asks its rows
+        link to (`replaces` / `replaced_by`) once instead of per row."""
+        ids = [i for i in dict.fromkeys(item_ids or []) if isinstance(i, str) and i]
+        found: Dict[str, Dict] = {}
+        if ids:
+            stmt = select(*self._SELECT_COLS).where(operator_queue.c.id.in_(ids))
+            with get_engine().connect() as conn:
+                for row in conn.execute(stmt).mappings():
+                    item = self._row_to_item(row)
+                    found[item["id"]] = item
+        out = {i: found.get(i) for i in ids}
+        for item_id, item in out.items():
+            self.get_item.prime(item_id, value=item)
+        return out
 
     def get_item_for_agent_by_request_id(self, agent_name: str, request_id: str) -> Optional[Dict]:
         """One agent's ask by the id the AGENT chose (trinity-enterprise#611).
@@ -1158,17 +1293,21 @@ class OperatorQueueOperations:
         Oldest first: the stale duplicates a scheduled run piles up are the
         oldest, and newest-first would hide them behind "and N more". The id,
         type, who raised it and when it was filed — never a title, a question,
-        an answer or anything a person wrote.
+        an answer or anything a person wrote. An alert raised again reads as
+        filed when the condition was FIRST raised
+        (abilityai/trinity-enterprise#1367), so the agent can tell a standing
+        condition from a new one.
         """
+        waiting_since = func.coalesce(operator_queue.c.first_raised_at, operator_queue.c.created_at)
         stmt = (
             select(
                 operator_queue.c.request_id,
                 operator_queue.c.type,
                 operator_queue.c.raised_by,
-                operator_queue.c.created_at,
+                waiting_since.label("created_at"),
             )
             .where(and_(*_own_pending_conds(agent_name, exclude_request_id_prefixes)))
-            .order_by(operator_queue.c.created_at.asc(), operator_queue.c.request_id.asc())
+            .order_by(waiting_since.asc(), operator_queue.c.request_id.asc())
             .limit(limit)
         )
         with get_engine().connect() as conn:
@@ -1562,7 +1701,10 @@ class OperatorQueueOperations:
                 # pending from ended, so each key is NULL across the whole other
                 # group and NULL placement never decides an order (SQLite and
                 # PostgreSQL put NULLs at opposite ends).
-                case((is_pending, operator_queue.c.created_at), else_=None).asc(),
+                # abilityai/trinity-enterprise#1367: an alert raised again waits
+                # from its FIRST raise, so it keeps its place in this order.
+                case((is_pending, func.coalesce(operator_queue.c.first_raised_at,
+                                                operator_queue.c.created_at)), else_=None).asc(),
                 case((is_pending, None), else_=sort_time).desc(),
                 # #3059: the last key, so rows that tie on everything above
                 # (raised in the same instant) still order the same way on every
@@ -1586,7 +1728,12 @@ class OperatorQueueOperations:
     @staticmethod
     def _walk_sort_keys(watermark: str, snapshot: Optional[Dict[str, int]] = None):
         """The walk's sort key `(sec, prk, st)`, ordered `sec ASC, prk ASC,
-        st DESC, id ASC` — today's order, taken "as of" `watermark`.
+        st DESC, id ASC`, taken "as of" `watermark`. Within a priority band the
+        pending section runs NEWEST first — the opposite of `list_items`, which
+        has run oldest first since #3679 — so its key stays `created_at`, the
+        latest raise: an alert raised again (abilityai/trinity-enterprise#1367)
+        leads its band here, where sorting by its first raise would bury the
+        condition that has stood longest.
 
         A row is in the pending section (`sec = 0`) if it is pending NOW or
         ended after `watermark` (every pending → ended writer stamps
