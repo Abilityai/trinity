@@ -1033,6 +1033,34 @@ def _is_missing_remote_ref(stderr: Optional[str]) -> bool:
     return "couldn't find remote ref" in (stderr or "").lower()
 
 
+_MISSING_REMOTE_REF_RE = re.compile(r"couldn't find remote ref\s+(?:refs/heads/)?(\S+)", re.IGNORECASE)
+
+# Full `git fetch origin` calls prune: a remote-tracking ref whose branch is
+# gone from the remote (deleted, or never there because the workspace was
+# re-pointed at another remote) otherwise survives forever and is read as
+# "that branch exists" by `_get_pull_branch` and the ahead/behind counts.
+_FETCH_PRUNE = ("fetch", "origin", "--prune")
+
+
+def _missing_remote_ref_name(stderr: Optional[str]) -> Optional[str]:
+    """The branch a `couldn't find remote ref <name>` fetch error names, or None."""
+    match = _MISSING_REMOTE_REF_RE.search(stderr or "")
+    return match.group(1).strip("'\"") if match else None
+
+
+def _drop_stale_tracking_ref(home_dir: Path, branch: str) -> None:
+    """Delete `refs/remotes/origin/<branch>` after the remote said it has no
+    such branch, so the next `_get_pull_branch` stops choosing it."""
+    run_registered(
+        ["git", "update-ref", "-d", f"refs/remotes/origin/{branch}"],
+        cwd=str(home_dir), timeout=10,
+    )
+    logger.warning(
+        "pull: origin has no branch %r; dropped its stale remote-tracking ref "
+        "(was the remote re-pointed?)", branch,
+    )
+
+
 def _is_shared_source_branch(home_dir: Path, branch: str) -> bool:
     """#3011: True when the heartbeat must NOT push — a source-mode agent
     (pull-only by contract) sitting on the repo's default branch.
@@ -1495,6 +1523,17 @@ def _run_pull_once(home_dir: Path) -> Dict:
             ["git", "fetch", "origin", *refs], cwd=str(home_dir), timeout=120,
         )
         own_on_origin = True
+        if fetch.returncode != 0 and source != branch and (
+                _missing_remote_ref_name(fetch.stderr) == source):
+            # The source branch is not on origin: the remote was re-pointed (or
+            # the branch deleted) and `origin/<source>` is a stale local ref.
+            # Drop it and carry on with the working branch alone, exactly as
+            # `_get_pull_branch` would have chosen with fresh refs.
+            _drop_stale_tracking_ref(home_dir, source)
+            source = branch
+            fetch = run_registered(
+                ["git", "fetch", "origin", branch], cwd=str(home_dir), timeout=120,
+            )
         if fetch.returncode != 0:
             if not _is_missing_remote_ref(fetch.stderr):
                 return _record_pull(home_dir, "failed", error=_summarize_git_error(
@@ -1508,6 +1547,11 @@ def _run_pull_once(home_dir: Path) -> Dict:
                 ["git", "fetch", "origin", source], cwd=str(home_dir), timeout=120,
             )
             if retry.returncode != 0:
+                missing = _missing_remote_ref_name(retry.stderr)
+                if missing == source:
+                    # Neither branch is on origin: nothing to pull yet.
+                    _drop_stale_tracking_ref(home_dir, source)
+                    return _record_pull(home_dir, "success", behind=0)
                 return _record_pull(home_dir, "failed", error=_summarize_git_error(
                     retry.stderr or retry.stdout or "fetch failed"))
 
@@ -1754,8 +1798,21 @@ def _get_pull_branch(current_branch: str, home_dir: Path) -> str:
     For trinity/* working branches, pull from main instead of the working
     branch (which nobody pushes to externally). Falls back to current_branch
     if origin/main doesn't exist.
+
+    A source-mode agent (`GIT_SOURCE_MODE`) tracks its source branch directly:
+    the checked-out branch IS the pull target, whatever it is called. A
+    `trinity/*` source branch used to be redirected to `main` whenever some
+    `origin/main` ref existed - including a stale one left behind by a remote
+    the workspace was re-pointed away from.
+
+    `origin/main` is a local remote-tracking ref, so it is only as fresh as
+    the last pruning fetch; the full fetches in this module prune
+    (`_FETCH_PRUNE`) and the pull cycle drops a source ref the remote no
+    longer has (`_drop_stale_tracking_ref`).
     """
     if not current_branch.startswith("trinity/"):
+        return current_branch
+    if os.getenv("GIT_SOURCE_MODE", "").lower() == "true":
         return current_branch
     # #2742: sweep-registered (also reached from `sync_to_github` and
     # `pull_from_github` under `_with_repo_lock` — intended, see the module note).
@@ -2127,7 +2184,7 @@ def _compute_git_status(home_dir: Path) -> Dict:
         # (its find is scoped to refs/ and logs/, and the other two sit directly
         # in .git/). Registering the child is what stops the poll producing them.
         fetch_result = run_registered(
-            ["git", "fetch", "origin"],
+            ["git", *_FETCH_PRUNE],
             cwd=str(home_dir),
             timeout=30,
         )
@@ -2404,7 +2461,7 @@ async def sync_to_github(request: GitSyncRequest):
         if strategy == "pull_first":
             # Fetch first
             fetch_result = subprocess.run(
-                ["git", *GIT_NO_AUTO_MAINTENANCE, "fetch", "origin"],
+                ["git", *GIT_NO_AUTO_MAINTENANCE, *_FETCH_PRUNE],
                 capture_output=True,
                 text=True,
                 cwd=str(home_dir),
@@ -2767,7 +2824,7 @@ async def pull_from_github(request: GitPullRequest = GitPullRequest()):
 
         # Always fetch first to update remote refs
         fetch_result = subprocess.run(
-            ["git", *GIT_NO_AUTO_MAINTENANCE, "fetch", "origin"],
+            ["git", *GIT_NO_AUTO_MAINTENANCE, *_FETCH_PRUNE],
             capture_output=True,
             text=True,
             cwd=str(home_dir),
@@ -2788,6 +2845,26 @@ async def pull_from_github(request: GitPullRequest = GitPullRequest()):
 
         # For trinity/* working branches, pull from main instead
         pull_branch = _get_pull_branch(current_branch, home_dir)
+
+        # The fetch above pruned, so a missing `origin/<pull_branch>` means the
+        # remote has no such branch (never pushed, deleted, or the remote was
+        # re-pointed). Say so before any strategy touches the tree: `clean`
+        # answered "up to date" and `force_reset` failed inside `git reset`.
+        remote_ref = subprocess.run(
+            ["git", "rev-parse", "--verify", "-q", f"refs/remotes/origin/{pull_branch}"],
+            capture_output=True,
+            text=True,
+            cwd=str(home_dir),
+            timeout=10
+        )
+        if remote_ref.returncode != 0:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"origin has no branch '{pull_branch}' to pull from. Push the "
+                    "branch first, or check the agent's git remote. Nothing was changed."
+                ),
+            )
 
         # Check for local uncommitted changes
         status_result = subprocess.run(
