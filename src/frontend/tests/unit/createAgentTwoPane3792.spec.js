@@ -17,6 +17,22 @@ import { flushPromises, mount, DOMWrapper } from '@vue/test-utils'
 const createAgent = vi.fn()
 const apiGet = vi.fn()
 vi.mock('../../src/stores/agents', () => ({ useAgentsStore: () => ({ createAgent }) }))
+// trinity-enterprise#1383: the runtime row is a picker fed by its own store.
+const runtimes = vi.hoisted(() => ({ rows: [], defaultRuntime: 'claude-code', loadError: null, fetchRuntimes: null }))
+vi.mock('../../src/stores/runtimes', () => ({
+  useRuntimesStore: () => ({
+    get runtimes() { return runtimes.rows },
+    get defaultRuntime() { return runtimes.defaultRuntime },
+    get loadError() { return runtimes.loadError },
+    byId: (id) => runtimes.rows.find((r) => r.id === id) || null,
+    fetchRuntimes: (...a) => runtimes.fetchRuntimes(...a),
+  }),
+}))
+const RUNTIMES = [
+  { id: 'claude-code', label: 'Claude Code', needs: 'A Claude subscription or an Anthropic API key.', available: true, reason: null, fix: null, refused_when_unavailable: false },
+  { id: 'opencode', label: 'OpenCode', needs: 'A model provider.', available: false, reason: 'This instance has no OpenRouter key.', fix: 'An admin adds the OpenRouter key under Settings.', refused_when_unavailable: true },
+  { id: 'gemini-cli', label: 'Gemini CLI', needs: 'A Gemini API key.', available: false, reason: 'This instance has no Gemini API key.', fix: 'An admin adds the Gemini key under Settings.', refused_when_unavailable: false },
+]
 vi.mock('../../src/stores/auth', () => ({ useAuthStore: () => ({ fetchGithubPatStatus: async () => false }) }))
 vi.mock('../../src/api', () => ({ default: { get: (...a) => apiGet(...a) } }))
 
@@ -52,6 +68,7 @@ async function open(props = {}) {
 beforeEach(() => {
   vi.clearAllMocks()
   apiGet.mockResolvedValue({ data: TEMPLATES })
+  Object.assign(runtimes, { rows: RUNTIMES, defaultRuntime: 'claude-code', loadError: null, fetchRuntimes: vi.fn(async () => {}) })
   createAgent.mockResolvedValue({ name: 'x' })
 })
 afterEach(() => {
@@ -97,12 +114,84 @@ describe('#3792 layout', () => {
     expect(detail().find('input[placeholder="your-github-username/my-agent-brain"]').exists()).toBe(true)
   })
 
-  it('names the runtime read-only: Claude Code for a blank agent, the template otherwise', async () => {
+  it('offers the runtimes, and says what the instance default needs before anything is picked', async () => {
     await open()
-    expect(dom().get('[data-testid="runtime-row"]').text()).toBe('Claude Code')
+    expect(runtimes.fetchRuntimes).toHaveBeenCalledTimes(1)
+    const select = dom().get('[data-testid="runtime-select"]')
+    expect(select.findAll('option').map((o) => o.text())).toEqual([
+      'Instance default (Claude Code)', 'Claude Code', 'OpenCode', 'Gemini CLI',
+    ])
+    expect(select.element.value).toBe('')
+    expect(dom().get('[data-testid="runtime-needs"]').text()).toBe('Needs: A Claude subscription or an Anthropic API key.')
+  })
+
+  it('says a template or repository that declares a runtime keeps it', async () => {
+    await open()
     await pick('Sage')
-    expect(dom().get('[data-testid="runtime-row"]').text()).toContain('Set by the template')
-    expect(dom().find('[data-testid="runtime-row"] select, [data-testid="runtime-row"] input').exists()).toBe(false)
+    expect(dom().get('[data-testid="runtime-needs"]').text()).toContain('If the template declares its own runtime, that one is used.')
+    await pick('Import a GitHub repository')
+    expect(dom().get('[data-testid="runtime-needs"]').text()).toContain('If the repository declares its own runtime, that one is used.')
+  })
+
+  it('names what a picked runtime is missing, and whether the create is refused', async () => {
+    await open()
+    const select = dom().get('[data-testid="runtime-select"]')
+    await select.setValue('opencode')
+    let needs = dom().get('[data-testid="runtime-needs"]').text()
+    expect(needs).toContain('Needs: A model provider.')
+    expect(needs).toContain('This instance has no OpenRouter key. An admin adds the OpenRouter key under Settings. The agent is not created until then.')
+    await select.setValue('gemini-cli')
+    needs = dom().get('[data-testid="runtime-needs"]').text()
+    expect(needs).toContain('The agent is still created, and says what is missing on its first turn.')
+    await select.setValue('claude-code')
+    expect(dom().get('[data-testid="runtime-needs"]').text()).toBe('Needs: A Claude subscription or an Anthropic API key.')
+  })
+
+  it('says the refusal is conditional once a template or repository is chosen', async () => {
+    await open()
+    await dom().get('[data-testid="runtime-select"]').setValue('opencode')
+    const needs = () => dom().get('[data-testid="runtime-needs"]').text()
+    expect(needs()).toContain('Settings. The agent is not created until then.')
+    await pick('Sage')
+    expect(needs()).toContain('Unless the template declares its own runtime, the agent is not created until then.')
+    expect(needs()).not.toContain('Settings. The agent is not created until then.')
+    await pick('Import a GitHub repository')
+    expect(needs()).toContain('Unless the repository declares its own runtime, the agent is not created until then.')
+  })
+
+  it('warns when the instance default itself is not ready', async () => {
+    runtimes.defaultRuntime = 'opencode'
+    await open()
+    expect(dom().get('[data-testid="runtime-select"]').find('option').text()).toBe('Instance default (OpenCode)')
+    expect(dom().get('[data-testid="runtime-needs"]').text()).toContain('The agent is not created until then.')
+  })
+
+  it('sends a runtime only when the person picked one', async () => {
+    await open()
+    await dom().get('#agent-name').setValue('Runner')
+    expect(await submit()).not.toHaveProperty('runtime')
+    await dom().get('[data-testid="runtime-select"]').setValue('opencode')
+    expect((await submit()).runtime).toBe('opencode')
+  })
+
+  it("shows the server's refusal when the runtime is not configured", async () => {
+    await open()
+    await dom().get('#agent-name').setValue('Runner')
+    await dom().get('[data-testid="runtime-select"]').setValue('opencode')
+    const message = "OpenCode would run 'openrouter/x', and this instance has no OpenRouter key. Nothing was created."
+    createAgent.mockRejectedValueOnce({ response: { status: 400, data: { detail: { code: 'runtime_not_configured', runtime: 'opencode', message, error: message, fix: 'x' } } } })
+    await submit()
+    expect(dom().text()).toContain(message)
+    expect(wrapper.emitted('created')).toBeUndefined()
+  })
+
+  it('still creates on the instance default when the runtime list cannot be read', async () => {
+    Object.assign(runtimes, { rows: [], defaultRuntime: '', loadError: new Error('down') })
+    await open()
+    expect(dom().get('[data-testid="runtime-select"]').findAll('option').map((o) => o.text())).toEqual(['Instance default'])
+    expect(dom().get('[data-testid="runtime-needs"]').text()).toContain("Couldn't load the runtime list.")
+    await dom().get('#agent-name').setValue('Runner')
+    expect(await submit()).not.toHaveProperty('runtime')
   })
 })
 

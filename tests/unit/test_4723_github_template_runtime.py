@@ -190,7 +190,10 @@ def test_an_unreadable_github_template_sets_neither(db_backend, monkeypatch):  #
     crud = _crud()
     config, _ = _github_create(crud, monkeypatch, {}, reason="HTTP 503")
 
-    assert (config.runtime, config.runtime_model) == (_config().runtime, _config().runtime_model)
+    # Neither is the template's: the runtime is the instance default, which the
+    # check resolves before anything is reserved (trinity-enterprise#1383).
+    assert (config.runtime, config.runtime_model) == ("claude-code", None)
+    assert config._runtime_from_template is False
     assert _container_env(crud, monkeypatch, _validated(crud, config)) == ("claude-code", "")
 
 

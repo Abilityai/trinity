@@ -1,6 +1,16 @@
 {
   "test_files": [
     {
+      "file": "unit/test_ent1383_choose_runtime.py",
+      "feature": "abilityai/trinity-enterprise#1383",
+      "added": "2026-12-04",
+      "categories": [
+        "backend",
+        "unit"
+      ],
+      "description": "A new agent's runtime can be chosen and has an instance default. The default reads as claude-code until an admin sets it, an unknown stored value reads as claude-code, and an unknown value is refused on write. Through the real _resolve_template and _check_runtime: the template's runtime block wins over the request, the request over the instance default, the default over claude-code. OpenCode chosen by the request or the default is refused with 400 runtime_not_configured when the platform has no key for the resolved model's provider (openrouter/, anthropic/), follows the model the request names, is never created on another runtime, and is refused before a github: create reserves anything; ollama/ and other providers, and a template that declares OpenCode itself, are not refused; a request cannot claim its runtime came from a template. The runtime list and the provider status carry no key. The settings routes are admin-only, validated and audited; the OpenRouter check asks the key endpoint, treats an unreachable provider as not a bad key, and checks the stored key when none is pasted. A system manifest member's runtime is parsed, refused when unknown, and reaches the create. The backend's OpenCode default model equals the image's, and the MCP create_agent enum equals the backend's runtime list. Twelve mutations each turn at least one test red."
+    },
+    {
       "file": "unit/test_ent1384_opencode_turn_scope.py",
       "feature": "abilityai/trinity-enterprise#1384",
       "added": "2026-11-26",

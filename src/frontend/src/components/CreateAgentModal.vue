@@ -149,11 +149,24 @@
             </div>
           </div>
 
-          <div>
-            <p class="text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Runtime</p>
-            <div class="flex items-center gap-2 h-10 px-3 rounded-md border border-gray-200 dark:border-gray-750 text-sm text-gray-700 dark:text-gray-300" data-testid="runtime-row">
-              <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 018 0v3" /></svg>
-              <span class="truncate">{{ runtimeLabel }}</span>
+          <!-- trinity-enterprise#1383: the runtime is a choice, and what it needs
+               is said before the agent exists. -->
+          <div data-testid="runtime-row">
+            <BaseSelect
+              id="agent-runtime"
+              v-model="chosenRuntime"
+              label="Runtime"
+              :disabled="loading"
+              data-testid="runtime-select"
+            >
+              <option value="">{{ defaultRuntimeOption }}</option>
+              <option v-for="r in runtimesStore.runtimes" :key="r.id" :value="r.id">{{ r.label }}</option>
+            </BaseSelect>
+            <div class="mt-1 min-h-[36px] space-y-0.5 text-xs" role="status" data-testid="runtime-needs">
+              <p class="text-gray-500 dark:text-gray-400">{{ runtimeNote }}</p>
+              <p v-if="runtimeGap" class="text-status-warning-700 dark:text-status-warning-300">
+                <span aria-hidden="true">! </span>{{ runtimeGap }}
+              </p>
             </div>
           </div>
 
@@ -249,6 +262,7 @@
 <script setup>
 import { ref, reactive, onMounted, computed, watch, nextTick, h } from 'vue'
 import { useAgentsStore } from '../stores/agents'
+import { useRuntimesStore } from '../stores/runtimes'
 import api from '../api'
 import ImportIntentPicker from './ImportIntentPicker.vue'
 import AgentKindPicker from './AgentKindPicker.vue'
@@ -258,6 +272,7 @@ import LoadFailed from './LoadFailed.vue'
 import { useAuthStore } from '../stores/auth'
 import BaseModal from './base/BaseModal.vue'
 import BaseInput from './base/BaseInput.vue'
+import BaseSelect from './base/BaseSelect.vue'
 import BaseButton from './base/BaseButton.vue'
 import BaseBadge from './base/BaseBadge.vue'
 import { viewState } from '../utils/loadingState'
@@ -463,13 +478,41 @@ const detail = computed(() => {
   return { icon: 'doc', title: t.display_name, badge: 'Local template', description: firstLine(t.description) }
 })
 
-// Runtime selection is trinity-enterprise#603; until then this row is
-// read-only. The catalog does not report a template's runtime, so a template
-// row says who decides rather than guessing.
-const runtimeLabel = computed(() => {
-  if (form.template === '') return 'Claude Code'
+// trinity-enterprise#1383: '' means "nobody chose", which the server resolves
+// to the instance default. The catalog does not report a template's runtime,
+// so a template row says who decides rather than guessing.
+const runtimesStore = useRuntimesStore()
+const chosenRuntime = ref('')
+const defaultRuntimeOption = computed(() => {
+  const row = runtimesStore.byId(runtimesStore.defaultRuntime)
+  return row ? `Instance default (${row.label})` : 'Instance default'
+})
+const effectiveRuntime = computed(
+  () => runtimesStore.byId(chosenRuntime.value || runtimesStore.defaultRuntime)
+)
+const runtimeNote = computed(() => {
+  const parts = []
+  if (form.template !== '') {
+    const source = form.template === 'github-custom' ? 'repository' : 'template'
+    parts.push(`If the ${source} declares its own runtime, that one is used.`)
+  }
+  if (effectiveRuntime.value) parts.push(`Needs: ${effectiveRuntime.value.needs}`)
+  else if (runtimesStore.loadError) parts.push("Couldn't load the runtime list. The agent is created on the instance default.")
+  return parts.join(' ')
+})
+const runtimeGap = computed(() => {
+  const row = effectiveRuntime.value
+  if (!row || row.available) return ''
+  // A template that declares its own runtime is created on that one, so with
+  // a template chosen the refusal is conditional.
   const source = form.template === 'github-custom' ? 'repository' : 'template'
-  return `Set by the ${source} (Claude Code unless it declares another)`
+  const refused = form.template !== ''
+    ? `Unless the ${source} declares its own runtime, the agent is not created until then.`
+    : 'The agent is not created until then.'
+  const consequence = row.refused_when_unavailable
+    ? refused
+    : 'The agent is still created, and says what is missing on its first turn.'
+  return `${row.reason} ${row.fix} ${consequence}`
 })
 
 const firstLine = (description) => (description ? description.split('\n')[0] : '')
@@ -575,6 +618,9 @@ const createAgent = async () => {
       payload.template = form.template
     }
 
+    // trinity-enterprise#1383: only a runtime the person picked is sent.
+    if (chosenRuntime.value) payload.runtime = chosenRuntime.value
+
     // trinity-enterprise#704: the answer to "what is this repository?"
     if (showKindPicker.value) payload.kind = agentKind.value
 
@@ -644,6 +690,8 @@ const createAgent = async () => {
 
 onMounted(() => {
   fetchTemplates()
+  // Read on every open: an admin may have changed the provider or the default.
+  runtimesStore.fetchRuntimes()
   useAuthStore().fetchGithubPatStatus().then((saved) => { hasSavedGithubPat.value = saved })
   // BaseModal focuses the first tabbable control (the Close button); the name
   // is where the user starts, so take focus once the shell has settled.

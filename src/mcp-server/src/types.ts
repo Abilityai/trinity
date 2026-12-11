@@ -55,6 +55,9 @@ export interface AgentConfig {
   custom_instructions?: string;
   port?: number;  // SSH port - ui_port removed for security
   template?: string;
+  // trinity-enterprise#1383: omitted = the instance default runtime.
+  runtime?: string;
+  runtime_model?: string;
   source_branch?: string;  // Branch to track (default: main). Can also use github:owner/repo@branch syntax.
   // trinity-enterprise#15: GitHub-repo import intent ("copy" | "clone" | "fork").
   import_intent?: string;
