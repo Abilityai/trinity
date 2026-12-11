@@ -630,6 +630,7 @@ export const TOOL_ACCESS_POLICY: Readonly<Record<string, ToolAccessPolicy>> = {
   resume_workflow: { kind: "baselined", owner: PERSON_ONLY },
   cancel_workflow_run: { kind: "baselined", owner: PERSON_ONLY },
   retry_workflow_step: { kind: "baselined", owner: PERSON_ONLY }, // trinity-enterprise#1552
+  get_workflow_measures: { kind: "in-tool", how: "door by key scope (user or agent, allow-list) — a workflow slug; the backend answers an agent key only for a workflow it is a station of, one uniform 404 otherwise (trinity-enterprise#1554)" },
   list_workflow_waiting: { kind: "in-tool", how: "door by key scope (user or agent, allow-list) — a workflow id or none; the backend answers an agent key only for workflows it is a station of with every email null, one uniform 404 otherwise (trinity-enterprise#1553)" },
   approve_workflow_step: { kind: "baselined", owner: PERSON_ONLY }, // trinity-enterprise#1553
   reject_workflow_step: { kind: "baselined", owner: PERSON_ONLY }, // trinity-enterprise#1553
