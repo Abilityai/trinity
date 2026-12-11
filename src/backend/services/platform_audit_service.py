@@ -20,6 +20,15 @@ from typing import Any, Dict, Optional
 
 from database import db
 
+
+def _publish_to_addons(entry: Dict[str, Any], details: Optional[Dict[str, Any]]) -> None:
+    """ADDON-002: hand a written audit row to the add-on event queue. Never raises."""
+    try:
+        from services import addon_events
+        addon_events.publish("audit.recorded", addon_events.audit_event_data(entry, details))
+    except Exception:  # noqa: BLE001 — audit must never fail because of an add-on
+        pass
+
 logger = logging.getLogger(__name__)
 
 
@@ -206,6 +215,10 @@ class PlatformAuditService:
                 db.create_audit_entry_chained(entry, self._compute_hash)
             else:
                 db.create_audit_entry(entry)
+            # ADDON-002 §d: add-ons subscribed to `audit.recorded` get the row
+            # (no actor email or IP). Synchronous, no I/O, never raises — it
+            # only queues; delivery happens on the add-on's own worker.
+            _publish_to_addons(entry, details)
             return event_id
 
         except Exception as e:
