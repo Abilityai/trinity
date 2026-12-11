@@ -106,7 +106,9 @@ from routers.subscriptions import router as subscriptions_router
 from routers.monitoring import router as monitoring_router, set_websocket_manager as set_monitoring_ws_manager, set_filtered_websocket_manager as set_monitoring_filtered_ws_manager
 from routers.slack import public_router as slack_public_router, auth_router as slack_auth_router
 from routers.telegram import public_router as telegram_public_router, auth_router as telegram_auth_router
+from routers.google_chat_webhooks import router as google_chat_webhooks_router
 from routers.whatsapp import public_router as whatsapp_public_router, auth_router as whatsapp_auth_router
+from routers.google_chat import auth_router as google_chat_auth_router  # GCHAT-001
 from routers.paid import router as paid_router
 from routers.nevermined import router as nevermined_router
 from routers.nevermined_delegation import router as nevermined_delegation_router
@@ -664,6 +666,13 @@ async def _start_maintenance_services() -> None:
     except Exception as e:
         logger.error(f"Error registering the skill gate ending observer: {e}")
 
+    # GCHAT-WEBHOOK: follow-ups for operator-queue items posted to Google Chat.
+    try:
+        from services import google_chat_webhook_notify
+        google_chat_webhook_notify.register()
+    except Exception as e:
+        logger.error(f"Error registering the Google Chat webhook ending observer: {e}")
+
     # abilityai/trinity-enterprise#1135: an ask raised in a room shows in that
     # room how it ended — every worker, for the same reason as the gate's.
     try:
@@ -1106,6 +1115,41 @@ async def _start_whatsapp_transport(app: FastAPI) -> None:
         # Don't fail startup — WhatsApp is optional
 
 
+async def _start_google_chat_transport(app: FastAPI) -> None:
+    """Google Chat Pub/Sub pull transport (GCHAT-001). Optional; never fails boot.
+
+    Starts in every uvicorn worker; each binding's pull loop runs only under
+    its Redis leader lease (`gchat:pull:leader:<agent>`), see
+    adapters/transports/google_chat_pubsub.py. Outbound-only, so it needs no
+    public URL. With no bindings the supervisor only re-reads the table every
+    30 s.
+    """
+    try:
+        from adapters.google_chat_adapter import GoogleChatAdapter
+        from adapters.message_router import message_router
+        from adapters.transports.google_chat_pubsub import GoogleChatPubSubTransport, set_transport
+
+        _gchat_transport = GoogleChatPubSubTransport(GoogleChatAdapter(), message_router)
+        await _gchat_transport.start()
+        set_transport(_gchat_transport)
+        app.state.google_chat_transport = _gchat_transport
+        logger.info("Google Chat transport started (Pub/Sub pull)")
+    except Exception as e:
+        logger.error(f"Error starting Google Chat transport: {e}")
+        # Don't fail startup — Google Chat is optional
+
+
+async def _stop_google_chat_transport(app: FastAPI) -> None:
+    """Stop the Google Chat transport and release its leases. Never raises."""
+    try:
+        google_chat_transport = getattr(app.state, 'google_chat_transport', None)
+        if google_chat_transport:
+            await google_chat_transport.stop()
+            logger.info("Google Chat transport stopped")
+    except Exception as e:
+        logger.error(f"Error stopping Google Chat transport: {e}")
+
+
 async def _shutdown_background_services(app: FastAPI) -> None:
     """Log archive, audit retention, DB vacuum, DB backup, cleanup, session cleanup.
 
@@ -1199,6 +1243,9 @@ async def _shutdown_loops_and_transports(app: FastAPI) -> None:
             logger.info("WhatsApp transport stopped")
     except Exception as e:
         logger.error(f"Error stopping WhatsApp transport: {e}")
+
+    # Shutdown Google Chat transport (GCHAT-001) — releases its leader leases
+    await _stop_google_chat_transport(app)
 
 
     # Shutdown sync health service (#389)
@@ -1331,6 +1378,7 @@ async def lifespan(app: FastAPI):
     await _start_slack_transport(app)
     await _start_telegram_transport(app)
     await _start_whatsapp_transport(app)
+    await _start_google_chat_transport(app)
 
     yield
 
@@ -1565,8 +1613,10 @@ app.include_router(slack_public_router)  # Slack Integration Public (SLACK-001)
 app.include_router(slack_auth_router)  # Slack Integration Auth (SLACK-001)
 app.include_router(telegram_public_router)  # Telegram Integration Public (TELEGRAM-001)
 app.include_router(telegram_auth_router)  # Telegram Integration Auth (TELEGRAM-001)
+app.include_router(google_chat_webhooks_router)  # Google Chat incoming webhooks (GCHAT-WEBHOOK)
 app.include_router(whatsapp_public_router)  # WhatsApp via Twilio Public (WHATSAPP-001)
 app.include_router(whatsapp_auth_router)  # WhatsApp via Twilio Auth (WHATSAPP-001)
+app.include_router(google_chat_auth_router)  # Google Chat (GCHAT-001) — no public webhook; Pub/Sub pull
 app.include_router(paid_router)  # Nevermined Paid Chat (NVM-001)
 app.include_router(nevermined_router)  # Nevermined Admin Config (NVM-001)
 app.include_router(nevermined_delegation_router)  # Nevermined card delegation (ent#966)

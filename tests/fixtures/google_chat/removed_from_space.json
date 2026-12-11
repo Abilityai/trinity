@@ -1,0 +1,15 @@
+{
+  "type": "REMOVED_FROM_SPACE",
+  "eventTime": "2026-12-02T14:00:00Z",
+  "space": {
+    "name": "spaces/AAAAalerts",
+    "type": "ROOM",
+    "spaceType": "SPACE"
+  },
+  "user": {
+    "name": "users/111111111111111111111",
+    "displayName": "Dana Example",
+    "email": "dana@example.com",
+    "type": "HUMAN"
+  }
+}
