@@ -10832,6 +10832,16 @@
       "description": "trinity-enterprise#1512 follow-ups: PUT /run-limits writes one CONFIGURATION/run_limits audit row (set, previous, raised), none when refused; a Settings › Guardrails save that echoes every stored key keeps unchanged declared run limits declared, so only a changed or cleared limit reads set_by_hand. Real router over the real DB (db_harness)."
     },
     {
+      "file": "unit/test_systems_recorded_membership.py",
+      "feature": "#4129",
+      "added": "2026-12-05",
+      "categories": [
+        "backend",
+        "systems"
+      ],
+      "description": "GET /api/systems lists a tag as a system on recorded evidence: an agent warehouse-ops carrying the role tag warehouse is not a system, a deployed one-member system of the same shape is; deploy and apply write system_registry (dry runs do not, the first record is kept, a failed write is a warning not a failed run); a bare deploy with no view is listed and outlives audit retention; legacy evidence is the auto view or two or more <tag>-* carriers, never one; an unreadable registry is a named 503."
+      },
+      {
       "file": "unit/test_5017_follow_pin_synced.py",
       "feature": "#5017",
       "added": "2026-12-06",

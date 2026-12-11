@@ -711,6 +711,17 @@ CREATE INDEX idx_seat_ask_class_state_seat ON seat_ask_class_state(agent_name, s
 ```
 Both tracks: SQLite `seat_ask_class_state_table`, Alembic `0113_seat_ask_class_state`
 
+**system_registry** (the systems a deploy or apply wrote):
+```sql
+CREATE TABLE system_registry (
+    name TEXT PRIMARY KEY,     -- the system name (= its member tag)
+    naming TEXT NOT NULL,      -- prefixed | bare, as the manifest declared it
+    recorded_by TEXT,          -- username of the deploy/apply caller
+    recorded_at TEXT NOT NULL  -- ISO-Z; the first record is kept
+);
+```
+The evidence `GET /api/systems` lists a tag by: a stored system tag looks like any other tag, so the record is what says it is a system. Written by `system_service.record_system` (real deploy with at least one member created; apply ending `applied` / `partial`), never by a dry run. No backfill: systems written earlier keep their view / audit / two-carrier evidence. Both tracks: SQLite `system_registry_table`, Alembic `0128_system_registry`.
+
 **terms_acceptances** (trinity-enterprise#1107 — terms of use per instance):
 ```sql
 CREATE TABLE terms_acceptances (
