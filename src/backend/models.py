@@ -5469,6 +5469,29 @@ class SlackChannelMessageRequest(IntentKeyFields):
     execution_id: Optional[str] = Field(default=None, max_length=200)
 
 
+class GoogleChatWebhookSetRequest(BaseModel):
+    """GCHAT-WEBHOOK — create a binding (needs webhook_url), replace its URL, or
+    change its settings. The URL is a credential: it is never echoed back."""
+    webhook_url: Optional[str] = Field(default=None, max_length=2048)
+    message_prefix: Optional[str] = Field(default=None, max_length=200)
+    enabled: Optional[bool] = None
+    # low | medium | high | critical; "" turns operator-queue notifications off.
+    notify_min_priority: Optional[str] = Field(default=None, max_length=20)
+
+
+class GoogleChatWebhookMessageRequest(IntentKeyFields):
+    """GCHAT-WEBHOOK — an agent's post through a named webhook binding."""
+    message: str = Field(max_length=8000)
+    thread_key: Optional[str] = Field(default=None, max_length=128)
+    # A pending operator-queue item of this agent: the post gets an
+    # "Answer in Trinity" button deep-linking it.
+    answer_item_id: Optional[str] = Field(default=None, max_length=200)
+    # A run of this agent: the post gets an "Open in Trinity" button.
+    run_execution_id: Optional[str] = Field(default=None, max_length=200)
+    # Recorded as the first sender of an idempotency_key (ent#665); not a dedup key here.
+    execution_id: Optional[str] = Field(default=None, max_length=200)
+
+
 # =============================================================================
 # Users Models (routers/users.py)
 # =============================================================================

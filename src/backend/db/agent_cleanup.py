@@ -311,6 +311,9 @@ AGENT_REFS: List[AgentRef] = [
     # clients: re-keyed on rename, gone on purge (a new same-name agent must
     # not inherit another owner's blocklist).
     AgentRef("channel_client_blocks",        "agent_name",        Policy.CASCADE),
+    # GCHAT-WEBHOOK — an agent's Google Chat webhook bindings follow it on
+    # rename and go with it on purge (the URL is a credential).
+    AgentRef("google_chat_webhooks",         "agent_name",        Policy.CASCADE),
     # trinity-enterprise#165 — the agent's guardrail events: re-keyed on rename,
     # gone on purge (a recycled name must not inherit another agent's refusals).
     # The retention sweep bounds them on a live agent.

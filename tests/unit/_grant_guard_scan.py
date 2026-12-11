@@ -157,6 +157,7 @@ NOT_GRANT_GUARDS: Dict[str, Tuple[str, FrozenSet[str]]] = {
             {
                 "routers/agent_files.py::share_agent_file",
                 "routers/agents.py::send_voice_reply_endpoint",
+                "routers/google_chat_webhooks.py::send_google_chat_webhook_message",
                 "routers/messages.py::send_proactive_message",
                 "routers/notifications.py::create_notification",
                 "routers/reports.py::create_report",
