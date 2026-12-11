@@ -372,7 +372,8 @@ import {
   COORD_LIMIT,
   cellXY,
   cellFromCenter,
-  layoutBBox,
+  contentBBox,
+  fitTransform,
   occupantAt,
 } from '@/utils/gridLayout'
 import {
@@ -458,18 +459,30 @@ function onWheel(e) {
   zoomAt(e.clientX - rect.left, e.clientY - rect.top, vz.value * factor)
 }
 
+/**
+ * Centre the whole board in the viewport on both axes: every tile, the avatar
+ * overhang, and the department frames (whose header band rises above the top
+ * row, and was clipped under the toolbar when only the tiles were framed).
+ * An unmeasured canvas is a no-op; `measureCanvas` fits again once it has a
+ * size.
+ */
 function fitView() {
-  const b = layoutBBox(layout.value)
-  // Include the half-out avatar overhang on the left edge.
-  b.x -= 28
-  b.w += 28
-  const vw = canvasW.value
-  const vh = canvasH.value
-  if (!vw || !vh) return
-  const pad = 56
-  vz.value = Math.max(0.15, Math.min((vw - pad) / b.w, (vh - pad) / b.h, 1.1))
-  vtx.value = (vw - b.w * vz.value) / 2 - b.x * vz.value
-  vty.value = (vh - b.h * vz.value) / 2 - b.y * vz.value
+  const t = fitTransform(contentBBox(layout.value, zones.value), canvasW.value, canvasH.value)
+  if (!t) return
+  vz.value = t.z
+  vtx.value = t.tx
+  vty.value = t.ty
+}
+
+/**
+ * A saved board follows its content until the person moves the view: the
+ * mount-time fit can run before the server's layout record replaces the
+ * first-paint layout, or against a canvas that is resized next, and either
+ * left the board off-centre. After a pan or zoom (`viewTouched`) nothing
+ * here moves the view, so status updates never jump the canvas.
+ */
+function refitIfUntouched() {
+  if (!viewTouched) nextTick(fitBoard)
 }
 
 // --- layout ---
@@ -799,7 +812,10 @@ syncLayoutFromAgents()
 gridStore.loadPreferences()
 watch(
   () => gridStore.layoutGeneration,
-  () => syncLayoutFromAgents()
+  () => {
+    syncLayoutFromAgents()
+    refitIfUntouched()
+  }
 )
 watch(
   () => props.agents.map((a) => a.name).join('\n'),
@@ -812,6 +828,7 @@ watch(
       cancelDrag()
     }
     cancelOrgDrags()
+    refitIfUntouched()
   }
 )
 
@@ -1224,7 +1241,10 @@ function measureCanvas() {
     boardCanvas.h = canvasH.value
   }
   if (reshape) syncLayoutFromAgents()
-  fitIfAutomatic()
+  // An automatic board keeps its own fit; a saved one stays centred on a
+  // resize too, until the person moves the view.
+  if (gridStore.layoutIsAuto) fitIfAutomatic()
+  else refitIfUntouched()
 }
 
 // ent#1416: the canvas overlays the first view keeps clear of, measured where
