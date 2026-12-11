@@ -217,7 +217,7 @@ function retry(...keys) {
         :health="src.health.data"
         :history-loaded="src.history.hasLoaded"
         :history-failed="!!src.history.error && !src.history.hasLoaded"
-        :checks="src.history.data || []"
+        :buckets="src.history.data"
         :sync="src.sync.data"
         :is-admin="isAdmin"
         :now="now"

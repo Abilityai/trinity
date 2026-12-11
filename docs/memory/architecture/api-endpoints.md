@@ -183,6 +183,8 @@ The per-agent VoIP config + voice-picker UI lives in the agent Settings/Settings
 | GET | `/api/agents/{name}/git/bind-to-own-repo/status` | Resolve a binding whose HTTP response was lost — reports the DB row vs the live container's `origin` (`origin_in_sync`) rather than a remembered request (ent#109) |
 | GET | `/api/fleet/sync-audit` | Aggregate per-agent sync state + `duplicate_binding` flag (admins all; others accessible agents). ent#707: each entry adds the #706 columns and the verdict (`ahead`/`behind`/`dirty_files`/`diverged_since`/`divergence_age_s`/`last_successful_push_at`/`state`/`reason`/`recommendation`/`binding`/`auto_sync_enabled`/`frozen`), `dirty_tree` is real, summary adds `diverged`/`frozen`/`auto_sync_off`/`red`; MCP `get_fleet_sync_audit` |
 | GET | `/api/monitoring/status` | Fleet health (MON-001). ent#707: each agent carries a git `sync` block (null without a binding), the response a `sync_summary`, and a red agent one `sync: <reason> — <recommendation>` issue; an annotation that never changes `status` or the counts |
+| GET | `/api/monitoring/agents/{name}/history` | Newest `limit` (≤1000) checks in a ≤168 h window; #4686: `has_more` + `covered_since` say when the read was cut (about 8 h at the default cadence) |
+| GET | `/api/monitoring/agents/{name}/history/buckets` | #4686: hourly reachability + latency over `[now − hours, now]` (≤168), dense (`hours + 1` buckets; `checks: 0` = nothing recorded, never down), access-level read. UI-only chart read; MCP: none |
 
 ### Templates (2 endpoints)
 | Method | Path | Description |

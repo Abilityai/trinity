@@ -10,6 +10,7 @@ Provides endpoints for agent health monitoring:
 - Manual health check triggers
 """
 
+import asyncio
 import json
 import logging
 from datetime import datetime, timezone
@@ -28,6 +29,7 @@ from db_models import (
     AgentSyncHealth,
     FleetSyncSummary,
 )
+from models import AgentHealthBuckets
 from services.monitoring_service import (
     perform_health_check,
     perform_fleet_health_check,
@@ -525,17 +527,44 @@ async def get_agent_health_history(
     """
     Get health check history for an agent.
 
-    Returns historical health checks for trend analysis.
+    Returns the newest `limit` checks in the window, newest first. #4686:
+    `has_more` is true when older checks in the window were cut, and
+    `covered_since` is the oldest returned check's time — a capped read cannot
+    pass for the whole window. When `has_more` is false the read covers the
+    whole window and `covered_since` is only the oldest check in it. For a
+    whole window use `/history/buckets`.
     """
-    history = db.get_agent_health_history(agent_name, check_type, hours, limit)
+    history, has_more = db.get_agent_health_history_page(agent_name, check_type, hours, limit)
 
     return {
         "agent_name": agent_name,
         "check_type": check_type,
         "hours": hours,
         "count": len(history),
+        "has_more": has_more,
+        "covered_since": history[-1]["checked_at"] if history else None,
         "checks": history
     }
+
+
+@router.get("/agents/{agent_name}/history/buckets", response_model=AgentHealthBuckets)
+async def get_agent_health_buckets(
+    agent_name: AuthorizedAgentByName,
+    hours: int = Query(24, ge=1, le=168),  # Max 7 days
+):
+    """
+    Hourly reachability and latency for an agent over the last `hours` (#4686).
+
+    The row read above is capped at its newest 1000 checks, about 8 hours at
+    the default cadence, so a week can only be read as an aggregate. Dense:
+    every clock-hour of `[now - hours, now]`, the first and last partial. An
+    hour with `checks: 0` recorded nothing (monitoring off, or older than the
+    install keeps health checks) and must not be drawn as down.
+
+    The aggregate scans up to a week of rows, so it runs off the event loop.
+    """
+    body = await asyncio.to_thread(db.get_agent_reachability_buckets, agent_name, hours)
+    return AgentHealthBuckets(agent_name=agent_name, check_type="network", hours=hours, **body)
 
 
 @router.post("/agents/{agent_name}/check", response_model=AgentHealthDetail)

@@ -26,7 +26,7 @@ vi.mock('axios', () => {
     for (const suffix of failing) if (url.endsWith(suffix)) throw new Error('network down')
     const key = match(url)
     const body = key ? routes[key] : null
-    return { data: typeof body === 'function' ? body(config) : body }
+    return { data: typeof body === 'function' ? await body(config) : body }
   })
   const instance = { get, post: vi.fn(), interceptors: { request: { use: vi.fn() }, response: { use: vi.fn() } } }
   return { default: { ...instance, create: () => instance } }
@@ -63,6 +63,22 @@ const BUSY_ANALYTICS = {
   ],
 }
 
+// `/history/buckets` (#4686): dense hourly buckets over the last `hours`.
+const H = 3600000
+function week({ end = Date.now(), hours = 168, fill = () => null } = {}) {
+  const start = end - hours * H
+  const buckets = []
+  for (let t = Math.floor(start / H) * H, i = 0; t <= end; t += H, i += 1) {
+    buckets.push({ bucket_start: new Date(t).toISOString(), checks: 0, reachable: 0, latency_samples: 0, avg_latency_ms: null, ...(fill(i) || {}) })
+  }
+  return {
+    agent_name: NAME, check_type: 'network', hours, bucket_seconds: 3600,
+    window_start: new Date(start).toISOString(), window_end: new Date(end).toISOString(),
+    checks: buckets.reduce((n, b) => n + b.checks, 0), buckets,
+  }
+}
+const UP = { checks: 120, reachable: 120, latency_samples: 120, avg_latency_ms: 40 }
+
 /** A brand-new agent: every read succeeds and has nothing in it. */
 function newAgent() {
   return {
@@ -74,7 +90,7 @@ function newAgent() {
     '/notifications/count': { pending_count: 0 },
     '/api/operator-queue': { items: [], count: 0, total: 0 },
     '/git/sync-state': { last_sync_status: 'never', consecutive_failures: 0, state: 'unknown' },
-    '/history': { checks: [] },
+    '/history/buckets': week(),
     [`/api/monitoring/agents/${NAME}`]: { agent_name: NAME, aggregate_status: 'unknown' },
     '/metrics': { metrics: [] },
   }
@@ -82,8 +98,6 @@ function newAgent() {
 
 function activeAgent() {
   const soon = new Date(Date.now() + 48 * 60000).toISOString()
-  const checks = []
-  for (let m = 0; m <= 480; m += 10) checks.push({ checked_at: new Date(Date.now() - m * 60000).toISOString(), reachable: true, latency_ms: 40 })
   return {
     ...newAgent(),
     '/analytics': BUSY_ANALYTICS,
@@ -96,7 +110,7 @@ function activeAgent() {
       { id: 'e1', status: 'running', message: 'Weekly pipeline review', started_at: new Date(Date.now() - 4 * 60000).toISOString(), triggered_by: 'schedule' },
       { id: 'e2', status: 'failed', message: 'Enrich contacts', started_at: new Date(Date.now() - 3 * 3600000).toISOString(), duration_ms: 48000, triggered_by: 'mcp' },
     ],
-    '/history': { checks },
+    '/history/buckets': week({ fill: () => UP }),
     [`/api/monitoring/agents/${NAME}`]: { agent_name: NAME, aggregate_status: 'healthy', uptime_percent_24h: 99.62, avg_latency_24h_ms: 41.7, docker: { restart_count: 0 } },
     '/metrics': { metrics: [
       { name: 'qualified', label: 'Qualified', type: 'counter', latest: { value: 128 } },
@@ -148,7 +162,7 @@ describe('a new agent with nothing to show', () => {
     expect(t(wrapper, 'overview-activity-plot').exists()).toBe(false)
     expect(wrapper.findAll('[data-testid="overview-tile-ghost"]')).toHaveLength(3)
     expect(wrapper.findAll('[data-testid="overview-tile-line"]')).toHaveLength(0)
-    expect(t(wrapper, 'overview-health-strip').findAll('i')).toHaveLength(24)
+    expect(t(wrapper, 'overview-health-strip').findAll('i')).toHaveLength(28)
   })
 
   it('shows a dash for everything never measured, and never 0%', async () => {
@@ -298,12 +312,15 @@ describe('an active agent', () => {
     expect(row.text()).toMatch(/9 of 10 finished in 7d/)
   })
 
-  it('health shows the verdict, 24h figures and a strip labelled with its real span', async () => {
+  it('health shows the verdict, 24h figures and a strip over the whole week', async () => {
     const wrapper = await mountPanel()
     expect(t(wrapper, 'overview-health-verdict').text()).toBe('Healthy')
     expect(t(wrapper, 'overview-health-uptime').text()).toBe('99.6%')
     expect(t(wrapper, 'overview-health-latency').text()).toBe('42 ms')
-    expect(t(wrapper, 'overview-health').text()).toMatch(/8h ago\s*Now/)
+    const strip = t(wrapper, 'overview-health-strip')
+    expect(strip.findAll('i')).toHaveLength(28)
+    expect(strip.attributes('aria-label')).toBe('Reachability over the last 7 days')
+    expect(t(wrapper, 'overview-health').text()).toMatch(/7d ago\s*Now/)
   })
 
   it('switching the window refetches the charts without going back to loading', async () => {
@@ -458,9 +475,59 @@ describe('inside the cached agent page', () => {
   })
 })
 
+describe('the week-long health strip (#4686)', () => {
+  const bucketReads = () => axios.get.mock.calls.filter(([url]) => url.endsWith('/history/buckets'))
+  const drawn = (wrapper) => t(wrapper, 'overview-health-strip').findAll('i').filter((i) => i.classes().includes('bg-status-success-500/80')).length
+
+  it('re-reads an aged week on a live tick and keeps the strip up while it does', async () => {
+    vi.useFakeTimers()
+    routes = activeAgent()
+    const wrapper = await mountPanel()
+    expect(drawn(wrapper)).toBe(28)
+    await vi.advanceTimersByTimeAsync(10 * 60000) // received 10 min ago: not yet aged
+    expect(bucketReads()).toHaveLength(1)
+
+    let land
+    routes['/history/buckets'] = () => new Promise((resolve) => { land = () => resolve(week({ fill: () => UP })) })
+    try {
+      await vi.advanceTimersByTimeAsync(30000)
+      expect(bucketReads()).toHaveLength(2)
+      expect(drawn(wrapper)).toBe(28) // in flight: the old week stays on screen
+    } finally {
+      // Always let the read land: api.js shares an in-flight GET, so a read
+      // left pending would be handed to the next test.
+      land?.()
+      await flushPromises()
+    }
+    expect(drawn(wrapper)).toBe(28)
+  })
+
+  it('a browser clock ahead of the server does not re-read the week on every tick', async () => {
+    vi.useFakeTimers()
+    routes = activeAgent()
+    // The server's clock is 15 minutes behind this browser's.
+    routes['/history/buckets'] = week({ end: Date.now() - 15 * 60000, fill: () => UP })
+    const wrapper = await mountPanel()
+    await vi.advanceTimersByTimeAsync(5 * 30000)
+    expect(bucketReads()).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(8 * 60000) // 10.5 min since it arrived
+    expect(bucketReads()).toHaveLength(2)
+    expect(drawn(wrapper)).toBe(28)
+  })
+
+  it('a fresh week is not re-read on every tick', async () => {
+    vi.useFakeTimers()
+    routes = activeAgent()
+    const wrapper = await mountPanel()
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(bucketReads()).toHaveLength(1)
+    expect(drawn(wrapper)).toBe(28)
+  })
+})
+
 describe('sections on their own', () => {
   it('health: an admin is offered the switch, anyone else is told who has it', async () => {
-    const base = { state: 'ready', health: null, historyLoaded: true, checks: [], sync: null }
+    const base = { state: 'ready', health: null, historyLoaded: true, buckets: null, sync: null }
     const stubs = { 'router-link': { template: '<a data-testid="turn-on"><slot /></a>' } }
     const admin = mount(OverviewHealth, { props: { ...base, isAdmin: true }, global: { stubs } })
     expect(t(admin, 'turn-on').text()).toBe('Turn monitoring on in Operations')
@@ -471,7 +538,7 @@ describe('sections on their own', () => {
 
   it('health: a current reading with no history yet is not "no health checks"', () => {
     const wrapper = mount(OverviewHealth, {
-      props: { state: 'ready', historyLoaded: true, checks: [], sync: null, health: { aggregate_status: 'healthy', uptime_percent_24h: 100, avg_latency_24h_ms: 17 } },
+      props: { state: 'ready', historyLoaded: true, buckets: null, sync: null, health: { aggregate_status: 'healthy', uptime_percent_24h: 100, avg_latency_24h_ms: 17 } },
       global: { stubs: { 'router-link': true } },
     })
     expect(t(wrapper, 'overview-health-uptime').text()).toBe('100%')
@@ -481,7 +548,7 @@ describe('sections on their own', () => {
   it('health: alarm states are shown beside the verdict', () => {
     const wrapper = mount(OverviewHealth, {
       props: {
-        state: 'ready', historyLoaded: true, checks: [], sync: null,
+        state: 'ready', historyLoaded: true, buckets: null, sync: null,
         health: { aggregate_status: 'unhealthy', circuit_breaker: { open: true }, docker: { oom_killed: true, restart_count: 3 } },
       },
       global: { stubs: { 'router-link': true } },
@@ -493,7 +560,7 @@ describe('sections on their own', () => {
 
   it('health: a history read that failed does not claim there are no checks', () => {
     const wrapper = mount(OverviewHealth, {
-      props: { state: 'ready', health: null, historyLoaded: false, historyFailed: true, checks: [], sync: null },
+      props: { state: 'ready', health: null, historyLoaded: false, historyFailed: true, buckets: null, sync: null },
       global: { stubs: { 'router-link': true } },
     })
     expect(t(wrapper, 'overview-health-off').exists()).toBe(false)
@@ -512,12 +579,14 @@ it('reads through the store once per source on open, and admins are read from th
   routes = activeAgent()
   const auth = useAuthStore()
   auth.user = { role: 'admin' }
-  routes['/history'] = { checks: [] }
+  routes['/history/buckets'] = week()
   routes[`/api/monitoring/agents/${NAME}`] = { agent_name: NAME, aggregate_status: 'unknown' }
   const wrapper = await mountPanel()
   const count = (suffix) => axios.get.mock.calls.filter(([url]) => url.endsWith(suffix)).length
-  for (const suffix of ['/analytics', '/schedules/analytics-summary', '/schedules', '/api/executions', '/api/executions/stats', '/history', '/git/sync-state', '/metrics']) {
+  for (const suffix of ['/analytics', '/schedules/analytics-summary', '/schedules', '/api/executions', '/api/executions/stats', '/history/buckets', '/git/sync-state', '/metrics']) {
     expect(count(suffix), suffix).toBe(1)
   }
+  const [, history] = axios.get.mock.calls.find(([url]) => url.endsWith('/history/buckets'))
+  expect(history.params).toEqual({ hours: 168 })
   expect(t(wrapper, 'overview-health-off').text()).toMatch(/Turn monitoring on in Operations/)
 })
