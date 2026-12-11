@@ -2,7 +2,7 @@
 reason, added beside the existing three without changing what they do.
 
 An edition module that names who a pending row of its own family reaches
-(a pipeline's stop owner) re-addresses that row through ``readdress_item``
+(a workflow's stop owner) re-addresses that row through ``readdress_item``
 when the person or role it names changes. Before this the closed list refused
 the call with ``ValueError``.
 """

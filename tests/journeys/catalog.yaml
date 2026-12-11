@@ -476,7 +476,7 @@ journeys:
     invariants: []
 
   - id: J27
-    # ent#1550 (epic ent#1549) — "declared-pipeline-run". `built: false`: the
+    # ent#1550 (epic ent#1549) — "declared-workflow-run". `built: false`: the
     # enterprise module tests prove the declaration, the station grants, the
     # start and admit compare-and-set (file SQLite and PostgreSQL) and the
     # runner over a stubbed dispatch, the public seam tests prove each slot is
@@ -495,7 +495,7 @@ journeys:
     actor: user
     lanes: [local]
     tier: live-stack
-    harness: tests/journeys/test_j27_declared_pipeline_run_journey.py
+    harness: tests/journeys/test_j27_declared_workflow_run_journey.py
     built: false
     owner: trinity
     # No catalog invariant covers "a step is admitted only by a compare-and-set
