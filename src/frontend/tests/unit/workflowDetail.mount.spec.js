@@ -271,3 +271,20 @@ describe('Setup tab', () => {
     expect(w.text()).not.toMatch(NEVER)
   })
 })
+
+describe('ent#1639 round 5: version changes as a compact list', () => {
+  it('renders `changes` as list items when present, else the change sentence', async () => {
+    const changes = ['Removed Count words.', 'Draft the note: renamed from Draft; now run by ruby.']
+    const versions = [{ ...SETUP.versions[0], changes, change_text: changes.join(' ') }, { ...SETUP.versions[1], changes: [] }]
+    setReader({ workflow: async () => OVERVIEW(), setup: async () => ({ ...SETUP, versions }) })
+    const w = mountView()
+    await flushPromises()
+    await openTab(w, 'Setup')
+    const lists = w.findAll('[data-testid="workflow-setup-changes"]')
+    expect(lists).toHaveLength(1)
+    expect(lists[0].findAll('li').map((l) => l.text())).toEqual(changes)
+    const v = w.get('[data-testid="workflow-setup-versions"]').text()
+    expect(v).toContain('First version.')
+    expect(v).not.toContain(changes.join(' '))
+  })
+})

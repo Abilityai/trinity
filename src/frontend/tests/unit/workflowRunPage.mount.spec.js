@@ -253,3 +253,20 @@ describe('selected step and record', () => {
     expect(useWorkflowsStore().eventsFull).toBe(true)
   })
 })
+
+describe('ent#1639 round 5: a try is one sentence from the server', () => {
+  it('renders the try text ("Done in 25s.", "Failed after 25s: …"), never "Unknown"', async () => {
+    const tries = [
+      { attempt: 1, kind: 'run', kind_text: 'Ran the step.', outcome: 'success', outcome_text: 'Done', text: 'Done in 25s.', error_code: null, why_text: null, seconds_text: '25s', execution: null },
+      { attempt: 2, kind: 'run', kind_text: 'Ran the step.', outcome: 'failed', outcome_text: 'Failed', text: 'Failed after 25s: a step failed.', error_code: 'step_failed', why_text: 'A step failed.', seconds_text: '25s', execution: null },
+    ]
+    readers(RUN(), { step: async () => ({ ...STEP, tries }) })
+    const w = mountView()
+    await flushPromises()
+    await w.findAll('[data-testid="run-step-row"]')[0].trigger('click')
+    await flushPromises()
+    const lines = w.findAll('[data-testid="step-try"]').map((l) => l.text().replace(/\s+/g, ' '))
+    expect(lines).toEqual(['Ran the step. Done in 25s.', 'Ran the step. Failed after 25s: a step failed.'])
+    expect(w.text()).not.toContain('Unknown')
+  })
+})

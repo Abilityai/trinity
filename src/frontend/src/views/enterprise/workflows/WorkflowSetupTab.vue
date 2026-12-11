@@ -95,7 +95,10 @@ const accepted = (v) => (v.accepted_by_email || []).join(', ')
               <p class="text-[12.5px] text-gray-600 dark:text-gray-400">
                 Saved by {{ v.saved_by_email || 'an agent' }}{{ v.saved_at_text ? `, ${v.saved_at_text}` : '' }}
               </p>
-              <p class="text-gray-800 dark:text-gray-200">{{ v.change_text }}</p>
+              <ul v-if="v.changes && v.changes.length" class="list-disc pl-5 text-gray-800 dark:text-gray-200 space-y-0.5" data-testid="workflow-setup-changes">
+                <li v-for="(c, i) in v.changes" :key="i">{{ c }}</li>
+              </ul>
+              <p v-else class="text-gray-800 dark:text-gray-200">{{ v.change_text }}</p>
               <p v-if="accepted(v)" class="text-[12.5px] text-gray-600 dark:text-gray-400">
                 Accepted by {{ accepted(v) }}{{ v.accepted_at_text ? `, ${v.accepted_at_text}` : '' }}
               </p>

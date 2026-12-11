@@ -353,7 +353,8 @@ function toggleHistory() {
                     <p class="text-sm text-gray-800 dark:text-gray-200">{{ stepData.tries_text }}</p>
                     <ol class="mt-1 text-[12.5px] text-gray-700 dark:text-gray-300 space-y-1">
                       <li v-for="t in stepData.tries || []" :key="t.attempt + t.kind" data-testid="step-try">
-                        {{ t.kind_text }} {{ t.outcome_text }}<template v-if="t.seconds_text"> in {{ t.seconds_text }}</template>.<template v-if="t.why_text"> {{ t.why_text }}</template>
+                        <template v-if="t.text">{{ t.kind_text }} {{ t.text }}</template>
+                        <template v-else>{{ t.kind_text }} {{ t.outcome_text }}<template v-if="t.seconds_text"> in {{ t.seconds_text }}</template>.<template v-if="t.why_text"> {{ t.why_text }}</template></template>
                       </li>
                     </ol>
                   </div>
