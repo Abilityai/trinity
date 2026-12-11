@@ -824,8 +824,30 @@ fi
 # upgrade here took whatever PyPI published last on every boot, and FastAPI
 # 0.142 then stopped every OTEL-enabled agent's server from starting. Installs
 # what is missing or too old; leaves a newer version a template brought alone.
+#
+# A package that is MISSING (a fresh agent's empty /home/developer volume
+# shadows the image's build-time ~/.local) is installed at the image's exact
+# pin, not at PyPI's newest release inside the floor: the constraints file
+# below lists the pins of packages not yet installed, so a fresh agent gets the
+# set the image was built and tested with (and its transitive pins, such as
+# starlette). Installed packages are never constrained, so nothing a template
+# brought is downgraded unless it breaks a floor or cap.
 echo "Verifying agent-server dependencies..."
-python3 -m pip install --user --quiet -r /opt/trinity/agent-server-requirements.txt
+AGENT_SERVER_CONSTRAINTS="${AGENT_TMPDIR}/agent-server-constraints.txt"
+python3 - /opt/trinity/agent-image-requirements.txt > "${AGENT_SERVER_CONSTRAINTS}" <<'PY' || : > "${AGENT_SERVER_CONSTRAINTS}"
+import sys
+from importlib import metadata
+
+for line in open(sys.argv[1]):
+    spec = line.split("#", 1)[0].strip()
+    if "==" not in spec:
+        continue
+    try:
+        metadata.version(spec.split("==", 1)[0].strip())
+    except metadata.PackageNotFoundError:
+        print(spec)
+PY
+python3 -m pip install --user --quiet -r /opt/trinity/agent-server-requirements.txt -c "${AGENT_SERVER_CONSTRAINTS}"
 
 # Start SSH if enabled
 if [ "${ENABLE_SSH}" = "true" ]; then
