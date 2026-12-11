@@ -1077,7 +1077,8 @@ describe("trinity-enterprise#1550 declared-workflow tools are listed to exactly 
    * shown one: system, connector, delegate, ops and any future scope.
    */
   const READS = ["list_declared_workflows", "get_declared_workflow", "list_workflow_runs", "get_workflow_run",
-    "list_workflow_waiting"]; // trinity-enterprise#1553
+    "list_workflow_waiting", // trinity-enterprise#1553
+    "get_workflow_measures"]; // trinity-enterprise#1554
   const PERSON = [
     "declare_workflow", "save_workflow_version", "approve_workflow_station", "reject_workflow_station",
     "withdraw_workflow_station", "start_workflow_run", "pause_workflow", "resume_workflow", "cancel_workflow_run",

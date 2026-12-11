@@ -46,6 +46,9 @@ const READS: Array<[string, Record<string, unknown>, string]> = [
   ["list_workflow_runs", { workflow_id: "p1", limit: 5 }, `GET ${B}/p1/runs?limit=5`],
   ["get_workflow_run", { run_id: "r1" }, `GET ${B}/runs/r1`],
   ["list_workflow_waiting", {}, `GET ${B}/waiting`], // trinity-enterprise#1553
+  // trinity-enterprise#1554
+  ["get_workflow_measures", { slug: "release-note" }, `GET ${B}/by-slug/release-note/measures`],
+  ["get_workflow_measures", { slug: "release-note", days: 7, version: "2" }, `GET ${B}/by-slug/release-note/measures?days=7&version=2`],
   ["list_workflow_waiting", { workflow_id: "p1" }, `GET ${B}/p1/waiting`],
 ];
 const WRITES: Array<[string, Record<string, unknown>, string]> = [
@@ -238,7 +241,7 @@ describe("trinity-enterprise#1549 the platform-run tools say workflow, never pip
 
   it("no tool name, description or parameter description says pipeline, except the pointer to the agent-owned tools", () => {
     const all = Object.values(tools()) as Array<{ name: string; description: string; parameters: z.ZodType }>;
-    assert.equal(all.length, 19, "the declared-workflow tools are nineteen");
+    assert.equal(all.length, 20, "the declared-workflow tools are twenty");
     for (const t of all) {
       assert.doesNotMatch(t.name, /pipeline/i, `${t.name}: the name says pipeline`);
       assert.doesNotMatch(t.description.replace(AGENT_OWNED, ""), /pipeline/i, `${t.name}: the description says pipeline`);
@@ -356,6 +359,16 @@ describe("trinity-enterprise#1553 M5 declaring approval stations and limits", ()
   });
 });
 
+describe("trinity-enterprise#1551 a station's readable name", () => {
+  const shape = (name: unknown) => ({ slug: "s", name: "S", stations: [{ key: "draft", agent: "alpha", playbook: "/fetch", name }] });
+  it("declare_workflow takes a station name up to 80 characters and refuses a longer one", () => {
+    const params = tools().declare_workflow.parameters as z.ZodType;
+    assert.equal(params.safeParse(shape("Draft the post")).success, true);
+    assert.equal(params.safeParse(shape("x".repeat(81))).success, false);
+    assert.equal(params.safeParse(shape(5)).success, false);
+  });
+});
+
 describe("trinity-enterprise#1553 L10 the decision and run-read descriptions", () => {
   it("reject_workflow_step names the admin-seat case and the reason bound; both name a changed approver agent", () => {
     const t = tools();
@@ -368,5 +381,18 @@ describe("trinity-enterprise#1553 L10 the decision and run-read descriptions", (
 
   it("get_workflow_run says a stopped run shows whether its stop item is pending or could not be raised", () => {
     assert.match(tools().get_workflow_run.description, /`stop_item`/);
+  });
+});
+
+describe("trinity-enterprise#1554 get_workflow_measures", () => {
+  it("passes a refusal through by name and bounds days in the schema", async () => {
+    answer = { status: 422, body: { detail: { code: "version_not_in_workflow", message: "That version is not a version of this workflow." } } };
+    const out = JSON.parse(await tools().get_workflow_measures.execute({ slug: "s", version: "9" }, as("user")));
+    assert.equal(out.success, false);
+    assert.match(JSON.stringify(out), /version_not_in_workflow/);
+    const schema = tools().get_workflow_measures.parameters;
+    assert.equal(schema.safeParse({ slug: "s", days: 0 }).success, false);
+    assert.equal(schema.safeParse({ slug: "s", days: 366 }).success, false);
+    assert.equal(schema.safeParse({ slug: "s", days: 90 }).success, true);
   });
 });

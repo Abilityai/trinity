@@ -234,6 +234,26 @@ export const routes = [
     component: () => import('../views/enterprise/Audit.vue'),
     meta: { requiresAuth: true, requiresEntitlement: 'audit', title: 'Audit Log' }
   },
+  // trinity-enterprise#1551 — declared workflows, gated like /enterprise/audit.
+  // Reached from the Workflows card on the Enterprise page; not in the top menu.
+  {
+    path: '/enterprise/workflows',
+    name: 'EnterpriseWorkflows',
+    component: () => import('../views/enterprise/workflows/WorkflowsList.vue'),
+    meta: { requiresAuth: true, requiresEntitlement: 'workflow_runs', title: 'Workflows' }
+  },
+  {
+    path: '/enterprise/workflows/:slug',
+    name: 'EnterpriseWorkflow',
+    component: () => import('../views/enterprise/workflows/WorkflowDetail.vue'),
+    meta: { requiresAuth: true, requiresEntitlement: 'workflow_runs', title: 'Workflow' }
+  },
+  {
+    path: '/enterprise/workflows/:slug/runs/:runNo',
+    name: 'EnterpriseWorkflowRun',
+    component: () => import('../views/enterprise/workflows/WorkflowRun.vue'),
+    meta: { requiresAuth: true, requiresEntitlement: 'workflow_runs', title: 'Workflow run' }
+  },
   {
     // ent#381: the standalone Sessions page is retired — a multi-agent Workspace
     // chat runs on the same ent#8 rooms substrate, so keeping both was two nav

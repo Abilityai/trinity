@@ -72,6 +72,9 @@ const runId = id("The run id (from list_workflow_runs or start_workflow_run).");
 // refusals come back by their own code.
 const station = z.object({
   key: z.string().min(1).max(64),
+  // trinity-enterprise#1551: a readable name for people; absent, one is made from the key.
+  name: z.string().min(1).max(80).optional().describe(
+    "A readable name people see for this step (1-80 characters). Optional: left out, one is made from the key."),
   kind: z.enum(["playbook", "approval"]).optional().describe(
     "`playbook` (the default) runs a playbook; `approval` runs nothing and waits for a person in its approver role."),
   agent: z.string().min(1).max(200).optional().describe("The station's agent. Required for a playbook station."),
@@ -222,7 +225,8 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
       name: "list_workflow_runs",
       canAccess: projectToolAccess,
       description:
-        "List a declared workflow's runs, newest first, each with its steps' states and wait reasons. Refuses " +
+        "List a declared workflow's runs, newest first, each with its number within the workflow (`run_no`, " +
+        "1 for the first run, never reused) and its steps' states and wait reasons. Refuses " +
         "(one not-found answer) a workflow that does not exist or is not yours to see." + NEVER_RESENT + READ_WHO_MAY_CALL +
         NOT_THE_HARNESS,
       parameters: z.object({ workflow_id: workflowId, limit: z.number().int().min(1).max(200).optional() }),
@@ -233,7 +237,8 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
       name: "get_workflow_run",
       canAccess: projectToolAccess,
       description:
-        "Read one run: its state, why it stopped (a named reason and station), and each step's state, attempt and " +
+        "Read one run: its number within the workflow (`run_no`), its state, why it stopped (a named reason and " +
+        "station), and each step's state, attempt and " +
         "wait reason. A stopped run carries `stop_item`: whether its Inbox item is pending, and while none could be " +
         "raised, the count of tries and the last try. Refuses (one not-found answer) a run that does not exist or " +
         "is not yours to see." +
@@ -241,6 +246,34 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
       parameters: z.object({ run_id: runId }),
       execute: async (p: { run_id: string }, ctx?: Ctx) =>
         run(async () => get(reader(ctx), `${BASE}/runs/${enc(p.run_id)}`)),
+    },
+
+    get_workflow_measures: {
+      name: "get_workflow_measures",
+      canAccess: projectToolAccess,
+      description:
+        "Read one workflow's measures over a period (trinity-enterprise#1554): how long a completed run typically " +
+        "takes and how long the slowest 1 in 10 take (left empty when too few runs completed), how many started, " +
+        "finished, stopped, were cancelled or rejected, how many finished right the first time, each step's typical " +
+        "time, retries, person wait and AI cost (null when not recorded; token counts are not kept), where runs " +
+        "waited longest on a person, and typical time per day with the day each version began. Give the workflow's " +
+        "`slug`, `days` (1 to 365, default 30) and optionally `version` (a version number of this workflow; any " +
+        "other is refused by name). Refuses (one not-found answer) a workflow that does not exist or is not yours " +
+        "to see." + NEVER_RESENT + READ_WHO_MAY_CALL + NOT_THE_HARNESS,
+      parameters: z.object({
+        slug: z.string().min(1).max(200).describe("The workflow's slug (from list_declared_workflows)."),
+        days: z.number().int().min(1).max(365).optional().describe("The period in days, 1 to 365. Default 30."),
+        version: z.string().min(1).max(200).optional().describe(
+          "Only runs of this version: its number (\"3\") or id. Omit for every version."),
+      }),
+      execute: async (p: { slug: string; days?: number; version?: string }, ctx?: Ctx) =>
+        run(async () => {
+          const q = new URLSearchParams();
+          if (p.days !== undefined) q.set("days", String(p.days));
+          if (p.version !== undefined) q.set("version", p.version);
+          const qs = q.toString();
+          return get(reader(ctx), `${BASE}/by-slug/${enc(p.slug)}/measures${qs ? `?${qs}` : ""}`);
+        }),
     },
 
     list_workflow_waiting: {
