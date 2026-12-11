@@ -37,6 +37,19 @@ const STEPS = [
   { key: 'k2', name: 'Publish', agent: 'corbin', kind: 'script', after: ['k1'], irreversible: true },
 ]
 
+const LIST_ITEM = {
+  id: 'wf-id-1', slug: 'release-note-x1', name: 'Release note', status: 'active', status_text: 'Active',
+  version_no: 3, saved_by: 'dana@example.com',
+  steps: [
+    { name: 'Draft', kind: 'ai', kind_label: 'AI' },
+    { name: 'Count', kind: 'script', kind_label: 'Script' },
+    { name: 'Approve', kind: 'person', kind_label: 'Person' },
+  ],
+  agents: ['ruby', 'corbin'], open_runs: 3, queued_runs: 0, waiting_on_person: 2, stopped_runs: 0,
+  last_run: { run_no: 44, label: 'Run 44', state: 'running', state_text: 'Running', at: '2026-12-01T09:00:00Z' },
+  right_first_time: { share: 0.88, text: '88% of the 8 runs…' },
+}
+
 beforeEach(() => {
   setActivePinia(createPinia())
   setReader({ list: fail, workflow: fail, board: fail, run: fail, setup: fail })
@@ -87,19 +100,32 @@ describe('Workflows page shells', () => {
     expect(w.find('[data-testid="workflow-page-empty"]').exists()).toBe(false)
   })
 
-  it('list: empty only after a load that succeeded with none; ready lists names, never slugs', async () => {
-    setReader({ list: async () => [] })
+  it('list: empty only after a load that succeeded with none, with the server sentence', async () => {
+    setReader({ list: async () => ({ workflows: [], empty_text: 'No workflow you can see yet.' }) })
     const w = mountView(WorkflowsList)
     await flushPromises()
-    expect(w.get('[data-testid="workflow-page-empty"]').text()).toContain('No workflows yet')
+    expect(w.get('[data-testid="workflow-page-empty"]').text()).toContain('No workflow you can see yet.')
+    expect(w.get('[data-testid="workflow-who-creates"]').text()).toContain('agents create and change')
+  })
 
-    setActivePinia(createPinia())
-    setReader({ list: async () => [{ slug: 'release-note-x1', name: 'Release note' }] })
-    const w2 = mountView(WorkflowsList)
+  it('list: ready shows the table and three tiles in words, never a slug, id or code', async () => {
+    setReader({ list: async () => ({ workflows: [LIST_ITEM] }) })
+    const w = mountView(WorkflowsList)
     await flushPromises()
-    expect(w2.get('[data-testid="workflow-list"]').text()).toContain('Release note')
-    expect(w2.text()).not.toContain('release-note-x1')
-    expect(w2.findAllComponents(RouterLinkStub).map((l) => l.props('to'))).toContain('/enterprise/workflows/release-note-x1')
+    const table = w.get('[data-testid="workflow-list"]')
+    expect(table.text()).toContain('Release note')
+    expect(table.text()).toContain('ruby, corbin')
+    expect(table.text()).toContain('2 waiting')
+    expect(table.text()).toContain('88%')
+    expect(table.text()).toContain('Run 44')
+    expect(table.text()).toContain('Active')
+    expect(table.text()).toContain('dana@example.com')
+    expect(w.get('[data-testid="workflow-step-strip"]').text()).toMatch(/AI.*S.*P/s)
+    const tiles = w.get('[data-testid="workflow-list-tiles"]').text()
+    expect(tiles).toContain('1 active, 0 paused')
+    expect(tiles).toContain('In Release note')
+    expect(w.text()).not.toMatch(/release-note-x1|wf-id-1|not_active|awaiting|\bactive\b(?!,)/)
+    expect(w.findAllComponents(RouterLinkStub).map((l) => l.props('to'))).toContain('/enterprise/workflows/release-note-x1')
   })
 
   it('workflow: tabs Flow, Board, Measures, Setup; Flow draws the diagram; failed and empty states', async () => {
