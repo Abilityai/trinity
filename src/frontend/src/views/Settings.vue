@@ -2031,6 +2031,8 @@ Example:
               <!-- #2915: the operator-queue aging bound — its own component so
                    this view's raw-colour count cannot move (the registry-panel precedent). -->
               <OperatorQueueAgingSetting />
+              <!-- #4962: re-notify subscribers about an open, recurring platform alert. -->
+              <PlatformAlertRenotifySetting />
               <!-- trinity-enterprise#1068: a system apply's failed gate on a held
                    skill unassigns it; its own component, same reason. -->
               <ApplyUnassignOnFailedGateSetting />
@@ -2369,6 +2371,7 @@ import {
   retentionSaveBody,
 } from '../utils/retentionFields'
 import OperatorQueueAgingSetting from '../components/settings/OperatorQueueAgingSetting.vue'
+import PlatformAlertRenotifySetting from '../components/settings/PlatformAlertRenotifySetting.vue'
 import ApplyUnassignOnFailedGateSetting from '../components/settings/ApplyUnassignOnFailedGateSetting.vue'
 import { describeSttCapability, describeSttLastFailure } from '../utils/sttCapability'
 import { useEnterpriseStore } from '../stores/enterprise'

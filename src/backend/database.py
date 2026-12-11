@@ -2802,6 +2802,11 @@ class DatabaseManager:
             [TASK_COMPLETED_EVENT, TASK_FAILED_EVENT]
         )
 
+    def has_enabled_subscriptions_for_types(self, event_types: List[str]) -> bool:
+        """#4962: is any enabled subscription listening for one of these types?
+        The attention-event gate, so a row nobody listens for costs one read."""
+        return self._event_subscription_ops.has_enabled_subscriptions_for_types(event_types)
+
     def fail_stale_slot_execution(self, execution_id: str, error: str) -> bool:
         """Mark a running execution as failed when its slot is reclaimed (#219)."""
         return self._schedule_ops.fail_stale_slot_execution(execution_id, error)

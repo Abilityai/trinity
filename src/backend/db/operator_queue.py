@@ -1117,7 +1117,10 @@ class OperatorQueueOperations:
         row = conn.execute(
             select(*self._SELECT_COLS).where(operator_queue.c.id == current["id"])
         ).mappings().first()
-        return {"outcome": "updated", "row": self._row_to_item(row), "changed": bool(changed)}
+        # #4962: the reading before this one, so the seam can tell whether this
+        # reading crossed a re-notify window (platform_alerts.persisting_due).
+        return {"outcome": "updated", "row": self._row_to_item(row), "changed": bool(changed),
+                "previous_last_seen_at": current["last_seen_at"]}
 
     def end_items_by_platform(
         self, ids: List[str], *, reason: str, batch_id: Optional[str] = None,
