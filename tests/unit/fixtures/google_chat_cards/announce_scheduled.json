@@ -1,0 +1,94 @@
+{
+  "cardsV2": [
+    {
+      "cardId": "trinity-announcement-b5e2bb1ddd60",
+      "card": {
+        "header": {
+          "title": "Warehouse upgrade on Tuesday at 9 PM ET",
+          "subtitle": "Warehouse"
+        },
+        "sections": [
+          {
+            "widgets": [
+              {
+                "decoratedText": {
+                  "startIcon": {
+                    "materialIcon": {
+                      "name": "event"
+                    }
+                  },
+                  "text": "<font color=\"#2563EB\"><b>Planned maintenance</b></font>",
+                  "wrapText": true
+                }
+              }
+            ]
+          },
+          {
+            "header": "What's happening",
+            "widgets": [
+              {
+                "textParagraph": {
+                  "text": "We are upgrading the warehouse to a newer release. Queries may stop for about 15 minutes."
+                }
+              }
+            ]
+          },
+          {
+            "header": "Details",
+            "widgets": [
+              {
+                "decoratedText": {
+                  "startIcon": {
+                    "materialIcon": {
+                      "name": "event"
+                    }
+                  },
+                  "topLabel": "When",
+                  "text": "Tuesday, 9:00 to 9:15 PM ET",
+                  "wrapText": true
+                }
+              },
+              {
+                "decoratedText": {
+                  "startIcon": {
+                    "materialIcon": {
+                      "name": "timer"
+                    }
+                  },
+                  "topLabel": "Impact",
+                  "text": "Running queries may fail; retry after 9:15 PM",
+                  "wrapText": true
+                }
+              }
+            ]
+          },
+          {
+            "header": "What you can do",
+            "widgets": [
+              {
+                "decoratedText": {
+                  "startIcon": {
+                    "materialIcon": {
+                      "name": "task_alt"
+                    }
+                  },
+                  "text": "<b>Save your work and avoid starting long queries at that time.</b>",
+                  "wrapText": true
+                }
+              }
+            ]
+          },
+          {
+            "widgets": [
+              {
+                "textParagraph": {
+                  "text": "— Platform team"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

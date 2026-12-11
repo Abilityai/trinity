@@ -608,7 +608,8 @@ export function createOperatorQueueTools(
         "cancelled by agent with reason replaced: replaced_by names the ask that " +
         "replaced it, and replaces the one an ask replaced. An ask you withdrew " +
         "(withdraw_ask) ended cancelled by agent with your reason in disposition_reason; " +
-        "agent_ending says which ending you authored (replaced | withdrawn). Still readable after the " +
+        "agent_ending says which ending you authored (replaced | withdrawn). web_url opens this one ask " +
+        "for a person to answer (null without a configured address). Still readable after the " +
         "operator clears their list. An expired ask is denied by timeout: do not " +
         "re-ask the same action without new information. A dismissed ask is the " +
         "person you addressed choosing not to answer (response empty): do not " +
@@ -663,8 +664,8 @@ export function createOperatorQueueTools(
       // in force; tests/unit/test_3243_atomic_asks.py pins the defaults.
       description:
         "Ask a person for a decision, or tell the operators something, as YOURSELF. " +
-        "The ask is validated, stored and shown in the Operating Room; you get " +
-        "a receipt. Fire and park: " +
+        "It is validated and stored; the receipt's web_url is the link people " +
+        "answer it at. Fire and park: " +
         "raise it, end your turn, never wait in the turn for the answer. Learn how it " +
         "ended from the wake when the receipt says wakes_on_ending, or any time with " +
         "get_my_ask. An expired ask is denied by timeout: do not re-ask the same action " +

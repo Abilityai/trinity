@@ -2,6 +2,7 @@
   <div
     class="bg-white dark:bg-gray-800 rounded-xl border transition-all duration-200"
     data-testid="queue-card"
+    :data-item-id="item.id"
     :aria-expanded="isExpanded"
     :class="isExpanded
       ? 'border-blue-300 dark:border-blue-600 shadow-lg ring-1 ring-blue-100 dark:ring-blue-900/50'
@@ -72,7 +73,7 @@
 
         <!-- Expand/collapse toggle -->
         <button
-          v-if="isExpanded"
+          v-if="isExpanded && !pinned"
           @click.stop="store.toggleExpand(item.id)"
           class="flex-shrink-0 p-1 text-gray-500 dark:text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 rounded"
           aria-label="Collapse"
@@ -280,7 +281,9 @@ import GatedSkillRequest from './GatedSkillRequest.vue'
 import { isGateCard, gateReadOnly, gateRejecting, addressedReadOnly, addressedWaitingOn } from '../../utils/skillGateCard'
 
 const props = defineProps({
-  item: { type: Object, required: true }
+  item: { type: Object, required: true },
+  // OPS-001-LINK: the item's own page — always open, nothing to collapse.
+  pinned: { type: Boolean, default: false },
 })
 
 const store = useOperatorQueueStore()
@@ -303,7 +306,7 @@ const notAddressee = computed(() => store.notAddresseeItemId === props.item.id)
 const runNotice = computed(() => approvalRunNotice(props.item))
 const runLifts = computed(() => props.item?.approval_run?.code === 'approver')
 
-const isExpanded = computed(() => store.expandedItemId === props.item.id)
+const isExpanded = computed(() => props.pinned || store.expandedItemId === props.item.id)
 const agentAvatarUrl = computed(() => {
   const agent = agentsStore.agents.find(a => a.name === props.item.agent_name)
   return agent?.avatar_url || null

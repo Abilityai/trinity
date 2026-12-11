@@ -20,6 +20,16 @@ export const telegramStatus = (d) => ({
   label: d?.configured && d.bot_username ? `@${d.bot_username}` : '',
   warn: !!d?.configured && !d?.webhook_url,
 })
+// GCHAT-WEBHOOK: connected once the agent has any Google Chat webhook.
+export const googleChatStatus = (d) => {
+  const hooks = d?.webhooks || []
+  return {
+    connected: hooks.length > 0,
+    label: hooks.length === 1 ? hooks[0].name : `${hooks.length} webhooks`,
+    warn: hooks.some(h => h.last_error),
+  }
+}
+
 export const whatsappStatus = (d) => ({
   connected: !!d?.configured,
   label: d?.configured ? (d.from_number || '') : '',

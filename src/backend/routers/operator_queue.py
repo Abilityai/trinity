@@ -38,7 +38,7 @@ from dependencies import (
 from db_models import User
 from services.platform_audit_service import platform_audit_service, AuditEventType
 from services.operator_queue_choices import ReservedAnswerError, ResponseNotOfferedError
-from services import approver_run_service, ask_service, operator_queue_service, skill_gate_service
+from services import approver_run_service, ask_service, operator_queue_service, skill_gate_service, trinity_links
 from utils import request_memo
 from services import credential_ask_policy, credential_destination, credential_sink
 
@@ -189,8 +189,11 @@ def _for_principal(items: List[Dict[str, Any]], current_user: User) -> List[Dict
             return _person_rows(items, current_user)
     # #715: the platform's heads-ups ABOUT a person (a client's complaint, the
     # client addresses behind a shared inbox) are the operator's, not a machine's.
+    # OPS-001-LINK: computed from the whole row (an ask addressed to people
+    # links their Workspace inbox) before the allowlist drops `resolved_to`.
     return [
-        {key: item[key] for key in _MACHINE_ROW_FIELDS if key in item}
+        {**{key: item[key] for key in _MACHINE_ROW_FIELDS if key in item},
+         "web_url": trinity_links.operator_item_url(item)}
         for item in items
         if not operator_queue_service.is_about_a_person(item)
     ]
@@ -219,7 +222,9 @@ def _person_rows(items: List[Dict[str, Any]], current_user: User) -> List[Dict[s
              # Person rows only: never in `_MACHINE_ROW_FIELDS`.
              "approval_run": approver_run_service.card_notice(
                  item, viewer_id=getattr(current_user, "id", None),
-                 viewer_email=getattr(current_user, "email", None))}
+                 viewer_email=getattr(current_user, "email", None)),
+             # OPS-001-LINK: the page that shows this one item and answers it.
+             "web_url": trinity_links.operator_item_url(item)}
             for item in items]
 
 
@@ -773,6 +778,8 @@ async def get_my_ask(
     # trinity-enterprise#901: which ending the agent authored (replaced |
     # withdrawn | None), derived once server-side, never inferred from the link.
     readback["agent_ending"] = ask_service.agent_ending_kind(item)
+    # OPS-001-LINK: the link that opens this one ask, for the agent to hand a person.
+    readback["web_url"] = trinity_links.operator_item_url(item)
     return readback
 
 

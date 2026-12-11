@@ -4011,6 +4011,48 @@ export class TrinityClient {
     );
   }
 
+  /**
+   * GCHAT-WEBHOOK: the Google Chat webhook bindings an agent may post to
+   * (names and spaces; never the URL).
+   */
+  async listGoogleChatWebhookTargets(agentName: string): Promise<{
+    count: number;
+    webhooks: Array<{
+      name: string; space: string; message_prefix: string; requires_approval?: boolean;
+      quiet_hours?: Record<string, unknown> | null; quiet_now?: boolean; opens_at?: string | null;
+    }>;
+  }> {
+    return this.request(
+      "GET",
+      `/api/agents/${encodeURIComponent(agentName)}/google-chat-webhooks/targets`
+    );
+  }
+
+  /**
+   * GCHAT-WEBHOOK: post through a named Google Chat webhook binding.
+   */
+  async sendGoogleChatWebhookMessage(
+    agentName: string,
+    webhookName: string,
+    message: string,
+    extras: { thread_key?: string; answer_item_id?: string; run_execution_id?: string; card?: Record<string, unknown>; priority?: string },
+    intent?: GroupIntentFields
+  ): Promise<{
+    sent: boolean;
+    webhook: string;
+    space?: string;
+    thread_key?: string | null;
+    held?: boolean;
+    status?: string;
+    ask_id?: string;
+  } & IntentResult> {
+    return this.request(
+      "POST",
+      `/api/agents/${encodeURIComponent(agentName)}/google-chat-webhooks/${encodeURIComponent(webhookName)}/messages`,
+      { message, ...definedOnly(extras), ...definedOnly(intent) }
+    );
+  }
+
   // ============================================================================
   // Sequential Agent Loops (#740)
   // ============================================================================

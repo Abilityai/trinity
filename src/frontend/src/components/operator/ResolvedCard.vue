@@ -1,5 +1,5 @@
 <template>
-  <div class="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 shadow-sm p-4 opacity-80">
+  <div class="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 shadow-sm p-4 opacity-80" :data-item-id="item.id">
     <div class="flex items-start gap-3">
       <!-- Agent Avatar -->
       <AgentAvatar :name="item.agent_name" :avatar-url="agentAvatarUrl" size="md" />
