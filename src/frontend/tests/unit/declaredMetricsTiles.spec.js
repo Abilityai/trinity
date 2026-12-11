@@ -352,3 +352,24 @@ describe('the tiles never ask whether the agent is running', () => {
     expect(Object.keys(DeclaredMetricsTiles.props || {})).not.toContain('agentStatus')
   })
 })
+
+describe('a refused type change is marked on the tile (#4585)', () => {
+  // The platform keeps a metric's stored type for good; a declaration under
+  // another type is recorded as `type_conflict`. The number on the tile is in
+  // the KEPT type's units, so the tile has to say the file disagrees.
+  it('marks the tile and names both types, the kept one as the points\' type', async () => {
+    const { wrapper } = await mountTiles(async () => payload([
+      metric({ name: 'close_rate', type: 'percentage', unit: null, type_conflict: 'gauge' }),
+    ]))
+    const badge = wrapper.find('[data-testid="metric-type-conflict"]')
+    expect(badge.exists()).toBe(true)
+    expect(badge.text()).toBe('Type change refused')
+    expect(badge.attributes('title')).toContain('template.yaml declares Level')
+    expect(badge.attributes('title')).toContain('points are Percentage')
+  })
+
+  it('carries no marker when the template agrees', async () => {
+    const { wrapper } = await mountTiles(async () => payload([metric({ type_conflict: null })]))
+    expect(wrapper.find('[data-testid="metric-type-conflict"]').exists()).toBe(false)
+  })
+})
