@@ -904,6 +904,13 @@ export function agentLabels(agents) {
   return out
 }
 
+// One label out of that map, or the slug when the agent is not on it. Own
+// properties only: a slug such as `constructor` must not pick up something
+// inherited from the object and hand the avatar a non-string (#5069).
+export function agentLabelOf(labels, name) {
+  return (labels && Object.hasOwn(labels, name) && labels[name]) || name
+}
+
 // ---- the pane's header -----------------------------------------------------
 // An ask's header names WHO asks and WHAT KIND of ask — the card right under it
 // carries the title, and repeating it there read as the same line twice
