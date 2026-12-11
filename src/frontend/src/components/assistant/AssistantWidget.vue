@@ -146,7 +146,7 @@
         aria-label="New conversation"
         title="New conversation"
         :disabled="store.sending || store.messages.length === 0"
-        @click="store.newConversation()"
+        @click="store.newConversation(route)"
       >
         <svg class="w-[18px] h-[18px]" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
       </button>
@@ -399,6 +399,16 @@
                   <input v-model="c.auto" type="checkbox" class="rounded" data-testid="assistant-auto-create" />
                   Create them here as soon as they're ready
                 </label>
+                <!-- ent#1616: one made earlier can be let go while it is made; the build it holds is freed -->
+                <BaseButton
+                  v-if="c.card.action === 'job' && c.card.job_id"
+                  variant="secondary"
+                  size="sm"
+                  :loading="c.discarding"
+                  loading-label="Discarding…"
+                  data-testid="assistant-discard"
+                  @click="store.discardDesign(m.id, c.id)"
+                >Discard</BaseButton>
               </div>
               <!-- A credential: a masked field whose value goes to this instance, never to the assistant -->
               <AssistantCredentialField v-else-if="c.card.action === 'credential'" :message-id="m.id" :entry="c" :route="route" />
@@ -425,6 +435,17 @@
                   :disabled="c.state === 'running' || store.sending"
                   @click="answer(m.id, c.id, false)"
                 >Not now</BaseButton>
+                <!-- ent#1616: a design made from nothing can be let go; the build it holds is freed at once -->
+                <BaseButton
+                  v-if="c.card.action === 'build' && c.card.job_id && c.state === 'open'"
+                  variant="secondary"
+                  size="sm"
+                  :loading="c.discarding"
+                  loading-label="Discarding…"
+                  :disabled="store.sending"
+                  data-testid="assistant-discard"
+                  @click="store.discardDesign(m.id, c.id)"
+                >Discard</BaseButton>
               </div>
               <!-- A run the instance could not find for a minute: said, with a way to look again (ent#1460) -->
               <div v-else-if="c.state === 'lost'" class="space-y-1.5" data-testid="assistant-run-lost">
@@ -803,6 +824,7 @@ const OUTCOME = Object.freeze({
   declined: { words: 'Not now.', tone: 'text-gray-600 dark:text-gray-300', icon: 'M6 12h12' },
   refused: { words: "That didn't work.", tone: 'text-status-danger-700 dark:text-status-danger-400', icon: 'M6 18L18 6M6 6l12 12' },
   unsure: { words: 'Not sure it all worked.', tone: 'text-status-warning-700 dark:text-status-warning-400', icon: 'M12 8v5M12 16.5h.01' },
+  discarded: { words: 'Discarded.', tone: 'text-gray-600 dark:text-gray-300', icon: 'M6 12h12' },
   lost: { words: "Couldn't follow this run.", tone: 'text-status-warning-700 dark:text-status-warning-400', icon: 'M12 8v5M12 16.5h.01' },
 })
 const CONFIRM = Object.freeze({ build: 'Build', upgrade: 'Continue', feedback: 'Send', 'use-claude': 'Yes, switch them', 'email-results': 'Email it to me', brain: 'Set it up' })
@@ -813,8 +835,8 @@ const SHOWN_STEPS = 4
 const detailsOpen = reactive({})
 const FOLLOWED = ['job', 'run']
 // A followed card's heading follows what happened to it.
-const ENDED = Object.freeze({ done: 'Finished', refused: "Didn't finish", unsure: 'Still going', lost: "Couldn't follow" })
-const BUILT = Object.freeze({ running: 'Creating', making: 'Creating', done: 'Created', refused: "Couldn't create", unsure: 'Partly created' })
+const ENDED = Object.freeze({ discarded: 'Discarded', done: 'Finished', refused: "Didn't finish", unsure: 'Still going', lost: "Couldn't follow" })
+const BUILT = Object.freeze({ discarded: 'Discarded', running: 'Creating', making: 'Creating', done: 'Created', refused: "Couldn't create", unsure: 'Partly created' })
 const heading = (c) => (FOLLOWED.includes(c.card.action) && c.state !== 'making' && ENDED[c.state])
   || (c.card.action === 'build' && BUILT[c.state])
   || (c.card.action === 'use-claude' && c.state === 'making' && 'Switching')
@@ -1059,6 +1081,7 @@ async function open({ quiet = false } = {}) {
   setup.fetchChecklist(true)
   const fleet = store.messages.length || store.off ? null : store.refreshFleet().catch(() => {})
   if (!store.status) await store.loadStatus()
+  store.loadOpenDesigns(route)       // ent#1616: a design an earlier conversation left unbuilt is found here again
   await Promise.all([fleet, firstRun.fetchState()])     // which agents are the install's examples: read once, kept
   // ent#1416: read again when the fleet already holds a core agent that read
   // did not list (it was asked while the seed pass was still creating them).

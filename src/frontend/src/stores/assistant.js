@@ -454,7 +454,8 @@ export const useAssistantStore = defineStore('assistant', {
       const key = typeof nudge?.key === 'string' ? nudge.key : ''
       // Already on screen (a reload, a second sign-in, a re-read): said once, not again (trinity-enterprise#1356).
       if (this.messages.some((m) => m.opener && !m.local && ((key && m.key === key) || m.content === text))) return
-      this.messages = this.messages.filter((m) => !m.local)      // its own line takes the place of the page's hello
+      // Its own line takes the place of the page's hello; a local card message (ent#1616's open designs) stays.
+      this.messages = this.messages.filter((m) => !(m.local && m.opener))
       this.messages.push({ id: newId(), role: 'assistant', content: text, opener: true, ...(key ? { key } : {}) })
       this.opening = text
       this.openingKey = key
@@ -849,11 +850,20 @@ export const useAssistantStore = defineStore('assistant', {
         entry.progress = seen.status === 'queued' ? 'Waiting for a builder'
           : `${seen.doing || 'Working'} (step ${Math.min(seen.steps_done + 1, seen.steps)} of ${seen.steps})`
         entry.fraction = seen.steps ? Math.min(1, (seen.steps_done || 0) / seen.steps) : null
-        if (seen.status === 'done' || seen.status === 'failed') break
+        if (seen.discarded || seen.status === 'done' || seen.status === 'failed') break
       }
       const entry = find()
       if (!entry || entry.state !== 'making' || offOf(this)) return
-      const design = seen?.status === 'done' ? validBuild(seen.card) : null
+      if (seen?.discarded) {
+        // ent#1616: let go elsewhere (another tab, or the assistant). Not a failure, and nothing to tell the assistant.
+        entry.state = 'discarded'
+        entry.reason = 'It was discarded elsewhere. The build it held is free again.'
+        this.keep()
+        return
+      }
+      const made = seen?.status === 'done' ? validBuild(seen.card) : null
+      // ent#1616: keep the job id, so the prepared design keeps its Discard however it got here.
+      const design = made && jobId ? { ...made, job_id: jobId } : made
       let line
       if (design) {
         entry.card = design
@@ -1960,7 +1970,7 @@ export const useAssistantStore = defineStore('assistant', {
       this.account = { ...closedAccount(), step: 'email' }
     },
 
-    newConversation() {
+    newConversation(route) {
       if (this.sending) return
       this.messages = []
       this.conversationId = null
@@ -1968,6 +1978,72 @@ export const useAssistantStore = defineStore('assistant', {
       this.limit = null
       this.held = ''
       this.opening = ''
+      this.keep()
+      return this.loadOpenDesigns(route)       // ent#1616: a design an earlier conversation left unbuilt
+    },
+
+    /**
+     * trinity-enterprise#1616: a design made from nothing is the instance's, not
+     * the conversation's. Read the ones the gateway still holds unbuilt (in the
+     * making, or prepared) and show each this conversation does not show yet:
+     * a prepared one with Build and Discard, one in the making followed to its end.
+     * Shown as the page's own message, so it is never a conversation by itself.
+     */
+    async loadOpenDesigns(route) {
+      if (offOf(this) || !this.status?.contacted) return
+      let open
+      try {
+        open = (await api.get(`${BASE}/designs/open`)).data?.designs
+      } catch {
+        return                                  // not read: nothing is shown, nothing is lost
+      }
+      if (!Array.isArray(open) || !open.length) return
+      const shown = new Set()
+      for (const m of this.messages) {
+        for (const c of m.cards || []) {
+          if (c.card?.job_id) shown.add(c.card.job_id)
+          if (c.card?.design_id) shown.add(c.card.design_id)
+        }
+      }
+      const cards = []
+      for (const d of open) {
+        if (!d || typeof d.job_id !== 'string' || shown.has(d.job_id) || shown.has(d.card?.design_id)) continue
+        const base = { id: newId(), state: 'open', reason: '', progress: '', picked: '', since: Date.now(), fraction: null, auto: false }
+        if (d.status === 'done') {
+          const design = validBuild(d.card)
+          if (!design) continue
+          const card = { ...design, job_id: d.job_id }
+          cards.push({ ...base, card, label: cardLabel(card), note: cardNote(card), button: cardButton(card) })
+        } else if (d.status === 'queued' || d.status === 'running') {
+          const card = { action: 'job', job_id: d.job_id, title: String(d.title || 'a design').slice(0, 120) }
+          cards.push({ ...base, card, label: cardLabel(card), note: cardNote(card), state: 'making',
+            fraction: d.steps ? Math.min(1, (d.steps_done || 0) / d.steps) : null })
+        }
+        shown.add(d.job_id)
+      }
+      if (!cards.length) return
+      const kept = { id: newId(), role: 'assistant', local: true,
+        content: cards.length === 1 ? 'A design made earlier, not built yet:' : 'Designs made earlier, not built yet:', cards }
+      this.messages.push(kept)
+      for (const c of cards) if (c.card.action === 'job') this.followJob(kept.id, c.id, route)
+    },
+
+    /** ent#1616: the person lets a design from nothing go; the build it held is free at once. */
+    async discardDesign(messageId, cardId) {
+      const entry = this.messages.find((m) => m.id === messageId)?.cards?.find((c) => c.id === cardId)
+      const jobId = entry?.card?.job_id
+      if (!jobId || !['open', 'making'].includes(entry.state)) return
+      if (entry.discarding) return
+      entry.discarding = true
+      try {
+        await api.post(`${BASE}/jobs/${encodeURIComponent(jobId)}/discard`)
+        entry.state = 'discarded'
+        entry.reason = 'The build it held is free again.'
+      } catch (error) {
+        this.sendError = detail(error)?.message || 'That design could not be discarded. Try again in a moment.'
+      } finally {
+        entry.discarding = false
+      }
       this.keep()
     },
   },
