@@ -3101,6 +3101,15 @@ def _install_bundled_avatar(config: AgentConfig) -> bool:
         source = os.path.normpath(os.path.join(template_dir, filename))
         if not source.startswith(template_roots):
             return False
+        # The check above is on the name. What is read is where the name leads,
+        # so that has to stay inside this template as well (ent#1363).
+        real_source = os.path.realpath(source)
+        if not real_source.startswith(os.path.join(os.path.realpath(template_dir), "")):
+            logger.warning(
+                "[AVATAR-003] bundled avatar %s of %s is a link out of its template; skipped",
+                filename, config.template)
+            continue
+        source = real_source
         if not os.path.isfile(source) or os.path.getsize(source) > _BUNDLED_AVATAR_MAX_BYTES:
             continue
         from PIL import Image
