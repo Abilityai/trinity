@@ -45,6 +45,8 @@ const READS: Array<[string, Record<string, unknown>, string]> = [
   ["get_declared_workflow", { workflow_id: "p1" }, `GET ${B}/p1`],
   ["list_workflow_runs", { workflow_id: "p1", limit: 5 }, `GET ${B}/p1/runs?limit=5`],
   ["get_workflow_run", { run_id: "r1" }, `GET ${B}/runs/r1`],
+  ["list_workflow_waiting", {}, `GET ${B}/waiting`], // trinity-enterprise#1553
+  ["list_workflow_waiting", { workflow_id: "p1" }, `GET ${B}/p1/waiting`],
 ];
 const WRITES: Array<[string, Record<string, unknown>, string]> = [
   ["declare_workflow", DEF, `POST ${B}`],
@@ -57,6 +59,10 @@ const WRITES: Array<[string, Record<string, unknown>, string]> = [
   ["resume_workflow", { workflow_id: "p1" }, `POST ${B}/p1/resume`],
   ["cancel_workflow_run", { run_id: "r1" }, `POST ${B}/runs/r1/cancel`],
   ["retry_workflow_step", { run_id: "r1" }, `POST ${B}/runs/r1/retry`],
+  // trinity-enterprise#1553
+  ["approve_workflow_step", { run_id: "r1", station_key: "a" }, `POST ${B}/runs/r1/steps/a/approve`],
+  ["reject_workflow_step", { run_id: "r1", station_key: "a" }, `POST ${B}/runs/r1/steps/a/reject`],
+  ["set_workflow_limits", { workflow_id: "p1", open_runs: 5 }, `PUT ${B}/p1/limits`],
 ];
 
 describe("trinity-enterprise#1550 declared-workflow reads", () => {
@@ -232,7 +238,7 @@ describe("trinity-enterprise#1549 the platform-run tools say workflow, never pip
 
   it("no tool name, description or parameter description says pipeline, except the pointer to the agent-owned tools", () => {
     const all = Object.values(tools()) as Array<{ name: string; description: string; parameters: z.ZodType }>;
-    assert.equal(all.length, 15, "the declared-workflow tools are fifteen");
+    assert.equal(all.length, 19, "the declared-workflow tools are nineteen");
     for (const t of all) {
       assert.doesNotMatch(t.name, /pipeline/i, `${t.name}: the name says pipeline`);
       assert.doesNotMatch(t.description.replace(AGENT_OWNED, ""), /pipeline/i, `${t.name}: the description says pipeline`);
@@ -257,5 +263,110 @@ describe("trinity-enterprise#1549 the platform-run tools say workflow, never pip
       assert.equal(t.description.endsWith(" " + HARNESS), agentSees.includes(t.name),
         `${t.name}: the clarifying clause must be on exactly the tools an agent key is shown`);
     }
+  });
+});
+
+describe("trinity-enterprise#1553 approval steps, limits and what waits", () => {
+  it("approve_workflow_step forwards the idempotency key and sends no body", async () => {
+    await tools().approve_workflow_step.execute({ run_id: "r1", station_key: "gate", idempotency_key: "k-1" }, as("user"));
+    assert.deepEqual(sent.map((s) => `${s.method} ${s.path}`), [`POST ${B}/runs/r1/steps/gate/approve`]);
+    assert.equal(sent[0].headers["idempotency-key"], "k-1");
+    assert.equal(sent[0].body, undefined);
+  });
+
+  it("reject_workflow_step sends the reason when one is given, and nothing else", async () => {
+    await tools().reject_workflow_step.execute({ run_id: "r1", station_key: "gate", reason: "wrong list" }, as("user"));
+    assert.deepEqual(sent[0].body, { reason: "wrong list" });
+    sent = [];
+    await tools().reject_workflow_step.execute({ run_id: "r1", station_key: "gate" }, as("user"));
+    assert.equal(sent[0].body, undefined);
+  });
+
+  it("set_workflow_limits sends the named limits without the workflow id", async () => {
+    await tools().set_workflow_limits.execute(
+      { workflow_id: "p1", waiting_approvals: 4, starts: { count: 20, per: "day" } }, as("user"));
+    assert.deepEqual(sent.map((s) => `${s.method} ${s.path}`), [`PUT ${B}/p1/limits`]);
+    assert.deepEqual(sent[0].body, { waiting_approvals: 4, starts: { count: 20, per: "day" } });
+  });
+
+  it("the limits' period is one of the two names", () => {
+    const schema = tools().set_workflow_limits.parameters as z.ZodType;
+    assert.equal(schema.safeParse({ workflow_id: "p1", starts: { count: 5, per: "week" } }).success, false);
+    assert.equal(schema.safeParse({ workflow_id: "p1", starts: { count: 5, per: "hour" } }).success, true);
+  });
+
+  it("a start that waits comes back as the backend answered: queued, with its position and the limit", async () => {
+    answer = { status: 201, body: { run: { id: "r9", state: "queued" }, replayed: false, position: 2, limit: "open_runs" } };
+    const out = JSON.parse(await tools().start_workflow_run.execute({ workflow_id: "p1" }, as("user")));
+    assert.deepEqual([out.run.state, out.position, out.limit], ["queued", 2, "open_runs"]);
+    assert.match(tools().start_workflow_run.description, /`queued`/);
+  });
+
+  it("a refused approval passes through by its code", async () => {
+    answer = { status: 403, body: { detail: { code: "approver_not_seated", message: "Not seated." } } };
+    const out = JSON.parse(await tools().approve_workflow_step.execute({ run_id: "r1", station_key: "gate" }, as("user")));
+    assert.equal(out.code, "approver_not_seated", JSON.stringify(out));
+  });
+});
+
+describe("trinity-enterprise#1553 M5 declaring approval stations and limits", () => {
+  const APPROVAL_DEF = {
+    slug: "s", name: "S",
+    stations: [
+      { key: "draft", agent: "alpha", playbook: "/fetch" },
+      { key: "gate", kind: "approval", approver: { role: "approver", agent: "alpha" }, after: ["draft"] },
+      { key: "send", agent: "alpha", playbook: "/publish", irreversible: true, after: ["gate"] },
+    ],
+    limits: { open_runs: 2, waiting_approvals: 1, starts: { count: 5, per: "day" } },
+  };
+  // The MCP layer parses the arguments with the tool's own schema before
+  // execute; each case goes through that parse, as a real call does.
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const t = tools()[name];
+    const parsed = (t.parameters as z.ZodType).safeParse(args);
+    assert.equal(parsed.success, true, JSON.stringify(parsed.error?.issues ?? null));
+    return t.execute(parsed.data, as("user"));
+  };
+
+  it("declare_workflow takes an approval station, an irreversible station and a limits block, and sends them unchanged", async () => {
+    await call("declare_workflow", APPROVAL_DEF);
+    assert.deepEqual(sent.map((s) => `${s.method} ${s.path}`), [`POST ${B}`]);
+    assert.deepEqual(sent[0].body, APPROVAL_DEF);
+  });
+
+  it("save_workflow_version takes the same, without the workflow id in the body", async () => {
+    await call("save_workflow_version", { workflow_id: "p1", ...APPROVAL_DEF });
+    assert.deepEqual(sent.map((s) => `${s.method} ${s.path}`), [`PUT ${B}/p1`]);
+    assert.deepEqual(sent[0].body, APPROVAL_DEF);
+  });
+
+  it("the module's refusal of a save that changes the limits passes through by its code", async () => {
+    answer = { status: 409, body: { detail: { code: "limits_change_by_save", message: "Use the limits route." } } };
+    const out = JSON.parse(await call("save_workflow_version", { workflow_id: "p1", ...APPROVAL_DEF }));
+    assert.deepEqual([out.success, out.code, out.error], [false, "limits_change_by_save", "Use the limits route."]);
+  });
+
+  it("a station the module refuses is sent, not refused by the tool, and the module's code comes back", async () => {
+    answer = { status: 422, body: { detail: { code: "invalid_station", message: "Station gate: no approver." } } };
+    const bad = { ...APPROVAL_DEF, stations: [{ key: "gate", kind: "approval" }] };
+    const out = JSON.parse(await call("declare_workflow", bad));
+    assert.equal(sent.length, 1);
+    assert.deepEqual(sent[0].body, bad);
+    assert.equal(out.code, "invalid_station");
+  });
+});
+
+describe("trinity-enterprise#1553 L10 the decision and run-read descriptions", () => {
+  it("reject_workflow_step names the admin-seat case and the reason bound; both name a changed approver agent", () => {
+    const t = tools();
+    assert.match(t.reject_workflow_step.description, /admin seat/);
+    assert.match(t.reject_workflow_step.description, /`reason_invalid`/);
+    for (const name of ["approve_workflow_step", "reject_workflow_step"]) {
+      assert.match(t[name].description, /`station_agent_changed`/, name);
+    }
+  });
+
+  it("get_workflow_run says a stopped run shows whether its stop item is pending or could not be raised", () => {
+    assert.match(tools().get_workflow_run.description, /`stop_item`/);
   });
 });

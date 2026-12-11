@@ -52,3 +52,39 @@ def test_j27_declared_workflow_runs_station_by_station():
        person or agent who did it.
     """
     raise AssertionError("not built")
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="J27 approvals and limits not built — abilityai/trinity-enterprise#1553. "
+           "The walk needs the same live stack, an approver seated on the "
+           "approver agent, and a second person to start runs.",
+)
+def test_j27_approval_step_and_workflow_limits():
+    """Extended by abilityai/trinity-enterprise#1553. What this has to assert
+    when it is built, in the person's own terms:
+
+    1. I declare an approval step before an irreversible step (the MCP
+       declare tool and the API alike); an irreversible step with no approval
+       before it is refused by name and nothing is saved;
+    2. a run reaches the approval step and waits; the person seated in the
+       approver role is asked once in their Inbox, and the run read and the
+       waiting list say what it waits on;
+    3. the person who started the run cannot approve their own irreversible
+       step; the seated approver approves (from the Inbox or the run) and the
+       irreversible step runs once; a second answer is refused by name;
+    4. on another run the approver rejects with a reason: the run ends and
+       does not come back;
+    5. with nobody left in the role, the ask moves to the admin seat and an
+       admin answers it there; it stays there across the platform's sweeps;
+    6. with `open_runs` at its limit, a further start waits in line with its
+       position and enters when room returns; over the starts-per-period
+       limit a start is refused by name; a save that changes the limits is
+       refused (`limits_change_by_save`) and the limits change only through
+       the limits act, by the owner or an admin;
+    7. a stopped run whose stop item could not be raised says so on the run
+       read (`stop_item`: not pending, the tries and the last try);
+    8. every act above is on the run's record and the audit log with the
+       person who did it.
+    """
+    raise AssertionError("not built")
