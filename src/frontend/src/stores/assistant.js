@@ -147,11 +147,14 @@ function newTurnId() {
 // trinity-enterprise#1615: a step (the message, and each continue after it) still running on Trinity is
 // followed within Trinity's own limits (up to 14 model calls of up to 3 minutes each), never ended at
 // STEP_TIMEOUT_MS: the instance answers `turn_running` for it, and asking again with the same turn id
-// starts nothing. Past FOLLOW_LIMIT_MS it is no longer said to be running.
+// starts nothing. Past FOLLOW_LIMIT_MS from the step's start it is no longer followed while it runs.
+// The instance holds a step's answer for HOLD_MS (`held.HELD_SECONDS`): a step kept that long is asked
+// for once more on a reload or a return, whenever that is, and its answer comes back with its cards.
 const FOLLOW_LIMIT_MS = 50 * 60000
+const HOLD_MS = 24 * 3600 * 1000
 const STILL_WORKING = 'Still working on it'
-async function postStep(path, body, onRunning) {
-  const until = Date.now() + FOLLOW_LIMIT_MS
+async function postStep(path, body, onRunning, since = Date.now()) {
+  const until = since + FOLLOW_LIMIT_MS
   let lost = 0
   for (;;) {
     try {
@@ -617,12 +620,12 @@ export const useAssistantStore = defineStore('assistant', {
      * trinity-enterprise#1615: one step of a turn, sent and followed while Trinity still runs it. The
      * step is kept with the conversation until it ends, so a reload or a return picks its answer up.
      */
-    async _step(path, body) {
+    async _step(path, body, at = Date.now()) {
       // The progress made so far goes with it (operator ruling 2026-12-11): a reload shows it again.
-      this.pendingStep = { path, body, at: Date.now(), steps: this.steps.slice(-MAX_STEPS), saying: this.saying }
+      this.pendingStep = { path, body, at, steps: this.steps.slice(-MAX_STEPS), saying: this.saying }
       this.keep()
       try {
-        return await postStep(path, body, () => { this.activity = STILL_WORKING })
+        return await postStep(path, body, () => { this.activity = STILL_WORKING }, at)
       } finally {
         this.pendingStep = null
         this.keep()
@@ -705,7 +708,7 @@ export const useAssistantStore = defineStore('assistant', {
       this.saying = typeof step.saying === 'string' ? step.saying : ''
       this.startedAt = step.at || Date.now()
       try {
-        const { data } = await this._step(step.path, step.body)
+        const { data } = await this._step(step.path, step.body, this.startedAt)
         const fleet = await this.refreshFleet()
         const firstSession = inFirstSession(this.status, fleet, useFirstRunStore().seededAgents || [])
         await this._land(data, route, { firstSession })
@@ -1359,7 +1362,7 @@ export const useAssistantStore = defineStore('assistant', {
       }
       // ent#1615: a step still being followed when the page went away is followed again, by its turn id.
       const step = kept.pendingStep
-      if (step && Date.now() - (step.at || 0) < FOLLOW_LIMIT_MS) this.resume(step, route)
+      if (step && Date.now() - (step.at || 0) < HOLD_MS) this.resume(step, route)
     },
 
     /**

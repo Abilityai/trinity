@@ -157,6 +157,47 @@ describe('a turn still running is followed, never shown as failed (ent#1615)', (
     expect(JSON.parse(localStorage.getItem(KEEP_KEY)).pendingStep).toBeFalsy()
   })
 
+  // /validate-pr on bca1239: the instance holds a step's answer for a day, so a person who comes back
+  // after the 50 minutes a running step is followed still gets it, by the same turn id.
+  const leaveAndComeBack = async (minutes, after) => {
+    await open()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    turns = Array(1000).fill(RUNNING)
+    await send()
+    await pass(10)
+    const turnId = posted(TURN)[0].turn_id
+    wrapper.unmount()
+    vi.useRealTimers()
+    setActivePinia(createPinia())
+    calls.length = 0
+    turns = after
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    vi.setSystemTime(Date.now() + minutes * 60000)
+    await open()
+    await pass(10)
+    return turnId
+  }
+
+  it('a person who comes back 55 minutes later gets the kept answer, cards and all', async () => {
+    const turnId = await leaveAndComeBack(55, [WITH_JOB])
+    const store = useAssistantStore()
+    expect(posted(TURN).map((b) => b.turn_id)).toEqual([turnId])          // asked once, never a new message
+    const reply = store.messages.at(-1)
+    expect(reply).toMatchObject({ role: 'assistant', content: ANSWER.text })
+    expect(reply.cards.map((c) => [c.card.action, c.state])).toEqual([['job', 'making']])
+    expect(store.sendError).toBe('')
+    expect(JSON.parse(localStorage.getItem(KEEP_KEY)).pendingStep).toBeFalsy()
+  })
+
+  it('a step still running 55 minutes on is asked about once, and the person is told, not left waiting', async () => {
+    const turnId = await leaveAndComeBack(55, [RUNNING, WITH_JOB])
+    const store = useAssistantStore()
+    expect(posted(TURN).map((b) => b.turn_id)).toEqual([turnId])          // past the 50 minutes it is no longer followed
+    expect(store.sending).toBe(false)
+    expect(store.sendError).toMatch(/still working on that message/)
+    expect(store.messages.at(-1).role).toBe('user')
+  })
+
   it('the steps already done stay on screen over a reload while the turn goes on (operator ruling 2026-12-11)', async () => {
     await open()
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
