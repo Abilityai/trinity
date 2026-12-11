@@ -32,7 +32,7 @@ import { createVoiceReplyTools } from "./tools/voice.js";
 import { createVoipTools } from "./tools/voip.js";
 import { createFileTools } from "./tools/files.js";
 import { createPipelineTools } from "./tools/pipelines.js";
-import { createDeclaredPipelineTools } from "./tools/declared_pipelines.js";
+import { createDeclaredWorkflowTools } from "./tools/declared_workflows.js";
 import { createMemoryTools } from "./tools/memory.js";
 import { createDecisionTools } from "./tools/decisions.js";
 import { createLoopTools } from "./tools/loops.js";
@@ -675,7 +675,7 @@ export async function createServer(config: ServerConfig = {}) {
     createCanvasTools(client, requireApiKey),     // Agent canvas (ent#438)
     createFileTools(client, requireApiKey),       // FILES-001 — outbound file sharing
     createPipelineTools(client, requireApiKey),   // #919 — agent-defined pipeline introspection
-    createDeclaredPipelineTools(client, requireApiKey), // ent#1550 — declared pipelines (license-blind proxy; door by key scope)
+    createDeclaredWorkflowTools(client, requireApiKey), // ent#1550 — declared workflows (license-blind proxy; door by key scope)
     createSubscriptionTools(client, requireApiKey),
     createMonitoringTools(client, requireApiKey),
     createNeverminedTools(client, requireApiKey),

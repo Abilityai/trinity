@@ -1,4 +1,4 @@
-"""Journey J27: I run a declared pipeline across my agents (trinity-enterprise#1550).
+"""Journey J27: I run a declared workflow across my agents (trinity-enterprise#1550).
 
 **Promise:** I declare the steps of a piece of work once (which agent runs
 which playbook, after which step), each step's agent owner approves their
@@ -12,7 +12,7 @@ declaration refusals, the station grants, the start and admit
 compare-and-set on file SQLite and PostgreSQL, and the runner over a stubbed
 dispatch; the public seam tests (`tests/unit/test_ent1550_*.py`) prove each
 slot is inert without a provider; the MCP tool tests
-(`src/mcp-server/src/tools/declared_pipelines.test.ts`) prove the door by key
+(`src/mcp-server/src/tools/declared_workflows.test.ts`) prove the door by key
 scope. None of that is a real run whose steps are real playbook calls on real
 agents. `strict=True` is the load-bearing half: if this ever passes by
 accident the suite goes red.
@@ -29,7 +29,7 @@ pytestmark = pytest.mark.journey
            "agents with one playbook each and a second person who owns one "
            "of them.",
 )
-def test_j27_declared_pipeline_runs_station_by_station():
+def test_j27_declared_workflow_runs_station_by_station():
     """What this has to assert when it is built, in the person's own terms:
 
     1. I declare two steps on two agents; the step on my own agent is

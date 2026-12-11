@@ -1043,7 +1043,7 @@ schedules:
   contribution is making the agent's pipeline state uniformly
   discoverable. This binds the open-source core and agent-owned
   pipelines: the core runs no central engine. An edition module may add
-  declared, platform-run pipelines through the documented provider slots
+  declared, platform-run workflows through the documented provider slots
   (CLAUDE.md rule 8); it never reads or drives an agent-owned pipeline.
 - **File convention** (the canonical contract):
   - `~/.trinity/pipelines/<pipeline_id>.yaml` — pipeline definition
