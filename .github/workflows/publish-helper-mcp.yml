@@ -24,6 +24,10 @@ permissions:
   contents: write
   id-token: write  # Required for npm trusted publishing / --provenance
 
+# A release build restores and saves no Actions cache
+# (abilityai/trinity-enterprise#1125).
+cache-mode: none
+
 jobs:
   publish:
     name: Build and publish to npm
@@ -39,6 +43,9 @@ jobs:
           # tests/unit/test_2363_node_version_parity.py.
           node-version: '22'
           registry-url: 'https://registry.npmjs.org'
+          # setup-node caches npm by default once a package.json names a
+          # packageManager; a release build restores no cache (#1125).
+          package-manager-cache: false
 
       - name: Determine version
         id: version
