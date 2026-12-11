@@ -106,7 +106,7 @@ huggingface-hub==1.33.0
 # CI previously ran 1.18.0 against a 1.2.1 image, which is the one
 # divergence a dependency guard exists to catch
 # (tests/unit/test_ent679_payments_pin_parity.py, the #1891 shape).
-payments-py==1.18.0
+payments-py==1.22.0
 # 1.18.0's own runtime dependency set, pinned explicitly rather than left to
 # pip. `payments_py.payments` imports the a2a package at module load, so any
 # one of these failing to import flips NEVERMINED_AVAILABLE to False and both
@@ -129,12 +129,12 @@ python-socketio==5.14.3
 jsonschema==4.26.0
 websocket-client==1.9.2
 helicone-helpers==1.2.1
-black==26.10.1
+black==26.12.0
 mkdocs==1.6.1
-mkdocs-material==9.7.7
+mkdocs-material==9.8.2
 mkdocstrings[python]==0.29.1
 mike==2.2.0
-pytest-asyncio==1.4.0
+pytest-asyncio==1.5.0
 # Pillow decodes avatar images that come from template repositories, which
 # is untrusted input. 13.0.0 is the first release that fixes the decoder
 # advisories open against every 11.x and 12.x release (trinity-enterprise#1124).
