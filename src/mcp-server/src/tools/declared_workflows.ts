@@ -4,6 +4,10 @@
  * `pipelines.ts` (#919): those stay the agent's, and these tools never touch
  * them.
  *
+ * A workflow is an ordered run through named stations that a person declares
+ * once. Each station is one agent running one playbook, with typed inputs and
+ * typed outputs.
+ *
  * Doors, picked by the key's scope from an allow-list (#848, #2323):
  * - reads (list/get declarations, list/get runs): a person's own user key or
  *   an agent's own key; the backend narrows an agent key to workflows it is a
