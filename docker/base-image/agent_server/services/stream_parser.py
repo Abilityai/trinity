@@ -37,7 +37,11 @@ from typing import Dict, List, Optional
 from ..model_context import pick_context_window
 from ..models import CompactEvent, ExecutionLogEntry, ExecutionMetadata
 from .activity_tracking import complete_tool_execution, start_tool_execution
-from .error_classifier import _NO_ERROR_DETAIL, _is_rate_limit_message
+from .error_classifier import (
+    _NO_ERROR_DETAIL,
+    _is_rate_limit_message,
+    prompt_tokens_from_usage,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -210,7 +214,7 @@ def parse_stream_json_output(output: str) -> tuple[str, List[ExecutionLogEntry],
             # fit. (Mirrors process_stream_line below.)
             usage = message.get("usage", {}) or {}
             if usage:
-                metadata.input_tokens = usage.get("input_tokens", 0)
+                metadata.input_tokens = prompt_tokens_from_usage(usage)
                 metadata.output_tokens = usage.get("output_tokens", 0)
                 metadata.cache_creation_tokens = usage.get("cache_creation_input_tokens", 0)
                 metadata.cache_read_tokens = usage.get("cache_read_input_tokens", 0)
@@ -483,7 +487,7 @@ def process_stream_line(line: str, execution_log: List[ExecutionLogEntry], metad
         if msg_type == "assistant":
             usage = message.get("usage", {}) or {}
             if usage:
-                metadata.input_tokens = usage.get("input_tokens", 0)
+                metadata.input_tokens = prompt_tokens_from_usage(usage)
                 metadata.output_tokens = usage.get("output_tokens", 0)
                 metadata.cache_creation_tokens = usage.get("cache_creation_input_tokens", 0)
                 metadata.cache_read_tokens = usage.get("cache_read_input_tokens", 0)

@@ -730,7 +730,7 @@ async def _execute_claude_code_once(
             metadata.execution_id = execution_id  # Track execution_id in metadata
 
             # Log metadata for debugging
-            # NOTE: input_tokens already includes cached tokens - cache_creation and cache_read are billing subsets, NOT additional
+            # NOTE: input_tokens is the full prompt (input + cache_read + cache_creation, summed by stream_parser)
             parse_fail_count = int(parse_fail_state["count"])  # type: ignore[arg-type]
             logger.info(f"Claude response: cost=${metadata.cost_usd}, duration={metadata.duration_ms}ms, tools={metadata.tool_count}, context={metadata.input_tokens}/{metadata.context_window}, raw_messages={len(raw_messages)}, parse_failures={parse_fail_count}, execution_id={execution_id}")
             # Issue #640: surface stream-json parse failures even when the
