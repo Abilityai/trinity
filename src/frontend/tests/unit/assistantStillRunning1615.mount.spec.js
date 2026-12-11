@@ -157,6 +157,29 @@ describe('a turn still running is followed, never shown as failed (ent#1615)', (
     expect(JSON.parse(localStorage.getItem(KEEP_KEY)).pendingStep).toBeFalsy()
   })
 
+  it('the steps already done stay on screen over a reload while the turn goes on (operator ruling 2026-12-11)', async () => {
+    await open()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    turns = [WORKING]
+    continues = Array(1000).fill(RUNNING)
+    await send()
+    await pass(10)
+    expect(wrapper.text()).toContain('Saving the design')
+    wrapper.unmount()
+    vi.useRealTimers()
+    setActivePinia(createPinia())
+    calls.length = 0
+    continues = Array(1000).fill(RUNNING)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    await open()
+    await pass(5)
+    const store = useAssistantStore()
+    expect(store.sending).toBe(true)
+    expect(store.steps).toEqual(['Saving the design'])        // the progress made before the reload
+    expect(wrapper.text()).toContain('Saving the design')
+    expect(posted(TURN)).toEqual([])                         // never the message again
+  })
+
   it('a message the gateway never got says so in its own words, and is not sent again by itself', async () => {
     await open()
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })

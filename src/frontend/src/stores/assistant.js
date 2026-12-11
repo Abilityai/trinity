@@ -298,7 +298,7 @@ export const useAssistantStore = defineStore('assistant', {
     conversationId: null,
     messages: [],        // { id, role: 'user' | 'assistant' | 'note', content, cards? }
     sending: false,
-    pendingStep: null,   // ent#1615: the step being followed ({ path, body, at }), kept so a reload picks it up
+    pendingStep: null,   // ent#1615: the step being followed ({ path, body, at, steps, saying }), kept so a reload picks it up and shows the progress
     activity: '',        // what is being looked at right now
     steps: [],           // every step of the turn in hand, in order
     saying: '',          // what it said it is about to do, while it does it
@@ -618,7 +618,8 @@ export const useAssistantStore = defineStore('assistant', {
      * step is kept with the conversation until it ends, so a reload or a return picks its answer up.
      */
     async _step(path, body) {
-      this.pendingStep = { path, body, at: Date.now() }
+      // The progress made so far goes with it (operator ruling 2026-12-11): a reload shows it again.
+      this.pendingStep = { path, body, at: Date.now(), steps: this.steps.slice(-MAX_STEPS), saying: this.saying }
       this.keep()
       try {
         return await postStep(path, body, () => { this.activity = STILL_WORKING })
@@ -699,9 +700,9 @@ export const useAssistantStore = defineStore('assistant', {
     async resume(step, route) {
       if (this.sending || offOf(this) || !step?.path || !step?.body) return
       this.sending = true
-      this.activity = STILL_WORKING
-      this.steps = []
-      this.saying = ''
+      this.steps = Array.isArray(step.steps) ? step.steps.filter((x) => typeof x === 'string').slice(-MAX_STEPS) : []
+      this.activity = this.steps.at(-1) || STILL_WORKING
+      this.saying = typeof step.saying === 'string' ? step.saying : ''
       this.startedAt = step.at || Date.now()
       try {
         const { data } = await this._step(step.path, step.body)
