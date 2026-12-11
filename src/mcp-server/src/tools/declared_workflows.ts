@@ -72,6 +72,9 @@ const runId = id("The run id (from list_workflow_runs or start_workflow_run).");
 // refusals come back by their own code.
 const station = z.object({
   key: z.string().min(1).max(64),
+  // trinity-enterprise#1551: a readable name for people; absent, one is made from the key.
+  name: z.string().min(1).max(80).optional().describe(
+    "A readable name people see for this step (1-80 characters). Optional: left out, one is made from the key."),
   kind: z.enum(["playbook", "approval"]).optional().describe(
     "`playbook` (the default) runs a playbook; `approval` runs nothing and waits for a person in its approver role."),
   agent: z.string().min(1).max(200).optional().describe("The station's agent. Required for a playbook station."),
