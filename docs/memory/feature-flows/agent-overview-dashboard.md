@@ -91,7 +91,9 @@ window, an all-time `total` above zero, something running or queued), **no**
 only when `live` answered an all-time `total` of zero, and **unknown** until
 then (the count read is out or failed, or its body is not an all-time count:
 the stats route falls back to 24 hours on a window it does not know and echoes
-the window it used). Only a known "no" uses first-run wording.
+the window it used). Only a known "no" uses first-run wording. Now, the chart
+and the tiles take the known "no" (`never`); the Recent work card takes all
+three, because an empty list needs words for the unknown too.
 
 The answer comes from the count, never from the list alone: on an agent the
 viewer does not own, `/api/executions` returns the viewer's own runs (by
@@ -122,7 +124,8 @@ history.
 | Measure tile chart | `ScanlineReveal` track, value `—` | dashed ghost curve, value `—`; "after the first run" for an agent that never ran, "no runs in this window" otherwise |
 | Health strip | `ScanlineReveal` track | 24 dashed placeholder blocks |
 | Recent · Schedules · Reported | `SkeletonLoader` | what will appear + one next action |
-| Recent, agent has run (or the count is unknown) | `SkeletonLoader`, held while the list is empty and the count read is still out | "No runs of yours yet" / "Runs you start on this agent are listed here." — no action of its own; the page's primary "New task" is in the Now row |
+| Recent, agent has run | `SkeletonLoader`, held while the list is empty and the count read is still out | "No runs of yours yet" / "Runs you start on this agent are listed here." (an empty list on an agent that has run is a shared viewer's) — no action of its own; the page's primary "New task" is in the Now row |
+| Recent, unknown (the count could not be read) | — | "No runs to show" / "Runs on this agent are listed here." — the same line for an owner and a shared viewer, no action |
 
 `ScanlineReveal` adopters are allowlisted in
 `tests/unit/portalLoadingTreatment.spec.js`; the branch lives inside the slot
@@ -270,7 +273,8 @@ the Schedules tab. The list scrolls inside the card past ~5 rows.
   run" (#5125): a last run weeks old is listed and dated; an agent with no runs
   keeps the first-run wording; an agent that has run with no runs of this
   viewer gets the second empty face and no first-run wording anywhere; a count
-  that is out, failed or for another window claims nothing.
+  that is out, failed or for another window claims nothing, and an empty list
+  then reads "No runs to show" for an owner and a shared viewer alike.
 - `src/frontend/tests/unit/overviewPanelSync.spec.js`,
   `overviewPanelQueueCount3302.spec.js` — the sync line and the attention count,
   ported unchanged in what they assert.

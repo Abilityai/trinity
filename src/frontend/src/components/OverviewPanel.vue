@@ -59,6 +59,7 @@ const activity = computed(() => view('analytics', hasRuns(stats.value) ? 1 : 0))
 // Has the agent ever run: true, false, or null while the all-time count is unknown
 // (#5125). `never` is a known "no" — not an empty list, which on an agent shared
 // with the viewer is only their own runs, and not merely none in this window.
+// Recent work takes all three: an unknown gets words of its own there.
 const ran = computed(() => everRan({
   lifetime: src.live.hasLoaded ? src.live.data : null,
   recent: src.recent.data || [],
@@ -187,7 +188,7 @@ function retry(...keys) {
         class="min-w-0"
         :state="recentView.state"
         :rows="recent"
-        :never="never"
+        :ran="ran"
         @open-task="emit('open-task', $event)"
         @navigate="emit('navigate-tab', $event)"
         @retry="retry('recent')"

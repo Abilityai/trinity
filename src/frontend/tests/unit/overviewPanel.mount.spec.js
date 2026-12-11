@@ -36,6 +36,7 @@ import axios from 'axios'
 import OverviewPanel from '../../src/components/OverviewPanel.vue'
 import OverviewHealth from '../../src/components/overview/OverviewHealth.vue'
 import OverviewMeasureTile from '../../src/components/overview/OverviewMeasureTile.vue'
+import OverviewRecent from '../../src/components/overview/OverviewRecent.vue'
 import { useAuthStore } from '../../src/stores/auth'
 import { useAgentOverviewStore } from '../../src/stores/agentOverview'
 
@@ -444,7 +445,10 @@ describe('has this agent ever run (#5125)', () => {
     const hours = config?.params?.hours ?? 24
     return { total: hours === 0 ? total : 0, hours, running_count: 0, queued_count: 0 }
   }
+  const OWNER = { name: NAME, status: 'running', can_share: true, is_owner: true, is_shared: false }
   const SHARED = { name: NAME, status: 'running', can_share: false, is_shared: true }
+  // What an empty list says while nothing can tell whether the agent has run.
+  const UNKNOWN = /^No runs to show\s*Runs on this agent are listed here\.$/
   const nowText = (wrapper) => t(wrapper, 'overview-now-state').text().replace(/\s+/g, ' ')
   const tileSubs = (wrapper) => wrapper.findAll('[data-testid="overview-tile-sub"]').map((n) => n.text())
   const busy = (wrapper) => t(wrapper, 'overview-recent').find('[aria-busy="true"]').exists()
@@ -519,23 +523,52 @@ describe('has this agent ever run (#5125)', () => {
     }
   })
 
-  it('a count that could not be read claims nothing', async () => {
+  // The count could not be read and the list is empty: nothing says whether the
+  // agent has run, so the card claims neither "never" nor "none of yours". An
+  // owner's list is every run on the agent, so "of yours" would misdescribe it.
+  it('an owner whose count could not be read is told only that there is nothing to show', async () => {
     failing = new Set(['/api/executions/stats'])
-    const wrapper = await mountPanel()
+    const wrapper = await mountPanel(OWNER)
     expect(busy(wrapper)).toBe(false)
-    expect(t(wrapper, 'overview-recent-empty').text()).toMatch(/^No runs of yours yet/)
+    const empty = t(wrapper, 'overview-recent-empty')
+    expect(empty.text()).toMatch(UNKNOWN)
+    expect(empty.find('button').exists()).toBe(false)
     expect(nowText(wrapper)).toBe('Idle')
     expect(t(wrapper, 'overview-activity-readout').text()).toMatch(/No runs in this window\./)
     expect(tileSubs(wrapper)).toEqual(Array(3).fill('no runs in this window'))
     expect(wrapper.text()).not.toMatch(FIRST_RUN)
+    expect(wrapper.text()).not.toMatch(/of yours/)
   })
 
-  it('a zero counted over another window is not "never ran"', async () => {
+  it('a person the agent is shared with reads the same line when the count could not be read', async () => {
+    failing = new Set(['/api/executions/stats'])
+    const wrapper = await mountPanel(SHARED)
+    expect(busy(wrapper)).toBe(false)
+    const empty = t(wrapper, 'overview-recent-empty')
+    expect(empty.text()).toMatch(UNKNOWN)
+    expect(empty.find('button').exists()).toBe(false)
+    expect(nowText(wrapper)).toBe('Idle')
+    expect(wrapper.text()).not.toMatch(FIRST_RUN)
+    expect(wrapper.text()).not.toMatch(/of yours/)
+  })
+
+  it('a zero counted over another window is unknown, not "never ran"', async () => {
     routes['/api/executions/stats'] = { total: 0, hours: 24, running_count: 0, queued_count: 0 }
     const wrapper = await mountPanel()
     expect(busy(wrapper)).toBe(false)
-    expect(t(wrapper, 'overview-recent-empty').text()).toMatch(/^No runs of yours yet/)
+    expect(t(wrapper, 'overview-recent-empty').text()).toMatch(UNKNOWN)
     expect(wrapper.text()).not.toMatch(FIRST_RUN)
+  })
+
+  it('once the count is read, the unknown line gives way to what is known', async () => {
+    failing = new Set(['/api/executions/stats'])
+    routes['/api/executions/stats'] = counted(72)
+    const wrapper = await mountPanel(SHARED)
+    expect(t(wrapper, 'overview-recent-empty').text()).toMatch(UNKNOWN)
+    failing = new Set()
+    await useAgentOverviewStore().refreshLive()
+    await flushPromises()
+    expect(t(wrapper, 'overview-recent-empty').text()).toMatch(/^No runs of yours yet\s*Runs you start on this agent are listed here\.$/)
   })
 
   it('a count refresh that fails keeps the last answer', async () => {
@@ -643,6 +676,18 @@ describe('sections on their own', () => {
     })
     expect(t(wrapper, 'overview-health-off').exists()).toBe(false)
     expect(t(wrapper, 'overview-health-history-failed').exists()).toBe(true)
+  })
+
+  // #5125. `ran` is a Boolean prop, and Vue turns an absent Boolean into false:
+  // the card must default to "unknown", never to the first-run face.
+  it('recent: an empty list picks its words from what is known, and claims nothing by default', () => {
+    const face = (props) => t(mount(OverviewRecent, { props: { state: 'empty', ...props } }), 'overview-recent-empty')
+    expect(face({}).text()).toMatch(/^No runs to show\s*Runs on this agent are listed here\.$/)
+    expect(face({ ran: null }).text()).toMatch(/^No runs to show/)
+    expect(face({}).find('button').exists()).toBe(false)
+    expect(face({ ran: true }).text()).toMatch(/^No runs of yours yet\s*Runs you start on this agent are listed here\.$/)
+    expect(face({ ran: true }).find('button').exists()).toBe(false)
+    expect(face({ ran: false }).text()).toMatch(/^No work yet.*Give it a first task$/s)
   })
 
   it('tile: nothing is drawn in the chart zone while the first read is out', () => {
