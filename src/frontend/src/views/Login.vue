@@ -1,11 +1,23 @@
 <template>
-  <div class="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900">
+  <!-- BRANDING-001: an anchor colour fills the page in both themes and the
+       text on it takes the server-picked AA inks (`page` below); the sign-in
+       panel stays a surface. Without one, the stock classes render unchanged. -->
+  <div :class="page.root">
     <div class="max-w-md w-full space-y-8">
       <div>
-        <h2 class="mt-6 text-center text-3xl font-extrabold text-gray-900 dark:text-white">
-          Trinity
+        <!-- BRANDING-001: the instance's logo above its name, and its tagline;
+             none of it renders on an unbranded instance. -->
+        <div v-if="branding.logoLightUrl" class="flex justify-center" data-testid="login-brand-logo">
+          <img :src="logoSrc('light')" :alt="`${branding.productName} logo`" class="h-12 w-auto max-w-[16rem] object-contain dark:hidden" />
+          <img :src="logoSrc('dark')" :alt="`${branding.productName} logo`" class="h-12 w-auto max-w-[16rem] object-contain hidden dark:block" />
+        </div>
+        <h2 class="mt-6 text-center text-3xl font-extrabold" :class="page.title" data-testid="login-brand-name">
+          {{ branding.productName }}
         </h2>
-        <p class="mt-2 text-center text-sm text-gray-600 dark:text-gray-400">
+        <p v-if="branding.tagline" :class="[page.help, 'mt-1 text-center']" data-testid="login-tagline">
+          {{ branding.tagline }}
+        </p>
+        <p class="mt-2 text-center text-sm" :class="page.subtitle">
           Sign in to manage your agents
         </p>
         <!-- trinity-enterprise#1312: a used setup link lands here. -->
@@ -25,10 +37,10 @@
            is what distinguishes "working out how you sign in" from
            "authenticating", which a placeholder alone cannot say. -->
       <div v-if="isLoading" class="mt-8 space-y-4" aria-busy="true">
-        <div class="h-10 w-full rounded bg-gray-100 dark:bg-gray-800/60 animate-pulse motion-reduce:animate-none"></div>
-        <div class="h-10 w-full rounded bg-gray-100 dark:bg-gray-800/60 animate-pulse motion-reduce:animate-none"></div>
-        <div class="h-10 w-1/2 mx-auto rounded bg-gray-200 dark:bg-gray-800 animate-pulse motion-reduce:animate-none"></div>
-        <p class="text-center text-gray-600 dark:text-gray-400">{{ loadingMessage }}</p>
+        <div class="h-10 w-full rounded animate-pulse motion-reduce:animate-none" :class="page.skeleton"></div>
+        <div class="h-10 w-full rounded animate-pulse motion-reduce:animate-none" :class="page.skeleton"></div>
+        <div class="h-10 w-1/2 mx-auto rounded animate-pulse motion-reduce:animate-none" :class="page.skeletonStrong"></div>
+        <p class="text-center" :class="page.subtitle">{{ loadingMessage }}</p>
       </div>
 
       <!-- Two-Factor step (#5) — shown after the first factor when 2FA is required -->
@@ -112,7 +124,7 @@
       </div>
 
       <!-- Login Forms -->
-      <div v-else class="mt-8 space-y-6 bg-white dark:bg-gray-800 rounded-lg shadow-lg dark:shadow-gray-900 p-8">
+      <div v-else class="mt-8 space-y-6 bg-white dark:bg-gray-800 rounded-lg shadow-lg dark:shadow-gray-900 p-8" data-testid="login-panel">
 
         <!-- Sign-in options: email code, SSO, and the Admin Login entry.
              ent#849: the SSO policy can hide the email-code form alone; SSO
@@ -332,6 +344,22 @@
           >Sign in to the Workspace</a>
         </p>
       </div>
+
+      <!-- BRANDING-001: the instance's help link and footer line, below every
+           sign-in state so the card keeps one footprint. Absent when unset. -->
+      <div v-if="branding.supportUrl || branding.footerText" class="space-y-1 text-center">
+        <p v-if="branding.supportUrl" :class="page.help">
+          <a
+            :href="branding.supportUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="login-support"
+            class="font-medium hover:underline"
+            :class="page.link"
+          >Get help</a>
+        </p>
+        <p v-if="branding.footerText" :class="page.help" data-testid="login-footer">{{ branding.footerText }}</p>
+      </div>
     </div>
   </div>
 </template>
@@ -340,6 +368,7 @@
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
+import { useBrandingStore } from '../stores/branding'
 import { landingAfterSignIn } from '../utils/workspaceOnly'
 import { HELP_CLASS } from '../components/base/fieldClasses'
 import QrCode from '../components/QrCode.vue'
@@ -352,6 +381,36 @@ import {
 const router = useRouter()
 const route = useRoute()
 const authStore = useAuthStore()
+const branding = useBrandingStore()  // BRANDING-001
+
+// BRANDING-001 — what sits on the page background. STOCK is the page as it
+// was; ANCHOR applies only with an anchor colour, using the two inks the server
+// picked for AA (4.5:1) on it, so it holds in both themes.
+const STOCK_PAGE = {
+  root: 'min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900',
+  title: 'text-gray-900 dark:text-white',
+  subtitle: 'text-gray-600 dark:text-gray-400',
+  help: HELP_CLASS,
+  link: 'text-action-primary-600 dark:text-action-primary-400',
+  skeleton: 'bg-gray-100 dark:bg-gray-800/60',
+  skeletonStrong: 'bg-gray-200 dark:bg-gray-800',
+}
+const ANCHOR_PAGE = {
+  root: 'min-h-screen flex items-center justify-center bg-anchor',
+  title: 'text-anchor-ink',
+  subtitle: 'text-anchor-ink-muted',
+  help: 'text-xs text-anchor-ink-muted',
+  link: 'text-anchor-ink underline-offset-2',
+  skeleton: 'bg-anchor-ink/10',
+  skeletonStrong: 'bg-anchor-ink/15',
+}
+const page = computed(() => (branding.anchored ? ANCHOR_PAGE : STOCK_PAGE))
+// The logo follows the ground it sits on: on an anchor with light ink, the one
+// made for dark backgrounds, in both themes.
+function logoSrc(theme) {
+  const ground = branding.anchored ? (branding.anchorInkIsLight ? 'dark' : 'light') : theme
+  return ground === 'dark' ? (branding.logoDarkUrl || branding.logoLightUrl) : branding.logoLightUrl
+}
 
 // #3406 — back to the page that sent the person here (a shared canvas's own
 // "Sign in" carries `?redirect=`), or the dashboard. SSO still lands on the

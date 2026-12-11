@@ -112,6 +112,7 @@ from routers.nevermined import router as nevermined_router
 from routers.nevermined_delegation import router as nevermined_delegation_router
 from routers.image_generation import router as image_generation_router
 from routers.avatar import router as avatar_router
+from routers.branding import router as branding_router
 from routers.operator_queue import router as operator_queue_router, agent_router as operator_queue_agent_router, set_websocket_manager as set_operator_queue_ws_manager
 from services.ask_service import set_websocket_manager as set_ask_service_ws_manager  # trinity-enterprise#611
 from routers.voice import router as voice_router
@@ -1572,6 +1573,7 @@ app.include_router(nevermined_router)  # Nevermined Admin Config (NVM-001)
 app.include_router(nevermined_delegation_router)  # Nevermined card delegation (ent#966)
 app.include_router(image_generation_router)  # Image Generation (IMG-001)
 app.include_router(avatar_router)  # Agent Avatars (AVATAR-001)
+app.include_router(branding_router)  # Instance branding, public reads (BRANDING-001)
 app.include_router(operator_queue_router)  # Operator Queue (OPS-001)
 app.include_router(operator_queue_agent_router)  # an agent's own ask readback (trinity-enterprise#611)
 app.include_router(skill_gate_router)  # the in-container skill-gate hook's check (trinity-enterprise#752)

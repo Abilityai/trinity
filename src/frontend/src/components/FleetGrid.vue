@@ -1783,6 +1783,30 @@ onBeforeUnmount(() => {
   letter-spacing: 0.02em;
   color: var(--gv-muted);
 }
+/* BRANDING-001 — with an anchor colour the header becomes a filled band of it,
+   in both themes, with the ink the server picked for AA (4.5:1) on it. The
+   department keeps its colour as a swatch beside the name (identity is never
+   carried by the fill). Same footprint budget: ~27px inside the 34px overhang,
+   corners matching the frame's inner radius. No anchor: none of this applies. */
+:root[data-brand-anchor] .gv-zonehead {
+  align-items: center;
+  padding: 6px 14px;
+  border-radius: 15px 15px 0 0;
+  background: rgb(var(--brand-anchor));
+  color: rgb(var(--brand-anchor-ink));
+}
+:root[data-brand-anchor] .gv-zonehead::before {
+  content: '';
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--zc);
+  box-shadow: 0 0 0 1px rgb(var(--brand-anchor-ink) / 0.55);
+}
+:root[data-brand-anchor] .gv-zonehead .zstat {
+  color: rgb(var(--brand-anchor-ink-muted));
+}
 
 .gv-wires {
   position: absolute;

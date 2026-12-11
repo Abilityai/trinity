@@ -6,6 +6,7 @@ import router from './router'
 import App from './App.vue'
 import './style.css'
 import { useAuthStore } from './stores/auth'
+import { useBrandingStore } from './stores/branding'
 import { useClientPortalStore } from './stores/clientPortal'
 import {
   applyRequestCredential, fullPathForVerdict, notifyPlatformUnauthorized, pathForVerdict,
@@ -28,6 +29,12 @@ const pinia = createPinia()
 
 app.use(pinia)
 app.use(router)
+
+// BRANDING-001: apply the cached branding at once, then refresh it from the
+// public read. Not awaited: the stock branding is a complete UI meanwhile.
+const brandingStore = useBrandingStore()
+brandingStore.hydrateFromCache()
+brandingStore.load()
 
 // Initialize auth state from localStorage/cookies on app startup
 const authStore = useAuthStore()

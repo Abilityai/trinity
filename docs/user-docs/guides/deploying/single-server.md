@@ -568,6 +568,8 @@ Every key in `.env.example`, with the compose files that forward it. **A key a c
 | `TRINITY_DATA_PATH` | prod · hosted | Bind-mount directory for `/data` (default `./trinity-data`). Dev uses a named volume. |
 | `HOST_TEMPLATES_PATH` | prod · hosted | Host path of the agent-template directory when compose runs outside the repo root. |
 | `TRINITY_INSTANCE_NAME` | dev · prod · hosted | Label naming this instance in outbound alerts. |
+| `TRINITY_NAV_SUBTITLE` | dev · prod · hosted | Default line under the Trinity name in the top bar, e.g. `with Acme` (plain text, one line, at most 40 characters; an invalid value is ignored). **Settings → General → Navbar subtitle** overrides it; clearing that field falls back to it. |
+| `TRINITY_BRANDING_DIR` | dev · prod · hosted | Path inside the backend container to a directory with `branding.json` and the logo/favicon files it names (instance branding). Unset = stock branding. Values saved in **Settings → General → Branding** win per field. See [Branding Your Instance](branding.md). |
 | `TRINITY_DEFAULT_SYSTEM_MANIFEST` | dev · prod · hosted | Path to your own first-run starter-fleet manifest, or `disabled` to skip seeding. |
 | `TRINITY_MANIFESTS_DIR` | dev · prod · hosted | Directory the "Install a system" catalog reads (bind-mount it too). |
 

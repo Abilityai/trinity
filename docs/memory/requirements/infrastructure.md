@@ -1041,3 +1041,133 @@
   commit metadata. Follow-ups if useful.
 
 ---
+
+## Navbar Subtitle — Admin-Set Co-Branding Line (NAV-SUBTITLE-001)
+
+- **Status**: 🚧 In Progress
+- **Description**: An operator who runs Trinity for (or together with) another
+  organisation wants a small co-branding line under the "Trinity" name in the
+  top bar, e.g. "with Acme". Until now the only way was to inject CSS through a
+  reverse-proxy `sub_filter`, which breaks on every frontend change and is
+  invisible to the app. This makes the line a supported, admin-editable setting.
+- **Setting**: system setting `nav_subtitle` — plain text, trimmed, at most
+  **40 characters**; control characters, line/paragraph separators and
+  invisible format characters (bidi overrides, zero-width) are refused. Empty
+  means unset.
+- **Env default**: `TRINITY_NAV_SUBTITLE` on the backend container is used
+  when the setting is unset (same validation; an invalid value is ignored with
+  a warning, never a boot failure). Forwarded by all three compose files and
+  documented in `.env.example`. Saving the setting overrides it; clearing the
+  setting falls back to it.
+- **Write path**: `PUT /api/settings/nav-subtitle` — `require_admin`
+  (agent keys refused), validated server-side (422 naming the rule), audited
+  (`nav_subtitle_change`). The generic `PUT /api/settings/{key}` catch-all
+  refuses `nav_subtitle` with a 422 pointing at the dedicated route, so there
+  is exactly one validated write path.
+- **Read path**: the unauthenticated `GET /api/auth/mode` (already read by the
+  SPA at start-up, before login) carries `nav_subtitle` — the resolved value
+  (setting, else env, else `""`). An unreadable setting answers `""`; the
+  mode read never fails because of it. No new public endpoint.
+- **Frontend**: `NavBar.vue` renders the value under "Trinity" in normal flow
+  with text interpolation only (never `v-html`): 11px / 500, letter-spacing
+  0.02em, no wrap, the title's colour at 50 % opacity (full opacity under
+  `forced-colors`). Nothing is rendered when it is empty. The 64px bar height is
+  unchanged and the nav links keep their priority+ overflow. **Settings →
+  General** carries a "Navbar subtitle" field (40-character cap enforced in the
+  input too) that saves through the dedicated route and updates the bar live.
+- **Out of scope**: a logo upload, a renamed product name, colour theming,
+  per-user subtitles.
+
+## Instance Branding — Name, Logos, Favicon, Accent, Anchor (BRANDING-001)
+
+- **Status**: 🚧 In Progress
+- **Description**: An operator running Trinity for their own organisation (or
+  for a client) wants the instance to carry that organisation's name, logo,
+  favicon, accent and anchor colours, without rebuilding images, patching build
+  artifacts or injecting CSS through a reverse proxy. This extends
+  NAV-SUBTITLE-001 (which stays as is) from one co-branding line to a full,
+  supported branding layer. With nothing configured, the UI is the stock
+  Trinity UI: same name, same marks, same computed colours.
+- **Fields** (all optional; empty = unset):
+  - `product_name` — plain text, ≤ 40 chars (same single-line rules as the
+    navbar subtitle). Replaces "Trinity" in the top bar, the sign-in page, the
+    public chat header, the Workspace brand corner ("<name> Workspace"), the
+    browser tab title and verification emails.
+  - `short_name` — plain text, ≤ 16 chars. Used in browser tab titles; falls
+    back to `product_name`.
+  - `tagline` — plain text, ≤ 120 chars, shown under the name on the sign-in page.
+  - `support_url` — an absolute `https://` URL (≤ 512 chars, no credentials),
+    shown as a "Get help" link on the sign-in page.
+  - `footer_text` — plain text, ≤ 120 chars, shown at the foot of the sign-in page.
+  - `accent_color` — `#rrggbb`. Drives the `action-primary` token family
+    (buttons, links, focus rings) in both themes.
+  - `anchor_color` — `#rrggbb`. The brand's ground colour, used verbatim
+    for the top bar, the sign-in page background (the sign-in panel stays a
+    surface) and the Dashboard grid's department headers, in both themes.
+- **Assets**: `logo_light` (used on light grounds), `logo_dark` (used on dark
+  grounds; falls back to `logo_light` — never to the stock mark, so two brands
+  are never mixed) and `favicon`. Accepted types: PNG, WebP, JPEG, ICO
+  (favicon only) and SVG; at most 512 KiB and 4096 px a side. Raster files are
+  decoded and verified (the declared type must match the bytes). **SVG is
+  validated against an allowlist and refused, not rewritten**, when it has a
+  DOCTYPE/entity, a processing instruction, a non-allowlisted element
+  (`script`, `foreignObject`, `image`, `a`, `style`, animation elements, …),
+  an event-handler attribute, an `href` that is not a same-document `#`
+  fragment, a `url(...)` that is not `url(#...)`, or a backslash in an
+  attribute value (a CSS escape can spell `url(` or `data:` without the
+  literal text).
+- **Accent handling (accessibility)**: the chosen colour is not used verbatim.
+  Trinity derives an 11-step scale (50…950) with the chosen hue and saturation
+  whose **relative luminance matches the stock palette step for step**. WCAG
+  contrast depends only on luminance, so every text/ground pairing the design
+  system already checks keeps its stock ratio (± rounding). The API reports
+  which step is closest to the chosen colour. Limit: a very light or very
+  saturated pick will look darker at 600 than the swatch, by design.
+- **Anchor handling (accessibility)**: the anchor is a ground, so it is
+  used exactly; what must hold is the text on it. The server picks the ink:
+  white or the stock dark ink (gray-900), whichever contrasts more, and if
+  neither reaches **WCAG AA (4.5:1)** pure white or black, one of which always
+  does; plus a secondary ink blended toward the ground (at most 30%) while it
+  still reaches 4.5:1. `GET /api/branding` carries both as channels with
+  their ratios. The anchor does not change with the theme, so the same pair
+  holds in light and dark. On a light-ink anchor the surfaces show the logo
+  for dark backgrounds in both themes. **Unset means the stock UI**: the
+  stock class strings render, and no anchor variable or marker is set.
+- **Configuration sources**, per field, first usable wins: (1) the admin
+  setting (Settings UI / API), (2) a declarative branding directory named by
+  `TRINITY_BRANDING_DIR` on the backend container, holding `branding.json`
+  (the same field names; asset fields name a file in that directory), (3) the
+  stock default. Every tier is re-validated on read; an invalid value is
+  skipped with a warning and never fails a request or the boot.
+- **Write path** (admin-only through `require_admin`, which refuses agent
+  principals; audited): `GET/PUT /api/settings/branding` (text fields + accent and anchor;
+  PUT replaces all text fields, an empty value clears one),
+  `PUT /api/settings/branding/assets/{slot}` (multipart upload) and
+  `DELETE /api/settings/branding/assets/{slot}`. The generic
+  `PUT /api/settings/{key}` refuses the branding keys. Not exposed over MCP
+  (a grant surface, human-only).
+- **Read path** (unauthenticated, because the sign-in page renders it):
+  `GET /api/branding` (resolved values, the derived accent scale, and asset
+  URLs carrying a content hash) and `GET /api/branding/assets/{slot}` (the
+  bytes, `X-Content-Type-Options: nosniff`, a sandboxing CSP, an ETag). Asset
+  URLs carry no file extension, so the frontend nginx static-file location never
+  intercepts them.
+- **Storage**: the text fields are one `system_settings` row (`branding`);
+  uploaded images are files under `/data/branding/` (the persistent data
+  volume), and a file's presence is the setting (no metadata row; the
+  `branding_assets` key stays reserved and the generic catch-all refuses it).
+  No schema change.
+- **Frontend**: the `action-primary` token family reads CSS variables whose
+  fallbacks are the stock values, so an unset accent computes to the same
+  colours. A `branding` store loads `/api/branding` at start-up, sets the
+  variables, swaps the favicon and feeds the name and logos to the surfaces
+  above. The anchor is three CSS variables (`--brand-anchor`,
+  `--brand-anchor-ink`, `--brand-anchor-ink-muted`) plus a
+  `data-brand-anchor` marker on the root, written together or not at all;
+  components take an `anchor`-token arm only when it is set.
+  **Settings → General → Branding** edits every field, previews the
+  accent in both themes and the anchor with its ink and contrast, and
+  uploads/removes the assets.
+- **Out of scope**: arbitrary CSS or JS, fonts, per-user or per-agent
+  branding, the installable mobile admin manifest (static file), and the
+  first-run setup page (it renders before any admin exists).

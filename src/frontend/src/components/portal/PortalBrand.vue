@@ -14,37 +14,43 @@
     :to="to || undefined"
     class="flex items-center gap-2 min-w-0"
     :class="to ? 'hover:opacity-80 transition-opacity' : null"
-    :aria-label="WORKSPACE_BRAND_NAME"
+    :aria-label="brandName"
   >
     <!-- The light/dark swap follows `components/NavBar.vue` rather than
          inventing a second pattern — a dark mark on a dark ground is the one
          failure this must not have. Both images are decorative: the accessible
          name is on the element above, so a screen reader says the product once,
          and says it whether or not the wordmark is visible at this width. -->
+    <!-- BRANDING-001: the instance's logos when configured (aspect kept,
+         height of the stock mark's box), else the stock marks. -->
     <img
-      src="../../assets/trinity-logo.svg"
+      :src="branding.logoLightUrl || stockLogo"
       alt=""
       aria-hidden="true"
-      :class="[markSize, 'shrink-0 dark:hidden']"
+      :class="[branding.logoLightUrl ? brandedMarkSize : markSize, 'shrink-0 dark:hidden']"
     />
     <img
-      src="../../assets/trinity-logo-white.svg"
+      :src="branding.logoDarkUrl || stockLogoWhite"
       alt=""
       aria-hidden="true"
-      :class="[markSize, 'shrink-0 hidden dark:block']"
+      :class="[branding.logoDarkUrl ? brandedMarkSize : markSize, 'shrink-0 hidden dark:block']"
     />
     <!-- `truncate` + `min-w-0` are load-bearing, not tidiness: the sidebar is
          resizable down to `SIDEBAR_MIN` (200px, ent#492) and this row also
          carries the ask and unread badges. Without them the name pushes the
          badges out of the band. -->
-    <span :class="[textSize, 'font-semibold truncate min-w-0']">{{ WORKSPACE_BRAND_NAME }}</span>
+    <span :class="[textSize, 'font-semibold truncate min-w-0']">{{ brandName }}</span>
   </component>
 </template>
 
 <script setup>
-import { WORKSPACE_BRAND_NAME } from './portalBrand'
+import { computed } from 'vue'
+import { WORKSPACE_BRAND_NAME, workspaceBrandName } from './portalBrand'
+import { useBrandingStore } from '../../stores/branding'
+import stockLogo from '../../assets/trinity-logo.svg'
+import stockLogoWhite from '../../assets/trinity-logo-white.svg'
 
-defineProps({
+const props = defineProps({
   /** Route to navigate to, or null for an inert mark (the signed-out screen). */
   to: { type: [String, Object], default: null },
   /**
@@ -55,4 +61,10 @@ defineProps({
   /** Type scale for the wordmark; the shell's default, larger on sign-in. */
   textSize: { type: String, default: '' },
 })
+
+// BRANDING-001: "<product> Workspace"; WORKSPACE_BRAND_NAME when unbranded.
+const branding = useBrandingStore()
+const brandName = computed(() => workspaceBrandName(branding.productName) || WORKSPACE_BRAND_NAME)
+// A configured logo may be a wide wordmark: keep the box's height, let the width follow.
+const brandedMarkSize = computed(() => `${props.markSize.split(' ').filter((c) => c.startsWith('h-')).join(' ')} w-auto max-w-[7rem] object-contain`)
 </script>

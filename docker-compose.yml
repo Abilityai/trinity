@@ -373,6 +373,13 @@ services:
       # FRONTEND_URL's host, so multiple instances sharing one webhook are
       # already distinguishable. Set it only to override that derivation.
       - TRINITY_INSTANCE_NAME=${TRINITY_INSTANCE_NAME:-}
+      # Optional line under the "Trinity" name in the top bar (NAV-SUBTITLE-001),
+      # e.g. "with Acme". Default only: Settings -> General -> Navbar subtitle wins.
+      - TRINITY_NAV_SUBTITLE=${TRINITY_NAV_SUBTITLE:-}
+      # Declarative instance branding (BRANDING-001): an in-container directory
+      # holding branding.json + the logo/favicon files it names. Unset = stock.
+      # Admin values in Settings -> General -> Branding win per field.
+      - TRINITY_BRANDING_DIR=${TRINITY_BRANDING_DIR:-}
       # Backend agent-call budget (#904 RC-1). Caps how many concurrent
       # outbound agent HTTP calls the backend will hold at once, plus
       # the per-acquire queue wait before returning 503. Default

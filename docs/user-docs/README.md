@@ -27,6 +27,7 @@ Trinity is the operating system for the AI-native company — open source, self-
 - [Public Access](guides/deploying/public-access.md) — Cloudflare Tunnel, the public webhook surface, DNS
 - [Hardening](guides/deploying/hardening.md) — Take a one-click or provisioned instance to a real domain, a Cloudflare Tunnel or a private network, public ports closed
 - [Upgrading](guides/deploying/upgrading.md) — Pre-flight, backup, pull, rebuild, restart, verify, rollback
+- [Branding Your Instance](guides/deploying/branding.md) — Your name, logo, favicon and accent colour, from Settings or from files
 - [Backup and Restore](guides/deploying/backup-and-restore.md) — Automatic nightly backups, manual SQLite and PostgreSQL backup and restore
 - [Monitoring](guides/deploying/monitoring.md) — Six health probes, fleet-health API, resource thresholds, recovery patterns
 - [Trinity Ops Agent](guides/deploying/ops-agent.md) — A Claude Code agent that operates your instance locally or over SSH
