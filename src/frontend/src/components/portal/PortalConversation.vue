@@ -3463,7 +3463,9 @@ function cleanupVoice() {
 // causes no layout jank (unlike a column width) and NO turn can run on the wrong
 // model, because nothing is sent until Send.
 const prefs = useUserPreferencesStore()
-const modelPrefRecord = computed(() => prefs.records[PREF_KEYS.workspaceModel]?.value || {})
+// `latest`, not `records`: the write is debounced, and a send made before the
+// server answers must carry the choice the control shows (#5086).
+const modelPrefRecord = computed(() => prefs.latest(PREF_KEYS.workspaceModel) || {})
 const modelOptions = computed(() => store.modelOptions || [])
 // ent#361: the same rule `send()` applies — while the draft @mentions another
 // agent it is bound for a ROOM, whose composer has no model control.
@@ -3480,7 +3482,7 @@ const modelControl = computed(() => modelControlState({
   roomBound: draftIsRoomBound.value,
 }))
 // `serverGeneration` bumps on load and on a 409 adoption, so the select follows
-// the record the server actually holds rather than a value this tab guessed.
+// the record the server actually holds once no write of this tab's is waiting.
 // Arrow properties, not `get() {}` / `set() {}` shorthand: `portalUndefinedCalls.spec.js`
 // scans this file for `name(` and would read the shorthand method names as
 // calls to undefined functions.
