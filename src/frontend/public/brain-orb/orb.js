@@ -11,7 +11,9 @@
  *   main loop · boot
  */
 import * as THREE from './vendor/three.module.js';
-import { createAmbient } from './ambient-mode.js?v=2026-11-19';
+import { createAmbient } from './ambient-mode.js?v=2026-12-10';
+import { createView, showAgentName, VIEW } from './orb-view.js?v=2026-12-10';
+import { createPanels } from './orb-panels.js?v=2026-12-10';
 
 /* ============================ ambient mode — exit seam (trinity-enterprise#1302) ============================ */
 /* Registered FIRST, in the capture phase, so that the click / key / scroll that leaves
@@ -68,6 +70,7 @@ async function loadData(){
     VOICE_PROXY = (ctx.apiBase || '') + '/api/agents/' + encodeURIComponent(ctx.agentName) + '/brain-orb';
     ORB_HEADERS = ctx.authToken ? { Authorization: 'Bearer ' + ctx.authToken } : {};
     AGENT_NAME = ctx.agentName;
+    showAgentName(document, ctx.agentName);   // #5071: the title names this agent, not "Cornelius"
     SCOPE_ENABLED = true;
     // #60 Phase 3: un-hide the voice tile only when the host says voice is available
     // (platform flag + agent capability). orb-trinity.css keeps it hidden otherwise.
@@ -122,12 +125,15 @@ renderer.setSize(innerWidth, innerHeight);
 const scene = new THREE.Scene();
 scene.fog = new THREE.FogExp2(COL.void, 0.0016);
 
-const camera = new THREE.PerspectiveCamera(52, innerWidth/innerHeight, 1, 4000);
-let camDist = 330, camTargetDist = 330;
+const camera = new THREE.PerspectiveCamera(VIEW.baseFov, innerWidth/innerHeight, 1, 4000);
+let camDist = VIEW.distance, camTargetDist = VIEW.distance;
 camera.position.set(0,0,camDist);
 
 const root = new THREE.Group();          // everything that rotates/breathes
 scene.add(root);
+// #5071: the camera's fov (vertical) is fitted to the canvas so the whole sphere fits a
+// portrait phone's width; wide screens keep 52°. view.frame() sizes the sphere each frame.
+const view = createView({camera, root, width:innerWidth, height:innerHeight});
 
 /* ---- glow sprite texture (built at runtime, no external asset) ---- */
 function glowTexture(){
@@ -1894,7 +1900,7 @@ addEventListener('gesturechange',e=>{ e.preventDefault(); if(e.scale) camTargetD
 addEventListener('gestureend',e=>{ e.preventDefault(); markZoom(); });
 
 addEventListener('resize',()=>{
-  camera.aspect=innerWidth/innerHeight; camera.updateProjectionMatrix();
+  view.resize(innerWidth, innerHeight);
   renderer.setSize(innerWidth,innerHeight); nodeUniforms.uPixelRatio.value=renderer.getPixelRatio();
   clampPanels();
 });
@@ -1905,6 +1911,7 @@ function makeDraggable(el){
   if(!el) return;
   el.style.cursor='move'; el.style.userSelect='none';
   el.addEventListener('pointerdown',e=>{
+    if(panels.pinned(el)) return;   // #5071: under 760 px the legend is the fixed ambient button
     if(e.button!==0 || (e.target.closest && e.target.closest(INTERACTIVE))) return;
     const r=el.getBoundingClientRect();
     el.style.left=r.left+'px'; el.style.top=r.top+'px';
@@ -1926,24 +1933,17 @@ function makeDraggable(el){
 // the on-demand popups (reading = converged conclusion, tensionBox) are floating widgets too
 const DRAGGABLE=['title','brief1','brief2','brief3','stateBox','legend','controls','lensPanel','scopePanel','inspector','voiceTile','reading','tensionBox','dock'];
 // every draggable panel persists its position (a panel only saves once it has actually been moved,
-// so un-dragged panels keep their CSS default placement)
-const PERSIST=DRAGGABLE;
-function savePanels(){ try{ const p={}; PERSIST.forEach(id=>{const el=document.getElementById(id);
-  if(el&&el.style.left) p[id]={l:el.style.left,t:el.style.top};}); localStorage.setItem('orbPanels',JSON.stringify(p)); }catch(e){} }
-function restorePanels(){ try{ const p=JSON.parse(localStorage.getItem('orbPanels')||'{}');
-  for(const id in p){ const el=document.getElementById(id); if(!el)continue;
-    el.style.left=p[id].l; el.style.top=p[id].t; el.style.right='auto'; el.style.bottom='auto'; el.style.transform='none'; }
-  clampPanels(); }catch(e){} }
-function clampPanels(){ DRAGGABLE.forEach(id=>{ const el=document.getElementById(id);
-  if(!el||!el.style.left||el.classList.contains('tile-hidden'))return; const r=el.getBoundingClientRect();
-  if(!r.width && !r.height) return;   // a hidden (display:none) panel reports a 0×0 rect at 0,0 — clamping here would pin it to the corner and WIPE the position restorePanels just set (breaks persistence for scope/lens/reading/tension/voice). It gets clamped when it's actually shown.
-  el.style.left=Math.max(4,Math.min(innerWidth-44,r.left))+'px';
-  el.style.top =Math.max(4,Math.min(innerHeight-30,r.top))+'px'; }); }
+// so un-dragged panels keep their CSS default placement); orb-panels.js keeps them on-screen,
+// and leaves the legend alone while it is the phone's ambient button (#5071)
+const panels=createPanels({win:window, ids:DRAGGABLE});
+function savePanels(){ panels.save(); }
+function restorePanels(){ panels.restore(); }
+function clampPanels(){ panels.clamp(); }
 DRAGGABLE.forEach(id=>makeDraggable(document.getElementById(id)));
 restorePanels();
 
 /* ---- tiles: close any HUD panel (✕ on hover) and re-open it from the dock; state persisted ---- */
-const TILES=[['title','cornelius'],['brief1','pulse'],['brief2','health'],['brief3','lists'],
+const TILES=[['title','title'],['brief1','pulse'],['brief2','health'],['brief3','lists'],
              ['stateBox','state'],['legend','legend'],['controls','keys']];
 function loadHidden(){ try{ return new Set(JSON.parse(localStorage.getItem('orbHidden')||'[]')); }catch(e){ return new Set(); } }
 function saveHidden(s){ try{ localStorage.setItem('orbHidden', JSON.stringify([...s])); }catch(e){} }
@@ -2056,8 +2056,9 @@ function animate(now){
   if(state==='ingesting'){ if(Math.random()<0.5*motionSpeed) spawnParticle(false); }
   if(ambientGlow>0) heatBoost=Math.max(heatBoost, ambientGlow);   // ambient soft bloom
   nodeUniforms.uHeatBoost.value += (heatBoost-nodeUniforms.uHeatBoost.value)*Math.min(1,dt*3);
-  const gs=root.scale.x + (targetScale-root.scale.x)*Math.min(1,dt*1.4);
-  root.scale.setScalar(gs*breathe);
+  // #5071: the breath multiplies the eased size and is never fed back; in ambient mode the
+  // camera is kept far enough out that the whole sphere fits across the width
+  camTargetDist=view.frame(dt, {target:targetScale, breathe, distance:camTargetDist, ambient:!!(AMBIENT && AMBIENT.active)});
 
   updateWave(dt);
   updateParticles(dt);
@@ -2087,7 +2088,7 @@ function animate(now){
 // lightweight introspection (handy for debugging the motion/freeze behaviour)
 window.orbState=()=>({motionSpeed:+motionSpeed.toFixed(3), frozen:motionSpeed<0.05,
   sinceZoom:+(performance.now()/1000-lastZoom).toFixed(1),
-  camDist:+camDist.toFixed(1), camTargetDist:+camTargetDist.toFixed(1), focusing});
+  camDist:+camDist.toFixed(1), camTargetDist:+camTargetDist.toFixed(1), focusing, fov:+camera.fov.toFixed(3)});
 window.orbHover=()=>({i:hoverIndex, labels:hoverSet?hoverSet.length:0, lines:!!(hoverLines&&hoverLines.visible)});
 window.nodeScreen=(i)=>{ const v=NODES[i]._pos.clone().applyMatrix4(root.matrixWorld).project(camera);
   return {x:(v.x*0.5+0.5)*innerWidth, y:(-v.y*0.5+0.5)*innerHeight, front:v.z<1}; };
@@ -2132,7 +2133,7 @@ function initAmbient(){
       grabFocus();
     },
   });
-  const b=$('ambientBtn'); if(b && AMBIENT) b.addEventListener('click',()=>AMBIENT.enter());
+  const b=$('ambientBtn'); if(b && AMBIENT) b.addEventListener('click',()=>AMBIENT.enter(b));   // #5071: focus returns to it on exit
   window.orbAmbient=()=>AMBIENT ? AMBIENT.debug() : null;
 }
 

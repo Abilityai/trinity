@@ -72,6 +72,8 @@ body.ambient-on #amLabels { display: block; position: fixed; inset: 0; pointer-e
 .am-id { top: 3.2vmin; left: 3.6vmin; max-width: 60vw; overflow: hidden; }
 .am-clock { top: 3.2vmin; right: 3.6vmin; text-align: right; }
 .am-clock .am-h1 { letter-spacing: .08em; }
+/* #5071: a name wider than its panel ends in an ellipsis (the element keeps the full name) */
+#amAgent { overflow: hidden; text-overflow: ellipsis; }
 
 .am-panel { width: 24vw; max-width: 34em; min-width: 15em; }
 .am-head { margin-bottom: .9em; }
@@ -112,12 +114,55 @@ body.ambient-on #amLabels { display: block; position: fixed; inset: 0; pointer-e
   color: #f1f7ff; padding: .15em .6em; border-left: 1px solid #8af; transition: opacity .8s;
   text-shadow: 0 0 .8em rgba(0,0,0,.95), 0 0 .3em rgba(0,0,0,.9); }
 
+/* #5071 — on a phone the HUD is a grid of rows: name and clock, the status panel, the
+ * sphere's room, the mood, the verb, the ribbon. Each panel is a grid item in its own
+ * cell and the rows grow with their content, so wrapped text pushes the rows below down
+ * instead of landing on them. */
 @media (max-width: 760px) {
   .am-used, .am-stats .am-grid { display: none; }
-  .am-panel { width: 60vw; }
-  .am-status, .am-ribbon { left: 6vw; right: 6vw; }
-  .am-mood { bottom: 22vmin; }
+  body.ambient-on #ambientHud {
+    display: grid; padding: 4vmin 4vmin 0; column-gap: 4vmin;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto auto minmax(0, 1fr) auto auto auto;
+    grid-template-areas: "id clock" "stats stats" ". ." "mood mood" "status status" "ribbon ribbon";
+  }
+  #ambientHud .am { position: relative; inset: auto; }
+  .am-id { grid-area: id; max-width: none; min-width: 0; }
+  .am-clock { grid-area: clock; }
+  .am-stats { grid-area: stats; width: auto; min-width: 0; max-width: none; margin-top: 1.6em; }
+  .am-mood { grid-area: mood; width: auto; max-width: none; }
+  .am-status { grid-area: status; margin-top: .6em; }
+  .am-ribbon { grid-area: ribbon; margin: 1.2em 0 3.6em; }
+  #amAgent { letter-spacing: .16em; }
 }
 
-#ambientBtn { cursor: pointer; }
+/* The "ambient" row of the key legend is a real <button> (keyboard-reachable), drawn
+ * exactly like the other rows on a wide screen. */
+#ambientBtn { display: block; width: 100%; border: 0; background: none;
+  color: inherit; font: inherit; letter-spacing: inherit; text-align: inherit; cursor: pointer; }
 #ambientBtn:hover { color: #aee9ff; }
+#ambientBtn:focus-visible { outline: 1px solid var(--color-portal-blue); outline-offset: 2px; border-radius: 4px; }
+
+/* On a touch screen wide enough to show the legend, the row is 19 px tall: its tap area
+ * is grown to 44 px by an out-of-flow box centred on it, so the legend's rows do not move. */
+@media (pointer: coarse) and (min-width: 761px) {
+  #ambientBtn { position: relative; }
+  #ambientBtn::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 44px; transform: translateY(-50%); }
+}
+
+/* #5071 — the key legend is hidden on a phone (styles.css: keys mean nothing to a touch
+ * screen), but the way into ambient mode must stay: its row alone, as a 44 px button in
+ * the bottom-right corner, wherever the legend was dragged or closed on a wide screen. */
+@media (max-width: 760px) {
+  #controls { display: block !important; }   /* beats .tile-hidden too: the button stays when the legend was closed */
+  #controls { left: auto !important; top: auto !important; right: 16px !important; bottom: 16px !important;
+    padding: 0; border: 0; background: none; opacity: 1;
+    backdrop-filter: none; -webkit-backdrop-filter: none; }
+  #controls > :not(#ambientBtn) { display: none; }
+  #ambientBtn { display: flex; align-items: center; justify-content: center;
+    min-width: 44px; min-height: 44px; padding: 0 16px; border-radius: var(--r-pill);
+    border: 1px solid rgba(99,179,237,.5); background: rgba(15,28,54,.72);
+    -webkit-backdrop-filter: blur(7px); backdrop-filter: blur(7px);
+    color: var(--color-ice-blue); font-size: 12.5px; letter-spacing: .06em; }
+  #ambientBtn:focus-visible { border-radius: var(--r-pill); }   /* the wide rule's 4 px would square the pill */
+}

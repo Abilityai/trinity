@@ -17,7 +17,7 @@
 import {
   STATES, MOODS, MOOD_LEGEND, createNoteMatcher, createClassifier, runName,
   summarizeRuns, deriveMood, titleOf, parseTs, ago, fmt,
-} from './ambient-core.js?v=2026-11-19';
+} from './ambient-core.js?v=2026-12-10';
 
 const POLL_MS = 15000, SCHEDULES_MS = 300000, GRAPH_MS = 900000;
 const IDLE_MS = 40000, REPLAY_MS = 6500, BACKFILL_MS = 1500;
@@ -29,7 +29,7 @@ export function createAmbient(ctx) {
   const hud = $('ambientHud');
   if (!hud) return null;
 
-  let active = false, snap = null, gen = 0;
+  let active = false, snap = null, gen = 0, opener = null;
   let pollT = null, clockT = null;
   let feed = 'connecting';            // connecting | ok | lost | signed-out | no-runs | standalone
   let fails = 0;
@@ -430,9 +430,11 @@ export function createAmbient(ctx) {
 
   /* -------------------------------------------------------------- enter/exit */
   function onVisible() { if (active && !document.hidden) poll(); }
-  function enter() {
+  // `from`: the control the mode was entered from (#5071); focus goes back to it on exit
+  function enter(from) {
     if (active) return;
     active = true; gen++;
+    opener = from && from.focus ? from : null;
     snap = ctx.snapshot();
     feed = ctx.agentBase() ? 'connecting' : 'standalone';
     fails = 0; schedulesAt = 0; graphAt = Date.now(); lastLogId = null; lastLogNotes = false; lastLiveAt = 0; orbState = '';
@@ -459,6 +461,7 @@ export function createAmbient(ctx) {
     document.body.classList.remove('ambient-on');
     hud.setAttribute('aria-hidden', 'true');
     ctx.restore(snap); snap = null;
+    if (opener) opener.focus({ preventScroll: true });
   }
 
   return {
