@@ -565,7 +565,7 @@ def test_known_secret_gets_the_route_message_not_the_heuristic_one(key):  # M88
     pytest.param("openai_api_key", id="M89-suffix-api_key"),
     pytest.param("discord_bot_token", id="M90-suffix-token"),
     pytest.param("oidc_client_secret", id="M91-suffix-secret"),
-    pytest.param("gitlab_pat", id="M92-suffix-pat"),
+    pytest.param("bitbucket_pat", id="M92-suffix-pat"),
     pytest.param("smtp_password", id="M93-suffix-password"),
     pytest.param("gcp_credentials", id="M94-suffix-credentials"),
     pytest.param("x_api_key", id="M95-minimal-prefix"),

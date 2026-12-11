@@ -146,6 +146,22 @@ def redact(text: str) -> str:
     return scrub_url_credentials_in_text(text)
 
 
+def _scrub_token_value(result: Dict[str, Any], token: str) -> Dict[str, Any]:
+    """`result` with every literal occurrence of `token` in its `error` masked.
+
+    Defence in depth on top of `redact`: the token travels only in the git
+    child's environment, so git has no reason to print it, but a value-based
+    scrub holds regardless of the shape a future message takes. Never raises.
+    """
+    try:
+        error = result.get("error")
+        if token and isinstance(error, str) and token in error:
+            result = {**result, "error": error.replace(token, "***")}
+    except Exception:  # noqa: BLE001 — a scrub must never turn into a failure
+        pass
+    return result
+
+
 def canonical_remote(url: str) -> str:
     """Comparable form of a git remote: no credentials, no `.git`, no trailing /.
 
@@ -225,6 +241,7 @@ class SkillSourceClone:
         url: str,
         expected_sha: Optional[str] = None,
         github_pat: str = "",
+        git_username: str = "x-access-token",
     ) -> Dict[str, Any]:
         """Clone or update this source's checkout.
 
@@ -240,10 +257,18 @@ class SkillSourceClone:
         `/data/skills-library/*/.git/config`, i.e. on the `~/trinity-data` HOST
         BIND MOUNT, and therefore in every backup and snapshot of it. Same bug
         class as the agent remotes this issue is about, one layer out.
+
+        `github_pat` is whichever token the caller chose for this URL's host
+        (the GitHub PAT for github.com, the GitLab token for gitlab.com) and
+        `git_username` the basic-auth user that pairs with it (`oauth2` for
+        GitLab). Any error text returned has the token VALUE scrubbed as well as
+        URL userinfo, so a git or libcurl message that echoes a credential —
+        whatever its shape — cannot carry it into the persisted
+        `last_error` or an HTTP response.
         """
-        self._auth = git_auth_env(github_pat)
+        self._auth = git_auth_env(github_pat, username=git_username)
         try:
-            return self._sync(url, expected_sha)
+            return _scrub_token_value(self._sync(url, expected_sha), github_pat)
         finally:
             self._auth = {}
             # ent#530: the checkout may have moved — re-read catalog.yaml next time.

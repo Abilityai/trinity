@@ -33,6 +33,7 @@ from services.agent_ssh_binding import agent_ssh_port_binding, raise_for_ssh_bin
 from services.settings_service import apply_opencode_provider_env, get_anthropic_api_key, get_github_pat, get_agent_full_capabilities, get_agent_default_resources
 from services import agent_run_state  # #4891
 from services import skill_packaging
+from utils import git_host_settings
 from services.skill_service import skill_service
 from .helpers import check_shared_folder_mounts_match, check_api_key_env_matches, check_github_pat_env_matches, check_resource_limits_match, check_full_capabilities_match, check_guardrails_env_matches, check_agent_auth_token_env_matches, check_agent_name_env_matches, check_pull_mode_env_matches, check_agent_mcp_key_matches, check_base_image_matches, is_claude_runtime, is_system_agent_name
 from services.agent_auth import derive_agent_token
@@ -972,6 +973,23 @@ def _apply_git_env_from_db(
             would_bake_pat=_would_bake,
             has_own_pat=bool(db.get_agent_github_pat(agent_name)),
         )
+    # --- the agent's git host (§11.22) ----------------------------------------
+    # Set before the introduce-guard below, deliberately: it grants nothing. TRINITY_GIT_BASE_URL only tells the credential helper which ONE
+    # host to answer for (startup.sh reads it only alongside GITHUB_REPO), and
+    # the `POST .../git/initialize` row shape the guard protects is exactly the
+    # agent whose repo may be on a host other than the one baked at creation.
+    # Derived from the row (`git_base_url`, NULL = the template host), so an
+    # agent bound to github.com keeps github.com when the platform is GitLab,
+    # and pointing the platform at or away from a gitea/GHES harness still
+    # takes effect on recreate for the rows that follow the platform.
+    _stored_base = _gc("git_base_url")
+    _git_base = git_host_settings.agent_git_base_url(
+        _stored_base if isinstance(_stored_base, str) else None
+    )
+    if _git_base != git_host_settings.GITHUB_BASE_URL:
+        env_vars["TRINITY_GIT_BASE_URL"] = _git_base
+    else:
+        env_vars.pop("TRINITY_GIT_BASE_URL", None)
 
     # --- Correct what is carried; never INTRODUCE the block -----------------
     # Config-drift only. The repo half is gated on the REPO (ent#123) while the
@@ -1049,15 +1067,6 @@ def _apply_git_env_from_db(
         env_vars["GIT_SYNC_PULL"] = "true"
     else:
         env_vars.pop("GIT_SYNC_PULL", None)
-
-    # --- optional self-hosted git base URL: refresh from the CURRENT backend
-    # env (the AGENT_TOOL_STALL_LIMIT_S idiom), so pointing the platform at or
-    # away from a gitea/GHES harness takes effect on recreate.
-    _git_base = (os.getenv("TRINITY_GIT_BASE_URL") or "").strip()
-    if _git_base:
-        env_vars["TRINITY_GIT_BASE_URL"] = _git_base
-    else:
-        env_vars.pop("TRINITY_GIT_BASE_URL", None)
 
 
 @agent_run_state.marks_starting  # #4891: never read as stopped mid-start

@@ -25,6 +25,7 @@ from database import db, AgentGitConfig, GitSyncResult
 from services.agent_auth import agent_httpx_client
 from services.docker_service import get_agent_container, execute_command_in_container
 from services import git_credential_helper
+from utils import git_host_settings
 from utils.credential_sanitizer import scrub_secret_and_urls
 from utils.safe_yaml import (  # ent#314
     AliasPolicy as _AliasPolicy,
@@ -123,7 +124,8 @@ async def update_remote_pat(agent_name: str, github_pat: str, github_repo: str) 
             )
             return False
 
-        cmd = _remote_seturl_subcommand(_credentialless_remote_url(github_repo))
+        base_url = await asyncio.to_thread(_agent_base_url, agent_name)
+        cmd = _remote_seturl_subcommand(_credentialless_remote_url(github_repo, base_url))
         result = await execute_command_in_container(
             container_name=container_name,
             command=f'bash -c "cd {git_dir} && {cmd}"',
@@ -147,7 +149,70 @@ async def update_remote_pat(agent_name: str, github_pat: str, github_repo: str) 
 
 
 
-def _credentialless_remote_url(github_repo: str) -> str:
+def _agent_base_url(agent_name: str) -> str:
+    """The host this agent's repository lives on (§11.22): its row's
+    ``git_base_url``, else the template host. Never raises — an unreadable row
+    reads as NULL, which is what every pre-§11.22 row is."""
+    stored = None
+    try:
+        config = db.get_git_config(agent_name)
+        value = getattr(config, "git_base_url", None) if config is not None else None
+        stored = value if isinstance(value, str) else None
+    except Exception as e:  # noqa: BLE001
+        logger.warning("could not read git_base_url for %s: %s", agent_name, type(e).__name__)
+    return git_host_settings.agent_git_base_url(stored)
+
+
+def pin_command(base_url: str) -> str:
+    """Root shell command writing ``base_url`` to the credential helper's pin
+    file (``git_credential_helper.BASE_URL_PIN_PATH``), atomically."""
+    path = git_credential_helper.BASE_URL_PIN_PATH
+    tmp = f"{path}.trinity-tmp"
+    directory = path.rsplit("/", 1)[0]
+    return (
+        f"mkdir -p {shlex.quote(directory)} && "
+        f"printf '%s\\n' {shlex.quote(base_url)} > {shlex.quote(tmp)} && "
+        f"chmod 0644 {shlex.quote(tmp)} && chown root:root {shlex.quote(tmp)} && "
+        f"mv -f {shlex.quote(tmp)} {shlex.quote(path)}"
+    )
+
+
+_PIN_SAFE = re.compile(r"^https?://[A-Za-z0-9.\-]+(:[0-9]+)?(/[A-Za-z0-9._~\-/]*)?$")
+
+
+async def pin_container_git_base_url(agent_name: str, base_url: str) -> bool:
+    """Tell a RUNNING agent container which git host its repository is on
+    (§11.22), without a restart.
+
+    The credential helper, ``startup.sh`` and the sweep/probe scripts answer
+    for exactly one host, read from the pin file before
+    ``TRINITY_GIT_BASE_URL``. ``Config.Env`` cannot change without a recreate,
+    and Initialize does not recreate, so without this a repo bound on a host
+    other than the container's baked one could not authenticate until the
+    next restart. The file is in the container layer: a recreate discards it
+    and the fresh env (derived from the same DB row) takes over.
+
+    Written as root (root-owned, like the helper itself). Returns False on any
+    failure, never raises.
+    """
+    base = git_host_settings.normalize_base_url(base_url)
+    if not _PIN_SAFE.match(base):
+        logger.warning("refusing to pin an unexpected git base URL for %s", agent_name)
+        return False
+    try:
+        result = await execute_command_in_container(
+            container_name=f"agent-{agent_name}",
+            command=f"bash -c {shlex.quote(pin_command(base))}",
+            timeout=15,
+            user="root",
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.warning("pin_container_git_base_url failed for %s: %s", agent_name, type(e).__name__)
+        return False
+    return result.get("exit_code", 1) == 0
+
+
+def _credentialless_remote_url(github_repo: str, base_url: Optional[str] = None) -> str:
     """A remote URL with no userinfo, honouring ``TRINITY_GIT_BASE_URL``.
 
     Since ent#615 this is the ONLY remote-URL builder — every persisted remote
@@ -157,13 +222,15 @@ def _credentialless_remote_url(github_repo: str) -> str:
     (``${GIT_SCHEME}://${GIT_HOST_PATH}/${repo}.git``), which is why the two
     agree with no further work.
 
+    ``base_url`` (§11.22) names the host the repo lives on; default the
+    platform base, as before.
+
     It replaced ``_git_remote_url(pat, repo)``, which always embedded
     ``oauth2:<pat>@``. Note why that one could not simply be called with an
     empty PAT: it yielded ``oauth2:@host``, which is not credential-less and
     defeats anonymous fetch.
     """
-    base = os.getenv("TRINITY_GIT_BASE_URL", "https://github.com").rstrip("/")
-    return f"{base}/{github_repo}.git"
+    return git_host_settings.repo_url(github_repo, base_url)
 
 
 @dataclass
@@ -195,6 +262,8 @@ async def rebind_origin_and_push(
     user_pat: str,
     previous_repo: Optional[str],
     branch: str,
+    destination_base_url: Optional[str] = None,
+    previous_base_url: Optional[str] = None,
 ) -> RebindResult:
     """Push the agent's current history to ``destination_repo`` and repoint ``origin``.
 
@@ -231,12 +300,15 @@ async def rebind_origin_and_push(
     Idempotent: re-running after a partial failure re-pushes the same refs and
     re-applies the same set-urls.
 
+    ``destination_base_url`` / ``previous_base_url`` (§11.22) are the hosts the
+    destination and the previous repo live on; default the platform base.
+
     Never raises; the caller maps ``stage`` to a structured 502.
     """
     container_name = f"agent-{agent_name}"
     # ent#615: credential-LESS. The push below carries the user's PAT
     # per-operation through the exec environment instead.
-    dest_url = _credentialless_remote_url(destination_repo)
+    dest_url = _credentialless_remote_url(destination_repo, destination_base_url)
 
     try:
         git_dir = await gitignore._detect_git_dir(container_name)
@@ -288,7 +360,14 @@ async def rebind_origin_and_push(
         f"push {shlex.quote(dest_url)} "
         f"{shlex.quote(f'refs/heads/{branch}:refs/heads/{branch}')}",
         timeout=REBIND_PUSH_TIMEOUT_S,
-        environment=git_credential_helper.git_auth_env(user_pat),
+        environment=git_credential_helper.git_auth_env(
+            user_pat,
+            # §11.22: `oauth2` for a destination on the GitLab platform host.
+            username=git_host_settings.git_username_for(
+                git_host_settings.normalize_base_url(destination_base_url)
+                or git_host_settings.platform_base_url()
+            ),
+        ),
         user="root",
     )
     if rc != 0:
@@ -317,7 +396,7 @@ async def rebind_origin_and_push(
         f"(git config --unset-all remote.origin.pushurl 2>/dev/null || true)"
     )
     if previous_repo:
-        upstream_url = _credentialless_remote_url(previous_repo)
+        upstream_url = _credentialless_remote_url(previous_repo, previous_base_url)
         rewire += (
             f" && (git remote set-url upstream {shlex.quote(upstream_url)} 2>/dev/null || "
             f"git remote add upstream {shlex.quote(upstream_url)} 2>/dev/null || true)"
@@ -359,16 +438,28 @@ def _parse_repo_from_remote_url(raw: str) -> Optional[str]:
     The userinfo strip is not cosmetic: a bound agent's origin is
     ``https://oauth2:<pat>@github.com/owner/repo.git``, and this value reaches
     error messages, the audit row, and the API response.
+
+    The WHOLE path after the host is the repo (§11.22): a GitLab project sits
+    under nested groups (``group/sub/team/project``), so keeping only the last
+    two segments named a different repository. A path prefix that a
+    configured base URL carries (``https://host/git``) is not part of it.
     """
     without_scheme = raw.split("://", 1)[-1]
     without_userinfo = without_scheme.split("@", 1)[-1]
-    path = without_userinfo.partition("/")[2]
+    host, _, path = without_userinfo.partition("/")
     if path.endswith(".git"):
         path = path[: -len(".git")]
     parts = [seg for seg in path.strip("/").split("/") if seg]
+    for base in {git_host_settings.platform_base_url(), git_host_settings.template_base_url()}:
+        if git_host_settings.host_of(base) != host.lower():
+            continue
+        prefix = [seg for seg in base.split("://", 1)[-1].partition("/")[2].split("/") if seg]
+        if prefix and parts[: len(prefix)] == prefix:
+            parts = parts[len(prefix):]
+            break
     if len(parts) < 2:
         return None
-    return "/".join(parts[-2:])
+    return "/".join(parts)
 
 
 @dataclass

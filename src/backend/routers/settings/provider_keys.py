@@ -1,4 +1,5 @@
-"""Provider API keys beyond Anthropic/GitHub — Resend (email) and Gemini (#2715).
+"""Provider API keys beyond Anthropic/GitHub — Resend (email), Gemini (#2715)
+and the GitLab token for skills-library sources on gitlab.com.
 
 Carved out of `credentials.py` after the trinity-enterprise#580/#581/#582 port
 pushed it past the 800-line critical threshold (#1028). Included on the package
@@ -17,6 +18,7 @@ from database import db
 from dependencies import get_current_user, assert_admin
 from services.platform_audit_service import platform_audit_service, AuditEventType
 from services import platform_keys_service
+from utils import git_host_settings
 from services.settings_service import (
     clear_secret_setting,
     get_gemini_api_key,
@@ -273,3 +275,58 @@ async def update_opencode_default_base_url(
     db.set_setting(_OPENCODE_BASE_URL_SETTING, value)
     await _audit_key_change(request, current_user, _OPENCODE_BASE_URL_SETTING, "update")
     return {"success": True, "default_provider_base_url": value}
+
+
+# --- GitLab token (skills-library sources on gitlab.com) --------------------
+# The skills library sends it to gitlab.com alone, in the git child's
+# environment (basic-auth user `oauth2`). On a GitLab git platform
+# (requirements/github.md §11.22) it is also the platform token of every agent
+# whose repository is on the platform host, so a save is propagated to those
+# agents the way a GitHub PAT save is propagated to the rest. On a GitHub
+# platform no agent holds it and nothing is propagated. Status is the
+# `gitlab` entry of `GET /api-keys` (credentials.get_api_keys_status).
+
+@router.put("/api-keys/gitlab")
+async def update_gitlab_pat(
+    body: ApiKeyUpdate,
+    request: Request,
+    current_user: User = Depends(get_current_user)
+):
+    """Set or update the platform GitLab token.
+
+    Admin-only. Stored AES-256-GCM encrypted (`gitlab_pat_encrypted`). Takes
+    effect on the next skills-library sync.
+    """
+    assert_admin(current_user)
+    key = body.api_key.strip()
+    error = platform_keys_service.gitlab_token_error(key)
+    if error:
+        raise HTTPException(status_code=400, detail=error)
+    set_secret_setting('gitlab_pat', key)
+    await _audit_key_change(request, current_user, "gitlab_pat", "update")
+    response = {"success": True, "masked": credentials.mask_api_key(key)}
+    if git_host_settings.is_gitlab():
+        # §11.22: never block the save on propagation; the token is stored.
+        response["propagation"] = await platform_keys_service.propagate_gitlab_token(key)
+    return response
+
+
+@router.delete("/api-keys/gitlab")
+async def delete_gitlab_pat(
+    request: Request,
+    current_user: User = Depends(get_current_user)
+):
+    """Delete the platform GitLab token from settings.
+
+    Admin-only. Falls back to the `GITLAB_PAT` env var if configured;
+    otherwise private gitlab.com skills sources stop syncing.
+    """
+    assert_admin(current_user)
+    deleted = clear_secret_setting('gitlab_pat')
+    if deleted:
+        await _audit_key_change(request, current_user, "gitlab_pat", "delete")
+    return {
+        "success": True,
+        "deleted": deleted,
+        "fallback_configured": bool(os.getenv('GITLAB_PAT', '')),
+    }

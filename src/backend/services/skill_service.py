@@ -36,7 +36,12 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from database import db
-from services.settings_service import get_skills_library_url, get_skills_library_branch, get_github_pat
+from services.settings_service import (
+    get_skills_library_url,
+    get_skills_library_branch,
+    get_github_pat,
+    get_gitlab_pat,
+)
 from services.agent_client import get_agent_client, AgentClientError
 from services import skill_packaging as pkg
 from services.skill_source_clone import (
@@ -49,6 +54,8 @@ from urllib.parse import urlparse
 
 from utils.url_validation import (
     ALLOWED_SKILLS_LIBRARY_HOSTS,
+    GITLAB_SKILLS_LIBRARY_HOST,
+    skills_library_host_kind,
     reject_embedded_credentials,
     strip_url_credentials,
     validate_skills_library_url,
@@ -827,6 +834,10 @@ class SkillService:
         full sweep, and must still reclaim orphans.
         """
         github_pat = get_github_pat()
+        # GitLab sources clone with their own credential, never the GitHub PAT
+        # (and the GitHub PAT never reaches gitlab.com): `_auth_pat_for` routes
+        # by the parsed host.
+        gitlab_pat = get_gitlab_pat()
         results: List[Dict[str, Any]] = []
 
         # Reclaim checkouts of sources that no longer exist. Only on a FULL
@@ -872,8 +883,8 @@ class SkillService:
                     "invalid skill source URL for %s: %s", src.id, src.url, exc_info=True
                 )
                 msg = (
-                    "invalid source URL — must be an https://github.com "
-                    "repository URL or owner/repo shorthand"
+                    "invalid source URL — must be an https://github.com or "
+                    "https://gitlab.com repository URL, or owner/repo shorthand"
                 )
                 results.append({
                     "source_id": src.id, "name": src.name,
@@ -884,7 +895,7 @@ class SkillService:
                 )
                 continue
 
-            clone_url, source_pat = self._clone_target(url, github_pat)
+            clone_url, source_pat = self._clone_target(url, github_pat, gitlab_pat)
             logger.info(
                 "syncing skill source %s (%s) %s=%s",
                 src.name, src.id, src.ref_type, src.ref,
@@ -900,6 +911,7 @@ class SkillService:
                 clone_url,
                 expected_sha=src.last_commit_sha if src.ref_type == "tag" else None,
                 github_pat=source_pat,
+                git_username=self._git_username_for(clone_url),
             )
             db.record_skill_source_sync(
                 src.id,
@@ -1003,14 +1015,17 @@ class SkillService:
             # anything else (including a lookalike) is treated as an owner name
             # and lands under github.com, where the splice check below applies.
             shorthand = urlparse(f"https://{url}")
-            if (shorthand.hostname or "").lower() in ALLOWED_SKILLS_LIBRARY_HOSTS:
+            host = (shorthand.hostname or "").lower()
+            if host in ALLOWED_SKILLS_LIBRARY_HOSTS or host == GITLAB_SKILLS_LIBRARY_HOST:
                 absolute = f"https://{url}"
             else:
                 absolute = f"https://github.com/{url}"
 
         return absolute
 
-    def _clone_target(self, url: str, github_pat: Optional[str]) -> tuple:
+    def _clone_target(
+        self, url: str, github_pat: Optional[str], gitlab_pat: Optional[str] = None
+    ) -> tuple:
         """``(clone_url, pat)`` for one source — the two halves, composed.
 
         The composition carries one rule the halves cannot: **when we are going
@@ -1030,29 +1045,45 @@ class SkillService:
         # a test overrides per instance to let a local fixture repo path
         # through, and a `cls.`-qualified call would silently bypass it.
         clone_url = self._normalized_url(url)
-        pat = self._auth_pat_for(clone_url, github_pat)
+        pat = self._auth_pat_for(clone_url, github_pat, gitlab_pat)
         if pat:
             clone_url = strip_url_credentials(clone_url)
         return clone_url, pat
 
     @staticmethod
-    def _auth_pat_for(url: str, github_pat: Optional[str]) -> str:
-        """The PAT to hand git for ``url`` — empty for any host that is not ours.
+    def _auth_pat_for(
+        url: str, github_pat: Optional[str], gitlab_pat: Optional[str] = None
+    ) -> str:
+        """The token to hand git for ``url`` — empty for any host that is not ours.
 
         The other half of the ent#615 split, and it keeps PR #1901's property:
         the host is decided by PARSING and matched EXACTLY against the same
-        allowlist the SSRF guard uses, so the platform credential is only ever
-        offered to a host we know is GitHub. Moving the credential from the URL
-        to the environment does not weaken that — an `http.extraHeader` is sent
-        to whatever host git connects to, so the decision still has to be made
+        allowlist the SSRF guard uses (`skills_library_host_kind`), so each
+        credential is only ever offered to the host it belongs to: the GitHub
+        PAT to github.com, the GitLab token to gitlab.com, never across, and
+        nothing to any other host. Moving the credential from the URL to the
+        environment does not weaken that — an `http.extraHeader` is sent to
+        whatever host git connects to, so the decision still has to be made
         here.
         """
-        if not github_pat:
-            return ""
-        parsed = urlparse(url)
-        if parsed.scheme != "https" or (parsed.hostname or "").lower() not in ALLOWED_SKILLS_LIBRARY_HOSTS:
-            return ""
-        return github_pat
+        kind = skills_library_host_kind(url)
+        if kind == "github":
+            return github_pat or ""
+        if kind == "gitlab":
+            return gitlab_pat or ""
+        return ""
+
+    @staticmethod
+    def _git_username_for(url: str) -> str:
+        """The HTTPS basic-auth username that pairs with ``url``'s token.
+
+        GitLab accepts a personal/project/group access token as the password
+        with the username ``oauth2``; GitHub's convention is
+        ``x-access-token`` (the long-standing default of ``git_auth_env``).
+        """
+        if skills_library_host_kind(url) == "gitlab":
+            return "oauth2"
+        return "x-access-token"
 
     def _adopt_legacy_clone(self) -> Optional[str]:
         """Migrate a pre-ent#237 single-repo install into the source model.

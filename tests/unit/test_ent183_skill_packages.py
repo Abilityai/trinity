@@ -460,6 +460,9 @@ _STUBS = {
         "get_skills_library_url": lambda: "https://github.com/owner/repo",
         "get_skills_library_branch": lambda: "main",
         "get_github_pat": lambda: None,
+        # Skills-library gitlab.com sources clone with their own token; the
+        # sync loop reads it beside the GitHub PAT.
+        "get_gitlab_pat": lambda: None,
         "get_anthropic_api_key": lambda: "sk-test",
         "get_agent_full_capabilities": lambda: False,
         "get_agent_default_resources": lambda: {"cpu": "2", "memory": "4g"},
@@ -479,6 +482,10 @@ _STUBS = {
     "utils.url_validation": {
         "validate_skills_library_url": lambda url: url,
         "ALLOWED_SKILLS_LIBRARY_HOSTS": {"github.com", "www.github.com"},
+        # gitlab.com skills sources: the host constant and the one "which host
+        # is this" answer that routes each token to its own host.
+        "GITLAB_SKILLS_LIBRARY_HOST": "gitlab.com",
+        "skills_library_host_kind": lambda url: None,
         # ent#334 added this import to skill_service. Identity here, matching
         # `validate_skills_library_url` above: nothing in this module renders a
         # source URL, so the real stripping is exercised by

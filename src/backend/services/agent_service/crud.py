@@ -53,6 +53,7 @@ from services import agent_model_seed
 from services import git_service
 from services import github_token_provider
 from services.settings_service import apply_opencode_provider_env, get_anthropic_api_key, resolve_github_pat, resolve_github_pat_candidates, get_agent_full_capabilities, get_agent_quota_for_role, get_agent_default_resources, get_agent_default_require_email, get_ephemeral_agent_quota, get_ephemeral_ttl_ceiling_seconds
+from utils import git_host_settings
 from services.entitlement_service import entitlement_service
 from services import rate_limiter
 from services import template_source_policy
@@ -894,7 +895,9 @@ async def _read_source_template(
             reason = c_reason
 
     # Step 3 — the credential-free path.
-    base = os.getenv("TRINITY_GIT_BASE_URL", _DEFAULT_GIT_BASE_URL).rstrip("/")
+    # The template host (§11.22): a GitLab platform still reads github.com
+    # templates, so only a GitHub-compatible self-hosted base skips this.
+    base = git_host_settings.template_base_url()
     if base != _DEFAULT_GIT_BASE_URL:
         attempts.append({"tier": "anonymous",
                          "status": "skipped (non-github.com git base)"})
@@ -2692,9 +2695,11 @@ def _apply_github_env(
         # Phase 7: Enable git sync for GitHub-native agents (tokenless
         # included — the .git dir is what makes pull-only updates work)
         env_vars['GIT_SYNC_ENABLED'] = 'true'
-        # Dev/self-host: propagate optional git base-URL override to agent container
-        _git_base = os.getenv('TRINITY_GIT_BASE_URL')
-        if _git_base:
+        # Dev/self-host: propagate the git host the template repo lives on
+        # (§11.22 — the platform base on a GitHub install, github.com on a
+        # GitLab one, so a `github:` template keeps cloning from GitHub).
+        _git_base = git_host_settings.template_base_url()
+        if _git_base != _DEFAULT_GIT_BASE_URL:
             env_vars['TRINITY_GIT_BASE_URL'] = _git_base
 
         # trinity-enterprise#93: startup.sh adds a credential-less `upstream`

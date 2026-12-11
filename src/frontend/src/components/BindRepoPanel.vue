@@ -59,7 +59,7 @@
         rel="noopener noreferrer"
         class="mt-2 inline-block text-sm font-medium text-action-primary-600 dark:text-action-primary-400 hover:underline"
       >
-        Open {{ result.github_repo }} on GitHub →
+        Open {{ result.github_repo }} on {{ resultHostLabel }} →
       </a>
     </div>
 
@@ -104,7 +104,7 @@
           v-model="destination"
           type="text"
           autocomplete="off"
-          placeholder="your-github-username/my-agent-brain"
+          :placeholder="shape?.example || 'your-github-username/my-agent-brain'"
           :disabled="binding"
           class="mt-1 block w-full rounded-md border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-white shadow-sm focus:border-action-primary-500 focus:ring-action-primary-500 sm:text-sm disabled:opacity-50"
         />
@@ -112,7 +112,7 @@
           {{ destinationError }}
         </p>
         <p v-else class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-          <code class="bg-gray-100 dark:bg-gray-700 px-1 rounded">owner/name</code>.
+          <code class="bg-gray-100 dark:bg-gray-700 px-1 rounded">{{ shape?.format || 'owner/name' }}</code>.
           Trinity creates it if it doesn't exist; an existing repository must be empty.
         </p>
       </div>
@@ -203,6 +203,7 @@ import { ref, computed } from 'vue'
 import { useAgentsStore } from '../stores/agents'
 import { useAuthStore } from '../stores/auth'
 import SavedGithubTokenField from './SavedGithubTokenField.vue'
+import { gitProviderLabel, resolveGitProvider } from '../utils/gitProvider'
 
 const props = defineProps({
   agentName: { type: String, required: true },
@@ -233,15 +234,42 @@ const patOverriding = ref(false)
 
 const isRunning = computed(() => props.agentStatus === 'running')
 
-// Mirrors the backend's `_FORK_DESTINATION_RE` so an obvious typo is named
-// before a PAT is sent over the wire (principle 17: pre-validate client-side
-// where the rule is known). The backend still validates — this is not the gate.
-const DESTINATION_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\/[A-Za-z0-9._-]+$/
+// The host the bound repository is on, for the "Open on …" link.
+const resultHostLabel = computed(() => gitProviderLabel(resolveGitProvider({
+  provider: result.value?.provider,
+  remoteUrl: result.value?.repo_url,
+})))
+
+// The destination shape this platform accepts (requirements/github.md §11.22):
+// GitHub `owner/name`, or a GitLab project under nested groups. Read from the
+// backend, whose pattern is the one the API enforces
+// (`utils/git_host_settings.py`), so an obvious typo is named before a PAT is
+// sent over the wire (principle 17: pre-validate client-side where the rule is
+// known). When the shape cannot be read, the rule is not known: the form does
+// not guess, and the backend, which validates anyway, names the problem.
+const shape = ref(null)
+const destinationRule = computed(() => {
+  if (!shape.value?.pattern) return null
+  try {
+    return new RegExp(shape.value.pattern)
+  } catch {
+    return null
+  }
+})
+
+const loadShape = async () => {
+  try {
+    shape.value = await agentsStore.getBindDestinationShape(props.agentName)
+  } catch {
+    shape.value = null
+  }
+}
 
 const openForm = () => {
   showForm.value = true
   error.value = null
   result.value = null
+  loadShape()
   useAuthStore().fetchGithubPatStatus().then((saved) => { hasSavedGithubPat.value = saved })
 }
 
@@ -264,7 +292,8 @@ const resolveTimeout = async () => {
     if (st.bound && st.origin_in_sync) {
       result.value = {
         github_repo: st.github_repo,
-        repo_url: `https://github.com/${st.github_repo}`,
+        repo_url: st.repo_url || `https://github.com/${st.github_repo}`,
+        provider: st.provider,
         message:
           'The request timed out, but the binding completed: this agent now ' +
           `points at ${st.github_repo} on branch ${st.branch || 'its default branch'}.`,
@@ -301,9 +330,11 @@ const submit = async () => {
   destinationError.value = null
   const dest = destination.value.trim()
 
-  if (!DESTINATION_RE.test(dest) || dest.includes('..')) {
-    destinationError.value =
-      'Use owner/name — for example your-github-username/my-agent-brain.'
+  // ".." and an empty value: no provider accepts either.
+  if (!dest || dest.includes('..') || (destinationRule.value && !destinationRule.value.test(dest))) {
+    destinationError.value = shape.value?.format
+      ? `Use ${shape.value.format} — for example ${shape.value.example}.`
+      : 'Enter the repository path, without "..".'
     return
   }
 

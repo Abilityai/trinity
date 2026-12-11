@@ -36,6 +36,7 @@ from fastapi import HTTPException
 from utils.credential_sanitizer import scrub_secret as _scrub_secret
 
 from services.git_credential_helper import git_auth_env as _shared_git_auth_env
+from utils import git_host_settings
 from services.github_service import GitHubService, GitHubError, OwnerType, github_error_words
 from utils.log_masking import masked_traceback
 
@@ -177,7 +178,7 @@ async def _wait_for_repo_visible(gh: GitHubService, repo: str) -> None:
 
 async def _wait_for_branch_on_git_plane(repo: str, branch: str, pat: str) -> None:
     """Poll `git ls-remote` (the plane the agent's clone reads) for the ref."""
-    url = f"https://github.com/{repo}.git"
+    url = git_host_settings.repo_url(repo, git_host_settings.template_base_url())
     deadline = asyncio.get_event_loop().time() + PUSH_VISIBILITY_TIMEOUT_S
     while True:
         rc, out = await _run_git(
@@ -458,7 +459,7 @@ async def fork_template_to_own_repo(
     # stay merge-clean.
     tmp_dir = _make_staging_dir()
     try:
-        template_url = f"https://github.com/{template_repo}.git"
+        template_url = git_host_settings.repo_url(template_repo, git_host_settings.template_base_url())
         rc, out = await _run_git(
             ["clone", "--bare", "--single-branch", "--branch", template_default,
              template_url, tmp_dir],
@@ -475,7 +476,9 @@ async def fork_template_to_own_repo(
                 f"on retry.",
             )
 
-        dest_url = f"https://github.com/{destination_repo}.git"
+        # Fork-to-own is GitHub-only (§11.22): the GitHub host, which is
+        # github.com on a GitLab platform.
+        dest_url = git_host_settings.repo_url(destination_repo, git_host_settings.template_base_url())
         rc, out = await _run_git(
             ["-C", tmp_dir, "push", dest_url,
              f"refs/heads/{template_default}:refs/heads/{template_default}"],

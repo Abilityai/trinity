@@ -117,6 +117,17 @@ describe('optional keys', () => {
     expect(KEY_PROVIDERS.gemini.skipConsequence).toMatch(/no generated avatars/)
   })
 
+  it('the GitLab token is a Settings-only key, honest that it is not checked live', () => {
+    expect(KEY_ORDER).not.toContain('gitlab')
+    const p = KEY_PROVIDERS.gitlab
+    expect(p.providerUrl).toMatch(/^https:\/\/gitlab\.com\//)
+    expect(p.docsUrl).toMatch(/platform-keys\.md#gitlab-token$/)
+    expect(p.skipConsequence).toMatch(/^Without it/)
+    expect(p.enables).toMatch(/never given to agents/)
+    expect(p.liveCheck).toBe(false)
+    expect(p.savedWarning).toMatch(/without a live check/)
+  })
+
   it('every skip names where to do it later', () => {
     expect(SETTINGS_PATH).toBe('Settings → Integrations')
     expect(laterHint()).toContain(SETTINGS_PATH)
@@ -132,6 +143,11 @@ describe('optional keys', () => {
     ['gemini', 'AQ.Ab12345', ''],
     ['gemini', 'sk-abc', /start with AIza/],
     ['gemini', '', ''],
+    ['gitlab', 'glpat-abcdefgh1234', ''],
+    ['gitlab', 'abcdefgh12345678', ''],
+    ['gitlab', 'short', /glpat-/],
+    ['gitlab', 'glpat-has space', /no spaces/],
+    ['gitlab', '', ''],
   ])('%s %s', (provider, value, expected) => {
     const err = keyFormatError(provider, value)
     if (expected === '') expect(err).toBe('')
