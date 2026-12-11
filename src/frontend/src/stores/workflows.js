@@ -10,6 +10,10 @@
  *   board     GET …/by-slug/{slug}/runs?state=open  and  ?state=ended (Board tab)
  *   run       GET …/by-slug/{slug}/runs/{run_no}                      (run page)
  *   setup     GET …/by-slug/{slug}/setup                              (Setup tab)
+ * and, for the run page and the Measures tab (trinity-enterprise#1639, #1554):
+ *   events    GET …/by-slug/{slug}/runs/{run_no}/events?latest=N        (Record)
+ *   step      GET …/by-slug/{slug}/runs/{run_no}/steps/{key}[?values=true]
+ *   measures  GET …/by-slug/{slug}/measures?days=&version=             (Measures tab)
  *
  * The reader is a seam: `setReader({...})` replaces any of the functions (the
  * tests do); `setReader(null)` restores the real API reader.
@@ -27,6 +31,9 @@ import api from '@/api'
 const BASE = '/api/enterprise/workflows'
 export const POLL_MS = 30000
 export const DEBOUNCE_MS = 400
+export const RECORD_LATEST = 8
+export const VALUES_REFUSED =
+  "You can't read these values: only people who can open the step's agent may read them."
 
 const enc = (s) => encodeURIComponent(String(s))
 
@@ -80,15 +87,37 @@ export const apiReader = {
     for (const s of Array.isArray(r.steps) ? r.steps : []) {
       states[s.station_key] = RUN_STEP_STATE[s.state] || 'unknown'
     }
+    for (const s of Array.isArray(r.page_steps) ? r.page_steps : []) {
+      states[s.key] = RUN_STEP_STATE[s.state] || 'unknown'
+    }
     const steps = (wf.data?.steps || []).map((s) => ({ ...s }))
     for (const s of steps) if (!states[s.key]) states[s.key] = 'not_started'
     return {
+      ...r,
       title: r.label,
       workflowName: r.workflow?.name || wf.data?.name,
       summary: [r.state_text, r.stop_reason_text].filter(Boolean).join(' — '),
       steps,
       states,
+      pageSteps: Array.isArray(r.page_steps) ? r.page_steps : [],
     }
+  },
+  async events(slug, runNo, latest) {
+    const params = latest ? { latest } : {}
+    const { data } = await api.get(`${BASE}/by-slug/${enc(slug)}/runs/${enc(runNo)}/events`, { params })
+    return data
+  },
+  async step(slug, runNo, key, values = false) {
+    const params = values ? { values: true } : {}
+    const { data } = await api.get(`${BASE}/by-slug/${enc(slug)}/runs/${enc(runNo)}/steps/${enc(key)}`, { params })
+    return data
+  },
+  async measures(slug, days, version) {
+    const params = {}
+    if (days) params.days = days
+    if (version) params.version = version
+    const { data } = await api.get(`${BASE}/by-slug/${enc(slug)}/measures`, { params })
+    return data
   },
   async setup(slug) {
     const { data } = await api.get(`${BASE}/by-slug/${enc(slug)}/setup`)
@@ -143,7 +172,13 @@ export const useWorkflowsStore = defineStore('workflows', {
     list: blank(), // data: { workflows: [...], empty_text? }
     workflow: blank(), // data: the overview body
     board: blank(), // data: { open: [run card], ended: [run card] }
-    run: blank(), // data: { title, workflowName, summary, steps, states }
+    run: blank(), // data: the run page body + { title, workflowName, summary, steps, states, pageSteps }
+    events: blank(), // data: { events: [...], total, latest, more_text }
+    step: blank(), // data: one step's sentences and tries (values only when asked and allowed)
+    measures: blank(), // data: the Measures body
+    eventsFull: false,
+    stepRef: null,
+    measuresRef: null,
     setup: blank(), // data: the setup body
     workflowSlug: null,
     boardSlug: null,
@@ -174,10 +209,85 @@ export const useWorkflowsStore = defineStore('workflows', {
       const ref = `${slug}#${runNo}`
       if (this.runRef !== ref) {
         this.run = blank()
+        this.events = blank()
+        this.step = blank()
+        this.stepRef = null
+        this.eventsFull = false
         this.runRef = ref
       }
       await runLoad(this.run, () => reader.run(slug, runNo))
     },
+    /** The run's Record: the latest 8, or every event once "Full history" is open. */
+    async loadEvents(slug, runNo, full = this.eventsFull) {
+      this.eventsFull = Boolean(full)
+      await runLoad(this.events, () => reader.events(slug, runNo, this.eventsFull ? null : RECORD_LATEST))
+    },
+    /** One step's panel; `values` asks for the values (a 404 means the person may not read them). */
+    async loadStep(slug, runNo, key, values = false) {
+      const ref = `${slug}#${runNo}#${key}`
+      if (this.stepRef !== ref) {
+        this.step = blank()
+        this.stepRef = ref
+      }
+      if (!values) {
+        await runLoad(this.step, () => reader.step(slug, runNo, key, false))
+        return { ok: !this.step.error, message: this.step.error || '' }
+      }
+      try {
+        this.step.data = await reader.step(slug, runNo, key, true)
+        this.step.hasLoaded = true
+        return { ok: true, message: '' }
+      } catch (e) {
+        return {
+          ok: false,
+          message: e?.response?.status === 404 ? VALUES_REFUSED : messageOf(e, VALUES_REFUSED),
+        }
+      }
+    },
+    async loadMeasures(slug, days = 30, version = '') {
+      const ref = `${slug}#${days}#${version || ''}`
+      if (this.measuresRef !== ref) {
+        // Keep the previous period on screen while the new one loads (no reflow);
+        // a different workflow starts blank.
+        if (!this.measuresRef || !this.measuresRef.startsWith(`${slug}#`)) this.measures = blank()
+        this.measuresRef = ref
+      }
+      await runLoad(this.measures, () => reader.measures(slug, days, version || null))
+    },
+
+    /**
+     * The run page's actions — the module's existing routes, addressed by the
+     * run id the run body carries (never rendered). Resolves to
+     * `{ ok, message }`; a refusal carries the server's sentence.
+     */
+    async runAct(verb, opts = {}) {
+      const r = this.run.data
+      if (!r?.id) return { ok: false, message: 'This run is not loaded yet.' }
+      const id = enc(r.id)
+      const key = opts.stepKey ? enc(opts.stepKey) : ''
+      const path = {
+        approve: `runs/${id}/steps/${key}/approve`,
+        reject: `runs/${id}/steps/${key}/reject`,
+        retry: `runs/${id}/retry`,
+        cancel: `runs/${id}/cancel`,
+      }[verb]
+      if (!path || ((verb === 'approve' || verb === 'reject') && !key)) {
+        return { ok: false, message: 'Unknown action.' }
+      }
+      const body = verb === 'retry' ? { acknowledge_may_have_acted: opts.acknowledged === true } : {}
+      try {
+        await api.post(`${BASE}/${path}`, body)
+      } catch (e) {
+        return { ok: false, message: messageOf(e, 'The platform refused this.') }
+      }
+      const [slug, runNo] = String(this.runRef || '').split('#')
+      if (slug && runNo) {
+        await this.loadRun(slug, runNo)
+        await this.loadEvents(slug, runNo)
+      }
+      return { ok: true, message: '' }
+    },
+
     async loadSetup(slug) {
       if (this.setupSlug !== slug) {
         this.setup = blank()
