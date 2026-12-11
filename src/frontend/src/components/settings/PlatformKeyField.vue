@@ -1,11 +1,14 @@
 <!--
-  One optional platform key — GitHub, Resend or Gemini (ent#582).
+  One optional platform key — GitHub, Resend, Gemini (ent#582) or the GitLab
+  token the skills library clones gitlab.com sources with.
 
   Shared by the first-run `keys` step and Settings → Integrations, so a key
   configured in either place is managed the same way afterwards. "Check & save"
   validates BEFORE it stores: format client-side, then the provider's live test,
   and only a passing key is saved (encrypted server-side, ent#435). Copy and
-  rules live in `onboarding/steps/credentialSteps.js`.
+  rules live in `onboarding/steps/credentialSteps.js`. A provider with
+  `liveCheck: false` (GitLab — no endpoint a read-only token may call) is
+  format-checked and saved, and says plainly that it was not checked live.
 -->
 <template>
   <section class="space-y-2" :data-testid="`platform-key-${provider}`">
@@ -76,7 +79,7 @@
           :disabled="!key.trim()"
           :data-testid="`platform-key-${provider}-save`"
         >
-          Check &amp; save
+          {{ p.liveCheck === false ? 'Save' : 'Check & save' }}
         </BaseButton>
         <BaseButton
           v-if="status?.configured && status?.source === 'settings'"
@@ -123,7 +126,7 @@ const props = defineProps({
   provider: {
     type: String,
     required: true,
-    validator: (v) => ['github', 'resend', 'gemini'].includes(v),
+    validator: (v) => ['github', 'resend', 'gemini', 'gitlab'].includes(v),
   },
   // In the first-run flow an unconfigured key also says where to add it later.
   firstRun: { type: Boolean, default: false },
@@ -195,8 +198,11 @@ async function checkAndSave() {
   verbError.value = ''
   busy.value = true
   try {
-    busyLabel.value = 'Checking…'
-    const result = describeKeyTest(props.provider, await store.test(props.provider, body))
+    let result = { ok: true, error: '', warning: p.value.savedWarning || '', field: '' }
+    if (p.value.liveCheck !== false) {
+      busyLabel.value = 'Checking…'
+      result = describeKeyTest(props.provider, await store.test(props.provider, body))
+    }
     if (!result.ok) {
       if (result.field === 'from') fromError.value = result.error
       else keyError.value = result.error

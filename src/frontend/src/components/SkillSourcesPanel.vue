@@ -138,7 +138,7 @@
             </div>
             <div>
               <label class="block text-xs font-medium text-gray-700 dark:text-gray-300">Repository URL</label>
-              <input v-model="form.url" placeholder="github.com/owner/repo" :class="inputClass" />
+              <input v-model="form.url" placeholder="github.com/owner/repo or https://gitlab.com/group/project" :class="inputClass" />
             </div>
             <div>
               <label class="block text-xs font-medium text-gray-700 dark:text-gray-300">Track</label>
@@ -157,6 +157,8 @@
           <p class="text-xs text-gray-500 dark:text-gray-400">
             Pin to a tag when you don't fully control who can merge to the repository — skills can
             carry executable scripts, and a branch is picked up automatically on every sync.
+            A private repository clones with the platform GitHub token (github.com) or GitLab
+            token (gitlab.com), both set in Settings → Integrations.
           </p>
           <div class="flex justify-end gap-2">
             <button @click="cancelAdd" class="px-3 py-1.5 text-sm text-gray-600 dark:text-gray-300 hover:underline">Cancel</button>
