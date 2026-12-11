@@ -252,7 +252,7 @@ export function createPipelineTools(
     listAgentPipelines: {
       name: "list_agent_pipelines",
       description:
-        "Agent-owned: this reads a pipeline the agent runs itself; it does not list or read pipelines declared on the platform and run by it step by step. " +
+        "Agent-owned: this reads a pipeline the agent runs itself; it does not list or read workflows the platform runs step by step. " +
         "List the agent-defined pipelines an agent publishes under " +
         "~/.trinity/pipelines/*.yaml, each with a health summary drawn from " +
         "its latest runtime instance under ~/.trinity/pipeline-state/. " +
@@ -381,7 +381,7 @@ export function createPipelineTools(
     getAgentPipelineState: {
       name: "get_agent_pipeline_state",
       description:
-        "Agent-owned: this reads a pipeline the agent runs itself; it does not list or read pipelines declared on the platform and run by it step by step. " +
+        "Agent-owned: this reads a pipeline the agent runs itself; it does not list or read workflows the platform runs step by step. " +
         "Read the full runtime state JSON for one instance of an agent's " +
         "pipeline (~/.trinity/pipeline-state/<pipeline_id>/<instance_id>.json). " +
         "Omit instance_id to get the latest instance. Returns a clean " +

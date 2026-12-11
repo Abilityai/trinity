@@ -822,7 +822,7 @@ describe("ent#719 human-only tools are listed exactly to the keys their backend 
     // revoke_agent_delegation `enforce`); the first test above pins those three.
     // Plus the five person-only project tools (trinity-enterprise#1322), and
     // set_agent_autonomy (#4902), and set_agent_run_limits (trinity-enterprise#1512).
-    // Plus the nine person's acts on a declared pipeline (trinity-enterprise#1550),
+    // Plus the nine person's acts on a declared workflow (trinity-enterprise#1550),
     // and retrying a stopped step (trinity-enterprise#1552).
     assert.equal(rows, 27, "the rows naming a human-only rule are not the twenty-seven this guard expects");
   });
@@ -1068,23 +1068,23 @@ describe("trinity-enterprise#1322 project tools are listed to exactly the keys t
   });
 });
 
-describe("trinity-enterprise#1550 declared-pipeline tools are listed to exactly the keys that can call them", () => {
+describe("trinity-enterprise#1550 declared-workflow tools are listed to exactly the keys that can call them", () => {
   /**
    * Written out here, not derived from the code under test. Reads: a person's
    * own user key or an agent's own key. A person's acts: a person's own user
    * key only. Record-output: the step's own agent key only. No other scope is
    * shown one: system, connector, delegate, ops and any future scope.
    */
-  const READS = ["list_declared_pipelines", "get_declared_pipeline", "list_pipeline_runs", "get_pipeline_run"];
+  const READS = ["list_declared_workflows", "get_declared_workflow", "list_workflow_runs", "get_workflow_run"];
   const PERSON = [
-    "declare_pipeline", "save_pipeline_version", "approve_pipeline_station", "reject_pipeline_station",
-    "withdraw_pipeline_station", "start_pipeline_run", "pause_pipeline", "resume_pipeline", "cancel_pipeline_run",
-    "retry_pipeline_step", // trinity-enterprise#1552
+    "declare_workflow", "save_workflow_version", "approve_workflow_station", "reject_workflow_station",
+    "withdraw_workflow_station", "start_workflow_run", "pause_workflow", "resume_workflow", "cancel_workflow_run",
+    "retry_workflow_step", // trinity-enterprise#1552
   ];
   const EXPECTED: Record<string, string[]> = {
     ...Object.fromEntries(READS.map((t) => [t, ["agent", "user"]])),
     ...Object.fromEntries(PERSON.map((t) => [t, ["user"]])),
-    record_pipeline_step_output: ["agent"],
+    record_workflow_step_output: ["agent"],
   };
   const KEYS: Record<string, KeyRow> = {
     user: { scope: "user" },
@@ -1106,17 +1106,17 @@ describe("trinity-enterprise#1550 declared-pipeline tools are listed to exactly 
     await srv?.stop();
   });
 
-  it("covers every registered declared-pipeline tool, and each carries its own access check", async () => {
-    const { createDeclaredPipelineTools } = await import("./tools/declared_pipelines.js");
-    const tools = Object.values(createDeclaredPipelineTools({ getBaseUrl: () => "http://x" } as any, true)) as Array<{
+  it("covers every registered declared-workflow tool, and each carries its own access check", async () => {
+    const { createDeclaredWorkflowTools } = await import("./tools/declared_workflows.js");
+    const tools = Object.values(createDeclaredWorkflowTools({ getBaseUrl: () => "http://x" } as any, true)) as Array<{
       name: string; canAccess?: unknown;
     }>;
     assert.deepEqual(tools.map((t) => t.name).sort(), Object.keys(EXPECTED).sort(),
-      "a declared-pipeline tool was added or removed: give it a row here and its own canAccess");
+      "a declared-workflow tool was added or removed: give it a row here and its own canAccess");
     for (const t of tools) assert.equal(typeof t.canAccess, "function", `${t.name} has no canAccess of its own`);
   });
 
-  it("each declared-pipeline tool is listed to exactly its scopes, for every key scope", () => {
+  it("each declared-workflow tool is listed to exactly its scopes, for every key scope", () => {
     assert.ok(listing.user.length > 100, `only ${listing.user.length} tools for a user key`);
     for (const [tool, scopes] of Object.entries(EXPECTED)) {
       const shown = Object.keys(KEYS).filter((key) => listing[key].includes(tool)).sort();

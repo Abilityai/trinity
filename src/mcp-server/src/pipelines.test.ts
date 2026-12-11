@@ -680,7 +680,7 @@ describe("the two agent-owned read tools say they are agent-owned (abilityai/tri
   it("each description opens with the clarifying line", () => {
     const { tools } = makeTools({});
     for (const tool of [tools.listAgentPipelines, tools.getAgentPipelineState]) {
-      assert.match(String(tool.description), /^Agent-owned: this reads a pipeline the agent runs itself; it does not list or read pipelines declared on the platform/);
+      assert.match(String(tool.description), /^Agent-owned: this reads a pipeline the agent runs itself; it does not list or read workflows the platform runs/);
     }
   });
 });
