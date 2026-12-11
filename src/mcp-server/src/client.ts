@@ -3560,7 +3560,9 @@ export class TrinityClient {
    * Get fleet-wide health status
    */
   async getFleetHealth(): Promise<{
+    // #4893: the saved monitoring setting; the notice is set only while it is off.
     enabled: boolean;
+    monitoring_notice?: string | null;
     last_check_at: string | null;
     // #3950: a stored reading older than this reads `unknown`.
     stale_after_seconds?: number | null;
@@ -3580,6 +3582,7 @@ export class TrinityClient {
       runtime_available?: boolean;
       last_check_at?: string;
       issues: string[];
+      reading_note?: string | null; // #4893: not an issue
       // trinity-enterprise#707: null when the agent has no git binding.
       sync?: FleetAgentSync | null;
     }>;
@@ -3608,6 +3611,9 @@ export class TrinityClient {
     aggregate_status: string;
     last_check_at: string | null;
     stale_after_seconds?: number | null; // #3950
+    monitoring_enabled?: boolean | null; // #4893
+    monitoring_notice?: string | null; // #4893
+    reading_note?: string | null; // #4893: not an issue
     docker?: {
       agent_name: string;
       container_status: string;
@@ -3660,13 +3666,15 @@ export class TrinityClient {
   }
 
   /**
-   * Trigger an immediate health check for an agent (admin only)
+   * Trigger an immediate health check for an agent the caller can access
    */
   async triggerAgentHealthCheck(agentName: string): Promise<{
     agent_name: string;
     aggregate_status: string;
     last_check_at: string | null;
     issues: string[];
+    monitoring_enabled?: boolean | null; // #4893
+    monitoring_notice?: string | null; // #4893
   }> {
     return this.request(
       "POST",

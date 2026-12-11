@@ -11,6 +11,7 @@ Alerts are sent via the notification system when status changes.
 """
 
 import asyncio
+import json
 import logging
 import os
 import time
@@ -73,6 +74,35 @@ logger = logging.getLogger(__name__)
 # =========================================================================
 
 DEFAULT_CONFIG = MonitoringConfig()
+
+# #1121: the saved setting. #4893: the only answer to "is monitoring on" — read
+# by the health routes on every request and by every worker's supervisor on
+# every cycle, never inferred from this worker's loop object.
+MONITORING_CONFIG_KEY = "monitoring_config"
+
+
+def read_saved_config() -> MonitoringConfig:
+    """Read the saved monitoring config (#1121, #4893).
+
+    Three outcomes, kept apart so a caller can tell "off" from "could not tell":
+      * no row: the default config, monitoring OFF (the stated default);
+      * a row that does not parse or validate: the default, logged (the boot
+        path always treated a corrupt blob this way);
+      * the read itself raised: the exception propagates. That is "could not
+        tell", and the caller decides what it means. A supervisor keeps its
+        last good config; a health read answers from this worker.
+
+    The default is a fresh object, so nothing that holds the result can change
+    `DEFAULT_CONFIG` for anyone else.
+    """
+    setting = db.get_setting(MONITORING_CONFIG_KEY)
+    if setting and setting.value:
+        try:
+            return MonitoringConfig(**json.loads(setting.value))
+        except Exception:
+            logger.warning("Invalid saved monitoring_config; using the default (off)",
+                           exc_info=True)
+    return MonitoringConfig()
 
 
 def _is_circuit_dormant(agent_name: str) -> bool:
@@ -999,7 +1029,13 @@ _LEADER_KEY = "monitoring:leader"
 
 class MonitoringService:
     """
-    Background service for periodic health checks.
+    Background supervisor for periodic health checks.
+
+    #4893: started in every uvicorn worker at boot whatever the saved setting
+    says. Each cycle it reads the saved config once and follows it: saved OFF,
+    it probes nothing and gives the #1464 lease back; saved ON, the lease
+    holder probes. So a change saved by any worker reaches every worker within
+    one cycle, and the worker that saved it acts at once (`wake()`).
 
     Usage:
         service = MonitoringService(config)
@@ -1017,10 +1053,29 @@ class MonitoringService:
         # log triage; the uuid suffix disambiguates a recycled pid.
         self._worker_id = f"{os.getpid()}:{uuid.uuid4().hex[:8]}"
         self._is_leader = False  # last observed leadership, for transition logs
+        # #4893: whether this worker probed on its last cycle (saved ON and it
+        # holds the lease). Not "monitoring is on": that is the saved setting.
+        self._probing = False
+        self._wake: Optional[asyncio.Event] = None
+        self._read_failing = False          # inside a streak of failed reads
+        self._saved_enabled: Optional[bool] = None  # last seen, for transition logs
 
     @property
     def is_running(self) -> bool:
+        """This worker's supervisor task is alive. #4893: it is NOT whether
+        monitoring is on; that is `read_saved_config().enabled`."""
         return self._running
+
+    @property
+    def is_probing(self) -> bool:
+        """This worker probed on its last cycle (saved ON and it held the lease)."""
+        return self._probing
+
+    def wake(self) -> None:
+        """Run the next cycle now, so the worker that saved a change acts on it
+        without waiting out its interval (#4893)."""
+        if self._wake is not None:
+            self._wake.set()
 
     async def start(self):
         """Start the monitoring background task."""
@@ -1028,12 +1083,14 @@ class MonitoringService:
             return
 
         self._running = True
+        self._wake = asyncio.Event()
         self._task = asyncio.create_task(self._run_loop())
         print("Monitoring service started")
 
     async def stop(self):
         """Stop the monitoring background task."""
         self._running = False
+        self._probing = False
         if self._task:
             self._task.cancel()
             try:
@@ -1044,6 +1101,7 @@ class MonitoringService:
         # immediately instead of leaving a sibling worker idle until the TTL
         # expires. Never raises.
         self._release_leadership()
+        self._is_leader = False
         print("Monitoring service stopped")
 
     def _leader_ttl(self) -> int:
@@ -1103,26 +1161,95 @@ class MonitoringService:
         except Exception:
             pass
 
-    async def _run_loop(self):
-        """Main monitoring loop."""
-        while self._running:
-            try:
-                # #1464: only the lease-holding worker performs the fleet probe.
-                # Non-leaders idle this cycle so checks aren't duplicated N×.
-                leader = self._try_acquire_leadership()
-                if leader and not self._is_leader:
-                    logger.info(
-                        "Monitoring loop acquired leadership (worker %s)", self._worker_id
-                    )
-                elif not leader and self._is_leader:
-                    logger.info(
-                        "Monitoring loop yielded leadership (worker %s)", self._worker_id
-                    )
-                self._is_leader = leader
+    def _read_snapshot(self) -> MonitoringConfig:
+        """#4893: this cycle's one read of the saved setting.
 
-                if leader:
-                    with loop_health.tick("monitoring"):
-                        await self._run_check_cycle()
+        Adopted as `self.config`, so the enabled check, the lease TTL, the probe
+        and the wait all use the same snapshot. A read that raises keeps the last
+        good config, whether that was on or off: fail-open like the lease, so a
+        database blip neither stops monitoring nor starts it. One warning per
+        failure streak.
+        """
+        try:
+            snapshot = read_saved_config()
+        except Exception as e:
+            if not self._read_failing:
+                logger.warning(
+                    "Could not read the saved monitoring setting; worker %s keeps the "
+                    "last good one (enabled=%s): %s",
+                    self._worker_id, self.config.enabled, e,
+                )
+            self._read_failing = True
+            return self.config
+        if self._read_failing:
+            logger.info("Saved monitoring setting readable again (worker %s)", self._worker_id)
+            self._read_failing = False
+        if snapshot.enabled != self._saved_enabled:
+            logger.info("Monitoring is %s by the saved setting (worker %s)",
+                        "on" if snapshot.enabled else "off", self._worker_id)
+            self._saved_enabled = snapshot.enabled
+        self.config = snapshot
+        return snapshot
+
+    def _stand_down(self) -> None:
+        """Saved OFF: probe nothing, and hand the lease back so a later enable is
+        not held up by this worker's lease running out."""
+        if self._is_leader:
+            self._release_leadership()
+            logger.info("Monitoring loop yielded leadership: monitoring is off (worker %s)",
+                        self._worker_id)
+        self._is_leader = False
+        self._probing = False
+
+    async def _cycle(self) -> MonitoringConfig:
+        """One supervisor cycle; returns the snapshot it used."""
+        snapshot = self._read_snapshot()
+        if not snapshot.enabled:
+            self._stand_down()
+            return snapshot
+
+        # #1464: only the lease-holding worker performs the fleet probe.
+        # Non-leaders idle this cycle so checks aren't duplicated N×.
+        leader = self._try_acquire_leadership()
+        if leader and not self._is_leader:
+            logger.info(
+                "Monitoring loop acquired leadership (worker %s)", self._worker_id
+            )
+        elif not leader and self._is_leader:
+            logger.info(
+                "Monitoring loop yielded leadership (worker %s)", self._worker_id
+            )
+        self._is_leader = leader
+        self._probing = leader
+
+        if leader:
+            with loop_health.tick("monitoring"):
+                await self._run_check_cycle()
+        return snapshot
+
+    async def _wait_next_cycle(self, seconds: float) -> None:
+        """Sleep until the next cycle, or until `wake()` (#4893). A wake that
+        lands during a cycle ends the next wait at once, so rapid changes
+        converge on the last saved state rather than replaying each one."""
+        wake = self._wake
+        if wake is None:
+            await asyncio.sleep(seconds)
+            return
+        sleeper = asyncio.ensure_future(asyncio.sleep(seconds))
+        woken = asyncio.ensure_future(wake.wait())
+        try:
+            await asyncio.wait({sleeper, woken}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            sleeper.cancel()
+            woken.cancel()
+            wake.clear()
+
+    async def _run_loop(self):
+        """The supervisor loop (#4893): one `_cycle` per interval while running."""
+        while self._running:
+            snapshot = self.config
+            try:
+                snapshot = await self._cycle()
             except Exception as e:
                 print(f"Monitoring check cycle failed: {e}")
 
@@ -1130,7 +1257,7 @@ class MonitoringService:
             # guard against a non-positive interval slipping past the
             # MonitoringConfig validator (e.g. a directly-mutated config),
             # which would otherwise spin the loop into a tight flood.
-            await asyncio.sleep(max(1, self.config.docker_check_interval))
+            await self._wait_next_cycle(max(1, snapshot.docker_check_interval))
 
     async def _run_check_cycle(self):
         """Run one cycle of health checks for every Trinity agent.
@@ -1224,6 +1351,20 @@ async def start_monitoring_service(config: MonitoringConfig = None):
     if config:
         service.config = config
     await service.start()
+
+
+async def nudge_monitoring_service() -> None:
+    """#4893: after a write of the saved setting, make this worker act on it now.
+
+    Wakes this worker's supervisor, or starts it if it is not running (a request
+    in the boot window, or a boot whose start failed). Every other worker
+    follows within one cycle on its own.
+    """
+    service = get_monitoring_service()
+    if service.is_running:
+        service.wake()
+    else:
+        await service.start()
 
 
 async def stop_monitoring_service():
