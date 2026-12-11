@@ -773,7 +773,8 @@ describe('assistant panel', () => {
     const first = sent(TURN)[0].body
     expect(first).toMatchObject({ message: 'how are my agents?', counted: true, conversation_id: null,
       context: { page: 'Dashboard', fleet: [{ name: 'issue-digest', status: 'running' }] } })
-    expect(sent(`${TURN}/continue`)[0].body).toEqual({ conversation_id: 'c1' })
+    // ent#1615: each continue is a step of its own, named so a lost answer is asked for again, never re-run.
+    expect(sent(`${TURN}/continue`)[0].body).toEqual({ conversation_id: 'c1', turn_id: expect.stringMatching(/^[A-Za-z0-9_-]{8,64}$/) })
     expect(wrapper.findAll('.bubble').map((b) => b.text())).toEqual(['how are my agents?', 'You have one agent, and it is running.'])
     expect(wrapper.get('[data-testid="assistant-plan"]').text()).toBe('Free · 24 messages left today')
   })
