@@ -1124,6 +1124,7 @@ class TestRealStartPathKeepsTheVolumes:
         monkeypatch.setattr(lc, "container_reload", AsyncMock())
         monkeypatch.setattr(lc, "container_stop", AsyncMock())
         monkeypatch.setattr(lc, "container_remove", AsyncMock())
+        monkeypatch.setattr(lc, "container_rename", AsyncMock())  # recreate parks the old container
         monkeypatch.setattr(lc, "container_start", AsyncMock())
         monkeypatch.setattr(lc, "validate_base_image", lambda image: None)
         monkeypatch.setattr(lc, "image_get", AsyncMock(side_effect=RuntimeError("no daemon")))

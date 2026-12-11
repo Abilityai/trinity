@@ -549,12 +549,16 @@ async def get_agent_workspace_volume_map() -> Dict[str, str]:
     loop = asyncio.get_event_loop()
 
     def _collect() -> Dict[str, str]:
+        # Lazy: unit tests stub services.docker_service with modules that
+        # predate this name.
+        from services.docker_service import is_recreate_parked_container_name
+
         mapping: Dict[str, str] = {}
         for container in docker_client.containers.list(
             all=True, filters={"label": "trinity.platform=agent"}
         ):
             agent_name = container.name.removeprefix("agent-")
-            if not agent_name:
+            if not agent_name or is_recreate_parked_container_name(container.name):
                 continue
             for mount in (container.attrs.get("Mounts") or []):
                 if (
