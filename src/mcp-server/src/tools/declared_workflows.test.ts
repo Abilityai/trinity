@@ -45,6 +45,8 @@ const READS: Array<[string, Record<string, unknown>, string]> = [
   ["get_declared_workflow", { workflow_id: "p1" }, `GET ${B}/p1`],
   ["list_workflow_runs", { workflow_id: "p1", limit: 5 }, `GET ${B}/p1/runs?limit=5`],
   ["get_workflow_run", { run_id: "r1" }, `GET ${B}/runs/r1`],
+  ["list_workflow_waiting", {}, `GET ${B}/waiting`], // trinity-enterprise#1553
+  ["list_workflow_waiting", { workflow_id: "p1" }, `GET ${B}/p1/waiting`],
 ];
 const WRITES: Array<[string, Record<string, unknown>, string]> = [
   ["declare_workflow", DEF, `POST ${B}`],
@@ -57,6 +59,10 @@ const WRITES: Array<[string, Record<string, unknown>, string]> = [
   ["resume_workflow", { workflow_id: "p1" }, `POST ${B}/p1/resume`],
   ["cancel_workflow_run", { run_id: "r1" }, `POST ${B}/runs/r1/cancel`],
   ["retry_workflow_step", { run_id: "r1" }, `POST ${B}/runs/r1/retry`],
+  // trinity-enterprise#1553
+  ["approve_workflow_step", { run_id: "r1", station_key: "a" }, `POST ${B}/runs/r1/steps/a/approve`],
+  ["reject_workflow_step", { run_id: "r1", station_key: "a" }, `POST ${B}/runs/r1/steps/a/reject`],
+  ["set_workflow_limits", { workflow_id: "p1", open_runs: 5 }, `PUT ${B}/p1/limits`],
 ];
 
 describe("trinity-enterprise#1550 declared-workflow reads", () => {
@@ -232,7 +238,7 @@ describe("trinity-enterprise#1549 the platform-run tools say workflow, never pip
 
   it("no tool name, description or parameter description says pipeline, except the pointer to the agent-owned tools", () => {
     const all = Object.values(tools()) as Array<{ name: string; description: string; parameters: z.ZodType }>;
-    assert.equal(all.length, 15, "the declared-workflow tools are fifteen");
+    assert.equal(all.length, 19, "the declared-workflow tools are nineteen");
     for (const t of all) {
       assert.doesNotMatch(t.name, /pipeline/i, `${t.name}: the name says pipeline`);
       assert.doesNotMatch(t.description.replace(AGENT_OWNED, ""), /pipeline/i, `${t.name}: the description says pipeline`);
@@ -257,5 +263,48 @@ describe("trinity-enterprise#1549 the platform-run tools say workflow, never pip
       assert.equal(t.description.endsWith(" " + HARNESS), agentSees.includes(t.name),
         `${t.name}: the clarifying clause must be on exactly the tools an agent key is shown`);
     }
+  });
+});
+
+describe("trinity-enterprise#1553 approval steps, limits and what waits", () => {
+  it("approve_workflow_step forwards the idempotency key and sends no body", async () => {
+    await tools().approve_workflow_step.execute({ run_id: "r1", station_key: "gate", idempotency_key: "k-1" }, as("user"));
+    assert.deepEqual(sent.map((s) => `${s.method} ${s.path}`), [`POST ${B}/runs/r1/steps/gate/approve`]);
+    assert.equal(sent[0].headers["idempotency-key"], "k-1");
+    assert.equal(sent[0].body, undefined);
+  });
+
+  it("reject_workflow_step sends the reason when one is given, and nothing else", async () => {
+    await tools().reject_workflow_step.execute({ run_id: "r1", station_key: "gate", reason: "wrong list" }, as("user"));
+    assert.deepEqual(sent[0].body, { reason: "wrong list" });
+    sent = [];
+    await tools().reject_workflow_step.execute({ run_id: "r1", station_key: "gate" }, as("user"));
+    assert.equal(sent[0].body, undefined);
+  });
+
+  it("set_workflow_limits sends the named limits without the workflow id", async () => {
+    await tools().set_workflow_limits.execute(
+      { workflow_id: "p1", waiting_approvals: 4, starts: { count: 20, per: "day" } }, as("user"));
+    assert.deepEqual(sent.map((s) => `${s.method} ${s.path}`), [`PUT ${B}/p1/limits`]);
+    assert.deepEqual(sent[0].body, { waiting_approvals: 4, starts: { count: 20, per: "day" } });
+  });
+
+  it("the limits' period is one of the two names", () => {
+    const schema = tools().set_workflow_limits.parameters as z.ZodType;
+    assert.equal(schema.safeParse({ workflow_id: "p1", starts: { count: 5, per: "week" } }).success, false);
+    assert.equal(schema.safeParse({ workflow_id: "p1", starts: { count: 5, per: "hour" } }).success, true);
+  });
+
+  it("a start that waits comes back as the backend answered: queued, with its position and the limit", async () => {
+    answer = { status: 201, body: { run: { id: "r9", state: "queued" }, replayed: false, position: 2, limit: "open_runs" } };
+    const out = JSON.parse(await tools().start_workflow_run.execute({ workflow_id: "p1" }, as("user")));
+    assert.deepEqual([out.run.state, out.position, out.limit], ["queued", 2, "open_runs"]);
+    assert.match(tools().start_workflow_run.description, /`queued`/);
+  });
+
+  it("a refused approval passes through by its code", async () => {
+    answer = { status: 403, body: { detail: { code: "approver_not_seated", message: "Not seated." } } };
+    const out = JSON.parse(await tools().approve_workflow_step.execute({ run_id: "r1", station_key: "gate" }, as("user")));
+    assert.equal(out.code, "approver_not_seated", JSON.stringify(out));
   });
 });

@@ -9,11 +9,12 @@
  * typed outputs.
  *
  * Doors, picked by the key's scope from an allow-list (#848, #2323):
- * - reads (list/get declarations, list/get runs): a person's own user key or
+ * - reads (list/get declarations, list/get runs, what waits): a person's own user key or
  *   an agent's own key; the backend narrows an agent key to workflows it is a
  *   station of, and answers unknown and not-yours with one 404.
  * - a person's acts (declare, new version, approve, reject, withdraw, start,
- *   pause, resume, cancel, retry a stopped step): a person's own user key
+ *   pause, resume, cancel, retry a stopped step, approve or reject an approval
+ *   step, set a workflow's limits): a person's own user key
  *   only. Overriding a stopped step has no tool: it is a person's act on an
  *   interactive session only (trinity-enterprise#1552). An agent key is
  *   refused by name in the tool, before any request is sent.
@@ -54,7 +55,7 @@ const RECORD_WHO_MAY_CALL =
   " WHO MAY CALL: the step's own agent, with its own key, from inside the step's live turn. A person's key is refused by name (`agent_key_only`) before any request is sent; the backend refuses a turn that is not the step's live execution (`turn_not_live`).";
 
 // ent#1549 (D6): an agent is told elsewhere never to reach for the coding
-// harness's `Workflow` tool; every tool an agent key is shown (the four reads
+// harness's `Workflow` tool; every tool an agent key is shown (the five reads
 // and record-output) says these are a different thing.
 const NOT_THE_HARNESS =
   " A Trinity workflow is declared by a person and run by the platform; it is not the coding harness's `Workflow` tool.";
@@ -226,6 +227,21 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         run(async () => get(reader(ctx), `${BASE}/runs/${enc(p.run_id)}`)),
     },
 
+    list_workflow_waiting: {
+      name: "list_workflow_waiting",
+      canAccess: projectToolAccess,
+      description:
+        "List what waits on a person, oldest first with its age in seconds: approval steps waiting for their role " +
+        "(how many times asked, whether the ask sits with the admin seat), stations nobody has granted yet, " +
+        "stopped runs, and starts waiting for room (their position and the limit that holds them); plus each " +
+        "workflow's limits and current counts. Give `workflow_id` for one workflow, or none for every workflow you " +
+        "may see. Names no approver. Refuses (one not-found answer) a workflow that does not exist or is not yours " +
+        "to see." + NEVER_RESENT + READ_WHO_MAY_CALL + NOT_THE_HARNESS,
+      parameters: z.object({ workflow_id: workflowId.optional() }),
+      execute: async (p: { workflow_id?: string }, ctx?: Ctx) =>
+        run(async () => get(reader(ctx), p.workflow_id ? `${BASE}/${enc(p.workflow_id)}/waiting` : `${BASE}/waiting`)),
+    },
+
     // ------------------------------------------------------- a person's acts
     declare_workflow: {
       name: "declare_workflow",
@@ -269,8 +285,12 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
       description:
         "Start a run of a declared workflow on its active version, as the person you are (its owner, stop owner or " +
         "an admin). Pass `idempotency_key` to make a retried call safe: the same key answers with the run it already " +
-        "made (`replayed: true`), never a second run. Refuses by name: a paused workflow, no active version, the " +
-        "open-run ceiling, a non-manual trigger, and a caller who may not start it." + NEVER_RESENT + PERSON_WHO_MAY_CALL,
+        "made (`replayed: true`), never a second run. A start over the workflow's open-run or waiting-approval " +
+        "limit, or behind a start already waiting, waits in order: the run comes back with state `queued`, its " +
+        "`position` and the `limit` that holds it, and enters by itself when there is room. Refuses by name: a " +
+        "paused workflow, no active version, too many starts in the period (`start_limit_reached`, with " +
+        "`retry_after`), a full waiting line (`start_queue_full`), a non-manual trigger, and a caller who may not " +
+        "start it." + NEVER_RESENT + PERSON_WHO_MAY_CALL,
       parameters: z.object({
         workflow_id: workflowId,
         fields: z.record(z.string(), z.unknown()).optional().describe("The run's input fields, passed to stations as data."),
@@ -348,6 +368,64 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         run(async () => send(person(ctx, "Retrying a workflow step"), "POST", `${BASE}/runs/${enc(p.run_id)}/retry`,
           p.acknowledge_may_have_acted === undefined ? {} : { acknowledge_may_have_acted: p.acknowledge_may_have_acted },
           p.idempotency_key ? { "Idempotency-Key": p.idempotency_key } : undefined)),
+    },
+
+    approve_workflow_step: {
+      name: "approve_workflow_step",
+      canAccess: humanOnlyToolAccess("person"),
+      description:
+        "Approve a run's waiting approval step, as a person seated now in the step's role on its agent (or, once " +
+        "the ask was moved to the admin seat, an admin): the stations after it are admitted. Pass " +
+        "`idempotency_key` to make a retried call safe within the same round (`replayed: true`). Refuses by name: " +
+        "a caller not seated (`approver_not_seated`), the person who started the run when the approval releases " +
+        "an irreversible station (`approver_is_starter`), a step already decided (`approval_already_decided`, " +
+        "naming the act that stands), a run that is not running (`run_not_running`), and a run you may not see " +
+        "(one not-found answer)." + NEVER_RESENT + PERSON_WHO_MAY_CALL,
+      parameters: z.object({ run_id: runId, station_key: stationKey, idempotency_key: z.string().min(1).max(200).optional() }),
+      execute: async (p: { run_id: string; station_key: string; idempotency_key?: string }, ctx?: Ctx) =>
+        run(async () => send(person(ctx, "Approving a workflow step"), "POST",
+          `${BASE}/runs/${enc(p.run_id)}/steps/${enc(p.station_key)}/approve`, undefined,
+          p.idempotency_key ? { "Idempotency-Key": p.idempotency_key } : undefined)),
+    },
+    reject_workflow_step: {
+      name: "reject_workflow_step",
+      canAccess: humanOnlyToolAccess("person"),
+      description:
+        "Reject a run's waiting approval step, as a person seated now in the step's role: the run ends `rejected`, " +
+        "its unreached steps are cancelled, and there is no way back (start a new run). Optional `reason`. Refuses " +
+        "everything approve_workflow_step refuses." + NEVER_RESENT + PERSON_WHO_MAY_CALL,
+      parameters: z.object({
+        run_id: runId, station_key: stationKey,
+        reason: z.string().min(1).max(2000).optional().describe("Why, recorded with the decision."),
+        idempotency_key: z.string().min(1).max(200).optional(),
+      }),
+      execute: async (p: { run_id: string; station_key: string; reason?: string; idempotency_key?: string }, ctx?: Ctx) =>
+        run(async () => send(person(ctx, "Rejecting a workflow step"), "POST",
+          `${BASE}/runs/${enc(p.run_id)}/steps/${enc(p.station_key)}/reject`,
+          p.reason === undefined ? undefined : { reason: p.reason },
+          p.idempotency_key ? { "Idempotency-Key": p.idempotency_key } : undefined)),
+    },
+    set_workflow_limits: {
+      name: "set_workflow_limits",
+      canAccess: humanOnlyToolAccess("person"),
+      description:
+        "Change a declared workflow's limits, as its owner or an admin: `open_runs` (runs open at once), " +
+        "`waiting_approvals` (runs waiting on an approval at once) and `starts` (`count` per `hour` or `day`). " +
+        "Name only the ones to change. A raise lets waiting starts in. Refuses by name: a value below 1 " +
+        "(`limit_invalid`), above the ceiling (`limit_above_ceiling`), a caller who is not the owner or an admin " +
+        "(`not_workflow_owner`, or one not-found answer)." + NEVER_RESENT + PERSON_WHO_MAY_CALL,
+      parameters: z.object({
+        workflow_id: workflowId,
+        open_runs: z.number().int().min(1).optional().describe("Runs open at once."),
+        waiting_approvals: z.number().int().min(1).optional().describe("Runs waiting on an approval at once."),
+        starts: z.object({ count: z.number().int().min(1), per: z.enum(["hour", "day"]) }).optional()
+          .describe("Starts accepted per period."),
+      }),
+      execute: async (p: { workflow_id: string } & Record<string, unknown>, ctx?: Ctx) => {
+        const { workflow_id, ...body } = p;
+        return run(async () => send(person(ctx, "Setting a workflow's limits"), "PUT",
+          `${BASE}/${enc(workflow_id)}/limits`, body));
+      },
     },
 
     // ------------------------------------------------------ the step's agent

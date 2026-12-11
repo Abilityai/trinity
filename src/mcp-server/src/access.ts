@@ -630,6 +630,10 @@ export const TOOL_ACCESS_POLICY: Readonly<Record<string, ToolAccessPolicy>> = {
   resume_workflow: { kind: "baselined", owner: PERSON_ONLY },
   cancel_workflow_run: { kind: "baselined", owner: PERSON_ONLY },
   retry_workflow_step: { kind: "baselined", owner: PERSON_ONLY }, // trinity-enterprise#1552
+  list_workflow_waiting: { kind: "in-tool", how: "door by key scope (user or agent, allow-list) — a workflow id or none; the backend answers an agent key only for workflows it is a station of with every email null, one uniform 404 otherwise (trinity-enterprise#1553)" },
+  approve_workflow_step: { kind: "baselined", owner: PERSON_ONLY }, // trinity-enterprise#1553
+  reject_workflow_step: { kind: "baselined", owner: PERSON_ONLY }, // trinity-enterprise#1553
+  set_workflow_limits: { kind: "baselined", owner: PERSON_ONLY }, // trinity-enterprise#1553
   record_workflow_step_output: { kind: "baselined", owner: "trinity-enterprise#1550: assert_own_agent first, then the caller's platform-stamped acting turn must be the step's live execution (turn_not_live)" },
   // --- platform_files.ts ---
   list_platform_files: { kind: "in-tool", how: ACT_AS + " — a space id; the backend resolves the space's access for the calling agent on every call (uniform 404 otherwise) (ent#1237)" },
