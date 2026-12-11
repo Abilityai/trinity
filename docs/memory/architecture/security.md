@@ -205,6 +205,10 @@ The one admin-declared relaxation of the A2A address rules (`services/a2a_truste
 - **Audit.** One `agent_files` row per write / delete / mkdir (`file_write`, `file_delete`, `file_mkdir`), every caller; tier refusals are `authorization` rows (`file_*_refused`).
 - **The agent's own tools (ent#926).** A shared person's turn is held to the same policy by the turn-tier hook and gets no shell; Gemini, Codex and OpenCode refuse such a turn (§5g). A turn rated `owner` under the delegation rule or a registered provider (trinity-enterprise#1148) is not such a turn. `/app` is owned by the agent user, so the image probe reads a file an owner-tier turn could rewrite (pre-existing).
 
+### 5h. Add-on proxy (ADDON-001)
+
+The backend calls an installed add-on only through `services/addon_service.py`, and only for an item its manifest declares (panel, settings, action) — the request contributes an id, never a URL fragment. The host must be a single-label Docker service name that is not one of Trinity's own services or `trinity-` container names; at call time every DNS answer must be private and not loopback/link-local/reserved, and the connection goes to the resolved address with `Host` set (no rebinding window). No redirects, no environment proxies, 5 s, JSON only, 1 MiB. All routes `require_admin`; writes and actions audited with keys / action id only. The add-on's own trust boundary is its token file and its network: put it on a network shared with the backend only, never on `trinity-agent-network`. Detail: [addon-surface.md](../feature-flows/addon-surface.md).
+
 ### 6. System Agent
 
 `trinity-system` has `scope='system'`: bypasses the agent-permission edge, so it can call any agent, and cannot be deleted via API. It is not a person: it is not shown, and cannot call, a tool whose route admits only a person or only a signed-in session (trinity-enterprise#719). Purpose: platform operations (health, costs, fleet management).
