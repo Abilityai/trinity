@@ -180,12 +180,18 @@ def _load_tracking(root: Path) -> dict | None:
         return None
 
 
-def _save_tracking(root: Path, instance_url: str, agent_name: str, profile_name: str):
-    """Write .trinity-remote.yaml tracking file."""
+def _save_tracking(root: Path, instance_url: str, agent_name: str, profile_name: str,
+                   deployed_agent: str | None = None):
+    """Write .trinity-remote.yaml tracking file.
+
+    "agent" is the base name a redeploy asks for (deploy-local versions it);
+    "deployed_agent" is the agent this deploy actually created, which is what
+    --update must target."""
     tracking_file = root / ".trinity-remote.yaml"
     data = {
         "instance": instance_url,
         "agent": agent_name,
+        "deployed_agent": deployed_agent or agent_name,
         "profile": profile_name,
         "deployed_at": datetime.now(timezone.utc).isoformat(),
     }
@@ -211,19 +217,26 @@ def _save_tracking(root: Path, instance_url: str, agent_name: str, profile_name:
 @click.argument("path", default=".", type=click.Path(exists=True, file_okay=False, resolve_path=True))
 @click.option("--name", default=None, help="Override agent name (default: directory name or template.yaml name)")
 @click.option("--repo", default=None, help="Deploy from a public GitHub repo instead of local files (e.g. user/repo)")
+@click.option("--update", "update", is_flag=True, default=False,
+              help="Update the existing agent NAME in place (same name, permissions, schedules, "
+                   "credentials) instead of deploying a new version. Without --name: the agent "
+                   "the last deploy from this directory created (.trinity-remote.yaml)")
 @click.pass_context
-def deploy(ctx, path, name, repo):
+def deploy(ctx, path, name, repo, update):
     """Deploy a local agent directory to Trinity.
 
-    Packages the directory, uploads it, and creates/updates the agent.
-    On first deploy, writes .trinity-remote.yaml for tracking.
-    Subsequent deploys update the same agent automatically.
+    Packages the directory, uploads it, and creates the agent. On first
+    deploy, writes .trinity-remote.yaml for tracking. A plain redeploy of a
+    name that exists creates a new version (my-agent-2) and stops the old
+    one; --update replaces the existing agent's files in place instead and
+    restarts it, keeping its name and everything attached to it.
 
     \b
     Examples:
         trinity deploy .              Deploy current directory
         trinity deploy ./my-agent     Deploy a specific directory
         trinity deploy . --name bot   Override agent name
+        trinity deploy . --update --name bot   Update agent 'bot' in place
         trinity deploy --repo user/repo  Deploy from GitHub
     """
     profile_name = None
@@ -233,6 +246,10 @@ def deploy(ctx, path, name, repo):
 
     resolved_profile = _resolve_profile_name(profile_name)
     instance_url = get_instance_url(profile_name)
+
+    if repo and update:
+        click.echo("--update applies to a local directory, not --repo", err=True)
+        raise SystemExit(2)
 
     if repo:
         # GitHub-based deploy — use existing create agent flow
@@ -268,9 +285,19 @@ def deploy(ctx, path, name, repo):
             )
             if not click.confirm("Deploy to current profile instance anyway?"):
                 raise SystemExit(0)
-        # Use tracked agent name for redeploy
+        # Use tracked agent name for redeploy. --update targets the agent the
+        # last deploy created, never the base name (which can be an older,
+        # stopped version beside the live one).
         if not name:
-            name = tracking.get("agent")
+            name = tracking.get("deployed_agent") if update else tracking.get("agent")
+
+    if update and not name:
+        click.echo(
+            "--update needs --name <agent>: there is no .trinity-remote.yaml naming the deployed agent "
+            "(files written before --update existed record only the base name)",
+            err=True,
+        )
+        raise SystemExit(2)
 
     # Default name from directory
     if not name:
@@ -296,6 +323,10 @@ def deploy(ctx, path, name, repo):
     archive_b64 = base64.b64encode(archive_bytes).decode()
 
     client = TrinityClient(profile=profile_name)
+
+    if update:
+        _update_in_place(client, name, archive_b64)
+        return
 
     action = "Redeploying" if tracking else "Deploying"
     click.echo(f"{action} '{name}'...")
@@ -343,5 +374,31 @@ def deploy(ctx, path, name, repo):
         click.echo(f"  Version: {versioning['new_version']}")
 
     # Write tracking file
-    _save_tracking(agent_dir, instance_url, versioning.get("base_name", name), resolved_profile)
+    _save_tracking(agent_dir, instance_url, versioning.get("base_name", name), resolved_profile,
+                   deployed_agent=agent_name)
     click.echo(f"Tracking file written: .trinity-remote.yaml")
+
+
+def _update_in_place(client: TrinityClient, name: str, archive_b64: str) -> None:
+    """POST /api/agents/{name}/update-local: replace the agent's template files
+    and restart it, keeping its name and every platform record."""
+    click.echo(f"Updating '{name}' in place...")
+    try:
+        result = client.post(f"/api/agents/{name}/update-local", json={
+            "archive": archive_b64,
+            "require_manifest": True,
+        })
+    except TrinityAPIError as e:
+        click.echo(f"Update failed: {e.detail}", err=True)
+        raise SystemExit(1)
+    if result.get("status") != "success":
+        click.echo(f"Update failed: {result}", err=True)
+        raise SystemExit(1)
+    click.echo(
+        f"Agent '{result.get('agent_name', name)}' updated: {result.get('files_written')} file(s) written, "
+        f"{len(result.get('files_removed') or [])} removed, restarted: {result.get('restarted')}"
+    )
+    if not result.get("verified"):
+        click.echo("  Warning: update content was NOT integrity-verified", err=True)
+    for w in result.get("warnings") or []:
+        click.echo(f"  Warning: {w}", err=True)

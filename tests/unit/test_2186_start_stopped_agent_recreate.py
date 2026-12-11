@@ -235,6 +235,8 @@ def test_the_call_sites_are_the_three_this_fix_audited():
         "services/agent_service/lifecycle.py",       # starts stopped containers
         "services/agent_service/repo_binding.py",    # running-only (gated)
         "services/agent_mcp_key_service.py",         # running-only (gated)
+        "services/agent_service/update_local.py",    # stops first; passes require_running=False
+                                                     # and preserve_run_state=True on purpose
     }
     found = {str(p.relative_to(_BACKEND)) for p, _, _ in _call_sites()}
     assert found == audited, (
