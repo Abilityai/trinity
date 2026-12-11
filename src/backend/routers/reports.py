@@ -85,6 +85,11 @@ def _hide_audience(row: dict, current_user: User) -> dict:
     return redacted
 
 
+def _with_web_url(row: dict) -> dict:
+    """The row plus `web_url`, the UI link that opens this one report."""
+    return {**row, "web_url": report_service.report_web_url(row.get("agent_name"), row.get("id"))}
+
+
 _VALID_HOURS = {0, 1, 6, 24, 168, 720}  # 0 = all-time
 
 # Per-agent create rate limit (#918 review I3). Reports can be bursty (an agent
@@ -329,7 +334,7 @@ async def create_report(
     # Same redaction as the read routes: an agent-key caller must never read
     # back the person a role resolved to (ent#606 — "the agent never sees the
     # person"). A JWT human still sees the audience.
-    return Report(**_hide_audience(projected, current_user))
+    return Report(**_with_web_url(_hide_audience(projected, current_user)))
 
 
 @router.get("/agents/{name}/reports", response_model=List[ReportSummary])
@@ -360,7 +365,7 @@ async def list_agent_reports(
         limit=limit,
         offset=offset,
     )
-    return [ReportSummary(**_hide_audience(r, current_user)) for r in rows]
+    return [ReportSummary(**_with_web_url(_hide_audience(r, current_user))) for r in rows]
 
 
 @router.delete("/agents/{name}/reports/{report_id}", status_code=204)
@@ -431,7 +436,7 @@ async def list_fleet_reports(
         limit=limit,
         offset=offset,
     )
-    return [ReportSummary(**_hide_audience(r, current_user)) for r in rows]
+    return [ReportSummary(**_with_web_url(_hide_audience(r, current_user))) for r in rows]
 
 
 @router.get("/reports/{report_id}/export")
@@ -543,4 +548,4 @@ async def get_report_rows(
 @router.get("/reports/{report_id}", response_model=Report)
 async def get_report(report_id: str, current_user: User = Depends(get_current_user)):
     """Full report incl. payload. 404 (not 403) on no-access to avoid id leak."""
-    return Report(**_hide_audience(_report_or_404(report_id, current_user), current_user))
+    return Report(**_with_web_url(_hide_audience(_report_or_404(report_id, current_user), current_user)))

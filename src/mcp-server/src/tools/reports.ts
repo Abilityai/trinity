@@ -127,7 +127,8 @@ export function createReportTools(client: TrinityClient, requireApiKey: boolean)
         "Publish a structured report to Trinity for display on the dashboard. " +
         "Use this to surface domain-specific results that would otherwise be buried in chat: " +
         "leads found, emails sent, deals progressed, KPI snapshots, weekly summaries, health rollups. " +
-        "The report is persisted and shown on your agent's Reports tab and the fleet Reports view.",
+        "The report is persisted and shown on your agent's Reports tab and the fleet Reports view. " +
+        "The result carries web_url, the link that opens this report in Trinity: use it whenever you link the report elsewhere.",
       parameters: z.object({
         agent_name: z.string().optional().describe(ACT_AS_PARAM_DESCRIPTION),
         report_type: z.string().describe(
@@ -237,6 +238,10 @@ export function createReportTools(client: TrinityClient, requireApiKey: boolean)
               agent_name: result.agent_name,
               report_type: result.report_type,
               created_at: result.created_at,
+              // The UI link that opens THIS report, built by the backend under
+              // FRONTEND_URL; null when it has none. Link the report with this
+              // rather than a hand-built URL or the Trinity home page.
+              web_url: result.web_url ?? null,
               // Echoed so an agent can tell an addressed deliverable from an
               // operator-only one without re-reading it. A role is echoed as
               // the role — the person it resolved to is never returned to an
