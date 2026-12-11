@@ -6,17 +6,37 @@
       <!-- relative: anchor for the type-to-filter pill + query-empty overlay
            (ent#261) — this column does NOT scroll (panes scroll internally),
            so absolutely-positioned chrome here never scrolls away. -->
-      <div class="relative flex flex-col flex-1 overflow-hidden">
-        <!-- trinity-enterprise#1355: the example agents, kept off the first screen, on request -->
-        <div v-if="networkStore.hiddenExamples.length" class="absolute right-3 bottom-3 z-20" data-testid="dashboard-examples-hidden">
+      <!-- `--pane-end-room` (set while the getting-started card floats over
+           the views): the room List and Timeline leave at the end of their
+           scroll on a phone, so their last rows can be brought out from under it. -->
+      <div class="relative flex flex-col flex-1 overflow-hidden" :style="endRoomStyle" data-testid="dashboard-column">
+        <!-- trinity-enterprise#1355: the example agents, kept off the first screen, on request.
+             On the Grid from 768 px up the legend (bottom-right, 44 px tall
+             with its offset) lay over it, so there it sits above the legend
+             and clear of a help button (80 px). On a phone the legend has a
+             row of its own higher up; the button keeps the corner, bounded so
+             it wraps before it reaches the assistant's button (bottom-left). -->
+        <div
+          v-if="networkStore.hiddenExamples.length"
+          class="absolute right-3 bottom-3 z-20 max-md:max-w-[calc(100%-6rem)]"
+          :class="{ 'md:bottom-[5.5rem]': viewMode === 'grid' }"
+          data-testid="dashboard-examples-hidden"
+        >
           <BaseButton variant="secondary" size="sm" @click="showExamples">Show the example agents Trinity came with</BaseButton>
         </div>
         <!-- Getting started, where there is no assistant to hold it (ent#238).
              Floating in the corner, out of the page flow: the entitlement
-             answer lands a round-trip after paint, and here it moves nothing. -->
+             answer lands a round-trip after paint, and here it moves nothing.
+             z-40: above the Grid's own controls (z 30), which lay over its
+             toggle and its last row on a phone. On the Grid from 768 px up
+             the zoom buttons are in this corner, so it sits just above them
+             (112 px), and is never taller than the room that leaves; List and
+             Timeline have no zoom buttons and keep it where it was. -->
         <div
           v-if="assistantStore.corner === 'help' && onboardingStore.visible"
-          class="absolute left-3 bottom-3 z-20 w-60 max-h-[60vh] overflow-y-auto shadow-lg rounded-lg"
+          class="absolute left-3 bottom-3 z-40 w-60 max-h-[60vh] overflow-y-auto shadow-lg rounded-lg"
+          :class="{ 'md:bottom-28 md:max-h-[min(60vh,calc(100%-8rem))]': viewMode === 'grid' }"
+          ref="checklistEl"
           data-testid="dashboard-checklist"
         >
           <BaseCard flush class="py-1 [&>div]:mt-0 [&>div]:border-t-0">
@@ -550,7 +570,7 @@ import { useOnboardingStore } from '@/stores/onboarding'
 import SystemViewEditor from '@/components/SystemViewEditor.vue'
 import FirstRunOverlay from '@/components/onboarding/FirstRunOverlay.vue'
 import axios from 'axios'
-import { ref, onMounted, onUnmounted, computed, watch, nextTick } from 'vue'
+import { ref, onMounted, onUnmounted, onBeforeUnmount, computed, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useNetworkStore } from '@/stores/network'
 import { useFirstRunStore } from '@/stores/firstRun'
@@ -559,7 +579,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useSystemViewsStore } from '@/stores/systemViews'
 import { storeToRefs } from 'pinia'
 import FleetGrid from '@/components/FleetGrid.vue'
-import { isOrgTag } from '@/utils/gridOrg'
+import { isOrgTag, PHONE_GREETING_BOTTOM } from '@/utils/gridOrg'
 import { VIEW_MODES, nextViewMode } from '@/utils/viewModes'
 import AgentListPanel from '@/components/AgentListPanel.vue'
 import CreateAgentModal from '@/components/CreateAgentModal.vue'
@@ -597,6 +617,39 @@ watch(
 onUnmounted(() => networkStore.setHiddenExamples([]))
 // The checklist fetches its own steps once mounted; it is mounted only once there are some to show.
 watch(() => assistantStore.corner, (c) => { if (c === 'help') onboardingStore.fetchChecklist() }, { immediate: true })
+// On a phone the Grid keeps its legend on a row just above the app's corner
+// button, where the assistant's first-visit greeting would be: on the Grid the
+// greeting sits above that row. Keyed on the view, not on the Grid having
+// drawn, so the greeting does not move when the agents arrive. From 768 px up
+// the greeting is by the top bar and ignores this.
+watch(() => networkStore.viewMode, (mode) => {
+  assistantStore.peekLift = mode === 'grid' ? PHONE_GREETING_BOTTOM : 0
+}, { immediate: true })
+onBeforeUnmount(() => { assistantStore.peekLift = 0 })
+// The getting-started card floats over the bottom-left of every view. List and
+// Timeline scroll under it, so their last rows need room to be scrolled out
+// from under it, collapsed or expanded: its measured height plus its 12 px
+// offset and a gap, as one variable on the column that both views' end
+// spacers read (drawn below 768 px only).
+const CHECKLIST_OFFSET = 12
+const checklistEl = ref(null)
+const endRoom = ref(0)
+let checklistObserver = null
+function measureChecklist() {
+  const el = checklistEl.value
+  endRoom.value = el ? el.offsetHeight + CHECKLIST_OFFSET + 8 : 0
+}
+watch(checklistEl, (el) => {
+  checklistObserver?.disconnect()
+  checklistObserver = null
+  if (el && typeof ResizeObserver === 'function') {
+    checklistObserver = new ResizeObserver(measureChecklist)
+    checklistObserver.observe(el)
+  }
+  measureChecklist()
+}, { flush: 'post' })
+onBeforeUnmount(() => checklistObserver?.disconnect())
+const endRoomStyle = computed(() => (endRoom.value ? { '--pane-end-room': `${endRoom.value}px` } : null))
 const route = useRoute()
 const router = useRouter()
 

@@ -867,6 +867,10 @@
         </button>
       </div>
     </div>
+    <!-- Room at the end of the scroll, as much as the page asks (the Dashboard's
+         getting-started card floats over the bottom-left on a phone: the last
+         rows scroll out from under it). Nothing asked: 0 px. -->
+    <div class="h-[var(--pane-end-room,0px)] md:hidden" aria-hidden="true" data-testid="pane-end-room"></div>
   </div>
 </template>
 

@@ -239,6 +239,12 @@
               class="ml-1.5 flex-shrink-0 self-stretch"
             />
           </div>
+          <!-- Room at the end of the scroll, as much as the page asks (the
+               Dashboard's getting-started card floats over the bottom-left on
+               a phone: the last rows scroll out from under it). Under the row
+               labels; the lanes beside them are as tall as this column.
+               Nothing asked: 0 px. -->
+          <div class="h-[var(--pane-end-room,0px)] md:hidden" aria-hidden="true" data-testid="pane-end-room"></div>
         </div>
 
         <!-- Timeline grid area -->

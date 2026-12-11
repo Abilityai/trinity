@@ -303,6 +303,7 @@ export const useAssistantStore = defineStore('assistant', {
     openingKey: '',      // which line that was, until Trinity has been told the person saw it
     corner: 'undecided', // which button the corner of the app holds: 'assistant', 'help', or not yet known (set by App.vue)
     peek: neverOpened(), // a first visit: the launcher says hello in a few words, until opened or waved away
+    peekLift: 0, // px from the bottom of a phone screen for that hello, where the page keeps a row of its own above the corner button (the Grid's legend; set by the Dashboard). 0: the usual place
     checkedAt: 0,        // when the status was last read
     held: '',            // the message the limit stopped, to ask again after subscribing
     waiting: '',         // what the person wrote before agreeing to the terms; sent once they agree
