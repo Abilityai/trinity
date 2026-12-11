@@ -50,21 +50,21 @@ def test_absent_writes_trinity_system_unchanged(written):
 
 def test_present_is_stored_as_the_system_rows_actor_id(written):
     mod, rows = written
-    assert _log(mod, system_actor_id="schedule:plt_0123abcd")
-    assert (rows[-1]["actor_type"], rows[-1]["actor_id"]) == ("system", "schedule:plt_0123abcd")
+    assert _log(mod, system_actor_id="schedule:wft_0123abcd")
+    assert (rows[-1]["actor_type"], rows[-1]["actor_id"]) == ("system", "schedule:wft_0123abcd")
 
 
 def test_it_never_replaces_a_resolved_user_or_agent(written):
     mod, rows = written
-    _log(mod, actor_agent_name="a-alice", system_actor_id="schedule:plt_1")
+    _log(mod, actor_agent_name="a-alice", system_actor_id="schedule:wft_1")
     assert (rows[-1]["actor_type"], rows[-1]["actor_id"]) == ("agent", "a-alice")
-    _log(mod, actor_user=SimpleNamespace(id=7, email="u@example.com"), system_actor_id="schedule:plt_1")
+    _log(mod, actor_user=SimpleNamespace(id=7, email="u@example.com"), system_actor_id="schedule:wft_1")
     assert (rows[-1]["actor_type"], rows[-1]["actor_id"]) == ("user", "7")
 
 
 @pytest.mark.parametrize("bad", [
-    "trinity-system", "42", "a-alice", "", "schedule:", ":plt_1", "Schedule:plt_1",
-    "schedule:plt 1", "schedule:plt_1;drop", "schedule:" + "x" * 65, "s" * 17 + ":plt_1",
+    "trinity-system", "42", "a-alice", "", "schedule:", ":wft_1", "Schedule:wft_1",
+    "schedule:wft 1", "schedule:wft_1;drop", "schedule:" + "x" * 65, "s" * 17 + ":wft_1",
     "trinity:system", 5,
     # P1r: a prefix that reads as another actor kind is reserved too.
     "user:12", "agent:my-agent", "system:x", "admin:1", "mcp:key", "external:x",
