@@ -66,10 +66,21 @@ const versionId = id("The version id (from get_declared_workflow).");
 const stationKey = id("The station key, as declared.");
 const runId = id("The run id (from list_workflow_runs or start_workflow_run).");
 
+// trinity-enterprise#1553 M5: an approval station (`kind: "approval"`, an
+// `approver`, no agent or playbook) and the top-level `limits` block pass
+// through to the backend unchanged; the backend validates them and its
+// refusals come back by their own code.
 const station = z.object({
   key: z.string().min(1).max(64),
-  agent: z.string().min(1).max(200),
-  playbook: z.string().min(1).max(200).describe("The playbook the station runs, as /name. Gated playbooks are refused at save."),
+  kind: z.enum(["playbook", "approval"]).optional().describe(
+    "`playbook` (the default) runs a playbook; `approval` runs nothing and waits for a person in its approver role."),
+  agent: z.string().min(1).max(200).optional().describe("The station's agent. Required for a playbook station."),
+  playbook: z.string().min(1).max(200).optional().describe(
+    "The playbook the station runs, as /name. Required for a playbook station. Gated playbooks are refused at save."),
+  approver: z.object({ role: z.string().min(1).max(64), agent: z.string().min(1).max(200) }).passthrough().optional()
+    .describe("Approval station only: the role whose people decide, resolved on that one agent (`approver` or `primary`)."),
+  irreversible: z.boolean().optional().describe(
+    "Playbook station only: its work cannot be undone; it must name an approval station in its own `after`."),
   after: z.array(z.string().min(1).max(64)).max(32).optional().describe("Station keys this one waits for."),
   when: z.record(z.string(), z.unknown()).optional().describe("One field = value condition; false skips the station."),
   check: z.string().min(1).max(200).optional().describe("A check playbook whose recorded verdict must say pass."),
@@ -80,6 +91,9 @@ const definition = {
   name: z.string().min(1).max(200),
   stations: z.array(station).min(1).max(50),
   stop_owner: z.string().max(320).optional().describe("A person's email who may also start, pause and cancel."),
+  limits: z.record(z.string(), z.unknown()).optional().describe(
+    "Optional, at the first declaration: `open_runs`, `waiting_approvals`, `starts: {count, per: hour|day}`. " +
+    "A later save never changes the limits (refused `limits_change_by_save` when they differ); use set_workflow_limits."),
 };
 
 function parseError(e: unknown): { status?: number; code?: string; message: string; detailIsString: boolean } {
