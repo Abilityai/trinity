@@ -592,6 +592,7 @@ Approving an access request inserts the email into `agent_sharing` so all future
 | `/login` with no arg | Telegram reply with usage instructions |
 | `/login {bad-email}` | Telegram reply: "That doesn't look like an email address." |
 | `/login {email}` over a rate cap (ent#1253) | Reply: "Too many sign-in code requests. Try again in 10 minutes." No code, no email, WARN log |
+| `/login {email}` (or the Slack email step) past the instance-wide email ceiling (ent#1265) | The usual "Sent a 6-digit code" reply; the code is minted but not emailed; WARN log with no address |
 | `/login {6-digit-code}` without pending | Telegram reply: "I don't have a pending login for you." |
 | `/login {wrong-code}` | Telegram reply: "❌ Invalid or expired code. Try again or request a new one." |
 | `decide` request not found / wrong agent | 404 |

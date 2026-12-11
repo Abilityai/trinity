@@ -175,6 +175,8 @@ services:
       - SMTP_PASSWORD=${SMTP_PASSWORD:-}
       # SendGrid transport (EMAIL_PROVIDER=sendgrid) — read by src/backend/config.py (#771)
       - SENDGRID_API_KEY=${SENDGRID_API_KEY:-}
+      # Instance-wide ceiling on sign-in code emails per minute (trinity-enterprise#1265)
+      - VERIFICATION_EMAIL_MAX_PER_MINUTE=${VERIFICATION_EMAIL_MAX_PER_MINUTE:-60}
       - GITHUB_CLIENT_ID=${GITHUB_CLIENT_ID}
       - GITHUB_CLIENT_SECRET=${GITHUB_CLIENT_SECRET}
       - NOTION_CLIENT_ID=${NOTION_CLIENT_ID}

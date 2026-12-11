@@ -492,6 +492,7 @@ Every key in `.env.example`, with the compose files that forward it. **A key a c
 | `SENDGRID_API_KEY` | dev · prod · hosted | SendGrid API key. |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASSWORD` | dev · prod · hosted | SMTP transport. |
 | `SMTP_FROM` | dev · prod · hosted | From address for verification emails. |
+| `VERIFICATION_EMAIL_MAX_PER_MINUTE` | dev · prod · hosted | Most sign-in code emails the instance sends per minute, across every sign-in path (default 60). Over it, codes are not emailed and a warning is logged. |
 | `EXTRA_CORS_ORIGINS` | dev · prod · hosted | Extra allowed browser origins, comma-separated. |
 
 ### OAuth providers and GitHub
