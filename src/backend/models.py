@@ -1404,6 +1404,9 @@ class SystemPermissions(BaseModel):
     """Permission configuration for system agents."""
     preset: Optional[str] = None  # "full-mesh", "orchestrator-workers", "none"
     explicit: Optional[Dict[str, List[str]]] = None  # {"orchestrator": ["worker1", "worker2"]}
+    # Edges from a member to agents OUTSIDE the manifest, by full agent name:
+    # {"steward": ["ops-agent"]}. Beside a preset or explicit, never instead.
+    external: Optional[Dict[str, List[str]]] = None
 
 
 class SystemViewConfig(BaseModel):
