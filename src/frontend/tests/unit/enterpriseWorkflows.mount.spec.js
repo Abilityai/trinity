@@ -142,7 +142,7 @@ describe('Workflows page shells', () => {
     expect(empty.get('[data-testid="workflow-page-empty"]').text()).toContain('no steps yet')
 
     setActivePinia(createPinia())
-    setReader({ workflow: async (slug) => ({ name: `Release note`, steps: STEPS, pills: { k1: { text: '1 running', tone: 'info' } }, _slug: slug }) })
+    setReader({ workflow: async (slug) => ({ name: `Release note`, steps: STEPS.map((s) => (s.key === 'k1' ? { ...s, open_runs: 1 } : s)), _slug: slug }) })
     const ready = mountView(WorkflowDetail)
     await flushPromises()
     expect(ready.get('[data-testid="workflow-title"]').text()).toBe('Release note')

@@ -1,0 +1,151 @@
+// @vitest-environment jsdom
+/**
+ * trinity-enterprise#1551 — one workflow: the header with Start / Pause /
+ * Resume gated on `may`, a refusal in the server's sentence, and the Flow,
+ * Board and Setup tabs, each in loading, failed, empty and ready. Nothing
+ * rendered is a key, slug, id or code.
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mount, flushPromises, RouterLinkStub } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { reactive } from 'vue'
+
+const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }))
+vi.mock('axios', () => {
+  const inst = {
+    get: (...a) => http.get(...a),
+    post: (...a) => http.post(...a),
+    interceptors: { request: { use: vi.fn() }, response: { use: vi.fn() } },
+    defaults: { headers: { common: {} } },
+  }
+  return { default: { ...inst, create: () => inst } }
+})
+globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} }
+const route = reactive({ params: { slug: 'release-note-x1' } })
+vi.mock('vue-router', async (orig) => ({ ...(await orig()), useRoute: () => route }))
+
+import WorkflowDetail from '../../src/views/enterprise/workflows/WorkflowDetail.vue'
+import { setReader } from '../../src/stores/workflows'
+
+const stubs = { NavBar: true, 'router-link': RouterLinkStub, RouterLink: RouterLinkStub }
+const mountView = () => mount(WorkflowDetail, { global: { stubs } })
+// Things that must never reach the screen: keys, slug, ids, codes.
+const NEVER = /release-note-x1|wf-id-1|run-id-|st_draft|st_approve|st_publish|awaiting_approval|agent_busy|step_failed|not_active/
+
+const STEPS = [
+  { key: 'st_draft', name: 'Draft the note', agent: 'ruby', playbook: 'Draft note', kind: 'ai', kind_label: 'AI',
+    kind_text: 'An agent thinking with AI: results can vary.', after: [], after_names: [], approval: null,
+    irreversible: false, irreversible_text: null, open_runs: 1 },
+  { key: 'st_approve', name: 'Approve', agent: 'corbin', kind: 'person', kind_label: 'Person',
+    kind_text: 'Waits for a person.', after: ['st_draft'], after_names: ['Draft the note'],
+    approval: { text: 'The primary of corbin decides; today that is dana@example.com.', rule_text: 'The person who started a run may not approve it.' },
+    irreversible: false, irreversible_text: null, open_runs: 2 },
+  { key: 'st_publish', name: 'Publish', agent: 'corbin', kind: 'script', kind_label: 'Script',
+    kind_text: 'A fixed script: same result every time.', after: ['st_approve'], after_names: ['Approve'],
+    approval: null, irreversible: true, irreversible_text: 'Cannot be undone.', open_runs: 0 },
+]
+const RUN = (no, state, state_text, extra = {}) => ({
+  id: `run-id-${no}`, run_no: no, label: `Run ${no}`, state, state_text, started_by_email: 'dana@example.com',
+  started_by_text: null, started_at: '2026-12-01T09:00:00Z', seconds_text: '6m 10s', at_step: null, ended_at_step: null, ...extra,
+})
+const OVERVIEW = (may = { start: true, pause: true, resume: false }) => ({
+  id: 'wf-id-1', slug: 'release-note-x1', name: 'Release note', status: 'active', status_text: 'Active',
+  version_no: 3, saved_by_email: 'corbin-owner@example.com', steps: STEPS,
+  summary_text: '3 steps, 2 agents, 1 approval.',
+  tiles: [
+    { key: 'open_runs', label: 'Open runs', value: 3, text: '3 of 5 allowed', detail: '2 more can start before starts queue.' },
+    { key: 'waiting_on_person', label: 'Waiting on a person', value: 2, text: '2', detail: 'Oldest has waited 8m 00s.' },
+    { key: 'completed', label: 'Completed, 7 days', value: 41, text: '41', detail: '3 stopped, 1 rejected.' },
+    { key: 'right_first_time', label: 'Right first time', value: 0.88, text: '88%', detail: 'x' },
+    { key: 'typical_time', label: 'Typical time, start to finish', value: 372, text: '6m 12s', detail: 'y' },
+  ],
+  schedule: { cron: '0 9 * * 1-5' }, schedule_text: 'Weekdays at 09:00 UTC, or by hand, or by an agent.',
+  limits_text: 'At most 5 open runs.', may,
+  recent_runs: [
+    RUN(44, 'running', 'Running', { at_step: { key: 'st_approve', name: 'Approve', step_state_text: 'Waiting for a person to approve' } }),
+    RUN(42, 'completed', 'Completed', { started_by_text: 'Schedule', ended_at_step: { key: 'st_publish', name: 'Publish' } }),
+  ],
+})
+
+beforeEach(() => {
+  setActivePinia(createPinia())
+  http.get.mockReset()
+  http.post.mockReset()
+  route.params = { slug: 'release-note-x1' }
+})
+
+describe('header and Flow tab', () => {
+  it('loading until the read ends; failed shows the server sentence', async () => {
+    let fail
+    setReader({ workflow: () => new Promise((_, rej) => { fail = rej }) })
+    const w = mountView()
+    expect(w.find('[data-testid="workflow-page-loading"]').exists()).toBe(true)
+    fail(new Error('Workflow not found.'))
+    await flushPromises()
+    expect(w.get('[data-testid="load-failed"]').text()).toContain('Workflow not found.')
+    expect(w.find('[data-testid="workflow-actions"]').exists()).toBe(false)
+  })
+
+  it('empty when the workflow has no steps', async () => {
+    setReader({ workflow: async () => ({ ...OVERVIEW(), steps: [], recent_runs: [] }) })
+    const w = mountView()
+    await flushPromises()
+    expect(w.get('[data-testid="workflow-page-empty"]').text()).toContain('no steps yet')
+  })
+
+  it('ready: header, five tiles, diagram with count pills, selected step in words, recent runs to the run page', async () => {
+    setReader({ workflow: async () => OVERVIEW() })
+    const w = mountView()
+    await flushPromises()
+    expect(w.get('[data-testid="workflow-title"]').text()).toBe('Release note')
+    expect(w.get('[data-testid="workflow-status"]').text()).toBe('Active')
+    expect(w.text()).toContain('Version 3')
+    expect(w.get('[data-testid="workflow-schedule"]').text()).toContain('Weekdays at 09:00 UTC')
+    expect(w.get('[data-testid="workflow-tiles"]').findAll('p.text-2xl').map((p) => p.text()))
+      .toEqual(['3 of 5 allowed', '2', '41', '88%', '6m 12s'])
+    const canvas = w.get('[data-testid="workflow-flow-canvas"]').text()
+    expect(canvas).toContain('2 waiting')
+    expect(canvas).toContain('1 running')
+    const sel = w.get('[data-testid="workflow-selected-step"]').text()
+    expect(sel).toContain('Draft the note')
+    expect(sel).toContain('Approve')
+    const recent = w.get('[data-testid="workflow-recent-runs"]')
+    expect(recent.text()).toContain('Run 44')
+    expect(recent.text()).toContain('Schedule')
+    expect(recent.findAllComponents(RouterLinkStub).map((l) => l.props('to')))
+      .toContain('/enterprise/workflows/release-note-x1/runs/44')
+    expect(w.text()).not.toMatch(NEVER)
+  })
+
+  it('Start a run and Pause show with may; none without; Resume only when may.resume', async () => {
+    setReader({ workflow: async () => OVERVIEW({ start: false, pause: false, resume: false }) })
+    const none = mountView()
+    await flushPromises()
+    expect(none.get('[data-testid="workflow-actions"]').findAll('button')).toHaveLength(0)
+
+    setActivePinia(createPinia())
+    setReader({ workflow: async () => OVERVIEW({ start: false, pause: false, resume: true }) })
+    const paused = mountView()
+    await flushPromises()
+    expect(paused.get('[data-testid="workflow-actions"]').findAll('button').map((b) => b.text())).toEqual(['Resume'])
+
+    setActivePinia(createPinia())
+    setReader({ workflow: async () => OVERVIEW() })
+    const live = mountView()
+    await flushPromises()
+    expect(live.get('[data-testid="workflow-actions"]').findAll('button').map((b) => b.text())).toEqual(['Pause', 'Start a run'])
+  })
+
+  it('a refused Start shows the server sentence; an accepted one posts to the module route', async () => {
+    setReader({ workflow: async () => OVERVIEW() })
+    http.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: 'start_limit', message: 'Too many starts in an hour; try again later.' } } } })
+    const w = mountView()
+    await flushPromises()
+    const start = w.get('[data-testid="workflow-actions"]').findAll('button').find((b) => b.text() === 'Start a run')
+    await start.trigger('click')
+    await flushPromises()
+    expect(http.post.mock.calls[0][0]).toBe('/api/enterprise/workflows/wf-id-1/runs')
+    expect(w.get('[data-testid="workflow-refusal"]').text()).toBe('Too many starts in an hour; try again later.')
+    expect(w.text()).not.toContain('start_limit')
+  })
+})
