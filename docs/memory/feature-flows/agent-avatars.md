@@ -1,4 +1,4 @@
-# Feature: Agent Avatars (AVATAR-001, AVATAR-002, AVATAR-003)
+# Feature: Agent Avatars (AVATAR-001, AVATAR-002, AVATAR-003, AVATAR-004)
 
 ## Overview
 AI-generated circular avatars for agents using Gemini image generation, with a reference image system for quick variations, two-button hover UI, and fallback to deterministic gradient initials. Display images are optimized to WebP format (~30-50KB) via Pillow; reference images stay as full-quality PNG for Gemini input.
@@ -9,13 +9,14 @@ As an agent owner, I want to generate a custom avatar for my agent from a text d
 ## Entry Points
 - **UI (Generate/Edit, in place)**: `src/frontend/src/components/AgentHeader.vue` - owner-only hover overlay on the header avatar: two buttons (next emotion + change prompt) when an avatar with an identity prompt exists, else a camera. Moved to Settings by trinity-enterprise#887, restored by trinity-enterprise#955; Settings › General › Identity › Avatar (`agent-settings/GeneralPane.vue`) keeps the same verbs as the full path
 - **UI (Display)**: `src/frontend/src/components/AgentAvatar.vue` - Reusable avatar component (5 sizes)
-- **UI (Modal)**: `src/frontend/src/components/AvatarGenerateModal.vue` - Generation modal with reference preview
+- **UI (Modal)**: `src/frontend/src/components/AvatarGenerateModal.vue` - Generation modal with reference preview, and **Upload image** (AVATAR-004)
 - **API (Generate)**: `POST /api/agents/{agent_name}/avatar/generate`
 - **API (Regenerate)**: `POST /api/agents/{agent_name}/avatar/regenerate`
 - **API (Serve display)**: `GET /api/agents/{agent_name}/avatar`
 - **API (Serve reference)**: `GET /api/agents/{agent_name}/avatar/reference`
 - **API (Identity)**: `GET /api/agents/{agent_name}/avatar/identity`
 - **API (Delete)**: `DELETE /api/agents/{agent_name}/avatar`
+- **API (Upload)**: `PUT /api/agents/{agent_name}/avatar` (multipart, field `file`; AVATAR-004)
 
 ---
 
@@ -631,7 +632,7 @@ On agent creation from a local template with `avatar_prompt` and no bundled imag
 
 **GitHub templates (ent#1173, #4570).** A `github:` template may ship the same `avatar.webp`/`avatar.png` at its repo root. It is fetched at the create's ref (a pinned `@tag` gets the tag's file) during template resolution and installed by `crud._install_bundled_avatar_bytes` after the agent is registered. Unlike the `local:` path, the file does not need an `avatar_prompt`. After a successful install, `crud._stamp_bundled_avatar` records it as a *kept* avatar (`set_avatar_identity`, `is_default_avatar = 0`, #4750), seeded with the template's own `avatar_prompt` (read from the same `template.yaml` the create already parses) or a generic prompt. Without that stamp `avatar_url` stays null and every surface shows initials, because `get_avatar_identity` ignores a row with no prompt. A failed install is never stamped, so the UI falls back to initials instead of a broken image. Pinned by `test_4570_*` and `test_4750_*` in `test_1484_create_agent_characterization.py`; the effect on both flag readers (Generate Default Avatars' selection and the Workspace card) is pinned against a real database by `test_4750_shipped_avatar_is_kept_and_shown_in_the_workspace` in `test_ent79_portal_exposure.py`.
 
-**Replacing a shipped image.** The owner uses Generate for that agent (`POST /api/agents/{name}/avatar/generate`, which writes a new image and `_ref.png`) or Delete (`DELETE /api/agents/{name}/avatar`, after which the next Generate Default Avatars includes the agent). There is no upload route. Regenerate answers 404 for a shipped image, because bundled installs write no `_ref.png`; this predates #4750.
+**Replacing a shipped image.** The owner uses Upload (`PUT /api/agents/{name}/avatar`, AVATAR-004, which stores the re-encoded file as a kept avatar; see Owner Upload below), Generate for that agent (`POST /api/agents/{name}/avatar/generate`, which writes a new image and `_ref.png`) or Delete (`DELETE /api/agents/{name}/avatar`, after which the next Generate Default Avatars includes the agent). Regenerate answers 404 for a shipped image, because bundled installs write no `_ref.png`; this predates #4750.
 
 **Agents created before #4750 are not migrated.** Their shipped image is still stored as `is_default_avatar = 1`, so Generate Default Avatars still replaces it and the Workspace still shows initials. The database cannot tell those rows apart from a generated default whose prompt came from the template, and once defaults have been generated the shipped file is already gone. So no flag is flipped after the fact. Release note: *Template-shipped avatars are now kept: Generate Default Avatars no longer replaces them, and the Workspace shows them. This applies to agents created on this version or later. On existing installs, Generate Default Avatars still replaces the first-run fleet's (`scout`, `sage`, `scribe`) and other template images.*
 
@@ -688,6 +689,50 @@ POST /api/agents/{name}/avatar/generate
   -> Agent now has a custom avatar
   -> Re-running generate-defaults skips this agent
 ```
+
+---
+
+## Owner Upload (AVATAR-004)
+
+### Overview
+An owner sets the agent's face from an image file — a product logo, a photo — instead of a Gemini prompt. It is the only way to show a real logo, and the only way to give an agent a face at all on an install with no image-generation key.
+
+### Entry Points
+- **UI**: **Upload image** in `AvatarGenerateModal.vue`, which both the header overlay and Settings › General › Identity › Avatar (`agent-settings/GeneralPane.vue`, **Change…**) open. A hidden `<input type="file" accept="image/png,image/jpeg,image/webp">`; type and 2 MB are pre-checked client-side so a wrong file is named before it is sent. On success the modal emits `updated` + `close` — the same refresh Generate triggers (`AgentDetail.onAvatarUpdated`).
+- **API**: `PUT /api/agents/{agent_name}/avatar`, multipart form, one part named `file`:
+
+```bash
+curl -X PUT http://localhost:8000/api/agents/my-agent/avatar \
+  -H "Authorization: Bearer $TOKEN" \
+  -F "file=@logo.png"
+```
+
+### Backend (`routers/avatar.py::upload_avatar`)
+```
+PUT /api/agents/{name}/avatar   (OwnedAgentByName + require_person)
+  -> every store path built first through _avatar_path (barrier → uniform 404)
+  -> file.read(AVATAR_UPLOAD_MAX_BYTES + 1)            never more than the cap + 1
+  -> utils.image_optimize.validate_uploaded_avatar(data)
+       > 2 MB                       → 413
+       header unreadable / not PNG, JPEG, WebP → 400
+       width × height > 4096×4096  → 413  (header only — no pixel decode)
+  -> optimize_avatar(data)                              decode failure → 400
+  -> write {name}.webp; remove {name}.png, {name}_ref.png, every emotion variant
+  -> db.set_avatar_identity(name, kept_or_seeded_prompt, now)   is_default_avatar = 0
+  -> {agent_name, identity_prompt, updated_at}
+```
+
+- **Never served verbatim.** The avatar route is unauthenticated, so the upload is decoded and re-encoded to a ≤512px WebP, the rule the bundled-template path follows (#2693). Same caps as that path (2 MB, 4096×4096).
+- **A refusal changes nothing.** Every check and the re-encode run before the store is touched, so a refused upload leaves the previous avatar, its reference and its emotions in place.
+- **Kept, not default.** `set_avatar_identity` clears `is_default_avatar`, so Generate Default Avatars skips the agent.
+- **Prompt.** The existing identity prompt is kept (it pre-fills the modal for a later Generate); with none, `an AI agent named {name}` is seeded, because `get_avatar_identity` drops a row with an empty prompt and `avatar_url` would stay null (#4570).
+- **Reference and emotions go.** They described the replaced face; leaving `_ref.png` would let **Regenerate** bring the old face back. A later Generate starts a new reference and emotion set as usual.
+- **Who.** Owner or admin (`OwnedAgentByName`, uniform 404), and a person only (`require_person`): an agent-, system- or connector-scoped key cannot publish an image on the agent's public route. A person's own API key works, so scripted uploads are possible.
+- **MCP.** None — `# mcp: none` on the router; the surface is UI and owner REST only.
+
+### Tests
+- `tests/unit/test_avatar_upload.py` — re-encode for PNG/JPEG/WebP, kept stamp, prompt kept/seeded, stale files removed, 413 oversized, 413 gigapixel header before any decode, 400 non-image / GIF / failed decode with the previous avatar intact, barrier 404 with nothing written, route census class `person` and the owner dependency; over HTTP (real router, real `require_person`): a person's multipart upload is stored, agent/system/connector keys get 403 with nothing written, a request without the `file` part is 422.
+- `src/frontend/tests/unit/avatarUpload.mount.spec.js` — mounted modal: the picker, one multipart PUT per accepted type then `updated` + `close`, oversized and wrong-type files named and never sent, a server refusal shown with the modal open.
 
 ---
 

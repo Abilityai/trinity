@@ -122,7 +122,7 @@
 
 *Content & Files:*
 - `image_generation.py` - Image generation REST endpoints (IMG-001)
-- `avatar.py` - Agent avatar generation and serving (AVATAR-001)
+- `avatar.py` - Agent avatar generation, owner upload (`PUT /{name}/avatar`, AVATAR-004) and serving (AVATAR-001)
 - `docs.py` - Documentation endpoints
 
 *System:*
