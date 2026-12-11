@@ -803,7 +803,9 @@ export const useAssistantStore = defineStore('assistant', {
         this.keep()
         return
       }
-      const design = seen?.status === 'done' ? validBuild(seen.card) : null
+      const made = seen?.status === 'done' ? validBuild(seen.card) : null
+      // ent#1616: keep the job id, so the prepared design keeps its Discard however it got here.
+      const design = made && jobId ? { ...made, job_id: jobId } : made
       let line
       if (design) {
         entry.card = design

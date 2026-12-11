@@ -400,14 +400,15 @@
                   Create them here as soon as they're ready
                 </label>
                 <!-- ent#1616: one made earlier can be let go while it is made; the build it holds is freed -->
-                <button
+                <BaseButton
                   v-if="c.card.action === 'job' && c.card.job_id"
-                  type="button"
-                  class="text-[12.5px] font-medium underline text-gray-600 dark:text-gray-300"
-                  :disabled="c.discarding"
+                  variant="secondary"
+                  size="sm"
+                  :loading="c.discarding"
+                  loading-label="Discarding…"
                   data-testid="assistant-discard"
                   @click="store.discardDesign(m.id, c.id)"
-                >Discard</button>
+                >Discard</BaseButton>
               </div>
               <!-- A credential: a masked field whose value goes to this instance, never to the assistant -->
               <AssistantCredentialField v-else-if="c.card.action === 'credential'" :message-id="m.id" :entry="c" :route="route" />

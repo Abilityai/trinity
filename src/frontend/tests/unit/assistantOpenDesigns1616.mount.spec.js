@@ -145,3 +145,33 @@ describe('a design in the making discarded somewhere else (ent#1616 W2)', () => 
     expect(told).toHaveLength(0)
   })
 })
+
+describe('a design in the making that is finished while the panel follows it (ent#1616 review)', () => {
+  let wrapper
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] })
+    setActivePinia(createPinia())
+    localStorage.clear()
+    calls.length = 0
+    open = [MAKING]
+    nudge = null
+    jobRead = { job_id: JOB, status: 'done', steps_done: 3, steps: 3, card: PREPARED.card }
+  })
+  afterEach(() => { wrapper?.unmount(); vi.useRealTimers() })
+
+  it('reaches done and then shows Build and Discard, and Discard lets it go', async () => {
+    wrapper = mount(AssistantWidget, { attachTo: document.body })
+    await wrapper.get('[data-testid="assistant-launcher"]').trigger('click')
+    await flushPromises()
+    expect(designCards(wrapper)).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(5000)
+    await flushPromises()
+    const card = designCards(wrapper)[0]
+    expect(card.text()).toContain('Build')
+    const discard = card.find('[data-testid="assistant-discard"]')
+    expect(discard.exists()).toBe(true)
+    await discard.trigger('click')
+    await flushPromises()
+    expect(calls.filter((c) => c.method === 'post' && c.url === `/api/enterprise/assistant/jobs/${JOB}/discard`)).toHaveLength(1)
+  })
+})
