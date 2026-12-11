@@ -14,7 +14,7 @@ import BaseCard from '@/components/base/BaseCard.vue'
 import BaseBadge from '@/components/base/BaseBadge.vue'
 import { useWorkflowsStore, follow } from '@/stores/workflows'
 import { viewState } from '@/utils/loadingState'
-import { KIND_VARIANT, STATUS_VARIANT, kindShort } from './workflowWords'
+import { KIND_VARIANT, STATUS_VARIANT, kindShort, runVariant } from './workflowWords'
 import WorkflowPageState from './WorkflowPageState.vue'
 
 const store = useWorkflowsStore()
@@ -137,7 +137,9 @@ const linkOf = (w) => `/enterprise/workflows/${encodeURIComponent(w.slug)}`
                     <BaseBadge v-if="w.waiting_on_person" variant="urgent">{{ w.waiting_on_person }} waiting</BaseBadge>
                   </td>
                   <td class="py-2 pr-3 text-gray-700 dark:text-gray-300">
-                    <template v-if="w.last_run">{{ w.last_run.label }}<template v-if="w.last_run.at_text">, {{ w.last_run.at_text }}</template></template>
+                    <template v-if="w.last_run">{{ w.last_run.label }}<template v-if="w.last_run.at_text">, {{ w.last_run.at_text }}</template>
+                      <BaseBadge v-if="w.last_run.state_text" size="sm" class="ml-1" :variant="runVariant(w.last_run)" data-testid="workflow-last-run-state">{{ w.last_run.state_text }}</BaseBadge>
+                    </template>
                     <template v-else>No runs yet</template>
                   </td>
                   <td class="py-2 pr-3" :title="w.right_first_time?.text">

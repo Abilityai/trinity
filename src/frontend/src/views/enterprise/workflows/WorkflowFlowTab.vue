@@ -9,7 +9,7 @@ import { computed, ref, watch } from 'vue'
 import BaseCard from '@/components/base/BaseCard.vue'
 import BaseBadge from '@/components/base/BaseBadge.vue'
 import WorkflowFlowDiagram from '@/components/workflows/WorkflowFlowDiagram.vue'
-import { KIND_VARIANT, RUN_VARIANT } from './workflowWords'
+import { KIND_VARIANT, runVariant } from './workflowWords'
 
 const props = defineProps({
   wf: { type: Object, required: true },
@@ -165,7 +165,7 @@ const TONE_INK = {
                   <router-link :to="runLink(r)" class="text-action-primary-700 dark:text-action-primary-300 hover:underline">{{ r.label }}</router-link>
                 </td>
                 <td class="py-2 pr-3">{{ startedBy(r) }}</td>
-                <td class="py-2 pr-3"><BaseBadge :variant="RUN_VARIANT[r.state] || 'neutral'">{{ r.state_text }}</BaseBadge></td>
+                <td class="py-2 pr-3"><BaseBadge :variant="runVariant(r)">{{ r.state_text }}</BaseBadge></td>
                 <td class="py-2 pr-3">{{ atStep(r) }}</td>
                 <td class="py-2 pr-3">{{ r.started_at_text || '' }}</td>
                 <td class="py-2 text-right tabular-nums">{{ r.seconds_text || '' }}</td>

@@ -10,7 +10,7 @@ import BaseCard from '@/components/base/BaseCard.vue'
 import BaseBadge from '@/components/base/BaseBadge.vue'
 import { useWorkflowsStore } from '@/stores/workflows'
 import { viewState } from '@/utils/loadingState'
-import { KIND_VARIANT, RUN_VARIANT } from './workflowWords'
+import { KIND_VARIANT, RUN_VARIANT, runVariant } from './workflowWords'
 import WorkflowPageState from './WorkflowPageState.vue'
 
 const props = defineProps({
@@ -48,6 +48,7 @@ const counts = computed(() => ({
 }))
 
 function badge(r) {
+  if (r.display_state === 'waiting_on_person') return { text: r.state_text, variant: 'urgent' }
   if (r.state === 'running' && r.at_step?.step_state === 'awaiting_approval') return { text: r.at_step.step_state_text, variant: 'urgent' }
   return { text: r.state_text, variant: RUN_VARIANT[r.state] || 'neutral' }
 }
@@ -149,7 +150,7 @@ const runLink = (r) => `/enterprise/workflows/${encodeURIComponent(props.slug)}/
                 <router-link :to="runLink(r)" class="text-action-primary-700 dark:text-action-primary-300 hover:underline">{{ r.label }}</router-link>
               </td>
               <td class="py-2 pr-3">{{ startedBy(r) }}</td>
-              <td class="py-2 pr-3"><BaseBadge :variant="RUN_VARIANT[r.state] || 'neutral'">{{ r.state_text }}</BaseBadge></td>
+              <td class="py-2 pr-3"><BaseBadge :variant="runVariant(r)">{{ r.state_text }}</BaseBadge></td>
               <td class="py-2 pr-3">{{ r.finished_at_text || r.stopped_at_text || '' }}</td>
               <td class="py-2 text-right tabular-nums">{{ r.seconds_text || '' }}</td>
             </tr>

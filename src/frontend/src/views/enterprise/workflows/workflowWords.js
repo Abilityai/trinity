@@ -14,6 +14,13 @@ export const RUN_VARIANT = {
   cancelled: 'neutral',
   rejected: 'neutral',
   refused: 'neutral',
+  // A running run whose only live steps wait for an approval (display state, ent#1639).
+  waiting_on_person: 'urgent',
+}
+
+/** The badge variant of a run: its display state when the read gives one, else its state. */
+export function runVariant(r) {
+  return RUN_VARIANT[r?.display_state || r?.state] || 'neutral'
 }
 
 /** The strip's short form of a kind label: "Script" → "S", "AI" → "AI", "Person" → "P". */

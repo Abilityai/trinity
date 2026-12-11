@@ -19,7 +19,7 @@ import BaseButton from '@/components/base/BaseButton.vue'
 import WorkflowFlowDiagram from '@/components/workflows/WorkflowFlowDiagram.vue'
 import { useWorkflowsStore, follow } from '@/stores/workflows'
 import { viewState } from '@/utils/loadingState'
-import { KIND_VARIANT, RUN_VARIANT } from './workflowWords'
+import { KIND_VARIANT, runVariant } from './workflowWords'
 import WorkflowPageState from './WorkflowPageState.vue'
 
 const route = useRoute()
@@ -60,6 +60,7 @@ const may = computed(() => run.value?.may || {})
 const mayText = computed(() => run.value?.may_text || {})
 const waitsFor = computed(() => run.value?.waits_for || null)
 const stopLine = computed(() => run.value?.stop_line || '')
+const decision = computed(() => run.value?.decision || null)
 const doneCount = computed(() => pageSteps.value.filter((s) => s.state === 'accepted' || s.state === 'skipped').length)
 
 const STATE_VARIANT = {
@@ -156,7 +157,7 @@ function toggleHistory() {
       <div class="flex flex-wrap items-start justify-between gap-3 mb-1">
         <div class="flex flex-wrap items-center gap-2 min-w-0">
           <h1 class="text-2xl font-bold text-gray-900 dark:text-gray-100" data-testid="workflow-run-title">{{ title }}</h1>
-          <BaseBadge v-if="run?.state_text" :variant="RUN_VARIANT[run.state] || 'neutral'" dot data-testid="workflow-run-state">{{ run.state_text }}</BaseBadge>
+          <BaseBadge v-if="run?.state_text" :variant="runVariant(run)" dot data-testid="workflow-run-state">{{ run.state_text }}</BaseBadge>
         </div>
         <BaseButton v-if="may.cancel && !confirmingCancel" variant="secondary" data-testid="run-cancel" @click="confirmingCancel = true">Cancel run</BaseButton>
       </div>
@@ -239,7 +240,7 @@ function toggleHistory() {
                       <td class="py-2 pr-3"><BaseBadge size="sm" dot :variant="STATE_VARIANT[s.state] || 'neutral'">{{ s.state_text }}</BaseBadge></td>
                       <td class="py-2 pr-3 text-right tabular-nums text-gray-700 dark:text-gray-300" :title="s.tries_text">{{ s.tries || '' }}</td>
                       <td class="py-2 pr-3 text-right tabular-nums text-gray-700 dark:text-gray-300">{{ s.seconds_text || '' }}</td>
-                      <td class="py-2 pr-3 text-gray-700 dark:text-gray-300 break-words">{{ s.result_text }}</td>
+                      <td class="py-2 pr-3 text-gray-700 dark:text-gray-300 break-words">{{ s.result_summary || s.result_text }}</td>
                       <td class="py-2 pr-3 text-right tabular-nums text-gray-700 dark:text-gray-300 break-words">{{ s.cost_text }}</td>
                       <td class="py-2 whitespace-nowrap">
                         <router-link v-if="s.execution?.link" :to="s.execution.link" class="text-action-primary-600 dark:text-action-primary-300 hover:underline" data-testid="run-step-work" @click.stop>See the work</router-link>
@@ -295,7 +296,26 @@ function toggleHistory() {
           </div>
 
           <div class="space-y-4 min-w-0">
-            <BaseCard v-if="waitsFor && waitsFor.kind === 'person' && canDecide && !stopLine" class="border border-status-urgent-300 dark:border-status-urgent-700" data-testid="run-waiting-on-you">
+            <BaseCard v-if="decision && !stopLine && decision.may_decide" class="border border-status-urgent-300 dark:border-status-urgent-700" data-testid="run-waiting-on-you">
+              <p class="text-[11px] uppercase tracking-wide text-status-urgent-700 dark:text-status-urgent-400 mb-1">Waiting on you</p>
+              <h2 class="text-lg font-[650] text-gray-900 dark:text-gray-100 mb-2">{{ decision.title }}</h2>
+              <p class="text-sm text-gray-700 dark:text-gray-300" data-testid="run-decision-text">{{ decision.text }}</p>
+              <div class="flex flex-wrap gap-2 mt-3">
+                <BaseButton v-if="may.approve" :loading="acting === 'approve'" data-testid="run-approve" @click="act('approve', { stepKey: waitingKey })">Approve</BaseButton>
+                <BaseButton v-if="may.reject" variant="secondary" :loading="acting === 'reject'" data-testid="run-reject" @click="act('reject', { stepKey: waitingKey })">Reject</BaseButton>
+              </div>
+            </BaseCard>
+            <BaseCard v-else-if="decision && !stopLine" data-testid="run-decision-other">
+              <p class="text-[11px] uppercase tracking-wide text-gray-500 dark:text-gray-400 mb-1">Waiting on a person</p>
+              <h2 class="text-lg font-[650] text-gray-900 dark:text-gray-100 mb-2">{{ decision.title }}</h2>
+              <p class="text-sm text-gray-700 dark:text-gray-300" data-testid="run-decision-text">{{ decision.text }}</p>
+              <p v-if="decision.waits_for_text" class="text-sm text-gray-800 dark:text-gray-200 mt-2" data-testid="run-decision-waits-for">{{ decision.waits_for_text }}</p>
+              <p v-if="decision.why_not_text" class="text-[12.5px] text-gray-600 dark:text-gray-400 mt-1" data-testid="run-approve-text">{{ decision.why_not_text }}</p>
+              <div v-if="may.reject" class="flex flex-wrap gap-2 mt-3">
+                <BaseButton variant="secondary" :loading="acting === 'reject'" data-testid="run-reject" @click="act('reject', { stepKey: waitingKey })">Reject</BaseButton>
+              </div>
+            </BaseCard>
+            <BaseCard v-else-if="waitsFor && waitsFor.kind === 'person' && canDecide && !stopLine" class="border border-status-urgent-300 dark:border-status-urgent-700" data-testid="run-waiting-on-you">
               <p class="text-[11px] uppercase tracking-wide text-status-urgent-700 dark:text-status-urgent-400 mb-1">Waiting on you</p>
               <h2 class="text-lg font-[650] text-gray-900 dark:text-gray-100 mb-2">Approve {{ waitingStep?.name || 'this step' }}?</h2>
               <p class="text-sm text-gray-700 dark:text-gray-300">{{ waitsFor.text }}</p>
