@@ -43,7 +43,11 @@ function apiError(status: number, detail: unknown): ApiError {
 
 const PERMISSIONS = {
   source_agent: "alpha",
-  permitted_agents: [{ name: "bravo", type: "agent", status: "running", permitted: true }],
+  permitted_agents: [
+    { name: "bravo", type: "agent", status: "running", permitted: true, owner_has_access: true },
+    // trinity#4577: a stored edge the agent's owner cannot use — passed through, not dropped.
+    { name: "delta", type: "agent", status: "running", permitted: true, owner_has_access: false },
+  ],
   available_agents: [{ name: "charlie", type: "agent", status: "stopped", permitted: false }],
 };
 
@@ -135,6 +139,15 @@ describe("ent#991 get_agent_capability_grants", () => {
       () => tools.getAgentCapabilityGrants.execute({ agent_name: "alpha" }, {}),
       (err: unknown) => err instanceof ApiError && err.status === 500,
     );
+  });
+
+  it("trinity#4577: the edge read says what owner_has_access: false means and who sees it", () => {
+    const d = makeTools([]).getAgentPermissions.description;
+    assert.match(d, /owner_has_access: false/);
+    assert.match(d, /no effect/);
+    assert.match(d, /A shared folder already mounted from that target stays until the agent restarts\./);
+    assert.match(d, /agent's own key, its owner or an admin/);
+    assert.match(d, /shared viewer gets no such field/);
   });
 
   it("the description claims exactly what the route admits", () => {

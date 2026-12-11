@@ -128,7 +128,7 @@ export async function checkAgentEdge(client, authContext, targetAgentName) {
     if (!callerAgentName) return uniformDenial(targetAgentName); // a key row with no agent name is denied, not promoted
     if (callerAgentName === targetAgentName) return { allowed: true };
     if (await client.isAgentPermitted(callerAgentName, targetAgentName)) return { allowed: true }; // read fails CLOSED ([] on error)
-    return { allowed: false, reason: `Permission denied: Agent '${callerAgentName}' is not permitted to communicate with '${targetAgentName}'. Configure permissions in the Trinity UI.` };
+    return { allowed: false, reason: `Permission denied: Agent '${callerAgentName}' is not permitted to communicate with '${targetAgentName}'. Ask an operator to check this agent's permission to call '${targetAgentName}' and its owner's access to '${targetAgentName}'. A missing agent and one you cannot reach get the same answer.` };
   }
   if (authContext.scope === "user") return { allowed: true };    // the backend decides, by role and per-user grant
   return uniformDenial(targetAgentName);                         // #2323: an allowlist over scope, never a fallthrough

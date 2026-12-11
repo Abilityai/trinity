@@ -39,13 +39,14 @@
         <!-- Agent Checkboxes -->
         <ul class="divide-y divide-gray-200 dark:divide-gray-700 border border-gray-200 dark:border-gray-700 rounded-lg mb-4">
           <li v-for="targetAgent in availableAgents" :key="targetAgent.name" class="px-4 py-3 flex items-center justify-between hover:bg-gray-50 dark:hover:bg-gray-700">
-            <label :for="'perm-' + targetAgent.name" class="flex items-center space-x-3 cursor-pointer flex-1">
+            <label :for="'perm-' + targetAgent.name" :class="['flex items-center space-x-3 flex-1', cannotGrant(targetAgent) ? 'cursor-not-allowed' : 'cursor-pointer']">
               <input
                 :id="'perm-' + targetAgent.name"
                 type="checkbox"
                 v-model="targetAgent.permitted"
                 @change="markDirty"
-                :disabled="permissionsSaving"
+                :disabled="permissionsSaving || cannotGrant(targetAgent)"
+                :aria-describedby="ownerAccessNote(targetAgent) ? 'perm-note-' + targetAgent.name : undefined"
                 class="h-4 w-4 text-action-primary-600 focus:ring-action-primary-500 border-gray-300 dark:border-gray-600 rounded dark:bg-gray-700"
               />
               <div class="flex-1">
@@ -57,6 +58,15 @@
                      slug, shown when a display label hides it — agents stay
                      unambiguous without hovering for the tooltip (§1.3.1 FR-4). -->
                 <span v-if="hasDistinctLabel(agentsStore.agentRefForSlug(targetAgent.name))" class="ml-2 text-xs text-gray-500 dark:text-gray-400">{{ targetAgent.name }}</span>
+                <!-- trinity#4577: the agent's owner cannot open this target, so
+                     the permission has no effect. Words plus the disabled box
+                     carry it, not the colour. -->
+                <p
+                  v-if="ownerAccessNote(targetAgent)"
+                  :id="'perm-note-' + targetAgent.name"
+                  :data-testid="'permission-owner-access-' + targetAgent.name"
+                  class="mt-1 text-[12.5px] leading-5 text-status-warning-700 dark:text-status-warning-400"
+                >{{ ownerAccessNote(targetAgent) }}</p>
               </div>
               <span :class="[
                 'px-2 py-0.5 text-xs font-medium rounded-full',
@@ -150,8 +160,22 @@ const {
   savePermissions,
   allowAllAgents,
   allowNoAgents,
-  markDirty
+  markDirty,
+  cannotGrant,
+  grantedWithoutEffect
 } = useAgentPermissions(agent, agentsStore)
+
+// trinity#4577: why a row has no effect, or null when it works.
+const ownerAccessNote = (targetAgent) => {
+  const name = agentDisplayName(agentsStore.agentRefForSlug(targetAgent.name))
+  if (cannotGrant(targetAgent)) {
+    return `No effect: this agent's owner can't open ${name}. Share ${name} with them first.`
+  }
+  if (grantedWithoutEffect(targetAgent)) {
+    return `Granted, but has no effect: this agent's owner can't open ${name}. Share it with them, or remove this permission. A shared folder already mounted from ${name} stays until this agent restarts.`
+  }
+  return null
+}
 
 // ent#662: the grants list reads the saved edges, so refresh it after a save.
 const peerSkillGrants = ref(null)

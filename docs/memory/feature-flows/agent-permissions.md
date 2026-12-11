@@ -6,6 +6,7 @@
 
 | Date | Changes |
 |------|---------|
+| 2026-12-05 | trinity#4577: an edge is usable only while the source's owner can open the target. PUT/POST refuse a NEW target that does not exist or that the owner cannot open (stored ones are kept on PUT); the read adds `owner_has_access` per row for a caller who may manage the agent; `/reach` applies the owner bound and answers only the agent's own key or a manager; the MCP refusal names both causes. The Permissions tab disables an unusable row with the reason and flags a stored one. |
 | 2026-10-15 | abilityai/trinity-enterprise#662: what an edge EXPOSES — a peer may invoke the callee's declared skills; a library-assigned one (individual or set-propagated) needs a per-skill grant. New section below. |
 | 2026-10-07 | trinity-enterprise#815: `GET /api/agents/{name}/permissions?strict=true` — one tri-state Docker snapshot, 503 when Docker cannot be read (never "200, no peers"); `getPermittedAgents(name, {strict: true})` throws instead of returning `[]`. Caller: the MCP's broad `list_operator_queue`. Without the flag, unchanged. |
 | 2026-02-19 | **BREAKING**: Changed default permissions to restrictive. New agents start with NO permissions (was: bidirectional with same-owner agents). Updated `grant_default_permissions()` to no-op. |
@@ -38,6 +39,7 @@ When an agent is created, it starts with **NO permissions** to communicate with 
 2. **Permitted list**: Agent can only communicate with agents in its permission list
 3. **Explicit grant required**: All permissions must be explicitly granted by owner
 4. **Unidirectional**: Permissions are directional (A->B does not imply B->A)
+5. **Owner bound (trinity#4577)**: an edge A->B has an effect only while A's owner can open B — the rule the backend gate and an agent key's fleet view always applied. `db.owner_can_use_edge(source, target, owner_username=None)` (and `owner_usable_targets` for a batch, a fixed number of queries) is the one answer: itself → yes; no live ownership row for the target → no; otherwise `can_user_access_agent(owner, target)` with the source's recorded owner; any read error → no. Every reader applies it: `/reach`, shared folders, event subscriptions, metric eligibility, the peer-skill warning, the prompt's collaborators line, and the Permissions tab. The row is never deleted. A shared-folder mount already on the source's container is not torn down live: the folder status reports `restart_required` and the next start removes it, so every text about a stored edge with no effect (the tab's flagged row, `get_agent_permissions`) adds that a shared folder already mounted from the target stays until the source restarts.
 
 ## Entry Points
 
@@ -291,6 +293,12 @@ async def set_agent_permissions_logic(
     return {"status": "updated", "permitted_count": len(permitted_agents)}
 ```
 
+**Write validation (trinity#4577).** After the caller check above (unchanged, so a caller who cannot see a target still gets the one uniform text), each target NOT already stored must exist and pass the owner bound: a missing one gets the same `"Agent '<t>' does not exist or is not accessible"`, an existing one the owner cannot open gets `"Agent '<t>' can't be permitted: the owner of '<s>' has no access to it, so the permission would have no effect. Share '<t>' with them first."` (reachable only once the caller can see the target). Targets already stored are kept even if unusable — PUT is a full replacement, and a Save that changes something else must not fail on an edge that lost its effect later. Nothing is written on a 400. **POST** runs caller access → self → existence and the owner bound, and refuses whether or not the edge already exists.
+
+**Read field (trinity#4577).** For a caller who may manage the agent (`can_user_share_agent` + `agent_may_reach(manage=True)`: the owner, an admin, or the agent's own key), every row of the lenient and strict reads carries `owner_has_access: bool` — whether the agent's RECORDED owner can open that row's agent (one batch read, after the row filtering). Anyone else (a shared viewer) gets no such key. `permitted` still means "stored".
+
+**`GET /api/agents/{name}/reach/{target}` (trinity#4577).** Answered only for the agent's own key or a caller who may manage it; anyone else gets the existing 403 before the target is looked at (a shared viewer would otherwise learn what the owner can open). `reachable` is the edge or the spawn record AND the owner bound — for the agent's own key bounded by the KEY's user (what `get_authorized_agent` checks for that key; it differs from the recorded owner only across an ownership transfer whose key was not re-minted), for a manager by the recorded owner.
+
 ### Endpoint: POST /api/agents/{name}/permissions/{target}
 
 **Router**: `src/backend/routers/agent_files.py`
@@ -504,7 +512,7 @@ export async function checkAgentEdge(client, authContext, targetAgentName) {
     if (!callerAgentName) return uniformDenial(targetAgentName); // a key row with no agent name is denied, not promoted
     if (callerAgentName === targetAgentName) return { allowed: true };
     if (await client.isAgentPermitted(callerAgentName, targetAgentName)) return { allowed: true }; // read fails CLOSED ([] on error)
-    return { allowed: false, reason: `Permission denied: Agent '${callerAgentName}' is not permitted to communicate with '${targetAgentName}'. Configure permissions in the Trinity UI.` };
+    return { allowed: false, reason: `Permission denied: Agent '${callerAgentName}' is not permitted to communicate with '${targetAgentName}'. Ask an operator to check this agent's permission to call '${targetAgentName}' and its owner's access to '${targetAgentName}'. A missing agent and one you cannot reach get the same answer.` };
   }
   if (authContext.scope === "user") return { allowed: true };    // the backend decides, by role and per-user grant
   return uniformDenial(targetAgentName);                         // #2323: an allowlist over scope, never a fallthrough
@@ -605,7 +613,7 @@ Events logged to audit service:
 ```
 [list_agents] Agent 'agent-a' filtered: 3/10 agents visible
 [Agent Collaboration] agent-a -> agent-b
-[Access Denied] agent-a -> agent-c: Permission denied: Agent 'agent-a' is not permitted to communicate with 'agent-c'. Configure permissions in the Trinity UI.
+[Access Denied] agent-a -> agent-c: Permission denied: Agent 'agent-a' is not permitted to communicate with 'agent-c'. Ask an operator to check this agent's permission to call 'agent-c' and its owner's access to 'agent-c'. A missing agent and one you cannot reach get the same answer.
 ```
 
 ---
@@ -617,8 +625,11 @@ Events logged to audit service:
 | Agent not found OR inaccessible (dep family, #186) | 404 | "Agent not found" — uniform for non-existent AND inaccessible/unowned |
 | Not owner (modify, inline access-first check) | 403 | "Only the owner can modify agent permissions" |
 | Self-permission | 400 | "Agent cannot be permitted to call itself" |
+| New target missing (PUT / POST, after the caller check) | 400 | "Agent '<t>' does not exist or is not accessible" / "Target agent '<t>' does not exist or is not accessible" — the caller-check text, so no oracle |
+| New target the agent's owner cannot open (trinity#4577) | 400 | "Agent '<t>' can't be permitted: the owner of '<s>' has no access to it, so the permission would have no effect. Share '<t>' with them first." |
+| `/reach` asked by someone other than the agent's own key or a manager | 403 | "You don't have permission to access this agent" |
 | MCP access denied (user-scoped, #186) | 200* | JSON `{error, reason: "Agent '<name>' not found or not accessible"}` — uniform, no owner username |
-| MCP permission denied (agent-scoped) | 200* | JSON with `{error: "Access denied", reason: "…not permitted…"}` |
+| MCP permission denied (agent-scoped) | 200* | JSON with `{error: "Access denied", reason: "…not permitted… Ask an operator to check this agent's permission to call '<t>' and its owner's access to '<t>'. A missing agent and one you cannot reach get the same answer."}` — the same whether `/reach` said no or failed |
 
 *MCP tools return error in response body, not HTTP status
 
@@ -632,7 +643,7 @@ Events logged to audit service:
 ## Security Considerations
 
 1. **Authorization**: Only agent owners (or admins) can modify permissions
-2. **Validation**: All target agents must be accessible to the user setting permissions
+2. **Validation**: All target agents must be accessible to the user setting permissions; a new target must also exist and be one the agent's owner can open (trinity#4577)
 3. **No self-permission**: Agents cannot grant themselves permission to call themselves
 4. **Cascading delete**: When an agent is deleted, all related permissions are removed
 5. **MCP enforcement**: Permissions checked at MCP server, not just UI

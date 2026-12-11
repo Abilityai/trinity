@@ -1312,11 +1312,17 @@ def build_execution_context(ctx: ExecutionContext) -> str:
 
 
 def _resolve_collaborators(agent_name: Optional[str]) -> List[str]:
-    """Look up permitted collaborator names for an agent. Empty list on failure."""
+    """Look up permitted collaborator names for an agent. Empty list on failure.
+
+    Only edges the agent's owner can use (trinity#4577): a collaborator whose
+    calls would be refused is not one the agent can work with."""
     if not agent_name:
         return []
     try:
-        return db.get_permitted_agents(agent_name) or []
+        permitted = db.get_permitted_agents(agent_name) or []
+        usable = db.owner_usable_targets(agent_name, permitted)
+        permitted = [name for name in permitted if name in usable]
+        return permitted
     except Exception as e:
         logger.debug(f"_resolve_collaborators({agent_name}) failed: {e}")
         return []

@@ -268,14 +268,18 @@ async def audit_in_container_refusal(*, caller: str, callee: str, skills: List[s
 
 def peer_sources(agent_name: str) -> set:
     """The agents whose requests can reach `agent_name` as a peer's: an edge
-    to it, or an ENABLED subscription of it to their events that delivery
-    would still honour (the subscriber holds the edge to the source —
-    `event_dispatch_service._subscription_still_permitted`). Never the agent
-    itself or `trinity-system`; a spawner is the caller's to exclude."""
+    to it that its owner can use (the owner can open `agent_name`,
+    trinity#4577), or an ENABLED subscription of it to their events that
+    delivery would still honour (`event_dispatch_service.
+    _subscription_still_permitted`, asked itself so the two cannot drift).
+    Never the agent itself or `trinity-system`; a spawner is the caller's to
+    exclude."""
+    from services.event_dispatch_service import _subscription_still_permitted
     callers = {e["source"] for e in db.get_all_permission_edges() if e["target"] == agent_name}
+    callers = {c for c in callers if db.owner_can_use_edge(c, agent_name)}
     for sub in db.list_event_subscriptions(subscriber_agent=agent_name, enabled_only=True, limit=1000):
         source = getattr(sub, "source_agent", None)
-        if source and db.is_agent_permitted(agent_name, source):
+        if source and _subscription_still_permitted(sub):
             callers.add(source)
     return {c for c in callers if _peer(agent_name, c)}
 
@@ -424,6 +428,8 @@ def drift_report() -> dict:
         caller, target = edge["source"], edge["target"]
         if caller == target or caller == SYSTEM_AGENT_NAME or _spawned(caller, target):
             continue
+        if not db.owner_can_use_edge(caller, target):
+            continue   # trinity#4577: the edge has no effect, so a grant would restore nothing
         assigned = library_assigned(target)
         if not assigned:
             continue
