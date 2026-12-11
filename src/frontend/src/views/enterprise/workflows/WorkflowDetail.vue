@@ -10,7 +10,6 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import NavBar from '@/components/NavBar.vue'
-import BaseCard from '@/components/base/BaseCard.vue'
 import BaseBadge from '@/components/base/BaseBadge.vue'
 import BaseButton from '@/components/base/BaseButton.vue'
 import OverflowTabs from '@/components/OverflowTabs.vue'
@@ -21,6 +20,7 @@ import WorkflowPageState from './WorkflowPageState.vue'
 import WorkflowFlowTab from './WorkflowFlowTab.vue'
 import WorkflowBoardTab from './WorkflowBoardTab.vue'
 import WorkflowSetupTab from './WorkflowSetupTab.vue'
+import WorkflowMeasuresTab from './WorkflowMeasuresTab.vue'
 
 const route = useRoute()
 const store = useWorkflowsStore()
@@ -32,12 +32,14 @@ const TABS = [
   { id: 'setup', label: 'Setup' },
 ]
 const tab = ref('flow')
+const measuresTab = ref(null)
 const slug = computed(() => String(route.params.slug || ''))
 
 function loadTab() {
   if (!slug.value) return
   if (tab.value === 'board' && store.loadBoard) store.loadBoard(slug.value)
   if (tab.value === 'setup' && store.loadSetup) store.loadSetup(slug.value)
+  if (tab.value === 'measures' && measuresTab.value) measuresTab.value.load()
 }
 function reload() {
   if (!slug.value) return
@@ -113,11 +115,7 @@ async function act(verb) {
         <WorkflowFlowTab v-if="tab === 'flow'" :wf="wf" :slug="slug" @board="tab = 'board'" />
         <WorkflowBoardTab v-else-if="tab === 'board'" :wf="wf" :slug="slug" />
         <WorkflowSetupTab v-else-if="tab === 'setup'" :slug="slug" />
-        <BaseCard v-else>
-          <p class="text-sm text-gray-600 dark:text-gray-300" data-testid="workflow-tab-not-built">
-            Measures is not built yet. The Flow tab shows the steps.
-          </p>
-        </BaseCard>
+        <WorkflowMeasuresTab v-else ref="measuresTab" :slug="slug" :wf="wf" />
       </WorkflowPageState>
     </div>
   </div>
