@@ -116,38 +116,24 @@
             <span :title="absolute(p.updated_at)">Updated {{ relative(p.updated_at) }}</span>
           </p>
         </div>
-        <div class="flex flex-wrap items-center gap-2 sm:order-first sm:justify-end" data-testid="project-actions">
-          <BaseButton
-            v-if="lifecycle.primary"
-            :variant="lifecycle.primary.verb === 'stop' ? 'secondary' : 'primary'"
-            :loading="lifecycleBusy"
-            :loading-label="lifecycle.primary.verb === 'stop' ? 'Stopping…' : 'Starting…'"
-            :data-testid="`project-${lifecycle.primary.verb}`"
-            @click="lifecycle.primary.verb === 'stop' ? (stopConfirm = true) : startProject()"
-          >{{ lifecycle.primary.label }}</BaseButton>
-          <BaseButton v-if="lifecycle.markDone" variant="ghost" data-testid="project-mark-done" @click="markDone">Mark done</BaseButton>
-          <BaseSelect
-            v-if="canSetMode"
-            id="project-mode"
-            :model-value="mode"
-            variant="ghost"
-            aria-label="Mode"
-            data-testid="project-mode-select"
-            @update:model-value="setMode"
-          >
-            <option v-if="!PROJECT_MODES.includes(mode)" :value="mode" disabled>Mode: Unknown</option>
-            <option v-for="m in PROJECT_MODES" :key="m" :value="m">Mode: {{ modeLabel(m) }}</option>
-          </BaseSelect>
-          <BaseButton v-if="p.can?.edit && !p.archived_at" variant="ghost" data-testid="project-edit" @click="editOpen = true">Edit</BaseButton>
-          <BaseButton v-if="!guest && p.can?.edit && !p.archived_at && !milestones.length && p.steward?.kind !== 'agent'" variant="ghost" data-testid="project-milestones-start" @click="editMilestone(null)">Add milestones</BaseButton>
-          <BaseButton v-if="!guest" variant="secondary" data-testid="project-members-open" @click="membersOpen = true">Members &amp; access</BaseButton>
-          <BaseButton
-            v-if="p.can?.archive"
-            variant="ghost"
-            :data-testid="p.archived_at ? 'project-restore' : 'project-archive'"
-            @click="p.archived_at ? restore() : (archiveConfirm = true)"
-          >{{ p.archived_at ? 'Restore' : 'Archive' }}</BaseButton>
-        </div>
+        <!-- #5090: one row from `sm` up, with a counted overflow menu for the
+             actions that do not fit, so the name above stays put at every
+             width and for every set of actions (ProjectHeaderActions). -->
+        <ProjectHeaderActions :actions="headerActions" class="sm:order-first" data-testid="project-actions">
+          <template #mode>
+            <BaseSelect
+              id="project-mode"
+              :model-value="mode"
+              variant="ghost"
+              aria-label="Mode"
+              data-testid="project-mode-select"
+              @update:model-value="setMode"
+            >
+              <option v-if="!PROJECT_MODES.includes(mode)" :value="mode" disabled>Mode: Unknown</option>
+              <option v-for="m in PROJECT_MODES" :key="m" :value="m">Mode: {{ modeLabel(m) }}</option>
+            </BaseSelect>
+          </template>
+        </ProjectHeaderActions>
       </header>
 
       <InlineError v-if="actionError" :message="actionError" @dismiss="actionError = ''" />
@@ -411,6 +397,7 @@ import ProjectPlanProposal from './ProjectPlanProposal.vue'
 import ProjectRunsWaiting from './ProjectRunsWaiting.vue'
 import ProjectMilestones from './ProjectMilestones.vue'
 import ProjectMilestoneModal from './ProjectMilestoneModal.vue'
+import ProjectHeaderActions from './ProjectHeaderActions.vue'
 import OverflowTabs from '@/components/OverflowTabs.vue'
 import { useProjectsStore } from '@/stores/projects'
 import { useClientPortalStore } from '@/stores/clientPortal'
@@ -552,4 +539,41 @@ const markDone = () => guarded(() => store.update(props.projectId, { status: 'do
 const setMode = (m) => guarded(() => store.setMode(props.projectId, m))
 const archive = () => guarded(() => store.setArchived(props.projectId, true))
 const restore = () => guarded(() => store.setArchived(props.projectId, false))
+
+// #5090: the header's actions in row order, each with the handler its button
+// always had. Ids name slots, not verbs (Start/Stop, Archive/Restore), so a
+// state flip patches the focused button in place. The lifecycle verb is the
+// view's primary action, so it is `pinned` and never moves to the overflow
+// menu; the Mode select is `keep`, the last to move — only when it does not
+// fit even beside the primary and the trigger, and then the same select sits
+// in the menu.
+const headerActions = computed(() => {
+  const list = []
+  const primary = lifecycle.value.primary
+  if (primary) {
+    const stop = primary.verb === 'stop'
+    list.push({
+      id: 'lifecycle', pinned: true, label: primary.label, variant: stop ? 'secondary' : 'primary',
+      loading: lifecycleBusy.value, loadingLabel: stop ? 'Stopping…' : 'Starting…', testid: `project-${primary.verb}`,
+      run: () => (stop ? (stopConfirm.value = true) : startProject()),
+    })
+  }
+  if (lifecycle.value.markDone) list.push({ id: 'mark-done', label: 'Mark done', variant: 'ghost', testid: 'project-mark-done', run: markDone })
+  if (canSetMode.value) list.push({ id: 'mode', slot: true, keep: true })
+  const editable = p.value.can?.edit && !p.value.archived_at
+  if (editable) list.push({ id: 'edit', label: 'Edit', variant: 'ghost', testid: 'project-edit', run: () => { editOpen.value = true } })
+  if (!guest.value && editable && !milestones.value.length && p.value.steward?.kind !== 'agent') {
+    list.push({ id: 'milestones', label: 'Add milestones', variant: 'ghost', testid: 'project-milestones-start', run: () => editMilestone(null) })
+  }
+  if (!guest.value) list.push({ id: 'members', label: 'Members & access', variant: 'secondary', testid: 'project-members-open', run: () => { membersOpen.value = true } })
+  if (p.value.can?.archive) {
+    const archived = Boolean(p.value.archived_at)
+    list.push({
+      id: 'archive', label: archived ? 'Restore' : 'Archive', variant: 'ghost',
+      testid: archived ? 'project-restore' : 'project-archive',
+      run: () => (archived ? restore() : (archiveConfirm.value = true)),
+    })
+  }
+  return list
+})
 </script>
