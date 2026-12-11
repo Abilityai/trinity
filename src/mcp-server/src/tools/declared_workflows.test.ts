@@ -7,6 +7,7 @@
  */
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { strict as assert } from "node:assert";
+import { z } from "zod";
 
 import { createDeclaredWorkflowTools } from "./declared_workflows.js";
 import { TrinityClient } from "../client.js";
@@ -212,13 +213,36 @@ describe("trinity-enterprise#1549 the platform-run tools say workflow, never pip
   // the agent-owned pipeline tools (#919), which keep their word.
   const AGENT_OWNED = /list_agent_pipelines|get_agent_pipeline_state|agent-owned pipelines?/gi;
 
-  it("no tool name or description says pipeline, except the pointer to the agent-owned tools", () => {
-    const all = Object.values(tools()) as Array<{ name: string; description: string }>;
+  // Every description string in a tool's parameter schema, nested ones included,
+  // read off the JSON Schema the server publishes.
+  const paramDescriptions = (schema: z.ZodType): string[] => {
+    const out: string[] = [];
+    const walk = (n: unknown): void => {
+      if (Array.isArray(n)) return n.forEach(walk);
+      if (n && typeof n === "object") {
+        for (const [k, v] of Object.entries(n)) {
+          if (k === "description" && typeof v === "string") out.push(v);
+          else walk(v);
+        }
+      }
+    };
+    walk(z.toJSONSchema(schema));
+    return out;
+  };
+
+  it("no tool name, description or parameter description says pipeline, except the pointer to the agent-owned tools", () => {
+    const all = Object.values(tools()) as Array<{ name: string; description: string; parameters: z.ZodType }>;
     assert.equal(all.length, 15, "the declared-workflow tools are fifteen");
     for (const t of all) {
       assert.doesNotMatch(t.name, /pipeline/i, `${t.name}: the name says pipeline`);
       assert.doesNotMatch(t.description.replace(AGENT_OWNED, ""), /pipeline/i, `${t.name}: the description says pipeline`);
+      for (const d of paramDescriptions(t.parameters)) {
+        assert.doesNotMatch(d.replace(AGENT_OWNED, ""), /pipeline/i, `${t.name}: a parameter description says pipeline: ${d}`);
+      }
     }
+    // The walk reaches parameter descriptions at all (a schema change that hid
+    // them would otherwise pass vacuously).
+    assert.ok(paramDescriptions(all.find((t) => t.name === "get_workflow_run")!.parameters).length > 0, "no parameter description was read");
   });
 
   it("exactly the tools an agent key is shown end by saying a workflow is not the harness's Workflow tool", () => {
