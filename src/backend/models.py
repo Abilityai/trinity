@@ -8,7 +8,7 @@ import re
 import unicodedata
 
 from pydantic import BaseModel, ConfigDict, Discriminator, EmailStr, Field, PrivateAttr, SecretStr, StrictBool, StrictInt, Tag, field_validator, model_validator
-from typing import Annotated, Any, Dict, List, Literal, Optional, Union
+from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple, Union
 from datetime import datetime
 from enum import Enum
 
@@ -5677,7 +5677,84 @@ def _clean_skill_source_text(v: str) -> str:
     return v
 
 
-class SkillSourceCreate(BaseModel):
+# §21.1.7 per-source credential. The basic-auth username pairs with the token
+# in an `Authorization: basic` header, so it may not contain ':' or whitespace;
+# GitLab deploy-token names (`gitlab+deploy-token-<n>`) fit this set.
+_SOURCE_CREDENTIAL_USERNAME_RE = re.compile(r"^[A-Za-z0-9._@+-]{1,255}$")
+
+
+def _validate_source_credential_token(v: Optional[SecretStr]) -> Optional[SecretStr]:
+    """A per-source token: printable ASCII, no whitespace, 8–512 chars. Never
+    echoed — the 422 handler also drops `input` (`error_handlers.py`)."""
+    if v is None:
+        return None
+    raw = v.get_secret_value().strip()
+    if not 8 <= len(raw) <= 512 or not _PAT_SAFE_RE.match(raw):
+        raise ValueError(
+            "credential_token must be 8 to 512 printable characters with no "
+            "spaces or line breaks. Copy the token again without surrounding "
+            "whitespace."
+        )
+    return SecretStr(raw)
+
+
+def _validate_source_credential_username(v: Optional[str]) -> Optional[str]:
+    if v is None:
+        return None
+    if not _SOURCE_CREDENTIAL_USERNAME_RE.match(v):
+        raise ValueError(
+            "credential_username may hold letters, digits and . _ @ + - only "
+            "(no ':' or spaces), e.g. gitlab+deploy-token-123"
+        )
+    return v
+
+
+class _SkillSourceCredentialFields(BaseModel):
+    """The write-only credential fields shared by the source write bodies.
+
+    `credential_token` is a `SecretStr` so the value stays out of reprs and
+    logs; the router unwraps it exactly once. `credential_username` is
+    optional (default per host: `x-access-token` for GitHub, `oauth2` for
+    GitLab) and is only meaningful with a token: a credential is set as a
+    whole, never patched half-way.
+    """
+    credential_token: Optional[SecretStr] = Field(
+        None,
+        description="Token this source clones with (write-only; never returned)",
+    )
+    credential_username: Optional[str] = Field(
+        None,
+        description="Basic-auth username for the token (default per host); a deploy token needs its generated username",
+    )
+
+    @field_validator("credential_token")
+    @classmethod
+    def _token_ok(cls, v: Optional[SecretStr]) -> Optional[SecretStr]:
+        return _validate_source_credential_token(v)
+
+    @field_validator("credential_username")
+    @classmethod
+    def _username_ok(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_source_credential_username(v)
+
+    @model_validator(mode="after")
+    def _username_needs_token(self):
+        if self.credential_username is not None and self.credential_token is None:
+            raise ValueError(
+                "credential_username needs credential_token: a credential is set as a whole"
+            )
+        if getattr(self, "clear_credential", None) and self.credential_token is not None:
+            raise ValueError("send credential_token or clear_credential, not both")
+        return self
+
+    def source_credential(self) -> Optional[Tuple[str, Optional[str]]]:
+        """`(token, username)` for the db layer, or None when not named."""
+        if self.credential_token is None:
+            return None
+        return self.credential_token.get_secret_value(), self.credential_username
+
+
+class SkillSourceCreate(_SkillSourceCredentialFields):
     """Register a skills repo as a source.
 
     `is_default` is absent by design: the bundled community source is seeded at
@@ -5703,7 +5780,7 @@ class SkillSourceCreate(BaseModel):
         return _clean_skill_source_text(v)
 
 
-class SkillSourceApply(BaseModel):
+class SkillSourceApply(_SkillSourceCredentialFields):
     """Register-or-update a source keyed on its repository URL (trinity-enterprise#692).
 
     Body of `POST /api/skills/sources/apply` — the idempotent form a declared
@@ -5718,6 +5795,8 @@ class SkillSourceApply(BaseModel):
     ref_type: Optional[Literal["branch", "tag"]] = None
     enabled: Optional[bool] = None
     priority: Optional[int] = Field(None, ge=1, le=10000)
+    # §21.1.7: true removes the source's own credential.
+    clear_credential: Optional[bool] = None
 
     @field_validator("name", "ref")
     @classmethod
@@ -5725,7 +5804,7 @@ class SkillSourceApply(BaseModel):
         return v if v is None else _clean_skill_source_text(v)
 
 
-class SkillSourceUpdate(BaseModel):
+class SkillSourceUpdate(_SkillSourceCredentialFields):
     """Patch a source. Every field optional; omitted fields are untouched.
 
     `is_default` is not patchable — promoting a custom source would change its
@@ -5738,6 +5817,9 @@ class SkillSourceUpdate(BaseModel):
     ref_type: Optional[Literal["branch", "tag"]] = None
     enabled: Optional[bool] = None
     priority: Optional[int] = Field(None, ge=1, le=10000)
+    # §21.1.7: true removes the source's own credential (it then clones with
+    # the platform token for its host, else anonymously).
+    clear_credential: Optional[bool] = None
 
 
 class SkillsLibrarySourceStatus(BaseModel):

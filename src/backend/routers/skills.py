@@ -14,7 +14,7 @@ Endpoints:
 
 import asyncio
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
@@ -895,6 +895,7 @@ async def create_skill_source(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=f"Invalid repository URL: {e}")
 
+    cred_kwargs, credential_action = _credential_change(body)
     try:
         source = db.create_skill_source(
             name=body.name,
@@ -905,17 +906,41 @@ async def create_skill_source(
             priority=body.priority,
             is_default=False,
             created_by=str(admin_user.id),
+            **cred_kwargs,
         )
     except DuplicateSkillSource as e:
         raise HTTPException(status_code=409, detail=str(e))
     except DefaultSourceExists as e:  # pragma: no cover — is_default is forced False
         raise HTTPException(status_code=409, detail=str(e))
 
-    await _audit_source(
-        request, admin_user, "skill_source_create", source.id,
-        {"url": url, "ref": body.ref, "ref_type": body.ref_type},
-    )
+    details = {"url": url, "ref": body.ref, "ref_type": body.ref_type}
+    if credential_action:
+        details["credential"] = credential_action
+    await _audit_source(request, admin_user, "skill_source_create", source.id, details)
     return source
+
+
+_CREDENTIAL_BODY_FIELDS = ("credential_token", "credential_username", "clear_credential")
+
+
+def _credential_change(body) -> Tuple[Dict[str, Any], Optional[str]]:
+    """The db-layer `credential=` kwarg a source write body names, and the
+    audit word for it (§21.1.7). Write-only: neither half carries the value —
+    the audit row records `set` / `cleared`, never the token or username."""
+    if getattr(body, "clear_credential", None):
+        return {"credential": None}, "cleared"
+    credential = body.source_credential()
+    if credential is not None:
+        return {"credential": credential}, "set"
+    return {}, None
+
+
+def _source_fields(body) -> Dict[str, Any]:
+    """The non-credential fields a source write body named."""
+    fields = body.model_dump(exclude_unset=True, exclude_none=True)
+    for key in _CREDENTIAL_BODY_FIELDS:
+        fields.pop(key, None)
+    return fields
 
 
 def _validated_source_url(raw: str) -> str:
@@ -954,12 +979,13 @@ async def apply_source(
     """
     reject_agent_principal(admin_user)
     url = _validated_source_url(body.url)
-    fields = body.model_dump(exclude_unset=True, exclude_none=True)
+    fields = _source_fields(body)
     fields.pop("url", None)
+    cred_kwargs, credential_action = _credential_change(body)
 
     try:
         action, source = apply_skill_source(
-            url=url, fields=fields, created_by=str(admin_user.id)
+            url=url, fields=fields, created_by=str(admin_user.id), **cred_kwargs
         )
     except AmbiguousSkillSource as e:
         raise HTTPException(
@@ -971,15 +997,15 @@ async def apply_source(
 
     if action == "created":
         response.status_code = 201
-        await _audit_source(
-            request, admin_user, "skill_source_create", source.id,
-            {"url": url, "ref": source.ref, "ref_type": source.ref_type, "via": "apply"},
-        )
+        details = {"url": url, "ref": source.ref, "ref_type": source.ref_type, "via": "apply"}
+        if credential_action:
+            details["credential"] = credential_action
+        await _audit_source(request, admin_user, "skill_source_create", source.id, details)
     elif action == "updated":
-        await _audit_source(
-            request, admin_user, "skill_source_update", source.id,
-            {"named": sorted(fields.keys()), "via": "apply"},
-        )
+        details = {"named": sorted(fields.keys()), "via": "apply"}
+        if credential_action:
+            details["credential"] = credential_action
+        await _audit_source(request, admin_user, "skill_source_update", source.id, details)
     return {"action": action, "source": source}
 
 
@@ -990,10 +1016,16 @@ async def update_skill_source(
     body: SkillSourceUpdate,
     admin_user: User = Depends(require_admin),
 ):
-    """Patch a source (name, url, ref, ref_type, enabled, priority)."""
+    """Patch a source (name, url, ref, ref_type, enabled, priority, and its
+    write-only credential — §21.1.7).
+
+    A `url` change to another host clears the source's credential unless
+    the same body sets a new one; the audit row says `cleared_host_changed`.
+    """
     reject_agent_principal(admin_user)
 
-    fields = body.model_dump(exclude_unset=True, exclude_none=True)
+    fields = _source_fields(body)
+    cred_kwargs, credential_action = _credential_change(body)
     if "url" in fields:
         try:
             reject_embedded_credentials(fields["url"])
@@ -1004,17 +1036,23 @@ async def update_skill_source(
         except ValueError as e:
             raise HTTPException(status_code=400, detail=f"Invalid repository URL: {e}")
 
+    before = (
+        await asyncio.to_thread(db.get_skill_source, source_id)
+        if "url" in fields and not cred_kwargs else None
+    )
     try:
-        source = db.update_skill_source(source_id, **fields)
+        source = db.update_skill_source(source_id, **fields, **cred_kwargs)
     except DuplicateSkillSource as e:
         raise HTTPException(status_code=409, detail=str(e))
     if source is None:
         raise HTTPException(status_code=404, detail="Skill source not found")
+    if before is not None and before.has_credential and not source.has_credential:
+        credential_action = "cleared_host_changed"
 
-    await _audit_source(
-        request, admin_user, "skill_source_update", source_id,
-        {"changed": sorted(fields.keys())},
-    )
+    details: Dict[str, Any] = {"changed": sorted(fields.keys())}
+    if credential_action:
+        details["credential"] = credential_action
+    await _audit_source(request, admin_user, "skill_source_update", source_id, details)
     return source
 
 

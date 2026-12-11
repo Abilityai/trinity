@@ -11,6 +11,14 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import api from '../api'
 
+// A 422 detail is a list of {loc, msg} (the backend drops the rejected value
+// from it, so a refused token is never echoed); render the messages.
+function detailText (e, fallback) {
+  const detail = e.response?.data?.detail
+  if (Array.isArray(detail)) return detail.map(d => d?.msg).filter(Boolean).join('; ') || fallback
+  return detail || fallback
+}
+
 export const useSkillSourcesStore = defineStore('skillSources', () => {
   // --- state ---
   const sources = ref([])
@@ -60,7 +68,7 @@ export const useSkillSourcesStore = defineStore('skillSources', () => {
       await fetch()
       return true
     } catch (e) {
-      error.value = e.response?.data?.detail || 'Failed to add source'
+      error.value = detailText(e, 'Failed to add source')
       return false
     }
   }
@@ -73,7 +81,7 @@ export const useSkillSourcesStore = defineStore('skillSources', () => {
       await fetch()
       return true
     } catch (e) {
-      error.value = e.response?.data?.detail || 'Failed to update source'
+      error.value = detailText(e, 'Failed to update source')
       return false
     } finally {
       busyId.value = null
@@ -93,6 +101,19 @@ export const useSkillSourcesStore = defineStore('skillSources', () => {
     } finally {
       busyId.value = null
     }
+  }
+
+  // §21.1.7: a source's own clone credential. Write-only — the backend never
+  // returns it (a source carries only `has_credential`), so nothing about the
+  // token is kept in this store; the caller's input is cleared on success.
+  async function setCredential (id, { token, username }) {
+    const body = { credential_token: token }
+    if (username) body.credential_username = username
+    return update(id, body)
+  }
+
+  async function clearCredential (id) {
+    return update(id, { clear_credential: true })
   }
 
   async function sync (id) {
@@ -131,6 +152,6 @@ export const useSkillSourcesStore = defineStore('skillSources', () => {
   return {
     sources, skillCount, shadowedCount, loading, error, busyId,
     resolutionOrder, hasDefault, failing,
-    fetch, create, update, remove, sync, syncAll,
+    fetch, create, update, remove, sync, syncAll, setCredential, clearCredential,
   }
 })

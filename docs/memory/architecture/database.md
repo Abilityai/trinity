@@ -1245,10 +1245,20 @@ CREATE TABLE skill_sources (
     created_by TEXT,                     -- 'seed:ent237' on the bundled seed
     follows_bundled_pin INTEGER NOT NULL DEFAULT 0,  -- trinity-enterprise#529
     followed_from_ref TEXT,              -- latest boot follow: the ref it moved from
-    followed_at TEXT                     -- … and when
+    followed_at TEXT,                    -- … and when
+    credential_encrypted TEXT            -- per-source clone credential, AES-256-GCM envelope (Invariant #12)
 );
 CREATE UNIQUE INDEX idx_skill_sources_url_ref ON skill_sources(url, ref);
 ```
+
+**Per-source credential** (requirements/skills.md §21.1.7; SQLite
+`skill_sources_credential` + Alembic `0128_skill_sources_credential`).
+`credential_encrypted` is NULL (platform token for the host, else anonymous) or an
+envelope over `{token, username, host}`. Write-only: `_row_to_source` maps it to
+`has_credential` only, and `get_source_credential` (read by the sync path alone)
+decrypts it, fail-open to None. `update_source` sets/clears it via `credential=` and
+clears it in the same UPDATE when `url` moves to another host. Rotated by
+`rotate-credential-key.py` (`ENCRYPTED_COLUMNS`).
 
 **Following the bundled pin** (trinity-enterprise#529; SQLite
 `skill_sources_follow_bundled_pin` + Alembic `0107_skill_sources_follow_bundled_pin`).

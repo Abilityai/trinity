@@ -16,9 +16,10 @@ PostgreSQL. This module owns no HTTP concerns and no git/filesystem work —
 cloning and syncing live in ``services/skill_service.py``.
 """
 
+import logging
 import secrets
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import select, insert, update, delete
 from sqlalchemy.exc import IntegrityError
@@ -27,6 +28,16 @@ from .engine import get_engine
 from .tables import skill_sources
 from db_models import SkillSource
 from utils.helpers import utc_now_iso
+from utils.url_validation import skills_library_credential_host
+
+logger = logging.getLogger(__name__)
+
+# A per-source credential as callers hand it in: (token, username or None).
+SourceCredential = Tuple[str, Optional[str]]
+
+# `update_source(credential=...)` default: "not named", distinct from None
+# ("clear it").
+_UNSET: Any = object()
 
 # Custom sources outrank the bundled default purely by these numbers; nothing
 # else encodes the precedence, so the merge in skill_service stays a plain
@@ -96,6 +107,7 @@ class SkillSourcesOperations:
             follows_bundled_pin=bool(row["follows_bundled_pin"]),
             followed_from_ref=row["followed_from_ref"],
             followed_at=_dt(row["followed_at"]),
+            has_credential=bool(row.get("credential_encrypted")),
         )
 
     # =========================================================================
@@ -127,6 +139,38 @@ class SkillSourcesOperations:
             row = conn.execute(stmt).mappings().first()
         return self._row_to_source(row) if row else None
 
+    def get_source_credential(self, source_id: str) -> Optional[Dict[str, str]]:
+        """The source's own credential, decrypted: `{token, username, host}`.
+
+        §21.1.7. Read ONLY by the sync path. None when the source has none, is
+        gone, or the envelope cannot be opened — fail-open to "no per-source
+        credential", which falls back to the platform token for the host, never
+        to a 500 on the sync sweep. The failure is logged without the envelope.
+        """
+        stmt = select(skill_sources.c.credential_encrypted).where(
+            skill_sources.c.id == source_id
+        )
+        with get_engine().connect() as conn:
+            row = conn.execute(stmt).mappings().first()
+        if not row or not row["credential_encrypted"]:
+            return None
+        try:
+            data = self._encryption().decrypt(row["credential_encrypted"])
+        except Exception:  # noqa: BLE001 — wrong key / corrupt envelope
+            logger.warning(
+                "skill source %s: its credential could not be decrypted; "
+                "falling back to the platform token", source_id,
+            )
+            return None
+        token = data.get("token") if isinstance(data, dict) else None
+        if not token:
+            return None
+        return {
+            "token": token,
+            "username": data.get("username") or "",
+            "host": data.get("host") or "",
+        }
+
     def count_sources(self) -> int:
         with get_engine().connect() as conn:
             return len(conn.execute(select(skill_sources.c.id)).fetchall())
@@ -134,6 +178,24 @@ class SkillSourcesOperations:
     # =========================================================================
     # Write
     # =========================================================================
+
+    @staticmethod
+    def _encryption():
+        from services.credential_encryption import get_credential_encryption_service
+
+        return get_credential_encryption_service()
+
+    def _seal_credential(self, credential: SourceCredential, url: str) -> str:
+        """AES-256-GCM envelope (Invariant #12) over the token, the username
+        and the host the credential is bound to. The host travels inside the
+        envelope so the sync path can refuse to send it anywhere else, even if
+        the row's url was changed by a writer that skipped `update_source`."""
+        token, username = credential
+        return self._encryption().encrypt({
+            "token": token,
+            "username": username or "",
+            "host": skills_library_credential_host(url) or "",
+        })
 
     def create_source(
         self,
@@ -145,6 +207,7 @@ class SkillSourcesOperations:
         created_by: Optional[str] = None,
         priority: Optional[int] = None,
         enabled: bool = True,
+        credential: Optional[SourceCredential] = None,
     ) -> SkillSource:
         """Register a source.
 
@@ -172,6 +235,9 @@ class SkillSourcesOperations:
             created_by=created_by,
             created_at=now,
             updated_at=now,
+            credential_encrypted=(
+                self._seal_credential(credential, url) if credential else None
+            ),
         )
         try:
             with get_engine().begin() as conn:
@@ -198,7 +264,9 @@ class SkillSourcesOperations:
     # every piece of sync bookkeeping recorded against the old target.
     _IDENTITY_FIELDS = ("url", "ref", "ref_type")
 
-    def update_source(self, source_id: str, **fields: Any) -> Optional[SkillSource]:
+    def update_source(
+        self, source_id: str, *, credential: Any = _UNSET, **fields: Any
+    ) -> Optional[SkillSource]:
         """Patch a source. Unknown/immutable fields are ignored.
 
         `is_default` is deliberately NOT mutable: promoting a custom source to
@@ -227,6 +295,12 @@ class SkillSourcesOperations:
         Rename, priority and `enabled` leave it alone — a disabled row is simply
         not moved while it is off.
 
+        `credential` (§21.1.7): omitted leaves the source's own credential as
+        it is, `None` clears it, `(token, username)` replaces it. A `url`
+        change that moves the source to ANOTHER HOST clears it in the same
+        UPDATE unless a new credential is given with it, so one host's token is
+        never sent to another host. Same-host repoints keep it.
+
         "Did the target change?" is decided from a read, so the write only lands
         on the target that read saw; if the row was retargeted in between (the
         boot follow is a second writer of `ref`), the change is re-decided
@@ -238,7 +312,7 @@ class SkillSourcesOperations:
             for k, v in fields.items()
             if k in self._MUTABLE_FIELDS and v is not None
         }
-        if not requested:
+        if not requested and credential is _UNSET:
             return self.get_source(source_id)
 
         # Bounded: a retry needs another writer to retarget the row between our
@@ -254,6 +328,17 @@ class SkillSourcesOperations:
                 for k in self._IDENTITY_FIELDS
             ):
                 values.update(_RETARGET_RESET)
+            target_url = values.get("url", current.url)
+            if credential is not _UNSET:
+                values["credential_encrypted"] = (
+                    None if credential is None
+                    else self._seal_credential(credential, target_url)
+                )
+            elif "url" in values and (
+                skills_library_credential_host(values["url"])
+                != skills_library_credential_host(current.url)
+            ):
+                values["credential_encrypted"] = None
             # NAMED, not only changed: putting the tag the row is already on is
             # how an admin holds it there, so it must end following too. The
             # bookkeeping above still resets only on a real change. `apply`

@@ -55,6 +55,31 @@ _ADDR_PART_RE = re.compile(r"[^@\s<>]+")
 RESEND_TEST_DOMAIN = "resend.dev"
 
 
+def gitlab_token_error(key: str) -> Optional[str]:
+    """Why ``key`` cannot be the platform GitLab token, or None.
+
+    Shape only — no network call. GitLab issues several token families
+    (personal ``glpat-``, and project/group access tokens that share that
+    prefix; older installs have unprefixed tokens), so the check refuses only
+    what can never work in an HTTP basic-auth password: blank, whitespace or
+    control characters, or an implausible length. The refusal names the fix.
+    """
+    key = key or ""
+    if not key:
+        return "Enter a GitLab access token (it usually starts with 'glpat-')."
+    if len(key) < 8 or len(key) > 512:
+        return (
+            "That does not look like a GitLab access token (expected 8–512 "
+            "characters, usually starting with 'glpat-')."
+        )
+    if any(ch.isspace() or ord(ch) < 0x21 or ord(ch) > 0x7E for ch in key):
+        return (
+            "A GitLab access token has no spaces or special characters — copy "
+            "it again from GitLab → Edit profile → Access tokens."
+        )
+    return None
+
+
 def resend_key_error(key: str) -> Optional[str]:
     if not key.startswith("re_"):
         return (
