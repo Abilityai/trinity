@@ -309,10 +309,12 @@ where it is not. The Grid's controls leave it (#5126):
   column; each pane ends its scroll content with a spacer of that height
   (`md:hidden`), so the last rows scroll out from under the card, collapsed or
   expanded.
-- **Not arranged:** screens shorter than about 580 px (the greeting covers
-  "Zoom out" and "Fit view" until dismissed), phones narrower than 355 px (the
-  org toolbar reaches the zoom column), landscape phones. "Fit view", Tidy up
-  and Reset centre the board without regard to the controls, as before.
+- **Not arranged:** screens shorter than 560 px at 390 px wide (the greeting
+  covers "Zoom out" and "Fit view" until dismissed; the zoom percentage is
+  clear of it from 590 px), the expanded getting-started card (it covers most
+  of the legend), phones narrower than 355 px (the org toolbar reaches the
+  zoom column), landscape phones. "Fit view", Tidy up and Reset centre the
+  board without regard to the controls, as before.
 
 Specs: `gridPhoneCorner5126.spec.js` (the boxes at both widths),
 `fleetGridPhoneCorner5126.mount.spec.js`, `dashboardCorner5126.mount.spec.js`,
