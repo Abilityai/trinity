@@ -2,6 +2,7 @@
   <div
     class="bg-white dark:bg-gray-800 rounded-xl border transition-all duration-200"
     data-testid="queue-card"
+    :data-item-id="item.id"
     :aria-expanded="isExpanded"
     :class="isExpanded
       ? 'border-blue-300 dark:border-blue-600 shadow-lg ring-1 ring-blue-100 dark:ring-blue-900/50'
