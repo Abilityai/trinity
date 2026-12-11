@@ -121,11 +121,11 @@ payments-py==1.18.0
 a2a-sdk==0.3.26
 mcp==1.30.0
 # Recorded, not fixed: GHSA-5w7q-77mv-v69f (High) is fixed in 5.16.2, but
-# payments-py 1.18.0 requires python-socketio==5.14.3 exactly, so pip cannot
+# payments-py 1.18.0 requires python-socketio==5.16.2 exactly, so pip cannot
 # install a newer one next to it. Nothing in this image imports `socketio` or
 # `engineio` outside those two packages themselves. The fix arrives with
 # payments-py >= 1.19.1, which requires python-socketio>=5.18.1.
-python-socketio==5.14.3
+python-socketio==5.16.2
 jsonschema==4.26.0
 websocket-client==1.9.2
 helicone-helpers==1.2.1
