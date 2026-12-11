@@ -996,6 +996,11 @@ AGENT_CALLABLE_ANY: Dict[str, Tuple[str, str, str]] = {
     "routers/notifications.py::create_notification": (
         "POST /api/notifications", "an agent raises a notification; agent name comes from its key (NOTIF-001)",
         _SIB_FROM_KEY),
+    "routers/notifications.py::resolve_own_notifications": (
+        "POST /api/notifications/resolve",
+        "an agent resolves its OWN notifications; agent name comes from its key and scopes every match, "
+        "a key without an agent name is refused 403 (people use dismiss / acknowledge)",
+        _SIB_FROM_KEY),
     # MCP schedule tools — the agent's own use; autonomy (person-only) bounds cron firing.
     "routers/schedules.py::create_schedule": (
         "POST /api/agents/{name}/schedules", "MCP create_schedule; unattended firing is gated by autonomy",

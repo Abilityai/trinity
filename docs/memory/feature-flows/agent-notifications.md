@@ -9,12 +9,13 @@ Enables agents to send structured notifications to the Trinity platform. Agents 
 - As a **system operator**, I want to query notifications by agent, priority, or type so that I can monitor platform health.
 
 ## Entry Points
-- **MCP Tool**: `send_notification` in `src/mcp-server/src/tools/notifications.ts:40-117`
+- **MCP Tools**: `send_notification` and `resolve_notification` in `src/mcp-server/src/tools/notifications.ts`
 - **UI**: `src/frontend/src/views/Operations.vue:95-106` - "Clear All" button on the Operations page Notifications tab (#1017)
 - **API Endpoints**:
   - `POST /api/notifications` - Create notification (MCP clients)
   - `GET /api/notifications` - List with filters
   - `POST /api/notifications/dismiss-all` - Bulk-dismiss all non-dismissed notifications (#1017)
+  - `POST /api/notifications/resolve` - An agent resolves its own notifications by id or `thread_key` (NOTIF-002)
   - `GET /api/notifications/{id}` - Get single notification
   - `POST /api/notifications/{id}/acknowledge` - Acknowledge
   - `POST /api/notifications/{id}/dismiss` - Dismiss
@@ -452,6 +453,22 @@ Frontend handler (`src/frontend/src/utils/websocket.js:151-154`): routes `notifi
 
 ---
 
+## Notification Threads and Agent Resolve (NOTIF-002, #5056)
+
+Spec: `docs/requirements/AGENT_NOTIFICATIONS.md` → NOTIF-002.
+
+**Supersede on create.** `send_notification(thread_key=...)` → `POST /api/notifications` → `routers/notifications.py::create_notification` validates the key (`_valid_thread_key`, 1-200 chars) → `db.create_notification` (`db/notifications.py`) inserts the row with the key in `metadata._thread_key` and, in the same transaction, `_close_open(statuses=("pending",), thread_key, exclude_id=new)` dismisses the same agent's earlier pending rows with that key, writing `metadata._resolution = {kind: "superseded", reason, superseded_by, by: "agent:<name>", at}` (each UPDATE re-checks the status, so a row a person dismissed meanwhile is not rewritten). The response carries `thread_key` and `superseded_ids`; when any were closed the router writes audit `NOTIFICATION/supersede` and broadcasts `notifications_cleared`.
+
+**Agent resolve.** `resolve_notification(notification_id | thread_key, reason)` → `POST /api/notifications/resolve` → `routers/notifications.py::resolve_own_notifications`: 403 unless `current_user.agent_name` is set (an agent-scoped key); 400 unless exactly one target and a 1-500 char reason; an id that is absent or another agent's is the same 404 → `db.resolve_agent_notifications(agent_name, ...)` closes the agent's own pending + acknowledged matches (`kind: "resolved"`) → audit `NOTIFICATION/resolve` (agent, key, reason, ids) + `notifications_cleared` when anything closed. Route census: `AGENT_CALLABLE_ANY` (agent from the key).
+
+**Read side.** `_row_to_notification` pops `_thread_key` / `_resolution` out of `metadata` into the top-level `thread_key` / `resolution` fields; an agent cannot forge them (create strips reserved names from its metadata). No schema change, so no migration on either track.
+
+The thin `notifications_cleared` trigger from these two paths carries only `{count, agent_name}`.
+
+Tests: `tests/unit/test_notification_threads.py` (DB + routes), `src/mcp-server/src/notifications.test.ts` (tool forwarding and target validation).
+
+---
+
 ## Frontend Layer (#1017 — Clear All)
 
 ### State Management
@@ -683,6 +700,7 @@ sqlite3 ~/trinity-data/trinity.db "DELETE FROM agent_notifications WHERE title L
 
 | Date | Changes |
 |------|---------|
+| 2026-12-07 | **NOTIF-002 threads + agent resolve**: optional `thread_key` on create supersedes the agent's earlier pending notifications with that key; new `POST /api/notifications/resolve` + MCP `resolve_notification` let an agent close its own by id or key, audited. No schema change (reserved `metadata` keys). |
 | 2026-06-11 | **#1017 Dismiss All**: New `POST /api/notifications/dismiss-all` (registered before `/{notification_id}` routes) bulk-dismisses pending + acknowledged notifications scoped to the caller's accessible agents in one SQL UPDATE. DB layer `db/notifications.py:dismiss_all()` with tri-state accessible-set contract; facade `database.py:dismiss_all_notifications`. Audit event `NOTIFICATION/dismiss_all` + WS event `notifications_cleared`. Frontend: `stores/notifications.js:dismissAll()`, `utils/websocket.js` refresh handler, Clear All button + ConfirmDialog on Operations → Notifications tab. Tests: `tests/test_ops_clear_all.py::TestDismissAllNotifications`. |
 | 2026-02-20 | **NOTIF-003 Bug Fix**: Fixed agent attribution - notifications now correctly show agent name instead of API key owner. Root cause: `agent_name` from agent-scoped MCP keys was not being passed to `User` model in `get_current_user()`. Fix: Added `agent_name` field to User model (models.py:62-63), updated `get_current_user()` to extract from mcp_key_info (dependencies.py:147-154), simplified notification router logic (notifications.py:106-109). |
 | 2026-02-20 | Initial implementation (Phase 1: Backend + MCP Tool) |

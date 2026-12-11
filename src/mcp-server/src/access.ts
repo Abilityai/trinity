@@ -454,6 +454,7 @@ export const TOOL_ACCESS_POLICY: Readonly<Record<string, ToolAccessPolicy>> = {
   set_agent_tags: { kind: "enforce", param: "agent_name" },
   // --- notifications.ts ---
   send_notification: { kind: "none", why: "no agent target" },
+  resolve_notification: { kind: "none", why: "no agent target — the backend scopes the match to the calling agent's key" },
   // --- reports.ts ---
   report: { kind: "in-tool", how: ACT_AS + " — self-published; the backend self-gates the path agent (#918)" },
   record_metrics: { kind: "in-tool", how: ACT_AS + " — self-recorded; the backend self-gates the path agent (ent#478)" },
