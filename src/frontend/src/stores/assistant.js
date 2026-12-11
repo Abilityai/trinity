@@ -443,7 +443,8 @@ export const useAssistantStore = defineStore('assistant', {
       const key = typeof nudge?.key === 'string' ? nudge.key : ''
       // Already on screen (a reload, a second sign-in, a re-read): said once, not again (trinity-enterprise#1356).
       if (this.messages.some((m) => m.opener && !m.local && ((key && m.key === key) || m.content === text))) return
-      this.messages = this.messages.filter((m) => !m.local)      // its own line takes the place of the page's hello
+      // Its own line takes the place of the page's hello; a local card message (ent#1616's open designs) stays.
+      this.messages = this.messages.filter((m) => !(m.local && m.opener))
       this.messages.push({ id: newId(), role: 'assistant', content: text, opener: true, ...(key ? { key } : {}) })
       this.opening = text
       this.openingKey = key
@@ -791,10 +792,17 @@ export const useAssistantStore = defineStore('assistant', {
         entry.progress = seen.status === 'queued' ? 'Waiting for a builder'
           : `${seen.doing || 'Working'} (step ${Math.min(seen.steps_done + 1, seen.steps)} of ${seen.steps})`
         entry.fraction = seen.steps ? Math.min(1, (seen.steps_done || 0) / seen.steps) : null
-        if (seen.status === 'done' || seen.status === 'failed') break
+        if (seen.discarded || seen.status === 'done' || seen.status === 'failed') break
       }
       const entry = find()
       if (!entry || entry.state !== 'making' || offOf(this)) return
+      if (seen?.discarded) {
+        // ent#1616: let go elsewhere (another tab, or the assistant). Not a failure, and nothing to tell the assistant.
+        entry.state = 'discarded'
+        entry.reason = 'It was discarded elsewhere. The build it held is free again.'
+        this.keep()
+        return
+      }
       const design = seen?.status === 'done' ? validBuild(seen.card) : null
       let line
       if (design) {

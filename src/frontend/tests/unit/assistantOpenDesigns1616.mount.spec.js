@@ -21,16 +21,20 @@ const PREPARED = {
   card: { action: 'build', design_id: DESIGN, design: { title: 'Review summary', summary: 'Summarises reviews weekly.',
     agents: [{ name: 'velofix-reviews', job: 'Summarise the week\'s reviews.', calls: [], credentials: [] }] } },
 }
+const MAKING = { job_id: JOB, status: 'running', title: 'Review summary', steps_done: 1, steps: 3, holds_build: true }
 const calls = []
 let open
+let nudge
+let jobRead
 
 vi.mock('@/api', () => {
   const respond = (method, url, body) => {
     calls.push({ method, url, body })
     if (url === '/api/enterprise/assistant/status') {
       return { available: true, contacted: true, reachable: true, plan: 'pro', email: 'a@example.com', allowance: null, leads_setup: false,
-        trial_terms: { version: 't0', url: '', accepted: 't0' }, profile_known: true }
+        trial_terms: { version: 't0', url: '', accepted: 't0' }, profile_known: true, ...(nudge ? { nudge } : {}) }
     }
+    if (url === `/api/enterprise/assistant/jobs/${JOB}`) return jobRead
     if (url === '/api/enterprise/assistant/designs/open') return { designs: open }
     if (url === `/api/enterprise/assistant/jobs/${JOB}/discard`) return { job_id: JOB, discarded: true }
     if (url === '/api/agents') return [{ name: 'mine', status: 'running' }]
@@ -62,6 +66,8 @@ describe('a prepared design is found again from any conversation (ent#1616)', ()
     localStorage.clear()
     calls.length = 0
     open = [PREPARED]
+    nudge = null
+    jobRead = null
     wrapper = mount(AssistantWidget, { attachTo: document.body })
     await wrapper.get('[data-testid="assistant-launcher"]').trigger('click')
     await flushPromises()
@@ -101,5 +107,41 @@ describe('a prepared design is found again from any conversation (ent#1616)', ()
     await store.newConversation()
     await flushPromises()
     expect(designCards(wrapper)).toHaveLength(0)
+  })
+
+  it('a status read that brings a new line from the assistant keeps the design card (W1)', async () => {
+    nudge = { text: 'Connect a model in Settings next.', key: 'stage-model' }
+    await useAssistantStore().loadStatus()
+    await flushPromises()
+    expect(wrapper.text()).toContain('Connect a model in Settings next.')
+    expect(designCards(wrapper)).toHaveLength(1)
+  })
+})
+
+describe('a design in the making discarded somewhere else (ent#1616 W2)', () => {
+  let wrapper
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] })
+    setActivePinia(createPinia())
+    localStorage.clear()
+    calls.length = 0
+    open = [MAKING]
+    nudge = null
+    jobRead = { job_id: JOB, status: 'failed', discarded: true, steps_done: 1, steps: 3, reason: 'discarded' }
+  })
+  afterEach(() => { wrapper?.unmount(); vi.useRealTimers() })
+
+  it('ends as discarded, and the assistant is not told it failed', async () => {
+    wrapper = mount(AssistantWidget, { attachTo: document.body })
+    await wrapper.get('[data-testid="assistant-launcher"]').trigger('click')
+    await flushPromises()
+    expect(designCards(wrapper)).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(5000)
+    await flushPromises()
+    const card = designCards(wrapper)[0]
+    expect(card.text()).toContain('Discarded')
+    expect(card.text()).not.toContain('It did not pass the check')
+    const told = calls.filter((c) => c.method === 'post' && JSON.stringify(c.body || '').includes("That didn't work"))
+    expect(told).toHaveLength(0)
   })
 })
