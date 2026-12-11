@@ -314,7 +314,7 @@
                   size="sm"
                   :variant="c.picked === o ? 'primary' : 'secondary'"
                   :aria-pressed="c.picked === o"
-                  :disabled="store.sending || !['open', 'picked'].includes(c.state)"
+                  :disabled="store.sending || !(['open', 'picked'].includes(c.state) || (c.state === 'lost' && c.picked === o))"
                   @click="store.answerChoice(m.id, c.id, o, route)"
                 >{{ o }}</BaseButton>
               </div>
