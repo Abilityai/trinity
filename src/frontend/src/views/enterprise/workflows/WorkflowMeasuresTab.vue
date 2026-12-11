@@ -62,6 +62,8 @@ const aiCost = computed(() => {
 })
 const anyAi = computed(() => steps.value.some((s) => s.kind === 'ai'))
 const aiCostValue = computed(() => {
+  // The server's words for the tile win: "No AI steps" or the money text.
+  if (m.value?.ai_cost?.text) return m.value.ai_cost.text
   if (!anyAi.value) return 'No AI steps'
   return aiCost.value === null ? 'Not recorded' : money(aiCost.value)
 })

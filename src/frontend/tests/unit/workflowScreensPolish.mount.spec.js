@@ -270,6 +270,15 @@ describe('F6 — Measures, typical time by day', () => {
     expect(w.get('[data-testid="tile-cost"]').text()).toContain('No AI steps')
     expect(w.get('[data-testid="tile-cost"]').text()).not.toContain('Not recorded')
   })
+
+  it('shows ai_cost.text over any figure worked out on the page', async () => {
+    const body = BODY(WEEK)
+    setReader({ measures: async () => ({ ...body, ai_cost: { cost: null, text: 'No AI steps' }, steps: [{ key: 'a', name: 'A', kind: 'ai', cost: 1 }] }) })
+    const w = mount(WorkflowMeasuresTab, { props: { slug: 's', wf: { version_no: 2 } } })
+    await flushPromises()
+    expect(w.get('[data-testid="tile-cost"]').text()).toContain('No AI steps')
+    expect(w.get('[data-testid="tile-cost"]').text()).not.toContain('$1.00')
+  })
 })
 
 describe('F7 — the flow diagram fits seven columns', () => {
