@@ -289,6 +289,10 @@
             </div>
 
             <!-- Files Tab Content -->
+            <div v-if="activeTab === 'addons' && isVerifiedAdmin">
+              <AgentAddonPanels :agent-name="agent.name" />
+            </div>
+
             <div v-if="activeTab === 'files'">
               <FilesPanel :agent-name="agent.name" :agent-status="agent.status" />
             </div>
@@ -417,6 +421,8 @@ import { useRoute, useRouter } from 'vue-router'
 import axios from 'axios'
 import { useAgentsStore } from '../stores/agents'
 import { useAuthStore } from '../stores/auth'
+import { useAddonsStore } from '../stores/addons'
+import AgentAddonPanels from '../components/addons/AgentAddonPanels.vue'
 import { useSessionsStore } from '../stores/sessions'  // SESSION_TAB_2026-04 Phase 3
 import { emotionCacheVersion, emotionAvatarUrl as buildEmotionUrl } from '../utils/avatarEmotion'
 import { buildTabs, TAB_ALIASES } from '../utils/agentTabs'
@@ -486,6 +492,11 @@ const route = useRoute()
 const router = useRouter()
 const agentsStore = useAgentsStore()
 const authStore = useAuthStore()
+// ADDON-002 §c: add-on panels on the agent page are an admin surface. The
+// profile must be verified (a forged localStorage role must not fail open).
+const addonsStore = useAddonsStore()
+const isVerifiedAdmin = computed(() => authStore.profileVerified && authStore.user?.role === 'admin')
+watch(isVerifiedAdmin, (admin) => { if (admin) addonsStore.fetchAddons() }, { immediate: true })
 const sessionsStore = useSessionsStore()  // SESSION_TAB_2026-04 Phase 3
 
 // Minimal local state
@@ -1049,6 +1060,7 @@ const visibleTabs = computed(() => buildTabs({
   canShare: agent.value?.can_share,
   a2aVisible: sessionsStore.a2aAvailable,
   gitSync: hasGitSync.value,
+  addonPanels: isVerifiedAdmin.value && addonsStore.agentPanelAddons.length > 0,
 }))
 
 const visibleTabIds = computed(() => visibleTabs.value.map((t) => t.id))

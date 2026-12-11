@@ -13,6 +13,7 @@ export { createSkillSourceTools } from "./skill_sources.js";
 export { createSubscriptionTools } from "./subscriptions.js";
 export { createNeverminedTools } from "./nevermined.js";
 export { createEventTools } from "./events.js";
+export { createAddonTools } from "./addon_tools.js";
 export { createMemoryTools } from "./memory.js";
 export { createLoopTools } from "./loops.js";
 export { createOperatorQueueTools } from "./operator_queue.js";
