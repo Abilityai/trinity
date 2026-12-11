@@ -60,6 +60,17 @@ def _validate_pat_secret(v: SecretStr) -> SecretStr:
     return SecretStr(raw)
 
 
+def github_pat_charset_error(value: str) -> Optional[str]:
+    """``_validate_pat_secret``'s refusal message for ``value``, or None when it
+    passes: for a route that answers a refusal in its own shape (ent#1149).
+    The message is fixed text and never echoes the value."""
+    try:
+        _validate_pat_secret(SecretStr(value))
+    except ValueError as e:
+        return str(e)
+    return None
+
+
 class ForkToOwnRequest(BaseModel):
     """Fork-to-own creation parameters (trinity-enterprise#93).
 

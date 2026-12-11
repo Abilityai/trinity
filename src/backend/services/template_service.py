@@ -21,6 +21,7 @@ import httpx
 import yaml
 from config import DEFAULT_GITHUB_TEMPLATE_REPOS, GITHUB_PAT_CREDENTIAL_ID
 from utils.safe_yaml import HardenedYamlError, load_template_yaml
+from utils.log_masking import masked_text
 from services.credential_charset import (
     CREDENTIAL_DETECTOR_NAME_RE,
     CREDENTIAL_DETECTOR_REF_RE,
@@ -113,6 +114,16 @@ def _fetch_template_yaml_result(
         # Named, so a refused template is distinguishable from a network error
         # in the catalog's own error column.
         return {}, f"{e.code}: {e}"
+    except httpx.RequestError as e:
+        # A request that got no answer is named by class only: httpx's text for
+        # a header it refuses quotes the header whole, so for a stored token
+        # holding a line break it is the token. The detail is logged here once,
+        # on one line, with the token masked (abilityai/trinity-enterprise#1149).
+        logger.warning(
+            "template.yaml request for %s got no answer: %s",
+            _sanitize_for_warning(repo), masked_text(f"{type(e).__name__}: {e}", pat),
+        )
+        return {}, type(e).__name__
     except Exception as e:
         return {}, f"{type(e).__name__}: {e}"
 
