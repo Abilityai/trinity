@@ -221,10 +221,17 @@ describe("trinity-enterprise#1549 the platform-run tools say workflow, never pip
     }
   });
 
-  it("the two tools an agent key can call end by saying a workflow is not the harness's Workflow tool", () => {
-    const all = tools();
-    for (const name of ["list_declared_workflows", "record_workflow_step_output"]) {
-      assert.ok(all[name].description.endsWith(" " + HARNESS), `${name}: the clarifying clause is missing`);
+  it("exactly the tools an agent key is shown end by saying a workflow is not the harness's Workflow tool", () => {
+    // The agent-visible set is read from each tool's own `canAccess`, the
+    // predicate the server lists by, so a tool newly shown to an agent key
+    // must carry the clause too.
+    const all = Object.values(tools()) as Array<{ name: string; description: string; canAccess: (a: unknown) => boolean }>;
+    const agentSees = all.filter((t) => t.canAccess({ scope: "agent", agentName: "alpha" })).map((t) => t.name).sort();
+    // The set itself is pinned by tool-visibility.test.ts; here it only must not be empty.
+    assert.ok(agentSees.length > 0, "no tool is shown to an agent key: the predicate call is wrong");
+    for (const t of all) {
+      assert.equal(t.description.endsWith(" " + HARNESS), agentSees.includes(t.name),
+        `${t.name}: the clarifying clause must be on exactly the tools an agent key is shown`);
     }
   });
 });

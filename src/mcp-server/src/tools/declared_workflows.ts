@@ -54,8 +54,8 @@ const RECORD_WHO_MAY_CALL =
   " WHO MAY CALL: the step's own agent, with its own key, from inside the step's live turn. A person's key is refused by name (`agent_key_only`) before any request is sent; the backend refuses a turn that is not the step's live execution (`turn_not_live`).";
 
 // ent#1549 (D6): an agent is told elsewhere never to reach for the coding
-// harness's `Workflow` tool; the two tools an agent key can call say these are
-// a different thing.
+// harness's `Workflow` tool; every tool an agent key is shown (the four reads
+// and record-output) says these are a different thing.
 const NOT_THE_HARNESS =
   " A Trinity workflow is declared by a person and run by the platform; it is not the coding harness's `Workflow` tool.";
 
@@ -198,7 +198,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
       description:
         "Read one declared workflow: its versions, each version's stations and each station's approval state. " +
         "Refuses (one not-found answer) a workflow that does not exist or is not yours to see." + NEVER_RESENT +
-        READ_WHO_MAY_CALL,
+        READ_WHO_MAY_CALL + NOT_THE_HARNESS,
       parameters: z.object({ workflow_id: workflowId }),
       execute: async (p: { workflow_id: string }, ctx?: Ctx) =>
         run(async () => get(reader(ctx), `${BASE}/${enc(p.workflow_id)}`)),
@@ -208,7 +208,8 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
       canAccess: projectToolAccess,
       description:
         "List a declared workflow's runs, newest first, each with its steps' states and wait reasons. Refuses " +
-        "(one not-found answer) a workflow that does not exist or is not yours to see." + NEVER_RESENT + READ_WHO_MAY_CALL,
+        "(one not-found answer) a workflow that does not exist or is not yours to see." + NEVER_RESENT + READ_WHO_MAY_CALL +
+        NOT_THE_HARNESS,
       parameters: z.object({ workflow_id: workflowId, limit: z.number().int().min(1).max(200).optional() }),
       execute: async (p: { workflow_id: string; limit?: number }, ctx?: Ctx) =>
         run(async () => get(reader(ctx), `${BASE}/${enc(p.workflow_id)}/runs${p.limit ? `?limit=${p.limit}` : ""}`)),
@@ -219,7 +220,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
       description:
         "Read one run: its state, why it stopped (a named reason and station), and each step's state, attempt and " +
         "wait reason. Refuses (one not-found answer) a run that does not exist or is not yours to see." +
-        NEVER_RESENT + READ_WHO_MAY_CALL,
+        NEVER_RESENT + READ_WHO_MAY_CALL + NOT_THE_HARNESS,
       parameters: z.object({ run_id: runId }),
       execute: async (p: { run_id: string }, ctx?: Ctx) =>
         run(async () => get(reader(ctx), `${BASE}/runs/${enc(p.run_id)}`)),
