@@ -24,7 +24,10 @@ import WorkflowDetail from '../../src/views/enterprise/workflows/WorkflowDetail.
 import WorkflowRun from '../../src/views/enterprise/workflows/WorkflowRun.vue'
 import { routes } from '../../src/router'
 import { useEnterpriseStore } from '../../src/stores/enterprise'
-import { setReader, NO_READER_MESSAGE } from '../../src/stores/workflows'
+import { setReader } from '../../src/stores/workflows'
+
+const NO_READER_MESSAGE = "Workflows can't be read right now."
+const fail = async () => { throw new Error(NO_READER_MESSAGE) }
 
 const stubs = { NavBar: true, 'router-link': RouterLinkStub, RouterLink: RouterLinkStub }
 const mountView = (C) => mount(C, { global: { stubs } })
@@ -36,7 +39,7 @@ const STEPS = [
 
 beforeEach(() => {
   setActivePinia(createPinia())
-  setReader(null)
+  setReader({ list: fail, workflow: fail, board: fail, run: fail, setup: fail })
   route.params = {}
 })
 
@@ -74,7 +77,7 @@ describe('Workflows routes', () => {
 })
 
 describe('Workflows page shells', () => {
-  it('list: loading before the load ends, failed in plain words with no reader', async () => {
+  it('list: loading before the load ends, failed in plain words when the read fails', async () => {
     const w = mountView(WorkflowsList)
     expect(w.find('[data-testid="workflow-page-loading"]').exists()).toBe(true)
     await flushPromises()
@@ -124,7 +127,7 @@ describe('Workflows page shells', () => {
     expect(ready.text()).not.toMatch(/release-note-x1|\bk1\b|\bk2\b/)
   })
 
-  it('run: failed with no reader; ready colours the steps by this run', async () => {
+  it('run: failed when the read fails; ready colours the steps by this run', async () => {
     route.params = { slug: 'release-note-x1', runNo: '44' }
     const w = mountView(WorkflowRun)
     await flushPromises()
