@@ -490,8 +490,13 @@ journeys:
     # lets a running step finish unless told to end it now. Module tests prove
     # each act on file SQLite and PostgreSQL; the real path is still this
     # journey's to walk.
+    # Extended by abilityai/trinity-enterprise#1553: an approval step before an
+    # irreversible one, decided by a person seated in the approver role (never
+    # the run's starter), and per-workflow limits under which a start waits in
+    # line or is refused by name. A second strict-xfail skeleton in the harness
+    # names the walk; module tests prove each act on file SQLite and PostgreSQL.
     issue: "abilityai/trinity-enterprise#1550"
-    promise: "I declare the steps of a piece of work across my agents once, each agent's owner approves their step, and every run I start goes step by step on the version it started on, with a record of who did what that I can read; when a step fails, only that run stops and the person named for it can retry, accept or cancel it."
+    promise: "I declare the steps of a piece of work across my agents once, each agent's owner approves their step, and every run I start goes step by step on the version it started on, with a record of who did what that I can read; when a step fails, only that run stops and the person named for it can retry, accept or cancel it; a step that cannot be undone waits for a person in its approver role, never the one who started the run, and the workflow's limits make a start wait in line or refuse it by name."
     actor: user
     lanes: [local]
     tier: live-stack

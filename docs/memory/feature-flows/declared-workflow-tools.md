@@ -93,10 +93,25 @@ The door is picked from an allow-list over the session's key scope (#848,
   `idempotency_key` (the `Idempotency-Key` header); reject sends `reason` only
   when given. A reject ends the run; there is no way back. They stay a
   person's act whatever an agent key may do elsewhere: an approval is a
-  person's word.
+  person's word. Their descriptions name the admin-seat case (an admin answers
+  once the ask was moved there), the reject reason's bound (`reason_invalid`)
+  and `station_agent_changed` (the approver agent changed since it was
+  approved; the run keeps waiting); a starter may reject but not approve a
+  release of an irreversible station.
+- `get_workflow_run` passes the run read through unchanged; its description
+  says a stopped run carries `stop_item` (whether its Inbox item is pending,
+  and while none could be raised the count of tries and the last try).
 - `set_workflow_limits` (trinity-enterprise#1553) sends only the limits named
   (`open_runs`, `waiting_approvals`, `starts: {count, per}` with `per` one of
   `hour`, `day`), never the workflow id, in the body.
+- `declare_workflow` and `save_workflow_version` (trinity-enterprise#1553 M5)
+  take an approval station (`kind: "approval"`, `approver: {role, agent}`,
+  `after`, `when`; no agent or playbook), a playbook station marked
+  `irreversible`, and the top-level `limits` block, and send them unchanged.
+  The tool schema only shapes the call: the backend validates the declaration,
+  and its refusals come back by their own code (`invalid_station`, and for a
+  save whose `limits` differ from the workflow's, `limits_change_by_save`;
+  limits change through `set_workflow_limits`).
 - `start_workflow_run` may answer a start that waits for room: the run's state
   is `queued`, with its `position` and the `limit` holding it. The tool passes
   the backend's answer through unchanged.
@@ -119,7 +134,8 @@ see `docs/memory/architecture/execution.md` → Run-step seams.
 
 - `src/mcp-server/src/tools/declared_workflows.test.ts` — the door by scope for
   every tool, the by-name refusals before any request, the idempotency header,
-  the turn header on record-output, refusal codes passed through.
+  the turn header on record-output, refusal codes passed through, an approval station and a `limits`
+  block through the tools' own schema parse.
 - `src/mcp-server/src/tool-visibility.test.ts`, `src/mcp-server/src/pipelines.test.ts`
   — visibility rows and the agent-owned tools' clarifying line.
 - Run: `cd src/mcp-server && npm test`.

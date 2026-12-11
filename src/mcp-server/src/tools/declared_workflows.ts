@@ -66,10 +66,21 @@ const versionId = id("The version id (from get_declared_workflow).");
 const stationKey = id("The station key, as declared.");
 const runId = id("The run id (from list_workflow_runs or start_workflow_run).");
 
+// trinity-enterprise#1553 M5: an approval station (`kind: "approval"`, an
+// `approver`, no agent or playbook) and the top-level `limits` block pass
+// through to the backend unchanged; the backend validates them and its
+// refusals come back by their own code.
 const station = z.object({
   key: z.string().min(1).max(64),
-  agent: z.string().min(1).max(200),
-  playbook: z.string().min(1).max(200).describe("The playbook the station runs, as /name. Gated playbooks are refused at save."),
+  kind: z.enum(["playbook", "approval"]).optional().describe(
+    "`playbook` (the default) runs a playbook; `approval` runs nothing and waits for a person in its approver role."),
+  agent: z.string().min(1).max(200).optional().describe("The station's agent. Required for a playbook station."),
+  playbook: z.string().min(1).max(200).optional().describe(
+    "The playbook the station runs, as /name. Required for a playbook station. Gated playbooks are refused at save."),
+  approver: z.object({ role: z.string().min(1).max(64), agent: z.string().min(1).max(200) }).passthrough().optional()
+    .describe("Approval station only: the role whose people decide, resolved on that one agent (`approver` or `primary`)."),
+  irreversible: z.boolean().optional().describe(
+    "Playbook station only: its work cannot be undone; it must name an approval station in its own `after`."),
   after: z.array(z.string().min(1).max(64)).max(32).optional().describe("Station keys this one waits for."),
   when: z.record(z.string(), z.unknown()).optional().describe("One field = value condition; false skips the station."),
   check: z.string().min(1).max(200).optional().describe("A check playbook whose recorded verdict must say pass."),
@@ -80,6 +91,9 @@ const definition = {
   name: z.string().min(1).max(200),
   stations: z.array(station).min(1).max(50),
   stop_owner: z.string().max(320).optional().describe("A person's email who may also start, pause and cancel."),
+  limits: z.record(z.string(), z.unknown()).optional().describe(
+    "Optional, at the first declaration: `open_runs`, `waiting_approvals`, `starts: {count, per: hour|day}`. " +
+    "A later save never changes the limits (refused `limits_change_by_save` when they differ); use set_workflow_limits."),
 };
 
 function parseError(e: unknown): { status?: number; code?: string; message: string; detailIsString: boolean } {
@@ -220,7 +234,9 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
       canAccess: projectToolAccess,
       description:
         "Read one run: its state, why it stopped (a named reason and station), and each step's state, attempt and " +
-        "wait reason. Refuses (one not-found answer) a run that does not exist or is not yours to see." +
+        "wait reason. A stopped run carries `stop_item`: whether its Inbox item is pending, and while none could be " +
+        "raised, the count of tries and the last try. Refuses (one not-found answer) a run that does not exist or " +
+        "is not yours to see." +
         NEVER_RESENT + READ_WHO_MAY_CALL + NOT_THE_HARNESS,
       parameters: z.object({ run_id: runId }),
       execute: async (p: { run_id: string }, ctx?: Ctx) =>
@@ -379,8 +395,10 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         "`idempotency_key` to make a retried call safe within the same round (`replayed: true`). Refuses by name: " +
         "a caller not seated (`approver_not_seated`), the person who started the run when the approval releases " +
         "an irreversible station (`approver_is_starter`), a step already decided (`approval_already_decided`, " +
-        "naming the act that stands), a run that is not running (`run_not_running`), and a run you may not see " +
-        "(one not-found answer)." + NEVER_RESENT + PERSON_WHO_MAY_CALL,
+        "naming the act that stands), a run that is not running (`run_not_running`), an approver agent re-created or " +
+        "re-owned since it was approved for the station (`station_agent_changed`; the run keeps waiting), a station " +
+        "that is not an approval station (`station_not_an_approval`), and a run you may not see (one not-found " +
+        "answer)." + NEVER_RESENT + PERSON_WHO_MAY_CALL,
       parameters: z.object({ run_id: runId, station_key: stationKey, idempotency_key: z.string().min(1).max(200).optional() }),
       execute: async (p: { run_id: string; station_key: string; idempotency_key?: string }, ctx?: Ctx) =>
         run(async () => send(person(ctx, "Approving a workflow step"), "POST",
@@ -391,9 +409,11 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
       name: "reject_workflow_step",
       canAccess: humanOnlyToolAccess("person"),
       description:
-        "Reject a run's waiting approval step, as a person seated now in the step's role: the run ends `rejected`, " +
-        "its unreached steps are cancelled, and there is no way back (start a new run). Optional `reason`. Refuses " +
-        "everything approve_workflow_step refuses." + NEVER_RESENT + PERSON_WHO_MAY_CALL,
+        "Reject a run's waiting approval step, as a person seated now in the step's role (or, once the ask was moved " +
+        "to the admin seat, an admin): the run ends `rejected`, its unreached steps are cancelled, and there is no " +
+        "way back (start a new run). Optional `reason`, 1 to 2000 characters (`reason_invalid` otherwise). Refuses " +
+        "everything approve_workflow_step refuses except `approver_is_starter` (a starter may reject), including " +
+        "`station_agent_changed`." + NEVER_RESENT + PERSON_WHO_MAY_CALL,
       parameters: z.object({
         run_id: runId, station_key: stationKey,
         reason: z.string().min(1).max(2000).optional().describe("Why, recorded with the decision."),

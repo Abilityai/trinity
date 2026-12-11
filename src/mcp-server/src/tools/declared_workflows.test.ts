@@ -308,3 +308,65 @@ describe("trinity-enterprise#1553 approval steps, limits and what waits", () => 
     assert.equal(out.code, "approver_not_seated", JSON.stringify(out));
   });
 });
+
+describe("trinity-enterprise#1553 M5 declaring approval stations and limits", () => {
+  const APPROVAL_DEF = {
+    slug: "s", name: "S",
+    stations: [
+      { key: "draft", agent: "alpha", playbook: "/fetch" },
+      { key: "gate", kind: "approval", approver: { role: "approver", agent: "alpha" }, after: ["draft"] },
+      { key: "send", agent: "alpha", playbook: "/publish", irreversible: true, after: ["gate"] },
+    ],
+    limits: { open_runs: 2, waiting_approvals: 1, starts: { count: 5, per: "day" } },
+  };
+  // The MCP layer parses the arguments with the tool's own schema before
+  // execute; each case goes through that parse, as a real call does.
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const t = tools()[name];
+    const parsed = (t.parameters as z.ZodType).safeParse(args);
+    assert.equal(parsed.success, true, JSON.stringify(parsed.error?.issues ?? null));
+    return t.execute(parsed.data, as("user"));
+  };
+
+  it("declare_workflow takes an approval station, an irreversible station and a limits block, and sends them unchanged", async () => {
+    await call("declare_workflow", APPROVAL_DEF);
+    assert.deepEqual(sent.map((s) => `${s.method} ${s.path}`), [`POST ${B}`]);
+    assert.deepEqual(sent[0].body, APPROVAL_DEF);
+  });
+
+  it("save_workflow_version takes the same, without the workflow id in the body", async () => {
+    await call("save_workflow_version", { workflow_id: "p1", ...APPROVAL_DEF });
+    assert.deepEqual(sent.map((s) => `${s.method} ${s.path}`), [`PUT ${B}/p1`]);
+    assert.deepEqual(sent[0].body, APPROVAL_DEF);
+  });
+
+  it("the module's refusal of a save that changes the limits passes through by its code", async () => {
+    answer = { status: 409, body: { detail: { code: "limits_change_by_save", message: "Use the limits route." } } };
+    const out = JSON.parse(await call("save_workflow_version", { workflow_id: "p1", ...APPROVAL_DEF }));
+    assert.deepEqual([out.success, out.code, out.error], [false, "limits_change_by_save", "Use the limits route."]);
+  });
+
+  it("a station the module refuses is sent, not refused by the tool, and the module's code comes back", async () => {
+    answer = { status: 422, body: { detail: { code: "invalid_station", message: "Station gate: no approver." } } };
+    const bad = { ...APPROVAL_DEF, stations: [{ key: "gate", kind: "approval" }] };
+    const out = JSON.parse(await call("declare_workflow", bad));
+    assert.equal(sent.length, 1);
+    assert.deepEqual(sent[0].body, bad);
+    assert.equal(out.code, "invalid_station");
+  });
+});
+
+describe("trinity-enterprise#1553 L10 the decision and run-read descriptions", () => {
+  it("reject_workflow_step names the admin-seat case and the reason bound; both name a changed approver agent", () => {
+    const t = tools();
+    assert.match(t.reject_workflow_step.description, /admin seat/);
+    assert.match(t.reject_workflow_step.description, /`reason_invalid`/);
+    for (const name of ["approve_workflow_step", "reject_workflow_step"]) {
+      assert.match(t[name].description, /`station_agent_changed`/, name);
+    }
+  });
+
+  it("get_workflow_run says a stopped run shows whether its stop item is pending or could not be raised", () => {
+    assert.match(tools().get_workflow_run.description, /`stop_item`/);
+  });
+});
