@@ -299,20 +299,22 @@ export const useWorkflowsStore = defineStore('workflows', {
     /**
      * Start a run / Pause / Resume — the module's own routes, addressed by the
      * workflow id the overview carries (never rendered). Resolves to
-     * `{ ok, message }`; a refusal carries the server's sentence.
+     * `{ ok, message, run }`; a refusal carries the server's sentence. A
+     * start may carry `fields` (ent#1551 round 4: the overview's start_fields).
      */
-    async act(verb) {
+    async act(verb, body = {}) {
       const id = this.workflow.data?.id
       if (!id) return { ok: false, message: 'This workflow is not loaded yet.' }
       const path = { start: 'runs', pause: 'pause', resume: 'resume' }[verb]
       if (!path) return { ok: false, message: 'Unknown action.' }
+      let res
       try {
-        await api.post(`${BASE}/${enc(id)}/${path}`, {})
+        res = await api.post(`${BASE}/${enc(id)}/${path}`, body)
       } catch (e) {
         return { ok: false, message: messageOf(e, 'The platform refused this.') }
       }
       if (this.workflowSlug) await this.loadWorkflow(this.workflowSlug)
-      return { ok: true, message: '' }
+      return { ok: true, message: '', run: res?.data?.run || null }
     },
 
     onWorkflowChanged(data) {
