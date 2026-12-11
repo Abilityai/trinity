@@ -1140,6 +1140,38 @@
   "path": "/api/agents/{agent_name}/git/sync",
   "tier": "owner"
  },
+ "google_chat_webhooks.py::delete_google_chat_webhook": {
+  "method": "DELETE",
+  "path": "/api/agents/{agent_name}/google-chat-webhooks/{webhook_name}",
+  "tier": "owner"
+ },
+ "google_chat_webhooks.py::list_google_chat_webhook_targets": {
+  "method": "GET",
+  "path": "/api/agents/{agent_name}/google-chat-webhooks/targets",
+  "reason": "GCHAT-WEBHOOK: MCP list_channel_groups for google_chat_webhook; names and spaces only, no secret (the list_telegram_groups precedent)",
+  "tier": "accessor"
+ },
+ "google_chat_webhooks.py::list_google_chat_webhooks": {
+  "method": "GET",
+  "path": "/api/agents/{agent_name}/google-chat-webhooks",
+  "reason": "GCHAT-WEBHOOK: owner, shared and admin see the bindings (space and a masked URL, never the key or token), like the Telegram binding read",
+  "tier": "accessor"
+ },
+ "google_chat_webhooks.py::send_google_chat_webhook_message": {
+  "method": "POST",
+  "path": "/api/agents/{agent_name}/google-chat-webhooks/{webhook_name}/messages",
+  "tier": "owner"
+ },
+ "google_chat_webhooks.py::set_google_chat_webhook": {
+  "method": "PUT",
+  "path": "/api/agents/{agent_name}/google-chat-webhooks/{webhook_name}",
+  "tier": "owner"
+ },
+ "google_chat_webhooks.py::test_google_chat_webhook": {
+  "method": "POST",
+  "path": "/api/agents/{agent_name}/google-chat-webhooks/{webhook_name}/test",
+  "tier": "owner"
+ },
  "guardrail_events.py::get_guardrail_events": {
   "method": "GET",
   "path": "/api/agents/{agent_name}/guardrail-events",

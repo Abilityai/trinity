@@ -2165,6 +2165,51 @@ TABLES = {
     """,
 
     # -------------------------------------------------------------------------
+    # Google Chat incoming-webhook bindings (GCHAT-WEBHOOK). The URL is the
+    # credential: envelope-encrypted only (Invariant #12).
+    # -------------------------------------------------------------------------
+    "google_chat_webhooks": """
+        CREATE TABLE IF NOT EXISTS google_chat_webhooks (
+            id TEXT PRIMARY KEY,
+            agent_name TEXT NOT NULL,
+            name TEXT NOT NULL,
+            space TEXT NOT NULL,
+            webhook_url_encrypted TEXT NOT NULL,
+            token_hint TEXT,
+            message_prefix TEXT,
+            notify_min_priority TEXT,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            last_error TEXT,
+            last_posted_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            requires_approval INTEGER NOT NULL DEFAULT 0,
+            approval_notice TEXT,
+            UNIQUE(agent_name, name)
+        )
+    """,
+
+    # GCHAT-APPROVAL — posts held for a person's approval (see db/tables.py).
+    "google_chat_webhook_held_posts": """
+        CREATE TABLE IF NOT EXISTS google_chat_webhook_held_posts (
+            id TEXT PRIMARY KEY,
+            agent_name TEXT NOT NULL,
+            webhook_name TEXT NOT NULL,
+            ask_id TEXT,
+            request_id TEXT NOT NULL UNIQUE,
+            text TEXT NOT NULL,
+            card_json TEXT,
+            thread_key TEXT,
+            status TEXT NOT NULL,
+            detail TEXT,
+            decided_by TEXT,
+            message_name TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+    """,
+
+    # -------------------------------------------------------------------------
     # Platform Audit Log (SEC-001 / Issue #20) — Phase 1
     # -------------------------------------------------------------------------
     # Cross-cutting append-only audit trail for agent lifecycle, auth, MCP,

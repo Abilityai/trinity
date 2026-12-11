@@ -2,7 +2,8 @@
  * Channel Group Tools (Issue #349)
  *
  * MCP tools for agents to discover and send proactive messages to
- * Telegram groups (and future channel types like Slack).
+ * Telegram groups, Slack channels and Google Chat incoming webhooks
+ * (one-way: posts reach the space, replies never come back).
  */
 
 import { z } from "zod";
@@ -10,6 +11,41 @@ import { TrinityClient } from "../client.js";
 import type { McpAuthContext } from "../types.js";
 import { resolveExecutionId } from "./execution_id.js";
 import { INTENT_KEY_TEACHING, intentKeyParams, intentResultFields, type IntentKeyParams } from "./intent_key.js";
+
+// GCHAT-CARDS: mirrors models.GoogleChatCard (the backend validates again and renders it).
+const GOOGLE_CHAT_CARD_ICONS = [
+  "error", "warning", "info", "check_circle", "schedule", "event", "timer", "tag", "list", "smart_toy",
+  "dns", "storage", "cloud", "person", "group", "link", "task_alt", "bar_chart", "notifications", "bolt",
+] as const;
+const SEVERITIES = ["P1", "P2", "P3", "info"] as const;
+const googleChatCardSchema = z.object({
+  kind: z.enum(["alert", "digest", "resolved", "announcement"]).optional(),
+  severity: z.enum(SEVERITIES).optional(),
+  title: z.string().min(1).max(120),
+  agent: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/).optional(),
+  environment: z.string().max(40).optional(),
+  summary: z.string().max(1000).optional(),
+  fields: z.array(z.object({
+    label: z.string().min(1).max(40), value: z.string().min(1).max(200), icon: z.enum(GOOGLE_CHAT_CARD_ICONS).optional(),
+  }).strict()).max(8).optional(),
+  recommendation: z.string().max(300).optional(),
+  actor: z.string().max(120).optional(),
+  metrics: z.array(z.object({
+    label: z.string().min(1).max(40), value: z.string().min(1).max(20),
+    tone: z.enum(["alert", "warn", "ok", "info"]).optional(),
+  }).strict()).max(4).optional(),
+  items: z.array(z.object({
+    title: z.string().min(1).max(160), detail: z.string().max(160).optional(), severity: z.enum(SEVERITIES).optional(),
+  }).strict()).max(10).optional(),
+  links: z.array(z.object({
+    label: z.string().min(1).max(30), url: z.string().max(1000).regex(/^https?:\/\/[^\s<>"']+$/),
+  }).strict()).max(2).optional(),
+  test: z.boolean().optional(),
+  test_note: z.string().max(80).optional(),
+  tone: z.enum(["scheduled", "complete", "incident", "all_clear"]).optional(),
+  signature: z.string().max(60).optional(),
+}).strict();
+type GoogleChatCard = z.infer<typeof googleChatCardSchema>;
 
 /**
  * Create channel tools with the given client
@@ -64,12 +100,14 @@ export function createChannelTools(
     listChannelGroups: {
       name: "list_channel_groups",
       description:
-        "List channel groups (Telegram groups, Slack channels) that this agent is connected to. " +
+        "List channel groups (Telegram groups, Slack channels, Google Chat webhooks) that this agent is connected to. " +
         "Returns group IDs, names, and configuration for each group. " +
-        "Use this to discover which groups you can send proactive messages to.",
+        "Use this to discover which groups you can send proactive messages to. " +
+        "For 'google_chat_webhook', chat_id is the webhook binding name; those spaces are one-way " +
+        "(nobody's reply reaches you).",
       parameters: z.object({
-        channel_type: z.enum(["telegram", "slack"])
-          .describe("Channel type to list groups for: 'telegram' groups or 'slack' channels."),
+        channel_type: z.enum(["telegram", "slack", "google_chat_webhook"])
+          .describe("Channel type to list groups for: 'telegram' groups, 'slack' channels, or 'google_chat_webhook' bindings."),
         agent_name: z.string().optional()
           .describe(
             "Agent name to list groups for. Required for user-scoped API keys. " +
@@ -78,7 +116,7 @@ export function createChannelTools(
       }),
       execute: async (
         params: {
-          channel_type: "telegram" | "slack";
+          channel_type: "telegram" | "slack" | "google_chat_webhook";
           agent_name?: string;
         },
         context?: { session?: McpAuthContext }
@@ -114,6 +152,26 @@ export function createChannelTools(
               channel_type: params.channel_type,
               groups: activeGroups,
               count: activeGroups.length,
+            }, null, 2);
+          }
+
+          if (params.channel_type === "google_chat_webhook") {
+            const result = await apiClient.listGoogleChatWebhookTargets(agentName);
+            const groups = result.webhooks.map(w => ({
+              channel_type: "google_chat_webhook",
+              chat_id: w.name,
+              chat_title: w.space,
+              message_prefix: w.message_prefix,
+              requires_approval: Boolean(w.requires_approval),
+              one_way: true,
+            }));
+
+            return JSON.stringify({
+              success: true,
+              agent_name: agentName,
+              channel_type: params.channel_type,
+              groups,
+              count: groups.length,
             }, null, 2);
           }
 
@@ -157,19 +215,38 @@ export function createChannelTools(
     sendGroupMessage: {
       name: "send_group_message",
       description:
-        "Send a proactive message to a channel group (Telegram group, Slack channel). " +
+        "Send a proactive message to a channel group (Telegram group, Slack channel, Google Chat webhook). " +
         "Use this to broadcast updates, alerts, or information to groups you're connected to. " +
-        "Rate limited to prevent spam: 10 messages/hour/group, 100 messages/hour/agent." +
+        "Rate limited to prevent spam: 10 messages/hour/group, 100 messages/hour/agent. " +
+        "Google Chat webhooks are one-way: thread_ts is the thread key (same key, same thread); " +
+        "when a person must answer, raise the operator-queue item first and pass its id as " +
+        "answer_item_id so the post carries an 'Answer in Trinity' button to that item." +
         INTENT_KEY_TEACHING,
       parameters: z.object({
-        channel_type: z.enum(["telegram", "slack"])
-          .describe("Channel type: 'telegram' group or 'slack' channel."),
+        channel_type: z.enum(["telegram", "slack", "google_chat_webhook"])
+          .describe("Channel type: 'telegram' group, 'slack' channel, or 'google_chat_webhook' binding."),
         chat_id: z.string()
           .describe("The group/channel ID to send the message to. Get this from list_channel_groups."),
         message: z.string().max(4096)
           .describe("Message text to send (max 4096 characters). Telegram supports HTML; Slack supports mrkdwn."),
-        thread_ts: z.string().optional()
-          .describe("Slack only: post in an existing thread (the parent message's ts). Ignored for Telegram."),
+        thread_ts: z.string().max(128).optional()
+          .describe(
+            "Slack: post in an existing thread (the parent message's ts). Google Chat webhook: the thread key " +
+            "(letters, digits, . _ : @ -; reuse it to keep posting in one thread). Ignored for Telegram."
+          ),
+        answer_item_id: z.string().max(200).optional()
+          .describe(
+            "Google Chat webhook only: a PENDING operator-queue item of this agent that needs a person. " +
+            "The post becomes a card with an 'Answer in Trinity' button linking straight to that item."
+          ),
+        run_execution_id: z.string().max(200).optional()
+          .describe("Google Chat webhook only: a run of this agent to link with an 'Open in Trinity' button."),
+        card: googleChatCardSchema.optional()
+          .describe(
+            "Google Chat webhook only: post a styled card instead of bare text (kind alert, digest or resolved). " +
+            "message is then the short notification line, e.g. 'P1 <agent>: <title>'. Buttons (links) must open " +
+            "pages of this Trinity. Set test: true for a test post. Not combined with answer_item_id or run_execution_id."
+          ),
         agent_name: z.string().optional()
           .describe(
             "Agent name to send as. Required for user-scoped API keys. " +
@@ -179,10 +256,13 @@ export function createChannelTools(
       }),
       execute: async (
         params: {
-          channel_type: "telegram" | "slack";
+          channel_type: "telegram" | "slack" | "google_chat_webhook";
           chat_id: string;
           message: string;
           thread_ts?: string;
+          answer_item_id?: string;
+          run_execution_id?: string;
+          card?: GoogleChatCard;
           agent_name?: string;
         } & IntentKeyParams,
         context?: { session?: McpAuthContext }
@@ -234,6 +314,37 @@ export function createChannelTools(
               chat_id: result.chat_id,
               group_title: result.group_title,
               message_id: result.message_id,
+              ...intentResultFields(result as Record<string, unknown>),
+            }, null, 2);
+          }
+
+          if (params.channel_type === "google_chat_webhook") {
+            const result = await apiClient.sendGoogleChatWebhookMessage(
+              agentName,
+              params.chat_id,
+              params.message.trim(),
+              {
+                thread_key: params.thread_ts,
+                answer_item_id: params.answer_item_id,
+                run_execution_id: params.run_execution_id,
+                card: params.card,
+              },
+              intent
+            );
+
+            return JSON.stringify({
+              // A suppressed post (ent#665) is a successful call that sent nothing.
+              // A held post (GCHAT-APPROVAL) is a successful call that waits for a person.
+              success: result.sent || Boolean(result.held) || Boolean(result.suppressed_by),
+              agent_name: agentName,
+              channel_type: params.channel_type,
+              chat_id: params.chat_id,
+              group_title: result.space,
+              thread_ts: result.thread_key,
+              ...(result.held ? {
+                held: true, status: result.status, ask_id: result.ask_id,
+                note: "Held for approval: a person approves it in Trinity before it is posted, exactly once.",
+              } : {}),
               ...intentResultFields(result as Record<string, unknown>),
             }, null, 2);
           }

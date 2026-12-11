@@ -423,6 +423,22 @@ export const useOperatorQueueStore = defineStore('operatorQueue', () => {
     return true
   }
 
+  // GCHAT-WEBHOOK: a deep link (`/operations?item=<id>`, e.g. the "Answer in
+  // Trinity" button in a Google Chat post) opens THAT item. Expanding counts as
+  // the operator's choice, so auto-expand never moves off it (#1927). Answers
+  // where the item is now: 'open' (expanded), 'resolved' (already ended) or
+  // 'missing' (not in the loaded queue). Call after the first load.
+  function focusItem(id) {
+    if (!id) return 'missing'
+    if (openItems.value.some(i => i.id === id)) {
+      expandedItemId.value = id
+      autoExpandArmed.value = false
+      return 'open'
+    }
+    if (resolvedItems.value.some(i => i.id === id)) return 'resolved'
+    return 'missing'
+  }
+
   // Re-arm when the queue drains, whatever drained it (poll, respond, WS, clear).
   watch(() => openItems.value.length, (len) => {
     if (len === 0) autoExpandArmed.value = true
@@ -501,6 +517,7 @@ export const useOperatorQueueStore = defineStore('operatorQueue', () => {
     refresh,
     listLive,
     toggleExpand,
+    focusItem,
     maybeAutoExpand,
     respondToItem,
     acknowledgeItem,

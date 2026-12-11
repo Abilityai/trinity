@@ -1882,6 +1882,57 @@ guardrail_events = Table(
     Index("idx_guardrail_events_received", "received_at"),
 )
 
+# GCHAT-WEBHOOK — per-agent named Google Chat incoming-webhook bindings. The
+# URL is the credential, so it exists only inside the AES-256-GCM envelope in
+# `webhook_url_encrypted` (Invariant #12); `space` and `token_hint` are the
+# non-secret parts shown in the UI.
+google_chat_webhooks = Table(
+    "google_chat_webhooks",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("agent_name", Text, nullable=False),
+    Column("name", Text, nullable=False),
+    Column("space", Text, nullable=False),
+    Column("webhook_url_encrypted", Text, nullable=False),
+    Column("token_hint", Text),
+    Column("message_prefix", Text),
+    Column("notify_min_priority", Text),
+    Column("enabled", Integer, nullable=False, server_default="1"),
+    Column("last_error", Text),
+    Column("last_posted_at", Text),
+    Column("created_at", Text, nullable=False),
+    Column("updated_at", Text, nullable=False),
+    # GCHAT-APPROVAL: every post is held for a person's approval first.
+    Column("requires_approval", Integer, nullable=False, server_default="0"),
+    # GCHAT-APPROVAL: "<agent>/<binding>" that gets the "Approval needed" card.
+    Column("approval_notice", Text),
+    UniqueConstraint("agent_name", "name"),
+)
+
+# GCHAT-APPROVAL — a post to a binding with requires_approval, held until a
+# person approves its operator-queue ask (`ask_id`). `status` moves only
+# forward through compare-and-set writes: pending -> sending -> sent | failed,
+# or pending -> rejected | expired. The exact text and card that will be sent
+# are stored, so what a person approves is what goes out.
+google_chat_webhook_held_posts = Table(
+    "google_chat_webhook_held_posts",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("agent_name", Text, nullable=False),
+    Column("webhook_name", Text, nullable=False),
+    Column("ask_id", Text),
+    Column("request_id", Text, nullable=False, unique=True),
+    Column("text", Text, nullable=False),
+    Column("card_json", Text),
+    Column("thread_key", Text),
+    Column("status", Text, nullable=False),
+    Column("detail", Text),
+    Column("decided_by", Text),
+    Column("message_name", Text),
+    Column("created_at", Text, nullable=False),
+    Column("updated_at", Text, nullable=False),
+)
+
 audit_log = Table(
     "audit_log",
     metadata,

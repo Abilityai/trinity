@@ -1,0 +1,156 @@
+{
+  "cardsV2": [
+    {
+      "cardId": "trinity-alert-29eee19e692b",
+      "card": {
+        "header": {
+          "title": "P1 · Staging coordinator not answering for 15 min",
+          "subtitle": "db-ops · staging"
+        },
+        "sections": [
+          {
+            "widgets": [
+              {
+                "decoratedText": {
+                  "startIcon": {
+                    "materialIcon": {
+                      "name": "error"
+                    }
+                  },
+                  "text": "<font color=\"#CC2936\"><b>P1</b></font> · Needs a person now",
+                  "wrapText": true
+                }
+              }
+            ]
+          },
+          {
+            "header": "What's happening",
+            "widgets": [
+              {
+                "textParagraph": {
+                  "text": "The staging coordinator has not answered health checks for 15 minutes. 3 queued jobs are waiting."
+                }
+              }
+            ]
+          },
+          {
+            "header": "Details",
+            "widgets": [
+              {
+                "decoratedText": {
+                  "startIcon": {
+                    "materialIcon": {
+                      "name": "smart_toy"
+                    }
+                  },
+                  "topLabel": "Agent",
+                  "text": "db-ops",
+                  "wrapText": true
+                }
+              },
+              {
+                "decoratedText": {
+                  "startIcon": {
+                    "materialIcon": {
+                      "name": "dns"
+                    }
+                  },
+                  "topLabel": "Environment",
+                  "text": "staging",
+                  "wrapText": true
+                }
+              },
+              {
+                "decoratedText": {
+                  "startIcon": {
+                    "materialIcon": {
+                      "name": "schedule"
+                    }
+                  },
+                  "topLabel": "Open since",
+                  "text": "19:31 UTC",
+                  "wrapText": true
+                }
+              },
+              {
+                "decoratedText": {
+                  "startIcon": {
+                    "materialIcon": {
+                      "name": "list"
+                    }
+                  },
+                  "topLabel": "Queued jobs",
+                  "text": "3",
+                  "wrapText": true
+                }
+              },
+              {
+                "decoratedText": {
+                  "startIcon": {
+                    "materialIcon": {
+                      "name": "tag"
+                    }
+                  },
+                  "topLabel": "Item",
+                  "text": "oq-42",
+                  "wrapText": true
+                }
+              }
+            ]
+          },
+          {
+            "header": "Recommendation",
+            "widgets": [
+              {
+                "decoratedText": {
+                  "startIcon": {
+                    "materialIcon": {
+                      "name": "task_alt"
+                    }
+                  },
+                  "text": "<b>Approve the coordinator restart proposal in Trinity.</b>",
+                  "bottomLabel": "A person approves; agents never restart prod or staging on their own.",
+                  "wrapText": true
+                }
+              }
+            ]
+          },
+          {
+            "widgets": [
+              {
+                "buttonList": {
+                  "buttons": [
+                    {
+                      "text": "Open in Trinity",
+                      "onClick": {
+                        "openLink": {
+                          "url": "https://trinity.example.com/operations?tab=needs-response&item=oq-42"
+                        }
+                      },
+                      "type": "FILLED",
+                      "color": {
+                        "red": 0.2157,
+                        "green": 0.2549,
+                        "blue": 0.3176,
+                        "alpha": 1
+                      }
+                    },
+                    {
+                      "text": "View agent",
+                      "onClick": {
+                        "openLink": {
+                          "url": "https://trinity.example.com/agents/db-ops"
+                        }
+                      },
+                      "type": "OUTLINED"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}
