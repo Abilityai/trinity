@@ -55,10 +55,10 @@
     </div>
     <p class="mt-1 text-xs" :data-testid="`${prefix}-caption-${ask.id}`">
       <template v-if="destination">
-        Sent to the agent {{ destination.agent_name }} on the Trinity at {{ destination.host }} and stored there as {{ name }}. Nothing is kept here after delivery; it never appears in the chat, and the agent that asked is only told it was delivered.
+        Will be sent to the agent {{ destination.agent_name }} on the Trinity at {{ destination.host }} and stored there as {{ name }}. Nothing is kept here after delivery; it never appears in the chat, and the agent that asked is only told it was delivered.
       </template>
       <template v-else>
-        Stored on the agent as {{ name }}. It never appears in the chat, and the agent is only told it was provided.
+        Will be stored on the agent as {{ name }}. It never appears in the chat, and the agent is only told it was provided.
       </template>
     </p>
     <div v-if="error" class="mt-1.5" :data-testid="`${prefix}-error-${ask.id}`">
