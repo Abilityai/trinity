@@ -234,7 +234,9 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
       canAccess: projectToolAccess,
       description:
         "Read one run: its state, why it stopped (a named reason and station), and each step's state, attempt and " +
-        "wait reason. Refuses (one not-found answer) a run that does not exist or is not yours to see." +
+        "wait reason. A stopped run carries `stop_item`: whether its Inbox item is pending, and while none could be " +
+        "raised, the count of tries and the last try. Refuses (one not-found answer) a run that does not exist or " +
+        "is not yours to see." +
         NEVER_RESENT + READ_WHO_MAY_CALL + NOT_THE_HARNESS,
       parameters: z.object({ run_id: runId }),
       execute: async (p: { run_id: string }, ctx?: Ctx) =>
@@ -393,8 +395,9 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         "`idempotency_key` to make a retried call safe within the same round (`replayed: true`). Refuses by name: " +
         "a caller not seated (`approver_not_seated`), the person who started the run when the approval releases " +
         "an irreversible station (`approver_is_starter`), a step already decided (`approval_already_decided`, " +
-        "naming the act that stands), a run that is not running (`run_not_running`), and a run you may not see " +
-        "(one not-found answer)." + NEVER_RESENT + PERSON_WHO_MAY_CALL,
+        "naming the act that stands), a run that is not running (`run_not_running`), an approver agent re-created or " +
+        "re-owned since it was approved for the station (`station_agent_changed`; the run keeps waiting), and a run " +
+        "you may not see (one not-found answer)." + NEVER_RESENT + PERSON_WHO_MAY_CALL,
       parameters: z.object({ run_id: runId, station_key: stationKey, idempotency_key: z.string().min(1).max(200).optional() }),
       execute: async (p: { run_id: string; station_key: string; idempotency_key?: string }, ctx?: Ctx) =>
         run(async () => send(person(ctx, "Approving a workflow step"), "POST",
@@ -405,9 +408,11 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
       name: "reject_workflow_step",
       canAccess: humanOnlyToolAccess("person"),
       description:
-        "Reject a run's waiting approval step, as a person seated now in the step's role: the run ends `rejected`, " +
-        "its unreached steps are cancelled, and there is no way back (start a new run). Optional `reason`. Refuses " +
-        "everything approve_workflow_step refuses." + NEVER_RESENT + PERSON_WHO_MAY_CALL,
+        "Reject a run's waiting approval step, as a person seated now in the step's role (or, once the ask was moved " +
+        "to the admin seat, an admin): the run ends `rejected`, its unreached steps are cancelled, and there is no " +
+        "way back (start a new run). Optional `reason`, 1 to 2000 characters (`reason_invalid` otherwise). Refuses " +
+        "everything approve_workflow_step refuses except `approver_is_starter` (a starter may reject), including " +
+        "`station_agent_changed`." + NEVER_RESENT + PERSON_WHO_MAY_CALL,
       parameters: z.object({
         run_id: runId, station_key: stationKey,
         reason: z.string().min(1).max(2000).optional().describe("Why, recorded with the decision."),

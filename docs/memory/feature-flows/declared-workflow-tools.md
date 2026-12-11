@@ -93,7 +93,14 @@ The door is picked from an allow-list over the session's key scope (#848,
   `idempotency_key` (the `Idempotency-Key` header); reject sends `reason` only
   when given. A reject ends the run; there is no way back. They stay a
   person's act whatever an agent key may do elsewhere: an approval is a
-  person's word.
+  person's word. Their descriptions name the admin-seat case (an admin answers
+  once the ask was moved there), the reject reason's bound (`reason_invalid`)
+  and `station_agent_changed` (the approver agent changed since it was
+  approved; the run keeps waiting); a starter may reject but not approve a
+  release of an irreversible station.
+- `get_workflow_run` passes the run read through unchanged; its description
+  says a stopped run carries `stop_item` (whether its Inbox item is pending,
+  and while none could be raised the count of tries and the last try).
 - `set_workflow_limits` (trinity-enterprise#1553) sends only the limits named
   (`open_runs`, `waiting_approvals`, `starts: {count, per}` with `per` one of
   `hour`, `day`), never the workflow id, in the body.

@@ -355,3 +355,18 @@ describe("trinity-enterprise#1553 M5 declaring approval stations and limits", ()
     assert.equal(out.code, "invalid_station");
   });
 });
+
+describe("trinity-enterprise#1553 L10 the decision and run-read descriptions", () => {
+  it("reject_workflow_step names the admin-seat case and the reason bound; both name a changed approver agent", () => {
+    const t = tools();
+    assert.match(t.reject_workflow_step.description, /admin seat/);
+    assert.match(t.reject_workflow_step.description, /`reason_invalid`/);
+    for (const name of ["approve_workflow_step", "reject_workflow_step"]) {
+      assert.match(t[name].description, /`station_agent_changed`/, name);
+    }
+  });
+
+  it("get_workflow_run says a stopped run shows whether its stop item is pending or could not be raised", () => {
+    assert.match(tools().get_workflow_run.description, /`stop_item`/);
+  });
+});
