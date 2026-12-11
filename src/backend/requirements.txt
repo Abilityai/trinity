@@ -96,10 +96,10 @@ psutil==6.1.1
 # "unavailable" with a green build. tests/requirements-test.txt carries the
 # SAME pins (tests/unit/test_ent1022_retrieval_memory.py, the #1891 shape).
 fastembed==0.9.1
-onnxruntime==1.31.1
-numpy==2.5.4
+onnxruntime==1.32.0
+numpy==2.5.5
 tokenizers==0.23.3
-huggingface-hub==1.33.0
+huggingface-hub==2.6.0
 # payments-py 1.18.0 (abilityai/trinity-enterprise#679, trinity-enterprise#763):
 # the A2A x402 flow carries payment IN-BAND in task metadata, which 1.2.1
 # cannot read. tests/requirements-test.txt pins the SAME exact version —
