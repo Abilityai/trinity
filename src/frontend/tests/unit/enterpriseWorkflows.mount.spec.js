@@ -39,7 +39,7 @@ const STEPS = [
 
 const LIST_ITEM = {
   id: 'wf-id-1', slug: 'release-note-x1', name: 'Release note', status: 'active', status_text: 'Active',
-  version_no: 3, saved_by: 'dana@example.com',
+  version_no: 3, saved_by_email: 'dana@example.com', saved_by_text: 'Saved by dana@example.com.',
   steps: [
     { name: 'Draft', kind: 'ai', kind_label: 'AI' },
     { name: 'Count', kind: 'script', kind_label: 'Script' },

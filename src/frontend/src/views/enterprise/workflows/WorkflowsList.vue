@@ -14,7 +14,7 @@ import BaseCard from '@/components/base/BaseCard.vue'
 import BaseBadge from '@/components/base/BaseBadge.vue'
 import { useWorkflowsStore, follow } from '@/stores/workflows'
 import { viewState } from '@/utils/loadingState'
-import { KIND_VARIANT, STATUS_VARIANT, kindShort, when } from './workflowWords'
+import { KIND_VARIANT, STATUS_VARIANT, kindShort } from './workflowWords'
 import WorkflowPageState from './WorkflowPageState.vue'
 
 const store = useWorkflowsStore()
@@ -54,6 +54,12 @@ const tiles = computed(() => {
   ]
 })
 
+const LEGEND = [
+  { kind: 'script', short: 'S', text: 'a script' },
+  { kind: 'ai', short: 'AI', text: 'an AI step' },
+  { kind: 'person', short: 'P', text: 'a person decides' },
+]
+
 const linkOf = (w) => `/enterprise/workflows/${encodeURIComponent(w.slug)}`
 </script>
 
@@ -65,9 +71,10 @@ const linkOf = (w) => `/enterprise/workflows/${encodeURIComponent(w.slug)}`
         <router-link to="/enterprise" class="hover:underline">Enterprise</router-link> / Workflows
       </nav>
       <h1 class="text-2xl font-bold text-gray-900 dark:text-gray-100 mb-1">Workflows</h1>
-      <p class="text-sm text-gray-600 dark:text-gray-300 mb-6">
+      <p class="text-sm text-gray-600 dark:text-gray-300">
         Repeatable work that runs across agents, step by step, with every step recorded.
       </p>
+      <p class="text-[11.5px] text-gray-500 dark:text-gray-400 mb-6" data-testid="workflow-times-utc">Times in UTC</p>
       <WorkflowPageState
         :state="view.state"
         :stale="view.stale"
@@ -119,7 +126,7 @@ const linkOf = (w) => `/enterprise/workflows/${encodeURIComponent(w.slug)}`
                       <template v-for="(s, i) in w.steps || []" :key="i">
                         <span v-if="i" class="text-gray-500 dark:text-gray-400" aria-hidden="true">›</span>
                         <BaseBadge size="sm" :variant="KIND_VARIANT[s.kind] || 'neutral'" :title="`${s.name}: ${s.kind_label}`">
-                          {{ kindShort(s.kind_label) }}<span class="sr-only">: {{ s.name }}</span>
+                          {{ s.short || kindShort(s.kind_label) }}<span class="sr-only">: {{ s.name }}</span>
                         </BaseBadge>
                       </template>
                     </span>
@@ -130,7 +137,7 @@ const linkOf = (w) => `/enterprise/workflows/${encodeURIComponent(w.slug)}`
                     <BaseBadge v-if="w.waiting_on_person" variant="urgent">{{ w.waiting_on_person }} waiting</BaseBadge>
                   </td>
                   <td class="py-2 pr-3 text-gray-700 dark:text-gray-300">
-                    <template v-if="w.last_run">{{ w.last_run.label }}, {{ when(w.last_run.at) }}</template>
+                    <template v-if="w.last_run">{{ w.last_run.label }}<template v-if="w.last_run.at_text">, {{ w.last_run.at_text }}</template></template>
                     <template v-else>No runs yet</template>
                   </td>
                   <td class="py-2 pr-3" :title="w.right_first_time?.text">
@@ -141,11 +148,16 @@ const linkOf = (w) => `/enterprise/workflows/${encodeURIComponent(w.slug)}`
                       {{ (w.status_text || '').split(':')[0] }}
                     </BaseBadge>
                   </td>
-                  <td class="py-2 text-gray-700 dark:text-gray-300">{{ w.saved_by || '' }}</td>
+                  <td class="py-2 text-gray-700 dark:text-gray-300" data-testid="workflow-saved-by">{{ w.saved_by_text || '' }}</td>
                 </tr>
               </tbody>
             </table>
           </div>
+          <p class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-gray-600 dark:text-gray-300" data-testid="workflow-kind-legend">
+            <span v-for="k in LEGEND" :key="k.kind" class="inline-flex items-center gap-1">
+              <BaseBadge size="sm" :variant="KIND_VARIANT[k.kind]">{{ k.short }}</BaseBadge>{{ k.text }}
+            </span>
+          </p>
         </BaseCard>
       </WorkflowPageState>
 

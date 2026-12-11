@@ -20,7 +20,7 @@
  *
  * Output (all numbers in px, origin top-left):
  *   {
- *     width, height, columns,
+ *     width, height, columns, cardW, colGap,   // cardW/colGap: as fitted to `available`
  *     nodes:  [{ key, step, col, row, x, y, w, h, cy }],
  *     passes: [{ from, to, col, x, y, w, cy }],         // pass-through slots
  *     lines:  [{ kind: 'stub'|'trunk'|'arrow'|'through', x1, y1, x2, y2, from?, to? }],
@@ -35,8 +35,23 @@ export const ROW_PITCH = 120
 // Room above the first row for a count pill that sits on a card's top edge.
 export const PAD_TOP = 14
 const LANE_STEP = 6
+// Fitting a wide flow into the width it has: the gaps shrink first, down to
+// MIN_GAP (room for a stub, a trunk and an arrow head), then the cards, down
+// to MIN_CARD_W; past that the diagram keeps those sizes and scrolls.
+export const MIN_GAP = 24
+export const MIN_CARD_W = 128
 
-export function layoutWorkflow(steps) {
+/** Card width and column gap for `columns` columns in `available` px (0 = not measured). */
+export function fitColumns(columns, available) {
+  const full = columns * CARD_W + Math.max(0, columns - 1) * COL_GAP
+  if (!available || columns < 2 || full <= available) return { cardW: CARD_W, colGap: COL_GAP }
+  const gap = Math.floor((available - columns * CARD_W) / (columns - 1))
+  if (gap >= MIN_GAP) return { cardW: CARD_W, colGap: gap }
+  const cardW = Math.max(MIN_CARD_W, Math.floor((available - (columns - 1) * MIN_GAP) / columns))
+  return { cardW, colGap: MIN_GAP }
+}
+
+export function layoutWorkflow(steps, { available = 0 } = {}) {
   const list = Array.isArray(steps) ? steps.filter((s) => s && s.key != null) : []
   const index = new Map()
   list.forEach((s, i) => {
@@ -109,8 +124,9 @@ export function layoutWorkflow(steps) {
   }
 
   // Geometry: each column is centred on the tallest one.
+  const { cardW, colGap } = fitColumns(columns, available)
   const tallest = Math.max(0, ...members.map((m) => m.length))
-  const colX = (c) => c * (CARD_W + COL_GAP)
+  const colX = (c) => c * (cardW + colGap)
   const nodes = []
   const passes = []
   const byKey = new Map()
@@ -120,12 +136,12 @@ export function layoutWorkflow(steps) {
       const y = PAD_TOP + offset + row * ROW_PITCH
       const cy = y + CARD_H / 2
       if (item.kind === 'node') {
-        const n = { key: item.key, step: item.step, col: c, row, x: colX(c), y, w: CARD_W, h: CARD_H, cy }
+        const n = { key: item.key, step: item.step, col: c, row, x: colX(c), y, w: cardW, h: CARD_H, cy }
         nodes.push(n)
         byKey.set(item.key, n)
       } else {
-        Object.assign(item, { x: colX(c), y, w: CARD_W, cy })
-        passes.push({ from: item.from, to: item.to, col: c, x: item.x, y, w: CARD_W, cy })
+        Object.assign(item, { x: colX(c), y, w: cardW, cy })
+        passes.push({ from: item.from, to: item.to, col: c, x: item.x, y, w: cardW, cy })
       }
     })
   })
@@ -149,8 +165,8 @@ export function layoutWorkflow(steps) {
   }
   gutters.forEach((hops, g) => {
     if (!hops.length) return
-    const xLeft = colX(g) + CARD_W
-    const mid = xLeft + COL_GAP / 2
+    const xLeft = colX(g) + cardW
+    const mid = xLeft + colGap / 2
     const xRight = colX(g + 1)
     // Union-find over the endpoints in this gutter.
     const parent = new Map()
@@ -201,9 +217,9 @@ export function layoutWorkflow(steps) {
     }
   })
 
-  const width = columns ? colX(columns - 1) + CARD_W : 0
+  const width = columns ? colX(columns - 1) + cardW : 0
   const height = tallest ? PAD_TOP + (tallest - 1) * ROW_PITCH + CARD_H + 4 : 0
-  return { width, height, columns, nodes, passes, lines, edges: drawn }
+  return { width, height, columns, cardW, colGap, nodes, passes, lines, edges: drawn }
 }
 
 function uniqBy(arr, f) {

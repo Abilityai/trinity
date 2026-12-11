@@ -6,7 +6,8 @@
  * a card per step (readable name, agent, kind chip), the approval card
  * dashed, a "cannot be undone" note under an irreversible step, an optional
  * pill per step (e.g. "2 waiting") and an optional per-run state per step.
- * Wide or tall flows scroll inside a bounded region, never the page. Below
+ * A wide flow first shrinks its gaps, then its cards, to fit the width it
+ * has; past that it scrolls inside a bounded region, never the page. Below
  * the `sm` breakpoint the same steps render as a vertical list with a
  * "Runs after" line each.
  *
@@ -20,9 +21,10 @@
  *   states  { [key]: 'done'|'working'|'waiting'|'stopped'|'not_started'|'unknown' }
  *   selectedKey, selectable
  */
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import BaseBadge from '@/components/base/BaseBadge.vue'
-import { layoutWorkflow, CARD_W, CARD_H } from '@/utils/workflowLayout'
+import { layoutWorkflow, CARD_H } from '@/utils/workflowLayout'
+import { useContainerWidth } from '@/composables/useContainerWidth'
 
 const props = defineProps({
   steps: { type: Array, default: () => [] },
@@ -76,7 +78,11 @@ const STATE = {
 }
 
 const NOTE_H = 40
-const layout = computed(() => layoutWorkflow(props.steps))
+// The canvas's own width: a wide flow shrinks its gaps, then its cards, to fit
+// before it scrolls (32 = the canvas padding either side).
+const canvasEl = ref(null)
+const canvasW = useContainerWidth(canvasEl)
+const layout = computed(() => layoutWorkflow(props.steps, { available: Math.max(0, canvasW.value - 32) }))
 const anyIrreversible = computed(() => props.steps.some((s) => s && s.irreversible))
 const canvasH = computed(() => layout.value.height + (anyIrreversible.value ? NOTE_H : 0))
 
@@ -135,6 +141,7 @@ function onSelect(step) {
       :aria-label="label"
       tabindex="0"
       data-testid="workflow-flow-canvas"
+      ref="canvasEl"
     >
       <div class="relative p-4" :style="{ width: `${layout.width + 32}px`, height: `${canvasH + 32}px` }">
         <svg
@@ -170,7 +177,7 @@ function onSelect(step) {
           v-for="n in layout.nodes"
           :key="n.key"
           class="absolute"
-          :style="{ left: `${n.x + 16}px`, top: `${n.y + 16}px`, width: `${CARD_W}px` }"
+          :style="{ left: `${n.x + 16}px`, top: `${n.y + 16}px`, width: `${layout.cardW}px` }"
         >
           <component
             :is="selectable ? 'button' : 'div'"

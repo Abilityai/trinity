@@ -38,7 +38,7 @@ describe('the five reads', () => {
     http.get.mockImplementation(async (url, cfg) => {
       if (url === B) return { data: { workflows: [{ name: 'Release note' }] } }
       if (url.endsWith('/runs/44')) return { data: { label: 'Run 44', workflow: { name: 'Release note' }, steps: [{ station_key: 'a', state: 'accepted' }] } }
-      if (url.endsWith('/runs')) return { data: { runs: [{ label: cfg.params.state }] } }
+      if (url.endsWith('/runs')) return { data: { runs: [{ label: cfg.params.state }], queue_text: 'Runs wait here when more than 5 are open.' } }
       if (url.endsWith('/setup')) return { data: { name: 'Release note', plain_words: ['x'] } }
       return { data: { id: 'w1', name: 'Release note', steps: [{ key: 'a', name: 'A' }, { key: 'b', name: 'B', after: ['a'] }] } }
     })
@@ -54,7 +54,7 @@ describe('the five reads', () => {
       `${B}/by-slug/rn/setup`, `${B}/by-slug/rn/runs/44`,
     ]))
     expect(s.list.data.workflows[0].name).toBe('Release note')
-    expect(s.board.data).toEqual({ open: [{ label: 'open' }], ended: [{ label: 'ended' }] })
+    expect(s.board.data).toEqual({ open: [{ label: 'open' }], ended: [{ label: 'ended' }], queue_text: 'Runs wait here when more than 5 are open.' })
     expect(s.run.data.title).toBe('Run 44')
     expect(s.run.data.states).toEqual({ a: 'done', b: 'not_started' })
     expect(viewState({ ...s.setup, count: 1 }).state).toBe('ready')

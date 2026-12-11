@@ -19,7 +19,7 @@ import BaseButton from '@/components/base/BaseButton.vue'
 import WorkflowFlowDiagram from '@/components/workflows/WorkflowFlowDiagram.vue'
 import { useWorkflowsStore, follow } from '@/stores/workflows'
 import { viewState } from '@/utils/loadingState'
-import { KIND_VARIANT, RUN_VARIANT, when } from './workflowWords'
+import { KIND_VARIANT, RUN_VARIANT } from './workflowWords'
 import WorkflowPageState from './WorkflowPageState.vue'
 
 const route = useRoute()
@@ -73,12 +73,12 @@ const headerSentence = computed(() => {
   if (!run.value) return ''
   const parts = []
   const by = h.started_by_email ? `${String(h.started_by_text || '').replace(/\.$/, '')} by ${h.started_by_email}` : h.started_by_text
-  const at = when(h.started_at)
+  const at = h.started_at_text || ''
   if (by) parts.push(`${String(by).replace(/\.$/, '')}${at ? ` at ${at}` : ''}.`)
   if (h.seconds_text) parts.push(`${run.value.state === 'running' ? 'Running for' : 'Took'} ${h.seconds_text}:`)
   if (h.machine_text) parts.push(h.machine_text)
   if (h.person_wait_text) parts.push(h.person_wait_text)
-  if (h.cost_text) parts.push(`AI cost: ${h.cost_text}.`)
+  if (h.cost_text) parts.push(`AI cost: ${String(h.cost_text).replace(/\.$/, '')}.`)
   return parts.join(' ')
 })
 
@@ -160,7 +160,8 @@ function toggleHistory() {
         </div>
         <BaseButton v-if="may.cancel && !confirmingCancel" variant="secondary" data-testid="run-cancel" @click="confirmingCancel = true">Cancel run</BaseButton>
       </div>
-      <p class="text-sm text-gray-600 dark:text-gray-300 mb-3 min-h-[1.25rem]" data-testid="workflow-run-header">{{ headerSentence }}</p>
+      <p class="text-sm text-gray-600 dark:text-gray-300 min-h-[1.25rem]" data-testid="workflow-run-header">{{ headerSentence }}</p>
+      <p class="text-[11.5px] text-gray-500 dark:text-gray-400 mb-3" data-testid="workflow-times-utc">Times in UTC</p>
 
       <div v-if="confirmingCancel" role="alertdialog" aria-labelledby="run-cancel-q" class="mb-3 rounded-lg border border-status-danger-300 dark:border-status-danger-700 bg-status-danger-50 dark:bg-status-danger-500/10 p-3" data-testid="run-cancel-confirm">
         <p id="run-cancel-q" class="text-sm font-medium text-gray-900 dark:text-gray-100">Cancel {{ title }}?</p>
@@ -207,18 +208,18 @@ function toggleHistory() {
             <BaseCard>
               <h2 class="text-lg font-[650] text-gray-900 dark:text-gray-100 mb-3">Steps</h2>
               <div class="overflow-x-auto">
-                <table class="w-full text-sm" data-testid="run-steps">
+                <table class="w-full table-fixed text-sm" data-testid="run-steps">
                   <thead>
                     <tr class="text-left text-[11px] uppercase tracking-wide text-gray-500 dark:text-gray-400">
-                      <th class="py-2 pr-3 font-medium">Step</th>
-                      <th class="py-2 pr-3 font-medium">Who</th>
-                      <th class="py-2 pr-3 font-medium">Kind</th>
-                      <th class="py-2 pr-3 font-medium">State</th>
-                      <th class="py-2 pr-3 font-medium text-right">Tries</th>
-                      <th class="py-2 pr-3 font-medium text-right">Time</th>
-                      <th class="py-2 pr-3 font-medium">Result</th>
-                      <th class="py-2 pr-3 font-medium text-right">Cost</th>
-                      <th class="py-2 font-medium">Detail</th>
+                      <th class="py-2 pr-3 font-medium" style="width: 16%">Step</th>
+                      <th class="py-2 pr-3 font-medium" style="width: 13%">Who</th>
+                      <th class="py-2 pr-3 font-medium" style="width: 7%">Kind</th>
+                      <th class="py-2 pr-3 font-medium" style="width: 12%">State</th>
+                      <th class="py-2 pr-3 font-medium text-right" style="width: 6%">Tries</th>
+                      <th class="py-2 pr-3 font-medium text-right" style="width: 7%">Time</th>
+                      <th class="py-2 pr-3 font-medium" data-testid="run-steps-result-head">Result</th>
+                      <th class="py-2 pr-3 font-medium text-right" style="width: 8%">Cost</th>
+                      <th class="py-2 font-medium" style="width: 11%">Detail</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -232,15 +233,15 @@ function toggleHistory() {
                       @click="select(s.key)"
                       @keydown.enter="select(s.key)"
                     >
-                      <td class="py-2 pr-3 font-medium text-gray-900 dark:text-gray-100">{{ s.name }}</td>
-                      <td class="py-2 pr-3 text-gray-700 dark:text-gray-300">{{ s.who }}</td>
+                      <td class="py-2 pr-3 font-medium text-gray-900 dark:text-gray-100 break-words">{{ s.name }}</td>
+                      <td class="py-2 pr-3 text-gray-700 dark:text-gray-300 whitespace-nowrap truncate" :title="s.who">{{ s.who }}</td>
                       <td class="py-2 pr-3"><BaseBadge size="sm" :variant="KIND_VARIANT[s.kind] || 'neutral'">{{ s.kind_label }}</BaseBadge></td>
                       <td class="py-2 pr-3"><BaseBadge size="sm" dot :variant="STATE_VARIANT[s.state] || 'neutral'">{{ s.state_text }}</BaseBadge></td>
                       <td class="py-2 pr-3 text-right tabular-nums text-gray-700 dark:text-gray-300" :title="s.tries_text">{{ s.tries || '' }}</td>
                       <td class="py-2 pr-3 text-right tabular-nums text-gray-700 dark:text-gray-300">{{ s.seconds_text || '' }}</td>
-                      <td class="py-2 pr-3 text-gray-700 dark:text-gray-300">{{ s.result_text }}</td>
-                      <td class="py-2 pr-3 text-right tabular-nums text-gray-700 dark:text-gray-300">{{ s.cost_text }}</td>
-                      <td class="py-2">
+                      <td class="py-2 pr-3 text-gray-700 dark:text-gray-300 break-words">{{ s.result_text }}</td>
+                      <td class="py-2 pr-3 text-right tabular-nums text-gray-700 dark:text-gray-300 break-words">{{ s.cost_text }}</td>
+                      <td class="py-2 whitespace-nowrap">
                         <router-link v-if="s.execution?.link" :to="s.execution.link" class="text-action-primary-600 dark:text-action-primary-300 hover:underline" data-testid="run-step-work" @click.stop>See the work</router-link>
                       </td>
                     </tr>
@@ -331,7 +332,7 @@ function toggleHistory() {
               <p v-else-if="eventsView.state === 'empty'" class="text-sm text-gray-600 dark:text-gray-400">Nothing has happened in this run yet.</p>
               <ol v-else class="space-y-1.5 max-h-[28rem] overflow-y-auto" data-testid="run-record-list">
                 <li v-for="e in events" :key="e.id" class="text-[13px] text-gray-800 dark:text-gray-200 flex gap-2">
-                  <span class="tabular-nums text-gray-500 dark:text-gray-400 shrink-0">{{ when(e.at) }}</span>
+                  <span class="tabular-nums text-gray-500 dark:text-gray-400 shrink-0">{{ e.at_text || '' }}</span>
                   <span>{{ e.text }} <span class="text-gray-600 dark:text-gray-400">{{ e.who_text }}</span></span>
                 </li>
               </ol>

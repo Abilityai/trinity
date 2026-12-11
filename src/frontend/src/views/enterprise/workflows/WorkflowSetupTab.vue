@@ -11,7 +11,6 @@ import BaseCard from '@/components/base/BaseCard.vue'
 import BaseBadge from '@/components/base/BaseBadge.vue'
 import { useWorkflowsStore } from '@/stores/workflows'
 import { viewState } from '@/utils/loadingState'
-import { when } from './workflowWords'
 import WorkflowPageState from './WorkflowPageState.vue'
 
 const props = defineProps({ slug: { type: String, required: true } })
@@ -40,6 +39,12 @@ const accepted = (v) => (v.accepted_by_email || []).join(', ')
     <div class="grid grid-cols-1 lg:grid-cols-3 gap-4" data-testid="workflow-setup">
       <div class="lg:col-span-2 space-y-4">
         <BaseCard>
+          <h3 class="text-lg font-[650] text-gray-900 dark:text-gray-100 mb-2">In plain words</h3>
+          <ol class="list-decimal pl-5 space-y-1 text-sm text-gray-800 dark:text-gray-200" data-testid="workflow-setup-words">
+            <li v-for="(w, i) in words" :key="i">{{ w }}</li>
+          </ol>
+        </BaseCard>
+        <BaseCard>
           <h3 class="text-lg font-[650] text-gray-900 dark:text-gray-100">
             {{ d.describes_version_no ? `What version ${d.describes_version_no} says` : 'What it says' }}
           </h3>
@@ -66,7 +71,7 @@ const accepted = (v) => (v.accepted_by_email || []).join(', ')
                 <tr v-for="(s, i) in steps" :key="i" class="border-t border-gray-200 dark:border-gray-750 align-top">
                   <td class="py-2 pr-3 font-[550] text-gray-900 dark:text-gray-100">{{ s.name }}</td>
                   <td class="py-2 pr-3">{{ s.approval ? s.approval.text : s.agent }}</td>
-                  <td class="py-2 pr-3">{{ s.playbook || '' }}</td>
+                  <td class="py-2 pr-3">{{ s.playbook_name || '' }}</td>
                   <td class="py-2 pr-3">{{ s.kind_label }}</td>
                   <td class="py-2 pr-3">{{ (s.after_names || []).join(' and ') || 'The start' }}</td>
                   <td class="py-2" :class="s.irreversible_text ? 'text-status-danger-700 dark:text-status-danger-400' : ''">{{ s.irreversible_text || '' }}</td>
@@ -74,13 +79,6 @@ const accepted = (v) => (v.accepted_by_email || []).join(', ')
               </tbody>
             </table>
           </div>
-        </BaseCard>
-
-        <BaseCard>
-          <h3 class="text-lg font-[650] text-gray-900 dark:text-gray-100 mb-2">In plain words</h3>
-          <ol class="list-decimal pl-5 space-y-1 text-sm text-gray-800 dark:text-gray-200" data-testid="workflow-setup-words">
-            <li v-for="(w, i) in words" :key="i">{{ w }}</li>
-          </ol>
         </BaseCard>
       </div>
 
@@ -95,11 +93,11 @@ const accepted = (v) => (v.accepted_by_email || []).join(', ')
                 <BaseBadge v-else variant="neutral">{{ v.state_text }}</BaseBadge>
               </div>
               <p class="text-[12.5px] text-gray-600 dark:text-gray-400">
-                Saved by {{ v.saved_by_email || 'an agent' }}{{ v.saved_at ? `, ${when(v.saved_at)}` : '' }}
+                Saved by {{ v.saved_by_email || 'an agent' }}{{ v.saved_at_text ? `, ${v.saved_at_text}` : '' }}
               </p>
               <p class="text-gray-800 dark:text-gray-200">{{ v.change_text }}</p>
               <p v-if="accepted(v)" class="text-[12.5px] text-gray-600 dark:text-gray-400">
-                Accepted by {{ accepted(v) }}{{ v.accepted_at ? `, ${when(v.accepted_at)}` : '' }}
+                Accepted by {{ accepted(v) }}{{ v.accepted_at_text ? `, ${v.accepted_at_text}` : '' }}
               </p>
             </li>
           </ol>

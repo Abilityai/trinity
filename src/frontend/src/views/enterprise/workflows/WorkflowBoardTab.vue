@@ -10,7 +10,7 @@ import BaseCard from '@/components/base/BaseCard.vue'
 import BaseBadge from '@/components/base/BaseBadge.vue'
 import { useWorkflowsStore } from '@/stores/workflows'
 import { viewState } from '@/utils/loadingState'
-import { KIND_VARIANT, RUN_VARIANT, when } from './workflowWords'
+import { KIND_VARIANT, RUN_VARIANT } from './workflowWords'
 import WorkflowPageState from './WorkflowPageState.vue'
 
 const props = defineProps({
@@ -30,12 +30,11 @@ const columns = computed(() => {
     const k = r.at_step?.key
     if (k != null) (byKey[k] ||= []).push(r)
   }
-  const limit = props.wf.limits?.open_runs
   return [
     {
       id: 'queue',
       name: 'Waiting to start',
-      sub: limit ? `Over the limit of ${limit} open runs` : 'Over the open-run limit',
+      sub: store.board.data?.queue_text || '',
       runs: open.value.filter((r) => r.state === 'queued'),
     },
     ...steps.map((s) => ({ id: s.key, name: s.name, step: s, runs: byKey[s.key] || [] })),
@@ -58,7 +57,7 @@ function why(r) {
   return ''
 }
 function here(r) {
-  if (r.state === 'queued') return r.queue?.seconds != null ? `Waiting ${when(r.queue.queued_at) || ''}`.trim() : ''
+  if (r.state === 'queued') return r.queue?.queued_at_text ? `Waiting since ${r.queue.queued_at_text}` : ''
   if (r.at_step?.seconds_text) return `${r.at_step.seconds_text} here`
   return ''
 }
@@ -151,7 +150,7 @@ const runLink = (r) => `/enterprise/workflows/${encodeURIComponent(props.slug)}/
               </td>
               <td class="py-2 pr-3">{{ startedBy(r) }}</td>
               <td class="py-2 pr-3"><BaseBadge :variant="RUN_VARIANT[r.state] || 'neutral'">{{ r.state_text }}</BaseBadge></td>
-              <td class="py-2 pr-3">{{ when(r.finished_at || r.stopped_at) }}</td>
+              <td class="py-2 pr-3">{{ r.finished_at_text || r.stopped_at_text || '' }}</td>
               <td class="py-2 text-right tabular-nums">{{ r.seconds_text || '' }}</td>
             </tr>
           </tbody>

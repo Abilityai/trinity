@@ -98,6 +98,7 @@ async function act(verb) {
         <template v-if="wf?.saved_by_email">Saved by {{ wf.saved_by_email }}. </template>
         <template v-if="wf">People watch and approve here; agents create and change the workflow.</template>
       </p>
+      <p class="text-[11.5px] text-gray-500 dark:text-gray-400 mb-2" data-testid="workflow-times-utc">Times in UTC</p>
       <p v-if="refusal" role="alert" class="mb-2 text-sm text-status-danger-700 dark:text-status-danger-400" data-testid="workflow-refusal">
         {{ refusal }}
       </p>

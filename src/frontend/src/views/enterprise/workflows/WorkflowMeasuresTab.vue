@@ -60,28 +60,45 @@ const aiCost = computed(() => {
   const known = steps.value.filter((s) => s.cost !== null && s.cost !== undefined)
   return known.length ? known.reduce((a, s) => a + Number(s.cost), 0) : null
 })
+const anyAi = computed(() => steps.value.some((s) => s.kind === 'ai'))
+const aiCostValue = computed(() => {
+  if (!anyAi.value) return 'No AI steps'
+  return aiCost.value === null ? 'Not recorded' : money(aiCost.value)
+})
 const tiles = computed(() => [
   { label: 'Typical time', value: enough.value ? lead.value.median_text : 'Too few runs', detail: enough.value ? 'From the start of a run to its end' : lead.value.text, testid: 'tile-typical' },
   { label: 'Slowest 1 in 10', value: enough.value ? lead.value.p90_text : '—', detail: enough.value ? 'Take longer than this' : 'Not shown until enough runs complete.', testid: 'tile-p90' },
   { label: 'Right first time', value: rft.value.share === null || rft.value.share === undefined ? '—' : `${Math.round(rft.value.share * 100)}%`, detail: rft.value.text, testid: 'tile-rft' },
   { label: 'Runs', value: String(counts.value.started ?? 0), detail: counts.value.text, testid: 'tile-runs' },
-  { label: 'AI cost', value: aiCost.value === null ? 'Not recorded' : money(aiCost.value), detail: 'Token counts are not kept; scripts and people cost nothing here.', testid: 'tile-cost' },
+  { label: 'AI cost', value: aiCostValue.value, detail: 'Token counts are not kept; scripts and people cost nothing here.', testid: 'tile-cost' },
 ])
 
 // One bar per step: machine time (steps that run) and person wait (approvals).
 const maxStep = computed(() => Math.max(1, ...steps.value.map((s) => s.typical_seconds || 0)))
 const pct = (x, max) => `${Math.max(x ? 0.6 : 0, Math.min(100, (100 * (x || 0)) / max))}%`
 
-const maxDay = computed(() => Math.max(1, ...perDay.value.map((d) => d.typical_seconds || 0)))
-const dayLabel = (iso, i) => {
-  const n = perDay.value.length
-  if (n > 14 && i !== 0 && i !== n - 1 && !perDay.value[i].version_no) return ''
-  const d = new Date(`${iso}T00:00:00Z`)
-  if (Number.isNaN(d.getTime())) return ''
-  return n <= 7
-    ? d.toLocaleDateString([], { weekday: 'short', timeZone: 'UTC' })
-    : d.toLocaleDateString([], { day: 'numeric', month: 'short', timeZone: 'UTC' })
-}
+// Typical time by day: one evenly spaced column per day the server returns,
+// its short day label under it (the server's `label`), the value written over
+// the tallest bar and the latest one, a baseline tick on a day with no
+// finished run, and a version mark kept inside the plot.
+const hasRun = (d) => Boolean(d.runs) && d.typical_seconds != null
+const maxDay = computed(() => Math.max(1, ...perDay.value.map((d) => (hasRun(d) ? d.typical_seconds : 0))))
+const labelled = computed(() => {
+  const days = perDay.value
+  const out = new Set()
+  let top = -1
+  days.forEach((d, i) => {
+    if (hasRun(d) && (top < 0 || d.typical_seconds > days[top].typical_seconds)) top = i
+  })
+  if (top >= 0) out.add(top)
+  for (let i = days.length - 1; i >= 0; i--) {
+    if (hasRun(days[i])) { out.add(i); break }
+  }
+  return out
+})
+const barHeight = (d) => `${Math.max(2, Math.min(100, (100 * d.typical_seconds) / maxDay.value))}%`
+// A mark in the right half of the plot writes its label to the left of the line.
+const markOnLeft = (i) => i >= perDay.value.length / 2
 </script>
 
 <template>
@@ -155,21 +172,39 @@ const dayLabel = (iso, i) => {
           <BaseCard class="lg:col-span-2 min-w-0" data-testid="measures-day-chart">
             <h2 class="text-lg font-[650] text-gray-900 dark:text-gray-100">Typical time by day</h2>
             <p class="text-[12.5px] text-gray-600 dark:text-gray-400 mb-3">Runs that completed, start to finish</p>
-            <div class="flex items-end gap-px h-40 border-b border-gray-200 dark:border-gray-700" role="img" :aria-label="`Typical time by day, ${perDay.length} days`">
-              <div v-for="(d, i) in perDay" :key="d.date" class="relative flex-1 h-full flex items-end" :title="d.text" data-testid="measures-day">
-                <span
-                  v-if="d.version_no"
-                  class="absolute inset-y-0 left-1/2 w-px bg-gray-500 dark:bg-gray-400"
-                  data-testid="measures-version-mark"
-                  aria-hidden="true"
-                />
-                <span v-if="d.version_no" class="absolute -top-0.5 left-1/2 ml-1 text-[10.5px] text-gray-600 dark:text-gray-400 whitespace-nowrap">Version {{ d.version_no }}</span>
-                <span v-if="d.typical_seconds" class="block w-full rounded-t-sm bg-status-info-500" :style="{ height: pct(d.typical_seconds, maxDay) }" />
-                <span class="sr-only">{{ dayLabel(d.date, i) }} {{ d.text }}</span>
+            <div
+              class="relative grid gap-1 h-44 pt-5 border-b border-gray-300 dark:border-gray-600"
+              :style="{ gridTemplateColumns: `repeat(${perDay.length || 1}, minmax(0, 1fr))` }"
+              role="img"
+              :aria-label="`Typical time by day, ${perDay.length} days`"
+              data-testid="measures-day-plot"
+            >
+              <div v-for="(d, i) in perDay" :key="d.date" class="relative h-full flex items-end justify-center" :title="d.text" data-testid="measures-day">
+                <template v-if="d.version_no">
+                  <span class="absolute inset-y-0 left-1/2 w-px bg-gray-500 dark:bg-gray-400" data-testid="measures-version-mark" aria-hidden="true" />
+                  <span
+                    class="absolute top-0 text-[10.5px] leading-none text-gray-600 dark:text-gray-400 whitespace-nowrap"
+                    :class="markOnLeft(i) ? 'right-1/2 mr-1' : 'left-1/2 ml-1'"
+                    data-testid="measures-version-label"
+                  >Version {{ d.version_no }}</span>
+                </template>
+                <span v-if="hasRun(d)" class="relative block w-3/5 max-w-[1.75rem] rounded-t-sm bg-status-info-500" :style="{ height: barHeight(d) }" data-testid="measures-day-bar">
+                  <span
+                    v-if="labelled.has(i)"
+                    class="absolute bottom-full left-1/2 -translate-x-1/2 mb-0.5 text-[10.5px] leading-none tabular-nums text-gray-700 dark:text-gray-300 whitespace-nowrap"
+                    data-testid="measures-day-value"
+                  >{{ d.typical_text || '' }}</span>
+                </span>
+                <span v-else class="block w-2 h-0.5 rounded-sm bg-gray-400 dark:bg-gray-500" data-testid="measures-day-none" />
+                <span class="sr-only">{{ d.label }} {{ d.text }}</span>
               </div>
             </div>
-            <div class="flex gap-px mt-1 text-[10.5px] text-gray-500 dark:text-gray-400" aria-hidden="true">
-              <span v-for="(d, i) in perDay" :key="d.date" class="flex-1 text-center truncate">{{ dayLabel(d.date, i) }}</span>
+            <div
+              class="grid gap-1 mt-1 text-[10.5px] text-gray-600 dark:text-gray-400"
+              :style="{ gridTemplateColumns: `repeat(${perDay.length || 1}, minmax(0, 1fr))` }"
+              aria-hidden="true"
+            >
+              <span v-for="d in perDay" :key="d.date" class="text-center whitespace-nowrap" data-testid="measures-day-label">{{ d.label || '' }}</span>
             </div>
           </BaseCard>
         </div>

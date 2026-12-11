@@ -75,7 +75,7 @@ export const apiReader = {
       api.get(`${BASE}/by-slug/${enc(slug)}/runs`, { params: { state: 'open' } }),
       api.get(`${BASE}/by-slug/${enc(slug)}/runs`, { params: { state: 'ended', limit: 10 } }),
     ])
-    return { open: open.data?.runs || [], ended: ended.data?.runs || [] }
+    return { open: open.data?.runs || [], ended: ended.data?.runs || [], queue_text: open.data?.queue_text || '' }
   },
   async run(slug, runNo) {
     const [run, wf] = await Promise.all([
@@ -171,7 +171,7 @@ export const useWorkflowsStore = defineStore('workflows', {
   state: () => ({
     list: blank(), // data: { workflows: [...], empty_text? }
     workflow: blank(), // data: the overview body
-    board: blank(), // data: { open: [run card], ended: [run card] }
+    board: blank(), // data: { open: [run card], ended: [run card], queue_text }
     run: blank(), // data: the run page body + { title, workflowName, summary, steps, states, pageSteps }
     events: blank(), // data: { events: [...], total, latest, more_text }
     step: blank(), // data: one step's sentences and tries (values only when asked and allowed)
