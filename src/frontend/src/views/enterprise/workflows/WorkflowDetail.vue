@@ -19,6 +19,7 @@ import { viewState } from '@/utils/loadingState'
 import { STATUS_VARIANT } from './workflowWords'
 import WorkflowPageState from './WorkflowPageState.vue'
 import WorkflowFlowTab from './WorkflowFlowTab.vue'
+import WorkflowBoardTab from './WorkflowBoardTab.vue'
 
 const route = useRoute()
 const store = useWorkflowsStore()
@@ -109,6 +110,7 @@ async function act(verb) {
         @retry="reload()"
       >
         <WorkflowFlowTab v-if="tab === 'flow'" :wf="wf" :slug="slug" @board="tab = 'board'" />
+        <WorkflowBoardTab v-else-if="tab === 'board'" :wf="wf" :slug="slug" />
         <BaseCard v-else>
           <p class="text-sm text-gray-600 dark:text-gray-300" data-testid="workflow-tab-not-built">
             This view is not built yet. The Flow tab shows the steps.

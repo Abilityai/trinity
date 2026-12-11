@@ -149,3 +149,65 @@ describe('header and Flow tab', () => {
     expect(w.text()).not.toContain('start_limit')
   })
 })
+
+async function openTab(w, label) {
+  const t = w.findAll('[role="tab"]').find((x) => x.text() === label)
+  await t.trigger('click')
+  await flushPromises()
+}
+
+describe('Board tab', () => {
+  it('loading, then failed with the server sentence', async () => {
+    let fail
+    setReader({ workflow: async () => OVERVIEW(), board: () => new Promise((_, rej) => { fail = rej }) })
+    const w = mountView()
+    await flushPromises()
+    await openTab(w, 'Board')
+    expect(w.find('[data-testid="workflow-page-loading"]').exists()).toBe(true)
+    fail(new Error('Workflow not found.'))
+    await flushPromises()
+    expect(w.get('[data-testid="load-failed"]').text()).toContain('Workflow not found.')
+  })
+
+  it('empty: every column says no runs here, and nothing has finished', async () => {
+    setReader({ workflow: async () => OVERVIEW(), board: async () => ({ open: [], ended: [] }) })
+    const w = mountView()
+    await flushPromises()
+    await openTab(w, 'Board')
+    const cols = w.findAll('[data-testid="workflow-board-column"]')
+    expect(cols.map((c) => c.find('h3').text())).toEqual(['Waiting to start', 'Draft the note', 'Approve', 'Publish'])
+    expect(cols.every((c) => c.text().includes('No runs here'))).toBe(true)
+    expect(w.get('[data-testid="workflow-finished"]').text()).toContain('No run has finished yet.')
+  })
+
+  it('ready: a card per open run in its column, why when stopped or queued, +1 more, finished below; bounded scroll', async () => {
+    const at = (key, name, step_state, extra = {}) => ({ key, name, step_state, step_state_text: step_state === 'awaiting_approval' ? 'Waiting for a person to approve' : 'Running', seconds_text: '4m 01s', others: 0, ...extra })
+    setReader({
+      workflow: async () => OVERVIEW(),
+      board: async () => ({
+        open: [
+          RUN(45, 'running', 'Running', { at_step: at('st_draft', 'Draft the note', 'dispatched', { others: 1, others_text: 'And 1 more step at the same time.' }) }),
+          RUN(41, 'stopped', 'Stopped, waiting for a person to decide', { stop_reason: 'step_failed', stop_reason_text: 'A step failed.', at_step: at('st_draft', 'Draft the note', 'failed') }),
+          RUN(43, 'running', 'Running', { at_step: at('st_approve', 'Approve', 'awaiting_approval') }),
+          RUN(46, 'queued', 'Waiting to start', { queue: { text: 'Waiting to start: the workflow is at its open-run limit.', seconds: 10, queued_at: '2026-12-01T09:00:00Z' } }),
+        ],
+        ended: [RUN(40, 'rejected', 'Rejected at an approval')],
+      }),
+    })
+    const w = mountView()
+    await flushPromises()
+    await openTab(w, 'Board')
+    const cols = w.findAll('[data-testid="workflow-board-column"]')
+    const labels = (c) => c.findAll('[data-testid="workflow-board-card"]').map((x) => x.findComponent(RouterLinkStub).text())
+    expect(cols.map(labels)).toEqual([['Run 46'], ['Run 45', 'Run 41'], ['Run 43'], []])
+    expect(cols[0].text()).toContain('at its open-run limit')
+    expect(cols[1].text()).toContain('A step failed.')
+    expect(cols[1].text()).toContain('+1 more')
+    expect(cols[1].text()).toContain('4m 01s here')
+    expect(cols[2].text()).toContain('Waiting for a person to approve')
+    expect(w.get('[data-testid="workflow-board-counts"]').text()).toMatch(/4 open.*1 waiting on a person.*1 stopped/s)
+    expect(w.get('[data-testid="workflow-finished"]').text()).toContain('Rejected at an approval')
+    expect(w.get('[data-testid="workflow-board"]').classes()).toEqual(expect.arrayContaining(['overflow-x-auto', 'max-h-[70vh]']))
+    expect(w.text()).not.toMatch(NEVER)
+  })
+})
