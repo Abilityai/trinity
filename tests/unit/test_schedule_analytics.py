@@ -230,7 +230,7 @@ class TestEmptySchedule:
         assert out is not None
         assert out["total_executions"] == 0
         assert out["success_count"] == 0
-        assert out["success_rate"] == 0.0
+        assert out["success_rate"] is None
         assert out["duration_ms"] == {"p50": None, "p95": None, "p99": None}
         assert out["cost"]["total"] == 0
         assert out["tool_calls"] == {"top": [], "total_calls": 0}

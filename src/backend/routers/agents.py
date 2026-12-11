@@ -256,7 +256,7 @@ async def get_agents_execution_stats(
                     "success_count": 0,
                     "failed_count": 0,
                     "running_count": 0,
-                    "success_rate": 0,
+                    "success_rate": None,
                     "total_cost": 0,
                     "last_execution_at": None,
                     "schedules_total": agent_schedules["total"],
@@ -268,7 +268,7 @@ async def get_agents_execution_stats(
                         "success_count_7d": 0,
                         "failed_count_7d": 0,
                         "running_count_7d": 0,
-                        "success_rate_7d": 0,
+                        "success_rate_7d": None,
                         "total_cost_7d": 0,
                         "last_execution_at_7d": None
                     })
