@@ -1205,6 +1205,11 @@
   "reason": "legacy",
   "tier": "accessor"
  },
+ "monitoring.py::end_maintenance_window": {
+  "method": "DELETE",
+  "path": "/api/monitoring/agents/{agent_name}/maintenance",
+  "tier": "owner"
+ },
  "monitoring.py::get_agent_health": {
   "method": "GET",
   "path": "/api/monitoring/agents/{agent_name}",
@@ -1216,6 +1221,11 @@
   "path": "/api/monitoring/agents/{agent_name}/history",
   "reason": "legacy",
   "tier": "accessor"
+ },
+ "monitoring.py::set_maintenance_window": {
+  "method": "PUT",
+  "path": "/api/monitoring/agents/{agent_name}/maintenance",
+  "tier": "owner"
  },
  "monitoring.py::trigger_health_check": {
   "method": "POST",

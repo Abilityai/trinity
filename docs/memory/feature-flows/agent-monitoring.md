@@ -126,6 +126,18 @@ last_task_at: Optional[str] = None            # db_models.py:855
 
 ---
 
+## Maintenance Windows (MON-002)
+
+A planned restart used to raise a burst of notifications ("crashed", "is critical", "is degraded", "has critical CPU usage") each followed by "recovered" about 30 s later. A maintenance window silences one agent's health notifications for a bounded time.
+
+**Flow**
+1. A deploy script (or person, or the agent itself) calls `PUT /api/monitoring/agents/{name}/maintenance` with `{"minutes": 15, "reason": "redeploy"}`. The platform's own restart paths do the same through `monitoring_maintenance.open_planned_restart_window` before they stop the container (`lifecycle.restart_agent_internal`; `lifecycle.recreate_container_with_updated_config` when the old container is running), for `PLANNED_RESTART_WINDOW_SECONDS` (default 600, 0 disables), keeping a longer open window.
+2. `monitoring_maintenance.set_window` writes `trinity:monitoring:maintenance:<name>` with a TTL equal to the window.
+3. Each 30 s cycle still runs and stores the health check. `MonitoringAlertService` sees the window and returns before any notification, cooldown or broadcast; each suppression is logged at info with a count and INCRs `trinity:monitoring:maintenance-suppressed:<name>`. The heartbeat watch loop's alerts go through the same methods, so they are silenced too.
+4. The window ends (TTL, or `DELETE`). On the next check, `evaluate_and_alert` takes the suppression marker: still worse than healthy → one degradation alert from `healthy`; healthy → nothing.
+
+**Failure direction**: an unreadable Redis means "no window", so alerts fire as before. The HTTP routes answer 503 instead of pretending.
+
 ## Entry Points
 
 > **UI surface moved 2026-06-09 (#1109):** the fleet-monitoring UI is no longer a standalone `/monitoring` page. Its content was extracted into `src/frontend/src/components/MonitoringPanel.vue` and is now the **admin-gated "Health" tab** of the consolidated **Operations** view (`/operations?tab=health`); `/monitoring` redirects there. The tab is gated on `authStore.role === 'admin'` (button `v-if` + panel `v-if`), and non-admin `?tab=health` deep links are coerced to the default tab. `views/Monitoring.vue` was deleted. The **backend monitoring service, endpoints, and models below are unchanged.** See [operating-room.md](operating-room.md) (now "Operations").
@@ -413,6 +425,9 @@ app.include_router(monitoring_router)  # Agent Monitoring (MON-001)
 | `POST /api/monitoring/disable` | 403-420 | `disable_monitoring()` | Admin | Stop service |
 | `POST /api/monitoring/check-all` | 427-455 | `trigger_fleet_health_check()` | Admin | Check all agents |
 | `DELETE /api/monitoring/history` | 458-473 | `cleanup_health_history()` | Admin | Delete old records |
+| `GET /api/monitoring/maintenance` | - | `list_maintenance_windows()` | User (accessible agents) | Active maintenance windows (MON-002) |
+| `PUT /api/monitoring/agents/{name}/maintenance` | - | `set_maintenance_window()` | Owner | Open or replace a window (MON-002) |
+| `DELETE /api/monitoring/agents/{name}/maintenance` | - | `end_maintenance_window()` | Owner | End a window, idempotent (MON-002) |
 
 ### Fleet Status Endpoint (`src/backend/routers/monitoring.py:87-160`)
 
@@ -649,6 +664,7 @@ async def _send_degradation_alert(self, ...):
 - `alert_container_stopped()` - OOM kill, crash, unexpected stop
 - `alert_high_restart_count()` - Container restarting frequently
 - `alert_resource_critical()` - High CPU/memory usage
+- Every health alert method returns early while the agent is in a maintenance window (MON-002, see [Maintenance Windows](#maintenance-windows-mon-002))
 - ~~`alert_subscription_credentials_missing()`~~ - **Removed** (SUB-002): credential file monitoring no longer needed
 
 ### Database Operations (`src/backend/db/monitoring.py`)

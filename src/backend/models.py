@@ -6911,3 +6911,41 @@ class AccessCandidate(BaseModel):
 class AgentInviteResult(BaseModel):
     email: str
     sent: bool = True
+
+
+# ============================================================================
+# Monitoring maintenance windows (MON-002)
+# ============================================================================
+
+class MaintenanceWindowRequest(BaseModel):
+    """PUT /api/monitoring/agents/{agent_name}/maintenance. Replaces any open window."""
+    model_config = ConfigDict(extra="forbid")
+
+    minutes: StrictInt = Field(..., ge=1, le=240, description="Window length, 1..240 minutes")
+    reason: str = Field(..., min_length=1, max_length=200, description="Why alerts are silenced")
+
+    @field_validator("reason")
+    @classmethod
+    def _reason_not_blank(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("reason must not be blank")
+        return v
+
+
+class MaintenanceWindow(BaseModel):
+    """An active maintenance window: the agent's health notifications are silenced until `until`."""
+    agent_name: str
+    until: str  # ISO-Z
+    reason: str
+    set_by: str
+
+
+class MaintenanceWindowEnded(BaseModel):
+    """DELETE result; `ended` is False when no window was open (idempotent)."""
+    agent_name: str
+    ended: bool
+
+
+class MaintenanceWindowList(BaseModel):
+    windows: List[MaintenanceWindow] = []

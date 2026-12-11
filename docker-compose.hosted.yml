@@ -338,6 +338,7 @@ services:
       # fleet. Read at call time in sync_health_service, so it must reach the
       # container; mirrors docker-compose.prod.yml (parity guarded by #2280).
       - SYNC_HEALTH_POLL_INTERVAL_SECONDS=${SYNC_HEALTH_POLL_INTERVAL_SECONDS:-60}  # seconds between fleet sync-health polls
+      - PLANNED_RESTART_WINDOW_SECONDS=${PLANNED_RESTART_WINDOW_SECONDS:-600}  # MON-002: alert silence a platform restart opens; 0 disables
       # Host paths for volumes (used when creating agent containers)
       - HOST_TEMPLATES_PATH=${HOST_TEMPLATES_PATH:-${PWD}/config/agent-templates}
       # First-run default system seed (trinity-enterprise#124): a path to an

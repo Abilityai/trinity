@@ -33,6 +33,7 @@ from services.agent_ssh_binding import agent_ssh_port_binding, raise_for_ssh_bin
 from services.settings_service import apply_opencode_provider_env, get_anthropic_api_key, get_github_pat, get_agent_full_capabilities, get_agent_default_resources
 from services import agent_run_state  # #4891
 from services import skill_packaging
+from services import monitoring_maintenance
 from services.skill_service import skill_service
 from .helpers import check_shared_folder_mounts_match, check_api_key_env_matches, check_github_pat_env_matches, check_resource_limits_match, check_full_capabilities_match, check_guardrails_env_matches, check_agent_auth_token_env_matches, check_agent_name_env_matches, check_pull_mode_env_matches, check_agent_mcp_key_matches, check_base_image_matches, is_claude_runtime, is_system_agent_name
 from services.agent_auth import derive_agent_token
@@ -778,6 +779,9 @@ async def restart_agent_internal(agent_name: str, *, stop_timeout: int = 30) -> 
     """
     container = get_agent_container(agent_name)
     if container:
+        # MON-002: a planned restart opens a maintenance window first, so the
+        # stop and the cold start do not raise health notifications.
+        monitoring_maintenance.open_planned_restart_window(agent_name, "planned restart")
         await container_stop(container, timeout=stop_timeout)
     return await start_agent_internal(agent_name)
 
@@ -1364,6 +1368,11 @@ async def recreate_container_with_updated_config(
             f"Could not refresh trinity.base-image-version label for {agent_name} "
             f"({type(e).__name__}: {e}) — keeping the carried-forward value"
         )
+
+    # MON-002: recreating a running agent is a planned restart; silence its
+    # health notifications before the stop (a longer open window is kept).
+    if getattr(old_container, "status", None) == "running":
+        monitoring_maintenance.open_planned_restart_window(agent_name, "planned recreate")
 
     # Stop and remove old container
     try:

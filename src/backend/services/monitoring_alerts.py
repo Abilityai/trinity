@@ -10,6 +10,7 @@ Handles:
 """
 
 import json
+import logging
 from typing import Optional, List, Dict, Any
 from datetime import datetime, timedelta
 
@@ -20,6 +21,22 @@ from db_models import (
     NotificationCreate,
 )
 from utils.helpers import utc_now_iso
+
+logger = logging.getLogger(__name__)
+
+
+def _maintenance():
+    """The maintenance-window module (MON-002), or None when it cannot load.
+
+    Imported lazily so this module stays loadable on its own (the unit suites
+    load it via importlib with a stub ``database``). None means "no window":
+    the failure direction is open, so alerts fire as before.
+    """
+    try:
+        from services import monitoring_maintenance
+        return monitoring_maintenance
+    except Exception:  # noqa: BLE001 - fail open
+        return None
 
 
 # Default cooldowns in seconds
@@ -101,13 +118,39 @@ class MonitoringAlertService:
         except ValueError:
             curr = AgentHealthStatus.UNKNOWN
 
-        # Skip if no change
-        if prev == curr:
-            return None
-
         # Determine if this is a degradation or recovery
         is_degradation = self._is_degradation(prev, curr)
         is_recovery = self._is_recovery(prev, curr)
+
+        # MON-002: inside a maintenance window nothing is sent; a transition
+        # that would have alerted is counted so the exit can catch up on it.
+        if self._in_maintenance(agent_name):
+            if prev != curr and (is_degradation or is_recovery):
+                self._record_suppressed(agent_name, f"status:{curr.value}")
+            return None
+
+        # MON-002 exit: the transitions happened inside the window, so
+        # "prev == curr" would never alert an agent that is still unhealthy.
+        # First evaluation after the window: still worse than healthy -> one
+        # degradation alert, as if from healthy; healthy -> clear silently.
+        if self._take_suppressed_marker(agent_name):
+            if self._is_degradation(AgentHealthStatus.HEALTHY, curr):
+                logger.info(
+                    "monitoring: %s is still %s after its maintenance window; alerting",
+                    agent_name, curr.value,
+                )
+                return await self._send_degradation_alert(
+                    agent_name, AgentHealthStatus.HEALTHY, curr, issues, details
+                )
+            logger.info(
+                "monitoring: %s left its maintenance window %s; nothing to alert",
+                agent_name, curr.value,
+            )
+            return None
+
+        # Skip if no change
+        if prev == curr:
+            return None
 
         if is_degradation:
             return await self._send_degradation_alert(
@@ -148,6 +191,49 @@ class MonitoringAlertService:
         }
         return prev in unhealthy_states and curr == AgentHealthStatus.HEALTHY
 
+    # =========================================================================
+    # Maintenance windows (MON-002)
+    # =========================================================================
+
+    def _in_maintenance(self, agent_name: str) -> bool:
+        """Whether a maintenance window silences this agent (fail-open False)."""
+        module = _maintenance()
+        if module is None:
+            return False
+        try:
+            return bool(module.in_maintenance(agent_name))
+        except Exception:  # noqa: BLE001 - fail open
+            return False
+
+    def _record_suppressed(self, agent_name: str, condition: str) -> None:
+        module = _maintenance()
+        count = 0
+        if module is not None:
+            try:
+                count = module.note_suppressed(agent_name)
+            except Exception:  # noqa: BLE001
+                count = 0
+        logger.info(
+            "monitoring: suppressed %s alert for %s (maintenance window; %d suppressed)",
+            condition, agent_name, count,
+        )
+
+    def _suppressed(self, agent_name: str, condition: str) -> bool:
+        """True (and counted) when a window silences this alert."""
+        if not self._in_maintenance(agent_name):
+            return False
+        self._record_suppressed(agent_name, condition)
+        return True
+
+    def _take_suppressed_marker(self, agent_name: str) -> bool:
+        module = _maintenance()
+        if module is None:
+            return False
+        try:
+            return bool(module.pop_suppressed(agent_name))
+        except Exception:  # noqa: BLE001
+            return False
+
     async def _send_degradation_alert(
         self,
         agent_name: str,
@@ -159,6 +245,8 @@ class MonitoringAlertService:
         """Send an alert for a degradation in health status."""
         # Build condition key for cooldown
         condition = f"status:{curr.value}"
+        if self._suppressed(agent_name, condition):
+            return None
 
         # Check cooldown
         cooldown_seconds = self.get_cooldown_seconds(curr)
@@ -209,6 +297,8 @@ class MonitoringAlertService:
         details: Dict[str, Any] = None
     ) -> Optional[str]:
         """Send a notification when an agent recovers to healthy status."""
+        if self._suppressed(agent_name, "recovery"):
+            return None
         # Clear any active cooldowns for this agent
         db.cleanup_alert_cooldowns(agent_name)
 
@@ -277,6 +367,8 @@ class MonitoringAlertService:
     ) -> Optional[str]:
         """Send alert when container stops unexpectedly."""
         condition = "container_stopped"
+        if self._suppressed(agent_name, condition):
+            return None
 
         if db.is_in_alert_cooldown(agent_name, condition, self.config.critical_cooldown):
             return None
@@ -319,6 +411,8 @@ class MonitoringAlertService:
     ) -> Optional[str]:
         """Send alert when restart count exceeds threshold."""
         condition = "high_restarts"
+        if self._suppressed(agent_name, condition):
+            return None
 
         if db.is_in_alert_cooldown(agent_name, condition, self.config.unhealthy_cooldown):
             return None
@@ -351,6 +445,8 @@ class MonitoringAlertService:
     ) -> Optional[str]:
         """Send alert for critical resource usage."""
         condition = f"resource:{resource_type}"
+        if self._suppressed(agent_name, condition):
+            return None
 
         if db.is_in_alert_cooldown(agent_name, condition, self.config.degraded_cooldown):
             return None
@@ -390,6 +486,8 @@ class MonitoringAlertService:
         authoritative status signal.
         """
         condition = "heartbeat_lost"
+        if self._suppressed(agent_name, condition):
+            return None
 
         if db.is_in_alert_cooldown(agent_name, condition, self.config.degraded_cooldown):
             return None
@@ -499,6 +597,8 @@ class MonitoringAlertService:
         recovery is rare and always worth surfacing.
         """
         condition = "heartbeat_recovered"
+        if self._suppressed(agent_name, condition):
+            return None
 
         notification = db.create_notification(
             agent_name=agent_name,
