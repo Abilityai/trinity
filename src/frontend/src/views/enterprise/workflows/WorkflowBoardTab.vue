@@ -41,6 +41,15 @@ const columns = computed(() => {
   ]
 })
 
+// Up to eight columns share the width equally (min 128px each, gap 8px) so
+// they fit the 1104px content area; beyond eight the board scrolls (#1639).
+const FIT_COLUMNS = 8
+const gridStyle = computed(() => {
+  const n = columns.value.length || 1
+  return n <= FIT_COLUMNS
+    ? { gridTemplateColumns: `repeat(${n}, minmax(128px, 1fr))` }
+    : { gridTemplateColumns: `repeat(${n}, 176px)` }
+})
 const counts = computed(() => ({
   open: open.value.length,
   waiting: open.value.filter((r) => r.at_step?.step_state === 'awaiting_approval').length,
@@ -91,34 +100,34 @@ const runLink = (r) => `/enterprise/workflows/${encodeURIComponent(props.slug)}/
     </div>
 
     <div class="overflow-x-auto max-h-[70vh] overflow-y-auto mb-4" role="region" aria-label="Open runs by step" tabindex="0" data-testid="workflow-board">
-      <div class="flex gap-3 pb-2 min-w-max">
+      <div class="grid gap-2 pb-2" :style="gridStyle" data-testid="workflow-board-grid">
         <section
           v-for="c in columns"
           :key="c.id"
-          class="w-56 shrink-0 rounded-lg bg-gray-100 dark:bg-gray-800 p-3"
+          class="min-w-0 rounded-lg bg-gray-100 dark:bg-gray-800 p-2.5 break-words"
           data-testid="workflow-board-column"
         >
-          <header class="mb-2">
+          <header class="mb-2 space-y-0.5">
             <div class="flex items-baseline justify-between gap-2">
-              <h3 class="text-sm font-[650] text-gray-900 dark:text-gray-100">{{ c.name }}</h3>
+              <h3 class="min-w-0 text-sm font-[650] leading-snug text-gray-900 dark:text-gray-100">{{ c.name }}</h3>
               <span class="text-[12.5px] text-gray-600 dark:text-gray-400 tabular-nums">{{ c.runs.length }}</span>
             </div>
-            <p v-if="c.sub" class="text-[12.5px] text-gray-600 dark:text-gray-300">{{ c.sub }}</p>
-            <template v-if="c.step">
+            <p v-if="c.sub" class="text-[12px] leading-snug text-gray-600 dark:text-gray-300">{{ c.sub }}</p>
+            <div v-if="c.step" class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0" data-testid="workflow-board-column-meta">
               <BaseBadge size="sm" :variant="KIND_VARIANT[c.step.kind] || 'neutral'">{{ c.step.kind_label }}</BaseBadge>
-              <p class="text-[12.5px] text-gray-600 dark:text-gray-300">{{ c.step.agent }}</p>
-            </template>
+              <span class="min-w-0 truncate text-[12px] leading-snug text-gray-600 dark:text-gray-300" :title="c.step.agent">{{ c.step.agent }}</span>
+            </div>
           </header>
           <p v-if="!c.runs.length" class="rounded-md border border-dashed border-gray-300 dark:border-gray-700 py-4 text-center text-[12.5px] text-gray-500 dark:text-gray-400">
             No runs here
           </p>
           <ul v-else class="space-y-2">
             <li v-for="r in c.runs" :key="r.run_no">
-              <div class="rounded-md border bg-white dark:bg-gray-900 p-2.5" :class="cardBorder(r)" data-testid="workflow-board-card">
+              <div class="min-w-0 rounded-md border bg-white dark:bg-gray-900 p-2 break-words" :class="cardBorder(r)" data-testid="workflow-board-card">
                 <router-link :to="runLink(r)" class="text-sm font-[650] text-action-primary-700 dark:text-action-primary-300 hover:underline">{{ r.label }}</router-link>
                 <p class="text-[12.5px] text-gray-700 dark:text-gray-300">{{ startedBy(r) }}</p>
                 <p v-if="here(r)" class="text-[12.5px] text-gray-600 dark:text-gray-400">{{ here(r) }}</p>
-                <BaseBadge class="mt-1" :variant="badge(r).variant">{{ badge(r).text }}</BaseBadge>
+                <BaseBadge class="mt-1 max-w-full whitespace-normal" :variant="badge(r).variant">{{ badge(r).text }}</BaseBadge>
                 <p v-if="why(r)" class="mt-1 text-[12.5px] text-gray-700 dark:text-gray-300" data-testid="workflow-board-why">{{ why(r) }}</p>
                 <p v-if="r.at_step?.others" class="mt-1 text-[12.5px] text-gray-600 dark:text-gray-400" :title="r.at_step.others_text">
                   +{{ r.at_step.others }} more

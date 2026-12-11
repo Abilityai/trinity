@@ -85,6 +85,10 @@ const canvasW = useContainerWidth(canvasEl)
 const layout = computed(() => layoutWorkflow(props.steps, { available: Math.max(0, canvasW.value - 32) }))
 const anyIrreversible = computed(() => props.steps.some((s) => s && s.irreversible))
 const canvasH = computed(() => layout.value.height + (anyIrreversible.value ? NOTE_H : 0))
+// A count pill sits fully above its card's top edge, so the canvas keeps room
+// for it over the first row when any step carries one (#1639).
+const PILL_ROOM = 14
+const topPad = computed(() => 16 + (Object.values(props.pills || {}).some((p) => p && p.text) ? PILL_ROOM : 0))
 
 const nameOf = computed(() => {
   const m = new Map()
@@ -143,9 +147,10 @@ function onSelect(step) {
       data-testid="workflow-flow-canvas"
       ref="canvasEl"
     >
-      <div class="relative p-4" :style="{ width: `${layout.width + 32}px`, height: `${canvasH + 32}px` }">
+      <div class="relative" :style="{ width: `${layout.width + 32}px`, height: `${canvasH + topPad + 16}px` }" data-testid="workflow-flow-inner">
         <svg
-          class="absolute left-4 top-4 overflow-visible text-gray-400 dark:text-gray-500"
+          :style="{ top: `${topPad}px` }"
+          class="absolute left-4 overflow-visible text-gray-400 dark:text-gray-500"
           :width="layout.width"
           :height="canvasH"
           fill="none"
@@ -177,7 +182,7 @@ function onSelect(step) {
           v-for="n in layout.nodes"
           :key="n.key"
           class="absolute"
-          :style="{ left: `${n.x + 16}px`, top: `${n.y + 16}px`, width: `${layout.cardW}px` }"
+          :style="{ left: `${n.x + 16}px`, top: `${n.y + topPad}px`, width: `${layout.cardW}px` }"
         >
           <component
             :is="selectable ? 'button' : 'div'"
@@ -196,10 +201,12 @@ function onSelect(step) {
           >
             <span
               v-if="pillOf(n.step)"
-              class="absolute -top-3 right-4"
+              class="absolute bottom-full left-1/2 w-1/2 mb-1 flex justify-center pointer-events-none"
               data-testid="workflow-step-pill"
             >
-              <BaseBadge :variant="pillOf(n.step).tone" size="sm">{{ pillOf(n.step).text }}</BaseBadge>
+              <span class="inline-flex rounded-full bg-white dark:bg-gray-800" data-testid="workflow-step-pill-backing">
+                <BaseBadge :variant="pillOf(n.step).tone" size="sm">{{ pillOf(n.step).text }}</BaseBadge>
+              </span>
             </span>
             <span class="flex flex-wrap items-center gap-1.5">
               <span class="text-sm font-[550] text-gray-900 dark:text-gray-100">{{ n.step.name || 'Unnamed step' }}</span>

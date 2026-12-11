@@ -99,6 +99,16 @@ const labelled = computed(() => {
   return out
 })
 const barHeight = (d) => `${Math.max(2, Math.min(100, (100 * d.typical_seconds) / maxDay.value))}%`
+// Day labels under the plot: past eight days, every other day (counted back
+// from the last, so the last is always labelled); past 32 days the stride
+// widens so at most 16 labels share the row and none overlap (#1639).
+function dayLabelShown(i) {
+  const n = perDay.value.length
+  if (n <= 8) return true
+  const stride = Math.max(2, Math.ceil(n / 16))
+  return (n - 1 - i) % stride === 0
+}
+
 // A mark in the right half of the plot writes its label to the left of the line.
 const markOnLeft = (i) => i >= perDay.value.length / 2
 </script>
@@ -206,7 +216,7 @@ const markOnLeft = (i) => i >= perDay.value.length / 2
               :style="{ gridTemplateColumns: `repeat(${perDay.length || 1}, minmax(0, 1fr))` }"
               aria-hidden="true"
             >
-              <span v-for="d in perDay" :key="d.date" class="text-center whitespace-nowrap" data-testid="measures-day-label">{{ d.label || '' }}</span>
+              <span v-for="(d, i) in perDay" :key="d.date" class="text-center whitespace-nowrap" data-testid="measures-day-label">{{ dayLabelShown(i) ? d.label || '' : '' }}</span>
             </div>
           </BaseCard>
         </div>

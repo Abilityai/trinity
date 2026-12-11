@@ -61,6 +61,15 @@ const mayText = computed(() => run.value?.may_text || {})
 const waitsFor = computed(() => run.value?.waits_for || null)
 const stopLine = computed(() => run.value?.stop_line || '')
 const decision = computed(() => run.value?.decision || null)
+// The approval card is the thing asked of the person: when there is a decision
+// it and the Record sit side by side ABOVE the full-width Steps table;
+// otherwise the Record (and any "Waiting on" card) sits below it (#1639).
+const layoutParts = computed(() => (decision.value && !stopLine.value ? ['aside', 'steps'] : ['steps', 'aside']))
+// The table's State badge is a short word; the long sentence stays in Result.
+const stateBadgeText = (s) => (s.state === 'awaiting_approval' ? 'Waiting' : s.state_text)
+// Cost: the amount for an AI step, a plain "None" for a script or a person
+// step with the server's sentence as the cell's title.
+const costCell = (s) => (s.kind === 'ai' ? { text: s.cost_text || '', title: undefined } : { text: 'None', title: s.cost_text || undefined })
 const doneCount = computed(() => pageSteps.value.filter((s) => s.state === 'accepted' || s.state === 'skipped').length)
 
 const STATE_VARIANT = {
@@ -204,98 +213,8 @@ function toggleHistory() {
           <WorkflowFlowDiagram :steps="steps" :states="run?.states || {}" :selected-key="selected" selectable label="Where this run is" @select="select" />
         </BaseCard>
 
-        <div class="grid gap-4 lg:grid-cols-3">
-          <div class="lg:col-span-2 space-y-4 min-w-0">
-            <BaseCard>
-              <h2 class="text-lg font-[650] text-gray-900 dark:text-gray-100 mb-3">Steps</h2>
-              <div class="overflow-x-auto">
-                <table class="w-full table-fixed text-sm" data-testid="run-steps">
-                  <thead>
-                    <tr class="text-left text-[11px] uppercase tracking-wide text-gray-500 dark:text-gray-400">
-                      <th class="py-2 pr-3 font-medium" style="width: 16%">Step</th>
-                      <th class="py-2 pr-3 font-medium" style="width: 13%">Who</th>
-                      <th class="py-2 pr-3 font-medium" style="width: 7%">Kind</th>
-                      <th class="py-2 pr-3 font-medium" style="width: 12%">State</th>
-                      <th class="py-2 pr-3 font-medium text-right" style="width: 6%">Tries</th>
-                      <th class="py-2 pr-3 font-medium text-right" style="width: 7%">Time</th>
-                      <th class="py-2 pr-3 font-medium" data-testid="run-steps-result-head">Result</th>
-                      <th class="py-2 pr-3 font-medium text-right" style="width: 8%">Cost</th>
-                      <th class="py-2 font-medium" style="width: 11%">Detail</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr
-                      v-for="s in pageSteps"
-                      :key="s.key"
-                      :aria-selected="s.key === selected ? 'true' : 'false'"
-                      tabindex="0"
-                      :class="['border-t border-gray-200 dark:border-gray-700 cursor-pointer', s.key === selected ? 'bg-gray-100 dark:bg-gray-800' : 'hover:bg-gray-50 dark:hover:bg-gray-800/60']"
-                      data-testid="run-step-row"
-                      @click="select(s.key)"
-                      @keydown.enter="select(s.key)"
-                    >
-                      <td class="py-2 pr-3 font-medium text-gray-900 dark:text-gray-100 break-words">{{ s.name }}</td>
-                      <td class="py-2 pr-3 text-gray-700 dark:text-gray-300 whitespace-nowrap truncate" :title="s.who">{{ s.who }}</td>
-                      <td class="py-2 pr-3"><BaseBadge size="sm" :variant="KIND_VARIANT[s.kind] || 'neutral'">{{ s.kind_label }}</BaseBadge></td>
-                      <td class="py-2 pr-3"><BaseBadge size="sm" dot :variant="STATE_VARIANT[s.state] || 'neutral'">{{ s.state_text }}</BaseBadge></td>
-                      <td class="py-2 pr-3 text-right tabular-nums text-gray-700 dark:text-gray-300" :title="s.tries_text">{{ s.tries || '' }}</td>
-                      <td class="py-2 pr-3 text-right tabular-nums text-gray-700 dark:text-gray-300">{{ s.seconds_text || '' }}</td>
-                      <td class="py-2 pr-3 text-gray-700 dark:text-gray-300 break-words">{{ s.result_summary || s.result_text }}</td>
-                      <td class="py-2 pr-3 text-right tabular-nums text-gray-700 dark:text-gray-300 break-words">{{ s.cost_text }}</td>
-                      <td class="py-2 whitespace-nowrap">
-                        <router-link v-if="s.execution?.link" :to="s.execution.link" class="text-action-primary-600 dark:text-action-primary-300 hover:underline" data-testid="run-step-work" @click.stop>See the work</router-link>
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-              <p class="text-[12.5px] text-gray-600 dark:text-gray-400 mt-3">Select a step to read what it was given and what it produced.</p>
-            </BaseCard>
-
-            <BaseCard v-if="selectedRow" data-testid="run-step-panel">
-              <div class="flex flex-wrap items-center gap-2 mb-3">
-                <h2 class="text-lg font-[650] text-gray-900 dark:text-gray-100">{{ selectedRow.name }}</h2>
-                <BaseBadge size="sm" :variant="KIND_VARIANT[selectedRow.kind] || 'neutral'">{{ selectedRow.kind_label }}</BaseBadge>
-                <BaseBadge size="sm" dot :variant="STATE_VARIANT[selectedRow.state] || 'neutral'">{{ selectedRow.state_text }}</BaseBadge>
-              </div>
-              <div v-if="stepView.state === 'loading'" class="min-h-[6rem] text-sm text-gray-600 dark:text-gray-400" aria-busy="true">Loading this step…</div>
-              <p v-else-if="stepView.state === 'failed'" role="alert" class="text-sm text-status-danger-700 dark:text-status-danger-400">{{ store.step.error }}</p>
-              <template v-else-if="stepData">
-                <div class="grid gap-3 sm:grid-cols-3">
-                  <div class="rounded-lg border border-gray-200 dark:border-gray-700 p-3">
-                    <p class="text-[11px] uppercase tracking-wide text-gray-500 dark:text-gray-400 mb-1">What it was given</p>
-                    <p class="text-sm text-gray-800 dark:text-gray-200" data-testid="step-given">{{ stepData.given_text }}</p>
-                    <dl v-if="shownValues" class="mt-2 text-[12.5px] text-gray-700 dark:text-gray-300">
-                      <div v-for="(v, k) in shownValues.given" :key="k"><dt class="inline font-medium">{{ k }}:</dt> <dd class="inline break-words">{{ fmt(v) }}</dd></div>
-                    </dl>
-                  </div>
-                  <div class="rounded-lg border border-gray-200 dark:border-gray-700 p-3">
-                    <p class="text-[11px] uppercase tracking-wide text-gray-500 dark:text-gray-400 mb-1">What it produced</p>
-                    <p class="text-sm text-gray-800 dark:text-gray-200" data-testid="step-produced">{{ stepData.produced_text }}</p>
-                    <dl v-if="shownValues" class="mt-2 text-[12.5px] text-gray-700 dark:text-gray-300">
-                      <div v-for="(v, k) in shownValues.produced" :key="k"><dt class="inline font-medium">{{ k }}:</dt> <dd class="inline break-words">{{ fmt(v) }}</dd></div>
-                    </dl>
-                  </div>
-                  <div class="rounded-lg border border-gray-200 dark:border-gray-700 p-3">
-                    <p class="text-[11px] uppercase tracking-wide text-gray-500 dark:text-gray-400 mb-1">Tries</p>
-                    <p class="text-sm text-gray-800 dark:text-gray-200">{{ stepData.tries_text }}</p>
-                    <ol class="mt-1 text-[12.5px] text-gray-700 dark:text-gray-300 space-y-1">
-                      <li v-for="t in stepData.tries || []" :key="t.attempt + t.kind" data-testid="step-try">
-                        {{ t.kind_text }} {{ t.outcome_text }}<template v-if="t.seconds_text"> in {{ t.seconds_text }}</template>.<template v-if="t.why_text"> {{ t.why_text }}</template>
-                      </li>
-                    </ol>
-                  </div>
-                </div>
-                <div class="mt-3 flex flex-wrap items-center gap-3">
-                  <BaseButton v-if="!values?.ok" variant="secondary" size="sm" :loading="reading" data-testid="step-read" @click="readValues">Read it</BaseButton>
-                  <p class="text-[12.5px] text-gray-600 dark:text-gray-400" data-testid="step-values-text">{{ stepData.values_text }}</p>
-                </div>
-                <p v-if="values && !values.ok" role="alert" class="mt-2 text-sm text-status-danger-700 dark:text-status-danger-400" data-testid="step-values-refused">{{ values.message }}</p>
-              </template>
-            </BaseCard>
-          </div>
-
-          <div class="space-y-4 min-w-0">
+        <template v-for="part in layoutParts" :key="part">
+          <div v-if="part === 'aside'" class="grid gap-4 mb-4 lg:grid-cols-2 items-start" data-testid="run-aside">
             <BaseCard v-if="decision && !stopLine && decision.may_decide" class="border border-status-urgent-300 dark:border-status-urgent-700" data-testid="run-waiting-on-you">
               <p class="text-[11px] uppercase tracking-wide text-status-urgent-700 dark:text-status-urgent-400 mb-1">Waiting on you</p>
               <h2 class="text-lg font-[650] text-gray-900 dark:text-gray-100 mb-2">{{ decision.title }}</h2>
@@ -358,7 +277,96 @@ function toggleHistory() {
               </ol>
             </BaseCard>
           </div>
-        </div>
+          <div v-else class="space-y-4 mb-4 min-w-0" data-testid="run-main">
+            <BaseCard>
+              <h2 class="text-lg font-[650] text-gray-900 dark:text-gray-100 mb-3">Steps</h2>
+              <div class="overflow-x-auto -mr-3 pr-3" data-testid="run-steps-scroll">
+                <table class="w-full min-w-[48rem] table-fixed text-sm" data-testid="run-steps">
+                  <thead>
+                    <tr class="text-left text-[11px] uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                      <th class="py-2 pr-3 font-medium" style="width: 16%">Step</th>
+                      <th class="py-2 pr-3 font-medium" style="width: 15%">Who</th>
+                      <th class="py-2 pr-3 font-medium" style="width: 7%">Kind</th>
+                      <th class="py-2 pr-3 font-medium" style="width: 16%">State</th>
+                      <th class="py-2 pr-3 font-medium text-right" style="width: 5%">Tries</th>
+                      <th class="py-2 pr-3 font-medium text-right" style="width: 7%">Time</th>
+                      <th class="py-2 pr-3 font-medium" style="width: 20%" data-testid="run-steps-result-head">Result</th>
+                      <th class="py-2 pr-3 font-medium text-right" style="width: 7%">Cost</th>
+                      <th class="py-2 font-medium" style="width: 7%">Detail</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr
+                      v-for="s in pageSteps"
+                      :key="s.key"
+                      :aria-selected="s.key === selected ? 'true' : 'false'"
+                      tabindex="0"
+                      :class="['border-t border-gray-200 dark:border-gray-700 cursor-pointer', s.key === selected ? 'bg-gray-100 dark:bg-gray-800' : 'hover:bg-gray-50 dark:hover:bg-gray-800/60']"
+                      data-testid="run-step-row"
+                      @click="select(s.key)"
+                      @keydown.enter="select(s.key)"
+                    >
+                      <td class="py-2 pr-3 font-medium text-gray-900 dark:text-gray-100 break-words">{{ s.name }}</td>
+                      <td class="py-2 pr-3 text-gray-700 dark:text-gray-300 whitespace-nowrap truncate" :title="s.who">{{ s.who }}</td>
+                      <td class="py-2 pr-3"><BaseBadge size="sm" :variant="KIND_VARIANT[s.kind] || 'neutral'">{{ s.kind_label }}</BaseBadge></td>
+                      <td class="py-2 pr-3 overflow-hidden" :title="s.state_text" data-testid="run-step-state"><BaseBadge size="sm" dot class="max-w-full overflow-hidden" :variant="STATE_VARIANT[s.state] || 'neutral'"><span class="truncate">{{ stateBadgeText(s) }}</span></BaseBadge></td>
+                      <td class="py-2 pr-3 text-right tabular-nums text-gray-700 dark:text-gray-300" :title="s.tries_text">{{ s.tries || '' }}</td>
+                      <td class="py-2 pr-3 text-right tabular-nums text-gray-700 dark:text-gray-300">{{ s.seconds_text || '' }}</td>
+                      <td class="py-2 pr-3 text-gray-700 dark:text-gray-300 break-words">{{ s.result_summary || s.result_text }}</td>
+                      <td class="py-2 pr-3 text-right tabular-nums text-gray-700 dark:text-gray-300 whitespace-nowrap truncate" :title="costCell(s).title" data-testid="run-step-cost">{{ costCell(s).text }}</td>
+                      <td class="py-2 whitespace-nowrap overflow-visible" data-testid="run-step-detail">
+                        <router-link v-if="s.execution?.link" :to="s.execution.link" class="whitespace-nowrap text-[12.5px] text-action-primary-600 dark:text-action-primary-300 hover:underline" data-testid="run-step-work" @click.stop>See the work</router-link>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <p class="text-[12.5px] text-gray-600 dark:text-gray-400 mt-3">Select a step to read what it was given and what it produced.</p>
+            </BaseCard>
+
+            <BaseCard v-if="selectedRow" data-testid="run-step-panel">
+              <div class="flex flex-wrap items-center gap-2 mb-3">
+                <h2 class="text-lg font-[650] text-gray-900 dark:text-gray-100">{{ selectedRow.name }}</h2>
+                <BaseBadge size="sm" :variant="KIND_VARIANT[selectedRow.kind] || 'neutral'">{{ selectedRow.kind_label }}</BaseBadge>
+                <BaseBadge size="sm" dot :variant="STATE_VARIANT[selectedRow.state] || 'neutral'">{{ selectedRow.state_text }}</BaseBadge>
+              </div>
+              <div v-if="stepView.state === 'loading'" class="min-h-[6rem] text-sm text-gray-600 dark:text-gray-400" aria-busy="true">Loading this step…</div>
+              <p v-else-if="stepView.state === 'failed'" role="alert" class="text-sm text-status-danger-700 dark:text-status-danger-400">{{ store.step.error }}</p>
+              <template v-else-if="stepData">
+                <div class="grid gap-3 sm:grid-cols-3">
+                  <div class="rounded-lg border border-gray-200 dark:border-gray-700 p-3">
+                    <p class="text-[11px] uppercase tracking-wide text-gray-500 dark:text-gray-400 mb-1">What it was given</p>
+                    <p class="text-sm text-gray-800 dark:text-gray-200" data-testid="step-given">{{ stepData.given_text }}</p>
+                    <dl v-if="shownValues" class="mt-2 text-[12.5px] text-gray-700 dark:text-gray-300">
+                      <div v-for="(v, k) in shownValues.given" :key="k"><dt class="inline font-medium">{{ k }}:</dt> <dd class="inline break-words">{{ fmt(v) }}</dd></div>
+                    </dl>
+                  </div>
+                  <div class="rounded-lg border border-gray-200 dark:border-gray-700 p-3">
+                    <p class="text-[11px] uppercase tracking-wide text-gray-500 dark:text-gray-400 mb-1">What it produced</p>
+                    <p class="text-sm text-gray-800 dark:text-gray-200" data-testid="step-produced">{{ stepData.produced_text }}</p>
+                    <dl v-if="shownValues" class="mt-2 text-[12.5px] text-gray-700 dark:text-gray-300">
+                      <div v-for="(v, k) in shownValues.produced" :key="k"><dt class="inline font-medium">{{ k }}:</dt> <dd class="inline break-words">{{ fmt(v) }}</dd></div>
+                    </dl>
+                  </div>
+                  <div class="rounded-lg border border-gray-200 dark:border-gray-700 p-3">
+                    <p class="text-[11px] uppercase tracking-wide text-gray-500 dark:text-gray-400 mb-1">Tries</p>
+                    <p class="text-sm text-gray-800 dark:text-gray-200">{{ stepData.tries_text }}</p>
+                    <ol class="mt-1 text-[12.5px] text-gray-700 dark:text-gray-300 space-y-1">
+                      <li v-for="t in stepData.tries || []" :key="t.attempt + t.kind" data-testid="step-try">
+                        {{ t.kind_text }} {{ t.outcome_text }}<template v-if="t.seconds_text"> in {{ t.seconds_text }}</template>.<template v-if="t.why_text"> {{ t.why_text }}</template>
+                      </li>
+                    </ol>
+                  </div>
+                </div>
+                <div class="mt-3 flex flex-wrap items-center gap-3">
+                  <BaseButton v-if="!values?.ok" variant="secondary" size="sm" :loading="reading" data-testid="step-read" @click="readValues">Read it</BaseButton>
+                  <p class="text-[12.5px] text-gray-600 dark:text-gray-400" data-testid="step-values-text">{{ stepData.values_text }}</p>
+                </div>
+                <p v-if="values && !values.ok" role="alert" class="mt-2 text-sm text-status-danger-700 dark:text-status-danger-400" data-testid="step-values-refused">{{ values.message }}</p>
+              </template>
+            </BaseCard>
+          </div>
+        </template>
       </WorkflowPageState>
     </div>
   </div>
