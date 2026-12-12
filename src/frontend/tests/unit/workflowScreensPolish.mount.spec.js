@@ -86,25 +86,22 @@ describe('F1 + F2 — All workflows', () => {
 
   it('shows the server time text and "Times in UTC" once', async () => {
     const w = await mountList()
-    expect(w.get('[data-testid="workflow-list"]').text()).toContain('Run 44, Today 15:20')
+    expect(w.get('[data-testid="workflow-last-run"]').text()).toMatch(/Run 44\s*Today 15:20/)
     expect(w.text()).not.toMatch(RAW_TIME)
     expect(utcNotes(w)).toHaveLength(1)
-    expect(utcNotes(w)[0].text()).toBe('Times in UTC')
+    expect(utcNotes(w)[0].attributes('title')).toBe('Times in UTC')
   })
 
-  it('the strip shows `short` in the kind colours, with a legend; Saved by is `saved_by_text`', async () => {
+  it('the strip is one kind icon per step in the kind colours, with the four-item legend; no Saved by', async () => {
     const w = await mountList()
-    const chips = w.get('[data-testid="workflow-step-strip"]').findAll('span.inline-flex.items-center.rounded-full, span[class*="bg-"]')
-      .filter((c) => /^(AI|S|P)(:|$)/.test(c.text()))
-    expect(chips.map((c) => c.text().split(':')[0])).toEqual(['AI', 'S', 'P'])
-    expect(chips[0].classes().join(' ')).toContain('accent-purple')
-    expect(chips[1].classes().join(' ')).toContain('gray')
-    expect(chips[2].classes().join(' ')).toContain('status-urgent') // the orange token
+    const icons = w.get('[data-testid="workflow-step-strip"]').findAll('[data-testid="workflow-kind-icon"]')
+    expect(icons.map((c) => c.attributes('data-kind'))).toEqual(['ai', 'script', 'person'])
+    expect(icons[0].classes().join(' ')).toContain('accent-purple')
+    expect(icons[1].classes().join(' ')).toContain('gray')
+    expect(icons[2].classes().join(' ')).toContain('status-urgent') // the orange token
     const legend = w.get('[data-testid="workflow-kind-legend"]').text()
-    expect(legend).toMatch(/S\s*a script/)
-    expect(legend).toMatch(/AI\s*an AI step/)
-    expect(legend).toMatch(/P\s*a person decides/)
-    expect(w.get('[data-testid="workflow-saved-by"]').text()).toBe('Saved by dana@example.com.')
+    expect(legend).toMatch(/Script.*AI.*Person decides.*Cannot be undone/s)
+    expect(w.find('[data-testid="workflow-saved-by"]').exists()).toBe(false)
   })
 })
 
@@ -127,19 +124,18 @@ describe('F1 + F3 + F4 — one workflow', () => {
   it('the header says "Times in UTC" once; recent runs show the server time text', async () => {
     const w = await mountDetail()
     expect(utcNotes(w)).toHaveLength(1)
-    expect(w.text()).toContain('Today 15:28')
+    expect(w.get('[data-testid="workflow-recent-run"]').html()).toContain('Started Today 15:28')
     expect(w.text()).not.toMatch(RAW_TIME)
   })
 
-  it('Setup: "In plain words" is the first card; Skill is `playbook_name`; version times are server text', async () => {
+  it('Setup: each box names its skill (`playbook_name`); version times are server text', async () => {
     const w = await mountDetail()
     await openTab(w, 'Setup')
     const setup = w.get('[data-testid="workflow-setup"]')
-    const headings = setup.findAll('h3').map((h) => h.text())
-    expect(headings[0]).toBe('In plain words')
-    const cells = setup.get('[data-testid="workflow-setup-steps"]').findAll('tbody tr').map((r) => r.findAll('td')[2].text())
-    expect(cells).toEqual(['Draft note', '', 'Publish it'])
-    const versions = setup.get('[data-testid="workflow-setup-versions"]').text()
+    const subs = setup.get('[data-testid="workflow-setup-steps"] [data-testid="workflow-flow-canvas"]')
+      .findAll('[data-testid="workflow-step-sub"] > span.truncate').map((r) => r.text())
+    expect(subs).toEqual(['Draft note', 'Primary of corbin', 'Publish it'])
+    const versions = setup.get('[data-testid="workflow-setup-versions"]').html() // the accepted time is the row's title
     expect(versions).toContain('Today 15:20')
     expect(versions).toContain('Yesterday 15:10')
     expect(w.text()).not.toMatch(RAW_TIME)
@@ -155,8 +151,8 @@ describe('F1 + F3 + F4 — one workflow', () => {
     })
     await openTab(w, 'Board')
     const queue = w.findAll('[data-testid="workflow-board-column"]')[0]
-    expect(queue.text()).toContain('Runs wait here when more than 5 are open.')
-    expect(queue.text()).not.toContain('Over the')
+    expect(queue.attributes('title')).toContain('Runs wait here when more than 5 are open.')
+    expect(queue.html()).not.toContain('Over the')
     expect(w.get('[data-testid="workflow-finished"]').text()).toContain('Today 15:20')
     expect(w.text()).not.toMatch(RAW_TIME)
   })
@@ -188,30 +184,16 @@ describe('F1 + F5 — the run page', () => {
 
   it('the header and the record use the server time text; "Times in UTC" once', async () => {
     const w = await mountRun()
-    expect(w.get('[data-testid="workflow-run-header"]').text()).toContain('at Today 15:28.')
-    expect(w.get('[data-testid="workflow-run-header"]').text()).toContain('AI cost: No AI steps in this run.')
+    expect(w.get('[data-testid="workflow-run-header"]').text()).toContain('Started Today 15:28')
+    expect(w.get('[data-testid="workflow-run-header"]').text()).toMatch(/AI cost\s*No AI steps in this run\./)
     expect(w.get('[data-testid="workflow-run-header"]').text()).not.toContain('..')
-    expect(w.get('[data-testid="run-record-list"]').text()).toContain('Today 15:28')
+    expect(w.get('[data-testid="run-record-time"]').text()).toBe('15:28')
+    expect(w.get('[data-testid="run-record-time"]').attributes('title')).toBe('Today 15:28')
     expect(utcNotes(w)).toHaveLength(1)
     expect(w.text()).not.toMatch(RAW_TIME)
   })
 
   // Third round (#1639): every header now carries its width, Result 20% (workflowPolish3.mount.spec.js).
-  it('Steps table: fixed layout, percent widths on every header summing to 100; Who and See the work do not wrap', async () => {
-    const w = await mountRun()
-    const table = w.get('[data-testid="run-steps"]')
-    expect(table.classes()).toContain('table-fixed')
-    const heads = table.findAll('thead th')
-    const widths = Object.fromEntries(heads.map((h) => [h.text(), h.element.style.width]))
-    for (const wd of Object.values(widths)) expect(wd).toMatch(/^\d+%$/)
-    const total = Object.values(widths).reduce((a, x) => a + parseFloat(x), 0)
-    expect(total).toBe(100)
-    expect(widths.Result).toBe('20%')
-    const row = table.findAll('tbody tr')[0].findAll('td')
-    expect(row[1].classes()).toContain('whitespace-nowrap')
-    expect(row[8].classes()).toContain('whitespace-nowrap')
-    expect(row[8].text()).toBe('See the work')
-  })
 })
 
 describe('F6 — Measures, typical time by day', () => {
@@ -256,14 +238,11 @@ describe('F6 — Measures, typical time by day', () => {
     expect(w.findAll('[data-testid="measures-day-value"]').map((v) => v.text())).toEqual(['90s', '20s'])
   })
 
-  it('the version label sits inside the plot: written leftwards from a mark near the right edge', async () => {
+  it('the version mark is a line in the plot; its words are on the heading line only (#1639 round two)', async () => {
     const w = await mountTab()
-    const label = w.get('[data-testid="measures-version-label"]')
-    expect(label.text()).toBe('Version 2')
-    expect(label.classes()).toContain('right-1/2')
-    expect(label.classes()).not.toContain('left-1/2')
-    const early = await mountTab([DAY('2026-12-05', 'Sat', 30, 1), ...WEEK.slice(1)])
-    expect(early.get('[data-testid="measures-version-label"]').classes()).toContain('left-1/2')
+    expect(w.findAll('[data-testid="measures-version-mark"]')).toHaveLength(1)
+    expect(w.find('[data-testid="measures-version-label"]').exists()).toBe(false)
+    expect(w.get('[data-testid="measures-day-chart"]').text()).toContain('Version 2')
   })
 
   it('AI cost says "No AI steps" when none of the steps is AI', async () => {

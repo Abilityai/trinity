@@ -27,15 +27,15 @@ describe('WorkflowFlowDiagram', () => {
     const cards = canvas(w).findAll('[data-testid="workflow-step"]')
     expect(cards).toHaveLength(5)
     expect(cardFor(w, 'Draft the note').text()).toContain('ruby')
-    const kinds = canvas(w).findAll('[data-testid="workflow-step-kind"]').map((k) => k.text())
-    expect(kinds).toEqual(expect.arrayContaining(['AI', 'Script', 'Person', 'Not known yet']))
+    const kinds = canvas(w).findAll('[data-testid="workflow-step-kind"]').map((k) => k.attributes('data-kind'))
+    expect(kinds).toEqual(expect.arrayContaining(['ai', 'script', 'person']))
     expect(cardFor(w, 'Publish').find('[data-testid="workflow-step-kind"]').text()).toBe('Not known yet')
   })
 
-  it('draws the approval card dashed and notes the irreversible step', () => {
+  it('outlines the approval card and marks the irreversible step with a lock', () => {
     const w = mount(WorkflowFlowDiagram, { props: { steps: STEPS } })
-    expect(cardFor(w, 'Approve').classes()).toContain('border-dashed')
-    expect(cardFor(w, 'Draft the note').classes()).not.toContain('border-dashed')
+    expect(cardFor(w, 'Approve').classes().join(' ')).toContain('border-status-urgent-500')
+    expect(cardFor(w, 'Draft the note').classes().join(' ')).not.toContain('border-status-urgent')
     const notes = canvas(w).findAll('[data-testid="workflow-step-irreversible"]')
     expect(notes).toHaveLength(1)
     expect(notes[0].text()).toMatch(/Cannot be undone/)

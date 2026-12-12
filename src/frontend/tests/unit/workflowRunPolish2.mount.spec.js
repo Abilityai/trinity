@@ -76,7 +76,7 @@ describe('F1 — the approval card reads `decision`', () => {
   it('a person who may decide: "Waiting on you", the decision title and text, Approve primary and Reject secondary', async () => {
     const w = await mountRun(RUN())
     const card = w.get('[data-testid="run-waiting-on-you"]')
-    expect(card.text()).toContain('Waiting on you')
+    expect(card.classes().join(' ')).toContain('border-status-urgent-500') // the card asked of this viewer
     expect(card.get('h2').text()).toBe('Decide: Sign off')
     expect(card.text()).toContain('Publish cannot be undone')
     const approve = card.get('[data-testid="run-approve"]')
@@ -96,8 +96,7 @@ describe('F1 — the approval card reads `decision`', () => {
     }))
     expect(w.find('[data-testid="run-waiting-on-you"]').exists()).toBe(false)
     const card = w.get('[data-testid="run-decision-other"]')
-    expect(card.text()).toContain('Waiting on a person')
-    expect(card.text()).not.toContain('Waiting on you')
+    expect(card.classes().join(' ')).not.toContain('border-status-urgent-500')
     expect(card.get('h2').text()).toBe('Decide: Sign off')
     expect(card.text()).toContain('Waiting for the approver of corbin to decide: dana@example.com.')
     expect(card.text()).toContain('You started this run, so someone else must approve the step that cannot be undone.')
@@ -155,8 +154,9 @@ describe('F2 — the waiting display state is urgent everywhere', () => {
 
   it('recent runs', async () => {
     const w = await mountDetail()
-    const badge = w.findAll('span').find((s) => s.text() === 'Waiting for a person')
-    expect(badge).toBeTruthy()
+    const badge = w.get('[data-testid="workflow-recent-run-state"]')
+    expect(badge.text()).toBe('Waiting')
+    expect(badge.attributes('title')).toBe('Waiting for a person')
     expect(badge.classes().join(' ')).toContain(URGENT)
   })
 
@@ -164,10 +164,9 @@ describe('F2 — the waiting display state is urgent everywhere', () => {
     const w = await mountDetail({ board: async () => ({ open: [CARD], ended: [], queue_text: '' }) })
     await w.findAll('[role="tab"]').find((x) => x.text() === 'Board').trigger('click')
     await flushPromises()
-    const card = w.findAll('[data-testid="workflow-board-column"]').map((c) => c.findAll('span'))
-      .flat().find((s) => s.text() === 'Waiting for a person')
-    expect(card).toBeTruthy()
-    expect(card.classes().join(' ')).toContain(URGENT)
+    const card = w.get('[data-testid="workflow-board-card"]')
+    expect(card.attributes('title')).toContain('Waiting for a person')
+    expect(card.classes().join(' ')).toContain('border-status-urgent-500')
   })
 })
 
@@ -177,6 +176,6 @@ describe('F3 — the Result column', () => {
     const rows = w.get('[data-testid="run-steps"]').findAll('tbody tr')
     expect(rows[0].text()).toContain('score 5, claims 1')
     expect(rows[0].text()).not.toContain('Produced 2 fields')
-    expect(rows[2].text()).toContain('Not reached yet.')
+    expect(rows[2].get('[data-testid="run-step-result"]').text()).toBe('') // not reached: the icon says it (#1639)
   })
 })

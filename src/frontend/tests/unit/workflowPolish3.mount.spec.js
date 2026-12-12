@@ -68,109 +68,66 @@ async function mountRun(run) {
 }
 const follows = (a, b) => Boolean(a.element.compareDocumentPosition(b.element) & Node.DOCUMENT_POSITION_FOLLOWING)
 
-describe('P1 — run page Steps table', () => {
-  it('with a decision: approval card and Record side by side, both ABOVE the full-width Steps table', async () => {
-    const w = await mountRun(RUN())
-    const aside = w.get('[data-testid="run-aside"]')
-    const table = w.get('[data-testid="run-steps"]')
-    expect(aside.find('[data-testid="run-waiting-on-you"]').exists()).toBe(true)
-    expect(aside.find('[data-testid="run-record"]').exists()).toBe(true)
-    expect(aside.classes()).toContain('lg:grid-cols-2')
-    expect(follows(aside, table)).toBe(true)
-    // The table is no longer inside a two-of-three column.
-    expect(w.find('.lg\\:col-span-2 [data-testid="run-steps"]').exists()).toBe(false)
-    w.unmount()
-  })
-
-  it('without a decision: the Record sits BELOW the Steps table', async () => {
-    const w = await mountRun(RUN({ decision: null, waits_for: null, may: {} }))
-    const table = w.get('[data-testid="run-steps"]')
-    const record = w.get('[data-testid="run-record"]')
-    expect(follows(table, record)).toBe(true)
-    w.unmount()
-  })
-
-  it('the header cells carry the agreed percent widths', async () => {
-    const w = await mountRun(RUN())
-    const widths = w.get('[data-testid="run-steps"]').findAll('th').map((th) => [th.text(), th.element.style.width])
-    expect(widths).toEqual([
-      ['Step', '16%'], ['Who', '15%'], ['Kind', '7%'], ['State', '16%'], ['Tries', '5%'],
-      ['Time', '7%'], ['Result', '20%'], ['Cost', '7%'], ['Detail', '7%'],
-    ])
-    w.unmount()
-  })
-
-  it('Cost: the amount for an AI step, "None" with the server sentence as title for person and script steps', async () => {
-    const w = await mountRun(RUN())
-    const cells = w.findAll('[data-testid="run-step-cost"]')
-    expect(cells.map((c) => c.text())).toEqual(['$0.04', 'None', 'None'])
-    expect(cells[0].attributes('title')).toBeUndefined()
-    expect(cells[1].attributes('title')).toBe('No cost: a person decides.')
-    expect(cells[2].attributes('title')).toBe('No cost: a script.')
-    expect(cells[2].classes()).toContain('whitespace-nowrap')
-    w.unmount()
-  })
-
-  it('State: the waiting badge reads "Waiting", never wraps or overflows; the sentence stays in Result', async () => {
+describe('P1 — run page Steps table (redesign: one-line rows, the decision beside them)', () => {
+  it('Steps are one-line rows with a state icon and a chevron; the decision card and Activity sit in the right column', async () => {
     const w = await mountRun(RUN())
     const rows = w.findAll('[data-testid="run-step-row"]')
-    const state = rows[1].get('[data-testid="run-step-state"]')
-    expect(state.text()).toBe('Waiting')
-    expect(state.attributes('title')).toBe('Waiting for a person to approve')
-    expect(state.classes()).toContain('overflow-hidden')
-    const badge = state.get('span')
-    expect(badge.classes()).toEqual(expect.arrayContaining(['whitespace-nowrap', 'max-w-full', 'overflow-hidden']))
-    expect(rows[1].text()).toContain('Waiting for a person to approve.')
-    expect(rows[0].get('[data-testid="run-step-state"]').text()).toBe('Done')
+    expect(rows.map((r) => r.get('[data-testid="run-step-state"]').attributes('data-state'))).toEqual(['done', 'waiting', 'not_started'])
+    expect(rows[2].classes()).toContain('opacity-50')
+    expect(rows.every((r) => r.find('[data-testid="run-step-open"]').exists())).toBe(true)
+    expect(rows[0].get('[data-testid="run-step-cost"]').text()).toBe('$0.04')
+    expect(rows[1].get('[data-testid="run-step-cost"]').attributes('title')).toBe('No cost: a person decides.')
+    const aside = w.get('[data-testid="run-aside"]')
+    expect(aside.find('[data-testid="run-waiting-on-you"]').exists()).toBe(true)
+    expect(aside.find('[data-testid="run-record"]').exists()).toBe(true)
+    await rows[0].get('[data-testid="run-step-open"]').trigger('click')
+    await flushPromises()
+    expect(w.get('[data-testid="run-step-panel"]').findComponent(RouterLinkStub).props('to')).toBe('/agents/ruby/executions/e1')
     w.unmount()
   })
 
-  it('"See the work" cannot wrap and is not clipped by its cell', async () => {
-    const w = await mountRun(RUN())
-    const cell = w.findAll('[data-testid="run-step-detail"]')[0]
-    expect(cell.classes()).toEqual(expect.arrayContaining(['whitespace-nowrap', 'overflow-visible']))
-    const link = cell.get('[data-testid="run-step-work"]')
-    expect(link.text()).toBe('See the work')
-    expect(link.classes()).toContain('whitespace-nowrap')
-    w.unmount()
-  })
+
+
+
+
 })
 
 // --- P2 ---------------------------------------------------------------------------------
-function boardWith(n) {
+function boardWith(n, open = []) {
   const steps = Array.from({ length: n }, (_, i) => ({ key: `k${i}`, name: `Step ${i}`, agent: `agent-${i}`, kind: 'ai', kind_label: 'AI' }))
   const store = useWorkflowsStore()
-  store.board = { data: { open: [], ended: [], queue_text: '' }, hasLoaded: true, loading: false, error: null }
+  store.board = { data: { open, ended: [], queue_text: '' }, hasLoaded: true, loading: false, error: null }
   store.boardSlug = 's'
   return mount(WorkflowBoardTab, { props: { wf: { steps }, slug: 's' }, global: { stubs } })
 }
 
-describe('P2 — board columns', () => {
-  it('up to eight columns share the width equally (min 128px): no fixed column width', () => {
-    const w = boardWith(7) // + the waiting column = 8
-    const grid = w.get('[data-testid="workflow-board-grid"]')
-    expect(grid.element.style.gridTemplateColumns).toBe('repeat(8, minmax(128px, 1fr))')
-    expect(grid.classes()).not.toContain('min-w-max')
-    for (const col of w.findAll('[data-testid="workflow-board-column"]')) {
-      expect(col.classes()).not.toContain('w-56')
-      expect(col.classes()).toContain('min-w-0')
+describe('P2 — board columns (redesign: empty columns collapse to strips)', () => {
+  const RUN = (no, key) => ({ run_no: no, label: `Run ${no}`, state: 'running', state_text: 'Running', started_by_email: 'dana@example.com',
+    at_step: { key, name: 'x', seconds_text: '9h 03m', step_state: 'dispatched' } })
+  it('a column with no run is a thin strip: kind icon, 0 and the name written vertically', () => {
+    const w = boardWith(7)
+    const cols = w.findAll('[data-testid="workflow-board-column"]')
+    expect(cols).toHaveLength(8)
+    for (const col of cols) {
+      expect(col.attributes('data-empty')).toBe('true')
+      expect(col.classes()).toEqual(expect.arrayContaining(['w-12', 'flex-none']))
+      expect(col.text()).toContain('0')
+      expect(col.get('h3').classes()).toContain('[writing-mode:vertical-rl]')
     }
-  })
-
-  it('beyond eight columns, fixed-width columns that scroll inside the board region', () => {
-    const w = boardWith(9)
-    expect(w.get('[data-testid="workflow-board-grid"]').element.style.gridTemplateColumns).toBe('repeat(10, 176px)')
     expect(w.get('[data-testid="workflow-board"]').classes()).toContain('overflow-x-auto')
   })
 
-  it('column header: name, then the kind chip and the agent on one compact line', () => {
-    const w = boardWith(2)
-    const col = w.findAll('[data-testid="workflow-board-column"]')[1]
-    expect(col.get('h3').text()).toBe('Step 0')
-    const meta = col.get('[data-testid="workflow-board-column-meta"]')
-    expect(meta.text()).toContain('AI')
-    expect(meta.text()).toContain('agent-0')
-    expect(meta.classes()).toContain('flex')
+  it('columns with runs share the width; the header is kind icon, name, the agent as an avatar and the count', () => {
+    const w = boardWith(3, [RUN(28, 'k1'), RUN(27, 'k1'), RUN(26, 'k2')])
+    const cols = w.findAll('[data-testid="workflow-board-column"]')
+    expect(cols.map((c) => c.attributes('data-empty') || 'runs')).toEqual(['true', 'true', 'runs', 'runs'])
+    expect(cols[2].classes()).toContain('flex-1')
+    expect(cols[2].get('h3').text()).toBe('Step 1')
+    const meta = cols[2].get('[data-testid="workflow-board-column-meta"]')
+    expect(meta.attributes('title')).toBe('agent-1')
+    const card = cols[2].findAll('[data-testid="workflow-board-card"]')[0]
+    expect(card.text()).toMatch(/Run 28\s*9h 03m\s*D\s*dana/)
+    expect(card.text()).not.toContain('@')
   })
 })
 
@@ -209,24 +166,20 @@ describe('P4 — flow diagram count pill', () => {
     { key: 'a', name: 'Draft', agent: 'ruby', kind: 'ai' },
     { key: 'b', name: 'Sign off', agent: 'corbin', kind: 'person', approval: true, after: ['a'] },
   ]
-  it('sits fully above the card edge, centred on the right half, on an opaque backing', () => {
-    const w = mount(WorkflowFlowDiagram, { props: { steps: FLOW, pills: { b: { text: '1 waiting', tone: 'urgent' } } } })
+  it('is a count bubble on the top-right corner of the card, its sentence the title (redesign)', () => {
+    const w = mount(WorkflowFlowDiagram, { props: { steps: FLOW, pills: { b: { text: '1', tone: 'urgent', title: '1 waiting' } } } })
     const pill = w.get('[data-testid="workflow-flow-canvas"] [data-testid="workflow-step-pill"]')
-    expect(pill.classes()).toEqual(expect.arrayContaining(['bottom-full', 'left-1/2', 'w-1/2', 'justify-center']))
-    expect(pill.classes()).not.toContain('-top-3')
-    const backing = pill.get('[data-testid="workflow-step-pill-backing"]')
-    expect(backing.classes()).toEqual(expect.arrayContaining(['bg-white', 'dark:bg-gray-800', 'rounded-full']))
-    expect(backing.text()).toBe('1 waiting')
+    expect(pill.classes()).toEqual(expect.arrayContaining(['absolute', '-top-2.5', '-right-2.5', 'rounded-full']))
+    expect(pill.classes().join(' ')).toContain('bg-status-urgent-600')
+    expect(pill.text()).toBe('1')
+    expect(pill.attributes('title')).toBe('1 waiting')
   })
 
-  it('keeps room above the first row for the pill, and none when there is no pill', () => {
+  it('the corner bubble needs no extra room above the first row', () => {
     const top = (w) => parseInt(w.get('[data-testid="workflow-flow-canvas"]').findAll('.absolute')
       .find((n) => n.find('[data-testid="workflow-step"]').exists()).element.style.top, 10)
-    const withPill = mount(WorkflowFlowDiagram, { props: { steps: FLOW, pills: { b: { text: '1 running' } } } })
+    const withPill = mount(WorkflowFlowDiagram, { props: { steps: FLOW, pills: { b: { text: '1' } } } })
     const without = mount(WorkflowFlowDiagram, { props: { steps: FLOW } })
-    // Same layout, same first card: only the pill room differs.
-    expect(top(withPill) - top(without)).toBe(14)
-    const inner = (w) => parseInt(w.get('[data-testid="workflow-flow-inner"]').element.style.height, 10)
-    expect(inner(withPill) - inner(without)).toBe(14)
+    expect(top(withPill)).toBe(top(without))
   })
 })

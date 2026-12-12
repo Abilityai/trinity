@@ -2,7 +2,7 @@
 /**
  * Enterprise › Workflows › one workflow (trinity-enterprise#1551).
  *
- * The header (name, state, version, schedule; Start a run / Pause / Resume
+ * The header (name, a state dot, version with the schedule as its title; Start a run / Pause / Resume
  * shown only when the overview's `may` flag allows it, and a refusal shown in
  * the server's own sentence) over four tabs: Flow, Board, Measures, Setup.
  * While open, the page re-reads on a heard workflow change and every 30 s.
@@ -10,14 +10,13 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import NavBar from '@/components/NavBar.vue'
-import BaseBadge from '@/components/base/BaseBadge.vue'
 import BaseButton from '@/components/base/BaseButton.vue'
 import BaseInput from '@/components/base/BaseInput.vue'
 import BaseModal from '@/components/base/BaseModal.vue'
 import OverflowTabs from '@/components/OverflowTabs.vue'
 import { useWorkflowsStore, follow } from '@/stores/workflows'
 import { viewState } from '@/utils/loadingState'
-import { STATUS_VARIANT } from './workflowWords'
+import { STATUS_DOT } from './workflowWords'
 import WorkflowPageState from './WorkflowPageState.vue'
 import WorkflowFlowTab from './WorkflowFlowTab.vue'
 import WorkflowBoardTab from './WorkflowBoardTab.vue'
@@ -121,15 +120,17 @@ async function submitStart() {
     <NavBar />
     <div class="p-4 sm:p-6 max-w-6xl mx-auto">
       <nav class="text-[12.5px] text-gray-600 dark:text-gray-300 mb-2" aria-label="Breadcrumb">
-        <router-link to="/enterprise" class="hover:underline">Enterprise</router-link> /
         <router-link to="/enterprise/workflows" class="hover:underline">Workflows</router-link> / {{ title }}
       </nav>
-      <div class="flex flex-wrap items-start justify-between gap-3 mb-1">
-        <div class="flex flex-wrap items-center gap-2 min-w-0">
-          <h1 class="text-2xl font-bold text-gray-900 dark:text-gray-100" data-testid="workflow-title">{{ title }}</h1>
+      <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
+        <div class="flex min-w-0 items-center gap-3">
+          <h1 class="truncate text-2xl font-bold text-gray-900 dark:text-gray-100" :title="title" data-testid="workflow-title">{{ title }}</h1>
           <template v-if="wf">
-            <BaseBadge :variant="STATUS_VARIANT[wf.status] || 'neutral'" :title="wf.status_text" data-testid="workflow-status">{{ statusWord }}</BaseBadge>
-            <BaseBadge v-if="wf.version_no" variant="neutral">Version {{ wf.version_no }}</BaseBadge>
+            <span class="inline-flex flex-none items-center gap-1.5 text-sm text-gray-800 dark:text-gray-200" :title="wf.status_text" data-testid="workflow-status">
+              <span class="h-2 w-2 rounded-full" :class="STATUS_DOT[wf.status] || STATUS_DOT.not_active" aria-hidden="true" />{{ statusWord }}
+            </span>
+            <span v-if="wf.version_no" class="flex-none text-[12.5px] text-gray-500 dark:text-gray-400" :title="wf.schedule_text || undefined" data-testid="workflow-schedule">Version {{ wf.version_no }}</span>
+            <span class="sr-only" data-testid="workflow-times-utc">Times in UTC</span>
           </template>
         </div>
         <div v-if="wf" class="flex flex-wrap gap-2" data-testid="workflow-actions">
@@ -138,12 +139,6 @@ async function submitStart() {
           <BaseButton v-if="may.start" :loading="acting === 'start'" @click="startRun()">Start a run</BaseButton>
         </div>
       </div>
-      <p class="text-sm text-gray-600 dark:text-gray-300 min-h-[1.25rem]" data-testid="workflow-schedule">{{ wf?.schedule_text || '' }}</p>
-      <p class="text-sm text-gray-600 dark:text-gray-300 mb-2 min-h-[1.25rem]">
-        <template v-if="wf?.saved_by_email">Saved by {{ wf.saved_by_email }}. </template>
-        <template v-if="wf">People watch and approve here; agents create and change the workflow.</template>
-      </p>
-      <p class="text-[11.5px] text-gray-500 dark:text-gray-400 mb-2" data-testid="workflow-times-utc">Times in UTC</p>
       <p v-if="refusal" role="alert" class="mb-2 text-sm text-status-danger-700 dark:text-status-danger-400" data-testid="workflow-refusal">
         {{ refusal }}
       </p>

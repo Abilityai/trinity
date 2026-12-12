@@ -16,10 +16,14 @@ import NavBar from '@/components/NavBar.vue'
 import BaseCard from '@/components/base/BaseCard.vue'
 import BaseBadge from '@/components/base/BaseBadge.vue'
 import BaseButton from '@/components/base/BaseButton.vue'
+import { CheckIcon, ClockIcon, LockClosedIcon, ChevronRightIcon, XMarkIcon } from '@heroicons/vue/20/solid'
+import WorkflowKindIcon from '@/components/workflows/WorkflowKindIcon.vue'
+import WorkflowPerson from '@/components/workflows/WorkflowPerson.vue'
+import WorkflowLegend from '@/components/workflows/WorkflowLegend.vue'
 import WorkflowFlowDiagram from '@/components/workflows/WorkflowFlowDiagram.vue'
 import { useWorkflowsStore, follow } from '@/stores/workflows'
 import { viewState } from '@/utils/loadingState'
-import { KIND_VARIANT, runVariant } from './workflowWords'
+import { KIND_VARIANT, runVariant, seatShort, shortName } from './workflowWords'
 import WorkflowPageState from './WorkflowPageState.vue'
 
 const route = useRoute()
@@ -64,12 +68,24 @@ const decision = computed(() => run.value?.decision || null)
 // The approval card is the thing asked of the person: when there is a decision
 // it and the Record sit side by side ABOVE the full-width Steps table;
 // otherwise the Record (and any "Waiting on" card) sits below it (#1639).
-const layoutParts = computed(() => (decision.value && !stopLine.value ? ['aside', 'steps'] : ['steps', 'aside']))
 // The table's State badge is a short word; the long sentence stays in Result.
 const stateBadgeText = (s) => (s.state === 'awaiting_approval' ? 'Waiting' : s.state_text)
 // Cost: the amount for an AI step, a plain "None" for a script or a person
 // step with the server's sentence as the cell's title.
-const costCell = (s) => (s.kind === 'ai' ? { text: s.cost_text || '', title: undefined } : { text: 'None', title: s.cost_text || undefined })
+// Cost: the amount for an AI step, an en dash for a script or a person step
+// with the server's sentence as the cell's title.
+const costCell = (s) => (s.kind === 'ai' ? { text: s.cost_text || '', title: undefined } : { text: '–', title: s.cost_text || undefined })
+// Who: for a person step the person who decides today (as the diagram box draws
+// it), else the seat in short words without an avatar (#1639).
+function whoCell(s) {
+  if (s.kind !== 'person') return { person: s.who || '' }
+  const step = steps.value.find((x) => x.key === s.key)
+  const decider = (step?.approval?.deciders_email || [])[0]
+  if (decider) return { person: decider }
+  return { seat: seatShort(s.who || step?.approval?.text) || 'A person', title: s.who || step?.approval?.text || undefined }
+}
+// Result: empty while the step waits or is not reached — the state icon says it.
+const resultOf = (s) => (iconOf(s) === 'waiting' || iconOf(s) === 'not_started' ? '' : s.result_summary || s.result_text || '')
 const doneCount = computed(() => pageSteps.value.filter((s) => s.state === 'accepted' || s.state === 'skipped').length)
 
 const STATE_VARIANT = {
@@ -77,6 +93,48 @@ const STATE_VARIANT = {
   dispatched: 'info', checking: 'info', failed: 'danger', refused: 'danger', rejected: 'neutral',
   cancelled: 'neutral', pending: 'neutral',
 }
+
+// The meta row: who started it, when, how long, what AI cost — short items, sentences as titles.
+const meta = computed(() => {
+  const h = header.value
+  if (!run.value) return null
+  return {
+    who: h.started_by_email || '',
+    whoText: h.started_by_email ? '' : String(h.started_by_text || '').replace(/^Started /, '').replace(/\.$/, ''),
+    at: h.started_at_text || '',
+    took: h.seconds_text || '',
+    tookTitle: [h.machine_text, h.person_wait_text].filter(Boolean).join(' '),
+    cost: h.cost_text || '',
+  }
+})
+// The run's steps by state: an icon per row of the Steps table.
+const STATE_ICON = {
+  accepted: 'done', skipped: 'done', awaiting_approval: 'waiting', held: 'working', admitted: 'working', dispatched: 'working',
+  checking: 'working', failed: 'stopped', refused: 'stopped', rejected: 'stopped', cancelled: 'stopped', pending: 'not_started',
+}
+const iconOf = (s) => STATE_ICON[s.state] || 'not_started'
+// What approving releases: the steps after the waiting one, the irreversible ones marked.
+const nextSteps = computed(() => {
+  const k = decision.value?.key || waitingKey.value
+  return k ? steps.value.filter((s) => (s.after || []).includes(k)) : []
+})
+const RECORD_SHOWN = 5
+// The server keeps the record oldest first; the card reads newest first, the latest five (#1639).
+const newestFirst = computed(() => [...events.value].reverse())
+const shownEvents = computed(() => (store.eventsFull ? newestFirst.value : newestFirst.value.slice(0, RECORD_SHOWN)))
+// The time column: the clock on one line; a short day too when the lines span days.
+const utc = (e) => { const d = new Date(e?.at || ''); return Number.isNaN(d.getTime()) ? null : d }
+const spansDays = computed(() => new Set(shownEvents.value.map((e) => String(e.at || '').slice(0, 10))).size > 1)
+function timeOf(e) {
+  const d = utc(e)
+  const said = (String(e.at_text || '').match(/\d{1,2}:\d{2}/) || [])[0]
+  if (!d) return said || e.at_text || ''
+  const clock = said || `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`
+  return spansDays.value ? `${d.toLocaleDateString('en-GB', { weekday: 'short', timeZone: 'UTC' })} ${clock}` : clock
+}
+// Who did it, unless it was the platform itself.
+const actorOf = (e) => (!e.who_email && (!e.who_text || e.who_text === 'Trinity') ? '' : shortName(e.who_email || e.who_text))
+const eventsTotal = computed(() => store.events.data?.total ?? events.value.length)
 
 const headerSentence = computed(() => {
   const h = header.value
@@ -159,23 +217,31 @@ function toggleHistory() {
     <NavBar />
     <div class="p-4 sm:p-6 max-w-6xl mx-auto">
       <nav class="text-[12.5px] text-gray-600 dark:text-gray-300 mb-2" aria-label="Breadcrumb">
-        <router-link to="/enterprise" class="hover:underline">Enterprise</router-link> /
         <router-link to="/enterprise/workflows" class="hover:underline">Workflows</router-link> /
         <router-link :to="`/enterprise/workflows/${encodeURIComponent(slug)}`" class="hover:underline">{{ workflowName }}</router-link> / {{ title }}
       </nav>
-      <div class="flex flex-wrap items-start justify-between gap-3 mb-1">
-        <div class="flex flex-wrap items-center gap-2 min-w-0">
+      <div class="flex flex-wrap items-center justify-between gap-3 mb-2">
+        <div class="flex min-w-0 items-center gap-3">
           <h1 class="text-2xl font-bold text-gray-900 dark:text-gray-100" data-testid="workflow-run-title">{{ title }}</h1>
-          <BaseBadge v-if="run?.state_text" :variant="runVariant(run)" dot data-testid="workflow-run-state">{{ run.state_text }}</BaseBadge>
+          <BaseBadge v-if="run?.state_text" :variant="runVariant(run)" data-testid="workflow-run-state">{{ run.state_text }}</BaseBadge>
         </div>
         <BaseButton v-if="may.cancel && !confirmingCancel" variant="secondary" data-testid="run-cancel" @click="confirmingCancel = true">Cancel run</BaseButton>
       </div>
-      <p class="text-sm text-gray-600 dark:text-gray-300 min-h-[1.25rem]" data-testid="workflow-run-header">{{ headerSentence }}</p>
-      <p class="text-[11.5px] text-gray-500 dark:text-gray-400 mb-3" data-testid="workflow-times-utc">Times in UTC</p>
+      <div class="flex min-h-[1.5rem] flex-wrap items-center gap-x-5 gap-y-1 text-[13px] text-gray-600 dark:text-gray-400 mb-4" :title="headerSentence" data-testid="workflow-run-header">
+        <template v-if="meta">
+          <WorkflowPerson v-if="meta.who" :name="meta.who" class="text-gray-900 dark:text-gray-100" data-testid="run-meta-who" />
+          <span v-else-if="meta.whoText" class="text-gray-900 dark:text-gray-100">{{ meta.whoText }}</span>
+          <span v-if="meta.at">Started <span class="text-gray-900 dark:text-gray-100">{{ meta.at }}</span></span>
+          <span v-if="meta.took" class="inline-flex items-center gap-1" :title="meta.tookTitle || undefined">
+            <ClockIcon class="h-3.5 w-3.5" aria-hidden="true" /><span class="tabular-nums text-gray-900 dark:text-gray-100">{{ meta.took }}</span>
+          </span>
+          <span v-if="meta.cost">AI cost <span class="tabular-nums text-gray-900 dark:text-gray-100">{{ meta.cost }}</span></span>
+          <span class="sr-only" data-testid="workflow-times-utc">Times in UTC</span>
+        </template>
+      </div>
 
       <div v-if="confirmingCancel" role="alertdialog" aria-labelledby="run-cancel-q" class="mb-3 rounded-lg border border-status-danger-300 dark:border-status-danger-700 bg-status-danger-50 dark:bg-status-danger-500/10 p-3" data-testid="run-cancel-confirm">
-        <p id="run-cancel-q" class="text-sm font-medium text-gray-900 dark:text-gray-100">Cancel {{ title }}?</p>
-        <p class="text-sm text-gray-700 dark:text-gray-300 mt-1">Its unfinished steps will not run, and a cancelled run cannot be resumed or retried.</p>
+        <p id="run-cancel-q" class="text-sm font-medium text-gray-900 dark:text-gray-100" title="Its unfinished steps will not run, and a cancelled run cannot be resumed or retried.">Cancel {{ title }}?</p>
         <div class="flex flex-wrap gap-2 mt-3">
           <BaseButton variant="danger" :loading="acting === 'cancel'" data-testid="run-cancel-yes" @click="act('cancel')">Cancel the run</BaseButton>
           <BaseButton variant="secondary" @click="confirmingCancel = false">Keep it running</BaseButton>
@@ -193,106 +259,44 @@ function toggleHistory() {
         empty-message="The workflow it started from had no steps at the time. Go back to the workflow to start a new run."
         @retry="load()"
       >
-        <div v-if="stopLine" class="mb-4 rounded-lg border border-status-danger-300 dark:border-status-danger-700 p-3" data-testid="run-stop-line">
-          <p class="text-sm font-medium text-status-danger-700 dark:text-status-danger-400">{{ stopLine }}</p>
-          <p class="text-sm text-gray-700 dark:text-gray-300 mt-1" data-testid="run-retry-text">{{ mayText.retry }}</p>
-          <div v-if="may.retry" class="flex flex-wrap items-center gap-3 mt-3">
-            <label v-if="may.retry_needs_acknowledgement" class="flex items-center gap-2 text-sm text-gray-800 dark:text-gray-200">
+        <div v-if="stopLine" class="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-status-danger-300 dark:border-status-danger-700 px-4 py-3" data-testid="run-stop-line">
+          <p class="min-w-0 flex-1 text-sm font-medium text-status-danger-700 dark:text-status-danger-400">{{ stopLine }}</p>
+          <span class="sr-only" data-testid="run-retry-text">{{ mayText.retry }}</span>
+          <template v-if="may.retry">
+            <label v-if="may.retry_needs_acknowledgement" class="flex items-center gap-2 text-sm text-gray-800 dark:text-gray-200" :title="mayText.retry">
               <input v-model="acknowledged" type="checkbox" class="rounded" data-testid="run-retry-ack" />
-              I checked: running this step again is safe.
+              Running it again is safe
             </label>
-            <BaseButton :disabled="retryBlocked" :loading="acting === 'retry'" data-testid="run-retry" @click="act('retry', { acknowledged })">Retry</BaseButton>
-          </div>
+            <BaseButton :disabled="retryBlocked" :loading="acting === 'retry'" :title="mayText.retry" data-testid="run-retry" @click="act('retry', { acknowledged })">Retry</BaseButton>
+          </template>
         </div>
 
         <BaseCard class="mb-4">
-          <div class="flex flex-wrap items-baseline gap-x-3 mb-3">
-            <h2 class="text-lg font-[650] text-gray-900 dark:text-gray-100">Where this run is</h2>
-            <span v-if="pageSteps.length" class="text-[12.5px] text-gray-600 dark:text-gray-400">Updates as steps finish. {{ doneCount }} of {{ pageSteps.length }} steps done.</span>
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <h2 class="text-base font-[650] text-gray-900 dark:text-gray-100" data-testid="run-done-count">{{ doneCount }} of {{ pageSteps.length }} steps done</h2>
+            <WorkflowLegend />
           </div>
           <WorkflowFlowDiagram :steps="steps" :states="run?.states || {}" :selected-key="selected" selectable label="Where this run is" @select="select" />
         </BaseCard>
 
-        <template v-for="part in layoutParts" :key="part">
-          <div v-if="part === 'aside'" class="grid gap-4 mb-4 lg:grid-cols-2 items-start" data-testid="run-aside">
-            <BaseCard v-if="decision && !stopLine && decision.may_decide" class="border border-status-urgent-300 dark:border-status-urgent-700" data-testid="run-waiting-on-you">
-              <p class="text-[11px] uppercase tracking-wide text-status-urgent-700 dark:text-status-urgent-400 mb-1">Waiting on you</p>
-              <h2 class="text-lg font-[650] text-gray-900 dark:text-gray-100 mb-2">{{ decision.title }}</h2>
-              <p class="text-sm text-gray-700 dark:text-gray-300" data-testid="run-decision-text">{{ decision.text }}</p>
-              <div class="flex flex-wrap gap-2 mt-3">
-                <BaseButton v-if="may.approve" :loading="acting === 'approve'" data-testid="run-approve" @click="act('approve', { stepKey: waitingKey })">Approve</BaseButton>
-                <BaseButton v-if="may.reject" variant="secondary" :loading="acting === 'reject'" data-testid="run-reject" @click="act('reject', { stepKey: waitingKey })">Reject</BaseButton>
-              </div>
-            </BaseCard>
-            <BaseCard v-else-if="decision && !stopLine" data-testid="run-decision-other">
-              <p class="text-[11px] uppercase tracking-wide text-gray-500 dark:text-gray-400 mb-1">Waiting on a person</p>
-              <h2 class="text-lg font-[650] text-gray-900 dark:text-gray-100 mb-2">{{ decision.title }}</h2>
-              <p class="text-sm text-gray-700 dark:text-gray-300" data-testid="run-decision-text">{{ decision.text }}</p>
-              <p v-if="decision.waits_for_text" class="text-sm text-gray-800 dark:text-gray-200 mt-2" data-testid="run-decision-waits-for">{{ decision.waits_for_text }}</p>
-              <p v-if="decision.why_not_text" class="text-[12.5px] text-gray-600 dark:text-gray-400 mt-1" data-testid="run-approve-text">{{ decision.why_not_text }}</p>
-              <div v-if="may.reject" class="flex flex-wrap gap-2 mt-3">
-                <BaseButton variant="secondary" :loading="acting === 'reject'" data-testid="run-reject" @click="act('reject', { stepKey: waitingKey })">Reject</BaseButton>
-              </div>
-            </BaseCard>
-            <BaseCard v-else-if="waitsFor && waitsFor.kind === 'person' && canDecide && !stopLine" class="border border-status-urgent-300 dark:border-status-urgent-700" data-testid="run-waiting-on-you">
-              <p class="text-[11px] uppercase tracking-wide text-status-urgent-700 dark:text-status-urgent-400 mb-1">Waiting on you</p>
-              <h2 class="text-lg font-[650] text-gray-900 dark:text-gray-100 mb-2">Approve {{ waitingStep?.name || 'this step' }}?</h2>
-              <p class="text-sm text-gray-700 dark:text-gray-300">{{ waitsFor.text }}</p>
-              <p class="text-sm text-gray-700 dark:text-gray-300 mt-2" data-testid="run-approve-consequence">{{ approveConsequence }}</p>
-              <p class="text-sm text-gray-700 dark:text-gray-300 mt-1">{{ mayText.reject }}</p>
-              <div class="flex flex-wrap gap-2 mt-3">
-                <BaseButton v-if="may.reject" variant="secondary" :loading="acting === 'reject'" data-testid="run-reject" @click="act('reject', { stepKey: waitingKey })">Reject</BaseButton>
-                <BaseButton v-if="may.approve" :loading="acting === 'approve'" data-testid="run-approve" @click="act('approve', { stepKey: waitingKey })">Approve</BaseButton>
-              </div>
-              <p v-if="!may.approve" class="text-[12.5px] text-gray-600 dark:text-gray-400 mt-2" data-testid="run-approve-text">{{ mayText.approve }}</p>
-            </BaseCard>
-            <BaseCard v-else-if="waitsFor" data-testid="run-waits-for">
-              <p class="text-[11px] uppercase tracking-wide text-gray-500 dark:text-gray-400 mb-1">Waiting on</p>
-              <p class="text-sm text-gray-800 dark:text-gray-200">{{ waitsFor.text }}</p>
-              <p v-if="(waitsFor.people_email || []).length" class="text-[12.5px] text-gray-600 dark:text-gray-400 mt-1">{{ waitsFor.people_email.join(', ') }}</p>
-              <p v-if="waitsFor.kind === 'person' && !stopLine" class="text-[12.5px] text-gray-600 dark:text-gray-400 mt-2" data-testid="run-approve-text">{{ mayText.approve }}</p>
-            </BaseCard>
-
-            <BaseCard data-testid="run-record">
-              <div class="flex items-baseline justify-between gap-2 mb-2">
-                <h2 class="text-lg font-[650] text-gray-900 dark:text-gray-100">Record</h2>
-                <button
-                  v-if="store.events.data && (store.eventsFull || store.events.data.more_text)"
-                  type="button"
-                  class="text-sm text-action-primary-600 dark:text-action-primary-300 hover:underline"
-                  :aria-expanded="store.eventsFull ? 'true' : 'false'"
-                  data-testid="run-record-full"
-                  @click="toggleHistory"
-                >{{ store.eventsFull ? 'Latest only' : 'Full history' }}</button>
-              </div>
-              <p v-if="store.events.data?.more_text" class="text-[12.5px] text-gray-600 dark:text-gray-400 mb-2">{{ store.events.data.more_text }}</p>
-              <p v-if="eventsView.state === 'loading'" class="text-sm text-gray-600 dark:text-gray-400 min-h-[4rem]">Loading the record…</p>
-              <p v-else-if="eventsView.state === 'failed'" role="alert" class="text-sm text-status-danger-700 dark:text-status-danger-400">{{ store.events.error }}</p>
-              <p v-else-if="eventsView.state === 'empty'" class="text-sm text-gray-600 dark:text-gray-400">Nothing has happened in this run yet.</p>
-              <ol v-else class="space-y-1.5 max-h-[28rem] overflow-y-auto" data-testid="run-record-list">
-                <li v-for="e in events" :key="e.id" class="text-[13px] text-gray-800 dark:text-gray-200 flex gap-2">
-                  <span class="tabular-nums text-gray-500 dark:text-gray-400 shrink-0">{{ e.at_text || '' }}</span>
-                  <span>{{ e.text }} <span class="text-gray-600 dark:text-gray-400">{{ e.who_text }}</span></span>
-                </li>
-              </ol>
-            </BaseCard>
-          </div>
-          <div v-else class="space-y-4 mb-4 min-w-0" data-testid="run-main">
+        <div class="grid gap-4 lg:grid-cols-3 items-start">
+          <div class="space-y-4 min-w-0 lg:col-span-2 lg:order-1 order-2" data-testid="run-main">
             <BaseCard>
-              <h2 class="text-lg font-[650] text-gray-900 dark:text-gray-100 mb-3">Steps</h2>
-              <div class="overflow-x-auto -mr-3 pr-3" data-testid="run-steps-scroll">
-                <table class="w-full min-w-[48rem] table-fixed text-sm" data-testid="run-steps">
+              <h2 class="text-base font-[650] text-gray-900 dark:text-gray-100 mb-2">Steps</h2>
+              <div class="overflow-x-auto" data-testid="run-steps-scroll">
+                <table class="w-full min-w-[40rem] table-fixed text-sm" data-testid="run-steps">
+                  <colgroup>
+                    <col style="width: 2rem" /><col style="width: 27%" /><col style="width: 17%" /><col style="width: 11%" /><col /><col style="width: 10%" /><col style="width: 2rem" />
+                  </colgroup>
                   <thead>
                     <tr class="text-left text-[11px] uppercase tracking-wide text-gray-500 dark:text-gray-400">
-                      <th class="py-2 pr-3 font-medium" style="width: 16%">Step</th>
-                      <th class="py-2 pr-3 font-medium" style="width: 15%">Who</th>
-                      <th class="py-2 pr-3 font-medium" style="width: 7%">Kind</th>
-                      <th class="py-2 pr-3 font-medium" style="width: 16%">State</th>
-                      <th class="py-2 pr-3 font-medium text-right" style="width: 5%">Tries</th>
-                      <th class="py-2 pr-3 font-medium text-right" style="width: 7%">Time</th>
-                      <th class="py-2 pr-3 font-medium" style="width: 20%" data-testid="run-steps-result-head">Result</th>
-                      <th class="py-2 pr-3 font-medium text-right" style="width: 7%">Cost</th>
-                      <th class="py-2 font-medium" style="width: 7%">Detail</th>
+                      <th class="h-9 font-medium"><span class="sr-only">State</span></th>
+                      <th class="h-9 pr-3 font-medium">Step</th>
+                      <th class="h-9 pr-3 font-medium">Who</th>
+                      <th class="h-9 pr-3 font-medium text-right">Time</th>
+                      <th class="h-9 pr-3 font-medium" data-testid="run-steps-result-head">Result</th>
+                      <th class="h-9 pr-1 font-medium text-right">Cost</th>
+                      <th class="h-9"><span class="sr-only">Detail</span></th>
                     </tr>
                   </thead>
                   <tbody>
@@ -301,48 +305,63 @@ function toggleHistory() {
                       :key="s.key"
                       :aria-selected="s.key === selected ? 'true' : 'false'"
                       tabindex="0"
-                      :class="['border-t border-gray-200 dark:border-gray-700 cursor-pointer', s.key === selected ? 'bg-gray-100 dark:bg-gray-800' : 'hover:bg-gray-50 dark:hover:bg-gray-800/60']"
+                      :class="['h-11 border-t border-gray-200 dark:border-gray-750 cursor-pointer', s.key === selected ? 'bg-gray-100 dark:bg-gray-750' : 'hover:bg-gray-50 dark:hover:bg-gray-800/60', iconOf(s) === 'not_started' ? 'opacity-50' : '']"
                       data-testid="run-step-row"
                       @click="select(s.key)"
                       @keydown.enter="select(s.key)"
                     >
-                      <td class="py-2 pr-3 font-medium text-gray-900 dark:text-gray-100 break-words">{{ s.name }}</td>
-                      <td class="py-2 pr-3 text-gray-700 dark:text-gray-300 whitespace-nowrap truncate" :title="s.who">{{ s.who }}</td>
-                      <td class="py-2 pr-3"><BaseBadge size="sm" :variant="KIND_VARIANT[s.kind] || 'neutral'">{{ s.kind_label }}</BaseBadge></td>
-                      <td class="py-2 pr-3 overflow-hidden" :title="s.state_text" data-testid="run-step-state"><BaseBadge size="sm" dot class="max-w-full overflow-hidden" :variant="STATE_VARIANT[s.state] || 'neutral'"><span class="truncate">{{ stateBadgeText(s) }}</span></BaseBadge></td>
-                      <td class="py-2 pr-3 text-right tabular-nums text-gray-700 dark:text-gray-300" :title="s.tries_text">{{ s.tries || '' }}</td>
-                      <td class="py-2 pr-3 text-right tabular-nums text-gray-700 dark:text-gray-300">{{ s.seconds_text || '' }}</td>
-                      <td class="py-2 pr-3 text-gray-700 dark:text-gray-300 break-words">{{ s.result_summary || s.result_text }}</td>
-                      <td class="py-2 pr-3 text-right tabular-nums text-gray-700 dark:text-gray-300 whitespace-nowrap truncate" :title="costCell(s).title" data-testid="run-step-cost">{{ costCell(s).text }}</td>
-                      <td class="py-2 whitespace-nowrap overflow-visible" data-testid="run-step-detail">
-                        <router-link v-if="s.execution?.link" :to="s.execution.link" class="whitespace-nowrap text-[12.5px] text-action-primary-600 dark:text-action-primary-300 hover:underline" data-testid="run-step-work" @click.stop>See the work</router-link>
+                      <td :title="s.state_text" data-testid="run-step-state" :data-state="iconOf(s)">
+                        <CheckIcon v-if="iconOf(s) === 'done'" class="h-4 w-4 text-status-success-600 dark:text-status-success-400" aria-hidden="true" />
+                        <ClockIcon v-else-if="iconOf(s) === 'waiting'" class="h-4 w-4 text-status-urgent-600 dark:text-status-urgent-400" aria-hidden="true" />
+                        <XMarkIcon v-else-if="iconOf(s) === 'stopped'" class="h-4 w-4 text-status-danger-600 dark:text-status-danger-400" aria-hidden="true" />
+                        <span v-else-if="iconOf(s) === 'working'" class="block h-2.5 w-2.5 ml-0.5 rounded-full bg-status-info-500" aria-hidden="true" />
+                        <span v-else class="block h-2.5 w-2.5 ml-0.5 rounded-full border border-gray-400 dark:border-gray-500" aria-hidden="true" />
+                        <span class="sr-only">{{ stateBadgeText(s) }}</span>
+                      </td>
+                      <td class="pr-3">
+                        <span class="flex min-w-0 items-center gap-2">
+                          <WorkflowKindIcon :kind="s.kind" :label="s.kind_label" size="sm" />
+                          <span class="truncate font-[650] text-gray-900 dark:text-gray-100" :title="s.name">{{ s.name }}</span>
+                        </span>
+                      </td>
+                      <td class="pr-3 text-gray-800 dark:text-gray-200" data-testid="run-step-who">
+                        <WorkflowPerson v-if="whoCell(s).person !== undefined" :name="whoCell(s).person" class="max-w-full" />
+                        <span v-else class="block truncate" :title="whoCell(s).title">{{ whoCell(s).seat }}</span>
+                      </td>
+                      <td class="pr-3 text-right tabular-nums" :class="iconOf(s) === 'waiting' ? 'text-status-urgent-700 dark:text-status-urgent-400' : 'text-gray-700 dark:text-gray-300'">{{ s.seconds_text || '' }}</td>
+                      <td class="pr-3 truncate text-gray-700 dark:text-gray-300" :title="resultOf(s) ? s.result_text || s.result_summary || undefined : undefined" data-testid="run-step-result">{{ resultOf(s) }}</td>
+                      <td class="pr-1 text-right tabular-nums text-gray-700 dark:text-gray-300 truncate" :title="costCell(s).title" data-testid="run-step-cost">{{ costCell(s).text }}</td>
+                      <td class="text-right">
+                        <button type="button" class="inline-flex text-gray-400 hover:text-gray-700 dark:text-gray-500 dark:hover:text-gray-200" :aria-label="`Open ${s.name}`" data-testid="run-step-open" @click.stop="select(s.key)">
+                          <ChevronRightIcon class="h-4 w-4" aria-hidden="true" />
+                        </button>
                       </td>
                     </tr>
                   </tbody>
                 </table>
               </div>
-              <p class="text-[12.5px] text-gray-600 dark:text-gray-400 mt-3">Select a step to read what it was given and what it produced.</p>
             </BaseCard>
 
             <BaseCard v-if="selectedRow" data-testid="run-step-panel">
               <div class="flex flex-wrap items-center gap-2 mb-3">
-                <h2 class="text-lg font-[650] text-gray-900 dark:text-gray-100">{{ selectedRow.name }}</h2>
-                <BaseBadge size="sm" :variant="KIND_VARIANT[selectedRow.kind] || 'neutral'">{{ selectedRow.kind_label }}</BaseBadge>
+                <WorkflowKindIcon :kind="selectedRow.kind" :label="selectedRow.kind_label" />
+                <h2 class="text-base font-[650] text-gray-900 dark:text-gray-100">{{ selectedRow.name }}</h2>
                 <BaseBadge size="sm" dot :variant="STATE_VARIANT[selectedRow.state] || 'neutral'">{{ selectedRow.state_text }}</BaseBadge>
+                <router-link v-if="selectedRow.execution?.link" :to="selectedRow.execution.link" class="ml-auto whitespace-nowrap text-[12.5px] text-action-primary-600 dark:text-action-primary-300 hover:underline" data-testid="run-step-work">See the work</router-link>
               </div>
               <div v-if="stepView.state === 'loading'" class="min-h-[6rem] text-sm text-gray-600 dark:text-gray-400" aria-busy="true">Loading this step…</div>
               <p v-else-if="stepView.state === 'failed'" role="alert" class="text-sm text-status-danger-700 dark:text-status-danger-400">{{ store.step.error }}</p>
               <template v-else-if="stepData">
                 <div class="grid gap-3 sm:grid-cols-3">
                   <div class="rounded-lg border border-gray-200 dark:border-gray-700 p-3">
-                    <p class="text-[11px] uppercase tracking-wide text-gray-500 dark:text-gray-400 mb-1">What it was given</p>
+                    <p class="text-[11px] uppercase tracking-wide text-gray-500 dark:text-gray-400 mb-1">Given</p>
                     <p class="text-sm text-gray-800 dark:text-gray-200" data-testid="step-given">{{ stepData.given_text }}</p>
                     <dl v-if="shownValues" class="mt-2 text-[12.5px] text-gray-700 dark:text-gray-300">
                       <div v-for="(v, k) in shownValues.given" :key="k"><dt class="inline font-medium">{{ k }}:</dt> <dd class="inline break-words">{{ fmt(v) }}</dd></div>
                     </dl>
                   </div>
                   <div class="rounded-lg border border-gray-200 dark:border-gray-700 p-3">
-                    <p class="text-[11px] uppercase tracking-wide text-gray-500 dark:text-gray-400 mb-1">What it produced</p>
+                    <p class="text-[11px] uppercase tracking-wide text-gray-500 dark:text-gray-400 mb-1">Produced</p>
                     <p class="text-sm text-gray-800 dark:text-gray-200" data-testid="step-produced">{{ stepData.produced_text }}</p>
                     <dl v-if="shownValues" class="mt-2 text-[12.5px] text-gray-700 dark:text-gray-300">
                       <div v-for="(v, k) in shownValues.produced" :key="k"><dt class="inline font-medium">{{ k }}:</dt> <dd class="inline break-words">{{ fmt(v) }}</dd></div>
@@ -360,14 +379,79 @@ function toggleHistory() {
                   </div>
                 </div>
                 <div class="mt-3 flex flex-wrap items-center gap-3">
-                  <BaseButton v-if="!values?.ok" variant="secondary" size="sm" :loading="reading" data-testid="step-read" @click="readValues">Read it</BaseButton>
-                  <p class="text-[12.5px] text-gray-600 dark:text-gray-400" data-testid="step-values-text">{{ stepData.values_text }}</p>
+                  <BaseButton v-if="!values?.ok" variant="secondary" size="sm" :loading="reading" :title="stepData.values_text" data-testid="step-read" @click="readValues">Read it</BaseButton>
+                  <span class="sr-only" data-testid="step-values-text">{{ stepData.values_text }}</span>
                 </div>
                 <p v-if="values && !values.ok" role="alert" class="mt-2 text-sm text-status-danger-700 dark:text-status-danger-400" data-testid="step-values-refused">{{ values.message }}</p>
               </template>
             </BaseCard>
           </div>
-        </template>
+
+          <div class="space-y-4 min-w-0 lg:order-2 order-1" data-testid="run-aside">
+            <BaseCard v-if="decision && !stopLine" class="border" :class="decision.may_decide ? 'border-status-urgent-500 dark:border-status-urgent-400' : ''" :data-testid="decision.may_decide ? 'run-waiting-on-you' : 'run-decision-other'">
+              <div class="flex items-center gap-2.5 mb-2">
+                <WorkflowKindIcon kind="person" />
+                <h2 class="min-w-0 truncate text-base font-[650] text-gray-900 dark:text-gray-100" :title="decision.title">{{ decision.title }}</h2>
+              </div>
+              <p v-if="nextSteps.length" class="flex flex-wrap items-center gap-x-2 text-sm text-gray-700 dark:text-gray-300" :title="decision.text" data-testid="run-decision-next">
+                <span>{{ nextSteps.map((n) => n.name).join(', ') }} run{{ nextSteps.length === 1 ? 's' : '' }} next</span>
+                <span v-if="nextSteps.some((n) => n.irreversible)" class="inline-flex items-center gap-1 text-status-danger-700 dark:text-status-danger-400">
+                  <LockClosedIcon class="h-3.5 w-3.5" aria-hidden="true" />cannot be undone
+                </span>
+              </p>
+              <span class="sr-only" data-testid="run-decision-text">{{ decision.text }}</span>
+              <div v-if="may.approve || may.reject" class="grid grid-cols-2 gap-2 mt-3">
+                <BaseButton v-if="may.approve" :loading="acting === 'approve'" data-testid="run-approve" @click="act('approve', { stepKey: waitingKey })">Approve</BaseButton>
+                <BaseButton v-if="may.reject" variant="secondary" :class="may.approve ? '' : 'col-span-2'" :loading="acting === 'reject'" data-testid="run-reject" @click="act('reject', { stepKey: waitingKey })">Reject</BaseButton>
+              </div>
+              <p v-if="!decision.may_decide && (decision.waits_for_text || decision.why_not_text)" class="mt-3 truncate text-[12.5px] text-gray-600 dark:text-gray-400" :title="[decision.waits_for_text, decision.why_not_text].filter(Boolean).join(' ')" data-testid="run-decision-waits-for">{{ decision.waits_for_text || decision.why_not_text }}</p>
+              <span v-if="decision.why_not_text" class="sr-only" data-testid="run-approve-text">{{ decision.why_not_text }}</span>
+            </BaseCard>
+            <BaseCard v-else-if="waitsFor && waitsFor.kind === 'person' && canDecide && !stopLine" class="border border-status-urgent-500 dark:border-status-urgent-400" data-testid="run-waiting-on-you">
+              <div class="flex items-center gap-2.5 mb-2">
+                <WorkflowKindIcon kind="person" />
+                <h2 class="min-w-0 truncate text-base font-[650] text-gray-900 dark:text-gray-100">Approve {{ waitingStep?.name || 'this step' }}?</h2>
+              </div>
+              <p class="text-sm text-gray-700 dark:text-gray-300" :title="[waitsFor.text, mayText.reject].filter(Boolean).join(' ')" data-testid="run-approve-consequence">{{ approveConsequence }}</p>
+              <div class="grid grid-cols-2 gap-2 mt-3">
+                <BaseButton v-if="may.approve" :loading="acting === 'approve'" data-testid="run-approve" @click="act('approve', { stepKey: waitingKey })">Approve</BaseButton>
+                <BaseButton v-if="may.reject" variant="secondary" :loading="acting === 'reject'" data-testid="run-reject" @click="act('reject', { stepKey: waitingKey })">Reject</BaseButton>
+              </div>
+              <p v-if="!may.approve" class="mt-2 truncate text-[12.5px] text-gray-600 dark:text-gray-400" :title="mayText.approve" data-testid="run-approve-text">{{ mayText.approve }}</p>
+            </BaseCard>
+            <BaseCard v-else-if="waitsFor" data-testid="run-waits-for">
+              <p class="text-sm text-gray-800 dark:text-gray-200">{{ waitsFor.text }}</p>
+              <p v-if="(waitsFor.people_email || []).length" class="mt-2 flex flex-wrap gap-2 text-[12.5px] text-gray-700 dark:text-gray-300">
+                <WorkflowPerson v-for="e in waitsFor.people_email" :key="e" :name="e" />
+              </p>
+              <p v-if="waitsFor.kind === 'person' && !stopLine" class="mt-2 truncate text-[12.5px] text-gray-600 dark:text-gray-400" :title="mayText.approve" data-testid="run-approve-text">{{ mayText.approve }}</p>
+            </BaseCard>
+
+            <BaseCard data-testid="run-record">
+              <div class="flex items-baseline justify-between gap-2 mb-2">
+                <h2 class="text-base font-[650] text-gray-900 dark:text-gray-100">Activity</h2>
+                <button
+                  v-if="store.events.data && (store.eventsFull || store.events.data.more_text || events.length > 5)"
+                  type="button"
+                  class="text-[12.5px] text-action-primary-600 dark:text-action-primary-300 hover:underline"
+                  :aria-expanded="store.eventsFull ? 'true' : 'false'"
+                  :title="store.events.data.more_text || undefined"
+                  data-testid="run-record-full"
+                  @click="toggleHistory"
+                >{{ store.eventsFull ? 'Latest' : `All ${eventsTotal}` }}</button>
+              </div>
+              <p v-if="eventsView.state === 'loading'" class="text-sm text-gray-600 dark:text-gray-400 min-h-[4rem]">Loading…</p>
+              <p v-else-if="eventsView.state === 'failed'" role="alert" class="text-sm text-status-danger-700 dark:text-status-danger-400">{{ store.events.error }}</p>
+              <p v-else-if="eventsView.state === 'empty'" class="text-sm text-gray-500 dark:text-gray-400">–</p>
+              <ol v-else class="max-h-[28rem] overflow-y-auto" data-testid="run-record-list">
+                <li v-for="e in shownEvents" :key="e.id" class="flex h-7 items-center gap-3 text-[13px] text-gray-800 dark:text-gray-200" :title="[e.text, actorOf(e) && e.who_text].filter(Boolean).join(' ')">
+                  <span class="flex-none whitespace-nowrap tabular-nums text-gray-500 dark:text-gray-400" :class="spansDays ? 'w-[4.5rem]' : 'w-11'" :title="e.at_text || undefined" data-testid="run-record-time">{{ timeOf(e) }}</span>
+                  <span class="min-w-0 truncate"><span data-testid="run-record-text">{{ e.text }}</span><template v-if="actorOf(e)"> <span class="text-gray-500 dark:text-gray-400" data-testid="run-record-who">{{ actorOf(e) }}</span></template></span>
+                </li>
+              </ol>
+            </BaseCard>
+          </div>
+        </div>
       </WorkflowPageState>
     </div>
   </div>

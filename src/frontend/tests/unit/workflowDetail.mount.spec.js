@@ -53,7 +53,7 @@ const OVERVIEW = (may = { start: true, pause: true, resume: false }) => ({
   version_no: 3, saved_by_email: 'corbin-owner@example.com', steps: STEPS,
   summary_text: '3 steps, 2 agents, 1 approval.',
   tiles: [
-    { key: 'open_runs', label: 'Open runs', value: 3, text: '3 of 5 allowed', detail: '2 more can start before starts queue.' },
+    { key: 'open_runs', label: 'Open runs', value: 3, limit: 5, text: '3 of 5 allowed', detail: '2 more can start before starts queue.' },
     { key: 'waiting_on_person', label: 'Waiting on a person', value: 2, text: '2', detail: 'Oldest has waited 8m 00s.' },
     { key: 'completed', label: 'Completed, 7 days', value: 41, text: '41', detail: '3 stopped, 1 rejected.' },
     { key: 'right_first_time', label: 'Right first time', value: 0.88, text: '88%', detail: 'x' },
@@ -100,18 +100,17 @@ describe('header and Flow tab', () => {
     expect(w.get('[data-testid="workflow-title"]').text()).toBe('Release note')
     expect(w.get('[data-testid="workflow-status"]').text()).toBe('Active')
     expect(w.text()).toContain('Version 3')
-    expect(w.get('[data-testid="workflow-schedule"]').text()).toContain('Weekdays at 09:00 UTC')
-    expect(w.get('[data-testid="workflow-tiles"]').findAll('p.text-2xl').map((p) => p.text()))
-      .toEqual(['3 of 5 allowed', '2', '41', '88%', '6m 12s'])
-    const canvas = w.get('[data-testid="workflow-flow-canvas"]').text()
-    expect(canvas).toContain('2 waiting')
-    expect(canvas).toContain('1 running')
+    expect(w.get('[data-testid="workflow-schedule"]').attributes('title')).toContain('Weekdays at 09:00 UTC')
+    expect(w.get('[data-testid="workflow-tiles"]').findAll('[data-testid="workflow-tile-value"]').map((p) => p.text()))
+      .toEqual(['3 / 5', '2', '41', '88%', '6m 12s'])
+    const bubbles = w.get('[data-testid="workflow-flow-canvas"]').findAll('[data-testid="workflow-step-pill"]')
+    expect(bubbles.map((b) => b.attributes('title')).sort()).toEqual(['1 running', '2 waiting'])
     const sel = w.get('[data-testid="workflow-selected-step"]').text()
     expect(sel).toContain('Draft the note')
     expect(sel).toContain('Approve')
     const recent = w.get('[data-testid="workflow-recent-runs"]')
     expect(recent.text()).toContain('Run 44')
-    expect(recent.text()).toContain('Schedule')
+    expect(recent.text()).toContain('Schedule') // a scheduled run's starter
     expect(recent.findAllComponents(RouterLinkStub).map((l) => l.props('to')))
       .toContain('/enterprise/workflows/release-note-x1/runs/44')
     expect(w.text()).not.toMatch(NEVER)
@@ -176,8 +175,8 @@ describe('Board tab', () => {
     await openTab(w, 'Board')
     const cols = w.findAll('[data-testid="workflow-board-column"]')
     expect(cols.map((c) => c.find('h3').text())).toEqual(['Waiting to start', 'Draft the note', 'Approve', 'Publish'])
-    expect(cols.every((c) => c.text().includes('No runs here'))).toBe(true)
-    expect(w.get('[data-testid="workflow-finished"]').text()).toContain('No run has finished yet.')
+    expect(cols.every((c) => c.attributes('data-empty') === 'true')).toBe(true)
+    expect(w.get('[data-testid="workflow-finished"]').text()).toContain('–')
   })
 
   it('ready: a card per open run in its column, why when stopped or queued, +1 more, finished below; bounded scroll', async () => {
@@ -200,14 +199,14 @@ describe('Board tab', () => {
     const cols = w.findAll('[data-testid="workflow-board-column"]')
     const labels = (c) => c.findAll('[data-testid="workflow-board-card"]').map((x) => x.findComponent(RouterLinkStub).text())
     expect(cols.map(labels)).toEqual([['Run 46'], ['Run 45', 'Run 41'], ['Run 43'], []])
-    expect(cols[0].text()).toContain('at its open-run limit')
+    expect(cols[0].html()).toContain('at its open-run limit')
     expect(cols[1].text()).toContain('A step failed.')
-    expect(cols[1].text()).toContain('+1 more')
-    expect(cols[1].text()).toContain('4m 01s here')
-    expect(cols[2].text()).toContain('Waiting for a person to approve')
+    expect(cols[1].text()).toContain('+1')
+    expect(cols[1].text()).toContain('4m 01s')
+    expect(cols[2].html()).toContain('text-status-urgent-700') // the waiting time, in the urgent ink
     expect(w.get('[data-testid="workflow-board-counts"]').text()).toMatch(/4 open.*1 waiting on a person.*1 stopped/s)
     expect(w.get('[data-testid="workflow-finished"]').text()).toContain('Rejected at an approval')
-    expect(w.get('[data-testid="workflow-board"]').classes()).toEqual(expect.arrayContaining(['overflow-x-auto', 'max-h-[70vh]']))
+    expect(w.get('[data-testid="workflow-board"]').classes()).toContain('overflow-x-auto')
     expect(w.text()).not.toMatch(NEVER)
   })
 })
@@ -248,25 +247,30 @@ describe('Setup tab', () => {
     expect(w.get('[data-testid="workflow-page-empty"]').text()).toContain('Nothing is set up yet')
   })
 
-  it('ready: plain words, steps, starts and limits, versions with saved and accepted, may do; read-only, no proposal banner', async () => {
+  it('ready: limits strip, the drawn steps, versions with saved and accepted, permissions line; read-only, no proposal banner', async () => {
     setReader({ workflow: async () => OVERVIEW(), setup: async () => SETUP })
     const w = mountView()
     await flushPromises()
     await openTab(w, 'Setup')
     const s = w.get('[data-testid="workflow-setup"]')
-    expect(s.get('[data-testid="workflow-setup-words"]').findAll('li').map((l) => l.text())).toEqual(SETUP.plain_words)
-    expect(s.get('[data-testid="workflow-setup-steps"]').text()).toContain('The primary of corbin decides')
+    // Redesign (mockup v2): no "In plain words" card; the steps are drawn.
+    expect(s.find('[data-testid="workflow-setup-words"]').exists()).toBe(false)
+    expect(s.get('[data-testid="workflow-setup-steps"]').text()).toContain('Primary of corbin')
     expect(s.get('[data-testid="workflow-setup-steps"]').text()).toContain('Cannot be undone.')
     expect(s.get('[data-testid="workflow-setup-starts"]').text()).toContain('Weekdays at 09:00 UTC')
-    expect(s.get('[data-testid="workflow-setup-limits"]').text()).toContain('At most 5 open runs')
-    const v = s.get('[data-testid="workflow-setup-versions"]').text()
+    expect(s.get('[data-testid="workflow-setup-limit-open"]').attributes('title')).toContain('At most 5 open runs')
+    const vs = s.get('[data-testid="workflow-setup-versions"]')
+    const v = vs.text()
     expect(v).toMatch(/Version 2\s*Current/)
-    expect(v).toContain('Accepted by dana@example.com')
-    expect(v).toContain('Added Approve after Draft the note.')
-    expect(v).toContain('Replaced by a later version')
+    expect(vs.html()).toContain('Accepted by dana@example.com')
+    expect(vs.html()).toContain('Added Approve after Draft the note.')
+    expect(v).not.toContain('Replaced by a later version') // the timeline says it (#1639 round two)
+    expect(s.get('[data-testid="workflow-setup-may-do-line"]').text()).toBe('All 1 steps are allowed')
+    expect(s.find('[data-testid="workflow-setup-may-do"]').exists()).toBe(false)
+    await s.get('[data-testid="workflow-setup-may-do-toggle"]').trigger('click')
     expect(s.get('[data-testid="workflow-setup-may-do"]').text()).toContain('ruby may run only its Draft note skill')
-    expect(s.text()).toContain('Read-only. To change it, ask an agent.')
-    expect(s.findAll('button')).toHaveLength(0)
+    expect(s.html()).toContain('Read-only. To change it, ask an agent.')
+    expect(s.findAll('button').map((b) => b.text())).not.toContain('Accept')
     expect(w.text()).not.toMatch(/proposed|Review and accept/i)
     expect(w.text()).not.toMatch(NEVER)
   })
@@ -280,6 +284,10 @@ describe('ent#1639 round 5: version changes as a compact list', () => {
     const w = mountView()
     await flushPromises()
     await openTab(w, 'Setup')
+    expect(w.findAll('[data-testid="workflow-setup-changes"]')).toHaveLength(0) // folded behind "N steps changed"
+    const toggle = w.get('[data-testid="workflow-setup-changes-toggle"]')
+    expect(toggle.text()).toBe('2 steps changed')
+    await toggle.trigger('click')
     const lists = w.findAll('[data-testid="workflow-setup-changes"]')
     expect(lists).toHaveLength(1)
     expect(lists[0].findAll('li').map((l) => l.text())).toEqual(changes)

@@ -29,3 +29,46 @@ export function kindShort(label) {
   if (!s) return '?'
   return s === s.toUpperCase() ? s : s[0]
 }
+
+/** A person's short name: the part of an email before `@`; any other name as it is. */
+export function shortName(s) {
+  const t = String(s || '').trim()
+  const at = t.indexOf('@')
+  return at > 0 ? t.slice(0, at) : t
+}
+
+/** The dot colour of a run state (a list's last run, a recent-runs row). */
+export const RUN_DOT = {
+  running: 'bg-status-info-500',
+  queued: 'bg-gray-400 dark:bg-gray-500',
+  completed: 'bg-status-success-500',
+  stopped: 'bg-status-danger-500',
+  cancelled: 'bg-gray-400 dark:bg-gray-500',
+  rejected: 'bg-gray-400 dark:bg-gray-500',
+  refused: 'bg-gray-400 dark:bg-gray-500',
+  waiting_on_person: 'bg-status-urgent-500',
+}
+export const runDot = (r) => RUN_DOT[r?.display_state || r?.state] || 'bg-gray-400 dark:bg-gray-500'
+
+/** The dot colour of a workflow's state. */
+export const STATUS_DOT = {
+  active: 'bg-status-success-500',
+  paused: 'bg-status-warning-500',
+  not_active: 'bg-gray-400 dark:bg-gray-500',
+}
+
+/**
+ * The seat of a person step in short words (ent#1639): "The primary of piper decides; …"
+ * → "Primary of piper". Empty when there is nothing to shorten.
+ */
+export function seatShort(text) {
+  const t = String(text || '').trim().replace(/^the\s+/i, '').split(/\s+decides\b|[;.]/)[0].trim()
+  return t ? t[0].toUpperCase() + t.slice(1) : ''
+}
+
+/** The one-word state of a run for a one-line row; the server's sentence stays the title. */
+const RUN_STATE_SHORT = {
+  waiting_on_person: 'Waiting', running: 'Running', queued: 'Queued', stopped: 'Stopped',
+  completed: 'Completed', cancelled: 'Cancelled', rejected: 'Rejected', refused: 'Refused',
+}
+export const runStateShort = (r) => RUN_STATE_SHORT[r?.display_state || r?.state] || r?.state_text || ''

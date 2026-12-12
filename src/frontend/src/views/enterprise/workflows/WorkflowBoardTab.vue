@@ -1,16 +1,21 @@
 <script setup>
 /**
- * The Board tab of one workflow (trinity-enterprise#1551): a "Waiting to
- * start" column and one per step, a card per open run where it is now, and
- * the finished runs below. A wide board scrolls inside its own bounded
- * region, never the page. Step keys only group the cards; never rendered.
+ * The Board tab of one workflow (trinity-enterprise#1551; redesign pass of
+ * chain-ent1549, mockup v2 "4-board"): a "Waiting to start" column and one
+ * per step. A column with no run collapses to a thin strip (kind icon, 0, the
+ * name written vertically); the columns with runs share the width. A card is
+ * the run number, its starter and the time it has been here. The finished
+ * runs follow as one-line rows. Step keys only group the cards; never rendered.
  */
 import { computed } from 'vue'
 import BaseCard from '@/components/base/BaseCard.vue'
 import BaseBadge from '@/components/base/BaseBadge.vue'
+import { ClockIcon } from '@heroicons/vue/20/solid'
+import WorkflowKindIcon from '@/components/workflows/WorkflowKindIcon.vue'
+import WorkflowPerson from '@/components/workflows/WorkflowPerson.vue'
 import { useWorkflowsStore } from '@/stores/workflows'
 import { viewState } from '@/utils/loadingState'
-import { KIND_VARIANT, RUN_VARIANT, runVariant } from './workflowWords'
+import { runDot } from './workflowWords'
 import WorkflowPageState from './WorkflowPageState.vue'
 
 const props = defineProps({
@@ -41,42 +46,34 @@ const columns = computed(() => {
   ]
 })
 
-// Up to eight columns share the width equally (min 128px each, gap 8px) so
-// they fit the 1104px content area; beyond eight the board scrolls (#1639).
-const FIT_COLUMNS = 8
-const gridStyle = computed(() => {
-  const n = columns.value.length || 1
-  return n <= FIT_COLUMNS
-    ? { gridTemplateColumns: `repeat(${n}, minmax(128px, 1fr))` }
-    : { gridTemplateColumns: `repeat(${n}, 176px)` }
-})
 const counts = computed(() => ({
   open: open.value.length,
   waiting: open.value.filter((r) => r.at_step?.step_state === 'awaiting_approval').length,
   stopped: open.value.filter((r) => r.state === 'stopped').length,
 }))
 
-function badge(r) {
-  if (r.display_state === 'waiting_on_person') return { text: r.state_text, variant: 'urgent' }
-  if (r.state === 'running' && r.at_step?.step_state === 'awaiting_approval') return { text: r.at_step.step_state_text, variant: 'urgent' }
-  return { text: r.state_text, variant: RUN_VARIANT[r.state] || 'neutral' }
-}
 function why(r) {
   if (r.state === 'stopped') return r.stop_reason_text || ''
   if (r.state === 'queued') return r.queue?.text || ''
   return ''
 }
 function here(r) {
-  if (r.state === 'queued') return r.queue?.queued_at_text ? `Waiting since ${r.queue.queued_at_text}` : ''
-  if (r.at_step?.seconds_text) return `${r.at_step.seconds_text} here`
-  return ''
+  if (r.state === 'queued') return r.queue?.queued_at_text || ''
+  return r.at_step?.seconds_text || ''
 }
+const waiting = (r) => r.at_step?.step_state === 'awaiting_approval'
+function cardTitle(r) {
+  return [r.state_text, why(r), r.at_step?.others_text].filter(Boolean).join(' ')
+}
+// The person shown on a column header: who decides an approval, else the step's agent.
+const whoOf = (s) => (s?.approval?.deciders_email || [])[0] || s?.agent || ''
 function cardBorder(r) {
   if (r.state === 'stopped') return 'border-status-danger-500 dark:border-status-danger-400'
   if (r.at_step?.step_state === 'awaiting_approval') return 'border-status-urgent-500 dark:border-status-urgent-400'
   if (r.state === 'running') return 'border-status-info-500 dark:border-status-info-400'
   return 'border-gray-200 dark:border-gray-750'
 }
+const colBorder = (c) => (c.runs.some(waiting) ? 'border-status-urgent-500 dark:border-status-urgent-400' : 'border-gray-200 dark:border-gray-750')
 const startedBy = (r) => r.started_by_text || r.started_by_email || 'An agent'
 const runLink = (r) => `/enterprise/workflows/${encodeURIComponent(props.slug)}/runs/${encodeURIComponent(r.run_no)}`
 </script>
@@ -90,82 +87,82 @@ const runLink = (r) => `/enterprise/workflows/${encodeURIComponent(props.slug)}/
     :retrying="store.board.loading"
     @retry="store.loadBoard(slug)"
   >
-    <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-      <p class="text-sm text-gray-700 dark:text-gray-300">Each column is a step, each card a run. Cards move by themselves as steps finish.</p>
-      <div class="flex flex-wrap gap-2" data-testid="workflow-board-counts">
-        <BaseBadge variant="info">{{ counts.open }} open</BaseBadge>
+    <div class="flex flex-wrap items-center justify-between gap-2 mb-3" data-testid="workflow-board-counts">
+      <p class="text-[12.5px] text-gray-600 dark:text-gray-400">{{ counts.open }} open run{{ counts.open === 1 ? '' : 's' }}</p>
+      <span class="flex gap-2">
         <BaseBadge v-if="counts.waiting" variant="urgent">{{ counts.waiting }} waiting on a person</BaseBadge>
         <BaseBadge v-if="counts.stopped" variant="danger">{{ counts.stopped }} stopped</BaseBadge>
-      </div>
+      </span>
     </div>
 
-    <div class="overflow-x-auto max-h-[70vh] overflow-y-auto mb-4" role="region" aria-label="Open runs by step" tabindex="0" data-testid="workflow-board">
-      <div class="grid gap-2 pb-2" :style="gridStyle" data-testid="workflow-board-grid">
+    <div class="overflow-x-auto mb-4" role="region" aria-label="Open runs by step" tabindex="0" data-testid="workflow-board">
+      <div class="flex min-h-[22rem] gap-2 pb-1" data-testid="workflow-board-grid">
         <section
           v-for="c in columns"
           :key="c.id"
-          class="min-w-0 rounded-lg bg-gray-100 dark:bg-gray-800 p-2.5 break-words"
+          class="rounded-lg border bg-white dark:bg-gray-800"
+          :class="[c.runs.length ? 'min-w-[12rem] flex-1 p-3' : 'w-12 flex-none py-3', colBorder(c)]"
+          :title="c.runs.length ? undefined : [c.name, c.sub].filter(Boolean).join(': ')"
+          :data-empty="c.runs.length ? undefined : 'true'"
           data-testid="workflow-board-column"
         >
-          <header class="mb-2 space-y-0.5">
-            <div class="flex items-baseline justify-between gap-2">
-              <h3 class="min-w-0 text-sm font-[650] leading-snug text-gray-900 dark:text-gray-100">{{ c.name }}</h3>
-              <span class="text-[12.5px] text-gray-600 dark:text-gray-400 tabular-nums">{{ c.runs.length }}</span>
+          <template v-if="!c.runs.length">
+            <div class="flex h-full flex-col items-center gap-2">
+              <WorkflowKindIcon :kind="c.step ? c.step.kind : 'queue'" :label="c.step?.kind_label || 'Waiting to start'" size="sm" />
+              <span class="text-[12px] tabular-nums text-gray-500 dark:text-gray-400">0</span>
+              <h3 class="truncate text-[12.5px] font-[650] text-gray-600 dark:text-gray-300 [writing-mode:vertical-rl]">{{ c.name }}</h3>
             </div>
-            <p v-if="c.sub" class="text-[12px] leading-snug text-gray-600 dark:text-gray-300">{{ c.sub }}</p>
-            <div v-if="c.step" class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0" data-testid="workflow-board-column-meta">
-              <BaseBadge size="sm" :variant="KIND_VARIANT[c.step.kind] || 'neutral'">{{ c.step.kind_label }}</BaseBadge>
-              <span class="min-w-0 truncate text-[12px] leading-snug text-gray-600 dark:text-gray-300" :title="c.step.agent">{{ c.step.agent }}</span>
-            </div>
-          </header>
-          <p v-if="!c.runs.length" class="rounded-md border border-dashed border-gray-300 dark:border-gray-700 py-4 text-center text-[12.5px] text-gray-500 dark:text-gray-400">
-            No runs here
-          </p>
-          <ul v-else class="space-y-2">
-            <li v-for="r in c.runs" :key="r.run_no">
-              <div class="min-w-0 rounded-md border bg-white dark:bg-gray-900 p-2 break-words" :class="cardBorder(r)" data-testid="workflow-board-card">
-                <router-link :to="runLink(r)" class="text-sm font-[650] text-action-primary-700 dark:text-action-primary-300 hover:underline">{{ r.label }}</router-link>
-                <p class="text-[12.5px] text-gray-700 dark:text-gray-300">{{ startedBy(r) }}</p>
-                <p v-if="here(r)" class="text-[12.5px] text-gray-600 dark:text-gray-400">{{ here(r) }}</p>
-                <BaseBadge class="mt-1 max-w-full whitespace-normal" :variant="badge(r).variant">{{ badge(r).text }}</BaseBadge>
-                <p v-if="why(r)" class="mt-1 text-[12.5px] text-gray-700 dark:text-gray-300" data-testid="workflow-board-why">{{ why(r) }}</p>
-                <p v-if="r.at_step?.others" class="mt-1 text-[12.5px] text-gray-600 dark:text-gray-400" :title="r.at_step.others_text">
-                  +{{ r.at_step.others }} more
-                </p>
-              </div>
-            </li>
-          </ul>
+          </template>
+          <template v-else>
+            <header class="mb-3 flex min-w-0 items-center gap-2" :title="c.sub || undefined">
+              <WorkflowKindIcon :kind="c.step ? c.step.kind : 'queue'" :label="c.step?.kind_label || 'Waiting to start'" />
+              <h3 class="truncate text-sm font-[650] text-gray-900 dark:text-gray-100" :title="c.name">{{ c.name }}</h3>
+              <WorkflowPerson v-if="c.step && whoOf(c.step)" :name="whoOf(c.step)" class="text-[12.5px] text-gray-600 dark:text-gray-400" data-testid="workflow-board-column-meta" />
+              <span class="ml-auto text-[12.5px] tabular-nums text-gray-600 dark:text-gray-400">{{ c.runs.length }}</span>
+            </header>
+            <ul class="grid gap-2 [grid-template-columns:repeat(auto-fill,minmax(10.5rem,1fr))]">
+              <li v-for="r in c.runs" :key="r.run_no">
+                <div class="h-[4.5rem] rounded-md border bg-gray-50 dark:bg-gray-900 px-3 py-2" :class="cardBorder(r)" :title="cardTitle(r)" data-testid="workflow-board-card">
+                  <div class="flex items-center justify-between gap-2">
+                    <router-link :to="runLink(r)" class="truncate text-sm font-[650] text-action-primary-700 dark:text-action-primary-300 hover:underline">{{ r.label }}</router-link>
+                    <span v-if="here(r)" class="inline-flex flex-none items-center gap-1 text-[12px] tabular-nums" :class="waiting(r) ? 'text-status-urgent-700 dark:text-status-urgent-400' : 'text-gray-600 dark:text-gray-400'">
+                      <ClockIcon class="h-3 w-3" aria-hidden="true" />{{ here(r) }}
+                    </span>
+                  </div>
+                  <div class="mt-1.5 flex min-w-0 items-center gap-2 text-[12.5px] text-gray-700 dark:text-gray-300">
+                    <WorkflowPerson :name="startedBy(r)" />
+                    <span v-if="r.at_step?.others" class="ml-auto text-gray-500 dark:text-gray-400">+{{ r.at_step.others }}</span>
+                  </div>
+                  <span v-if="why(r)" class="sr-only" data-testid="workflow-board-why">{{ why(r) }}</span>
+                </div>
+              </li>
+            </ul>
+          </template>
         </section>
       </div>
     </div>
 
     <BaseCard data-testid="workflow-finished">
-      <h3 class="text-lg font-[650] text-gray-900 dark:text-gray-100 mb-2">Finished</h3>
-      <p v-if="!ended.length" class="text-sm text-gray-600 dark:text-gray-300">No run has finished yet.</p>
-      <div v-else class="overflow-x-auto">
-        <table class="w-full text-sm">
-          <thead>
-            <tr class="text-left text-[11.5px] uppercase tracking-wide text-gray-600 dark:text-gray-400">
-              <th class="py-2 pr-3">Run</th>
-              <th class="py-2 pr-3">Started by</th>
-              <th class="py-2 pr-3">Ended as</th>
-              <th class="py-2 pr-3">Ended</th>
-              <th class="py-2 text-right">Time taken</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="r in ended" :key="r.run_no" class="border-t border-gray-200 dark:border-gray-750">
-              <td class="py-2 pr-3 font-[550]">
-                <router-link :to="runLink(r)" class="text-action-primary-700 dark:text-action-primary-300 hover:underline">{{ r.label }}</router-link>
-              </td>
-              <td class="py-2 pr-3">{{ startedBy(r) }}</td>
-              <td class="py-2 pr-3"><BaseBadge :variant="runVariant(r)">{{ r.state_text }}</BaseBadge></td>
-              <td class="py-2 pr-3">{{ r.finished_at_text || r.stopped_at_text || '' }}</td>
-              <td class="py-2 text-right tabular-nums">{{ r.seconds_text || '' }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      <h3 class="text-base font-[650] text-gray-900 dark:text-gray-100 mb-1">Finished</h3>
+      <p v-if="!ended.length" class="py-2 text-sm text-gray-500 dark:text-gray-400">–</p>
+      <table v-else class="w-full table-fixed text-sm">
+        <colgroup><col style="width: 16%" /><col style="width: 22%" /><col style="width: 26%" /><col style="width: 22%" /><col style="width: 14%" /></colgroup>
+        <tbody>
+          <tr v-for="r in ended" :key="r.run_no" class="h-11 border-t border-gray-200 dark:border-gray-750 first:border-t-0">
+            <td class="pr-3 font-[650]">
+              <router-link :to="runLink(r)" class="text-action-primary-700 dark:text-action-primary-300 hover:underline">{{ r.label }}</router-link>
+            </td>
+            <td class="pr-3 text-gray-800 dark:text-gray-200"><WorkflowPerson :name="startedBy(r)" class="max-w-full" /></td>
+            <td class="pr-3" :title="r.stop_reason_text || undefined">
+              <span class="flex min-w-0 items-center gap-2 text-gray-800 dark:text-gray-200">
+                <span class="h-2 w-2 flex-none rounded-full" :class="runDot(r)" aria-hidden="true" /><span class="truncate">{{ r.state_text }}</span>
+              </span>
+            </td>
+            <td class="pr-3 truncate text-gray-600 dark:text-gray-400">{{ r.finished_at_text || r.stopped_at_text || '' }}</td>
+            <td class="text-right tabular-nums text-gray-700 dark:text-gray-300">{{ r.seconds_text || '' }}</td>
+          </tr>
+        </tbody>
+      </table>
     </BaseCard>
   </WorkflowPageState>
 </template>

@@ -10,17 +10,21 @@
  * step-by-step table. Too few runs: the server's sentence and no percentile.
  * Cost "not recorded" where null; token counts are not kept. Plain divs, no
  * chart dependency; colours are the status-info / status-urgent tokens.
+ *
+ * Redesign pass (chain-ent1549, mockup v2 "5-measures"): the controls lead;
+ * the tiles are one five-number strip whose sentences are the titles; the
+ * step bars carry the kind icon; the table is one-line rows with an en dash
+ * where nothing applies. No explanatory sentence is drawn on the page.
  */
 import { computed, ref, watch } from 'vue'
 import BaseCard from '@/components/base/BaseCard.vue'
-import BaseBadge from '@/components/base/BaseBadge.vue'
+import WorkflowKindIcon from '@/components/workflows/WorkflowKindIcon.vue'
 import BaseSegmented from '@/components/base/BaseSegmented.vue'
 import BaseSelect from '@/components/base/BaseSelect.vue'
 import SkeletonLoader from '@/components/SkeletonLoader.vue'
 import LoadFailed from '@/components/LoadFailed.vue'
 import { useWorkflowsStore } from '@/stores/workflows'
 import { viewState } from '@/utils/loadingState'
-import { KIND_VARIANT } from './workflowWords'
 
 const props = defineProps({
   slug: { type: String, required: true },
@@ -71,7 +75,8 @@ const tiles = computed(() => [
   { label: 'Typical time', value: enough.value ? lead.value.median_text : 'Too few runs', detail: enough.value ? 'From the start of a run to its end' : lead.value.text, testid: 'tile-typical' },
   { label: 'Slowest 1 in 10', value: enough.value ? lead.value.p90_text : '—', detail: enough.value ? 'Take longer than this' : 'Not shown until enough runs complete.', testid: 'tile-p90' },
   { label: 'Right first time', value: rft.value.share === null || rft.value.share === undefined ? '—' : `${Math.round(rft.value.share * 100)}%`, detail: rft.value.text, testid: 'tile-rft' },
-  { label: 'Runs', value: String(counts.value.started ?? 0), detail: counts.value.text, testid: 'tile-runs' },
+  { label: 'Runs', value: String(counts.value.started ?? 0), detail: counts.value.text, testid: 'tile-runs',
+    aside: counts.value.finished != null ? `${counts.value.finished} finished` : '' },
   { label: 'AI cost', value: aiCostValue.value, detail: 'Token counts are not kept; scripts and people cost nothing here.', testid: 'tile-cost' },
 ])
 
@@ -109,21 +114,23 @@ function dayLabelShown(i) {
   return (n - 1 - i) % stride === 0
 }
 
-// A mark in the right half of the plot writes its label to the left of the line.
-const markOnLeft = (i) => i >= perDay.value.length / 2
+// The table's AI cost: the amount for an AI step ("Not recorded" when none was), an en dash otherwise.
+const costOf = (s) => (s.kind !== 'ai' ? '–' : s.cost === null || s.cost === undefined ? 'Not recorded' : s.cost_text)
+// The version line over the day chart: the newest version mark in the period.
+const versionMark = computed(() => {
+  const d = [...perDay.value].reverse().find((x) => x.version_no)
+  return d ? `Version ${d.version_no} since ${d.label}` : ''
+})
 </script>
 
 <template>
   <div>
-    <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
-      <p class="text-sm text-gray-600 dark:text-gray-300">How long the work takes, how often it goes right the first time, and where it waits.</p>
-      <div class="flex flex-wrap items-center gap-2">
-        <BaseSegmented v-model="days" :options="PERIODS" aria-label="Period" data-testid="measures-period" />
-        <BaseSelect v-model="version" aria-label="Version" class="w-40" data-testid="measures-version">
-          <option value="">Every version</option>
-          <option v-for="v in versions" :key="v" :value="String(v)">Version {{ v }}</option>
-        </BaseSelect>
-      </div>
+    <div class="flex flex-wrap items-center gap-2 mb-4" :title="m?.period_text || undefined">
+      <BaseSegmented v-model="days" :options="PERIODS" aria-label="Period" data-testid="measures-period" />
+      <BaseSelect v-model="version" aria-label="Version" class="w-40" data-testid="measures-version">
+        <option value="">Every version</option>
+        <option v-for="v in versions" :key="v" :value="String(v)">Version {{ v }}</option>
+      </BaseSelect>
     </div>
 
     <div class="min-h-[20rem]" :aria-busy="view.state === 'loading'">
@@ -146,30 +153,36 @@ const markOnLeft = (i) => i >= perDay.value.length / 2
         <p v-if="view.stale" class="mb-3 text-[12.5px] text-status-warning-700 dark:text-status-warning-400" role="status">
           Couldn't refresh the measures — showing the last data that loaded.
         </p>
-        <p class="text-[12.5px] text-gray-600 dark:text-gray-400 mb-2" data-testid="measures-period-text">{{ m.period_text }}</p>
-        <p v-if="!enough" class="mb-3 text-sm text-gray-800 dark:text-gray-200" data-testid="measures-too-few">{{ lead.text }}</p>
+        <span class="sr-only" data-testid="measures-period-text">{{ m.period_text }}</span>
+        <span v-if="!enough" class="sr-only" data-testid="measures-too-few">{{ lead.text }}</span>
 
-        <div class="grid gap-3 grid-cols-2 lg:grid-cols-5 mb-4">
-          <BaseCard v-for="t in tiles" :key="t.label" :data-testid="t.testid">
-            <p class="text-[11px] uppercase tracking-wide text-gray-500 dark:text-gray-400">{{ t.label }}</p>
-            <p class="text-2xl font-bold text-gray-900 dark:text-gray-100 mt-1 tabular-nums">{{ t.value }}</p>
-            <p class="text-[12.5px] text-gray-600 dark:text-gray-400 mt-1">{{ t.detail }}</p>
-          </BaseCard>
-        </div>
+        <BaseCard class="!p-0 mb-4 overflow-hidden">
+          <div class="grid grid-cols-2 sm:grid-cols-5 divide-x divide-gray-200 dark:divide-gray-750">
+            <div v-for="t in tiles" :key="t.label" class="min-w-0 px-5 py-4" :title="t.detail" :data-testid="t.testid">
+              <p class="flex h-8 items-baseline gap-2 overflow-hidden whitespace-nowrap text-2xl leading-8 font-bold tabular-nums text-gray-900 dark:text-gray-100" data-testid="tile-value-row">
+                <span>{{ t.value }}</span>
+                <span v-if="t.aside" class="text-[12px] font-normal text-gray-500 dark:text-gray-400" data-testid="tile-aside">{{ t.aside }}</span>
+              </p>
+              <p class="truncate text-[12.5px] text-gray-600 dark:text-gray-400">{{ t.label }}</p>
+            </div>
+          </div>
+        </BaseCard>
 
         <div class="grid gap-4 lg:grid-cols-5 mb-4">
           <BaseCard class="lg:col-span-3 min-w-0" data-testid="measures-steps-chart">
-            <h2 class="text-lg font-[650] text-gray-900 dark:text-gray-100">Typical time in each step</h2>
-            <div class="flex flex-wrap gap-x-4 gap-y-1 text-[12.5px] text-gray-600 dark:text-gray-400 mt-1 mb-3">
-              <span class="flex items-center gap-1.5"><span class="inline-block w-2.5 h-2.5 rounded-sm bg-status-info-500" aria-hidden="true" />Machine time: an agent or a script working</span>
-              <span class="flex items-center gap-1.5"><span class="inline-block w-2.5 h-2.5 rounded-sm bg-status-urgent-500" aria-hidden="true" />Person time: waiting for a decision</span>
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <h2 class="text-base font-[650] text-gray-900 dark:text-gray-100" :title="m.longest_wait?.text || undefined">Time in each step</h2>
+              <div class="flex flex-wrap gap-x-4 gap-y-1 text-[12.5px] text-gray-600 dark:text-gray-400">
+                <span class="flex items-center gap-1.5" title="Machine time: an agent or a script working"><span class="inline-block w-2 h-2 rounded-full bg-status-info-500" aria-hidden="true" />Agent or script</span>
+                <span class="flex items-center gap-1.5" title="Person time: waiting for a decision"><span class="inline-block w-2 h-2 rounded-full bg-status-urgent-500" aria-hidden="true" />Waiting on a person</span>
+              </div>
             </div>
-            <ul class="space-y-2">
-              <li v-for="s in steps" :key="s.key" class="grid grid-cols-[minmax(6rem,9rem)_1fr_auto] items-center gap-3 text-sm" data-testid="measures-step-bar">
-                <span class="text-gray-800 dark:text-gray-200 truncate" :title="s.name">{{ s.name }}</span>
-                <span class="h-3 rounded-sm bg-gray-100 dark:bg-gray-800 overflow-hidden" role="img" :aria-label="`${s.name}: ${s.typical_text}`">
+            <ul class="space-y-1">
+              <li v-for="s in steps" :key="s.key" class="grid h-8 grid-cols-[minmax(8rem,11rem)_1fr_5rem] items-center gap-4 text-sm" data-testid="measures-step-bar">
+                <span class="flex min-w-0 items-center gap-2 text-gray-800 dark:text-gray-200"><WorkflowKindIcon :kind="s.kind" :label="s.kind_label" size="sm" /><span class="truncate" :title="s.name">{{ s.name }}</span></span>
+                <span class="h-2 rounded-full bg-gray-100 dark:bg-gray-750 overflow-hidden" role="img" :aria-label="`${s.name}: ${s.typical_text}`">
                   <span
-                    class="block h-full rounded-sm"
+                    class="block h-full rounded-full"
                     :class="s.kind === 'person' ? 'bg-status-urgent-500' : 'bg-status-info-500'"
                     :data-kind="s.kind === 'person' ? 'person' : 'machine'"
                     :style="{ width: pct(s.typical_seconds, maxStep) }"
@@ -178,12 +191,14 @@ const markOnLeft = (i) => i >= perDay.value.length / 2
                 <span class="tabular-nums text-gray-700 dark:text-gray-300 text-right">{{ s.typical_text }}</span>
               </li>
             </ul>
-            <p class="mt-4 rounded-lg border border-gray-200 dark:border-gray-700 p-3 text-sm text-gray-800 dark:text-gray-200" data-testid="measures-longest-wait">{{ m.longest_wait?.text }}</p>
+            <span class="sr-only" data-testid="measures-longest-wait">{{ m.longest_wait?.text }}</span>
           </BaseCard>
 
           <BaseCard class="lg:col-span-2 min-w-0" data-testid="measures-day-chart">
-            <h2 class="text-lg font-[650] text-gray-900 dark:text-gray-100">Typical time by day</h2>
-            <p class="text-[12.5px] text-gray-600 dark:text-gray-400 mb-3">Runs that completed, start to finish</p>
+            <div class="flex items-baseline justify-between gap-2 mb-3">
+              <h2 class="text-base font-[650] text-gray-900 dark:text-gray-100" title="Runs that completed, start to finish">Typical time by day</h2>
+              <span class="truncate text-[12px] text-gray-500 dark:text-gray-400">{{ versionMark }}</span>
+            </div>
             <div
               class="relative grid gap-1 h-44 pt-5 border-b border-gray-300 dark:border-gray-600"
               :style="{ gridTemplateColumns: `repeat(${perDay.length || 1}, minmax(0, 1fr))` }"
@@ -192,14 +207,8 @@ const markOnLeft = (i) => i >= perDay.value.length / 2
               data-testid="measures-day-plot"
             >
               <div v-for="(d, i) in perDay" :key="d.date" class="relative h-full flex items-end justify-center" :title="d.text" data-testid="measures-day">
-                <template v-if="d.version_no">
-                  <span class="absolute inset-y-0 left-1/2 w-px bg-gray-500 dark:bg-gray-400" data-testid="measures-version-mark" aria-hidden="true" />
-                  <span
-                    class="absolute top-0 text-[10.5px] leading-none text-gray-600 dark:text-gray-400 whitespace-nowrap"
-                    :class="markOnLeft(i) ? 'right-1/2 mr-1' : 'left-1/2 ml-1'"
-                    data-testid="measures-version-label"
-                  >Version {{ d.version_no }}</span>
-                </template>
+                <!-- The version line only; its words are on the heading line (#1639). -->
+                <span v-if="d.version_no" class="absolute inset-y-0 left-1/2 w-px bg-gray-500 dark:bg-gray-400" :title="`Version ${d.version_no}`" data-testid="measures-version-mark" aria-hidden="true" />
                 <span v-if="hasRun(d)" class="relative block w-3/5 max-w-[1.75rem] rounded-t-sm bg-status-info-500" :style="{ height: barHeight(d) }" data-testid="measures-day-bar">
                   <span
                     v-if="labelled.has(i)"
@@ -221,34 +230,33 @@ const markOnLeft = (i) => i >= perDay.value.length / 2
           </BaseCard>
         </div>
 
-        <BaseCard data-testid="measures-table">
-          <h2 class="text-lg font-[650] text-gray-900 dark:text-gray-100 mb-1">Step by step</h2>
-          <p class="text-[12.5px] text-gray-600 dark:text-gray-400 mb-3">{{ counts.text }}</p>
+        <BaseCard class="!p-0 overflow-hidden" data-testid="measures-table">
+          <span class="sr-only" data-testid="measures-tokens">Token counts are not kept; cost is what each AI step's runs recorded.</span>
           <div class="overflow-x-auto">
-            <table class="w-full text-sm">
+            <table class="w-full min-w-[40rem] table-fixed text-sm" :title="counts.text || undefined">
+              <colgroup><col style="width: 40%" /><col style="width: 12%" /><col style="width: 18%" /><col style="width: 14%" /><col style="width: 16%" /></colgroup>
               <thead>
                 <tr class="text-left text-[11px] uppercase tracking-wide text-gray-500 dark:text-gray-400">
-                  <th class="py-2 pr-3 font-medium">Step</th>
-                  <th class="py-2 pr-3 font-medium">Kind</th>
-                  <th class="py-2 pr-3 font-medium text-right">Times run</th>
-                  <th class="py-2 pr-3 font-medium text-right">Typical time</th>
-                  <th class="py-2 pr-3 font-medium text-right">Retries</th>
-                  <th class="py-2 font-medium text-right">Cost</th>
+                  <th class="h-10 px-5 font-medium">Step</th>
+                  <th class="h-10 pr-3 font-medium text-right">Runs</th>
+                  <th class="h-10 pr-3 font-medium text-right">Typical time</th>
+                  <th class="h-10 pr-3 font-medium text-right">Retries</th>
+                  <th class="h-10 pr-5 font-medium text-right" title="Token counts are not kept; cost is what each AI step's runs recorded.">AI cost</th>
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="s in steps" :key="s.key" class="border-t border-gray-200 dark:border-gray-700" data-testid="measures-row">
-                  <td class="py-2 pr-3 font-medium text-gray-900 dark:text-gray-100">{{ s.name }}</td>
-                  <td class="py-2 pr-3"><BaseBadge size="sm" :variant="KIND_VARIANT[s.kind] || 'neutral'">{{ s.kind_label }}</BaseBadge></td>
-                  <td class="py-2 pr-3 text-right tabular-nums text-gray-700 dark:text-gray-300">{{ s.times_run }}</td>
-                  <td class="py-2 pr-3 text-right tabular-nums text-gray-700 dark:text-gray-300">{{ s.typical_text }}</td>
-                  <td class="py-2 pr-3 text-right tabular-nums text-gray-700 dark:text-gray-300">{{ s.kind === 'person' ? '' : s.retries }}</td>
-                  <td class="py-2 text-right text-gray-700 dark:text-gray-300">{{ s.kind === 'ai' && (s.cost === null || s.cost === undefined) ? 'Not recorded' : s.cost_text }}</td>
+                <tr v-for="s in steps" :key="s.key" class="h-12 border-t border-gray-200 dark:border-gray-750" data-testid="measures-row">
+                  <td class="px-5">
+                    <span class="flex min-w-0 items-center gap-2"><WorkflowKindIcon :kind="s.kind" :label="s.kind_label" size="sm" /><span class="truncate font-[650] text-gray-900 dark:text-gray-100" :title="s.name">{{ s.name }}</span></span>
+                  </td>
+                  <td class="pr-3 text-right tabular-nums text-gray-700 dark:text-gray-300">{{ s.times_run }}</td>
+                  <td class="pr-3 text-right tabular-nums text-gray-700 dark:text-gray-300">{{ s.typical_text }}</td>
+                  <td class="pr-3 text-right tabular-nums" :class="s.kind !== 'person' && s.retries ? 'text-status-urgent-700 dark:text-status-urgent-400' : 'text-gray-700 dark:text-gray-300'">{{ s.kind === 'person' ? '–' : s.retries }}</td>
+                  <td class="pr-5 text-right tabular-nums text-gray-700 dark:text-gray-300" :title="s.cost_text || undefined" data-testid="measures-cost">{{ costOf(s) }}</td>
                 </tr>
               </tbody>
             </table>
           </div>
-          <p class="text-[12.5px] text-gray-600 dark:text-gray-400 mt-3" data-testid="measures-tokens">Token counts are not kept; cost is what each AI step's runs recorded.</p>
         </BaseCard>
       </template>
     </div>
