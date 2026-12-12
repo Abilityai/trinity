@@ -21,7 +21,7 @@ import { defineStore } from 'pinia'
 import api from '../api'
 import { useOnboardingStore } from './onboarding'
 import { buildContext, buildFleet, describePage } from '../utils/assistantContext'
-import { acceptCards, buildOutcome, CARD_ACTIONS, cardButton, cardLabel, cardNote, CLAUDE_KINDS, claudeCard, claudeReadBack, claudeSwitchFor, credentialLine, outcomeLine, readBackOutcome, runCard, stalledOutcome, switchingWords, switchProgress, builtBeforeReload, USE_CLAUDE_TIMEOUT_MS, useClaude, validBuild, webLink, withBrain } from '../utils/assistantCards'
+import { acceptCards, agentWords, buildOutcome, cardAgents, CARD_ACTIONS, cardButton, cardLabel, cardNote, CLAUDE_KINDS, claudeCard, claudeReadBack, claudeSwitchFor, credentialLine, outcomeLine, readBackOutcome, runCard, stalledOutcome, switchingWords, switchProgress, builtBeforeReload, USE_CLAUDE_TIMEOUT_MS, useClaude, validBuild, webLink, withBrain } from '../utils/assistantCards'
 import { useAgentsStore } from './agents'
 import { useNetworkStore } from './network'
 import { useAuthStore } from './auth'
@@ -203,6 +203,31 @@ function turnWords(error) {
 const KEEP_KEY = 'trinity-assistant-conversation'
 const KEEP_MS = 24 * 3600 * 1000
 const KEEP_MESSAGES = 80
+
+/**
+ * ent#1647: the first sentence of a run's outcome line, the one the panel shows as a note (the
+ * rest is for the assistant). The agent as the screens name it and no execution id. A full stop
+ * inside the title is dropped, so the note is never cut short in the middle of it.
+ */
+const whole = (text) => String(text).replace(/[.!?](?=\s)/g, '')
+function shownRun(state, title, agent) {
+  return `${state}: “${whole(title || 'The run')}” on ${whole(agent)}.`
+}
+
+/**
+ * ent#1647: a card's outcome as the assistant is told it. Its first sentence, the note the panel
+ * shows, names agents by their label; right after it the assistant is told their short names,
+ * so two agents with the same label are never confused. A name the label already says is not repeated.
+ */
+function toldAbout(entry, line) {
+  const names = cardAgents(entry.card).filter((n) => !String(entry.label).includes(n))
+  if (!names.length) return line
+  const said = ` ${names.length === 1 ? 'Agent' : 'Agents'}: ${names.join(', ')}.`
+  const end = line.indexOf(`${entry.label}.`)
+  if (end < 0) return `${line}${said}`
+  const at = end + String(entry.label).length + 1
+  return `${line.slice(0, at)}${said}${line.slice(at)}`
+}
 
 // `stale`: the account is known but the terms it accepted are no longer the current ones.
 const closedAccount = () => ({ step: null, email: '', devCode: '', terms: null, busy: false, error: '', stale: false })
@@ -940,7 +965,7 @@ export const useAssistantStore = defineStore('assistant', {
         entry.toldLost = true
         this.keep()
         if (told) return
-        return this.comeBack(`I could not follow the run "${title}" on ${agent} (execution ${runId}): for a minute this instance answered that it has no such run. The person sees that the card could not follow it, with a button to check again. Look at the run or what it was to produce yourself and go on; do not wait for the card.`, route)
+        return this.comeBack(`${shownRun("Couldn't follow", title, agentWords(agent, this.fleet))} I could not follow the run "${title}" on ${agent} (execution ${runId}): for a minute this instance answered that it has no such run. The person sees that the card could not follow it, with a button to check again. Look at the run or what it was to produce yourself and go on; do not wait for the card.`, route)
       }
       let line
       if (seen?.ended && seen.ok) {
@@ -953,15 +978,15 @@ export const useAssistantStore = defineStore('assistant', {
           this.openResult = entry.result
           firstResult = true
         }
-        line = `The run "${title}" on ${agent} finished (execution ${runId}). Read its result and tell the person what it produced.`
+        line = `${shownRun('Finished', title, agentWords(agent, this.fleet))} The run "${title}" on ${agent} finished (execution ${runId}). Read its result and tell the person what it produced.`
       } else if (seen?.ended) {
         entry.state = 'refused'
         entry.reason = seen.error || 'It failed.'
-        line = `The run "${title}" on ${agent} failed (execution ${runId}). ${seen.error || ''} Say what went wrong and what would fix it.`.replace(/\s+/g, ' ')
+        line = `${shownRun("Didn't finish", title, agentWords(agent, this.fleet))} The run "${title}" on ${agent} failed (execution ${runId}). ${seen.error || ''} Say what went wrong and what would fix it.`.replace(/\s+/g, ' ')
       } else {
         entry.state = 'unsure'
         entry.reason = 'It is still going. Ask me about it later.'
-        line = `The run "${title}" on ${agent} is still going after half an hour (execution ${runId}). I have stopped watching it.`
+        line = `${shownRun('Still going after half an hour', title, agentWords(agent, this.fleet))} The run "${title}" on ${agent} is still going after half an hour (execution ${runId}). I have stopped watching it.`
       }
       await this.comeBack(line, route)
       // ent#1409: the company brain is offered after the first result, never before it.
@@ -1410,7 +1435,7 @@ export const useAssistantStore = defineStore('assistant', {
       entry.reason = outcome.reason
       this.keep()
       useAgentsStore().fetchAgents().catch(() => {})
-      await this.comeBack(outcome.line, route)
+      await this.comeBack(toldAbout(entry, outcome.line), route)
     },
 
     /**
@@ -1576,7 +1601,7 @@ export const useAssistantStore = defineStore('assistant', {
         entry.state = 'declined'
         // ent#1409: a "Not now" to the company brain is kept, so it is not offered again.
         if (entry.card.action === 'brain') markBrainOffer('declined')
-        return this.send(outcomeLine('declined', entry.label), route, { shown: false })
+        return this.send(toldAbout(entry, outcomeLine('declined', entry.label)), route, { shown: false })
       }
       if (entry.card.action === 'brain') {
         entry.state = 'running'
@@ -1626,7 +1651,7 @@ export const useAssistantStore = defineStore('assistant', {
       useAgentsStore().fetchAgents().catch(() => {})
       entry.state = outcome.kind
       entry.reason = outcome.reason
-      await this.send(outcome.line, route, { shown: false })
+      await this.send(toldAbout(entry, outcome.line), route, { shown: false })
     },
 
     /**
