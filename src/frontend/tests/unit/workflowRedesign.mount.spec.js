@@ -21,6 +21,7 @@ vi.mock('vue-router', async (orig) => ({ ...(await orig()), useRoute: () => rout
 import WorkflowsList from '../../src/views/enterprise/workflows/WorkflowsList.vue'
 import WorkflowDetail from '../../src/views/enterprise/workflows/WorkflowDetail.vue'
 import { useAuthStore } from '../../src/stores/auth'
+import WorkflowMeasuresTab from '../../src/views/enterprise/workflows/WorkflowMeasuresTab.vue'
 import { setReader } from '../../src/stores/workflows'
 
 const stubs = { NavBar: true, 'router-link': RouterLinkStub, RouterLink: RouterLinkStub }
@@ -143,5 +144,42 @@ describe('2 — Flow', () => {
     expect(rows).toHaveLength(2)
     expect(rows[0].text()).toMatch(/Run 28.*dana.*Waiting for a person.*Approve.*9h 03m/s)
     expect(rows[0].text()).not.toContain('@')
+  })
+})
+
+describe('5 — Measures', () => {
+  const BODY = {
+    period_text: 'The last 30 days.', lead_time: { enough: true, median_text: '2m 07s', p90_text: '4m 23s', text: 'x' },
+    right_first_time: { share: 0.95, text: '95% of the 20 runs…' },
+    counts: { started: 28, finished: 20, text: 'In the last 30 days, 28 runs started: 20 finished.' },
+    ai_cost: { text: '$14.00' }, longest_wait: { text: 'Runs waited longest on a person at Approve.' },
+    steps: [
+      { key: 'a', name: 'Draft the note', kind: 'ai', kind_label: 'AI', times_run: 28, typical_seconds: 24, typical_text: '24s', retries: 1, cost: 4.73, cost_text: '$4.73' },
+      { key: 'b', name: 'Approve', kind: 'person', kind_label: 'Person', times_run: 27, typical_seconds: 93, typical_text: '1m 33s', retries: 0, cost: null, cost_text: 'No cost: a person decides.' },
+      { key: 'c', name: 'Publish', kind: 'script', kind_label: 'Script', times_run: 20, typical_seconds: 0, typical_text: 'under 0.1s', retries: 0, cost: null, cost_text: 'Not counted: a script step.' },
+    ],
+    per_day: [{ date: '2026-12-12', label: '12 Dec', runs: 3, typical_seconds: 127, typical_text: '2m 07s', version_no: 2, text: 'x' }],
+  }
+  it('controls first; a five-number strip with the sentences as titles; kind icons on bars and rows; an en dash where nothing applies', async () => {
+    setReader({ measures: async () => BODY })
+    const w = mount(WorkflowMeasuresTab, { props: { slug: 'release-note', wf: { version_no: 2 } } })
+    await flushPromises()
+    const ids = ['tile-typical', 'tile-p90', 'tile-rft', 'tile-runs', 'tile-cost']
+    const cells = ids.map((id) => w.get(`[data-testid="${id}"]`))
+    expect(cells.map((c) => c.find('p').text())).toEqual(['2m 07s', '4m 23s', '95%', '2820 finished', '$14.00'])
+    expect(cells[3].attributes('title')).toBe(BODY.counts.text)
+    expect(cells[2].attributes('title')).toBe('95% of the 20 runs…')
+    // No explanatory sentence drawn: the period, the longest wait and the token note are titles / screen-reader text.
+    expect(w.get('[data-testid="measures-period-text"]').classes()).toContain('sr-only')
+    expect(w.get('[data-testid="measures-longest-wait"]').classes()).toContain('sr-only')
+    const bars = w.findAll('[data-testid="measures-step-bar"]')
+    expect(bars.map((b) => b.get('[data-testid="workflow-kind-icon"]').attributes('data-kind'))).toEqual(['ai', 'person', 'script'])
+    const rows = w.findAll('[data-testid="measures-row"]')
+    expect(rows.map((r) => r.findAll('td').map((td) => td.text()))).toEqual([
+      ['AIDraft the note', '28', '24s', '1', '$4.73'],
+      ['PersonApprove', '27', '1m 33s', '–', '–'],
+      ['ScriptPublish', '20', 'under 0.1s', '0', '–'],
+    ])
+    expect(w.get('[data-testid="measures-day-chart"]').text()).toContain('Version 2 since 12 Dec')
   })
 })

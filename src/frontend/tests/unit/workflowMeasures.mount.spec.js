@@ -88,9 +88,9 @@ describe('states', () => {
     expect(w.find('[data-testid="tile-cost"]').text()).toContain('$1.76')
     const bars = w.findAll('[data-testid="measures-step-bar"]')
     expect(bars).toHaveLength(3)
-    expect(bars.map((b) => b.find('[data-kind]').attributes('data-kind'))).toEqual(['machine', 'person', 'machine'])
-    expect(bars[1].find('[data-kind]').classes()).toContain('bg-status-urgent-500')
-    expect(bars[0].find('[data-kind]').classes()).toContain('bg-status-info-500')
+    expect(bars.map((b) => b.findAll('[data-kind]').at(-1).attributes('data-kind'))).toEqual(['machine', 'person', 'machine'])
+    expect(bars[1].findAll('[data-kind]').at(-1).classes()).toContain('bg-status-urgent-500')
+    expect(bars[0].findAll('[data-kind]').at(-1).classes()).toContain('bg-status-info-500')
     expect(w.find('[data-testid="measures-longest-wait"]').text()).toBe('Runs waited longest on a person at Approve: 2h 46m in all.')
     expect(w.findAll('[data-testid="measures-day"]')).toHaveLength(7)
     expect(w.findAll('[data-testid="measures-version-mark"]')).toHaveLength(1)
@@ -99,7 +99,8 @@ describe('states', () => {
     expect(rows.map((r) => r.text())).toEqual([
       expect.stringContaining('Draft the note'), expect.stringContaining('Approve'), expect.stringContaining('Publish'),
     ])
-    expect(rows[2].text()).toContain('Not counted: a script step.')
+    expect(rows[2].get('[data-testid="measures-cost"]').text()).toBe('–') // an en dash where nothing applies
+    expect(rows[2].get('[data-testid="measures-cost"]').attributes('title')).toBe('Not counted: a script step.')
     expect(w.find('[data-testid="measures-tokens"]').text()).toContain('Token counts are not kept')
     expect(w.text()).not.toMatch(NEVER)
   })
