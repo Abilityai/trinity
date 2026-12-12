@@ -185,6 +185,8 @@ export function validBuild(raw) {
       to_do_after: list(d.to_do_after, 300),
       agents: d.agents.slice(0, 20).map((a) => ({
         name: text(a?.name, 60),
+        // ent#1644: the role title the person reads as the agent's name; the slug stays under it.
+        title: typeof a?.title === 'string' ? a.title.trim().slice(0, 80) : '',
         job: text(a?.job, 400),
         credentials: list(a?.credentials, 80),
         schedule: a?.schedule ? { name: text(a.schedule.name, 120), cron: text(a.schedule.cron, 60) } : null,
