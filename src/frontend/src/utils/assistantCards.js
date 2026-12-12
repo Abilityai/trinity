@@ -32,13 +32,13 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 export const CARD_ACTIONS = Object.freeze({
   'schedule-on': {
     fields: ['agent', 'schedule_id'],
-    label: (c, f) => `Turn on the schedule "${scheduleName(c, f)}" for ${c.agent}`,
+    label: (c, f) => `Turn on the schedule "${scheduleName(c, f)}" for ${agentWords(c.agent, f)}`,
     call: (c) => ['post', `${agentPath(c.agent)}/schedules/${enc(c.schedule_id)}/enable`],
     held: async (http, c) => (await schedule(http, c))?.enabled === true,
   },
   'schedule-off': {
     fields: ['agent', 'schedule_id'],
-    label: (c, f) => `Turn off the schedule "${scheduleName(c, f)}" for ${c.agent}`,
+    label: (c, f) => `Turn off the schedule "${scheduleName(c, f)}" for ${agentWords(c.agent, f)}`,
     call: (c) => ['post', `${agentPath(c.agent)}/schedules/${enc(c.schedule_id)}/disable`],
     held: async (http, c) => (await schedule(http, c))?.enabled === false,
   },
@@ -53,25 +53,25 @@ export const CARD_ACTIONS = Object.freeze({
   },
   'autonomy-on': {
     fields: ['agent'],
-    label: (c) => `Switch Autonomy on for ${c.agent}`,
+    label: (c, f) => `Switch Autonomy on for ${agentWords(c.agent, f)}`,
     call: (c) => ['put', `${agentPath(c.agent)}/autonomy`, { enabled: true }],
     held: async (http, c) => (await read(http, `${agentPath(c.agent)}/autonomy`))?.autonomy_enabled === true,
   },
   'autonomy-off': {
     fields: ['agent'],
-    label: (c) => `Switch Autonomy off for ${c.agent}`,
+    label: (c, f) => `Switch Autonomy off for ${agentWords(c.agent, f)}`,
     call: (c) => ['put', `${agentPath(c.agent)}/autonomy`, { enabled: false }],
     held: async (http, c) => (await read(http, `${agentPath(c.agent)}/autonomy`))?.autonomy_enabled === false,
   },
   'start-agent': {
     fields: ['agent'],
-    label: (c) => `Start ${c.agent}`,
+    label: (c, f) => `Start ${agentWords(c.agent, f)}`,
     call: (c) => ['post', `${agentPath(c.agent)}/start`, {}],
     held: async (http, c) => (await read(http, agentPath(c.agent)))?.status === 'running',
   },
   'stop-agent': {
     fields: ['agent'],
-    label: (c) => `Stop ${c.agent}`,
+    label: (c, f) => `Stop ${agentWords(c.agent, f)}`,
     call: (c) => ['post', `${agentPath(c.agent)}/stop`, {}],
     held: async (http, c) => {
       const status = (await read(http, agentPath(c.agent)))?.status
@@ -80,13 +80,13 @@ export const CARD_ACTIONS = Object.freeze({
   },
   share: {
     fields: ['agent', 'email'],
-    label: (c) => `Share ${c.agent} with ${c.email}`,
+    label: (c, f) => `Share ${agentWords(c.agent, f)} with ${c.email}`,
     call: (c) => ['post', `${agentPath(c.agent)}/share`, { email: c.email }],
     held: async (http, c) => shareEmails(await read(http, `${agentPath(c.agent)}/shares`)).includes(c.email.toLowerCase()),
   },
   unshare: {
     fields: ['agent', 'email'],
-    label: (c) => `Stop sharing ${c.agent} with ${c.email}`,
+    label: (c, f) => `Stop sharing ${agentWords(c.agent, f)} with ${c.email}`,
     call: (c) => ['delete', `${agentPath(c.agent)}/share/${enc(c.email)}`],
     held: async (http, c) => {
       const shares = await read(http, `${agentPath(c.agent)}/shares`)
@@ -131,6 +131,19 @@ const shareEmails = (data) =>
 
 const permitted = (data) =>
   Array.isArray(data?.permitted_agents) ? data.permitted_agents.map((a) => a?.name).filter(Boolean) : []
+
+/**
+ * ent#1647: an agent as the person reads it, the label the screens show
+ * (`display_label`), falling back to its name. Only for words on the page: what
+ * is sent or called keeps the name.
+ */
+export function agentWords(name, fleet) {
+  if (typeof name !== 'string') return ''
+  return (fleet || []).find((a) => a?.name === name)?.label || name
+}
+
+/** The same, bounded like the other words a tool card takes from its arguments. */
+const who = (name, fleet) => (typeof name === 'string' ? agentWords(name, fleet).slice(0, 80) : '')
 
 function scheduleName(card, fleet) {
   const agent = (fleet || []).find((a) => a.name === card.agent)
@@ -668,23 +681,23 @@ function delivery(args, agent, { update = false } = {}) {
 
 // Tools the page has its own words for. `sentence` is what happens; `button` names it.
 const TOOL_COPY = Object.freeze({
-  chat_with_agent: (a, { firstSession, fills }) => (fills
+  chat_with_agent: (a, { firstSession, fills, fleet }) => (fills
     // ent#1448: writing a knowledge file before the first task; never worded as that task.
-    ? { title: `Write ${str(fills, 200)} on ${str(a.agent_name)}`,
-        sentence: `${str(a.agent_name)} writes ${str(fills, 200)} with what you told the assistant, as you, and does nothing else.`,
+    ? { title: `Write ${str(fills, 200)} on ${who(a.agent_name, fleet)}`,
+        sentence: `${who(a.agent_name, fleet)} writes ${str(fills, 200)} with what you told the assistant, as you, and does nothing else.`,
         button: 'Write the file' }
     : firstSession
-    ? { sentence: `Starts ${str(a.agent_name)} on its first task now, as you.`, button: 'Run its first task' }
-    : { sentence: `Gives ${str(a.agent_name)} this task to run now, as you.`, button: 'Run the task' }),
-  create_agent_schedule: (a) => ({
-    sentence: `${str(a.agent_name)} will run “${str(a.name, 120)}” ${cronWords(a.cron_expression, a.timezone)}.`
-      + delivery(a, str(a.agent_name))
+    ? { sentence: `Starts ${who(a.agent_name, fleet)} on its first task now, as you.`, button: 'Run its first task' }
+    : { sentence: `Gives ${who(a.agent_name, fleet)} this task to run now, as you.`, button: 'Run the task' }),
+  create_agent_schedule: (a, { fleet }) => ({
+    sentence: `${who(a.agent_name, fleet)} will run “${str(a.name, 120)}” ${cronWords(a.cron_expression, a.timezone)}.`
+      + delivery(a, who(a.agent_name, fleet))
       + (a.enabled === false ? ' It is added switched off.' : ''),
     button: a.enabled === false ? 'Add it switched off' : 'Switch it on',
   }),
   toggle_agent_schedule: (a, { fleet }) => {
     const which = scheduleTitle(a, fleet)
-    const its = `${str(a.agent_name)}'s schedule${which ? ` ${which}` : ''}`
+    const its = `${who(a.agent_name, fleet)}'s schedule${which ? ` ${which}` : ''}`
     // ent#1399: the title in plain words too, not the tool's name.
     return a.enabled === false
       ? { title: `Switch off ${its}`, sentence: `Switches off ${its}: it does not run until it is switched on again.`, button: 'Switch it off' }
@@ -697,16 +710,16 @@ const TOOL_COPY = Object.freeze({
       ? `: it will run ${cronWords(a.cron_expression, updateZone(a, fleet))}`
       : (zone ? `: its times are now read in ${zone}` : '')
     const state = a.enabled === true ? ', and switches it on' : a.enabled === false ? ', and switches it off' : ''
-    const sentence = `Changes ${str(a.agent_name)}'s schedule${which ? ` ${which}` : ''}${when}${state}.${delivery(a, str(a.agent_name), { update: true })}`
+    const sentence = `Changes ${who(a.agent_name, fleet)}'s schedule${which ? ` ${which}` : ''}${when}${state}.${delivery(a, who(a.agent_name, fleet), { update: true })}`
     return { sentence, button: 'Change it' }
   },
   trigger_agent_schedule: (a, { fleet }) => {
     const which = scheduleTitle(a, fleet)
-    return { sentence: `${str(a.agent_name)} runs its schedule${which ? ` ${which}` : ''} once, now, as you.`, button: 'Run it now' }
+    return { sentence: `${who(a.agent_name, fleet)} runs its schedule${which ? ` ${which}` : ''} once, now, as you.`, button: 'Run it now' }
   },
-  start_agent: (a) => ({ sentence: `Starts ${str(a.name)}.`, button: 'Start it' }),
-  stop_agent: (a) => ({ sentence: `Stops ${str(a.name)}. It can be started again.`, button: 'Stop it' }),
-  delete_agent: (a) => ({ sentence: `Deletes ${str(a.name)} from this instance. This cannot be undone.`, button: 'Delete it' }),
+  start_agent: (a, { fleet }) => ({ sentence: `Starts ${who(a.name, fleet)}.`, button: 'Start it' }),
+  stop_agent: (a, { fleet }) => ({ sentence: `Stops ${who(a.name, fleet)}. It can be started again.`, button: 'Stop it' }),
+  delete_agent: (a, { fleet }) => ({ sentence: `Deletes ${who(a.name, fleet)} from this instance. This cannot be undone.`, button: 'Delete it' }),
 })
 
 /** What a tool card says will happen, and what its button says. Never the tool's parameters. */
@@ -724,9 +737,9 @@ export function cardButton(card, fleet, { firstSession = false } = {}) {
 }
 
 export function cardLabel(card, fleet, { firstSession = false } = {}) {
-  if (firstRunCard(card, firstSession)) return `Run its first task: ${card.args.agent_name.slice(0, 80)}`
+  if (firstRunCard(card, firstSession)) return `Run its first task: ${who(card.args.agent_name, fleet)}`
   if (card.action === 'job') return `Making "${card.title}"`
-  if (card.action === 'run') return `${card.title} on ${card.agent}`
+  if (card.action === 'run') return `${card.title} on ${agentWords(card.agent, fleet)}`
   if (card.action === 'choice') return card.question
   if (card.action === 'feedback') return `Send ${feedbackKind(card).toLowerCase()}: ${card.summary}`
   if (card.action === 'build') return `Build "${card.design.title}"`
@@ -734,8 +747,8 @@ export function cardLabel(card, fleet, { firstSession = false } = {}) {
   if (card.action === 'local-move') return 'Bring in the agents you run in Claude Code'
   if (card.action === 'private-access') return PRIVATE_LABEL
   if (claudeCard(card)) return 'Connect Claude'
-  if (card.action === 'credential') return `${card.name} for ${card.agent || 'this instance'}`
-  if (card.action === 'use-claude') return `Use ${CLAUDE_KINDS[card.kind]} on these agents: ${card.agents.join(', ')}`
+  if (card.action === 'credential') return `${card.name} for ${card.agent ? agentWords(card.agent, fleet) : 'this instance'}`
+  if (card.action === 'use-claude') return `Use ${CLAUDE_KINDS[card.kind]} on these agents: ${card.agents.map((n) => agentWords(n, fleet)).join(', ')}`
   if (card.action === 'tool') {
     const own = toolCopy(card, { fleet }).title
     if (own) return own
@@ -767,12 +780,13 @@ export function cardNote(card, { firstSession = false, fleet = [], brain = null,
     // ent#1416: so is the Chief of Staff, when it is on the card too.
     const hasBrain = Boolean(brain && card.agents.includes(brain))
     const hasChief = Boolean(chief && card.agents.includes(chief))
+    const [chiefWords, brainWords] = [agentWords(chief, fleet), agentWords(brain, fleet)]
     const why = hasBrain && hasChief
-      ? ` ${chief} and ${brain} are the chief of staff and the company brain this instance came with, so they run on the same Claude.`
+      ? ` ${chiefWords} and ${brainWords} are the chief of staff and the company brain this instance came with, so they run on the same Claude.`
       : hasBrain
-        ? ` ${brain} is the company brain this instance came with, so it runs on the same Claude.`
+        ? ` ${brainWords} is the company brain this instance came with, so it runs on the same Claude.`
         : hasChief
-          ? ` ${chief} is the chief of staff this instance came with, so it runs on the same Claude.`
+          ? ` ${chiefWords} is the chief of staff this instance came with, so it runs on the same Claude.`
           : ''
     return `Switches only these agents, as you.${why} A running one restarts, which takes about a minute. Nothing else changes.`
   }
