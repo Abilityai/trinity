@@ -76,7 +76,7 @@ describe('F1 — the approval card reads `decision`', () => {
   it('a person who may decide: "Waiting on you", the decision title and text, Approve primary and Reject secondary', async () => {
     const w = await mountRun(RUN())
     const card = w.get('[data-testid="run-waiting-on-you"]')
-    expect(card.text()).toContain('Waiting on you')
+    expect(card.classes().join(' ')).toContain('border-status-urgent-500') // the card asked of this viewer
     expect(card.get('h2').text()).toBe('Decide: Sign off')
     expect(card.text()).toContain('Publish cannot be undone')
     const approve = card.get('[data-testid="run-approve"]')
@@ -96,8 +96,7 @@ describe('F1 — the approval card reads `decision`', () => {
     }))
     expect(w.find('[data-testid="run-waiting-on-you"]').exists()).toBe(false)
     const card = w.get('[data-testid="run-decision-other"]')
-    expect(card.text()).toContain('Waiting on a person')
-    expect(card.text()).not.toContain('Waiting on you')
+    expect(card.classes().join(' ')).not.toContain('border-status-urgent-500')
     expect(card.get('h2').text()).toBe('Decide: Sign off')
     expect(card.text()).toContain('Waiting for the approver of corbin to decide: dana@example.com.')
     expect(card.text()).toContain('You started this run, so someone else must approve the step that cannot be undone.')

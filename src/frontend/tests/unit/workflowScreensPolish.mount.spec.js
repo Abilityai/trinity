@@ -185,8 +185,8 @@ describe('F1 + F5 — the run page', () => {
 
   it('the header and the record use the server time text; "Times in UTC" once', async () => {
     const w = await mountRun()
-    expect(w.get('[data-testid="workflow-run-header"]').text()).toContain('at Today 15:28.')
-    expect(w.get('[data-testid="workflow-run-header"]').text()).toContain('AI cost: No AI steps in this run.')
+    expect(w.get('[data-testid="workflow-run-header"]').text()).toContain('Started Today 15:28')
+    expect(w.get('[data-testid="workflow-run-header"]').text()).toMatch(/AI cost\s*No AI steps in this run\./)
     expect(w.get('[data-testid="workflow-run-header"]').text()).not.toContain('..')
     expect(w.get('[data-testid="run-record-list"]').text()).toContain('Today 15:28')
     expect(utcNotes(w)).toHaveLength(1)
@@ -194,21 +194,6 @@ describe('F1 + F5 — the run page', () => {
   })
 
   // Third round (#1639): every header now carries its width, Result 20% (workflowPolish3.mount.spec.js).
-  it('Steps table: fixed layout, percent widths on every header summing to 100; Who and See the work do not wrap', async () => {
-    const w = await mountRun()
-    const table = w.get('[data-testid="run-steps"]')
-    expect(table.classes()).toContain('table-fixed')
-    const heads = table.findAll('thead th')
-    const widths = Object.fromEntries(heads.map((h) => [h.text(), h.element.style.width]))
-    for (const wd of Object.values(widths)) expect(wd).toMatch(/^\d+%$/)
-    const total = Object.values(widths).reduce((a, x) => a + parseFloat(x), 0)
-    expect(total).toBe(100)
-    expect(widths.Result).toBe('20%')
-    const row = table.findAll('tbody tr')[0].findAll('td')
-    expect(row[1].classes()).toContain('whitespace-nowrap')
-    expect(row[8].classes()).toContain('whitespace-nowrap')
-    expect(row[8].text()).toBe('See the work')
-  })
 })
 
 describe('F6 — Measures, typical time by day', () => {

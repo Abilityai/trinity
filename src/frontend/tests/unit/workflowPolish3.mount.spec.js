@@ -68,72 +68,28 @@ async function mountRun(run) {
 }
 const follows = (a, b) => Boolean(a.element.compareDocumentPosition(b.element) & Node.DOCUMENT_POSITION_FOLLOWING)
 
-describe('P1 — run page Steps table', () => {
-  it('with a decision: approval card and Record side by side, both ABOVE the full-width Steps table', async () => {
-    const w = await mountRun(RUN())
-    const aside = w.get('[data-testid="run-aside"]')
-    const table = w.get('[data-testid="run-steps"]')
-    expect(aside.find('[data-testid="run-waiting-on-you"]').exists()).toBe(true)
-    expect(aside.find('[data-testid="run-record"]').exists()).toBe(true)
-    expect(aside.classes()).toContain('lg:grid-cols-2')
-    expect(follows(aside, table)).toBe(true)
-    // The table is no longer inside a two-of-three column.
-    expect(w.find('.lg\\:col-span-2 [data-testid="run-steps"]').exists()).toBe(false)
-    w.unmount()
-  })
-
-  it('without a decision: the Record sits BELOW the Steps table', async () => {
-    const w = await mountRun(RUN({ decision: null, waits_for: null, may: {} }))
-    const table = w.get('[data-testid="run-steps"]')
-    const record = w.get('[data-testid="run-record"]')
-    expect(follows(table, record)).toBe(true)
-    w.unmount()
-  })
-
-  it('the header cells carry the agreed percent widths', async () => {
-    const w = await mountRun(RUN())
-    const widths = w.get('[data-testid="run-steps"]').findAll('th').map((th) => [th.text(), th.element.style.width])
-    expect(widths).toEqual([
-      ['Step', '16%'], ['Who', '15%'], ['Kind', '7%'], ['State', '16%'], ['Tries', '5%'],
-      ['Time', '7%'], ['Result', '20%'], ['Cost', '7%'], ['Detail', '7%'],
-    ])
-    w.unmount()
-  })
-
-  it('Cost: the amount for an AI step, "None" with the server sentence as title for person and script steps', async () => {
-    const w = await mountRun(RUN())
-    const cells = w.findAll('[data-testid="run-step-cost"]')
-    expect(cells.map((c) => c.text())).toEqual(['$0.04', 'None', 'None'])
-    expect(cells[0].attributes('title')).toBeUndefined()
-    expect(cells[1].attributes('title')).toBe('No cost: a person decides.')
-    expect(cells[2].attributes('title')).toBe('No cost: a script.')
-    expect(cells[2].classes()).toContain('whitespace-nowrap')
-    w.unmount()
-  })
-
-  it('State: the waiting badge reads "Waiting", never wraps or overflows; the sentence stays in Result', async () => {
+describe('P1 — run page Steps table (redesign: one-line rows, the decision beside them)', () => {
+  it('Steps are one-line rows with a state icon and a chevron; the decision card and Activity sit in the right column', async () => {
     const w = await mountRun(RUN())
     const rows = w.findAll('[data-testid="run-step-row"]')
-    const state = rows[1].get('[data-testid="run-step-state"]')
-    expect(state.text()).toBe('Waiting')
-    expect(state.attributes('title')).toBe('Waiting for a person to approve')
-    expect(state.classes()).toContain('overflow-hidden')
-    const badge = state.get('span')
-    expect(badge.classes()).toEqual(expect.arrayContaining(['whitespace-nowrap', 'max-w-full', 'overflow-hidden']))
-    expect(rows[1].text()).toContain('Waiting for a person to approve.')
-    expect(rows[0].get('[data-testid="run-step-state"]').text()).toBe('Done')
+    expect(rows.map((r) => r.get('[data-testid="run-step-state"]').attributes('data-state'))).toEqual(['done', 'waiting', 'not_started'])
+    expect(rows[2].classes()).toContain('opacity-50')
+    expect(rows.every((r) => r.find('[data-testid="run-step-open"]').exists())).toBe(true)
+    expect(rows[0].get('[data-testid="run-step-cost"]').text()).toBe('$0.04')
+    expect(rows[1].get('[data-testid="run-step-cost"]').attributes('title')).toBe('No cost: a person decides.')
+    const aside = w.get('[data-testid="run-aside"]')
+    expect(aside.find('[data-testid="run-waiting-on-you"]').exists()).toBe(true)
+    expect(aside.find('[data-testid="run-record"]').exists()).toBe(true)
+    await rows[0].get('[data-testid="run-step-open"]').trigger('click')
+    await flushPromises()
+    expect(w.get('[data-testid="run-step-panel"]').findComponent(RouterLinkStub).props('to')).toBe('/agents/ruby/executions/e1')
     w.unmount()
   })
 
-  it('"See the work" cannot wrap and is not clipped by its cell', async () => {
-    const w = await mountRun(RUN())
-    const cell = w.findAll('[data-testid="run-step-detail"]')[0]
-    expect(cell.classes()).toEqual(expect.arrayContaining(['whitespace-nowrap', 'overflow-visible']))
-    const link = cell.get('[data-testid="run-step-work"]')
-    expect(link.text()).toBe('See the work')
-    expect(link.classes()).toContain('whitespace-nowrap')
-    w.unmount()
-  })
+
+
+
+
 })
 
 // --- P2 ---------------------------------------------------------------------------------
