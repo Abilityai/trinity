@@ -1035,6 +1035,8 @@ function elapsed(since) {
 const trialEnded = computed(() => store.limit?.reached === 'days')
 const limitWords = computed(() => {
   const l = store.limit || {}
+  // trinity-enterprise#1645: the instance's own sentence when it sends one; the words below are for an older one.
+  if (typeof l.notice === 'string' && l.notice.trim()) return l.notice.trim()
   if (trialEnded.value) return l.days_limit ? `Your ${l.days_limit}-day free trial has ended.` : 'Your free trial has ended.'
   if (store.subscribed) return "You've reached this period's allowance."
   const period = l.period_hours === 24 ? "today's" : l.period_hours === 168 ? "this week's" : 'the'
