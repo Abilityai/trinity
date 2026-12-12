@@ -142,6 +142,16 @@ export function agentWords(name, fleet) {
   return (fleet || []).find((a) => a?.name === name)?.label || name
 }
 
+/**
+ * ent#1647: the short names of the agents a card acts on, whatever its kind:
+ * what the assistant is told after the card is pressed names them.
+ */
+export function cardAgents(card) {
+  const names = [card?.agent, card?.args?.agent_name, ...(card?.action === 'tool' && /^(start|stop|delete)_agent$/.test(card.tool) ? [card.args?.name] : []),
+    ...(Array.isArray(card?.agents) ? card.agents : [])]
+  return [...new Set(names.filter((n) => typeof n === 'string' && n))]
+}
+
 /** The same, bounded like the other words a tool card takes from its arguments. */
 const who = (name, fleet) => (typeof name === 'string' ? agentWords(name, fleet).slice(0, 80) : '')
 
@@ -754,7 +764,9 @@ export function cardLabel(card, fleet, { firstSession = false } = {}) {
     if (own) return own
     const { title, details } = toolWords(card)
     const first = details.find((d) => ['name', 'agent name', 'agent'].includes(d.key)) || details[0]
-    return first ? `${title}: ${first.value.slice(0, 80)}` : title
+    if (!first) return title
+    const value = ['name', 'agent name', 'agent'].includes(first.key) ? agentWords(first.value, fleet) : first.value
+    return `${title}: ${value.slice(0, 80)}`
   }
   return CARD_ACTIONS[card.action].label(card, fleet)
 }

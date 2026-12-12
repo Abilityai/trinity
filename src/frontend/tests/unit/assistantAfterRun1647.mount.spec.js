@@ -21,6 +21,8 @@ const LABEL = 'Copywriter'
 const calls = []
 let turns
 let runEnded
+let label          // the agent's display_label this test's instance answers with
+let confirmOk
 
 vi.mock('@/api', () => {
   const respond = (method, url, body) => {
@@ -32,8 +34,8 @@ vi.mock('@/api', () => {
     if (url === '/api/enterprise/assistant/turn' || url === '/api/enterprise/assistant/turn/continue') {
       return turns.shift() || { status: 'final', conversation_id: 'c1', text: 'Here is what it wrote.', cards: [], allowance: ALLOWANCE }
     }
-    if (url === '/api/enterprise/assistant/tools/confirm') return { ok: true, content: RECEIPT }
-    if (url === '/api/agents') return [{ name: AGENT, status: 'running', display_label: LABEL }]
+    if (url === '/api/enterprise/assistant/tools/confirm') return confirmOk ? { ok: true, content: RECEIPT } : { ok: false, content: 'The agent is not running.' }
+    if (url === '/api/agents') return [{ name: AGENT, status: 'running', display_label: label }]
     if (url === '/api/agents/autonomy-status') return {}
     if (url.startsWith('/api/enterprise/assistant/runs/')) return runEnded ? { status: 'success', ended: true, ok: true } : { status: 'running', ended: false }
     if (url === '/api/ops/schedules') return { schedules: [{ id: 's1', agent_name: AGENT, name: 'Weekly numbers', enabled: false, cron_expression: '0 9 * * 1' }] }
@@ -57,6 +59,9 @@ const ARGS = { agent_name: AGENT, message: 'Write the product page', parallel: t
 const FIRST = { action: 'tool', tool: 'chat_with_agent', args: ARGS }
 const RUN = { action: 'run', agent: AGENT, execution_id: RUN_ID, title: 'Product page: Chestnut C3' }
 const posted = (url) => calls.filter((c) => c.url === url && c.method === 'post')
+/** Every line the page told the assistant (a card's outcome, a run's end), in order. */
+const toldLines = () => posted(TURN).map((c) => c.body.message).filter((m) => /^(Done|Not now|That didn't work|Not sure it worked|Finished):/.test(m))
+const notes = (w) => w.findAll('[data-testid="assistant-note"]').map((n) => n.text())
 
 describe('the panel after a run (ent#1647)', () => {
   let wrapper
@@ -100,6 +105,8 @@ describe('the panel after a run (ent#1647)', () => {
     calls.length = 0
     turns = []
     runEnded = false
+    label = LABEL
+    confirmOk = true
     wrapper = mount(AssistantWidget, { attachTo: document.body })
   })
   afterEach(() => wrapper.unmount())
@@ -141,5 +148,55 @@ describe('the panel after a run (ent#1647)', () => {
     expect(text).toContain(`Product page: Chestnut C3 on ${LABEL}`)
     const runButtons = wrapper.findAll('button').filter((b) => b.text() === 'Run its first task' && !b.attributes('disabled'))
     expect(runButtons).toEqual([])
+  })
+
+  // The person reads the label; the assistant is told the agent's short name too, after the
+  // sentence the panel shows, so two agents with the same label are never confused.
+  describe('the lines told to the assistant after a card is pressed', () => {
+    const press = async (reply, button) => {
+      await openPanel()
+      await ask('do it', { status: 'final', conversation_id: 'c1', text: '', allowance: ALLOWANCE, cards: [reply] })
+      const card = wrapper.get('[data-testid="assistant-card"]')
+      await card.findAll('button').find((b) => b.text() === button).trigger('click')
+      await flushPromises()
+    }
+
+    it('Done: on the first-task card names the agent after the shown sentence', async () => {
+      await runFirstTask()
+      const told = toldLines()
+      expect(told[0]).toBe(`Done: Run its first task: ${LABEL}. Agent: ${AGENT}. ${RECEIPT}`)
+      expect(notes(wrapper)).toContain(`Done: Run its first task: ${LABEL}.`)
+      expect(told.every((m) => m.includes(AGENT))).toBe(true)
+    })
+
+    it('Not now: on a schedule card names the agent', async () => {
+      await press({ action: 'tool', tool: 'toggle_agent_schedule', args: { agent_name: AGENT, schedule_id: 's1', enabled: true } }, 'Not now')
+      const [line] = toldLines()
+      expect(line).toBe(`Not now: Switch on ${LABEL}'s schedule “Weekly numbers”. Agent: ${AGENT}.`)
+      expect(notes(wrapper)).toEqual([`Not now: Switch on ${LABEL}'s schedule “Weekly numbers”.`])
+    })
+
+    it("That didn't work: on a refused tool names the agent before the reason", async () => {
+      confirmOk = false
+      await press({ action: 'tool', tool: 'stop_agent', args: { name: AGENT } }, 'Stop it')
+      const [line] = toldLines()
+      expect(line).toMatch(new RegExp(`^That didn't work: .*${LABEL}\\. Agent: ${AGENT}\\. The agent is not running\\.$`))
+      expect(notes(wrapper).join(' ')).not.toContain(AGENT)
+    })
+
+    it('a change card (start an agent) names the agent in its outcome', async () => {
+      await press({ action: 'start-agent', agent: AGENT }, 'Confirm')
+      const [line] = toldLines()
+      expect(line).toMatch(new RegExp(`^(Done|Not sure it worked): Start ${LABEL}\\. Agent: ${AGENT}\\.`))
+      expect(notes(wrapper).join(' ')).not.toContain(AGENT)
+    })
+  })
+
+  it('an after-run note stays whole when the label has a full stop in it', async () => {
+    label = 'Dr. Lee'
+    await runFirstTask()
+    expect(notes(wrapper)).toContain('Finished: “Product page: Chestnut C3” on Dr Lee.')
+    const finished = posted(TURN).map((c) => c.body.message).find((m) => m.includes('finished'))
+    expect(finished).toContain(AGENT)
   })
 })

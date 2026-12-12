@@ -21,7 +21,7 @@ import { defineStore } from 'pinia'
 import api from '../api'
 import { useOnboardingStore } from './onboarding'
 import { buildContext, buildFleet, describePage } from '../utils/assistantContext'
-import { acceptCards, agentWords, buildOutcome, CARD_ACTIONS, cardButton, cardLabel, cardNote, CLAUDE_KINDS, claudeCard, claudeReadBack, claudeSwitchFor, credentialLine, outcomeLine, readBackOutcome, runCard, stalledOutcome, switchingWords, switchProgress, builtBeforeReload, USE_CLAUDE_TIMEOUT_MS, useClaude, validBuild, webLink, withBrain } from '../utils/assistantCards'
+import { acceptCards, agentWords, buildOutcome, cardAgents, CARD_ACTIONS, cardButton, cardLabel, cardNote, CLAUDE_KINDS, claudeCard, claudeReadBack, claudeSwitchFor, credentialLine, outcomeLine, readBackOutcome, runCard, stalledOutcome, switchingWords, switchProgress, builtBeforeReload, USE_CLAUDE_TIMEOUT_MS, useClaude, validBuild, webLink, withBrain } from '../utils/assistantCards'
 import { useAgentsStore } from './agents'
 import { useNetworkStore } from './network'
 import { useAuthStore } from './auth'
@@ -209,9 +209,24 @@ const KEEP_MESSAGES = 80
  * rest is for the assistant). The agent as the screens name it and no execution id. A full stop
  * inside the title is dropped, so the note is never cut short in the middle of it.
  */
+const whole = (text) => String(text).replace(/[.!?](?=\s)/g, '')
 function shownRun(state, title, agent) {
-  const what = String(title || 'The run').replace(/[.!?](?=\s)/g, '')
-  return `${state}: “${what}” on ${agent}.`
+  return `${state}: “${whole(title || 'The run')}” on ${whole(agent)}.`
+}
+
+/**
+ * ent#1647: a card's outcome as the assistant is told it. Its first sentence, the note the panel
+ * shows, names agents by their label; right after it the assistant is told their short names,
+ * so two agents with the same label are never confused. A name the label already says is not repeated.
+ */
+function toldAbout(entry, line) {
+  const names = cardAgents(entry.card).filter((n) => !String(entry.label).includes(n))
+  if (!names.length) return line
+  const said = ` ${names.length === 1 ? 'Agent' : 'Agents'}: ${names.join(', ')}.`
+  const end = line.indexOf(`${entry.label}.`)
+  if (end < 0) return `${line}${said}`
+  const at = end + String(entry.label).length + 1
+  return `${line.slice(0, at)}${said}${line.slice(at)}`
 }
 
 // `stale`: the account is known but the terms it accepted are no longer the current ones.
@@ -1420,7 +1435,7 @@ export const useAssistantStore = defineStore('assistant', {
       entry.reason = outcome.reason
       this.keep()
       useAgentsStore().fetchAgents().catch(() => {})
-      await this.comeBack(outcome.line, route)
+      await this.comeBack(toldAbout(entry, outcome.line), route)
     },
 
     /**
@@ -1586,7 +1601,7 @@ export const useAssistantStore = defineStore('assistant', {
         entry.state = 'declined'
         // ent#1409: a "Not now" to the company brain is kept, so it is not offered again.
         if (entry.card.action === 'brain') markBrainOffer('declined')
-        return this.send(outcomeLine('declined', entry.label), route, { shown: false })
+        return this.send(toldAbout(entry, outcomeLine('declined', entry.label)), route, { shown: false })
       }
       if (entry.card.action === 'brain') {
         entry.state = 'running'
@@ -1636,7 +1651,7 @@ export const useAssistantStore = defineStore('assistant', {
       useAgentsStore().fetchAgents().catch(() => {})
       entry.state = outcome.kind
       entry.reason = outcome.reason
-      await this.send(outcome.line, route, { shown: false })
+      await this.send(toldAbout(entry, outcome.line), route, { shown: false })
     },
 
     /**
