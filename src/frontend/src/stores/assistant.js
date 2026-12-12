@@ -286,6 +286,17 @@ function backIn(resetsAt) {
   return hours < 24 ? `in about ${hours} hours` : `on ${at.toLocaleDateString(undefined, { weekday: 'long' })}`
 }
 
+/**
+ * trinity-enterprise#1645: how much of the period's included usage is used, in plain words. Usage is
+ * counted by the work done, not by messages, so it can run out first; `usage` is absent on an older gateway.
+ */
+function usageWords(a) {
+  const period = a.period_hours === 24 ? "today's" : a.period_hours === 168 ? "this week's" : "this period's"
+  if (a.reached === 'spend' || a.usage === 'used') return `${period} included usage used`
+  if (a.usage === 'low') return `most of ${period} included usage used`
+  return ''
+}
+
 /** ent#1424: what the owner's own agent used of the same allowance, said once it used any. */
 function agentUsed(a) {
   const n = a?.agent_messages_used
@@ -366,8 +377,11 @@ export const useAssistantStore = defineStore('assistant', {
       if (a.reached === 'days') return 'Free trial ended'
       const days = typeof a.days_left === 'number' ? ` · ${a.days_left} ${a.days_left === 1 ? 'day' : 'days'} left` : ''
       const left = `Free · ${a.messages_left} ${a.messages_left === 1 ? 'message' : 'messages'} left`
+      // trinity-enterprise#1645: the usage beside the true message count, never folded into it.
+      const usage = usageWords(a)
       // Running low: say when more come back, before the limit says it for us.
-      const back = a.messages_left <= LOW_MESSAGES ? backIn(a.resets_at) : ''
+      const back = a.messages_left <= LOW_MESSAGES || usage ? backIn(a.resets_at) : ''
+      if (usage) return `${left} · ${usage}${back ? ` · more ${back}` : ''}${days}${agentUsed(a)}`
       if (back) return `${left} · more ${back}${days}${agentUsed(a)}`
       const period = a.period_hours === 24 ? 'today' : a.period_hours === 168 ? 'this week' : 'for now'
       return `${left} ${period}${days}${agentUsed(a)}`
@@ -396,6 +410,9 @@ export const useAssistantStore = defineStore('assistant', {
         }
         this.greet(data?.nudge)
         this.dropStale()
+        // trinity-enterprise#1645: a limit still in force is shown from the status too, so it and the
+        // way to subscribe survive a reload. A turn's own answer stays authoritative while one is in hand.
+        if (data?.allowance?.reached && !this.limit && !this.sending) this.limit = data.allowance
         if (reportPending(data) && !this.settling) this._settle()     // not awaited: the panel says it is finishing meanwhile
         // Nobody here has started with the assistant yet: it says hello once per
         // browser session until someone does, whatever this browser saw before.
