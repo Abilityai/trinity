@@ -334,7 +334,8 @@
                 <p v-if="c.card.design.summary" class="text-gray-900 dark:text-gray-100">{{ c.card.design.summary }}</p>
                 <ul class="space-y-2" data-testid="assistant-design">
                   <li v-for="a in c.card.design.agents" :key="a.name" class="rounded-md bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 px-3 py-2">
-                    <p class="font-medium text-gray-900 dark:text-gray-100">{{ a.name }}</p>
+                    <p class="font-medium text-gray-900 dark:text-gray-100" data-testid="assistant-design-agent">{{ a.title || a.name }}</p>
+                    <p v-if="a.title" class="font-mono text-[11px] text-gray-500 dark:text-gray-400" data-testid="assistant-design-slug">{{ a.name }}</p>
                     <p class="text-[12.5px] text-gray-600 dark:text-gray-300">{{ a.job }}</p>
                     <p v-if="a.schedule" class="text-[12.5px] text-gray-600 dark:text-gray-300">Schedule: {{ a.schedule.name }} (added switched off)</p>
                     <p v-if="a.calls.length" class="text-[12.5px] text-gray-600 dark:text-gray-300">Hands work to: {{ a.calls.join(', ') }}</p>
