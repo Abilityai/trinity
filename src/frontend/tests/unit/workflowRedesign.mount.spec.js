@@ -21,8 +21,9 @@ vi.mock('vue-router', async (orig) => ({ ...(await orig()), useRoute: () => rout
 import WorkflowsList from '../../src/views/enterprise/workflows/WorkflowsList.vue'
 import WorkflowDetail from '../../src/views/enterprise/workflows/WorkflowDetail.vue'
 import { useAuthStore } from '../../src/stores/auth'
+import WorkflowSetupTab from '../../src/views/enterprise/workflows/WorkflowSetupTab.vue'
 import WorkflowMeasuresTab from '../../src/views/enterprise/workflows/WorkflowMeasuresTab.vue'
-import { setReader } from '../../src/stores/workflows'
+import { setReader, useWorkflowsStore } from '../../src/stores/workflows'
 
 const stubs = { NavBar: true, 'router-link': RouterLinkStub, RouterLink: RouterLinkStub }
 
@@ -181,5 +182,56 @@ describe('5 — Measures', () => {
       ['ScriptPublish', '20', 'under 0.1s', '0', '–'],
     ])
     expect(w.get('[data-testid="measures-day-chart"]').text()).toContain('Version 2 since 12 Dec')
+  })
+})
+
+describe('6 — Setup', () => {
+  const BODY = (may_do) => ({
+    describes_version_no: 2, read_only_text: 'Read-only. To change it, ask an agent.', schedule: null,
+    schedule_text: 'Starts by hand or by an agent; no schedule.',
+    limits: { open_runs: 3, waiting_approvals: 3, starts: { count: 20, per: 'hour' } },
+    limits_text: 'At most 3 open runs; more starts wait in a queue. At most 3 runs waiting on a person. At most 20 starts in an hour.',
+    steps: STEPS,
+    versions: [
+      { version_no: 2, current: true, state_text: 'In use', saved_by_email: 'admin@example.com', saved_at_text: 'Yesterday 19:04',
+        accepted_by_email: ['admin@example.com'], changes: ['Added Approve.', 'Renamed Draft.'], change_text: 'Added Approve. Renamed Draft.' },
+      { version_no: 1, current: false, state_text: 'Replaced', saved_by_email: 'admin@example.com', saved_at_text: 'Yesterday 15:08', changes: [], change_text: 'First version.' },
+    ],
+    may_do,
+  })
+  const ALLOWED = (i) => ({ step: `S${i}`, state: 'approved', state_text: 'Allowed', text: `agent may run only its skill ${i}.` })
+  async function mountSetup(body) {
+    useWorkflowsStore().setup = { data: body, hasLoaded: true, loading: false, error: null }
+    const w = mount(WorkflowSetupTab, { props: { slug: 'release-note' }, global: { stubs } })
+    await flushPromises()
+    return w
+  }
+
+  it('a four-number limits strip; boxes name the skill; versions fold their changes; permissions are one line', async () => {
+    const w = await mountSetup(BODY([ALLOWED(1), ALLOWED(2), ALLOWED(3)]))
+    const limits = ['starts', 'open', 'waiting', 'per'].map((k) => w.get(`[data-testid="workflow-setup-limit-${k}"]`))
+    expect(limits.map((l) => l.text())).toEqual(['By handHow a run starts', '3Open runs at most', '3Waiting on a person at most', '20Starts an hour at most'])
+    expect(limits[0].attributes('title')).toBe('Starts by hand or by an agent; no schedule.')
+    expect(limits[1].attributes('title')).toContain('At most 3 open runs')
+    const subs = w.findAll('[data-testid="workflow-flow-canvas"] [data-testid="workflow-step-sub"] > span.truncate').map((x) => x.text())
+    expect(subs).toEqual(['Draft note', 'The primary of piper decides; today that is admin@example.com.', 'Ship note'])
+    const [v2, v1] = w.findAll('[data-testid="workflow-setup-version"]')
+    expect(v2.text()).toMatch(/Version 2\s*Current\s*Yesterday 19:04/)
+    expect(v2.text()).toMatch(/admin\s*saved and accepted/)
+    expect(v2.text()).not.toContain('@')
+    expect(v2.get('[data-testid="workflow-setup-changes-toggle"]').text()).toBe('2 steps changed')
+    expect(v1.text()).toMatch(/admin\s*saved/)
+    expect(v1.text()).toContain('First version.')
+    expect(w.get('[data-testid="workflow-setup-may-do-line"]').text()).toBe('All 3 steps are allowed')
+    expect(w.find('[data-testid="workflow-setup-may-do"]').exists()).toBe(false)
+    await w.get('[data-testid="workflow-setup-may-do-toggle"]').trigger('click')
+    expect(w.findAll('[data-testid="workflow-setup-may-do"] li')).toHaveLength(3)
+  })
+
+  it('a step that is not allowed shows open under the line', async () => {
+    const w = await mountSetup(BODY([ALLOWED(1), { step: 'S2', state: 'pending', state_text: 'Waiting for a decision', text: 'piper may run only Ship note.' }]))
+    expect(w.get('[data-testid="workflow-setup-may-do-line"]').text()).toBe('1 of 2 steps not allowed yet')
+    const open = w.findAll('[data-testid="workflow-setup-may-do"] li').map((l) => l.text())
+    expect(open).toEqual(['piper may run only Ship note.Waiting for a decision'])
   })
 })

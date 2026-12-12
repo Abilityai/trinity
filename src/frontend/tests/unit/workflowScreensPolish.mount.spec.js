@@ -128,15 +128,14 @@ describe('F1 + F3 + F4 — one workflow', () => {
     expect(w.text()).not.toMatch(RAW_TIME)
   })
 
-  it('Setup: "In plain words" is the first card; Skill is `playbook_name`; version times are server text', async () => {
+  it('Setup: each box names its skill (`playbook_name`); version times are server text', async () => {
     const w = await mountDetail()
     await openTab(w, 'Setup')
     const setup = w.get('[data-testid="workflow-setup"]')
-    const headings = setup.findAll('h3').map((h) => h.text())
-    expect(headings[0]).toBe('In plain words')
-    const cells = setup.get('[data-testid="workflow-setup-steps"]').findAll('tbody tr').map((r) => r.findAll('td')[2].text())
-    expect(cells).toEqual(['Draft note', '', 'Publish it'])
-    const versions = setup.get('[data-testid="workflow-setup-versions"]').text()
+    const subs = setup.get('[data-testid="workflow-setup-steps"] [data-testid="workflow-flow-canvas"]')
+      .findAll('[data-testid="workflow-step-sub"] > span.truncate').map((r) => r.text())
+    expect(subs).toEqual(['Draft note', 'The primary of corbin decides.', 'Publish it'])
+    const versions = setup.get('[data-testid="workflow-setup-versions"]').html() // the accepted time is the row's title
     expect(versions).toContain('Today 15:20')
     expect(versions).toContain('Yesterday 15:10')
     expect(w.text()).not.toMatch(RAW_TIME)

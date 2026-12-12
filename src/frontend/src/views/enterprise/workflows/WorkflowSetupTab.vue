@@ -1,14 +1,23 @@
 <script setup>
 /**
- * The Setup tab of one workflow (trinity-enterprise#1551), read-only: the
- * current version in plain words and as a table of steps, when it starts and
- * its limits in words, the version history with who saved and who accepted
- * each and the change sentence, and what the workflow may do. Every sentence
- * is the server's; no key or code is rendered.
+ * The Setup tab of one workflow (trinity-enterprise#1551; redesign pass of
+ * chain-ent1549, mockup v2 "6-setup"), read-only.
+ *
+ * Limits as a four-number strip (how a run starts, open runs, runs waiting on
+ * a person, starts per period — the server's sentences as titles); the
+ * current version drawn with each agent's skill under the step name; the
+ * versions as a timeline whose changes fold behind "N steps changed"; the
+ * permissions as one line, "All N steps are allowed", that opens the list (a
+ * step that is not allowed shows open). Every word is the server's; no key or
+ * code is rendered.
  */
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
+import { CheckIcon, ChevronRightIcon, ExclamationTriangleIcon } from '@heroicons/vue/20/solid'
 import BaseCard from '@/components/base/BaseCard.vue'
 import BaseBadge from '@/components/base/BaseBadge.vue'
+import WorkflowFlowDiagram from '@/components/workflows/WorkflowFlowDiagram.vue'
+import WorkflowPerson from '@/components/workflows/WorkflowPerson.vue'
+import WorkflowLegend from '@/components/workflows/WorkflowLegend.vue'
 import { useWorkflowsStore } from '@/stores/workflows'
 import { viewState } from '@/utils/loadingState'
 import WorkflowPageState from './WorkflowPageState.vue'
@@ -18,11 +27,33 @@ const store = useWorkflowsStore()
 
 const d = computed(() => store.setup.data || {})
 const steps = computed(() => (Array.isArray(d.value.steps) ? d.value.steps : []))
-const words = computed(() => (Array.isArray(d.value.plain_words) ? d.value.plain_words : []))
 const versions = computed(() => (Array.isArray(d.value.versions) ? d.value.versions : []))
 const mayDo = computed(() => (Array.isArray(d.value.may_do) ? d.value.may_do : []))
 const view = computed(() => viewState({ ...store.setup, count: steps.value.length + versions.value.length }))
-const accepted = (v) => (v.accepted_by_email || []).join(', ')
+
+const PERIOD = { hour: 'an hour', day: 'a day' }
+const limits = computed(() => {
+  const l = d.value.limits || {}
+  const st = l.starts || {}
+  const title = d.value.limits_text || ''
+  return [
+    { key: 'starts', value: d.value.schedule ? 'On a schedule' : 'By hand', label: 'How a run starts', title: d.value.schedule_text || '' },
+    { key: 'open', value: l.open_runs ?? '–', label: 'Open runs at most', title },
+    { key: 'waiting', value: l.waiting_approvals ?? '–', label: 'Waiting on a person at most', title },
+    { key: 'per', value: st.count ?? '–', label: `Starts ${PERIOD[st.per] || (st.per ? `a ${st.per}` : 'a period')} at most`, title },
+  ]
+})
+
+// Versions: the changes fold behind "N steps changed".
+const opened = ref({})
+const toggle = (no) => (opened.value = { ...opened.value, [no]: !opened.value[no] })
+const accepted = (v) => (v.accepted_by_email || []).length > 0
+
+// Permissions: one line while every step is allowed; the steps that are not show open.
+const notAllowed = computed(() => mayDo.value.filter((m) => m.state !== 'approved'))
+const allAllowed = computed(() => mayDo.value.length > 0 && notAllowed.value.length === 0)
+const showAll = ref(false)
+const listed = computed(() => (showAll.value ? mayDo.value : notAllowed.value))
 </script>
 
 <template>
@@ -36,85 +67,94 @@ const accepted = (v) => (v.accepted_by_email || []).join(', ')
     empty-message="This workflow has no version yet. Ask the agent that owns it to declare its steps."
     @retry="store.loadSetup(props.slug)"
   >
-    <div class="grid grid-cols-1 lg:grid-cols-3 gap-4" data-testid="workflow-setup">
-      <div class="lg:col-span-2 space-y-4">
-        <BaseCard>
-          <h3 class="text-lg font-[650] text-gray-900 dark:text-gray-100 mb-2">In plain words</h3>
-          <ol class="list-decimal pl-5 space-y-1 text-sm text-gray-800 dark:text-gray-200" data-testid="workflow-setup-words">
-            <li v-for="(w, i) in words" :key="i">{{ w }}</li>
-          </ol>
-        </BaseCard>
-        <BaseCard>
-          <h3 class="text-lg font-[650] text-gray-900 dark:text-gray-100">
-            {{ d.describes_version_no ? `What version ${d.describes_version_no} says` : 'What it says' }}
-          </h3>
-          <p class="text-[12.5px] text-gray-600 dark:text-gray-300 mb-3">{{ d.read_only_text }}</p>
-          <dl class="grid grid-cols-1 sm:grid-cols-[8rem_1fr] gap-x-4 gap-y-2 text-sm mb-4">
-            <dt class="text-gray-600 dark:text-gray-400">Starts</dt>
-            <dd class="text-gray-900 dark:text-gray-100" data-testid="workflow-setup-starts">{{ d.schedule_text }}</dd>
-            <dt class="text-gray-600 dark:text-gray-400">Limits</dt>
-            <dd class="text-gray-900 dark:text-gray-100" data-testid="workflow-setup-limits">{{ d.limits_text }}</dd>
-          </dl>
-          <div class="overflow-x-auto">
-            <table class="w-full text-sm" data-testid="workflow-setup-steps">
-              <thead>
-                <tr class="text-left text-[11.5px] uppercase tracking-wide text-gray-600 dark:text-gray-400">
-                  <th class="py-2 pr-3">Step</th>
-                  <th class="py-2 pr-3">Who runs it</th>
-                  <th class="py-2 pr-3">Skill</th>
-                  <th class="py-2 pr-3">Kind</th>
-                  <th class="py-2 pr-3">Runs after</th>
-                  <th class="py-2">Notes</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="(s, i) in steps" :key="i" class="border-t border-gray-200 dark:border-gray-750 align-top">
-                  <td class="py-2 pr-3 font-[550] text-gray-900 dark:text-gray-100">{{ s.name }}</td>
-                  <td class="py-2 pr-3">{{ s.approval ? s.approval.text : s.agent }}</td>
-                  <td class="py-2 pr-3">{{ s.playbook_name || '' }}</td>
-                  <td class="py-2 pr-3">{{ s.kind_label }}</td>
-                  <td class="py-2 pr-3">{{ (s.after_names || []).join(' and ') || 'The start' }}</td>
-                  <td class="py-2" :class="s.irreversible_text ? 'text-status-danger-700 dark:text-status-danger-400' : ''">{{ s.irreversible_text || '' }}</td>
-                </tr>
-              </tbody>
-            </table>
+    <div class="space-y-4" data-testid="workflow-setup">
+      <BaseCard class="!p-0 overflow-hidden" data-testid="workflow-setup-limits">
+        <div class="grid grid-cols-2 sm:grid-cols-4 divide-x divide-gray-200 dark:divide-gray-750">
+          <div v-for="l in limits" :key="l.key" class="min-w-0 px-5 py-4" :title="l.title || undefined" :data-testid="`workflow-setup-limit-${l.key}`">
+            <p class="truncate text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">{{ l.value }}</p>
+            <p class="truncate text-[12.5px] text-gray-600 dark:text-gray-400">{{ l.label }}</p>
           </div>
-        </BaseCard>
-      </div>
+        </div>
+        <span class="sr-only" data-testid="workflow-setup-starts">{{ d.schedule_text }}</span>
+      </BaseCard>
 
-      <div class="space-y-4">
+      <BaseCard>
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+          <h3 class="text-base font-[650] text-gray-900 dark:text-gray-100" :title="d.read_only_text || undefined">
+            {{ d.describes_version_no ? `Version ${d.describes_version_no}: who runs what` : 'Who runs what' }}
+          </h3>
+          <WorkflowLegend />
+        </div>
+        <div data-testid="workflow-setup-steps"><WorkflowFlowDiagram :steps="steps" sub="skill" label="Who runs what" /></div>
+      </BaseCard>
+
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
         <BaseCard>
-          <h3 class="text-lg font-[650] text-gray-900 dark:text-gray-100 mb-2">Versions</h3>
-          <ol class="space-y-3" data-testid="workflow-setup-versions">
-            <li v-for="v in versions" :key="v.version_no" class="text-sm">
-              <div class="flex flex-wrap items-center gap-2">
+          <h3 class="text-base font-[650] text-gray-900 dark:text-gray-100 mb-3">Versions</h3>
+          <ol class="space-y-4" data-testid="workflow-setup-versions">
+            <li v-for="v in versions" :key="v.version_no" class="relative pl-6 text-sm" data-testid="workflow-setup-version">
+              <span
+                class="absolute left-0 top-1.5 h-2.5 w-2.5 rounded-full"
+                :class="v.current ? 'bg-status-success-500' : 'border border-gray-400 dark:border-gray-500'"
+                aria-hidden="true"
+              />
+              <div class="flex items-center gap-2">
                 <span class="font-[650] text-gray-900 dark:text-gray-100">Version {{ v.version_no }}</span>
-                <BaseBadge v-if="v.current" variant="success">Current</BaseBadge>
-                <BaseBadge v-else variant="neutral">{{ v.state_text }}</BaseBadge>
+                <BaseBadge v-if="v.current" variant="success" size="sm">Current</BaseBadge>
+                <BaseBadge v-else-if="v.state_text" variant="neutral" size="sm">{{ v.state_text }}</BaseBadge>
+                <span class="ml-auto flex-none text-[12.5px] text-gray-500 dark:text-gray-400">{{ v.saved_at_text || '' }}</span>
               </div>
-              <p class="text-[12.5px] text-gray-600 dark:text-gray-400">
-                Saved by {{ v.saved_by_email || 'an agent' }}{{ v.saved_at_text ? `, ${v.saved_at_text}` : '' }}
-              </p>
-              <ul v-if="v.changes && v.changes.length" class="list-disc pl-5 text-gray-800 dark:text-gray-200 space-y-0.5" data-testid="workflow-setup-changes">
-                <li v-for="(c, i) in v.changes" :key="i">{{ c }}</li>
-              </ul>
-              <p v-else class="text-gray-800 dark:text-gray-200">{{ v.change_text }}</p>
-              <p v-if="accepted(v)" class="text-[12.5px] text-gray-600 dark:text-gray-400">
-                Accepted by {{ accepted(v) }}{{ v.accepted_at_text ? `, ${v.accepted_at_text}` : '' }}
-              </p>
+              <div class="mt-1 flex min-w-0 items-center gap-2 text-[12.5px] text-gray-600 dark:text-gray-400"
+                   :title="accepted(v) ? `Accepted by ${v.accepted_by_email.join(', ')}${v.accepted_at_text ? `, ${v.accepted_at_text}` : ''}` : undefined">
+                <WorkflowPerson :name="v.saved_by_email || 'an agent'" class="text-gray-900 dark:text-gray-100" />
+                <span class="truncate">{{ accepted(v) ? 'saved and accepted' : 'saved' }}</span>
+              </div>
+              <template v-if="v.changes && v.changes.length">
+                <button
+                  type="button"
+                  class="mt-1 inline-flex items-center gap-0.5 text-[12.5px] text-action-primary-700 dark:text-action-primary-300 hover:underline"
+                  :aria-expanded="opened[v.version_no] ? 'true' : 'false'"
+                  :title="v.change_text || undefined"
+                  data-testid="workflow-setup-changes-toggle"
+                  @click="toggle(v.version_no)"
+                >{{ v.changes.length }} step{{ v.changes.length === 1 ? '' : 's' }} changed<ChevronRightIcon class="h-4 w-4 transition-transform" :class="opened[v.version_no] ? 'rotate-90' : ''" aria-hidden="true" /></button>
+                <ul v-if="opened[v.version_no]" class="mt-1 list-disc pl-5 text-[12.5px] text-gray-800 dark:text-gray-200 space-y-0.5" data-testid="workflow-setup-changes">
+                  <li v-for="(c, i) in v.changes" :key="i">{{ c }}</li>
+                </ul>
+              </template>
+              <p v-else-if="v.change_text" class="mt-1 truncate text-[12.5px] text-gray-600 dark:text-gray-400" :title="v.change_text">{{ v.change_text }}</p>
             </li>
           </ol>
         </BaseCard>
 
         <BaseCard>
-          <h3 class="text-lg font-[650] text-gray-900 dark:text-gray-100 mb-2">What this workflow may do</h3>
-          <p v-if="!mayDo.length" class="text-sm text-gray-600 dark:text-gray-300">Nothing is allowed yet.</p>
-          <ul v-else class="space-y-2 text-sm" data-testid="workflow-setup-may-do">
-            <li v-for="(m, i) in mayDo" :key="i">
-              <p class="text-gray-800 dark:text-gray-200">{{ m.text }}</p>
-              <BaseBadge size="sm" :variant="m.state === 'approved' ? 'success' : 'neutral'">{{ m.state_text }}</BaseBadge>
-            </li>
-          </ul>
+          <h3 class="text-base font-[650] text-gray-900 dark:text-gray-100 mb-3">Permissions</h3>
+          <p v-if="!mayDo.length" class="text-sm text-gray-500 dark:text-gray-400" data-testid="workflow-setup-may-do-none">Nothing is allowed yet</p>
+          <template v-else>
+            <p class="flex items-center gap-2 text-sm font-[550] text-gray-900 dark:text-gray-100" data-testid="workflow-setup-may-do-line">
+              <span
+                class="inline-flex h-5 w-5 items-center justify-center rounded-full"
+                :class="allAllowed ? 'bg-status-success-100 text-status-success-700 dark:bg-status-success-500/16 dark:text-status-success-300' : 'bg-status-warning-100 text-status-warning-700 dark:bg-status-warning-500/16 dark:text-status-warning-300'"
+                aria-hidden="true"
+              ><CheckIcon v-if="allAllowed" class="h-3.5 w-3.5" /><ExclamationTriangleIcon v-else class="h-3.5 w-3.5" /></span>
+              <template v-if="allAllowed">All {{ mayDo.length }} steps are allowed</template>
+              <template v-else>{{ notAllowed.length }} of {{ mayDo.length }} steps not allowed yet</template>
+            </p>
+            <ul v-if="listed.length" class="mt-3 space-y-2 text-sm" data-testid="workflow-setup-may-do">
+              <li v-for="(m, i) in listed" :key="i" class="flex min-w-0 items-center gap-2">
+                <span class="min-w-0 flex-1 truncate text-gray-800 dark:text-gray-200" :title="m.text">{{ m.text }}</span>
+                <BaseBadge size="sm" :variant="m.state === 'approved' ? 'success' : 'neutral'">{{ m.state_text }}</BaseBadge>
+              </li>
+            </ul>
+            <button
+              v-if="notAllowed.length < mayDo.length"
+              type="button"
+              class="mt-3 inline-flex items-center gap-0.5 text-[12.5px] text-action-primary-700 dark:text-action-primary-300 hover:underline"
+              :aria-expanded="showAll ? 'true' : 'false'"
+              data-testid="workflow-setup-may-do-toggle"
+              @click="showAll = !showAll"
+            >{{ showAll ? 'Hide' : 'Show each step' }}<ChevronRightIcon class="h-4 w-4 transition-transform" :class="showAll ? 'rotate-90' : ''" aria-hidden="true" /></button>
+          </template>
         </BaseCard>
       </div>
     </div>
