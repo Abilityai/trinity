@@ -53,7 +53,7 @@ const OVERVIEW = (may = { start: true, pause: true, resume: false }) => ({
   version_no: 3, saved_by_email: 'corbin-owner@example.com', steps: STEPS,
   summary_text: '3 steps, 2 agents, 1 approval.',
   tiles: [
-    { key: 'open_runs', label: 'Open runs', value: 3, text: '3 of 5 allowed', detail: '2 more can start before starts queue.' },
+    { key: 'open_runs', label: 'Open runs', value: 3, limit: 5, text: '3 of 5 allowed', detail: '2 more can start before starts queue.' },
     { key: 'waiting_on_person', label: 'Waiting on a person', value: 2, text: '2', detail: 'Oldest has waited 8m 00s.' },
     { key: 'completed', label: 'Completed, 7 days', value: 41, text: '41', detail: '3 stopped, 1 rejected.' },
     { key: 'right_first_time', label: 'Right first time', value: 0.88, text: '88%', detail: 'x' },
@@ -100,18 +100,17 @@ describe('header and Flow tab', () => {
     expect(w.get('[data-testid="workflow-title"]').text()).toBe('Release note')
     expect(w.get('[data-testid="workflow-status"]').text()).toBe('Active')
     expect(w.text()).toContain('Version 3')
-    expect(w.get('[data-testid="workflow-schedule"]').text()).toContain('Weekdays at 09:00 UTC')
-    expect(w.get('[data-testid="workflow-tiles"]').findAll('p.text-2xl').map((p) => p.text()))
-      .toEqual(['3 of 5 allowed', '2', '41', '88%', '6m 12s'])
-    const canvas = w.get('[data-testid="workflow-flow-canvas"]').text()
-    expect(canvas).toContain('2 waiting')
-    expect(canvas).toContain('1 running')
+    expect(w.get('[data-testid="workflow-schedule"]').attributes('title')).toContain('Weekdays at 09:00 UTC')
+    expect(w.get('[data-testid="workflow-tiles"]').findAll('[data-testid="workflow-tile-value"]').map((p) => p.text()))
+      .toEqual(['3 / 5', '2', '41', '88%', '6m 12s'])
+    const bubbles = w.get('[data-testid="workflow-flow-canvas"]').findAll('[data-testid="workflow-step-pill"]')
+    expect(bubbles.map((b) => b.attributes('title')).sort()).toEqual(['1 running', '2 waiting'])
     const sel = w.get('[data-testid="workflow-selected-step"]').text()
     expect(sel).toContain('Draft the note')
     expect(sel).toContain('Approve')
     const recent = w.get('[data-testid="workflow-recent-runs"]')
     expect(recent.text()).toContain('Run 44')
-    expect(recent.text()).toContain('Schedule')
+    expect(recent.text()).toContain('Schedule') // a scheduled run's starter
     expect(recent.findAllComponents(RouterLinkStub).map((l) => l.props('to')))
       .toContain('/enterprise/workflows/release-note-x1/runs/44')
     expect(w.text()).not.toMatch(NEVER)

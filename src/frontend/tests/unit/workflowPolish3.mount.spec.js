@@ -209,24 +209,20 @@ describe('P4 — flow diagram count pill', () => {
     { key: 'a', name: 'Draft', agent: 'ruby', kind: 'ai' },
     { key: 'b', name: 'Sign off', agent: 'corbin', kind: 'person', approval: true, after: ['a'] },
   ]
-  it('sits fully above the card edge, centred on the right half, on an opaque backing', () => {
-    const w = mount(WorkflowFlowDiagram, { props: { steps: FLOW, pills: { b: { text: '1 waiting', tone: 'urgent' } } } })
+  it('is a count bubble on the top-right corner of the card, its sentence the title (redesign)', () => {
+    const w = mount(WorkflowFlowDiagram, { props: { steps: FLOW, pills: { b: { text: '1', tone: 'urgent', title: '1 waiting' } } } })
     const pill = w.get('[data-testid="workflow-flow-canvas"] [data-testid="workflow-step-pill"]')
-    expect(pill.classes()).toEqual(expect.arrayContaining(['bottom-full', 'left-1/2', 'w-1/2', 'justify-center']))
-    expect(pill.classes()).not.toContain('-top-3')
-    const backing = pill.get('[data-testid="workflow-step-pill-backing"]')
-    expect(backing.classes()).toEqual(expect.arrayContaining(['bg-white', 'dark:bg-gray-800', 'rounded-full']))
-    expect(backing.text()).toBe('1 waiting')
+    expect(pill.classes()).toEqual(expect.arrayContaining(['absolute', '-top-2.5', '-right-2.5', 'rounded-full']))
+    expect(pill.classes().join(' ')).toContain('bg-status-urgent-600')
+    expect(pill.text()).toBe('1')
+    expect(pill.attributes('title')).toBe('1 waiting')
   })
 
-  it('keeps room above the first row for the pill, and none when there is no pill', () => {
+  it('the corner bubble needs no extra room above the first row', () => {
     const top = (w) => parseInt(w.get('[data-testid="workflow-flow-canvas"]').findAll('.absolute')
       .find((n) => n.find('[data-testid="workflow-step"]').exists()).element.style.top, 10)
-    const withPill = mount(WorkflowFlowDiagram, { props: { steps: FLOW, pills: { b: { text: '1 running' } } } })
+    const withPill = mount(WorkflowFlowDiagram, { props: { steps: FLOW, pills: { b: { text: '1' } } } })
     const without = mount(WorkflowFlowDiagram, { props: { steps: FLOW } })
-    // Same layout, same first card: only the pill room differs.
-    expect(top(withPill) - top(without)).toBe(14)
-    const inner = (w) => parseInt(w.get('[data-testid="workflow-flow-inner"]').element.style.height, 10)
-    expect(inner(withPill) - inner(without)).toBe(14)
+    expect(top(withPill)).toBe(top(without))
   })
 })

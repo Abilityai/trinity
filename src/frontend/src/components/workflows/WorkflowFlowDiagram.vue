@@ -22,7 +22,10 @@
  *   selectedKey, selectable
  */
 import { computed, ref } from 'vue'
+import { CheckIcon, LockClosedIcon } from '@heroicons/vue/20/solid'
 import BaseBadge from '@/components/base/BaseBadge.vue'
+import WorkflowKindIcon from './WorkflowKindIcon.vue'
+import WorkflowPerson from './WorkflowPerson.vue'
 import { layoutWorkflow, CARD_H } from '@/utils/workflowLayout'
 import { useContainerWidth } from '@/composables/useContainerWidth'
 
@@ -33,15 +36,11 @@ const props = defineProps({
   selectedKey: { type: [String, Number], default: null },
   selectable: { type: Boolean, default: false },
   label: { type: String, default: 'Workflow steps' },
+  // What the box's second line names: the agent (or the person who decides), or the skill it runs.
+  sub: { type: String, default: 'agent' },
 })
 const emit = defineEmits(['select'])
 
-const KIND = {
-  script: { text: 'Script', variant: 'neutral' },
-  ai: { text: 'AI', variant: 'purple' },
-  person: { text: 'Person', variant: 'urgent' },
-}
-const UNKNOWN_KIND = { text: 'Not known yet', variant: 'neutral' }
 
 // Per-run state: the words under the agent, the card border, the ink of the words.
 const STATE = {
@@ -77,18 +76,14 @@ const STATE = {
   },
 }
 
-const NOTE_H = 40
 // The canvas's own width: a wide flow shrinks its gaps, then its cards, to fit
 // before it scrolls (32 = the canvas padding either side).
 const canvasEl = ref(null)
 const canvasW = useContainerWidth(canvasEl)
 const layout = computed(() => layoutWorkflow(props.steps, { available: Math.max(0, canvasW.value - 32) }))
-const anyIrreversible = computed(() => props.steps.some((s) => s && s.irreversible))
-const canvasH = computed(() => layout.value.height + (anyIrreversible.value ? NOTE_H : 0))
-// A count pill sits fully above its card's top edge, so the canvas keeps room
-// for it over the first row when any step carries one (#1639).
-const PILL_ROOM = 14
-const topPad = computed(() => 16 + (Object.values(props.pills || {}).some((p) => p && p.text) ? PILL_ROOM : 0))
+const canvasH = computed(() => layout.value.height)
+// The count bubble and the done tick sit on a card's top-right corner, inside this pad.
+const topPad = computed(() => 16)
 
 const nameOf = computed(() => {
   const m = new Map()
@@ -96,9 +91,6 @@ const nameOf = computed(() => {
   return m
 })
 
-function kindOf(step) {
-  return KIND[step.kind] || UNKNOWN_KIND
-}
 function stateOf(step) {
   if (!props.states) return null
   return STATE[props.states[step.key]] || STATE.unknown
@@ -107,12 +99,26 @@ function borderOf(step) {
   const st = stateOf(step)
   if (st) return st.border
   if (step.approval) return 'border-status-urgent-500 dark:border-status-urgent-400'
-  return 'border-gray-300 dark:border-gray-700'
+  return 'border-gray-200 dark:border-gray-700'
+}
+// The person on the box: the step's agent, or for an approval the first person who decides today.
+function whoOf(step) {
+  return (step.approval?.deciders_email || [])[0] || step.agent || step.approval?.agent || ''
+}
+function subOf(step) {
+  if (props.sub === 'skill') return step.playbook_name || step.approval?.text || ''
+  return shortWho(step)
+}
+const shortWho = (step) => whoOf(step) || 'No agent yet'
+const undoText = (step) => step.irreversible_text || 'Cannot be undone.'
+const BUBBLE = {
+  urgent: 'bg-status-urgent-600 text-white',
+  info: 'bg-status-info-600 text-white',
 }
 function pillOf(step) {
   const p = props.pills && props.pills[step.key]
-  if (!p || !p.text) return null
-  return { text: p.text, tone: p.tone || 'neutral' }
+  if (!p || (p.text == null || p.text === '')) return null
+  return { text: String(p.text), tone: p.tone || 'neutral', title: p.title || '' }
 }
 function joinNames(names) {
   if (names.length <= 1) return names.join('')
@@ -155,7 +161,7 @@ function onSelect(step) {
           :height="canvasH"
           fill="none"
           stroke="currentColor"
-          stroke-width="2"
+          stroke-width="1.5"
           stroke-linecap="round"
         >
           <defs>
@@ -181,50 +187,50 @@ function onSelect(step) {
         <div
           v-for="n in layout.nodes"
           :key="n.key"
-          class="absolute"
-          :style="{ left: `${n.x + 16}px`, top: `${n.y + topPad}px`, width: `${layout.cardW}px` }"
+          class="absolute flex items-center"
+          :style="{ left: `${n.x + 16}px`, top: `${n.y + topPad}px`, width: `${layout.cardW}px`, height: `${CARD_H}px` }"
         >
           <component
             :is="selectable ? 'button' : 'div'"
             :type="selectable ? 'button' : undefined"
             :aria-pressed="selectable ? selectedKey === n.key : undefined"
-            class="relative w-full text-left rounded-lg border bg-white dark:bg-gray-800 px-3 py-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-action-primary-500/40 dark:focus-visible:ring-action-primary-400/40"
+            class="relative flex w-full h-16 items-center gap-2.5 text-left rounded-lg border bg-white dark:bg-gray-800 px-2.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-action-primary-500/40 dark:focus-visible:ring-action-primary-400/40"
             :class="[
               borderOf(n.step),
-              n.step.approval ? 'border-dashed' : 'border-solid',
               selectedKey === n.key ? 'ring-2 ring-action-primary-500/40 dark:ring-action-primary-400/40' : '',
-              states && states[n.key] === 'not_started' ? 'opacity-70' : '',
+              states && states[n.key] === 'not_started' ? 'opacity-50' : '',
             ]"
-            :style="{ minHeight: `${CARD_H}px` }"
             data-testid="workflow-step"
             @click="onSelect(n.step)"
           >
-            <span
-              v-if="pillOf(n.step)"
-              class="absolute bottom-full left-1/2 w-1/2 mb-1 flex justify-center pointer-events-none"
-              data-testid="workflow-step-pill"
-            >
-              <span class="inline-flex rounded-full bg-white dark:bg-gray-800" data-testid="workflow-step-pill-backing">
-                <BaseBadge :variant="pillOf(n.step).tone" size="sm">{{ pillOf(n.step).text }}</BaseBadge>
+            <WorkflowKindIcon :kind="n.step.kind" :label="n.step.kind_label" data-testid="workflow-step-kind" />
+            <span class="min-w-0 flex-1">
+              <span class="block truncate text-[13px] font-[650] text-gray-900 dark:text-gray-100" :title="n.step.name">{{ n.step.name || 'Unnamed step' }}</span>
+              <span class="flex min-w-0 items-center gap-1.5 text-[12px] text-gray-600 dark:text-gray-300" data-testid="workflow-step-sub">
+                <WorkflowPerson v-if="sub === 'skill'" :name="whoOf(n.step)" bare size="xs" />
+                <span v-if="sub === 'skill'" class="truncate" :title="subOf(n.step)">{{ subOf(n.step) }}</span>
+                <WorkflowPerson v-else :name="whoOf(n.step)" size="xs" />
               </span>
             </span>
-            <span class="flex flex-wrap items-center gap-1.5">
-              <span class="text-sm font-[550] text-gray-900 dark:text-gray-100">{{ n.step.name || 'Unnamed step' }}</span>
-              <BaseBadge :variant="kindOf(n.step).variant" size="sm" data-testid="workflow-step-kind">{{ kindOf(n.step).text }}</BaseBadge>
+            <span v-if="n.step.irreversible" class="flex-none" :title="undoText(n.step)" data-testid="workflow-step-irreversible">
+              <LockClosedIcon class="h-3.5 w-3.5 text-status-danger-600 dark:text-status-danger-400" aria-hidden="true" />
+              <span class="sr-only">{{ undoText(n.step) }}</span>
             </span>
-            <span class="block text-[12.5px] text-gray-600 dark:text-gray-300 truncate">{{ n.step.agent || 'No agent yet' }}</span>
+            <span v-if="stateOf(n.step)" class="sr-only" data-testid="workflow-step-state">{{ stateOf(n.step).text }}</span>
             <span
-              v-if="stateOf(n.step)"
-              class="block text-[12.5px]"
-              :class="stateOf(n.step).ink"
-              data-testid="workflow-step-state"
-            >{{ stateOf(n.step).text }}</span>
+              v-if="states && states[n.key] === 'done'"
+              class="absolute -top-2 -right-2 inline-flex h-4 w-4 items-center justify-center rounded-full bg-status-success-600 text-white"
+              aria-hidden="true"
+              data-testid="workflow-step-done"
+            ><CheckIcon class="h-3 w-3" /></span>
+            <span
+              v-if="pillOf(n.step)"
+              class="absolute -top-2.5 -right-2.5 inline-flex h-5 min-w-[1.25rem] items-center justify-center rounded-full px-1 text-[11px] font-[650] tabular-nums ring-2 ring-white dark:ring-gray-800"
+              :class="BUBBLE[pillOf(n.step).tone] || 'bg-gray-500 text-white'"
+              :title="pillOf(n.step).title || undefined"
+              data-testid="workflow-step-pill"
+            >{{ pillOf(n.step).text }}</span>
           </component>
-          <p
-            v-if="n.step.irreversible"
-            class="mt-2 text-center text-[12.5px] text-status-danger-700 dark:text-status-danger-400"
-            data-testid="workflow-step-irreversible"
-          >Cannot be undone. Runs once.</p>
         </div>
       </div>
     </div>
@@ -236,28 +242,20 @@ function onSelect(step) {
           :is="selectable ? 'button' : 'div'"
           :type="selectable ? 'button' : undefined"
           :aria-pressed="selectable ? selectedKey === step.key : undefined"
-          class="w-full text-left rounded-lg border bg-white dark:bg-gray-800 px-3 py-2"
-          :class="[borderOf(step), step.approval ? 'border-dashed' : 'border-solid']"
+          class="flex w-full items-center gap-2.5 text-left rounded-lg border bg-white dark:bg-gray-800 px-2.5 py-2"
+          :class="[borderOf(step), states && states[step.key] === 'not_started' ? 'opacity-50' : '']"
           @click="onSelect(step)"
         >
-          <span class="flex flex-wrap items-center gap-1.5">
-            <span class="text-sm font-[550] text-gray-900 dark:text-gray-100">{{ step.name || 'Unnamed step' }}</span>
-            <BaseBadge :variant="kindOf(step).variant" size="sm">{{ kindOf(step).text }}</BaseBadge>
-            <BaseBadge v-if="pillOf(step)" :variant="pillOf(step).tone" size="sm">{{ pillOf(step).text }}</BaseBadge>
+          <WorkflowKindIcon :kind="step.kind" :label="step.kind_label" />
+          <span class="min-w-0 flex-1">
+            <span class="block truncate text-sm font-[650] text-gray-900 dark:text-gray-100">{{ step.name || 'Unnamed step' }}</span>
+            <span class="block truncate text-[12px] text-gray-600 dark:text-gray-300" data-testid="workflow-step-runs-after">{{ runsAfter(step) }}</span>
           </span>
-          <span class="block text-[12.5px] text-gray-600 dark:text-gray-300">{{ step.agent || 'No agent yet' }}</span>
-          <span v-if="stateOf(step)" class="block text-[12.5px]" :class="stateOf(step).ink">{{ stateOf(step).text }}</span>
-          <span class="block text-[12.5px] text-gray-600 dark:text-gray-300" data-testid="workflow-step-runs-after">{{ runsAfter(step) }}</span>
-          <span v-if="step.irreversible" class="block text-[12.5px] text-status-danger-700 dark:text-status-danger-400">Cannot be undone.</span>
+          <BaseBadge v-if="pillOf(step)" :variant="pillOf(step).tone" size="sm">{{ pillOf(step).text }}</BaseBadge>
+          <LockClosedIcon v-if="step.irreversible" class="h-3.5 w-3.5 flex-none text-status-danger-600 dark:text-status-danger-400" :title="undoText(step)" aria-hidden="true" />
+          <span v-if="stateOf(step)" class="sr-only">{{ stateOf(step).text }}</span>
         </component>
       </li>
     </ol>
-
-    <!-- Key to the chips, as in the approved design. -->
-    <div class="mt-3 flex flex-wrap items-center gap-4 text-[12.5px] text-gray-600 dark:text-gray-300">
-      <span><BaseBadge variant="neutral" size="sm">Script</BaseBadge> a fixed script: same result every time</span>
-      <span><BaseBadge variant="purple" size="sm">AI</BaseBadge> an agent thinking with AI: results can vary</span>
-      <span><BaseBadge variant="urgent" size="sm">Person</BaseBadge> waits for a person</span>
-    </div>
   </div>
 </template>

@@ -19,6 +19,8 @@ const route = reactive({ params: {} })
 vi.mock('vue-router', async (orig) => ({ ...(await orig()), useRoute: () => route }))
 
 import WorkflowsList from '../../src/views/enterprise/workflows/WorkflowsList.vue'
+import WorkflowDetail from '../../src/views/enterprise/workflows/WorkflowDetail.vue'
+import { useAuthStore } from '../../src/stores/auth'
 import { setReader } from '../../src/stores/workflows'
 
 const stubs = { NavBar: true, 'router-link': RouterLinkStub, RouterLink: RouterLinkStub }
@@ -77,5 +79,69 @@ describe('1 — All workflows', () => {
     // No sentence on the page: no saved-by, no description.
     expect(w.text()).not.toContain('Saved by')
     expect(w.text()).not.toContain('Repeatable work')
+  })
+})
+
+// --- a workflow body as the overview read gives it ---------------------------------------------
+const STEPS = [
+  { key: 'a', name: 'Draft the note', agent: 'ruby', playbook_name: 'Draft note', kind: 'ai', kind_label: 'AI', after: [], after_names: [], open_runs: 0 },
+  { key: 'b', name: 'Approve', agent: 'piper', kind: 'person', kind_label: 'Person', after: ['a'], after_names: ['Draft the note'], open_runs: 2,
+    approval: { text: 'The primary of piper decides; today that is admin@example.com.', deciders_email: ['admin@example.com'], rule_text: 'The person who started a run may not approve it.' } },
+  { key: 'c', name: 'Publish', agent: 'piper', playbook_name: 'Ship note', kind: 'script', kind_label: 'Script', after: ['b'], after_names: ['Approve'], open_runs: 0,
+    irreversible: true, irreversible_text: 'Cannot be undone. Runs once.' },
+]
+const TILES = [
+  { key: 'open_runs', label: 'Open runs', value: 2, limit: 3, text: '2 of 3 allowed', detail: '1 more can start before starts queue.' },
+  { key: 'waiting_on_person', label: 'Waiting on a person', value: 2, text: '2', detail: 'Oldest has waited 13h.' },
+  { key: 'completed', label: 'Completed, 7 days', value: 20, text: '20', detail: '0 stopped, 0 rejected.' },
+  { key: 'right_first_time', label: 'Right first time', value: 0.95, text: '95%', detail: '95% of the 20 runs…' },
+  { key: 'typical_time', label: 'Typical time, start to finish', value: 127, text: '2m 07s', detail: 'The middle of the 20 runs…' },
+]
+const RUNS = [
+  { id: 'r28', run_no: 28, label: 'Run 28', state: 'running', display_state: 'waiting_on_person', state_text: 'Waiting for a person',
+    started_by_email: 'dana@example.com', started_at_text: 'Today 00:39', seconds_text: '9h 03m', at_step: { key: 'b', name: 'Approve' } },
+  { id: 'r25', run_no: 25, label: 'Run 25', state: 'completed', state_text: 'Completed', started_by_email: 'dana@example.com', seconds_text: '1m 31s' },
+]
+const OVERVIEW = () => ({ id: 'wf-1', slug: 'release-note', name: 'Release note', status: 'active', status_text: 'Active: runs start.',
+  version_no: 2, schedule_text: 'Starts by hand or by an agent; no schedule.', steps: STEPS, tiles: TILES, summary_text: '3 steps.',
+  may: { start: true, pause: true }, limits: { open_runs: 3 }, recent_runs: RUNS })
+
+describe('2 — Flow', () => {
+  it('a strip of five numbers with the sentences as titles; boxes with icon, name and avatar; bubble, lock, inspector, one-line runs', async () => {
+    route.params = { slug: 'release-note' }
+    useAuthStore().user = { email: 'dana@example.com' }
+    setReader({ workflow: async () => OVERVIEW() })
+    const w = mount(WorkflowDetail, { global: { stubs } })
+    await flushPromises()
+    // Header: a state dot and a version; no sentence.
+    expect(w.get('[data-testid="workflow-status"]').text()).toBe('Active')
+    expect(w.text()).not.toContain('Saved by')
+    expect(w.text()).not.toContain('People watch and approve')
+    // The strip.
+    const tiles = w.findAll('[data-testid="workflow-tile"]')
+    expect(tiles.map((t) => t.get('[data-testid="workflow-tile-value"]').text())).toEqual(['2 / 3', '2', '20', '95%', '2m 07s'])
+    expect(tiles.map((t) => t.attributes('title'))).toEqual(TILES.map((t) => t.detail))
+    expect(tiles[1].text()).toContain('13h') // the oldest wait, a chip by the number
+    expect(tiles[4].text()).toContain('Typical time')
+    // Boxes: kind icon, name, avatar with the short name (full address in the title).
+    const canvas = w.get('[data-testid="workflow-flow-canvas"]')
+    const approve = canvas.findAll('[data-testid="workflow-step"]').find((c) => c.text().includes('Approve'))
+    expect(approve.get('[data-testid="workflow-step-kind"]').attributes('data-kind')).toBe('person')
+    expect(approve.get('[data-testid="workflow-person"]').text()).toBe('Aadmin')
+    expect(approve.get('[data-testid="workflow-person"]').attributes('title')).toBe('admin@example.com')
+    expect(approve.get('[data-testid="workflow-step-pill"]').text()).toBe('2')
+    expect(canvas.findAll('[data-testid="workflow-step-irreversible"]')).toHaveLength(1)
+    expect(w.get('[data-testid="workflow-kind-legend"]').text()).toMatch(/Script.*AI.*Person decides.*Cannot be undone/s)
+    // Inspector: decides / after / unlocks, and the one line for a viewer who started a waiting run.
+    const sel = w.get('[data-testid="workflow-selected-step"]')
+    expect(sel.get('[data-testid="workflow-selected-who"]').text()).toContain('admin')
+    expect(sel.text()).toContain('Draft the note')
+    expect(sel.get('[data-testid="workflow-selected-unlocks"]').text()).toContain('Publish')
+    expect(sel.get('[data-testid="workflow-selected-starter"]').text()).toBe('You started Run 28; someone else approves it.')
+    // Recent runs: one row each, a starter avatar with the short name.
+    const rows = w.findAll('[data-testid="workflow-recent-run"]')
+    expect(rows).toHaveLength(2)
+    expect(rows[0].text()).toMatch(/Run 28.*dana.*Waiting for a person.*Approve.*9h 03m/s)
+    expect(rows[0].text()).not.toContain('@')
   })
 })

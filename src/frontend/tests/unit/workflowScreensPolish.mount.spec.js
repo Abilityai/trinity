@@ -124,7 +124,7 @@ describe('F1 + F3 + F4 — one workflow', () => {
   it('the header says "Times in UTC" once; recent runs show the server time text', async () => {
     const w = await mountDetail()
     expect(utcNotes(w)).toHaveLength(1)
-    expect(w.text()).toContain('Today 15:28')
+    expect(w.get('[data-testid="workflow-recent-run"]').html()).toContain('Started Today 15:28')
     expect(w.text()).not.toMatch(RAW_TIME)
   })
 
