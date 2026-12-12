@@ -154,8 +154,9 @@ describe('F2 — the waiting display state is urgent everywhere', () => {
 
   it('recent runs', async () => {
     const w = await mountDetail()
-    const badge = w.findAll('span').find((s) => s.text() === 'Waiting for a person')
-    expect(badge).toBeTruthy()
+    const badge = w.get('[data-testid="workflow-recent-run-state"]')
+    expect(badge.text()).toBe('Waiting')
+    expect(badge.attributes('title')).toBe('Waiting for a person')
     expect(badge.classes().join(' ')).toContain(URGENT)
   })
 
@@ -175,6 +176,6 @@ describe('F3 — the Result column', () => {
     const rows = w.get('[data-testid="run-steps"]').findAll('tbody tr')
     expect(rows[0].text()).toContain('score 5, claims 1')
     expect(rows[0].text()).not.toContain('Produced 2 fields')
-    expect(rows[2].text()).toContain('Not reached yet.')
+    expect(rows[2].get('[data-testid="run-step-result"]').text()).toBe('') // not reached: the icon says it (#1639)
   })
 })

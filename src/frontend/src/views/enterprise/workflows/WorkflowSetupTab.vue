@@ -101,7 +101,7 @@ const listed = computed(() => (showAll.value ? mayDo.value : notAllowed.value))
               <div class="flex items-center gap-2">
                 <span class="font-[650] text-gray-900 dark:text-gray-100">Version {{ v.version_no }}</span>
                 <BaseBadge v-if="v.current" variant="success" size="sm">Current</BaseBadge>
-                <BaseBadge v-else-if="v.state_text" variant="neutral" size="sm">{{ v.state_text }}</BaseBadge>
+                <BaseBadge v-else-if="v.state_text && !/^replaced\b/i.test(v.state_text)" variant="neutral" size="sm">{{ v.state_text }}</BaseBadge>
                 <span class="ml-auto flex-none text-[12.5px] text-gray-500 dark:text-gray-400">{{ v.saved_at_text || '' }}</span>
               </div>
               <div class="mt-1 flex min-w-0 items-center gap-2 text-[12.5px] text-gray-600 dark:text-gray-400"

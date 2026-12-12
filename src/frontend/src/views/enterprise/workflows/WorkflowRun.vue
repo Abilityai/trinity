@@ -23,7 +23,7 @@ import WorkflowLegend from '@/components/workflows/WorkflowLegend.vue'
 import WorkflowFlowDiagram from '@/components/workflows/WorkflowFlowDiagram.vue'
 import { useWorkflowsStore, follow } from '@/stores/workflows'
 import { viewState } from '@/utils/loadingState'
-import { KIND_VARIANT, runVariant, shortName } from './workflowWords'
+import { KIND_VARIANT, runVariant, seatShort, shortName } from './workflowWords'
 import WorkflowPageState from './WorkflowPageState.vue'
 
 const route = useRoute()
@@ -72,7 +72,20 @@ const decision = computed(() => run.value?.decision || null)
 const stateBadgeText = (s) => (s.state === 'awaiting_approval' ? 'Waiting' : s.state_text)
 // Cost: the amount for an AI step, a plain "None" for a script or a person
 // step with the server's sentence as the cell's title.
-const costCell = (s) => (s.kind === 'ai' ? { text: s.cost_text || '', title: undefined } : { text: 'None', title: s.cost_text || undefined })
+// Cost: the amount for an AI step, an en dash for a script or a person step
+// with the server's sentence as the cell's title.
+const costCell = (s) => (s.kind === 'ai' ? { text: s.cost_text || '', title: undefined } : { text: '–', title: s.cost_text || undefined })
+// Who: for a person step the person who decides today (as the diagram box draws
+// it), else the seat in short words without an avatar (#1639).
+function whoCell(s) {
+  if (s.kind !== 'person') return { person: s.who || '' }
+  const step = steps.value.find((x) => x.key === s.key)
+  const decider = (step?.approval?.deciders_email || [])[0]
+  if (decider) return { person: decider }
+  return { seat: seatShort(s.who || step?.approval?.text) || 'A person', title: s.who || step?.approval?.text || undefined }
+}
+// Result: empty while the step waits or is not reached — the state icon says it.
+const resultOf = (s) => (iconOf(s) === 'waiting' || iconOf(s) === 'not_started' ? '' : s.result_summary || s.result_text || '')
 const doneCount = computed(() => pageSteps.value.filter((s) => s.state === 'accepted' || s.state === 'skipped').length)
 
 const STATE_VARIANT = {
@@ -106,7 +119,21 @@ const nextSteps = computed(() => {
   return k ? steps.value.filter((s) => (s.after || []).includes(k)) : []
 })
 const RECORD_SHOWN = 5
-const shownEvents = computed(() => (store.eventsFull ? events.value : events.value.slice(0, RECORD_SHOWN)))
+// The server keeps the record oldest first; the card reads newest first, the latest five (#1639).
+const newestFirst = computed(() => [...events.value].reverse())
+const shownEvents = computed(() => (store.eventsFull ? newestFirst.value : newestFirst.value.slice(0, RECORD_SHOWN)))
+// The time column: the clock on one line; a short day too when the lines span days.
+const utc = (e) => { const d = new Date(e?.at || ''); return Number.isNaN(d.getTime()) ? null : d }
+const spansDays = computed(() => new Set(shownEvents.value.map((e) => String(e.at || '').slice(0, 10))).size > 1)
+function timeOf(e) {
+  const d = utc(e)
+  const said = (String(e.at_text || '').match(/\d{1,2}:\d{2}/) || [])[0]
+  if (!d) return said || e.at_text || ''
+  const clock = said || `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`
+  return spansDays.value ? `${d.toLocaleDateString('en-GB', { weekday: 'short', timeZone: 'UTC' })} ${clock}` : clock
+}
+// Who did it, unless it was the platform itself.
+const actorOf = (e) => (!e.who_email && (!e.who_text || e.who_text === 'Trinity') ? '' : shortName(e.who_email || e.who_text))
 const eventsTotal = computed(() => store.events.data?.total ?? events.value.length)
 
 const headerSentence = computed(() => {
@@ -297,9 +324,12 @@ function toggleHistory() {
                           <span class="truncate font-[650] text-gray-900 dark:text-gray-100" :title="s.name">{{ s.name }}</span>
                         </span>
                       </td>
-                      <td class="pr-3 text-gray-800 dark:text-gray-200"><WorkflowPerson :name="s.who || ''" class="max-w-full" /></td>
+                      <td class="pr-3 text-gray-800 dark:text-gray-200" data-testid="run-step-who">
+                        <WorkflowPerson v-if="whoCell(s).person !== undefined" :name="whoCell(s).person" class="max-w-full" />
+                        <span v-else class="block truncate" :title="whoCell(s).title">{{ whoCell(s).seat }}</span>
+                      </td>
                       <td class="pr-3 text-right tabular-nums" :class="iconOf(s) === 'waiting' ? 'text-status-urgent-700 dark:text-status-urgent-400' : 'text-gray-700 dark:text-gray-300'">{{ s.seconds_text || '' }}</td>
-                      <td class="pr-3 truncate text-gray-700 dark:text-gray-300" :title="s.result_text || s.result_summary || undefined">{{ s.result_summary || s.result_text }}</td>
+                      <td class="pr-3 truncate text-gray-700 dark:text-gray-300" :title="resultOf(s) ? s.result_text || s.result_summary || undefined : undefined" data-testid="run-step-result">{{ resultOf(s) }}</td>
                       <td class="pr-1 text-right tabular-nums text-gray-700 dark:text-gray-300 truncate" :title="costCell(s).title" data-testid="run-step-cost">{{ costCell(s).text }}</td>
                       <td class="text-right">
                         <button type="button" class="inline-flex text-gray-400 hover:text-gray-700 dark:text-gray-500 dark:hover:text-gray-200" :aria-label="`Open ${s.name}`" data-testid="run-step-open" @click.stop="select(s.key)">
@@ -414,9 +444,9 @@ function toggleHistory() {
               <p v-else-if="eventsView.state === 'failed'" role="alert" class="text-sm text-status-danger-700 dark:text-status-danger-400">{{ store.events.error }}</p>
               <p v-else-if="eventsView.state === 'empty'" class="text-sm text-gray-500 dark:text-gray-400">–</p>
               <ol v-else class="max-h-[28rem] overflow-y-auto" data-testid="run-record-list">
-                <li v-for="e in shownEvents" :key="e.id" class="flex h-7 items-center gap-3 text-[13px] text-gray-800 dark:text-gray-200" :title="[e.text, e.who_text].filter(Boolean).join(' ')">
-                  <span class="w-12 flex-none tabular-nums text-gray-500 dark:text-gray-400">{{ e.at_text || '' }}</span>
-                  <span class="truncate">{{ e.text }} <span class="text-gray-500 dark:text-gray-400">{{ shortName(e.who_text) }}</span></span>
+                <li v-for="e in shownEvents" :key="e.id" class="flex h-7 items-center gap-3 text-[13px] text-gray-800 dark:text-gray-200" :title="[e.text, actorOf(e) && e.who_text].filter(Boolean).join(' ')">
+                  <span class="flex-none whitespace-nowrap tabular-nums text-gray-500 dark:text-gray-400" :class="spansDays ? 'w-[4.5rem]' : 'w-11'" :title="e.at_text || undefined" data-testid="run-record-time">{{ timeOf(e) }}</span>
+                  <span class="min-w-0 truncate"><span data-testid="run-record-text">{{ e.text }}</span><template v-if="actorOf(e)"> <span class="text-gray-500 dark:text-gray-400" data-testid="run-record-who">{{ actorOf(e) }}</span></template></span>
                 </li>
               </ol>
             </BaseCard>

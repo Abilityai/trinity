@@ -18,7 +18,7 @@ import WorkflowKindIcon from '@/components/workflows/WorkflowKindIcon.vue'
 import WorkflowPerson from '@/components/workflows/WorkflowPerson.vue'
 import WorkflowLegend from '@/components/workflows/WorkflowLegend.vue'
 import { useAuthStore } from '@/stores/auth'
-import { runDot } from './workflowWords'
+import { runDot, runStateShort } from './workflowWords'
 
 const props = defineProps({
   wf: { type: Object, required: true },
@@ -190,10 +190,10 @@ const ink = (r) => ((r.display_state || r.state) === 'waiting_on_person' ? 'text
                 <router-link :to="runLink(r)" class="text-action-primary-700 dark:text-action-primary-300 hover:underline">{{ r.label }}</router-link>
               </td>
               <td class="pr-3 text-gray-800 dark:text-gray-200"><WorkflowPerson :name="startedBy(r)" class="max-w-full" /></td>
-              <td class="pr-3" :title="r.started_at_text ? `Started ${r.started_at_text}` : undefined">
-                <span class="flex min-w-0 items-center gap-2" :class="ink(r)">
+              <td class="pr-3" :title="[r.state_text, r.started_at_text ? `Started ${r.started_at_text}` : ''].filter(Boolean).join('. ') || undefined">
+                <span class="flex items-center gap-2 whitespace-nowrap" :class="ink(r)" :title="r.state_text || undefined" data-testid="workflow-recent-run-state">
                   <span class="h-2 w-2 flex-none rounded-full" :class="runDot(r)" aria-hidden="true" />
-                  <span class="truncate">{{ r.state_text }}</span>
+                  <span>{{ runStateShort(r) }}</span>
                 </span>
               </td>
               <td class="pr-3 truncate text-gray-700 dark:text-gray-300" :title="atStep(r) || undefined">{{ atStep(r) }}</td>

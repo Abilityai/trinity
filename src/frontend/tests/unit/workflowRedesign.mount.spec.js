@@ -143,7 +143,7 @@ describe('2 — Flow', () => {
     // Recent runs: one row each, a starter avatar with the short name.
     const rows = w.findAll('[data-testid="workflow-recent-run"]')
     expect(rows).toHaveLength(2)
-    expect(rows[0].text()).toMatch(/Run 28.*dana.*Waiting for a person.*Approve.*9h 03m/s)
+    expect(rows[0].text()).toMatch(/Run 28.*dana.*Waiting.*Approve.*9h 03m/s)
     expect(rows[0].text()).not.toContain('@')
   })
 })
@@ -214,7 +214,7 @@ describe('6 — Setup', () => {
     expect(limits[0].attributes('title')).toBe('Starts by hand or by an agent; no schedule.')
     expect(limits[1].attributes('title')).toContain('At most 3 open runs')
     const subs = w.findAll('[data-testid="workflow-flow-canvas"] [data-testid="workflow-step-sub"] > span.truncate').map((x) => x.text())
-    expect(subs).toEqual(['Draft note', 'The primary of piper decides; today that is admin@example.com.', 'Ship note'])
+    expect(subs).toEqual(['Draft note', 'Primary of piper', 'Ship note'])
     const [v2, v1] = w.findAll('[data-testid="workflow-setup-version"]')
     expect(v2.text()).toMatch(/Version 2\s*Current\s*Yesterday 19:04/)
     expect(v2.text()).toMatch(/admin\s*saved and accepted/)

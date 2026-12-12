@@ -255,7 +255,7 @@ describe('Setup tab', () => {
     const s = w.get('[data-testid="workflow-setup"]')
     // Redesign (mockup v2): no "In plain words" card; the steps are drawn.
     expect(s.find('[data-testid="workflow-setup-words"]').exists()).toBe(false)
-    expect(s.get('[data-testid="workflow-setup-steps"]').text()).toContain('The primary of corbin decides')
+    expect(s.get('[data-testid="workflow-setup-steps"]').text()).toContain('Primary of corbin')
     expect(s.get('[data-testid="workflow-setup-steps"]').text()).toContain('Cannot be undone.')
     expect(s.get('[data-testid="workflow-setup-starts"]').text()).toContain('Weekdays at 09:00 UTC')
     expect(s.get('[data-testid="workflow-setup-limit-open"]').attributes('title')).toContain('At most 5 open runs')
@@ -264,7 +264,7 @@ describe('Setup tab', () => {
     expect(v).toMatch(/Version 2\s*Current/)
     expect(vs.html()).toContain('Accepted by dana@example.com')
     expect(vs.html()).toContain('Added Approve after Draft the note.')
-    expect(v).toContain('Replaced by a later version')
+    expect(v).not.toContain('Replaced by a later version') // the timeline says it (#1639 round two)
     expect(s.get('[data-testid="workflow-setup-may-do-line"]').text()).toBe('All 1 steps are allowed')
     expect(s.find('[data-testid="workflow-setup-may-do"]').exists()).toBe(false)
     await s.get('[data-testid="workflow-setup-may-do-toggle"]').trigger('click')

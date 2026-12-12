@@ -27,6 +27,7 @@ import BaseBadge from '@/components/base/BaseBadge.vue'
 import WorkflowKindIcon from './WorkflowKindIcon.vue'
 import WorkflowPerson from './WorkflowPerson.vue'
 import { layoutWorkflow, CARD_H } from '@/utils/workflowLayout'
+import { seatShort } from '@/views/enterprise/workflows/workflowWords'
 import { useContainerWidth } from '@/composables/useContainerWidth'
 
 const props = defineProps({
@@ -106,9 +107,11 @@ function whoOf(step) {
   return (step.approval?.deciders_email || [])[0] || step.agent || step.approval?.agent || ''
 }
 function subOf(step) {
-  if (props.sub === 'skill') return step.playbook_name || step.approval?.text || ''
+  if (props.sub === 'skill') return step.playbook_name || (step.approval ? seatShort(step.approval.text) : '')
   return shortWho(step)
 }
+// A person step on the skill view names its seat in short words, with no avatar (#1639).
+const seatOnly = (step) => props.sub === 'skill' && !step.playbook_name && Boolean(step.approval)
 const shortWho = (step) => whoOf(step) || 'No agent yet'
 const undoText = (step) => step.irreversible_text || 'Cannot be undone.'
 const BUBBLE = {
@@ -207,8 +210,8 @@ function onSelect(step) {
             <span class="min-w-0 flex-1">
               <span class="block truncate text-[13px] font-[650] text-gray-900 dark:text-gray-100" :title="n.step.name">{{ n.step.name || 'Unnamed step' }}</span>
               <span class="flex min-w-0 items-center gap-1.5 text-[12px] text-gray-600 dark:text-gray-300" data-testid="workflow-step-sub">
-                <WorkflowPerson v-if="sub === 'skill'" :name="whoOf(n.step)" bare size="xs" />
-                <span v-if="sub === 'skill'" class="truncate" :title="subOf(n.step)">{{ subOf(n.step) }}</span>
+                <WorkflowPerson v-if="sub === 'skill' && !seatOnly(n.step)" :name="whoOf(n.step)" bare size="xs" />
+                <span v-if="sub === 'skill'" class="truncate" :title="seatOnly(n.step) ? n.step.approval.text : subOf(n.step)">{{ subOf(n.step) }}</span>
                 <WorkflowPerson v-else :name="whoOf(n.step)" size="xs" />
               </span>
             </span>

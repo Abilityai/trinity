@@ -114,9 +114,6 @@ function dayLabelShown(i) {
   return (n - 1 - i) % stride === 0
 }
 
-// A mark in the right half of the plot writes its label to the left of the line.
-const markOnLeft = (i) => i >= perDay.value.length / 2
-
 // The table's AI cost: the amount for an AI step ("Not recorded" when none was), an en dash otherwise.
 const costOf = (s) => (s.kind !== 'ai' ? '–' : s.cost === null || s.cost === undefined ? 'Not recorded' : s.cost_text)
 // The version line over the day chart: the newest version mark in the period.
@@ -162,9 +159,9 @@ const versionMark = computed(() => {
         <BaseCard class="!p-0 mb-4 overflow-hidden">
           <div class="grid grid-cols-2 sm:grid-cols-5 divide-x divide-gray-200 dark:divide-gray-750">
             <div v-for="t in tiles" :key="t.label" class="min-w-0 px-5 py-4" :title="t.detail" :data-testid="t.testid">
-              <p class="flex items-baseline gap-2 text-2xl font-bold tabular-nums text-gray-900 dark:text-gray-100">
-                <span class="truncate">{{ t.value }}</span>
-                <span v-if="t.aside" class="truncate text-[12px] font-normal text-gray-500 dark:text-gray-400">{{ t.aside }}</span>
+              <p class="flex h-8 items-baseline gap-2 overflow-hidden whitespace-nowrap text-2xl leading-8 font-bold tabular-nums text-gray-900 dark:text-gray-100" data-testid="tile-value-row">
+                <span>{{ t.value }}</span>
+                <span v-if="t.aside" class="text-[12px] font-normal text-gray-500 dark:text-gray-400" data-testid="tile-aside">{{ t.aside }}</span>
               </p>
               <p class="truncate text-[12.5px] text-gray-600 dark:text-gray-400">{{ t.label }}</p>
             </div>
@@ -210,14 +207,8 @@ const versionMark = computed(() => {
               data-testid="measures-day-plot"
             >
               <div v-for="(d, i) in perDay" :key="d.date" class="relative h-full flex items-end justify-center" :title="d.text" data-testid="measures-day">
-                <template v-if="d.version_no">
-                  <span class="absolute inset-y-0 left-1/2 w-px bg-gray-500 dark:bg-gray-400" data-testid="measures-version-mark" aria-hidden="true" />
-                  <span
-                    class="absolute top-0 text-[10.5px] leading-none text-gray-600 dark:text-gray-400 whitespace-nowrap"
-                    :class="markOnLeft(i) ? 'right-1/2 mr-1' : 'left-1/2 ml-1'"
-                    data-testid="measures-version-label"
-                  >Version {{ d.version_no }}</span>
-                </template>
+                <!-- The version line only; its words are on the heading line (#1639). -->
+                <span v-if="d.version_no" class="absolute inset-y-0 left-1/2 w-px bg-gray-500 dark:bg-gray-400" :title="`Version ${d.version_no}`" data-testid="measures-version-mark" aria-hidden="true" />
                 <span v-if="hasRun(d)" class="relative block w-3/5 max-w-[1.75rem] rounded-t-sm bg-status-info-500" :style="{ height: barHeight(d) }" data-testid="measures-day-bar">
                   <span
                     v-if="labelled.has(i)"

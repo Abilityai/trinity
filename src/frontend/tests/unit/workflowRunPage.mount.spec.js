@@ -126,7 +126,7 @@ describe('states', () => {
     expect(rows[0].text()).toContain('Produced 1 field: summary.')
     expect(rows[0].find('[data-testid="run-step-open"]').exists()).toBe(true) // the chevron to the step detail
     // A person step's Cost cell reads "None"; the server's sentence is its title (#1639).
-    expect(rows[1].get('[data-testid="run-step-cost"]').text()).toBe('None')
+    expect(rows[1].get('[data-testid="run-step-cost"]').text()).toBe('–')
     expect(rows[1].get('[data-testid="run-step-cost"]').attributes('title')).toBe('No cost: a person decides.')
     expect(w.find('[data-testid="run-record-list"]').text()).toContain('The run started by hand.')
     expect(w.text()).not.toMatch(NEVER)

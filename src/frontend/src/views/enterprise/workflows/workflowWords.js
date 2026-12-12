@@ -56,3 +56,19 @@ export const STATUS_DOT = {
   paused: 'bg-status-warning-500',
   not_active: 'bg-gray-400 dark:bg-gray-500',
 }
+
+/**
+ * The seat of a person step in short words (ent#1639): "The primary of piper decides; …"
+ * → "Primary of piper". Empty when there is nothing to shorten.
+ */
+export function seatShort(text) {
+  const t = String(text || '').trim().replace(/^the\s+/i, '').split(/\s+decides\b|[;.]/)[0].trim()
+  return t ? t[0].toUpperCase() + t.slice(1) : ''
+}
+
+/** The one-word state of a run for a one-line row; the server's sentence stays the title. */
+const RUN_STATE_SHORT = {
+  waiting_on_person: 'Waiting', running: 'Running', queued: 'Queued', stopped: 'Stopped',
+  completed: 'Completed', cancelled: 'Cancelled', rejected: 'Rejected', refused: 'Refused',
+}
+export const runStateShort = (r) => RUN_STATE_SHORT[r?.display_state || r?.state] || r?.state_text || ''

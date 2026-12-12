@@ -134,7 +134,7 @@ describe('F1 + F3 + F4 — one workflow', () => {
     const setup = w.get('[data-testid="workflow-setup"]')
     const subs = setup.get('[data-testid="workflow-setup-steps"] [data-testid="workflow-flow-canvas"]')
       .findAll('[data-testid="workflow-step-sub"] > span.truncate').map((r) => r.text())
-    expect(subs).toEqual(['Draft note', 'The primary of corbin decides.', 'Publish it'])
+    expect(subs).toEqual(['Draft note', 'Primary of corbin', 'Publish it'])
     const versions = setup.get('[data-testid="workflow-setup-versions"]').html() // the accepted time is the row's title
     expect(versions).toContain('Today 15:20')
     expect(versions).toContain('Yesterday 15:10')
@@ -187,7 +187,8 @@ describe('F1 + F5 — the run page', () => {
     expect(w.get('[data-testid="workflow-run-header"]').text()).toContain('Started Today 15:28')
     expect(w.get('[data-testid="workflow-run-header"]').text()).toMatch(/AI cost\s*No AI steps in this run\./)
     expect(w.get('[data-testid="workflow-run-header"]').text()).not.toContain('..')
-    expect(w.get('[data-testid="run-record-list"]').text()).toContain('Today 15:28')
+    expect(w.get('[data-testid="run-record-time"]').text()).toBe('15:28')
+    expect(w.get('[data-testid="run-record-time"]').attributes('title')).toBe('Today 15:28')
     expect(utcNotes(w)).toHaveLength(1)
     expect(w.text()).not.toMatch(RAW_TIME)
   })
@@ -237,14 +238,11 @@ describe('F6 — Measures, typical time by day', () => {
     expect(w.findAll('[data-testid="measures-day-value"]').map((v) => v.text())).toEqual(['90s', '20s'])
   })
 
-  it('the version label sits inside the plot: written leftwards from a mark near the right edge', async () => {
+  it('the version mark is a line in the plot; its words are on the heading line only (#1639 round two)', async () => {
     const w = await mountTab()
-    const label = w.get('[data-testid="measures-version-label"]')
-    expect(label.text()).toBe('Version 2')
-    expect(label.classes()).toContain('right-1/2')
-    expect(label.classes()).not.toContain('left-1/2')
-    const early = await mountTab([DAY('2026-12-05', 'Sat', 30, 1), ...WEEK.slice(1)])
-    expect(early.get('[data-testid="measures-version-label"]').classes()).toContain('left-1/2')
+    expect(w.findAll('[data-testid="measures-version-mark"]')).toHaveLength(1)
+    expect(w.find('[data-testid="measures-version-label"]').exists()).toBe(false)
+    expect(w.get('[data-testid="measures-day-chart"]').text()).toContain('Version 2')
   })
 
   it('AI cost says "No AI steps" when none of the steps is AI', async () => {
