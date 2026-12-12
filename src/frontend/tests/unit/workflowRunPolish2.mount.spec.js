@@ -163,10 +163,9 @@ describe('F2 — the waiting display state is urgent everywhere', () => {
     const w = await mountDetail({ board: async () => ({ open: [CARD], ended: [], queue_text: '' }) })
     await w.findAll('[role="tab"]').find((x) => x.text() === 'Board').trigger('click')
     await flushPromises()
-    const card = w.findAll('[data-testid="workflow-board-column"]').map((c) => c.findAll('span'))
-      .flat().find((s) => s.text() === 'Waiting for a person')
-    expect(card).toBeTruthy()
-    expect(card.classes().join(' ')).toContain(URGENT)
+    const card = w.get('[data-testid="workflow-board-card"]')
+    expect(card.attributes('title')).toContain('Waiting for a person')
+    expect(card.classes().join(' ')).toContain('border-status-urgent-500')
   })
 })
 

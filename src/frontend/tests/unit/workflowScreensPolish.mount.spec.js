@@ -152,8 +152,8 @@ describe('F1 + F3 + F4 — one workflow', () => {
     })
     await openTab(w, 'Board')
     const queue = w.findAll('[data-testid="workflow-board-column"]')[0]
-    expect(queue.text()).toContain('Runs wait here when more than 5 are open.')
-    expect(queue.text()).not.toContain('Over the')
+    expect(queue.attributes('title')).toContain('Runs wait here when more than 5 are open.')
+    expect(queue.html()).not.toContain('Over the')
     expect(w.get('[data-testid="workflow-finished"]').text()).toContain('Today 15:20')
     expect(w.text()).not.toMatch(RAW_TIME)
   })

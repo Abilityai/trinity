@@ -93,40 +93,41 @@ describe('P1 — run page Steps table (redesign: one-line rows, the decision bes
 })
 
 // --- P2 ---------------------------------------------------------------------------------
-function boardWith(n) {
+function boardWith(n, open = []) {
   const steps = Array.from({ length: n }, (_, i) => ({ key: `k${i}`, name: `Step ${i}`, agent: `agent-${i}`, kind: 'ai', kind_label: 'AI' }))
   const store = useWorkflowsStore()
-  store.board = { data: { open: [], ended: [], queue_text: '' }, hasLoaded: true, loading: false, error: null }
+  store.board = { data: { open, ended: [], queue_text: '' }, hasLoaded: true, loading: false, error: null }
   store.boardSlug = 's'
   return mount(WorkflowBoardTab, { props: { wf: { steps }, slug: 's' }, global: { stubs } })
 }
 
-describe('P2 — board columns', () => {
-  it('up to eight columns share the width equally (min 128px): no fixed column width', () => {
-    const w = boardWith(7) // + the waiting column = 8
-    const grid = w.get('[data-testid="workflow-board-grid"]')
-    expect(grid.element.style.gridTemplateColumns).toBe('repeat(8, minmax(128px, 1fr))')
-    expect(grid.classes()).not.toContain('min-w-max')
-    for (const col of w.findAll('[data-testid="workflow-board-column"]')) {
-      expect(col.classes()).not.toContain('w-56')
-      expect(col.classes()).toContain('min-w-0')
+describe('P2 — board columns (redesign: empty columns collapse to strips)', () => {
+  const RUN = (no, key) => ({ run_no: no, label: `Run ${no}`, state: 'running', state_text: 'Running', started_by_email: 'dana@example.com',
+    at_step: { key, name: 'x', seconds_text: '9h 03m', step_state: 'dispatched' } })
+  it('a column with no run is a thin strip: kind icon, 0 and the name written vertically', () => {
+    const w = boardWith(7)
+    const cols = w.findAll('[data-testid="workflow-board-column"]')
+    expect(cols).toHaveLength(8)
+    for (const col of cols) {
+      expect(col.attributes('data-empty')).toBe('true')
+      expect(col.classes()).toEqual(expect.arrayContaining(['w-12', 'flex-none']))
+      expect(col.text()).toContain('0')
+      expect(col.get('h3').classes()).toContain('[writing-mode:vertical-rl]')
     }
-  })
-
-  it('beyond eight columns, fixed-width columns that scroll inside the board region', () => {
-    const w = boardWith(9)
-    expect(w.get('[data-testid="workflow-board-grid"]').element.style.gridTemplateColumns).toBe('repeat(10, 176px)')
     expect(w.get('[data-testid="workflow-board"]').classes()).toContain('overflow-x-auto')
   })
 
-  it('column header: name, then the kind chip and the agent on one compact line', () => {
-    const w = boardWith(2)
-    const col = w.findAll('[data-testid="workflow-board-column"]')[1]
-    expect(col.get('h3').text()).toBe('Step 0')
-    const meta = col.get('[data-testid="workflow-board-column-meta"]')
-    expect(meta.text()).toContain('AI')
-    expect(meta.text()).toContain('agent-0')
-    expect(meta.classes()).toContain('flex')
+  it('columns with runs share the width; the header is kind icon, name, the agent as an avatar and the count', () => {
+    const w = boardWith(3, [RUN(28, 'k1'), RUN(27, 'k1'), RUN(26, 'k2')])
+    const cols = w.findAll('[data-testid="workflow-board-column"]')
+    expect(cols.map((c) => c.attributes('data-empty') || 'runs')).toEqual(['true', 'true', 'runs', 'runs'])
+    expect(cols[2].classes()).toContain('flex-1')
+    expect(cols[2].get('h3').text()).toBe('Step 1')
+    const meta = cols[2].get('[data-testid="workflow-board-column-meta"]')
+    expect(meta.attributes('title')).toBe('agent-1')
+    const card = cols[2].findAll('[data-testid="workflow-board-card"]')[0]
+    expect(card.text()).toMatch(/Run 28\s*9h 03m\s*D\s*dana/)
+    expect(card.text()).not.toContain('@')
   })
 })
 
