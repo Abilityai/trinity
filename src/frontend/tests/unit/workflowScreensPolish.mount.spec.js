@@ -86,25 +86,22 @@ describe('F1 + F2 — All workflows', () => {
 
   it('shows the server time text and "Times in UTC" once', async () => {
     const w = await mountList()
-    expect(w.get('[data-testid="workflow-list"]').text()).toContain('Run 44, Today 15:20')
+    expect(w.get('[data-testid="workflow-last-run"]').text()).toMatch(/Run 44\s*Today 15:20/)
     expect(w.text()).not.toMatch(RAW_TIME)
     expect(utcNotes(w)).toHaveLength(1)
-    expect(utcNotes(w)[0].text()).toBe('Times in UTC')
+    expect(utcNotes(w)[0].attributes('title')).toBe('Times in UTC')
   })
 
-  it('the strip shows `short` in the kind colours, with a legend; Saved by is `saved_by_text`', async () => {
+  it('the strip is one kind icon per step in the kind colours, with the four-item legend; no Saved by', async () => {
     const w = await mountList()
-    const chips = w.get('[data-testid="workflow-step-strip"]').findAll('span.inline-flex.items-center.rounded-full, span[class*="bg-"]')
-      .filter((c) => /^(AI|S|P)(:|$)/.test(c.text()))
-    expect(chips.map((c) => c.text().split(':')[0])).toEqual(['AI', 'S', 'P'])
-    expect(chips[0].classes().join(' ')).toContain('accent-purple')
-    expect(chips[1].classes().join(' ')).toContain('gray')
-    expect(chips[2].classes().join(' ')).toContain('status-urgent') // the orange token
+    const icons = w.get('[data-testid="workflow-step-strip"]').findAll('[data-testid="workflow-kind-icon"]')
+    expect(icons.map((c) => c.attributes('data-kind'))).toEqual(['ai', 'script', 'person'])
+    expect(icons[0].classes().join(' ')).toContain('accent-purple')
+    expect(icons[1].classes().join(' ')).toContain('gray')
+    expect(icons[2].classes().join(' ')).toContain('status-urgent') // the orange token
     const legend = w.get('[data-testid="workflow-kind-legend"]').text()
-    expect(legend).toMatch(/S\s*a script/)
-    expect(legend).toMatch(/AI\s*an AI step/)
-    expect(legend).toMatch(/P\s*a person decides/)
-    expect(w.get('[data-testid="workflow-saved-by"]').text()).toBe('Saved by dana@example.com.')
+    expect(legend).toMatch(/Script.*AI.*Person decides.*Cannot be undone/s)
+    expect(w.find('[data-testid="workflow-saved-by"]').exists()).toBe(false)
   })
 })
 

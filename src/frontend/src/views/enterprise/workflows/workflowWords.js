@@ -29,3 +29,30 @@ export function kindShort(label) {
   if (!s) return '?'
   return s === s.toUpperCase() ? s : s[0]
 }
+
+/** A person's short name: the part of an email before `@`; any other name as it is. */
+export function shortName(s) {
+  const t = String(s || '').trim()
+  const at = t.indexOf('@')
+  return at > 0 ? t.slice(0, at) : t
+}
+
+/** The dot colour of a run state (a list's last run, a recent-runs row). */
+export const RUN_DOT = {
+  running: 'bg-status-info-500',
+  queued: 'bg-gray-400 dark:bg-gray-500',
+  completed: 'bg-status-success-500',
+  stopped: 'bg-status-danger-500',
+  cancelled: 'bg-gray-400 dark:bg-gray-500',
+  rejected: 'bg-gray-400 dark:bg-gray-500',
+  refused: 'bg-gray-400 dark:bg-gray-500',
+  waiting_on_person: 'bg-status-urgent-500',
+}
+export const runDot = (r) => RUN_DOT[r?.display_state || r?.state] || 'bg-gray-400 dark:bg-gray-500'
+
+/** The dot colour of a workflow's state. */
+export const STATUS_DOT = {
+  active: 'bg-status-success-500',
+  paused: 'bg-status-warning-500',
+  not_active: 'bg-gray-400 dark:bg-gray-500',
+}
