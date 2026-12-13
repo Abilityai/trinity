@@ -724,6 +724,16 @@ describe('a refusal is never a code (ent#1655)', () => {
       .toBe('Nobody approves for ruby yet. Choose someone else, or give a person the approver seat on ruby.')
     expect(w.text()).not.toMatch(/role_unassigned|Role_unassigned/i)
   })
+  it('approval_agent_undeclared has its own words beside the step', async () => {
+    const w = await twoSteps()
+    check.mockResolvedValue({ ok: false, message: 'x', agents: [], refusals: [
+      { code: 'approval_agent_undeclared', message: "Station approve: approver.agent 'piper' is not an agent of this workflow's stations.", step: 'approve', agent: 'piper' },
+    ] })
+    await settle()
+    expect(w.findAll('[data-testid="wf-form-step"]')[1].get('[data-testid="wf-form-step-refusal"]').text())
+      .toBe('Pick someone who decides for an agent this workflow uses.')
+    expect(w.text()).not.toMatch(/approver\.agent|stations/)
+  })
   it("a refusal without words that is not a sentence reads \"This step can't be saved yet.\" with the server's text as its title", async () => {
     const w = await twoSteps()
     check.mockResolvedValue({ ok: false, message: 'x', agents: [], refusals: [

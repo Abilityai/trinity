@@ -389,6 +389,8 @@ export function plainRefusal(r, step) {
       return `Start ${agent}, then save again.`
     case 'approval_role_unassigned':
       return `Nobody approves for ${agent} yet. Choose someone else, or give a person the approver seat on ${agent}.`
+    case 'approval_agent_undeclared':
+      return 'Pick someone who decides for an agent this workflow uses.'
     case 'station_approver_unreachable':
       return `Nobody who can agree for ${agent} can be asked.`
     case 'irreversible_without_approval':
