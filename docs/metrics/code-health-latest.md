@@ -1,43 +1,44 @@
-## Code Health Report — 2026-12-13 (4a5e6000b)
+## Code Health Report — 2026-12-13 (2edf99735)
 
 ### Executive Summary
 
 | Metric | Value | Trend |
 |--------|-------|-------|
-| Top hotspot score | 20580 | → |
+| Top hotspot score | 20188 | → |
 | Files > 300 lines | 308 | → |
 | Stale TODOs | 10 | → |
-| High fan-out files (>20 imports) | 20 | → |
+| High fan-out files (>20 imports) | 25 | ↑ |
 | Circular imports | 0 | → |
 
 ### Top 3 Hotspots (churn × complexity — highest refactoring ROI)
 
 | Rank | File | Churn (90d) | CC Score | Hotspot Score | Lines |
 |------|------|-------------|----------|---------------|-------|
-| 1 | src/backend/services/system_service.py | 28 | 735 | 20580 | 5324 |
-| 2 | src/backend/client_portal/service.py | 64 | 302 | 19328 | 6845 |
+| 1 | src/backend/services/system_service.py | 28 | 721 | 20188 | 5324 |
+| 2 | src/backend/client_portal/service.py | 64 | 288 | 18432 | 6845 |
 | 3 | src/backend/services/task_execution_service.py | 60 | 273 | 16380 | 3976 |
 
-**Interpretation**: `system_service.py` swapped to #1 this run — its churn fell (45→28) but its
-cyclomatic complexity (735, by far the highest in the backend) now dominates the score.
-`client_portal/service.py` and `task_execution_service.py` stay frequently-changed AND
-cognitively expensive; refactoring effort there keeps paying off the most.
+**Interpretation**: These files are both frequently changed and cognitively expensive.
+Refactoring them reduces ongoing maintenance cost the most. `system_service.py` overtook
+`client_portal/service.py` as the top hotspot this run — its churn dropped (28 vs the
+previous run's 23→now distinct window) but its complexity score (721) is by far the
+highest in the codebase, more than double the next file.
 
 ### Top 3 Size Violations
 
 | File | Lines | Threshold Exceeded | Suggested Action |
 |------|----|------|---------|
-| src/backend/models.py | 6913 | critical (>800) | Split Pydantic models by domain into submodules under a `models/` package (Invariant #14 scope permitting) |
-| src/backend/client_portal/service.py | 6845 | critical (>800) | Extract per-concern service modules (asks, delegation, roster) following the `client_portal/asks/` precedent |
-| src/backend/db/migrations.py | 6616 | critical (>800) | Historically append-only (versioned migrations); not a refactor candidate — flag for awareness only |
+| src/backend/models.py | 6913 | critical (>800) | Centralized Pydantic models file (Invariant #14) — size is by design; split only if a natural sub-domain boundary emerges |
+| src/backend/client_portal/service.py | 6845 | critical (>800) | Extract service layer — also the #2 hotspot this run |
+| src/backend/db/migrations.py | 6616 | critical (>800) | Append-only versioned migration log (Invariant #3) — growth is expected; not a refactor candidate |
 
 ### Top 3 Coupling Issues
 
 | File | Import Count | Issue |
 |------|-------------|-------|
-| src/backend/main.py | 154 | High fan-out — expected for the FastAPI app entrypoint wiring all routers |
-| src/backend/database.py | 73 | High fan-out — the DB facade importing every `XOperations` mixin; consider a registry pattern if it keeps growing |
-| src/backend/services/agent_service/crud.py | 49 | High fan-out — consider narrowing imports to the specific helpers used |
+| src/backend/main.py | 154 | High fan-out — expected for the FastAPI app wiring ~72 routers; not a refactor candidate |
+| src/backend/database.py | 73 | High fan-out — facade composing many `*Operations` mixins (Invariant #2); review for accidental coupling beyond composition |
+| src/backend/services/agent_service/crud.py | 49 | High fan-out — consider whether all imports are load-bearing or indicate scope creep |
 
 ### Stale Smell Inventory
 
@@ -46,19 +47,24 @@ cognitively expensive; refactoring effort there keeps paying off the most.
 
 ### Suggested Refactorings (Top 3 Hotspots)
 
-1. **`src/backend/services/system_service.py`** — at 5324 lines and CC score 735 (highest in
-   the backend), this is the single biggest complexity concentration. Extract cohesive
-   sub-responsibilities into a `services/system_service/` package (mirroring the
-   `services/git_service/` / `services/agent_client/` precedent, Invariant #1) — likely
-   candidates: health/status reporting, version/manifest handling, and restart/teardown
-   orchestration. Supports Invariant #1 (package-not-second-module) and reduces the
-   single-file blast radius for future changes.
-2. **`src/backend/client_portal/service.py`** — 6845 lines, churn 64 (highest churn in the
-   codebase), already has sibling packages (`client_portal/asks/`). Continue the same
-   extraction pattern for roster/delegation logic still living in the monolith file; this is
-   the most actively-changed file in the backend, so splitting it reduces merge-conflict
-   surface area as much as cognitive load.
-3. **`src/backend/services/task_execution_service.py`** — 3976 lines, churn 60, CC 273; owned
-   by `architecture/execution.md`, which documents the CAS-win/dispatch-close invariant this
-   file enforces. Any extraction must preserve that every terminal writer still closes its own
-   dispatch activity — read that area file first before moving code out of this file.
+1. **`services/system_service.py`** (complexity 721, the highest in the codebase) — extract
+   cohesive sub-responsibilities into dedicated service modules under `services/`, following
+   the package-per-domain pattern used for `agent_service/` and `git_service/` (Invariant #1).
+   Target: reduce the single-file complexity score below 400 by splitting the largest
+   high-branching functions out first.
+2. **`client_portal/service.py`** (complexity 288, churn 64 — the most frequently changed file
+   in the window) — its high churn combined with sustained size suggests feature growth
+   without corresponding decomposition; split along the existing `client_portal/asks/`
+   sub-package precedent.
+3. **`services/task_execution_service.py`** (complexity 273, churn 60) — owned by
+   `architecture/execution.md`; any extraction here must preserve the CAS-win / dispatch-close
+   invariant documented there before moving code.
+
+### Notes
+
+- Baseline comparison is against the 2026-11-30 run (13 days prior — this run's own trigger
+  was the dashboard skill's "auto-refresh if baseline >7 days old" rule).
+- `radon` required `python3 -m radon` invocation in this environment (bare `radon` on PATH
+  produced no output); complexity scores otherwise computed as designed (grade-weighted
+  cyclomatic complexity, summed per file).
+- No circular imports detected.
