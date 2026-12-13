@@ -32,7 +32,7 @@
     "src/backend/routers/agents.py": 58,
     "src/backend/routers/analytics.py": 1,
     "src/backend/routers/audit_log.py": 9,
-    "src/backend/routers/auth.py": 22,
+    "src/backend/routers/auth.py": 21,
     "src/backend/routers/avatar.py": 9,
     "src/backend/routers/canary.py": 4,
     "src/backend/routers/canvas.py": 10,

@@ -222,7 +222,7 @@ Two real-time endpoints, two credentials:
 | `/api/auth/email/handoff` | POST | None | Finish a sign-in the Workspace code page started — body `{email, handoff}`. Redeems the one-time token the Workspace returns after a correct code for a platform account, in place of a second emailed code; otherwise the same checks, rate limits and 2FA step as `/api/auth/email/verify` |
 | `/api/auth/mode` | GET | None | Get auth mode configuration — `email_auth_enabled`, `email_code_login_enabled`, `email_delivery_available` (`false` when no email provider can send; the login page then says no email was sent), `email_code_in_log` (`true` only on a development install that prints codes to the backend log), `setup_completed` |
 | `/api/auth/logout` | POST | JWT | Revoke the current token immediately (idempotent; no-op for MCP keys) |
-| `/api/auth/validate` | GET | JWT | Validate current token (rejects revoked tokens) |
+| `/api/auth/validate` | GET | JWT | Validate the current session token. Answers `401` for a revoked or expired token, for a token that is not a session (a two-factor challenge token, a Workspace session, an MCP API key) and for a deactivated account |
 | `/api/users/me` | GET | JWT | Get current user info, including `has_password` |
 | `/api/users/me/password` | PUT | JWT only (MCP keys refused) | Change your password — body `{current_password, new_password, revoke_api_keys?}`; signs your other sessions out |
 | `/api/users/me/email/code` | POST | JWT only (MCP keys refused) | Send a confirmation code to a new sign-in email |

@@ -749,12 +749,14 @@ def decode_token(token: str) -> Optional[dict]:
 
     It is the shared socket-door decoder, so it applies the same account-state
     checks as `get_current_user`: a deactivated account is refused here too
-    (abilityai/trinity-enterprise#863).
+    (abilityai/trinity-enterprise#863). `GET /api/auth/validate` answers through
+    it as well, so "is this a session" has one definition outside the shared
+    credential resolver (abilityai/trinity-enterprise#1459).
 
     Returns:
         dict with keys: sub, email, role, exp, mode (if valid)
-        None if token is invalid or expired, or the account is missing or
-        deactivated
+        None if token is invalid or expired, is not a session token, or the
+        account is missing or deactivated
     """
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
@@ -762,13 +764,17 @@ def decode_token(token: str) -> Optional[dict]:
         if not username:
             return None
 
-        # #5 — a half-authenticated 2FA challenge token is not a session token.
-        if payload.get("scope") == MFA_CHALLENGE_SCOPE:
-            return None
-
-        # #78 — a Client Portal session token is not a platform session. It only
-        # authorizes the entitled portal endpoints (via decode_portal_session).
-        if payload.get("scope") == PORTAL_SESSION_SCOPE:
+        # A platform session carries no `scope` claim. Every token the backend
+        # mints for another purpose carries one: the 2FA challenge (#5,
+        # MFA_CHALLENGE_SCOPE), the Client Portal session (#78,
+        # PORTAL_SESSION_SCOPE), the event loopback (ent#614,
+        # EVENT_LOOPBACK_SCOPE). None of them is a session here. The test is
+        # the claim's presence, not a list of names, so a kind added later is
+        # refused too, as long as it is minted with a `scope` claim like these
+        # three. The calls in this tree that sign a token are counted in
+        # tests/unit/test_ent1124_pyjwt_swap.py (MINT_SITES): a new one fails
+        # that guard until it is classified (abilityai/trinity-enterprise#1459).
+        if "scope" in payload:
             return None
 
         # #187 — a token revoked via logout is no longer valid (also for WS).
@@ -980,6 +986,14 @@ async def _resolve_platform_credential(request: Request, token: str) -> User:
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Event-loopback tokens may only dispatch a subscriber task",
             )
+
+        # abilityai/trinity-enterprise#1459 — a session carries no `scope`
+        # claim. The kinds above are named; any other token that carries the
+        # claim is refused by its presence, as at `decode_token`, so a kind
+        # added later is not a session here either. The loopback on its one
+        # route is the only scoped token a platform route takes.
+        if "scope" in payload and not loopback:
+            raise credentials_exception
 
         # #187 — reject a token revoked via logout.
         if is_token_revoked(payload.get("jti")):
