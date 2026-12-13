@@ -136,6 +136,20 @@ body.ambient-on #amLabels { display: block; position: fixed; inset: 0; pointer-e
   #amAgent { letter-spacing: .16em; }
 }
 
+/* #5071 — a phone held sideways is 320–375 px tall, too short for those rows (about 400 px
+ * of text): the status panel runs down the left, the mood and the verb down the right with
+ * the sphere's room between them, and the ribbon goes across the bottom. */
+@media (max-width: 760px) and (orientation: landscape) {
+  body.ambient-on #ambientHud {
+    grid-template-columns: minmax(15em, 2fr) minmax(0, 3fr) auto;
+    grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+    grid-template-areas: "id id clock" "stats mood mood" "stats . ." "stats status status" "ribbon ribbon ribbon";
+  }
+  .am-mood { margin-top: .6em; }
+  .am-status { align-self: end; text-align: right; }
+  .am-ribbon { margin-top: .6em; }
+}
+
 /* The "ambient" row of the key legend is a real <button> (keyboard-reachable), drawn
  * exactly like the other rows on a wide screen. */
 #ambientBtn { display: block; width: 100%; border: 0; background: none;

@@ -153,6 +153,62 @@ test.describe('brain orb — ambient mode at phone width (#5071)', () => {
   })
 })
 
+// Every word of the HUD, the stats rows and the ribbon: whether any of them lies outside
+// the frame (a row pushed below the bottom edge is cut off, not scrolled to) and whether
+// any two print over each other. The one-line note title ends in an ellipsis inside its
+// own box, so its box is measured rather than its text. Runs in the orb page.
+const HUD_FITS = () => {
+  const SEL = { name: '#amAgent', caption: '.am-id .am-cap', clock: '#amClock', date: '#amDate', status: '#amStatus',
+    rows: '.am-stats .am-row', moodcap: '.am-mood > .am-cap', mood: '#amMoodWord', why: '#amMoodWhy', verb: '#amVerb',
+    src: '#amSrc', missing: '#amMissing', labL: '.am-lab-l', labR: '.am-lab-r' }
+  const box = (b) => ({ x: b.left, y: b.top, r: b.right, b: b.bottom })
+  const boxes = {}
+  for (const [k, s] of Object.entries(SEL)) {
+    boxes[k] = []
+    for (const el of document.querySelectorAll(s)) {
+      const r = document.createRange(); r.selectNodeContents(el)
+      boxes[k].push(...[...r.getClientRects()].filter((b) => b.width > 0 && b.height > 0).map(box))
+    }
+  }
+  boxes.what = [box(document.getElementById('amWhat').getBoundingClientRect())]
+  boxes.track = [box(document.querySelector('.am-track').getBoundingClientRect())]
+  const outside = Object.keys(boxes).filter((k) => boxes[k].some((b) => b.y < -0.5 || b.x < -0.5 || b.b > innerHeight + 0.5 || b.r > innerWidth + 0.5))
+  const hit = (a, b) => Math.min(a.r, b.r) - Math.max(a.x, b.x) > 0.5 && Math.min(a.b, b.b) - Math.max(a.y, b.y) > 0.5
+  const overlaps = []
+  const keys = Object.keys(boxes).filter((k) => k !== 'track')
+  for (let i = 0; i < keys.length; i++) for (let j = i + 1; j < keys.length; j++) {
+    if (boxes[keys[i]].some((a) => boxes[keys[j]].some((b) => hit(a, b)))) overlaps.push(`${keys[i]} × ${keys[j]}`)
+  }
+  return { outside, overlaps }
+}
+// The longest words the mode writes: the longest verb (two lines on a phone), a mood
+// word and reason, a note title, a source and a "not in this graph" line.
+const LONG_WORDS = () => {
+  const t = (id, v) => { document.getElementById(id).textContent = v }
+  t('amAgent', 'rc2-vox-orb'); t('amVerb', 'talking to the platform'); t('amMoodWord', 'neglected')
+  t('amMoodWhy', 'nothing new in 9 days and no run in 3 days'); t('amWhat', 'Aeroponics research — multi-system greenhouse tomato yield comparison')
+  t('amSrc', 'playbook · daily-digest'); t('amMissing', 'this agent\'s runs are not visible to you — activity and used notes are hidden')
+}
+
+// A phone held sideways is 320–375 px tall: the portrait rows (about 400 px of text) do
+// not fit, and what they pushed below the bottom edge was simply cut off. 640 × 311 and
+// 740 × 311 are the orb's frame on the agent page of a 640 / 740 × 360 phone (the app's
+// 49 px header above it).
+for (const [w, h] of [[667, 324], [568, 320], [740, 360], [640, 360], [667, 375], [640, 311], [740, 311], [390, 844], [390, 600], [360, 640]]) {
+  test.describe(`brain orb — ambient mode on a ${w} × ${h} phone (#5071)`, () => {
+    test.use({ viewport: { width: w, height: h }, hasTouch: true })
+
+    test(`@smoke at ${w} × ${h} every line of the HUD is inside the frame and none prints over another`, async ({ page }) => {
+      await openOrb(page)
+      await page.locator('#ambientBtn').tap()
+      await expect(page.locator('#ambientHud')).toBeVisible()
+      expect(await page.evaluate(HUD_FITS)).toEqual({ outside: [], overlaps: [] })
+      await page.evaluate(LONG_WORDS)
+      expect(await page.evaluate(HUD_FITS)).toEqual({ outside: [], overlaps: [] })
+    })
+  })
+}
+
 test.describe('brain orb — wide screen keeps its view (#5071)', () => {
   test.use({ viewport: { width: 1440, height: 900 } })
 

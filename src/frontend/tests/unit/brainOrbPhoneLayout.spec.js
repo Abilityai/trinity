@@ -33,11 +33,14 @@ const HTML = readFileSync(`${ORB}/index.html`, 'utf8')
 // the order index.html links them in
 const SHEETS = ['styles.css', 'orb-trinity.css'].map((f) => postcss.parse(readFileSync(`${ORB}/${f}`, 'utf8')))
 
-// `pointer` is the primary pointer the page is seen with: 'fine' (a mouse) or 'coarse' (touch)
-function mediaMatches(params, width, pointer = 'fine') {
+// `pointer` is the primary pointer the page is seen with: 'fine' (a mouse) or 'coarse' (touch).
+// `height` defaults to a tall window, so a width alone reads as a phone held upright.
+function mediaMatches(params, width, pointer = 'fine', height = 1000) {
   return params.split(/\band\b/).map((s) => s.trim()).filter(Boolean).every((p) => {
     let m = p.match(/^\(\s*pointer\s*:\s*(fine|coarse|none)\s*\)$/)
     if (m) return pointer === m[1]
+    m = p.match(/^\(\s*orientation\s*:\s*(portrait|landscape)\s*\)$/)
+    if (m) return (height >= width ? 'portrait' : 'landscape') === m[1]   // CSS: portrait when height >= width
     m = p.match(/^\(\s*max-width\s*:\s*([\d.]+)px\s*\)$/)
     if (m) return width <= +m[1]
     m = p.match(/^\(\s*min-width\s*:\s*([\d.]+)px\s*\)$/)
@@ -95,13 +98,13 @@ const RULES = []
  * (e.g. ':focus-visible') to treat as matching; `pointer` is 'fine' or 'coarse'; `pseudo`
  * ('::after') reads that pseudo-element's box instead of the element's own.
  */
-function cascaded(el, prop, width, { states = [], pointer = 'fine', pseudo = null } = {}) {
+function cascaded(el, prop, width, { states = [], pointer = 'fine', pseudo = null, height = 1000 } = {}) {
   let best = null
   const cmp = (x, y) => { for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] - y[i]; return 0 }
   const offer = (key, value) => { if (!best || cmp(key, best.key) > 0) best = { key, value } }
   for (const r of RULES) {
     if (r.pseudo !== pseudo) continue
-    if (!r.media.every((m) => mediaMatches(m, width, pointer))) continue
+    if (!r.media.every((m) => mediaMatches(m, width, pointer, height))) continue
     let hit = false
     for (const d of r.decls) if (declValue(d, prop) !== undefined) { hit = true; break }
     if (!hit) continue
@@ -126,13 +129,13 @@ function cascaded(el, prop, width, { states = [], pointer = 'fine', pseudo = nul
 const at = (width, opts) => (sel, prop) => cascaded(document.querySelector(sel), prop, width, opts)
 const px = (v) => (v && /^[\d.]+px$/.test(v) ? parseFloat(v) : NaN)
 const em = (v) => (v && /^[\d.]+em$/.test(v) ? parseFloat(v) : NaN)
-const shownEl = (el, width) => {
+const shownEl = (el, width, opts) => {
   for (; el && el !== document.documentElement; el = el.parentElement) {
-    if (cascaded(el, 'display', width) === 'none') return false
+    if (cascaded(el, 'display', width, opts) === 'none') return false
   }
   return true
 }
-const shown = (sel, width) => shownEl(document.querySelector(sel), width)
+const shown = (sel, width, opts) => shownEl(document.querySelector(sel), width, opts)
 // split a track list / shorthand at top-level spaces: "minmax(0, 1fr) auto" -> 2 parts
 const parts = (v) => { const out = []; let depth = 0, cur = ''
   for (const ch of v || '') { if (ch === '(') depth++; if (ch === ')') depth--; if (ch === ' ' && !depth) { if (cur) out.push(cur); cur = '' } else cur += ch }
@@ -348,6 +351,76 @@ describe.each([[390], [760]])('#5071 ambient mode at %s px: each panel in its ow
 
   it('the name is set tighter than on a wide screen, so a typical name fits', () => {
     expect(em(at(W)('#amAgent', 'letter-spacing'))).toBeLessThan(em(at(1440)('#amAgent', 'letter-spacing')))
+  })
+})
+
+// A phone held sideways is 320–375 px tall, against about 400 px of text in the upright
+// rows: the rows below the mood (verb, ribbon) were pushed past the bottom edge and cut off.
+// Sideways, the status panel runs down the left and the mood and verb down the right.
+describe.each([[667, 324], [568, 320], [740, 360], [640, 360], [667, 375]])('#5071 ambient mode on a %s × %s phone held sideways', (W, H) => {
+  const PANELS = ['.am-id', '.am-clock', '.am-stats', '.am-mood', '.am-status', '.am-ribbon']
+  const css = (sel, prop) => cascaded(document.querySelector(sel), prop, W, { height: H })
+  beforeEach(() => document.body.classList.add('ambient-on'))
+  const grid = () => areaCells(css('#ambientHud', 'grid-template-areas') || '')
+  const cols = (p) => new Set(grid().cells[css(p, 'grid-area')].map(([, x]) => x))
+  const rowsOf = (p) => grid().cells[css(p, 'grid-area')].map(([y]) => y)
+
+  it('the HUD is a grid, and every panel is an in-flow grid item in a cell of its own', () => {
+    expect(css('#ambientHud', 'display')).toBe('grid')
+    const { cells } = grid()
+    const used = new Set()
+    for (const p of PANELS) {
+      expect(['absolute', 'fixed']).not.toContain(css(p, 'position'))
+      for (const side of ['top', 'right', 'bottom', 'left']) expect(css(p, side), `${p} ${side}`).toBe('auto')
+      expect(cells[css(p, 'grid-area')], `${p} has no cell`).toBeTruthy()
+      for (const c of cells[css(p, 'grid-area')]) { expect(used.has(String(c)), `${p} shares a cell`).toBe(false); used.add(String(c)) }
+    }
+  })
+
+  it('the status panel has a column to itself; the mood and the verb share the other, mood above verb', () => {
+    for (const p of ['.am-mood', '.am-status']) for (const x of cols(p)) expect(cols('.am-stats').has(x), p).toBe(false)
+    expect([...cols('.am-mood')]).toEqual([...cols('.am-status')])
+    expect(Math.max(...rowsOf('.am-mood'))).toBeLessThan(Math.min(...rowsOf('.am-status')))
+    // the status panel spans the rows the mood and the verb stack in, instead of adding its own
+    expect(Math.min(...rowsOf('.am-stats'))).toBeLessThanOrEqual(Math.min(...rowsOf('.am-mood')))
+    expect(Math.max(...rowsOf('.am-stats'))).toBeGreaterThanOrEqual(Math.max(...rowsOf('.am-status')))
+  })
+
+  it('the name, the panels and the ribbon stack top to bottom; the ribbon is the last row, full width', () => {
+    const { rows } = grid()
+    expect(Math.max(...rowsOf('.am-id'))).toBeLessThan(Math.min(...rowsOf('.am-stats')))
+    expect(Math.max(...rowsOf('.am-clock'))).toBeLessThan(Math.min(...rowsOf('.am-mood')))
+    expect(rowsOf('.am-ribbon').every((y) => y === rows.length - 1)).toBe(true)
+    expect(cols('.am-ribbon').size).toBe(rows[0].length)
+  })
+
+  it('only the gap between the mood and the verb gives way; every other row is as tall as its content', () => {
+    const { rows } = grid()
+    const tracks = parts(css('#ambientHud', 'grid-template-rows'))
+    expect(tracks.length).toBe(rows.length)
+    const room = rows.findIndex((r) => [...cols('.am-mood')].every((x) => r[x] === '.'))
+    expect(room).toBeGreaterThan(Math.max(...rowsOf('.am-mood')))
+    expect(room).toBeLessThan(Math.min(...rowsOf('.am-status')))
+    tracks.forEach((t, i) => expect(t, `row ${i}`).toBe(i === room ? 'minmax(0, 1fr)' : 'auto'))
+  })
+
+  it('the mood keeps a gap under the clock\'s date instead of starting on the next line', () => {
+    expect(em(css('.am-mood', 'margin-top'))).toBeGreaterThan(0)
+  })
+
+  it('the verb sits at the foot of its column, under the mood, aligned with it', () => {
+    expect(css('.am-status', 'align-self')).toBe('end')
+    expect(css('.am-status', 'text-align')).toBe(css('.am-mood', 'text-align'))
+  })
+})
+
+describe('#5071 a phone held upright keeps the one-column rows', () => {
+  beforeEach(() => document.body.classList.add('ambient-on'))
+  it.each([[390, 844], [390, 600], [360, 640], [760, 844]])('%s × %s', (W, H) => {
+    const css = (sel, prop) => cascaded(document.querySelector(sel), prop, W, { height: H })
+    expect(parts(css('#ambientHud', 'grid-template-columns'))).toEqual(['minmax(0, 1fr)', 'auto'])
+    expect(css('#ambientHud', 'grid-template-areas')).toBe(at(390)('#ambientHud', 'grid-template-areas'))
+    expect(css('.am-status', 'text-align')).toBe('center')
   })
 })
 
