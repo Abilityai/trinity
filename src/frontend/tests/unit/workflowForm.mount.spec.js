@@ -538,3 +538,21 @@ describe('a refusal is never a code (ent#1655)', () => {
     expect(w.text()).not.toMatch(/something_new|Something_new|other_new/)
   })
 })
+
+describe('"Cannot be undone" needs an approval directly above (ent#1655)', () => {
+  it('shows the sentence at once when no approval step is directly above, and nothing when one is', async () => {
+    check.mockImplementation(() => new Promise(() => {})) // the check read never answers
+    const w = await mountNew()
+    await add(w, '/draft')
+    await add(w, '/fact-check')
+    await w.get('[data-testid="wf-form-step-irreversible-toggle"]').trigger('click')
+    const rows = () => w.findAll('[data-testid="wf-form-step"]')
+    expect(rows()[1].get('[data-testid="wf-form-step-refusal"]').text()).toBe("Add 'A person approves' above this step.")
+    await add(w, 'approve')
+    await w.findAll('[data-testid="wf-form-step-handle"]')[2].trigger('keydown', { key: 'ArrowUp' })
+    expect(rows()[2].find('[data-testid="wf-form-step-refusal"]').exists()).toBe(false)
+    // A step added after the approved one needs nothing else.
+    await add(w, '/fact-sheet')
+    expect(rows()[3].find('[data-testid="wf-form-step-refusal"]').exists()).toBe(false)
+  })
+})

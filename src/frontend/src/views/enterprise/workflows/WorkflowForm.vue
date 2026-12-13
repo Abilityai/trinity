@@ -32,6 +32,7 @@ import {
   assignKeys,
   fromDefinition,
   fromExample,
+  needsApprovalAbove,
   placeOf,
   plainRefusal,
   placeDeciders,
@@ -213,6 +214,11 @@ const placed = computed(() => {
       ;(out.steps[at] ||= []).push(plain ? { text: plain, title: '' } : refusalWords(r.message))
     }
   }
+  // "Cannot be undone" with no approval directly above: said at once, not after the check read.
+  steps.value.forEach((s, i) => {
+    if (!needsApprovalAbove(steps.value, i) || out.steps[s.uid]?.length) return
+    out.steps[s.uid] = [{ text: plainRefusal({ code: 'irreversible_without_approval' }, s), title: '' }]
+  })
   return out
 })
 

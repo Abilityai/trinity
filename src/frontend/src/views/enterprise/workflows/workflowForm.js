@@ -400,6 +400,12 @@ export function refusalWords(message, opts = {}) {
   return { text: refusalText(raw, opts), title: '' }
 }
 
+/** A step marked "Cannot be undone" with no approval step directly above it. */
+export function needsApprovalAbove(steps, i) {
+  const s = steps[i]
+  return Boolean(s && s.kind === 'playbook' && s.irreversible && !(i > 0 && steps[i - 1].kind === 'approval'))
+}
+
 /**
  * Where a refusal is shown: 'name', 'limits', a step uid, or 'top'. A refusal
  * that names a step on the form is shown beside it, words or not.
