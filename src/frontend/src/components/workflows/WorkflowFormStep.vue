@@ -16,8 +16,9 @@ import BaseToggle from '@/components/base/BaseToggle.vue'
 import WorkflowKindIcon from './WorkflowKindIcon.vue'
 import WorkflowPerson from './WorkflowPerson.vue'
 import WorkflowStepPicker from './WorkflowStepPicker.vue'
+import { shortName } from '@/views/enterprise/workflows/workflowWords'
 import { FIELD_CLASS, FIELD_VALID_CLASS, LABEL_CLASS } from '@/components/base/fieldClasses'
-import { APPROVER_ROLES, approverAgent, fieldName, findPlaybook, resultsOf, roleWords, words } from '@/views/enterprise/workflows/workflowForm'
+import { APPROVER_ROLES, approvalChoices, approverAgent, choiceOf, fieldName, findPlaybook, resultsOf, roleWords, words } from '@/views/enterprise/workflows/workflowForm'
 
 const props = defineProps({
   step: { type: Object, required: true },
@@ -36,10 +37,26 @@ const playbook = computed(() => findPlaybook(props.catalog, s.value.agent, s.val
 const params = computed(() => (Array.isArray(playbook.value?.parameters) ? playbook.value.parameters.filter((p) => p?.name) : []))
 const hint = computed(() => playbook.value?.argument_hint || '')
 const deciderAgent = computed(() => approverAgent(props.steps, props.index))
+// Who decides, from the catalog (null when the catalog does not say).
+const choices = computed(() => approvalChoices(props.catalog))
+const decider = computed(() => choiceOf(choices.value, s.value, deciderAgent.value))
+const noneFilled = computed(() => Boolean(choices.value) && !choices.value.some((c) => c.filled))
+const choiceKey = (c) => `${c.agent}|${c.role}`
+const choiceText = (c) => (c.people.length ? `${c.label} · ${c.people.map(shortName).join(', ')}` : c.label)
+const pickedChoice = computed({
+  get: () => (decider.value ? choiceKey(decider.value) : ''),
+  set: (val) => {
+    const c = (choices.value || []).find((x) => choiceKey(x) === val)
+    if (!c) return
+    s.value.role = c.role
+    s.value.agent = c.agent
+  },
+})
+const NONE_FILLED = 'Nobody can approve a step on any of your agents yet.'
 
 const quiet = computed(() => {
   if (s.value.note) return s.value.note
-  if (s.value.kind === 'approval') return 'The run waits here for a yes or a no.'
+  if (s.value.kind === 'approval') return noneFilled.value ? NONE_FILLED : 'The run waits here for a yes or a no.'
   if (s.value.whenOn && s.value.when?.field) return `Runs only when ${words(s.value.when.field)} is ${s.value.when.equals || '…'}.`
   return s.value.instructions || playbook.value?.description || ''
 })
@@ -165,6 +182,10 @@ const inputClass = [FIELD_CLASS, FIELD_VALID_CLASS]
         <span v-if="step.playbook" class="hidden flex-none font-mono text-[13px] text-gray-700 dark:text-gray-300 sm:inline">/{{ step.playbook }}</span>
         <WorkflowPerson v-if="step.agent" :name="step.agent" class="flex-none text-sm text-gray-900 dark:text-gray-100" />
       </template>
+      <span v-else-if="decider" class="flex min-w-0 flex-none items-center gap-2" data-testid="wf-form-step-decider-closed">
+        <WorkflowPerson v-for="p in decider.people" :key="p" :name="p" class="text-sm text-gray-900 dark:text-gray-100" />
+        <span class="hidden truncate text-[12.5px] text-gray-600 dark:text-gray-400 sm:inline" data-testid="wf-form-step-decider-label">{{ decider.people.length ? decider.label : decider.message || decider.label }}</span>
+      </span>
       <span v-else class="hidden flex-none truncate text-[12.5px] text-gray-600 dark:text-gray-400 sm:inline">{{ roleWords(step.role, deciderAgent) }}</span>
       <button
         type="button"
@@ -188,7 +209,24 @@ const inputClass = [FIELD_CLASS, FIELD_VALID_CLASS]
       </template>
 
       <template v-if="step.kind === 'approval'">
-        <fieldset data-testid="wf-form-step-decider">
+        <fieldset v-if="choices" data-testid="wf-form-step-decider">
+          <legend :class="[LABEL_CLASS, 'mb-1']">Who decides</legend>
+          <p v-if="noneFilled" class="text-[12.5px] text-status-warning-700 dark:text-status-warning-400" data-testid="wf-form-step-no-decider">{{ NONE_FILLED }}</p>
+          <label
+            v-for="c in choices"
+            :key="choiceKey(c)"
+            class="flex items-start gap-2 py-1 text-sm"
+            :class="c.filled ? 'text-gray-800 dark:text-gray-200' : 'text-gray-500 dark:text-gray-400'"
+            data-testid="wf-form-decider-option"
+          >
+            <input v-model="pickedChoice" type="radio" class="mt-1" :value="choiceKey(c)" :name="`wf-decider-${step.uid}`" :disabled="!c.filled" />
+            <span class="min-w-0">
+              <span class="block" data-testid="wf-form-decider-text">{{ choiceText(c) }}</span>
+              <span v-if="!c.filled && c.message" class="block text-[12.5px]">{{ c.message }}</span>
+            </span>
+          </label>
+        </fieldset>
+        <fieldset v-else data-testid="wf-form-step-decider">
           <legend :class="[LABEL_CLASS, 'mb-1']">Who decides</legend>
           <label v-for="r in APPROVER_ROLES" :key="r.role" class="flex items-center gap-2 py-1 text-sm text-gray-800 dark:text-gray-200">
             <input v-model="s.role" type="radio" :value="r.role" :name="`wf-role-${step.uid}`" :data-testid="`wf-form-step-role-${r.role}`" />

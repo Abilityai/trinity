@@ -52,6 +52,69 @@ export function roleWords(role, agent) {
   return `A role on ${agent || 'its agent'}`
 }
 
+/**
+ * Who can decide an approval step, from the catalog read: one choice per
+ * agent and role, each with its label, its people and whether anyone holds it.
+ * Null when the catalog does not carry `approval_roles` (the form then keeps
+ * its two plain choices).
+ */
+export function approvalChoices(catalog) {
+  const agents = catalog?.agents || []
+  if (!agents.some((a) => Array.isArray(a.approval_roles))) return null
+  const out = []
+  for (const a of agents) {
+    for (const r of a.approval_roles || []) {
+      if (!r?.role) continue
+      const people = Array.isArray(r.people) ? r.people : []
+      out.push({
+        agent: a.name,
+        role: r.role,
+        label: r.label || roleWords(r.role, a.name),
+        people,
+        filled: Boolean(r.filled) && people.length > 0,
+        message: r.message || null,
+      })
+    }
+  }
+  return out
+}
+
+/** The choice an approval step stands on, or null. */
+export function choiceOf(choices, step, agent) {
+  return (choices || []).find((c) => c.role === step.role && c.agent === agent) || null
+}
+
+/**
+ * The filled choice a new approval step at `i` starts on: on the agent of the
+ * step below it, else the step above it, else the first filled one of any agent.
+ */
+export function defaultDecider(choices, steps, i) {
+  const filled = (choices || []).filter((c) => c.filled)
+  if (!filled.length) return null
+  const onAgent = (agent) => agent && filled.find((c) => c.agent === agent)
+  const near = (from, by) => {
+    for (let j = from; j >= 0 && j < steps.length; j += by) if (steps[j].kind === 'playbook' && steps[j].agent) return steps[j].agent
+    return null
+  }
+  return onAgent(near(i + 1, 1)) || onAgent(near(i - 1, -1)) || filled[0]
+}
+
+/** Set every approval step that has no decider yet on its default choice. */
+export function placeDeciders(steps, catalog) {
+  const choices = approvalChoices(catalog)
+  if (!choices) return steps
+  steps.forEach((s, i) => {
+    if (s.kind !== 'approval' || s.decided) return
+    const c = defaultDecider(choices, steps, i)
+    s.decided = true
+    if (c) {
+      s.role = c.role
+      s.agent = c.agent
+    }
+  })
+  return steps
+}
+
 /** Look a playbook up in the catalog. */
 export function findPlaybook(catalog, agent, playbook) {
   const a = (catalog?.agents || []).find((x) => x.name === agent)
@@ -251,7 +314,7 @@ export function fromDefinition(def, catalog) {
       base: st,
     }
     if (st.kind === 'approval') {
-      return { ...common, kind: 'approval', role: st.approver?.role || 'approver', agent: st.approver?.agent || st.agent }
+      return { ...common, kind: 'approval', decided: true, role: st.approver?.role || 'approver', agent: st.approver?.agent || st.agent }
     }
     const p = findPlaybook(catalog, st.agent, st.playbook)
     const values = []

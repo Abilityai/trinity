@@ -33,6 +33,7 @@ import {
   fromExample,
   placeOf,
   plainRefusal,
+  placeDeciders,
   playbookStep,
   refusalText,
   stepsComplete,
@@ -124,6 +125,7 @@ const keyToUid = computed(() => Object.fromEntries(Object.entries(assignKeys(ste
 function addStep(choice) {
   const s = choice.kind === 'approval' ? approvalStep() : playbookStep(choice.agent, choice.playbook)
   steps.value.push(s)
+  placeDeciders(steps.value, catalog.value)
   openUid.value = s.uid
 }
 function moveStep(i, by) {
@@ -148,7 +150,7 @@ const toggle = (uid) => (openUid.value = openUid.value === uid ? null : uid)
 const examples = computed(() => (Array.isArray(catalog.value?.examples) ? catalog.value.examples.slice(0, 2) : []))
 const showExamples = computed(() => !isEdit.value && steps.value.length === 0 && examples.value.length > 0)
 function useExample(ex) {
-  steps.value = fromExample(ex, catalog.value)
+  steps.value = placeDeciders(fromExample(ex, catalog.value), catalog.value)
   if (!name.value.trim()) name.value = ex.name || ''
   openUid.value = steps.value.find((s) => s.note)?.uid || null
 }
