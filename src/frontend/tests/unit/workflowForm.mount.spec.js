@@ -265,3 +265,41 @@ describe('change a workflow', () => {
     expect(w.get('[data-testid="wf-form-outcome-version"]').text()).toContain('The change is saved as a new version.')
   })
 })
+
+describe('the list and the Setup tab (ent#1655)', () => {
+  it('the list has a New workflow button; its empty state says Create your first workflow with the button and no "ask an agent"', async () => {
+    const { default: WorkflowsList } = await import('../../src/views/enterprise/workflows/WorkflowsList.vue')
+    setReader({ list: async () => ({ workflows: [] }) })
+    const w = mount(WorkflowsList, { global: { stubs } })
+    await flushPromises()
+    const empty = w.get('[data-testid="workflow-page-empty"]')
+    expect(empty.text()).toContain('Create your first workflow')
+    expect(empty.text()).not.toMatch(/ask|agent/i)
+    await empty.get('[data-testid="workflow-new-empty"]').trigger('click')
+    await w.get('[data-testid="workflow-new"]').trigger('click')
+    expect(push.mock.calls).toEqual([['/enterprise/workflows/new'], ['/enterprise/workflows/new']])
+  })
+
+  it('Setup has an Edit button to the form and shows a step\'s instructions and values only where the read returns them', async () => {
+    const { default: WorkflowSetupTab } = await import('../../src/views/enterprise/workflows/WorkflowSetupTab.vue')
+    const { useWorkflowsStore } = await import('../../src/stores/workflows')
+    const store = useWorkflowsStore()
+    store.setup = { hasLoaded: true, loading: false, error: null, data: {
+      describes_version_no: 2, read_only_text: 'Read-only. To change it, ask an agent.', versions: [], may_do: [],
+      steps: [
+        { key: 'a', name: 'Draft the note', kind: 'ai', agent: 'ruby', skill: 'draft-note' },
+        { key: 'b', name: 'Check the facts', kind: 'ai', agent: 'sage', skill: 'fact-check', instructions: 'Check against the changelog only.',
+          with: { source: { value: 'CHANGELOG.md' }, text: { from: { step: 'a', step_name: 'Draft the note', field: 'the_note' } } } },
+      ],
+    } }
+    const w = mount(WorkflowSetupTab, { props: { slug: 'release-note' }, global: { stubs } })
+    await flushPromises()
+    expect(w.findComponent(RouterLinkStub).props('to')).toBe('/enterprise/workflows/release-note/edit')
+    expect(w.get('[data-testid="workflow-setup-edit"]').text()).toBe('Edit')
+    expect(w.html()).not.toContain('ask an agent')
+    const authored = w.findAll('[data-testid="workflow-setup-authored-step"]')
+    expect(authored).toHaveLength(1)
+    expect(authored[0].get('[data-testid="workflow-setup-instructions"]').text()).toBe('Check against the changelog only.')
+    expect(authored[0].findAll('[data-testid="workflow-setup-value"]').map((v) => v.text())).toEqual(['source: CHANGELOG.md', 'text: Draft the note · the note'])
+  })
+})

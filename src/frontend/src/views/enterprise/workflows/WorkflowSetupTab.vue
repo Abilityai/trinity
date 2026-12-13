@@ -15,6 +15,7 @@ import { computed, ref } from 'vue'
 import { CheckIcon, ChevronRightIcon, ExclamationTriangleIcon } from '@heroicons/vue/20/solid'
 import BaseCard from '@/components/base/BaseCard.vue'
 import BaseBadge from '@/components/base/BaseBadge.vue'
+import BaseButton from '@/components/base/BaseButton.vue'
 import WorkflowFlowDiagram from '@/components/workflows/WorkflowFlowDiagram.vue'
 import WorkflowPerson from '@/components/workflows/WorkflowPerson.vue'
 import WorkflowLegend from '@/components/workflows/WorkflowLegend.vue'
@@ -23,6 +24,8 @@ import { viewState } from '@/utils/loadingState'
 import WorkflowPageState from './WorkflowPageState.vue'
 
 const props = defineProps({ slug: { type: String, required: true } })
+// trinity-enterprise#1655: a workflow is changed in the app, through the form.
+const editTo = computed(() => `/enterprise/workflows/${encodeURIComponent(props.slug)}/edit`)
 const store = useWorkflowsStore()
 
 const d = computed(() => store.setup.data || {})
@@ -30,6 +33,26 @@ const steps = computed(() => (Array.isArray(d.value.steps) ? d.value.steps : [])
 const versions = computed(() => (Array.isArray(d.value.versions) ? d.value.versions : []))
 const mayDo = computed(() => (Array.isArray(d.value.may_do) ? d.value.may_do : []))
 const view = computed(() => viewState({ ...store.setup, count: steps.value.length + versions.value.length }))
+
+// A step's author instructions and fixed values, where the Setup read returns them.
+const valueText = (spec) => {
+  if (spec && typeof spec === 'object') {
+    if ('value' in spec) return String(spec.value)
+    if (spec.from) return `${spec.from.step_name || spec.from.step} · ${String(spec.from.field || '').replace(/_/g, ' ')}`
+    if (spec.text != null) return String(spec.text)
+    return ''
+  }
+  return String(spec ?? '')
+}
+const valuesOf = (st) => {
+  const v = st.values ?? st.with
+  if (Array.isArray(v)) return v.map((x) => ({ name: String(x.label || x.name || '').replace(/_/g, ' '), text: valueText(x.text ?? x.value ?? x) }))
+  if (v && typeof v === 'object') return Object.entries(v).map(([n, spec]) => ({ name: n.replace(/_/g, ' '), text: valueText(spec) }))
+  return []
+}
+const authored = computed(() =>
+  steps.value.map((st) => ({ name: st.name, instructions: st.instructions || '', values: valuesOf(st) })).filter((st) => st.instructions || st.values.length)
+)
 
 const PERIOD = { hour: 'an hour', day: 'a day' }
 const limits = computed(() => {
@@ -80,12 +103,26 @@ const listed = computed(() => (showAll.value ? mayDo.value : notAllowed.value))
 
       <BaseCard>
         <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
-          <h3 class="text-base font-[650] text-gray-900 dark:text-gray-100" :title="d.read_only_text || undefined">
+          <h3 class="text-base font-[650] text-gray-900 dark:text-gray-100">
             {{ d.describes_version_no ? `Version ${d.describes_version_no}: who runs what` : 'Who runs what' }}
           </h3>
-          <WorkflowLegend />
+          <div class="flex items-center gap-3">
+            <WorkflowLegend />
+            <router-link :to="editTo" custom v-slot="{ navigate }">
+              <BaseButton variant="secondary" size="sm" data-testid="workflow-setup-edit" @click="navigate">Edit</BaseButton>
+            </router-link>
+          </div>
         </div>
         <div data-testid="workflow-setup-steps"><WorkflowFlowDiagram :steps="steps" sub="skill" label="Who runs what" /></div>
+        <dl v-if="authored.length" class="mt-4 space-y-3 border-t border-gray-200 pt-4 text-sm dark:border-gray-750" data-testid="workflow-setup-authored">
+          <div v-for="(st, i) in authored" :key="i" data-testid="workflow-setup-authored-step">
+            <dt class="font-[650] text-gray-900 dark:text-gray-100">{{ st.name }}</dt>
+            <dd v-if="st.instructions" class="mt-0.5 whitespace-pre-line text-gray-700 dark:text-gray-300" data-testid="workflow-setup-instructions">{{ st.instructions }}</dd>
+            <dd v-for="(v, j) in st.values" :key="j" class="mt-0.5 text-[12.5px] text-gray-600 dark:text-gray-400" data-testid="workflow-setup-value">
+              <span class="text-gray-800 dark:text-gray-200">{{ v.name }}</span>: {{ v.text }}
+            </dd>
+          </div>
+        </dl>
       </BaseCard>
 
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
