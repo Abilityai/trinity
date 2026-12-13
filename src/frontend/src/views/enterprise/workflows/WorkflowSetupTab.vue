@@ -44,8 +44,9 @@ const valueText = (spec) => {
   }
   return String(spec ?? '')
 }
+// The Setup read returns `fixed_values` ({name: value}); `values` / `with` are older shapes.
 const valuesOf = (st) => {
-  const v = st.values ?? st.with
+  const v = st.fixed_values ?? st.values ?? st.with
   if (Array.isArray(v)) return v.map((x) => ({ name: String(x.label || x.name || '').replace(/_/g, ' '), text: valueText(x.text ?? x.value ?? x) }))
   if (v && typeof v === 'object') return Object.entries(v).map(([n, spec]) => ({ name: n.replace(/_/g, ' '), text: valueText(spec) }))
   return []

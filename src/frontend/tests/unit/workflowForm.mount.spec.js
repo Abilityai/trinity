@@ -388,4 +388,28 @@ describe('the list and the Setup tab (ent#1655)', () => {
     expect(authored[0].get('[data-testid="workflow-setup-instructions"]').text()).toBe('Check against the changelog only.')
     expect(authored[0].findAll('[data-testid="workflow-setup-value"]').map((v) => v.text())).toEqual(['source: CHANGELOG.md', 'text: Draft the note · the note'])
   })
+
+  it("Setup reads each step's fixed_values from the Setup read and shows each as name: value under its instructions", async () => {
+    const { default: WorkflowSetupTab } = await import('../../src/views/enterprise/workflows/WorkflowSetupTab.vue')
+    const { useWorkflowsStore } = await import('../../src/stores/workflows')
+    const store = useWorkflowsStore()
+    // The read's shape: instructions (text or null) and fixed_values ({name: value}, {} when none).
+    store.setup = { hasLoaded: true, loading: false, error: null, data: {
+      describes_version_no: 3, read_only_text: '', versions: [], may_do: [],
+      steps: [
+        { key: 'a', name: 'Draft the note', kind: 'ai', agent: 'ruby', skill: 'draft-note', instructions: null, fixed_values: {} },
+        { key: 'b', name: 'Check the facts', kind: 'ai', agent: 'sage', skill: 'fact-check', instructions: 'Check against the changelog only.',
+          fixed_values: { source: 'CHANGELOG.md', max_words: 200 } },
+        { key: 'c', name: 'Count', kind: 'ai', agent: 'piper', skill: 'facts-count', instructions: null, fixed_values: { strict: true } },
+      ],
+    } }
+    const w = mount(WorkflowSetupTab, { props: { slug: 'release-note' }, global: { stubs } })
+    await flushPromises()
+    const authored = w.findAll('[data-testid="workflow-setup-authored-step"]')
+    expect(authored).toHaveLength(2)
+    expect(authored[0].findAll('dd').map((d) => d.attributes('data-testid'))).toEqual(['workflow-setup-instructions', 'workflow-setup-value', 'workflow-setup-value'])
+    expect(authored[0].findAll('[data-testid="workflow-setup-value"]').map((v) => v.text())).toEqual(['source: CHANGELOG.md', 'max words: 200'])
+    expect(authored[1].get('dt').text()).toBe('Count')
+    expect(authored[1].findAll('[data-testid="workflow-setup-value"]').map((v) => v.text())).toEqual(['strict: true'])
+  })
 })
