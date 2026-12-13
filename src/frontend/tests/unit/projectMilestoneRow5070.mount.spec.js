@@ -537,8 +537,9 @@ describe('#5070 — attention badge and Mark reached never share the name\'s lin
       expect(rem(btn['row-gap'])).toBe(0.25)
       const s = styleOf(needsWrap('ms_g'), ctx)
       expect(s['flex-basis']).toBe('100%')
+      // with room, it starts on the name's line: the badge column and the gap
       const badgeCol = rem(styleOf(q('project-milestone-state-ms_g').parentElement, ctx).width)
-      expect(rem(s['padding-left'])).toBe(badgeCol + rem(btn['column-gap']))
+      expect(s['grid-template-columns']).toBe(`minmax(0,${badgeCol + rem(btn['column-gap'])}rem) auto`)
     }
   })
 
@@ -561,7 +562,8 @@ describe('#5070 — attention badge and Mark reached never share the name\'s lin
   it('from 58rem both sit on the row\'s line, at their own width', () => {
     const n = styleOf(needsWrap('ms_g'), DESKTOP)
     expect(n['flex-shrink']).toBe('0')
-    expect(rem(n['padding-left'])).toBe(0)
+    // no indent track: the badge is the wrapper's only content
+    expect(n.display).toBe('block')
     const r = styleOf(reachWrap('ms_g'), DESKTOP)
     expect(r['flex-shrink']).toBe('0')
     expect(r.order).toBe('0')
@@ -675,6 +677,22 @@ describe('#5070 — the number is never cut', () => {
       expect(styleOf(value, ctx)['white-space']).toBe('nowrap')
       expect(rem(styleOf(unit, ctx).width)).toBe(0)
       expect(styleOf(unit, ctx)['flex-basis']).toBe('0px')
+    }
+  })
+})
+
+describe('#5070 — nothing in the row is wider than a 320px window', () => {
+  const NARROW = { viewport: 320, list: 271 }
+  it('below 58rem the attention badge\'s indent gives way before the badge does', () => {
+    for (const ctx of [NARROW, PHONE, TABLET]) {
+      const s = styleOf(needsWrap('ms_g'), ctx)
+      expect(s.display).toBe('grid')
+      // the indent is a track that can shrink to nothing; the badge keeps its own width
+      expect(s['grid-template-columns']).toMatch(/^minmax\(0,[\d.]+rem\) auto$/)
+      // flex-start in a grid is start: tracks keep their size instead of stretching
+      expect(s['justify-content']).toBe('flex-start')
+      expect(s['padding-left']).toBeUndefined()
+      expect(styleOf(q('project-milestone-needs-you-ms_g'), ctx)['grid-column-start']).toBe('2')
     }
   })
 })

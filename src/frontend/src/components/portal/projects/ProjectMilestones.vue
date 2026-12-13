@@ -126,9 +126,13 @@
             </span>
           </span>
           <span class="hidden w-28 flex-none text-right text-xs tabular-nums text-gray-600 dark:text-gray-300 sm:block" :data-testid="`project-milestone-tasks-${row.m.id}`">{{ row.tasks || 'No tasks yet' }}</span>
-          <!-- Below 58rem: a line of its own, under the name. -->
-          <span v-if="row.needsYou" class="basis-full pl-[6.75rem] [@container_milestone-list_(min-width:58rem)]:flex-none [@container_milestone-list_(min-width:58rem)]:pl-0">
-            <BaseBadge size="sm" variant="warning" :data-testid="`project-milestone-needs-you-${row.m.id}`">{{ row.needsYou }}</BaseBadge>
+          <!--
+            Below 58rem: a line of its own, under the name. The indent is a
+            track that gives way before the badge does, so in a list too narrow
+            for both the badge starts further left instead of running past it.
+          -->
+          <span v-if="row.needsYou" class="grid basis-full grid-cols-[minmax(0,6.75rem)_auto] justify-start [@container_milestone-list_(min-width:58rem)]:block [@container_milestone-list_(min-width:58rem)]:flex-none">
+            <BaseBadge size="sm" variant="warning" class="col-start-2" :data-testid="`project-milestone-needs-you-${row.m.id}`">{{ row.needsYou }}</BaseBadge>
           </span>
         </button>
         <!-- Below 58rem: a line of its own, under the name, after Edit's line. -->
