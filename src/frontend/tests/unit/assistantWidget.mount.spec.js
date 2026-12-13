@@ -773,7 +773,8 @@ describe('assistant panel', () => {
     const first = sent(TURN)[0].body
     expect(first).toMatchObject({ message: 'how are my agents?', counted: true, conversation_id: null,
       context: { page: 'Dashboard', fleet: [{ name: 'issue-digest', status: 'running' }] } })
-    expect(sent(`${TURN}/continue`)[0].body).toEqual({ conversation_id: 'c1' })
+    // ent#1615: each continue is a step of its own, named so a lost answer is asked for again, never re-run.
+    expect(sent(`${TURN}/continue`)[0].body).toEqual({ conversation_id: 'c1', turn_id: expect.stringMatching(/^[A-Za-z0-9_-]{8,64}$/) })
     expect(wrapper.findAll('.bubble').map((b) => b.text())).toEqual(['how are my agents?', 'You have one agent, and it is running.'])
     expect(wrapper.get('[data-testid="assistant-plan"]').text()).toBe('Free · 24 messages left today')
   })
@@ -818,6 +819,74 @@ describe('assistant panel', () => {
     expect(limit).toContain("You've used today's 25 free messages.")
     expect(limit).toContain('in about 5 hours')
     expect(limit).not.toContain('trial has ended')
+  })
+
+  // trinity-enterprise#1645: the day's included usage can run out before the messages do.
+  describe('when the included usage runs out before the messages', () => {
+    const NOTICE = "You've used today's included assistant usage. It is counted by the work the assistant does, not by how many messages you send."
+    const inHours = (h) => new Date(Date.now() + h * 3600000).toISOString()
+    const spent = (more = {}) => ({ ...ALLOWANCE, messages_left: 21, reached: 'spend', usage: 'used', notice: NOTICE, resets_at: inHours(5), ...more })
+
+    it('the limit says what the instance said, never a count of messages used', async () => {
+      turns = [{ status: 'limit', conversation_id: 'c1', text: NOTICE, cards: [], allowance: spent() }]
+      await openPanel()
+      await say('build me a team')
+      const limit = wrapper.get('[data-testid="assistant-limit"]').text()
+      expect(limit).toContain(NOTICE)
+      expect(limit).not.toContain('free messages')
+      expect(limit).toContain('in about 5 hours')
+      expect(wrapper.find('[data-testid="assistant-upgrade"]').exists()).toBe(true)
+    })
+
+    it('the header keeps the true message count and says the usage is used up', async () => {
+      turns = [{ status: 'limit', conversation_id: 'c1', text: NOTICE, cards: [], allowance: spent() }]
+      await openPanel()
+      await say('build me a team')
+      expect(wrapper.get('[data-testid="assistant-plan"]').text()).toBe("Free · 21 messages left · today's included usage used · more in about 5 hours")
+    })
+
+    it('the header says the usage is close to used before the limit is reached', async () => {
+      turns = [final('It is running.', [], { ...ALLOWANCE, usage: 'low', notice: '', resets_at: inHours(5) })]
+      await openPanel()
+      await say('is it running?')
+      expect(wrapper.get('[data-testid="assistant-plan"]').text()).toBe("Free · 24 messages left · most of today's included usage used · more in about 5 hours")
+      expect(wrapper.find('[data-testid="assistant-limit"]').exists()).toBe(false)
+    })
+
+    it('a header with usage ok reads as before', async () => {
+      turns = [final('It is running.', [], { ...ALLOWANCE, usage: 'ok', notice: '' })]
+      await openPanel()
+      await say('is it running?')
+      expect(wrapper.get('[data-testid="assistant-plan"]').text()).toBe('Free · 24 messages left today')
+    })
+
+    it('a reloaded page shows the limit, its words and the subscribe button from the status read', async () => {
+      status = { ...status, allowance: spent() }
+      const { useAssistantStore } = await import('@/stores/assistant')
+      await useAssistantStore().loadStatus()
+      await openPanel()
+      const limit = wrapper.get('[data-testid="assistant-limit"]').text()
+      expect(limit).toContain(NOTICE)
+      expect(limit).toContain('in about 5 hours')
+      expect(wrapper.find('[data-testid="assistant-upgrade"]').exists()).toBe(true)
+      expect(wrapper.get('[data-testid="assistant-plan"]').text()).toContain('21 messages left')
+    })
+
+    it('a status read with no limit reached shows no limit', async () => {
+      status = { ...status, allowance: { ...ALLOWANCE, usage: 'low', notice: '' } }
+      const { useAssistantStore } = await import('@/stores/assistant')
+      await useAssistantStore().loadStatus()
+      await openPanel()
+      expect(wrapper.find('[data-testid="assistant-limit"]').exists()).toBe(false)
+    })
+
+    it("an older instance with no words of its own keeps the panel's words", async () => {
+      status = { ...status, allowance: { ...ALLOWANCE, messages_left: 0, reached: 'messages', resets_at: inHours(5) } }
+      const { useAssistantStore } = await import('@/stores/assistant')
+      await useAssistantStore().loadStatus()
+      await openPanel()
+      expect(wrapper.get('[data-testid="assistant-limit"]').text()).toContain("You've used today's 25 free messages.")
+    })
   })
 
   it('carries the conversation on in the next message', async () => {

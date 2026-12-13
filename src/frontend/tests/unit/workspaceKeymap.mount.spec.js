@@ -77,6 +77,7 @@ const THREADS = [
 let store
 let cycleChat
 let focusComposer
+let endVoiceCall
 
 // The conversation, stubbed but HONEST about its exposed surface: the shell
 // reaches `cycleChat` and `focusComposer` through `conversationRef`, and the
@@ -85,7 +86,7 @@ const ConversationStub = defineComponent({
   name: 'PortalConversation',
   props: ['agent', 'sessionId', 'newChat', 'threads', 'focusOnMount', 'prefill', 'draftKey'],
   setup(_, { expose }) {
-    expose({ cycleChat, focusComposer, startVoiceCall: vi.fn(), endVoiceCall: vi.fn() })
+    expose({ cycleChat, focusComposer, startVoiceCall: vi.fn(), endVoiceCall })
     return () => h('div')
   },
 })
@@ -186,6 +187,7 @@ beforeEach(() => {
   setActivePinia(createPinia())
   cycleChat = vi.fn()
   focusComposer = vi.fn()
+  endVoiceCall = vi.fn()
 })
 afterEach(() => {
   for (const w of mounted) w.unmount()
@@ -433,6 +435,44 @@ describe('ent#621 — the suppression ladder', () => {
     expect(w.vm.voiceCall.active).toBe(false)
     expect(showing(w).newChat).toBe(true)        // the parked ⌘J fired
     expect(showing(w).agent).toBe('scout')
+  })
+
+  it('confirming the leave ends the call without sending the words still collected (#5089)', async () => {
+    // The person is going somewhere else. Words the call was still holding were for
+    // the chat being left: the confirm ends the call the way the other leave paths
+    // do, with `flush: false`, so nothing is sent after they have gone.
+    const { w } = await boot('/workspace/c/s-main')
+    w.vm.voiceCall = { active: true, agentName: 'scout', voiceSessionId: 'v1' }
+    await w.vm.$nextTick()
+    endVoiceCall.mockClear()
+    await press(w, { key: 'j', meta: true })
+    expect(w.vm.leaveCall.open).toBe(true)
+    await w.vm.onLeaveCallConfirm()
+    await flushPromises()
+    expect(endVoiceCall).toHaveBeenCalledTimes(1)
+    expect(endVoiceCall).toHaveBeenCalledWith({ flush: false })
+  })
+
+  it('the leave dialog words itself for the kind of call it is ending (#5089)', async () => {
+    const { w } = await boot('/workspace/c/s-main')
+    w.vm.onVoiceCall({ active: true, agentName: 'scout', voiceSessionId: null, direct: true })
+    await w.vm.$nextTick()
+    expect(w.vm.leaveCallText.message).toContain('words not sent yet are dropped')
+    w.vm.onVoiceCall({ active: true, agentName: 'scout', voiceSessionId: 'v1', direct: false })
+    await w.vm.$nextTick()
+    expect(w.vm.leaveCallText.message).toContain('What was said stays in the chat.')
+  })
+
+  it('staying on the call ends nothing (#5089)', async () => {
+    const { w } = await boot('/workspace/c/s-main')
+    w.vm.voiceCall = { active: true, agentName: 'scout', voiceSessionId: 'v1' }
+    await w.vm.$nextTick()
+    endVoiceCall.mockClear()
+    await press(w, { key: 'j', meta: true })
+    w.vm.onLeaveCallCancel()
+    await flushPromises()
+    expect(endVoiceCall).not.toHaveBeenCalled()
+    expect(w.vm.voiceCall.active).toBe(true)
   })
 
   it('⌘J during a call does nothing when the person stays (merge-train 2026-10-06)', async () => {
