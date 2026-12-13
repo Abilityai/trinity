@@ -84,12 +84,18 @@ export function choiceOf(choices, step, agent) {
   return (choices || []).find((c) => c.role === step.role && c.agent === agent) || null
 }
 
+/** The agents this workflow's playbook steps use, in step order. */
+export const workflowAgents = (steps) => [...new Set(steps.filter((s) => s.kind === 'playbook' && s.agent).map((s) => s.agent))]
+
 /**
- * The filled choice a new approval step at `i` starts on: on the agent of the
- * step below it, else the step above it, else the first filled one of any agent.
+ * The filled choice an approval step at `i` starts on, among the agents this
+ * workflow's steps use (the server refuses any other): on the agent of the step
+ * below it, else the step above it, else the first filled one of those agents.
+ * Null when none of them has anyone to decide.
  */
 export function defaultDecider(choices, steps, i) {
-  const filled = (choices || []).filter((c) => c.filled)
+  const used = new Set(workflowAgents(steps))
+  const filled = (choices || []).filter((c) => c.filled && used.has(c.agent))
   if (!filled.length) return null
   const onAgent = (agent) => agent && filled.find((c) => c.agent === agent)
   const near = (from, by) => {
@@ -99,20 +105,33 @@ export function defaultDecider(choices, steps, i) {
   return onAgent(near(i + 1, 1)) || onAgent(near(i - 1, -1)) || filled[0]
 }
 
-/** Set every approval step that has no decider yet on its default choice. */
+/**
+ * Set every approval step that has no decider on its default choice; with no
+ * default it stays without one (`undecided`) until a step brings one in.
+ */
 export function placeDeciders(steps, catalog) {
   const choices = approvalChoices(catalog)
   if (!choices) return steps
   steps.forEach((s, i) => {
-    if (s.kind !== 'approval' || s.decided) return
+    if (s.kind !== 'approval' || s.agent) return
     const c = defaultDecider(choices, steps, i)
-    s.decided = true
-    if (c) {
-      s.role = c.role
-      s.agent = c.agent
-    }
+    s.role = c ? c.role : null
+    s.agent = c ? c.agent : null
+    s.undecided = !c
   })
   return steps
+}
+
+const orList = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} or ${xs.at(-1)}`)
+export const ADD_RELEASED = 'Add the step this approval releases, then pick who decides.'
+
+/** Why an approval step has no decider yet, in one quiet sentence; null when it has one. */
+export function deciderGap(steps, i) {
+  const s = steps[i]
+  if (!s || s.kind !== 'approval' || !s.undecided) return null
+  if (!steps.slice(i + 1).some((o) => o.kind === 'playbook' && o.agent)) return ADD_RELEASED
+  const agents = workflowAgents(steps)
+  return `Nobody can decide for ${orList(agents)} yet. Give a person the primary or approver seat on ${agents.length > 1 ? 'one of them' : 'it'}.`
 }
 
 /** Look a playbook up in the catalog. */
@@ -200,9 +219,9 @@ function scalarOf(v) {
   return v.text
 }
 
-/** True when every step names what it runs (an example's unresolved step does not). */
+/** True when every step names what it runs (an example's unresolved step, or an approval with no decider, does not). */
 export function stepsComplete(steps) {
-  return steps.every((s) => (s.kind === 'approval' ? Boolean(s.agent || firstAgent(steps)) : Boolean(s.agent && s.playbook)))
+  return steps.every((s) => (s.kind === 'approval' ? !s.undecided && Boolean(s.agent || firstAgent(steps)) : Boolean(s.agent && s.playbook)))
 }
 
 const firstAgent = (steps) => steps.find((s) => s.kind === 'playbook' && s.agent)?.agent || null
@@ -314,7 +333,7 @@ export function fromDefinition(def, catalog) {
       base: st,
     }
     if (st.kind === 'approval') {
-      return { ...common, kind: 'approval', decided: true, role: st.approver?.role || 'approver', agent: st.approver?.agent || st.agent }
+      return { ...common, kind: 'approval', role: st.approver?.role || 'approver', agent: st.approver?.agent || st.agent }
     }
     const p = findPlaybook(catalog, st.agent, st.playbook)
     const values = []

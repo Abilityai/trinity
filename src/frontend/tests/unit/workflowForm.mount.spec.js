@@ -543,12 +543,12 @@ describe('who decides on an approval step (ent#1655)', () => {
     expect(check.mock.calls.at(-1)[0].stations[1].approver).toEqual({ role: 'primary', agent: 'piper' })
   })
 
-  it('when nobody is filled anywhere it says so in one sentence', async () => {
+  it('when nobody is filled anywhere it has no decider and says to add the step it releases', async () => {
     setReader({ catalog: async () => withRoles({ piper: [role('primary', 'piper', [])], ruby: [role('approver', 'ruby', [])] }), check })
     const w = await mountNew()
     await add(w, '/draft')
     await add(w, 'approve')
-    expect(w.get('[data-testid="wf-form-step-no-decider"]').text()).toBe('Nobody can approve a step on any of your agents yet.')
+    expect(w.get('[data-testid="wf-form-step-no-decider"]').text()).toBe('Add the step this approval releases, then pick who decides.')
   })
 
   it('without approval_roles on the catalog it keeps the two plain choices', async () => {
@@ -557,6 +557,71 @@ describe('who decides on an approval step (ent#1655)', () => {
     await add(w, 'approve')
     expect(w.find('[data-testid="wf-form-decider-option"]').exists()).toBe(false)
     expect(w.find('[data-testid="wf-form-step-role-approver"]').exists()).toBe(true)
+  })
+})
+
+// The recorded walk: draft on ruby, fact-check on sage, then "A person approves" —
+// nobody decides for ruby or sage, and only piper (not in the workflow) is filled.
+const NO_SEAT = { piper: [role('primary', 'piper', ['admin'])], ruby: [role('primary', 'ruby', []), role('approver', 'ruby', [])], sage: [role('primary', 'sage', []), role('approver', 'sage', [])] }
+const ADD_RELEASED = 'Add the step this approval releases, then pick who decides.'
+const NOBODY_RS = 'Nobody can decide for ruby or sage yet. Give a person the primary or approver seat on one of them.'
+const sentStations = () => check.mock.calls.flatMap((c) => c[0].stations)
+
+describe('an approval step with nobody to decide yet (ent#1655)', () => {
+  it('has no decider, says to add the step it releases in a quiet sentence, is not checked, and Create says why', async () => {
+    setReader({ catalog: async () => withRoles(NO_SEAT), check })
+    const w = await mountNew()
+    await w.get('[data-testid="wf-form-name"]').setValue('Gate')
+    await add(w, '/draft')
+    await add(w, '/fact-check')
+    await settle()
+    check.mockClear()
+    await add(w, 'approve')
+    await settle()
+    const row = w.findAll('[data-testid="wf-form-step"]')[2]
+    const quiet = row.get('[data-testid="wf-form-step-no-decider"]')
+    expect(quiet.text()).toBe(ADD_RELEASED)
+    expect(quiet.classes().join(' ')).not.toMatch(/danger|warning/)
+    expect(quiet.attributes('role')).toBeUndefined()
+    expect(row.find('[data-testid="wf-form-step-refusal"]').exists()).toBe(false)
+    expect(row.findAll('input[type="radio"]').some((r) => r.element.checked)).toBe(false)
+    expect(w.text()).not.toContain('piper')
+    // The check read is not asked to judge it; Create stays disabled with the sentence as the reason.
+    expect(sentStations().some((st) => st.kind === 'approval')).toBe(false)
+    expect(w.get('[data-testid="wf-form-save"]').attributes('disabled')).toBeDefined()
+    expect(w.get('[data-testid="wf-form-save-reason"]').text()).toBe(ADD_RELEASED)
+    // Closed, the same sentence is its quiet line.
+    await row.get('[data-testid="wf-form-step-toggle"]').trigger('click')
+    expect(w.findAll('[data-testid="wf-form-step-quiet"]')[2].text()).toBe(ADD_RELEASED)
+  })
+
+  it("with a step below it, names the workflow's agents nobody decides for", async () => {
+    setReader({ catalog: async () => withRoles(NO_SEAT), check })
+    const w = await mountNew()
+    await w.get('[data-testid="wf-form-name"]').setValue('Gate')
+    await add(w, '/draft')
+    await add(w, 'approve')
+    await add(w, '/fact-check')
+    await settle()
+    await w.findAll('[data-testid="wf-form-step-toggle"]')[1].trigger('click')
+    const row = w.findAll('[data-testid="wf-form-step"]')[1]
+    expect(row.get('[data-testid="wf-form-step-no-decider"]').text()).toBe(NOBODY_RS)
+    expect(w.get('[data-testid="wf-form-save-reason"]').text()).toBe(NOBODY_RS)
+    expect(w.get('[data-testid="wf-form-save"]').attributes('disabled')).toBeDefined()
+    expect(sentStations().some((st) => st.kind === 'approval')).toBe(false)
+  })
+
+  it('with a filled choice on a workflow agent it starts on it and there is no reason under Create', async () => {
+    setReader({ catalog: async () => withRoles(ROLES), check })
+    const w = await mountNew()
+    await w.get('[data-testid="wf-form-name"]').setValue('Gate')
+    await add(w, '/fact-check')
+    await add(w, '/draft')
+    await add(w, 'approve')
+    await settle()
+    expect(w.find('[data-testid="wf-form-step-no-decider"]').exists()).toBe(false)
+    expect(w.find('[data-testid="wf-form-save-reason"]').exists()).toBe(false)
+    expect(check.mock.calls.at(-1)[0].stations[2].approver).toEqual({ role: 'approver', agent: 'ruby' })
   })
 })
 
