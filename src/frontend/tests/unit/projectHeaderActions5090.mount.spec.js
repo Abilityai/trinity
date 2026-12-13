@@ -492,6 +492,23 @@ describe('#5090 — focus stays on the control when the project changes under it
     expect(document.activeElement.dataset.testid).toBe('project-restore')
   })
 
+  it('Restore becoming Archive on a wide row keeps focus on the same button while Mode, Edit and Add milestones come back', async () => {
+    geo.row = 900
+    const p = reactive(project({ archived_at: '2026-11-01T00:00:00Z' }))
+    await page(p)
+    expect(trigger()).toBeNull()
+    const btn = row().querySelector('[data-testid="project-restore"]')
+    btn.focus()
+    p.archived_at = null
+    await flushPromises()
+    await nextTick()
+    expect(inRow()).toContain('Add milestones')
+    expect(trigger()).toBeNull()
+    expect(document.activeElement).toBe(btn)
+    expect(btn.isConnected).toBe(true)
+    expect(document.activeElement.dataset.testid).toBe('project-archive')
+  })
+
   it('Start project becoming Stop project keeps focus on the same button', async () => {
     geo.row = 960
     const p = reactive(project({ milestones: [MILESTONE] }))
@@ -673,6 +690,32 @@ describe('#5090 — ProjectHeaderActions on its own', () => {
       add.mockRestore()
       remove.mockRestore()
     }
+  })
+
+  it('actions added while a row button is focused: that button stays drawn in place and keeps focus', async () => {
+    geo.row = 900
+    const w = bare([act('a', 'Mark done'), act('c', 'Archive')])
+    await flushPromises()
+    const btn = row().querySelector('[data-testid="a-c"]')
+    btn.focus()
+    await w.setProps({ actions: [act('a', 'Mark done'), act('n1', 'Edit'), act('n2', 'Add milestones'), act('c', 'Archive')] })
+    await flushPromises()
+    expect(btn.isConnected).toBe(true)
+    expect(document.activeElement).toBe(btn)
+  })
+
+  it('an action added ahead of a focused row button, in a row with a menu: the button still fits, so it stays drawn and keeps focus', async () => {
+    geo.row = 330
+    const w = bare([act('a', 'Mark done'), act('b', 'Edit'), act('c', 'Members & access'), act('d', 'Archive')])
+    await flushPromises()
+    expect(trigger().textContent.trim()).toBe('2 more')
+    const btn = row().querySelector(':scope > [data-testid="a-b"]')
+    btn.focus()
+    await w.setProps({ actions: [act('n', 'Go'), act('a', 'Mark done'), act('b', 'Edit'), act('c', 'Members & access'), act('d', 'Archive')] })
+    await flushPromises()
+    expect(trigger().textContent.trim()).toBe('2 more')
+    expect(btn.isConnected).toBe(true)
+    expect(document.activeElement).toBe(btn)
   })
 
   it('re-fits when a pinned action starts its spinner and its label grows', async () => {

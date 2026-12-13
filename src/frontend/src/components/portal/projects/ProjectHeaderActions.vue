@@ -157,10 +157,17 @@ const menuEl = ref(null)
 const mirrorEl = ref(null)
 const measureMoreEl = ref(null)
 const open = ref(false)
-// All inline before the first measure; the first measure runs before the
-// first paint (mounted is synchronous), and the row's fixed height means even
-// a late re-measure changes what is in the row, never where the name is.
-const inlineCount = ref(Number.POSITIVE_INFINITY)
+// The ids the last measure put in the menu. Empty (all inline) before the
+// first measure; the first measure runs before the first paint (mounted is
+// synchronous), and the row's fixed height means even a late re-measure
+// changes what is in the row, never where the name is.
+// Kept by id, not as a count of how many fit: when the set changes, the
+// render before the re-measure keeps every action where it was and draws a
+// new one in the row. A count measured for the old set would cut the new
+// one at the wrong place, and the action holding focus could be dropped
+// from the row for that one render (Restore becoming Archive brings back
+// Mode, Edit and Add milestones ahead of it), sending focus to the page.
+const measuredHidden = ref(new Set())
 // Last width a slot control was drawn at in the row, by id.
 const slotWidths = new Map()
 
@@ -168,7 +175,7 @@ const movable = computed(() => props.actions.filter((a) => !a.pinned))
 // The order the row is packed in: `keep` first, then the rest in row order.
 const packOrder = computed(() => [...movable.value.filter((a) => a.keep), ...movable.value.filter((a) => !a.keep)])
 const movableButtons = computed(() => movable.value.filter((a) => !a.slot))
-const hiddenIds = computed(() => new Set(packOrder.value.slice(inlineCount.value).map((a) => a.id)))
+const hiddenIds = computed(() => new Set(packOrder.value.filter((a) => measuredHidden.value.has(a.id)).map((a) => a.id)))
 // Both lists keep the row's order.
 const shownActions = computed(() => props.actions.filter((a) => !hiddenIds.value.has(a.id)))
 const hiddenActions = computed(() => props.actions.filter((a) => hiddenIds.value.has(a.id)))
@@ -187,12 +194,12 @@ function measure() {
   if (!row || !mirrorEl.value) return
   // Not laid out yet (or hidden): draw everything, the first-paint answer.
   if (!(row.clientWidth > 0)) {
-    inlineCount.value = Number.POSITIVE_INFINITY
+    measuredHidden.value = new Set()
     return
   }
   for (const el of row.querySelectorAll(':scope > [data-action-slot]')) slotWidths.set(el.dataset.actionSlot, widthOf(el))
   if (!wide()) {
-    inlineCount.value = Number.POSITIVE_INFINITY
+    measuredHidden.value = new Set()
     closeMenu()
     return
   }
@@ -207,11 +214,11 @@ function measure() {
   // A slot control that arrived while the row was full has never been drawn,
   // so its width is unknown: draw everything once, then measure again.
   if (itemWidths.some((w) => w === undefined)) {
-    inlineCount.value = Number.POSITIVE_INFINITY
+    measuredHidden.value = new Set()
     nextTick(measure)
     return
   }
-  inlineCount.value = computeInlineCount({
+  const inline = computeInlineCount({
     containerWidth: row.clientWidth - pinned,
     itemWidths,
     moreWidth: widthOf(measureMoreEl.value?.$el),
@@ -222,6 +229,7 @@ function measure() {
     // 0.5px over, drawn 1px into the padding). Hiding one more is the safe side.
     epsilon: 0,
   })
+  measuredHidden.value = new Set(packOrder.value.slice(inline).map((a) => a.id))
   if (!hiddenActions.value.length) closeMenu()
 }
 
