@@ -266,6 +266,15 @@ describe('#5071 the "ambient" control', () => {
     expect(at(1440)('#ambientBtn', 'position')).toBe(null)
   })
 
+  it('on a touch phone the button reads "ambient" alone: the "M" names a key the phone has no keyboard for', () => {
+    for (const w of [390, 760]) expect(shown('#ambientBtn .k', w, { pointer: 'coarse' }), `${w} px, touch`).toBe(false)
+    // a narrow window with a mouse has the keyboard, and a touch screen wide enough for the
+    // legend shows every row's key alike
+    expect(shown('#ambientBtn .k', 390)).toBe(true)
+    expect(shown('#ambientBtn .k', 1024, { pointer: 'coarse' })).toBe(true)
+    expect(shown('#ambientBtn .k', 1440)).toBe(true)
+  })
+
   it('goes away with every other control while ambient mode is on', () => {
     document.body.classList.add('ambient-on')
     expect(shown('#ambientBtn', 390)).toBe(false)
@@ -421,6 +430,23 @@ describe('#5071 a phone held upright keeps the one-column rows', () => {
     expect(parts(css('#ambientHud', 'grid-template-columns'))).toEqual(['minmax(0, 1fr)', 'auto'])
     expect(css('#ambientHud', 'grid-template-areas')).toBe(at(390)('#ambientHud', 'grid-template-areas'))
     expect(css('.am-status', 'text-align')).toBe('center')
+  })
+})
+
+// A length the cascade gives in px / vh / min() / calc(), at a window `H` px tall.
+const lengthAt = (v, H) => Function(`return ${v.replace(/min\(/g, 'Math.min(').replace(/calc\(/g, '(')
+  .replace(/([\d.]+)vh/g, (_, n) => String((+n * H) / 100)).replace(/([\d.]+)px/g, '$1')}`)()
+
+describe('#5071 on a phone a tall note\'s panel stops above the ambient button', () => {
+  // the panel's top edge is floored at 224 px (#2539); the button is 44 px tall, 16 px off the bottom
+  it.each([[390, 600], [360, 640], [667, 375], [390, 844]])('%s × %s', (W, H) => {
+    const css = at(W)
+    const bottom = 224 + lengthAt(css('#inspector', 'max-height'), H)
+    const buttonTop = H - px(css('#controls', 'bottom')) - px(css('#ambientBtn', 'min-height'))
+    expect(bottom).toBeLessThanOrEqual(buttonTop - 8)
+  })
+  it('a wide screen keeps the panel\'s own cap', () => {
+    expect(at(1440)('#inspector', 'max-height')).toBe('min(82vh, calc(100vh - 224px - 26px))')
   })
 })
 

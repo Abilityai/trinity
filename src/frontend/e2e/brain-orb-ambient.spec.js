@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { openOrb } from './helpers/brain-orb.js'
+import { openOrb, growInspector } from './helpers/brain-orb.js'
 
 /**
  * trinity-enterprise#1302 — Brain Orb ambient (watch-only) mode.
@@ -208,6 +208,52 @@ for (const [w, h] of [[667, 324], [568, 320], [740, 360], [640, 360], [667, 375]
     })
   })
 }
+
+// On a phone the ambient button sits in the bottom-right corner, and a note's panel is
+// in the right gutter: a tall note must stop above the button, not cover it.
+for (const [w, h] of [[390, 600], [360, 640], [667, 375], [390, 844]]) {
+  test.describe(`brain orb — a note's panel on a ${w} × ${h} phone (#5071)`, () => {
+    test.use({ viewport: { width: w, height: h }, hasTouch: true })
+
+    test(`@smoke at ${w} × ${h} a tall note's panel leaves the ambient button uncovered`, async ({ page }) => {
+      await openOrb(page)
+      await page.keyboard.press('/')
+      await page.keyboard.type('note 12')
+      await page.keyboard.press('Enter')
+      await expect(page.locator('#inspector')).toBeVisible()
+      await growInspector(page)
+      const m = await page.evaluate(() => {
+        const a = document.getElementById('inspector').getBoundingClientRect(), b = document.getElementById('ambientBtn').getBoundingClientRect()
+        const area = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top))
+        const top = document.elementFromPoint((b.left + b.right) / 2, (b.top + b.bottom) / 2)
+        return { area, onTop: !!(top && top.closest('#ambientBtn')), insideFrame: a.bottom <= innerHeight }
+      })
+      expect(m).toEqual({ area: 0, onTop: true, insideFrame: true })
+      await page.locator('#ambientBtn').tap()
+      await expect(page.locator('#ambientHud')).toBeVisible()
+    })
+  })
+}
+
+// The "M" on the button names a key; a touch screen has no keyboard to press it on.
+test.describe('brain orb — the ambient button\'s key hint (#5071)', () => {
+  test.describe('on a touch phone', () => {
+    test.use({ viewport: { width: 390, height: 844 }, hasTouch: true })
+    test('@smoke the button reads "ambient", without the key', async ({ page }) => {
+      await openOrb(page)
+      await expect(page.locator('#ambientBtn .k')).toBeHidden()
+      await expect(page.locator('#ambientBtn')).toHaveText('ambient', { useInnerText: true })
+      await expect(page.locator('#ambientBtn')).toHaveAccessibleName('Ambient mode')
+    })
+  })
+  test.describe('in a narrow window with a mouse', () => {
+    test.use({ viewport: { width: 390, height: 844 } })
+    test('the key hint stays, since the keyboard is there', async ({ page }) => {
+      await openOrb(page)
+      await expect(page.locator('#ambientBtn .k')).toBeVisible()
+    })
+  })
+})
 
 test.describe('brain orb — wide screen keeps its view (#5071)', () => {
   test.use({ viewport: { width: 1440, height: 900 } })
