@@ -486,9 +486,8 @@ describe('#5070 — the reading only takes width the name can spare', () => {
       const o = (el) => Number(styleOf(el, ctx).order ?? 0)
       expect(o(word)).toBeLessThan(o(value))
       expect(o(value)).toBe(o(group))
-      // the word never shrinks or wraps
-      expect(styleOf(word, ctx)['flex-shrink']).toBe('0')
-      expect(styleOf(word, ctx)['white-space']).toBe('nowrap')
+      // the word breaks inside itself only when it alone is wider than the column
+      expect(styleOf(word, ctx)['overflow-wrap']).toBe('anywhere')
       // the group leads with its own dot; the metric is cut inside it, the count is not
       expect(gdot.getAttribute('aria-hidden')).toBe('true')
       expect(styleOf(group, ctx).display).toBe('flex')
@@ -731,5 +730,66 @@ describe('#5070 — tab order is the order you see', () => {
     expect(styleOf(reachWrap('ms_g'), DESKTOP).display).toBe('block')
     expect(styleOf(reachWrap('ms_g'), DESKTOP)['flex-shrink']).toBe('0')
     expect(rem(styleOf(li('ms_g'), DESKTOP)['padding-bottom'])).toBe(0)
+  })
+})
+
+describe('#5070 — the tasks count follows the list, not the window', () => {
+  it('shows from exactly 27rem of list, whatever the window', () => {
+    const tasks = q('project-milestone-tasks-ms_d')
+    expect(styleOf(tasks, { viewport: 640, list: 351 }).display).toBe('none')
+    expect(styleOf(tasks, { viewport: 1440, list: 431 }).display).toBe('none')
+    expect(styleOf(tasks, { viewport: 390, list: 432 }).display).toBe('block')
+    expect(styleOf(tasks, TABLET).display).toBe('block')
+    expect(styleOf(tasks, PHONE).display).toBe('none')
+  })
+
+  it('is one fixed, right-aligned column of small tabular figures in its own ink, in both themes', () => {
+    const tasks = q('project-milestone-tasks-ms_d')
+    const s = styleOf(tasks, TABLET)
+    expect(rem(s.width)).toBe(7)
+    expect(s['flex-shrink']).toBe('0')
+    expect(s['text-align']).toBe('right')
+    expect(rem(s['font-size'])).toBe(0.75)
+    expect(s['--tw-numeric-spacing']).toBe('tabular-nums')
+    const light = inkOf(tasks, TABLET), dark = inkOf(tasks, { ...TABLET, dark: true })
+    expect(light).toMatch(/rgb/)
+    expect(dark).toMatch(/rgb/)
+    expect(light).not.toBe(dark)
+    for (const d of [false, true]) expect(inkOf(tasks, { ...TABLET, dark: d })).not.toBe(inkOf(parts('ms_d').metric, { ...TABLET, dark: d }))
+  })
+})
+
+describe('#5070 — a word wider than its column breaks instead of being cut', () => {
+  it('stacked: the freshness word and the number may break inside a word, but only when it alone does not fit', () => {
+    for (const ctx of [{ viewport: 320, list: 271 }, PHONE, TABLET]) {
+      const { word, value } = parts('ms_d')
+      for (const el of [word, value]) {
+        const s = styleOf(el, ctx)
+        expect(s['overflow-wrap']).toBe('anywhere')
+        expect(s['white-space']).toBeUndefined()
+        expect(s['min-width']).toBeUndefined()
+        expect(s['flex-basis']).toBeUndefined()
+        expect(clipped(el, ctx)).toBe(false)
+      }
+    }
+  })
+
+  it('beside the name: the word and the number stay on one line', () => {
+    const { word, value } = parts('ms_d')
+    for (const el of [word, value]) expect(styleOf(el, DESKTOP)['white-space']).toBe('nowrap')
+    expect(styleOf(word, DESKTOP)['flex-shrink']).toBe('0')
+  })
+})
+
+describe('#5070 — every switch in the row sits on its breakpoint', () => {
+  // Every style of every element in every row, for one list width.
+  const snapshot = (list) => JSON.stringify([...q('project-milestone-list').querySelectorAll('*')].map((el) => styleOf(el, { viewport: 1440, list })))
+  const BANDS = [[271, 431], [432, 639], [640, 927], [928, 1200]]
+  it('nothing changes inside a band (27rem, 40rem, 58rem), and something changes at each edge', () => {
+    for (const [lo, hi] of BANDS) {
+      const ref = snapshot(hi)
+      for (let w = lo; w < hi; w += 4) expect(snapshot(w), `list ${w}px vs ${hi}px`).toBe(ref)
+    }
+    for (const edge of [432, 640, 928]) expect(snapshot(edge - 1)).not.toBe(snapshot(edge))
   })
 })

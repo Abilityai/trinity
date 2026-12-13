@@ -87,7 +87,9 @@
             <!--
               The reading. What carries meaning is never cut: the freshness
               word ("Stale"), the number and the count of other targets
-              ("+1 more"). Stacked, it is one line under the name: the unit
+              ("+1 more"). A word wider than the whole column (a long number, or
+              "No reading yet" in a very narrow list) breaks inside itself
+              rather than being cut. Stacked, it is one line under the name: the unit
               takes only the width the rest leaves, and the metric with the
               count moves to a next line when it does not fit whole (its dot
               then hangs outside the line and is clipped). The number wraps at
@@ -104,7 +106,7 @@
             >
               <span class="contents [@container_milestone-list_(min-width:40rem)]:flex [@container_milestone-list_(min-width:40rem)]:justify-end [@container_milestone-list_(min-width:40rem)]:text-sm">
                 <span
-                  class="tabular-nums [@container_milestone-list_(min-width:40rem)]:whitespace-nowrap"
+                  class="tabular-nums [overflow-wrap:anywhere] [@container_milestone-list_(min-width:40rem)]:whitespace-nowrap"
                   :class="[row.line.greyed ? 'text-gray-500 dark:text-gray-400' : 'text-gray-900 dark:text-gray-100', row.line.unit ? '' : 'mr-3 [@container_milestone-list_(min-width:40rem)]:mr-0']"
                   :title="valueTitle(row.line)"
                 >{{ row.line.value }} <span class="text-gray-500 dark:text-gray-400">{{ row.line.relation }} {{ row.line.target }}</span></span><span
@@ -116,7 +118,7 @@
               <span class="contents [@container_milestone-list_(min-width:40rem)]:flex [@container_milestone-list_(min-width:40rem)]:min-w-0 [@container_milestone-list_(min-width:40rem)]:justify-end">
                 <span
                   v-if="row.line.short"
-                  class="-order-1 flex-none whitespace-nowrap text-gray-500 dark:text-gray-400 [@container_milestone-list_(min-width:40rem)]:order-none"
+                  class="-order-1 text-gray-500 [overflow-wrap:anywhere] dark:text-gray-400 [@container_milestone-list_(min-width:40rem)]:order-none [@container_milestone-list_(min-width:40rem)]:flex-none [@container_milestone-list_(min-width:40rem)]:whitespace-nowrap"
                   :title="readingTitle(row.line)"
                 ><span :data-testid="`project-milestone-reading-${row.m.id}`">{{ row.line.short }}</span><span class="px-1" aria-hidden="true">·</span></span>
                 <span class="-ml-3 flex min-w-0 text-gray-500 dark:text-gray-400 [@container_milestone-list_(min-width:40rem)]:ml-0">
@@ -131,7 +133,7 @@
               </span>
             </span>
           </span>
-          <span class="hidden w-28 flex-none text-right text-xs tabular-nums text-gray-600 dark:text-gray-300 sm:block" :data-testid="`project-milestone-tasks-${row.m.id}`">{{ row.tasks || 'No tasks yet' }}</span>
+          <span class="hidden w-28 flex-none text-right text-xs tabular-nums text-gray-600 dark:text-gray-300 [@container_milestone-list_(min-width:27rem)]:block" :data-testid="`project-milestone-tasks-${row.m.id}`">{{ row.tasks || 'No tasks yet' }}</span>
           <!--
             Below 58rem: a line of its own, under the name. The indent is a
             track that gives way before the badge does, so in a list too narrow
