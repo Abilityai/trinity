@@ -794,6 +794,18 @@ describe('#5090 — ProjectHeaderActions on its own', () => {
     expect(trigger().textContent.trim()).toBe('3 more')
   })
 
+  it('re-fits when only a label grows, with nothing else about the actions changing', async () => {
+    geo.row = 300
+    const actions = reactive([act('a', 'Alpha'), act('b', 'Beta'), act('c', 'Gamma'), act('d', 'Delta')])
+    bare(actions)
+    await flushPromises()
+    expect(trigger()).toBeNull()
+    actions[3].label = 'Delta, a much longer label'
+    await flushPromises()
+    expect(drawnWidth()).toBeLessThanOrEqual(300)
+    expect(trigger().textContent.trim()).toBe('1 more')
+  })
+
   it('re-fits once the web fonts have loaded (text widths change, the row does not)', async () => {
     let fontsLoaded
     Object.defineProperty(document, 'fonts', { configurable: true, value: { ready: new Promise((r) => { fontsLoaded = r }) } })
@@ -833,8 +845,25 @@ describe('#5090 — the project page keeps every gate and look it had', () => {
     const cls = row().querySelector(`[data-testid="${id}"]`).className.split(/\s+/)
     if (cls.includes('bg-action-primary-600')) return 'primary'
     if (cls.includes('border-gray-300') && cls.includes('bg-white')) return 'secondary'
+    if (cls.includes('border-transparent') && cls.includes('bg-transparent') && cls.includes('text-action-primary-600')) return 'ghost'
     return 'other'
   }
+
+  it('every button in the row keeps the look it had: Members & access secondary, the other movable actions ghost', async () => {
+    geo.row = 960
+    await page(SETS[7][0])
+    expect(trigger()).toBeNull()
+    const seen = Object.fromEntries(['project-start', 'project-mark-done', 'project-edit', 'project-milestones-start', 'project-members-open', 'project-archive']
+      .map((id) => [id, looks(id)]))
+    expect(seen).toEqual({
+      'project-start': 'primary',
+      'project-mark-done': 'ghost',
+      'project-edit': 'ghost',
+      'project-milestones-start': 'ghost',
+      'project-members-open': 'secondary',
+      'project-archive': 'ghost',
+    })
+  })
 
   it('the row sits above the name from sm up', async () => {
     await page(SETS[7][0])
