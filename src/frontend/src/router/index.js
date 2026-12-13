@@ -242,6 +242,19 @@ export const routes = [
     component: () => import('../views/enterprise/workflows/WorkflowsList.vue'),
     meta: { requiresAuth: true, requiresEntitlement: 'workflow_runs', title: 'Workflows' }
   },
+  // trinity-enterprise#1655 — create and change a workflow; both before `/:slug`.
+  {
+    path: '/enterprise/workflows/new',
+    name: 'EnterpriseWorkflowNew',
+    component: () => import('../views/enterprise/workflows/WorkflowForm.vue'),
+    meta: { requiresAuth: true, requiresEntitlement: 'workflow_runs', title: 'New workflow' }
+  },
+  {
+    path: '/enterprise/workflows/:slug/edit',
+    name: 'EnterpriseWorkflowEdit',
+    component: () => import('../views/enterprise/workflows/WorkflowForm.vue'),
+    meta: { requiresAuth: true, requiresEntitlement: 'workflow_runs', title: 'Change workflow' }
+  },
   {
     path: '/enterprise/workflows/:slug',
     name: 'EnterpriseWorkflow',

@@ -15,6 +15,14 @@
  *   step      GET …/by-slug/{slug}/runs/{run_no}/steps/{key}[?values=true]
  *   measures  GET …/by-slug/{slug}/measures?days=&version=             (Measures tab)
  *
+ * and, for the create-and-change form (trinity-enterprise#1655):
+ *   catalog   GET  /catalog                 (playbooks, who must agree, limit numbers, examples)
+ *   form      GET  /{id}/form               (the latest saved version, to prefill an edit)
+ *   check     POST /check[?workflow_id=]    (every refusal by step + who must agree; writes nothing)
+ * and the two saves through the existing acts: create = POST "" (declare),
+ * change = PUT /{id} (save a version), with the limits act PUT /{id}/limits
+ * called first on an edit whose limits changed (a save never changes limits).
+ *
  * The reader is a seam: `setReader({...})` replaces any of the functions (the
  * tests do); `setReader(null)` restores the real API reader.
  *
@@ -123,6 +131,32 @@ export const apiReader = {
     const { data } = await api.get(`${BASE}/by-slug/${enc(slug)}/setup`)
     return data
   },
+  async catalog() {
+    const { data } = await api.get(`${BASE}/catalog`)
+    return data
+  },
+  async form(slug) {
+    const wf = await api.get(`${BASE}/by-slug/${enc(slug)}`)
+    const id = wf.data?.id
+    if (!id) throw new Error('This workflow was not found.')
+    const { data } = await api.get(`${BASE}/${enc(id)}/form`)
+    return data
+  },
+  async check(body, workflowId) {
+    const params = workflowId ? { workflow_id: workflowId } : {}
+    const { data } = await api.post(`${BASE}/check`, body, { params })
+    return data
+  },
+}
+
+/** A save's refusal as the form shows it: the code, the server's sentence and the step it concerns. */
+export function refusalOf(e) {
+  const d = e?.response?.data?.detail
+  if (d && typeof d === 'object') {
+    const { code = null, message, step, station, ...extra } = d
+    return { ...extra, code, message: messageOf(e), step: step ?? station ?? null }
+  }
+  return { code: null, message: messageOf(e, 'The platform refused this.'), step: null }
 }
 
 let reader = apiReader
@@ -180,6 +214,9 @@ export const useWorkflowsStore = defineStore('workflows', {
     stepRef: null,
     measuresRef: null,
     setup: blank(), // data: the setup body
+    catalog: blank(), // data: the form's catalog (ent#1655)
+    form: blank(), // data: the latest saved version to prefill an edit (ent#1655)
+    formSlug: null,
     workflowSlug: null,
     boardSlug: null,
     setupSlug: null,
@@ -315,6 +352,53 @@ export const useWorkflowsStore = defineStore('workflows', {
       }
       if (this.workflowSlug) await this.loadWorkflow(this.workflowSlug)
       return { ok: true, message: '', run: res?.data?.run || null }
+    },
+
+    // --- the create-and-change form (trinity-enterprise#1655) ---
+    async loadCatalog() {
+      await runLoad(this.catalog, () => reader.catalog())
+    },
+    async loadForm(slug) {
+      if (this.formSlug !== slug) {
+        this.form = blank()
+        this.formSlug = slug
+      }
+      await runLoad(this.form, () => reader.form(slug))
+    },
+    /** The check read: `{ ok, data }`, or `{ ok: false, message }` when the read itself failed. */
+    async checkDeclaration(body, workflowId = null) {
+      try {
+        return { ok: true, data: await reader.check(body, workflowId) }
+      } catch (e) {
+        return { ok: false, message: messageOf(e, 'Could not check this workflow.') }
+      }
+    },
+    /** Create: the existing declare. Resolves `{ ok, workflow }` or `{ ok: false, refusal }`. */
+    async createWorkflow(body) {
+      try {
+        const { data } = await api.post(BASE, body)
+        return { ok: true, workflow: data?.workflow || data || null }
+      } catch (e) {
+        return { ok: false, refusal: refusalOf(e) }
+      }
+    },
+    /** Change: the existing save-version. */
+    async saveVersion(workflowId, body) {
+      try {
+        const { data } = await api.put(`${BASE}/${enc(workflowId)}`, body)
+        return { ok: true, data }
+      } catch (e) {
+        return { ok: false, refusal: refusalOf(e) }
+      }
+    },
+    /** The limits act, on an edit whose limits changed. */
+    async setLimits(workflowId, limits) {
+      try {
+        const { data } = await api.put(`${BASE}/${enc(workflowId)}/limits`, limits)
+        return { ok: true, data }
+      } catch (e) {
+        return { ok: false, refusal: refusalOf(e) }
+      }
     },
 
     onWorkflowChanged(data) {
