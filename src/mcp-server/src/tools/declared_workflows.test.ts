@@ -66,6 +66,11 @@ const WRITES: Array<[string, Record<string, unknown>, string]> = [
   ["approve_workflow_step", { run_id: "r1", station_key: "a" }, `POST ${B}/runs/r1/steps/a/approve`],
   ["reject_workflow_step", { run_id: "r1", station_key: "a" }, `POST ${B}/runs/r1/steps/a/reject`],
   ["set_workflow_limits", { workflow_id: "p1", open_runs: 5 }, `PUT ${B}/p1/limits`],
+  // trinity-enterprise#1655: the form's reads are a person's own
+  ["get_workflow_catalog", {}, `GET ${B}/catalog`],
+  ["get_workflow_form", { workflow_id: "p1" }, `GET ${B}/p1/form`],
+  ["check_workflow", DEF, `POST ${B}/check`],
+  ["check_workflow", { workflow_id: "p1", ...DEF }, `POST ${B}/check?workflow_id=p1`],
 ];
 
 describe("trinity-enterprise#1550 declared-workflow reads", () => {
@@ -241,7 +246,7 @@ describe("trinity-enterprise#1549 the platform-run tools say workflow, never pip
 
   it("no tool name, description or parameter description says pipeline, except the pointer to the agent-owned tools", () => {
     const all = Object.values(tools()) as Array<{ name: string; description: string; parameters: z.ZodType }>;
-    assert.equal(all.length, 20, "the declared-workflow tools are twenty");
+    assert.equal(all.length, 23, "the declared-workflow tools are twenty-three");
     for (const t of all) {
       assert.doesNotMatch(t.name, /pipeline/i, `${t.name}: the name says pipeline`);
       assert.doesNotMatch(t.description.replace(AGENT_OWNED, ""), /pipeline/i, `${t.name}: the description says pipeline`);
@@ -394,5 +399,41 @@ describe("trinity-enterprise#1554 get_workflow_measures", () => {
     assert.equal(schema.safeParse({ slug: "s", days: 0 }).success, false);
     assert.equal(schema.safeParse({ slug: "s", days: 366 }).success, false);
     assert.equal(schema.safeParse({ slug: "s", days: 90 }).success, true);
+  });
+});
+
+describe("trinity-enterprise#1655 a step's instructions and fixed values", () => {
+  const STEP_DEF = {
+    slug: "s", name: "S",
+    stations: [
+      { key: "a", agent: "alpha", playbook: "/fetch", outputs: { url: "string" } },
+      { key: "b", agent: "alpha", playbook: "/summarise", after: ["a"], inputs: { topic: "string" },
+        instructions: "Keep it short.",
+        with: { tone: { value: "plain" }, url: { from: { step: "a", field: "url" } }, day: { start: "day" } } },
+    ],
+  };
+  for (const tool of ["declare_workflow", "save_workflow_version", "check_workflow"]) {
+    it(`${tool}: the station schema takes instructions, with, inputs and outputs`, () => {
+      const shape = tools()[tool].parameters as z.ZodObject<any>;
+      const parsed = shape.parse({ workflow_id: "p1", ...STEP_DEF }) as any;
+      assert.deepEqual(parsed.stations[1].with, STEP_DEF.stations[1].with);
+      assert.equal(parsed.stations[1].instructions, "Keep it short.");
+      assert.deepEqual(parsed.stations[0].outputs, { url: "string" });
+      assert.throws(() => shape.parse({ workflow_id: "p1", ...STEP_DEF,
+        stations: [{ ...STEP_DEF.stations[0], with: { x: { value: "a", start: "b" } } }] }));
+      assert.throws(() => shape.parse({ workflow_id: "p1", ...STEP_DEF,
+        stations: [{ ...STEP_DEF.stations[0], outputs: { url: "text" } }] }));
+      assert.throws(() => shape.parse({ workflow_id: "p1", ...STEP_DEF,
+        stations: [{ ...STEP_DEF.stations[0], instructions: "x".repeat(1201) }] }));
+    });
+  }
+  it("declare_workflow sends instructions and with through unchanged", async () => {
+    await tools().declare_workflow.execute(STEP_DEF, as("user"));
+    assert.deepEqual(sent[0].body, STEP_DEF);
+  });
+  it("check_workflow sends the declaration as the body, the workflow id only in the query", async () => {
+    await tools().check_workflow.execute({ workflow_id: "p1", ...STEP_DEF }, as("user"));
+    assert.equal(sent[0].path, `${B}/check?workflow_id=p1`);
+    assert.deepEqual(sent[0].body, STEP_DEF);
   });
 });

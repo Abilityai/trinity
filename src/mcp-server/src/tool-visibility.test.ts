@@ -825,7 +825,8 @@ describe("ent#719 human-only tools are listed exactly to the keys their backend 
     // Plus the nine person's acts on a declared workflow (trinity-enterprise#1550),
     // and retrying a stopped step (trinity-enterprise#1552), and approving or
     // rejecting a step and setting a workflow's limits (trinity-enterprise#1553).
-    assert.equal(rows, 30, "the rows naming a human-only rule are not the thirty this guard expects");
+    // Plus the three person-only reads behind the workflow form (trinity-enterprise#1655).
+    assert.equal(rows, 33, "the rows naming a human-only rule are not the thirty-three this guard expects");
   });
 
   it("each description says who may call it and fits the 2,048-character cap, hidden tools included", async () => {
@@ -1084,6 +1085,7 @@ describe("trinity-enterprise#1550 declared-workflow tools are listed to exactly 
     "withdraw_workflow_station", "start_workflow_run", "pause_workflow", "resume_workflow", "cancel_workflow_run",
     "retry_workflow_step", // trinity-enterprise#1552
     "approve_workflow_step", "reject_workflow_step", "set_workflow_limits", // trinity-enterprise#1553
+    "get_workflow_catalog", "get_workflow_form", "check_workflow", // trinity-enterprise#1655
   ];
   const EXPECTED: Record<string, string[]> = {
     ...Object.fromEntries(READS.map((t) => [t, ["agent", "user"]])),
