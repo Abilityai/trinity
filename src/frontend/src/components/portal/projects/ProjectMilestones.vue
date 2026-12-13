@@ -79,34 +79,50 @@
               <span v-if="row.m.reached_means" class="block truncate text-xs text-gray-500 dark:text-gray-400" :title="row.m.reached_means">{{ row.m.reached_means }}</span>
             </span>
             <!--
-              The reading. Its freshness word ("Stale") never shrinks: it comes
-              first on the stacked line and starts the second line beside the
-              name. On the stacked line the value and the metric are one run
-              cut at its end, so the metric gives way before the value; beside
-              the name that run dissolves into the two lines. Every part keeps
-              its full text on hover.
+              The reading. What carries meaning is never cut: the freshness
+              word ("Stale"), the number and the count of other targets
+              ("+1 more"). Stacked, it is one line under the name: the unit
+              takes only the width the rest leaves, and the metric with the
+              count moves to a next line when it does not fit whole (its dot
+              then hangs outside the line and is clipped). The number wraps at
+              its spaces only in a column narrower than itself. Beside the name,
+              two right-aligned lines (the number and its unit; the word, the
+              metric and the count), as wide as they need up to 12rem but never
+              narrower than the number. Every part keeps its full text on hover.
             -->
             <span
               v-if="row.line"
-              class="flex min-w-0 items-baseline text-xs [@container_milestone-list_(min-width:40rem)]:grid [@container_milestone-list_(min-width:40rem)]:max-w-[12rem] [@container_milestone-list_(min-width:40rem)]:grid-cols-[auto_minmax(0,max-content)] [@container_milestone-list_(min-width:40rem)]:text-right"
+              class="flex min-w-0 flex-wrap items-baseline overflow-hidden text-xs [@container_milestone-list_(min-width:40rem)]:grid [@container_milestone-list_(min-width:40rem)]:grid-cols-[fit-content(12rem)] [@container_milestone-list_(min-width:40rem)]:overflow-visible"
               :data-reading="row.line.reading"
               :data-testid="`project-milestone-number-${row.m.id}`"
             >
-              <span class="min-w-0 truncate [@container_milestone-list_(min-width:40rem)]:contents">
+              <span class="contents [@container_milestone-list_(min-width:40rem)]:flex [@container_milestone-list_(min-width:40rem)]:justify-end [@container_milestone-list_(min-width:40rem)]:text-sm">
                 <span
-                  class="truncate tabular-nums [@container_milestone-list_(min-width:40rem)]:col-span-2 [@container_milestone-list_(min-width:40rem)]:text-sm"
-                  :class="row.line.greyed ? 'text-gray-500 dark:text-gray-400' : 'text-gray-900 dark:text-gray-100'"
+                  class="tabular-nums [@container_milestone-list_(min-width:40rem)]:whitespace-nowrap"
+                  :class="[row.line.greyed ? 'text-gray-500 dark:text-gray-400' : 'text-gray-900 dark:text-gray-100', row.line.unit ? '' : 'mr-3 [@container_milestone-list_(min-width:40rem)]:mr-0']"
                   :title="valueTitle(row.line)"
-                >{{ row.line.value }} <span class="text-gray-500 dark:text-gray-400">{{ row.line.relation }} {{ row.line.target }}</span><span v-if="row.line.unit" class="text-gray-500 dark:text-gray-400">{{ ` ${row.line.unit}` }}</span></span><span
-                  class="truncate text-gray-500 dark:text-gray-400 [@container_milestone-list_(min-width:40rem)]:col-start-2 [@container_milestone-list_(min-width:40rem)]:row-start-2"
-                  :title="readingTitle(row.line)"
-                ><span class="px-1 [@container_milestone-list_(min-width:40rem)]:hidden" aria-hidden="true">·</span>{{ row.line.metric }}<template v-if="row.line.more"> · +{{ row.line.more }} more</template></span>
+                >{{ row.line.value }} <span class="text-gray-500 dark:text-gray-400">{{ row.line.relation }} {{ row.line.target }}</span></span><span
+                  v-if="row.line.unit"
+                  class="mr-3 min-w-0 max-w-max grow basis-0 truncate whitespace-pre text-gray-500 dark:text-gray-400 [@container_milestone-list_(min-width:40rem)]:mr-0 [@container_milestone-list_(min-width:40rem)]:w-0"
+                  :title="valueTitle(row.line)"
+                >{{ ` ${row.line.unit}` }}</span>
               </span>
-              <span
-                v-if="row.line.short"
-                class="-order-1 flex-none whitespace-nowrap text-gray-500 dark:text-gray-400 [@container_milestone-list_(min-width:40rem)]:order-none [@container_milestone-list_(min-width:40rem)]:col-start-1 [@container_milestone-list_(min-width:40rem)]:row-start-2 [@container_milestone-list_(min-width:40rem)]:justify-self-end"
-                :title="readingTitle(row.line)"
-              ><span :data-testid="`project-milestone-reading-${row.m.id}`">{{ row.line.short }}</span><span class="px-1" aria-hidden="true">·</span></span>
+              <span class="contents [@container_milestone-list_(min-width:40rem)]:flex [@container_milestone-list_(min-width:40rem)]:min-w-0 [@container_milestone-list_(min-width:40rem)]:justify-end">
+                <span
+                  v-if="row.line.short"
+                  class="-order-1 flex-none whitespace-nowrap text-gray-500 dark:text-gray-400 [@container_milestone-list_(min-width:40rem)]:order-none"
+                  :title="readingTitle(row.line)"
+                ><span :data-testid="`project-milestone-reading-${row.m.id}`">{{ row.line.short }}</span><span class="px-1" aria-hidden="true">·</span></span>
+                <span class="-ml-3 flex min-w-0 text-gray-500 dark:text-gray-400 [@container_milestone-list_(min-width:40rem)]:ml-0">
+                  <span class="w-3 flex-none text-center [@container_milestone-list_(min-width:40rem)]:hidden" aria-hidden="true">·</span>
+                  <span class="min-w-0 truncate" :title="readingTitle(row.line)">{{ row.line.metric }}</span>
+                  <span
+                    v-if="row.line.more"
+                    class="flex-none whitespace-nowrap"
+                    :title="readingTitle(row.line)"
+                  ><span class="px-1" aria-hidden="true">·</span>+{{ row.line.more }} more</span>
+                </span>
+              </span>
             </span>
           </span>
           <span class="hidden w-28 flex-none text-right text-xs tabular-nums text-gray-600 dark:text-gray-300 sm:block" :data-testid="`project-milestone-tasks-${row.m.id}`">{{ row.tasks || 'No tasks yet' }}</span>

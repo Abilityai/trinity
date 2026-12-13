@@ -91,6 +91,12 @@ const MILESTONES = [
     targets: [target({ stale: true, freshness: 'stale', unit: 'satisfaction points on the five-point scale' })],
   }),
 ]
+// the same, with a second target: the count beside a long unit
+const unitT = target({ stale: true, freshness: 'stale', unit: 'satisfaction points on the five-point scale' })
+MILESTONES.push(milestone('ms_g2', `${LONG_NAME} once more`, {
+  reached_means: 'Every target met for a month.', suggest_reached: true,
+  worst: unitT, targets: [unitT, target({ metric: 'res', label: 'Resolution rate', target: 80 })],
+}))
 const IDS = MILESTONES.map((m) => m.id)
 
 // The widths the PR measures: [window, list] — a phone, a 768 window (the
@@ -115,23 +121,29 @@ const textBlock = (id) => {
   return el
 }
 const reading = (id) => q(`project-milestone-number-${id}`)
-// The reading's parts: the value is the tabular number; the run holds the
-// value and the metric; the word is the part holding the freshness word.
+// The reading's parts. The value is the tabular number; its line holds the
+// number and the unit. The other line holds the freshness word and the group
+// of the metric and the count, which leads with its own dot.
 const parts = (id) => {
   const num = reading(id)
   const value = num.querySelector('.tabular-nums')
-  const run = value.parentElement
-  const metric = value.nextElementSibling
-  const word = q(`project-milestone-reading-${id}`)
+  const line1 = value.parentElement
+  const unit = value.nextElementSibling
+  const wordTag = q(`project-milestone-reading-${id}`)
+  const word = wordTag ? wordTag.parentElement : null
+  const group = [...num.querySelectorAll('span')].find((s) => s.firstElementChild && s.firstElementChild.getAttribute('aria-hidden') === 'true' && s !== word) || null
+  const kids = group ? [...group.children] : []
+  const more = kids.find((k) => /\+\d+ more/.test(k.textContent)) || null
   return {
-    num, value, run, metric,
-    word: word ? [...num.children].find((k) => k.contains(word)) : null,
-    // the stacked line's separator between the value and the metric
-    sep: metric && [...metric.children].find((k) => k.getAttribute('aria-hidden') === 'true'),
+    num, value, line1, unit, word, group, more,
+    line2: group && group.parentElement,
+    gdot: kids[0] || null,
+    metric: kids.find((k, i) => i > 0 && k !== more) || null,
+    wdot: word ? word.lastElementChild : null,
   }
 }
 // what a reader sees as words (decorative separators left out)
-const said = (el) => [...el.childNodes].map((n) => (n.nodeType === 3 ? n.textContent : n.getAttribute('aria-hidden') === 'true' ? '' : said(n))).join('')
+const said = (el) => [...el.childNodes].map((n) => (n.nodeType === 3 ? n.textContent : n.nodeType !== 1 || n.getAttribute('aria-hidden') === 'true' ? '' : said(n))).join('')
 const needsWrap = (id) => q(`project-milestone-needs-you-${id}`).parentElement
 const reachWrap = (id) => q(`project-milestone-reach-${id}`).parentElement
 
@@ -258,23 +270,30 @@ describe('#5070 — the reading says less, and nothing is lost', () => {
     const text = num.textContent.replace(/\s+/g, ' ')
     expect(text).toMatch(/4\.1 ≥ 4\.5/)
     expect(q('project-milestone-reading-ms_d').textContent.trim()).toBe('Stale')
-    expect(said(parts('ms_d').metric).trim()).toBe('Satisfaction · +1 more')
+    expect(said(parts('ms_d').metric).trim()).toBe('Satisfaction')
+    expect(said(parts('ms_d').more).trim()).toBe('+1 more')
     // the long sentence is not drawn: it would set the column's width again
     expect(text).not.toContain('over twice its cadence')
   })
 
-  it('hovering the word or the metric gives the whole sentence with the metric and the count', () => {
-    const { word, metric } = parts('ms_d')
-    for (const el of [word, metric]) expect(el.getAttribute('title')).toBe(`${STALE_SENTENCE} · Satisfaction · +1 more`)
+  it('hovering the word, the metric or the count gives the whole sentence with the metric and the count', () => {
+    const { word, metric, more } = parts('ms_d')
+    for (const el of [word, metric, more]) expect(el.getAttribute('title')).toBe(`${STALE_SENTENCE} · Satisfaction · +1 more`)
   })
 
-  it('the value reads as one phrase, its unit after a space', () => {
-    expect(parts('ms_g').value.textContent).toBe('4.1 ≥ 4.5 satisfaction points on the five-point scale')
-    expect(parts('ms_d').value.textContent).toBe('4.1 ≥ 4.5')
+  it('the value reads as one phrase, its unit after a space that is drawn', () => {
+    const { line1, value, unit } = parts('ms_g')
+    expect(line1.textContent.trim()).toBe('4.1 ≥ 4.5 satisfaction points on the five-point scale')
+    expect(value.textContent).toBe('4.1 ≥ 4.5')
+    expect(unit.textContent).toBe(' satisfaction points on the five-point scale')
+    // the unit is an item of its own, so its leading space only shows if it is kept
+    for (const ctx of [PHONE, DESKTOP]) expect(styleOf(unit, ctx)['white-space']).toBe('pre')
+    expect(parts('ms_d').line1.textContent.trim()).toBe('4.1 ≥ 4.5')
   })
 
-  it('hovering the value gives the whole reading, unit and time included', () => {
-    const value = parts('ms_g').value
+  it('hovering the value or the unit gives the whole reading, unit and time included', () => {
+    const { value, unit } = parts('ms_g')
+    expect(unit.getAttribute('title')).toBe(value.getAttribute('title'))
     expect(value.getAttribute('title')).toMatch(/^4\.1 ≥ 4\.5 satisfaction points on the five-point scale · Measured \S/)
     expect(parts('ms_d').value.getAttribute('title')).toMatch(/^4\.1 ≥ 4\.5 · Measured \S/)
   })
@@ -286,14 +305,37 @@ describe('#5070 — the reading says less, and nothing is lost', () => {
     }
   })
 
-  it('the word and the separators share the reading\'s secondary ink, in both themes', () => {
-    const { word, sep, metric } = parts('ms_d')
+  it('the word, the unit, the count and the separators share the reading\'s secondary ink, in both themes', () => {
+    const { word, wdot, gdot, metric, more } = parts('ms_d')
     for (const dark of [false, true]) {
       const ink = inkOf(metric, { ...DESKTOP, dark })
       expect(ink).toMatch(/rgb/)
-      expect(inkOf(word, { ...DESKTOP, dark })).toBe(ink)
-      expect(inkOf(sep, { ...DESKTOP, dark })).toBe(ink)
+      for (const el of [word, wdot, gdot, more, parts('ms_g').unit]) expect(inkOf(el, { ...DESKTOP, dark })).toBe(ink)
     }
+  })
+
+  it('the relation and the target read in the secondary ink, after the value in its own', () => {
+    const { value, metric } = parts('ms_e')
+    const rel = value.firstElementChild
+    expect(rel.textContent).toBe('≥ 10')
+    for (const dark of [false, true]) {
+      const ctx = { ...DESKTOP, dark }
+      expect(inkOf(rel, ctx)).toBe(inkOf(metric, ctx))
+      expect(inkOf(rel, ctx)).not.toBe(inkOf(value, ctx))
+    }
+  })
+
+  it('every separator dot has room on both sides, and the group\'s dot sits centred in its slot', () => {
+    const { wdot, gdot, more } = parts('ms_d')
+    const mdot = more.firstElementChild
+    expect(mdot.getAttribute('aria-hidden')).toBe('true')
+    for (const ctx of [PHONE, DESKTOP]) {
+      for (const dot of [wdot, mdot]) {
+        expect(rem(styleOf(dot, ctx)['padding-left'])).toBeGreaterThan(0)
+        expect(rem(styleOf(dot, ctx)['padding-right'])).toBeGreaterThan(0)
+      }
+    }
+    expect(styleOf(gdot, PHONE)['text-align']).toBe('center')
   })
 
   it('a current reading with one target shows its metric and no state word or "more"', () => {
@@ -427,72 +469,58 @@ describe('#5070 — the reading only takes width the name can spare', () => {
     }
   })
 
-  it('stacked: one baseline-aligned line — the word first and never shrinking, then value and metric cut at the end', () => {
+  it('stacked: one baseline-aligned line that wraps — the word first, then the number and its unit, then the metric with the count', () => {
     for (const ctx of [PHONE, TABLET]) {
-      const { num, value, run, word, sep, metric } = parts('ms_g')
+      const { num, line1, line2, value, unit, word, group, gdot, metric, more } = parts('ms_g')
       const s = styleOf(num, ctx)
       expect(s.display).toBe('flex')
+      expect(s['flex-wrap']).toBe('wrap')
       expect(s['align-items']).toBe('baseline')
       expect(rem(s['font-size'])).toBe(0.75)
-      // the reading holds exactly the run and the word
-      expect([...num.children]).toEqual([run, word])
+      // both lines dissolve: the word, the number, the unit and the group are the line's own items
+      expect(styleOf(line1, ctx).display).toBe('contents')
+      expect(styleOf(line2, ctx).display).toBe('contents')
       const o = (el) => Number(styleOf(el, ctx).order ?? 0)
-      expect(o(word)).toBeLessThan(o(run))
-      // the word: never shrinks or wraps
+      expect(o(word)).toBeLessThan(o(value))
+      expect(o(value)).toBe(o(group))
+      // the word never shrinks or wraps
       expect(styleOf(word, ctx)['flex-shrink']).toBe('0')
       expect(styleOf(word, ctx)['white-space']).toBe('nowrap')
-      // the run takes what is left and is cut at its end with an ellipsis ...
-      const r = styleOf(run, ctx)
-      expect(r['min-width']).toBe('0px')
-      expect(r.overflow).toBe('hidden')
-      expect(r['text-overflow']).toBe('ellipsis')
-      expect(r['white-space']).toBe('nowrap')
-      expect(Number(r['flex-shrink'] ?? 1)).toBeGreaterThan(0)
-      expect(r.display).toBeUndefined()
-      // ... and holds the value then the metric as inline text, so the metric goes first
-      expect([...run.children]).toEqual([value, metric])
-      for (const el of [value, metric]) expect(styleOf(el, ctx).display).toBeUndefined()
-      // the stacked line separates value and metric with a dot that goes when the metric does
-      expect(metric.contains(sep)).toBe(true)
-      expect(styleOf(sep, ctx).display).toBeUndefined()
-      expect(rem(styleOf(sep, ctx)['padding-left'])).toBeGreaterThan(0)
-      expect(rem(styleOf(sep, ctx)['padding-right'])).toBeGreaterThan(0)
-      // the word's own dot, after it
-      const wordDot = word.lastElementChild
-      expect(wordDot.getAttribute('aria-hidden')).toBe('true')
-      expect(rem(styleOf(wordDot, ctx)['padding-left'])).toBeGreaterThan(0)
+      // the group leads with its own dot; the metric is cut inside it, the count is not
+      expect(gdot.getAttribute('aria-hidden')).toBe('true')
+      expect(styleOf(group, ctx).display).toBe('flex')
+      expect(styleOf(metric, ctx)['text-overflow']).toBe('ellipsis')
+      expect(more).toBeNull()
+      expect(styleOf(parts('ms_d').more, ctx)['flex-shrink']).toBe('0')
+      expect(unit).not.toBeNull()
     }
   })
 
-  it('beside the name: two right-aligned lines under one 12rem cap that share one right edge', () => {
-    const { num, value, run, word, sep, metric } = parts('ms_d')
+  it('beside the name: two right-aligned lines, as wide as they need up to 12rem', () => {
+    const { num, line1, line2, value, unit, word, group, gdot, metric, more } = parts('ms_d')
     const s = styleOf(num, DESKTOP)
     expect(s.display).toBe('grid')
-    expect(s['max-width']).toBe('12rem')
-    expect(s['text-align']).toBe('right')
-    // two tracks: the word, then the metric, which is the last track and gives way first
-    expect(s['grid-template-columns']).toBe('auto minmax(0,max-content)')
-    // the stacked run dissolves: value and metric are the grid's own items
-    expect(styleOf(run, DESKTOP).display).toBe('contents')
-    // line 1: the value spans both tracks, so it ends where line 2 ends
-    expect(styleOf(value, DESKTOP)['grid-column']).toBe('span 2 / span 2')
-    expect(rem(styleOf(value, DESKTOP)['font-size'])).toBe(0.875)
-    // line 2: the word hugs the metric, which ends in the last track
-    expect(styleOf(word, DESKTOP)['grid-row-start']).toBe('2')
-    expect(styleOf(word, DESKTOP)['grid-column-start']).toBe('1')
-    expect(styleOf(word, DESKTOP)['justify-self']).toBe('end')
+    expect(s['grid-template-columns']).toBe('fit-content(12rem)')
+    expect(s.overflow).toBe('visible')
+    // line 1: the number (and the unit), right-aligned in the larger type
+    expect(styleOf(line1, DESKTOP).display).toBe('flex')
+    expect(styleOf(line1, DESKTOP)['justify-content']).toBe('flex-end')
+    expect(rem(styleOf(line1, DESKTOP)['font-size'])).toBe(0.875)
+    expect(styleOf(value, DESKTOP)['white-space']).toBe('nowrap')
+    expect(rem(styleOf(value, DESKTOP)['margin-right'])).toBe(0)
+    // line 2: the word, then the metric and the count, right-aligned
+    expect(styleOf(line2, DESKTOP).display).toBe('flex')
+    expect(styleOf(line2, DESKTOP)['justify-content']).toBe('flex-end')
+    expect(styleOf(line2, DESKTOP)['min-width']).toBe('0px')
     expect(styleOf(word, DESKTOP).order).toBe('0')
-    expect(styleOf(metric, DESKTOP)['grid-row-start']).toBe('2')
-    expect(styleOf(metric, DESKTOP)['grid-column-start']).toBe('2')
-    // each line cuts itself short with an ellipsis
-    for (const el of [value, metric]) {
-      expect(styleOf(el, DESKTOP).overflow).toBe('hidden')
-      expect(styleOf(el, DESKTOP)['text-overflow']).toBe('ellipsis')
-      expect(styleOf(el, DESKTOP)['white-space']).toBe('nowrap')
-    }
-    // the stacked line's separator goes; the word's own dot stays between word and metric
-    expect(styleOf(sep, DESKTOP).display).toBe('none')
+    expect(rem(styleOf(group, DESKTOP)['margin-left'])).toBe(0)
+    // the group's own dot goes: the word's dot already separates
+    expect(styleOf(gdot, DESKTOP).display).toBe('none')
     expect(styleOf(word.lastElementChild, DESKTOP).display).toBeUndefined()
+    expect(styleOf(metric, DESKTOP)['text-overflow']).toBe('ellipsis')
+    expect(styleOf(more, DESKTOP)['flex-shrink']).toBe('0')
+    expect(unit).toBeNull()
+    expect(rem(styleOf(parts('ms_g').unit, DESKTOP)['margin-right'])).toBe(0)
   })
 
   it('the Edit button stays outside the row\'s opening button (it never shares its width)', () => {
@@ -545,5 +573,108 @@ describe('#5070 — attention badge and Mark reached never share the name\'s lin
     expect(openBtn('ms_g').contains(q('project-milestone-needs-you-ms_g'))).toBe(true)
     expect(openBtn('ms_g').contains(q('project-milestone-reach-ms_g'))).toBe(false)
     expect(q('project-milestone-needs-you-ms_g').textContent).toContain('Targets met')
+  })
+})
+
+// ---- what gives way first --------------------------------------------------
+
+// Does anything between `el` and its reading cut its content short?
+const clipped = (el, ctx) => {
+  const num = el.closest('[data-testid^="project-milestone-number-"]')
+  for (let p = el; p && p !== num; p = p.parentElement) {
+    const s = styleOf(p, ctx)
+    if (s.display !== 'contents' && (s.overflow === 'hidden' || s['text-overflow'] === 'ellipsis')) return true
+  }
+  return false
+}
+const WIDTHS = [PHONE, TABLET, { viewport: 1024, list: 700 }, DESKTOP]
+
+describe('#5070 — the count of other targets is never cut', () => {
+  it('"+1 more" is an element of its own that never shrinks, wraps or clips, at every width', () => {
+    for (const id of ['ms_d', 'ms_g2']) {
+      const { more } = parts(id)
+      expect(more).not.toBeNull()
+      expect(said(more).trim()).toBe('+1 more')
+      for (const ctx of WIDTHS) {
+        expect(styleOf(more, ctx)['flex-shrink']).toBe('0')
+        expect(styleOf(more, ctx)['white-space']).toBe('nowrap')
+        expect(clipped(more, ctx)).toBe(false)
+      }
+    }
+  })
+
+  it('the metric no longer carries the count, so cutting the metric cannot cut it', () => {
+    expect(said(parts('ms_d').metric)).not.toMatch(/more/)
+    expect(parts('ms_d').metric.contains(parts('ms_d').more)).toBe(false)
+  })
+
+  it('a reading with one target has no count', () => {
+    expect(parts('ms_e').more).toBeNull()
+  })
+})
+
+describe('#5070 — the number is never cut', () => {
+  it('the number is never cut short, at every width', () => {
+    for (const id of ['ms_d', 'ms_e', 'ms_g']) for (const ctx of WIDTHS) expect(clipped(parts(id).value, ctx)).toBe(false)
+  })
+
+  it('stacked: the number keeps its width; it wraps at its spaces only in a column narrower than itself', () => {
+    for (const ctx of [PHONE, TABLET]) {
+      const s = styleOf(parts('ms_g').value, ctx)
+      expect(s['flex-basis']).toBeUndefined()
+      // auto: never narrower than its longest word
+      expect(s['min-width']).toBeUndefined()
+      expect(s['white-space']).toBeUndefined()
+    }
+  })
+
+  it('stacked: the unit takes only what the rest of the line leaves', () => {
+    for (const ctx of [PHONE, TABLET]) {
+      const s = styleOf(parts('ms_g').unit, ctx)
+      expect(s['flex-basis']).toBe('0px')
+      expect(Number(s['flex-grow'])).toBeGreaterThan(0)
+      expect(s['max-width']).toBe('max-content')
+      expect(s['min-width']).toBe('0px')
+      expect(s['text-overflow']).toBe('ellipsis')
+    }
+  })
+
+  it('stacked: the metric and the count move to a next line together when they do not fit whole', () => {
+    for (const ctx of [PHONE, TABLET]) {
+      const { num, group, gdot, metric } = parts('ms_g')
+      expect(styleOf(num, ctx)['flex-wrap']).toBe('wrap')
+      // the group is sized by its content (so it wraps whole) and shrinks only when alone on a line
+      expect(styleOf(group, ctx)['flex-basis']).toBeUndefined()
+      expect(styleOf(group, ctx)['min-width']).toBe('0px')
+      expect(styleOf(metric, ctx)['min-width']).toBe('0px')
+      // its dot hangs out of the group's start; the reading clips it when the group starts a line ...
+      const dot = rem(styleOf(gdot, ctx).width)
+      expect(dot).toBeGreaterThan(0)
+      expect(styleOf(gdot, ctx)['flex-shrink']).toBe('0')
+      expect(rem(styleOf(group, ctx)['margin-left'])).toBe(-dot)
+      expect(styleOf(num, ctx).overflow).toBe('hidden')
+      // ... and the item before the group leaves exactly that room when they share a line
+      for (const id of ['ms_d', 'ms_g']) {
+        const p = parts(id)
+        expect(rem(styleOf(p.unit || p.value, ctx)['margin-right'])).toBe(dot)
+      }
+      expect(rem(styleOf(parts('ms_g').value, ctx)['margin-right'] ?? '0')).toBe(0)
+    }
+  })
+
+  it('beside the name: the reading is never narrower than the number, and is capped at 12rem otherwise', () => {
+    for (const ctx of [{ viewport: 1024, list: 700 }, DESKTOP]) {
+      const { num, line1, value, unit } = parts('ms_g')
+      const s = styleOf(num, ctx)
+      // fit-content: as wide as its lines up to 12rem, but never below its items' minimum
+      expect(s['grid-template-columns']).toBe('fit-content(12rem)')
+      expect(s['max-width']).toBeUndefined()
+      // the number's line keeps its content minimum, which is the number alone:
+      // the unit adds nothing to it and only fills what the reading already has
+      expect(styleOf(line1, ctx)['min-width']).toBeUndefined()
+      expect(styleOf(value, ctx)['white-space']).toBe('nowrap')
+      expect(rem(styleOf(unit, ctx).width)).toBe(0)
+      expect(styleOf(unit, ctx)['flex-basis']).toBe('0px')
+    }
   })
 })
