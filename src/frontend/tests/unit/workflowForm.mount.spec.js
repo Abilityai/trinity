@@ -192,6 +192,55 @@ describe('check and save', () => {
   })
 })
 
+describe('an approval step (ent#1655)', () => {
+  it('a create with a draft, "A person approves" and a cannot-be-undone step sends the approval as kind + approver only', async () => {
+    http.post.mockResolvedValue({ data: { workflow: { id: 'wf_2', slug: 'checked-release' } } })
+    const w = await mountNew()
+    await w.get('[data-testid="wf-form-name"]').setValue('Checked release')
+    await type(w, '/draft')
+    await w.get('[data-testid="wf-form-add-step"]').trigger('keydown', { key: 'Enter' })
+    await type(w, 'approve')
+    await w.get('[data-testid="wf-form-add-step"]').trigger('keydown', { key: 'Enter' })
+    await type(w, '/fact-check')
+    await w.get('[data-testid="wf-form-add-step"]').trigger('keydown', { key: 'Enter' })
+    await w.get('[data-testid="wf-form-step-irreversible-toggle"]').trigger('click')
+    await settle()
+    await w.get('[data-testid="wf-form-save"]').trigger('click')
+    await flushPromises()
+    const stations = [
+      { key: 'draft-note', name: 'Draft note', after: [], agent: 'ruby', playbook: 'draft-note' },
+      { key: 'approve', name: 'Approve', after: ['draft-note'], kind: 'approval', approver: { role: 'approver', agent: 'sage' } },
+      { key: 'fact-check', name: 'Fact check', after: ['approve'], agent: 'sage', playbook: 'fact-check', irreversible: true },
+    ]
+    expect(check.mock.calls.at(-1)[0].stations).toEqual(stations)
+    expect(http.post.mock.calls[0][1]).toEqual({
+      slug: 'checked-release', name: 'Checked release',
+      limits: { open_runs: 3, waiting_approvals: 2, starts: { count: 10, per: 'hour' } },
+      stations,
+    })
+  })
+
+  it('an edit of a saved approval step sends it back without the top-level agent the read carries', async () => {
+    route.params = { slug: 'gate' }
+    const DEF = { slug: 'gate', name: 'Gate', stations: [
+      { key: 'draft', agent: 'ruby', playbook: 'draft-note', after: [], when: null, inputs: {}, outputs: {} },
+      { key: 'ok', kind: 'approval', agent: 'ruby', approver: { role: 'primary', agent: 'ruby' }, after: ['draft'], when: null },
+    ] }
+    setReader({ catalog: async () => CATALOG, check, form: async () => ({
+      workflow: { id: 'wf_9', slug: 'gate', name: 'Gate' }, definition: DEF,
+      limits: { open_runs: 4, waiting_approvals: 2, starts: { count: 10, per: 'hour' } }, limit_numbers: LIMITS, editable: true }) })
+    http.put.mockResolvedValue({ data: {} })
+    const w = mount(WorkflowForm, { global: { stubs } })
+    await flushPromises()
+    await w.get('[data-testid="wf-form-name"]').setValue('Gate two')
+    await settle()
+    await w.get('[data-testid="wf-form-save"]').trigger('click')
+    await flushPromises()
+    expect(http.put.mock.calls.at(-1)[1].stations[1]).toEqual(
+      { key: 'ok', kind: 'approval', approver: { role: 'primary', agent: 'ruby' }, after: ['draft'], when: null })
+  })
+})
+
 describe('start from an example', () => {
   it('two cards; picking one fills the list with the unresolved step marked by its sentence, and Create stays disabled', async () => {
     const w = await mountNew()

@@ -38,6 +38,9 @@ export function fieldName(text) {
 /** A field name in plain words: `word_count` → "word count". */
 export const words = (name) => String(name || '').replace(/_/g, ' ')
 
+/** The keys an approval step is declared with; anything else is refused on it. */
+const APPROVAL_KEYS = new Set(['key', 'kind', 'approver', 'after', 'when', 'name'])
+
 /** The roles an approval step accepts, in plain words. */
 export const APPROVER_ROLES = [
   { role: 'approver', words: (agent) => `Anyone who approves for ${agent}` },
@@ -182,10 +185,12 @@ export function toDefinition({ name, steps, catalog, base = null, limits = null 
     } else if (s.base) st.when = null
     else delete st.when
     if (s.kind === 'approval') {
+      // An approval step runs nothing: the declaration takes only these keys on
+      // it, and refuses a top-level agent or playbook (the read carries agent).
       const agent = approverAgent(steps, i)
       st.kind = 'approval'
-      st.agent = agent
       st.approver = { role: s.role, agent }
+      for (const k of Object.keys(st)) if (!APPROVAL_KEYS.has(k)) delete st[k]
       return st
     }
     st.agent = s.agent
