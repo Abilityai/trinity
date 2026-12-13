@@ -106,14 +106,17 @@ export function defaultDecider(choices, steps, i) {
 }
 
 /**
- * Set every approval step that has no decider on its default choice; with no
- * default it stays without one (`undecided`) until a step brings one in.
+ * Set every approval step that has no decider, or whose decider's agent is no
+ * longer one of the workflow's, on its default choice; with no default it
+ * stays without one (`undecided`) until a step brings one in. A decider still
+ * on a workflow agent (picked by hand or not) is never changed.
  */
 export function placeDeciders(steps, catalog) {
   const choices = approvalChoices(catalog)
   if (!choices) return steps
+  const used = new Set(workflowAgents(steps))
   steps.forEach((s, i) => {
-    if (s.kind !== 'approval' || s.agent) return
+    if (s.kind !== 'approval' || (s.agent && used.has(s.agent))) return
     const c = defaultDecider(choices, steps, i)
     s.role = c ? c.role : null
     s.agent = c ? c.agent : null

@@ -148,6 +148,13 @@ function dropAt(i) {
   dragFrom.value = -1
 }
 const toggle = (uid) => (openUid.value = openUid.value === uid ? null : uid)
+// A step added, removed, moved or re-picked (here or inside the step): an
+// approval with no decider, or one on an agent the workflow no longer uses, is
+// placed again. The shape counts playbook agents by position, not deciders.
+watch(
+  [() => steps.value.map((s) => (s.kind === 'playbook' ? `p:${s.agent || ''}` : `a:${s.uid}`)).join('|'), catalog],
+  () => placeDeciders(steps.value, catalog.value)
+)
 
 // --- examples ----------------------------------------------------------------
 const examples = computed(() => (Array.isArray(catalog.value?.examples) ? catalog.value.examples.slice(0, 2) : []))

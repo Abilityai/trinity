@@ -625,6 +625,87 @@ describe('an approval step with nobody to decide yet (ent#1655)', () => {
   })
 })
 
+describe('a decider follows the steps (ent#1655)', () => {
+  const approver = () => check.mock.calls.at(-1)[0].stations.find((st) => st.kind === 'approval')?.approver
+  async function named(cat) {
+    setReader({ catalog: async () => cat, check })
+    const w = await mountNew()
+    await w.get('[data-testid="wf-form-name"]').setValue('Gate')
+    return w
+  }
+
+  it('a step added on an agent someone decides for gives an approval with no decider its default', async () => {
+    const w = await named(withRoles(NO_SEAT))
+    await add(w, '/draft')
+    await add(w, 'approve')
+    expect(w.find('[data-testid="wf-form-save-reason"]').exists()).toBe(true)
+    await add(w, '/fact-sheet') // piper, below
+    await settle()
+    expect(w.find('[data-testid="wf-form-save-reason"]').exists()).toBe(false)
+    expect(approver()).toEqual({ role: 'primary', agent: 'piper' })
+  })
+
+  it("removing the step whose agent decides re-defaults the approval to one still in the workflow", async () => {
+    const w = await named(withRoles(ROLES))
+    await add(w, '/draft')
+    await add(w, '/fact-sheet')
+    await add(w, 'approve')
+    await settle()
+    expect(approver()).toEqual({ role: 'primary', agent: 'piper' })
+    await w.findAll('[data-testid="wf-form-step-toggle"]')[1].trigger('click')
+    await w.get('[data-testid="wf-form-step-remove"]').trigger('click')
+    await settle()
+    expect(approver()).toEqual({ role: 'approver', agent: 'ruby' })
+  })
+
+  it('removing it with nobody left to decide leaves no decider and the sentence', async () => {
+    const w = await named(withRoles(NO_SEAT))
+    await add(w, '/fact-sheet')
+    await add(w, 'approve')
+    await add(w, '/draft')
+    await settle()
+    expect(approver()).toEqual({ role: 'primary', agent: 'piper' })
+    await w.findAll('[data-testid="wf-form-step-toggle"]')[0].trigger('click')
+    await w.get('[data-testid="wf-form-step-remove"]').trigger('click')
+    await settle()
+    expect(w.get('[data-testid="wf-form-save-reason"]').text()).toBe('Nobody can decide for ruby yet. Give a person the primary or approver seat on it.')
+    expect(w.get('[data-testid="wf-form-save"]').attributes('disabled')).toBeDefined()
+  })
+
+  it('re-picking an example step onto an agent someone decides for gives the approval its default', async () => {
+    const cat = withRoles(NO_SEAT)
+    cat.examples = [{ id: 'x', name: 'Gated', description: 'Approve, then collect.', ready: false, steps: [
+      { key: 'a', name: 'Approve', kind: 'approval', resolved: 'person' },
+      { key: 'c', name: 'Collect', playbook: 'collect-numbers', resolved: 'unresolved', agent: null, candidates: [], message: 'Pick a playbook.' },
+    ] }]
+    setReader({ catalog: async () => cat, check })
+    const w = await mountNew()
+    await w.findAll('[data-testid="wf-form-example"]')[0].trigger('click')
+    expect(w.get('[data-testid="wf-form-save-reason"]').text()).toBe('Add the step this approval releases, then pick who decides.')
+    const repick = w.get('[data-testid="wf-form-step-repick"]')
+    await repick.trigger('focus')
+    await repick.setValue('/fact-sheet')
+    await repick.trigger('keydown', { key: 'Enter' })
+    await settle()
+    expect(w.find('[data-testid="wf-form-save-reason"]').exists()).toBe(false)
+    expect(approver()).toEqual({ role: 'primary', agent: 'piper' })
+  })
+
+  it('a decider picked by hand that is still valid never changes when steps are added or moved', async () => {
+    const w = await named(withRoles(ROLES))
+    await add(w, '/draft')
+    await add(w, '/fact-sheet')
+    await add(w, 'approve')
+    await w.findAll('[data-testid="wf-form-decider-option"]')[1].get('input').setValue(true) // ruby, by hand
+    await add(w, '/fact-sheet')
+    await w.findAll('[data-testid="wf-form-step-handle"]')[2].trigger('keydown', { key: 'ArrowUp' })
+    await w.findAll('[data-testid="wf-form-step-handle"]')[1].trigger('keydown', { key: 'ArrowUp' })
+    await settle()
+    expect(check.mock.calls.at(-1)[0].stations[0].kind).toBe('approval')
+    expect(approver()).toEqual({ role: 'approver', agent: 'ruby' })
+  })
+})
+
 describe('a refusal is never a code (ent#1655)', () => {
   async function twoSteps() {
     const w = await mountNew()
