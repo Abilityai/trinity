@@ -55,10 +55,16 @@
         the name keeps all the width that the badge column, the tasks count
         and Edit leave.
       -->
-      <li v-for="row in rows" :key="row.m.id" class="flex flex-wrap items-center gap-x-2 pr-2" :data-testid="`project-milestone-${row.m.id}`">
+      <li
+        v-for="row in rows"
+        :key="row.m.id"
+        class="flex flex-wrap items-center gap-x-2 pr-2"
+        :class="canEdit && row.m.suggest_reached ? 'pb-2.5 [@container_milestone-list_(min-width:58rem)]:pb-0' : ''"
+        :data-testid="`project-milestone-${row.m.id}`">
         <button
           type="button"
           class="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5 text-left hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-action-primary-500/40 dark:hover:bg-gray-750"
+          :class="canEdit && row.m.suggest_reached ? 'basis-full [@container_milestone-list_(min-width:58rem)]:basis-0' : ''"
           :aria-label="`${row.m.name} — ${row.state.label}. Open its tasks`"
           :data-testid="`project-milestone-open-${row.m.id}`"
           @click="$emit('open-milestone', row.m.id)"
@@ -135,9 +141,15 @@
             <BaseBadge size="sm" variant="warning" class="col-start-2" :data-testid="`project-milestone-needs-you-${row.m.id}`">{{ row.needsYou }}</BaseBadge>
           </span>
         </button>
-        <!-- Below 58rem: a line of its own, under the name, after Edit's line. -->
-        <span v-if="canEdit && row.m.suggest_reached" class="order-1 basis-full pb-2.5 pl-[7.5rem] [@container_milestone-list_(min-width:58rem)]:order-none [@container_milestone-list_(min-width:58rem)]:flex-none [@container_milestone-list_(min-width:58rem)]:p-0">
+        <!--
+          Below 58rem the row button takes the first line, and Mark reached
+          and Edit share the next one in their source order, so Tab moves the
+          way the eye does. Mark reached starts under the name when there is
+          room; its indent gives way first.
+        -->
+        <span v-if="canEdit && row.m.suggest_reached" class="grid flex-1 grid-cols-[minmax(0,7.5rem)_auto] justify-start [@container_milestone-list_(min-width:58rem)]:block [@container_milestone-list_(min-width:58rem)]:flex-none">
           <BaseButton
+            class="col-start-2"
             size="sm"
             variant="secondary"
             :loading="reaching === row.m.id"

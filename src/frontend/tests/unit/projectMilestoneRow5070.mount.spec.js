@@ -392,7 +392,10 @@ describe('#5070 — the row follows the list\'s width, not the window\'s', () =>
   it('the attention badge and Mark reached join the row\'s line at exactly 58rem of list', () => {
     expect(styleOf(needsWrap('ms_g'), { viewport: 1440, list: 927 })['flex-basis']).toBe('100%')
     expect(styleOf(needsWrap('ms_g'), { viewport: 1440, list: 928 })['flex-basis']).toBe('auto')
-    expect(styleOf(reachWrap('ms_g'), { viewport: 1440, list: 927 })['flex-basis']).toBe('100%')
+    // Mark reached: below, the row button takes its own line; from 58rem they share one
+    expect(styleOf(openBtn('ms_g'), { viewport: 1440, list: 927 })['flex-basis']).toBe('100%')
+    expect(styleOf(openBtn('ms_g'), { viewport: 1440, list: 928 })['flex-basis']).toBe('0px')
+    expect(styleOf(reachWrap('ms_g'), { viewport: 1440, list: 927 }).display).toBe('grid')
     expect(styleOf(reachWrap('ms_g'), { viewport: 1440, list: 928 })['flex-basis']).toBe('auto')
   })
 })
@@ -543,22 +546,6 @@ describe('#5070 — attention badge and Mark reached never share the name\'s lin
     }
   })
 
-  it('below 58rem Mark reached takes a line of its own after Edit\'s, starting under the name', () => {
-    for (const ctx of [PHONE, TABLET]) {
-      const row = styleOf(li('ms_g'), ctx)
-      expect(row['flex-wrap']).toBe('wrap')
-      expect(rem(row['column-gap'])).toBe(0.5)
-      const s = styleOf(reachWrap('ms_g'), ctx)
-      expect(reachWrap('ms_g').parentElement).toBe(li('ms_g'))
-      expect(s['flex-basis']).toBe('100%')
-      expect(Number(s.order)).toBeGreaterThan(Number(styleOf(q('project-milestone-edit-ms_g'), ctx).order ?? 0))
-      const btn = styleOf(openBtn('ms_g'), ctx)
-      const badgeCol = rem(styleOf(q('project-milestone-state-ms_g').parentElement, ctx).width)
-      expect(rem(s['padding-left'])).toBe(rem(btn['padding-left']) + badgeCol + rem(btn['column-gap']))
-      expect(rem(s['padding-bottom'])).toBe(rem(btn['padding-bottom']))
-    }
-  })
-
   it('from 58rem both sit on the row\'s line, at their own width', () => {
     const n = styleOf(needsWrap('ms_g'), DESKTOP)
     expect(n['flex-shrink']).toBe('0')
@@ -566,9 +553,8 @@ describe('#5070 — attention badge and Mark reached never share the name\'s lin
     expect(n.display).toBe('block')
     const r = styleOf(reachWrap('ms_g'), DESKTOP)
     expect(r['flex-shrink']).toBe('0')
-    expect(r.order).toBe('0')
-    expect(rem(r['padding-left'])).toBe(0)
-    expect(rem(r['padding-bottom'])).toBe(0)
+    // no indent track
+    expect(r.display).toBe('block')
   })
 
   it('the attention badge stays inside the row button; Mark reached stays outside it', () => {
@@ -694,5 +680,56 @@ describe('#5070 — nothing in the row is wider than a 320px window', () => {
       expect(s['padding-left']).toBeUndefined()
       expect(styleOf(q('project-milestone-needs-you-ms_g'), ctx)['grid-column-start']).toBe('2')
     }
+  })
+})
+
+describe('#5070 — tab order is the order you see', () => {
+  const ALL = [{ viewport: 320, list: 271 }, PHONE, TABLET, { viewport: 1024, list: 700 }, DESKTOP]
+  it('no control or control wrapper in a row is drawn out of its source order, at any width', () => {
+    for (const id of IDS) for (const ctx of ALL) {
+      for (const kid of li(id).children) expect(Number(styleOf(kid, ctx).order ?? 0)).toBe(0)
+    }
+  })
+
+  it('Mark reached comes before Edit in the source', () => {
+    const kids = [...li('ms_g').children]
+    expect(kids.indexOf(reachWrap('ms_g'))).toBeLessThan(kids.indexOf(q('project-milestone-edit-ms_g')))
+  })
+
+  it('below 58rem the row button takes the first line, so Mark reached and Edit share the next one in that order', () => {
+    for (const ctx of [{ viewport: 320, list: 271 }, PHONE, TABLET, { viewport: 1024, list: 700 }]) {
+      const row = styleOf(li('ms_g'), ctx)
+      expect(row.display).toBe('flex')
+      expect(row['flex-wrap']).toBe('wrap')
+      expect(row['align-items']).toBe('center')
+      expect(rem(row['column-gap'])).toBe(0.5)
+      expect(rem(row['padding-right'])).toBe(0.5)
+      expect(styleOf(openBtn('ms_g'), ctx)['flex-basis']).toBe('100%')
+      expect(styleOf(reachWrap('ms_g'), ctx)['flex-grow']).toBe('1')
+      // the row's bottom padding matches the button's top padding
+      expect(rem(styleOf(li('ms_g'), ctx)['padding-bottom'])).toBe(rem(styleOf(openBtn('ms_g'), ctx)['padding-top']))
+      // a row without Mark reached keeps Edit beside the button
+      expect(styleOf(openBtn('ms_d'), ctx)['flex-basis']).toBe('0%')
+      expect(styleOf(li('ms_d'), ctx)['padding-bottom']).toBeUndefined()
+    }
+  })
+
+  it('below 58rem Mark reached starts under the name when there is room, and its indent gives way first', () => {
+    for (const ctx of [{ viewport: 320, list: 271 }, PHONE, TABLET]) {
+      const s = styleOf(reachWrap('ms_g'), ctx)
+      const btn = styleOf(openBtn('ms_g'), ctx)
+      const badgeCol = rem(styleOf(q('project-milestone-state-ms_g').parentElement, ctx).width)
+      expect(s.display).toBe('grid')
+      expect(s['grid-template-columns']).toBe(`minmax(0,${rem(btn['padding-left']) + badgeCol + rem(btn['column-gap'])}rem) auto`)
+      expect(s['justify-content']).toBe('flex-start')
+      expect(styleOf(q('project-milestone-reach-ms_g'), ctx)['grid-column-start']).toBe('2')
+    }
+  })
+
+  it('from 58rem the row button shares the line with Mark reached and Edit again', () => {
+    expect(styleOf(openBtn('ms_g'), DESKTOP)['flex-basis']).toBe('0px')
+    expect(styleOf(reachWrap('ms_g'), DESKTOP).display).toBe('block')
+    expect(styleOf(reachWrap('ms_g'), DESKTOP)['flex-shrink']).toBe('0')
+    expect(rem(styleOf(li('ms_g'), DESKTOP)['padding-bottom'])).toBe(0)
   })
 })
