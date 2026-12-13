@@ -216,6 +216,20 @@ A skill's `SKILL.md` frontmatter can declare:
 - `user-invocable:` — whether the skill can be run from its card and is offered in `/` autocomplete (default true).
 - `allowed-tools:` — the tools the skill may use, as Claude Code reads it. Write it in Claude Code's comma-separated form (`allowed-tools: Read, Bash, Bash(git:*)`) or as a YAML list (`[Read, Bash]`); both give the same list, and a comma inside parentheses (`Bash(npm run lint, npm test)`) stays part of one entry. Trinity reports this list in the agent's skill listing but does not enforce it — a Trinity run is restricted by the schedule, loop, or task's own allowed tools.
 - `argument-hint:` — the argument syntax shown on the skill's card and in `/` autocomplete. The unquoted bracket idiom (`argument-hint: [file]`) is kept as written.
+- `parameters:` and `results:` — the values the playbook takes and the values it gives back. Each is a list of up to 16 entries; an entry has a `name` (lower_snake_case: lowercase letters, digits and `_`, starting with a letter or `_`, at most 63 characters, unique within the list), an optional one-line `description` (at most 200 characters) and an optional `type`, one of `string`, `number`, `integer`, `boolean`, `object` or `array`. They are advisory: the agent's skill listing reports them (also from its last-known copy while the agent is stopped) so a form can offer them, but nothing checks a run against them. A list that breaks any of these rules is left out of the listing whole, with a warning in the agent's log; the playbook still lists with its other fields. A playbook that declares neither is listed as before. The listing reports a playbook under its frontmatter `name:`, with its folder name in `dir`. An agent reports these fields once it runs on a base image that includes this change.
+
+  ```yaml
+  parameters:
+    - name: topic
+      description: What the brief is about
+      type: string
+    - name: max_items
+      type: integer
+  results:
+    - name: summary
+      description: The finished brief
+      type: string
+  ```
 - `requires:` with `packages`, `binaries`, and `env` lists.
 - `category:` — one short line, such as `project-management`. It only feeds the category filter in the Library and the Assign skills picker; nothing else reads it, no card shows it, and it is not returned by the MCP skill tools.
 - `deprecated:` and `superseded-by:` — retire a skill (see [Deprecated skills](#deprecated-skills)).

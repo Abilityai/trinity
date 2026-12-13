@@ -28,6 +28,25 @@ PLATFORM_MARKER_FILENAME = ".trinity-skill.json"
 # `skill_packaging.APPROVAL_VALUES`; the same test keeps them equal).
 APPROVAL_VALUES = frozenset({"recommended"})
 
+# trinity-enterprise#1655: a playbook may declare the values it takes
+# (`parameters:`) and the values it gives back (`results:`). Advisory metadata
+# ONLY — read for display and for prefilling a form; nothing checks a run
+# against it. Each block is a short list of `{name, description?, type?}`;
+# a block that breaks any rule below is dropped WHOLE (the playbook still lists).
+MAX_DECLARED_FIELDS = 16          # entries per block
+MAX_DECLARED_NAME = 63            # a field name, as typed step output names it
+MAX_DECLARED_DESCRIPTION = 200    # one line
+DECLARED_FIELD_TYPES = frozenset({"string", "number", "integer", "boolean", "object", "array"})
+_DECLARED_NAME_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
+_DECLARED_ENTRY_KEYS = frozenset({"name", "description", "type"})
+
+
+class PlaybookField(BaseModel):
+    """One declared parameter or result (trinity-enterprise#1655)."""
+    name: str
+    description: Optional[str] = None
+    type: Optional[str] = None
+
 
 class SkillInfo(BaseModel):
     """Information about a single skill/playbook."""
@@ -54,6 +73,10 @@ class SkillInfo(BaseModel):
     # with no model. Display ONLY: the backend resolver reads SKILL.md itself
     # and decides (containment, controls); this mark decides nothing.
     script: Optional[str] = None
+    # trinity-enterprise#1655 — the frontmatter `parameters:` / `results:`.
+    # Advisory ONLY: nothing validates a run against them.
+    parameters: Optional[List[PlaybookField]] = None
+    results: Optional[List[PlaybookField]] = None
 
 
 class SkillsResponse(BaseModel):
@@ -246,6 +269,54 @@ def _coerce_argument_hint(value: Any) -> Optional[str]:
     return _coerce_optional_str(value)
 
 
+def normalize_declared_fields(value: Any) -> Optional[List[PlaybookField]]:
+    """`parameters:` / `results:` → a list of :class:`PlaybookField`.
+
+    Absent or an empty list → ``None``. Any rule broken by any entry raises
+    ``FieldSkipped``, so the whole block drops — never a partial list that
+    reads as complete.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, list):
+        raise FieldSkipped(f"expected a list, got {type(value).__name__}")
+    if not value:
+        return None
+    if len(value) > MAX_DECLARED_FIELDS:
+        raise FieldSkipped(f"more than {MAX_DECLARED_FIELDS} entries")
+    fields: List[PlaybookField] = []
+    seen: set = set()
+    for entry in value:
+        if not isinstance(entry, dict):
+            raise FieldSkipped(f"entry is a {type(entry).__name__}, not a mapping")
+        unknown = set(entry) - _DECLARED_ENTRY_KEYS
+        if unknown:
+            raise FieldSkipped(f"unknown key {sorted(map(str, unknown))[0]!r}")
+        name = entry.get("name")
+        if (not isinstance(name, str) or len(name) > MAX_DECLARED_NAME
+                or not _DECLARED_NAME_RE.match(name)):
+            raise FieldSkipped("name must be lower_snake_case, at most "
+                               f"{MAX_DECLARED_NAME} characters")
+        if name in seen:
+            raise FieldSkipped(f"duplicate name {name!r}")
+        seen.add(name)
+        description = entry.get("description")
+        if description is not None:
+            if not isinstance(description, str):
+                raise FieldSkipped("description must be text")
+            description = description.strip()
+            if "\n" in description or "\r" in description:
+                raise FieldSkipped("description must be one line")
+            if len(description) > MAX_DECLARED_DESCRIPTION:
+                raise FieldSkipped(f"description over {MAX_DECLARED_DESCRIPTION} characters")
+            description = description or None
+        typ = entry.get("type")
+        if typ is not None and (not isinstance(typ, str) or typ not in DECLARED_FIELD_TYPES):
+            raise FieldSkipped("type must be one of: " + ", ".join(sorted(DECLARED_FIELD_TYPES)))
+        fields.append(PlaybookField(name=name, description=description, type=typ))
+    return fields
+
+
 def _field(skill_md: Path, field: str, value: Any, normalize) -> Any:
     try:
         return normalize(value)
@@ -347,6 +418,8 @@ def scan_skills_directory(skills_dir: Path) -> List[SkillInfo]:
                 dir=entry.name,
                 approval=_approval(skill_md, frontmatter),
                 script=_field(skill_md, 'script', frontmatter.get('script'), _coerce_optional_str),
+                parameters=_field(skill_md, 'parameters', frontmatter.get('parameters'), normalize_declared_fields),
+                results=_field(skill_md, 'results', frontmatter.get('results'), normalize_declared_fields),
             )
             skills.append(skill)
 

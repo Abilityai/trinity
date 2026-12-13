@@ -11197,6 +11197,16 @@
         "unit"
       ],
       "description": "#1512: SkillCard mounted with cards from the real buildSkillCards — one script badge (file and 120 s cap in its title) on an own playbook and a library-assigned one whose live copy declares script:, none otherwise; scriptOf reads only a non-blank string."
+    },
+    {
+      "file": "unit/test_ent1655_playbook_parameters.py",
+      "feature": "trinity-enterprise#1655",
+      "added": "2026-12-13",
+      "categories": [
+        "backend",
+        "skills",
+        "unit"
+      ]
     }
   ]
 }
