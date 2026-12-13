@@ -9,9 +9,10 @@
  * with who must agree and the limits. Create is the existing declare, a change
  * the existing save-version, and on a change the limits go through the limits
  * act first (a save never changes limits). Create stays disabled until the
- * check read says the workflow would be accepted; every refusal is shown
- * beside the step or field it concerns, and one the form has no words for is
- * shown at the top in the server's sentence. No key, id, slug or JSON is drawn.
+ * check read says the workflow would be accepted; every refusal that names a
+ * step or field is shown beside it (in the form's words, else the server's
+ * sentence without its "Station <key>:" lead), and only one that names neither
+ * goes to the top. No key, id, slug or JSON is drawn.
  */
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -33,6 +34,7 @@ import {
   placeOf,
   plainRefusal,
   playbookStep,
+  refusalText,
   stepsComplete,
   toDefinition,
 } from './workflowForm'
@@ -168,7 +170,7 @@ async function runCheck() {
   checking.value = false
   if (json !== bodyJson.value) return null // the draft moved on; the next check answers
   if (!res.ok) {
-    checkFailed.value = res.message
+    checkFailed.value = awayText(res.message)
     check.value = null
     return null
   }
@@ -191,14 +193,17 @@ const refusals = computed(() => {
   if (saveRefusal.value) return [saveRefusal.value]
   return Array.isArray(current.value?.refusals) ? current.value.refusals : []
 })
+// A sentence shown away from its step leads with the step's number and name, never its key.
+const awayText = (m) => refusalText(m, { steps: steps.value, keys: assignKeys(steps.value) })
 const placed = computed(() => {
   const out = { top: [], name: [], limits: [], steps: {} }
   for (const r of refusals.value) {
     const at = placeOf(r, keyToUid.value)
-    if (at === 'top' || at === 'name' || at === 'limits') out[at].push(r.message)
+    if (at === 'top') out.top.push(awayText(r.message))
+    else if (at === 'name' || at === 'limits') out[at].push(awayText(r.message))
     else {
       const st = steps.value.find((s) => s.uid === at)
-      ;(out.steps[at] ||= []).push(plainRefusal(r, st))
+      ;(out.steps[at] ||= []).push(plainRefusal(r, st) ?? refusalText(r.message))
     }
   }
   return out
@@ -255,11 +260,11 @@ async function save() {
   const id = formRead.value?.workflow?.id
   if (limitsChanged.value) {
     const l = await store.setLimits(id, limitsPlain.value)
-    outcomes.value.push({ what: 'limits', ok: l.ok, text: l.ok ? 'The new limits are saved.' : l.refusal.message })
+    outcomes.value.push({ what: 'limits', ok: l.ok, text: l.ok ? 'The new limits are saved.' : awayText(l.refusal.message) })
     if (l.ok) standing = JSON.parse(JSON.stringify(limitsPlain.value))
   }
   const v = await store.saveVersion(id, sent)
-  outcomes.value.push({ what: 'version', ok: v.ok, text: v.ok ? 'The change is saved as a new version.' : v.refusal.message })
+  outcomes.value.push({ what: 'version', ok: v.ok, text: v.ok ? 'The change is saved as a new version.' : awayText(v.refusal.message) })
   if (!v.ok) saveRefusal.value = v.refusal
   saving.value = false
 }

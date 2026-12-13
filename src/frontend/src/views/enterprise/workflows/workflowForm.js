@@ -321,10 +321,35 @@ export function plainRefusal(r, step) {
   }
 }
 
-/** Where a refusal is shown: 'name', 'limits', a step uid, or 'top'. */
+/**
+ * Where a refusal is shown: 'name', 'limits', a step uid, or 'top'. A refusal
+ * that names a step on the form is shown beside it, words or not.
+ */
 export function placeOf(r, keyToUid) {
   if (['invalid_name', 'invalid_slug', 'slug_taken', 'slug_mismatch'].includes(r.code)) return 'name'
   if (String(r.code || '').startsWith('limit')) return 'limits'
-  if (r.step && keyToUid[r.step] && plainRefusal(r) !== null) return keyToUid[r.step]
+  if (r.step && keyToUid[r.step]) return keyToUid[r.step]
   return 'top'
+}
+
+const STATION_PREFIX = /^\s*Station\s+([^\s:]+):\s*/
+const capital = (t) => t.replace(/^./, (c) => c.toUpperCase())
+
+/**
+ * The server's sentence without its "Station <key>:" lead. `steps` (in order)
+ * and `keys` (uid → key) let a sentence shown away from its step lead with the
+ * step's number and name instead; the key itself is never shown.
+ */
+export function refusalText(message, { steps = null, keys = null } = {}) {
+  const text = String(message || '')
+  const m = text.match(STATION_PREFIX)
+  if (!m) return text
+  const rest = text.slice(m[0].length)
+  if (steps && keys) {
+    let i = steps.findIndex((s) => keys[s.uid] === m[1])
+    // "Station 3:" — a station the server could only number.
+    if (i < 0 && /^\d+$/.test(m[1]) && Number(m[1]) <= steps.length) i = Number(m[1]) - 1
+    if (i >= 0) return `Step ${i + 1}, ${String(steps[i].name || '').trim() || 'unnamed'}: ${rest}`
+  }
+  return capital(rest)
 }

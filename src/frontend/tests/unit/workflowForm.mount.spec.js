@@ -241,6 +241,43 @@ describe('an approval step (ent#1655)', () => {
   })
 })
 
+describe('where a refusal is shown (ent#1655)', () => {
+  it('a refusal naming a step is beside that step even with no mapped words, without the "Station <key>:" prefix; the page never shows a step key', async () => {
+    const w = await mountNew()
+    await w.get('[data-testid="wf-form-name"]').setValue('Facts')
+    await type(w, '/fact-sheet')
+    await w.get('[data-testid="wf-form-add-step"]').trigger('keydown', { key: 'Enter' })
+    await type(w, '/fact-check')
+    await w.get('[data-testid="wf-form-add-step"]').trigger('keydown', { key: 'Enter' })
+    check.mockResolvedValue({ ok: false, message: 'x', agents: [], refusals: [
+      { code: 'text_fence', message: 'Station fact-check: instructions may not hold three backticks or tildes in a row.', step: 'fact-check' },
+    ] })
+    await settle()
+    const rows = w.findAll('[data-testid="wf-form-step"]')
+    expect(rows[1].get('[data-testid="wf-form-step-refusal"]').text()).toBe('Instructions may not hold three backticks or tildes in a row.')
+    expect(w.find('[data-testid="wf-form-refusal"]').exists()).toBe(false)
+    expect(w.text()).not.toMatch(/Station |fact-check:/)
+  })
+
+  it('a step refusal whose step is not on the form any more leads with no key; a sentence at the top naming a known step leads with its number and name', async () => {
+    const w = await mountNew()
+    await w.get('[data-testid="wf-form-name"]').setValue('Facts')
+    await type(w, '/fact-sheet')
+    await w.get('[data-testid="wf-form-add-step"]').trigger('keydown', { key: 'Enter' })
+    await type(w, '/fact-check')
+    await w.get('[data-testid="wf-form-add-step"]').trigger('keydown', { key: 'Enter' })
+    check.mockResolvedValue({ ok: false, message: 'x', agents: [], refusals: [
+      { code: 'after_cycle', message: 'Station fact-check: the steps run in a circle.', step: null },
+      { code: 'unknown_thing', message: 'Station gone-step: something is off.', step: 'gone-step' },
+    ] })
+    await settle()
+    const top = w.get('[data-testid="wf-form-refusal"]').findAll('p').map((p) => p.text())
+    expect(top).toEqual(['Step 2, Fact check: the steps run in a circle.', 'Something is off.'])
+    expect(w.text()).not.toMatch(/Station |gone-step|fact-check:/)
+    expect(w.findAll('[data-testid="wf-form-step-refusal"]')).toHaveLength(0)
+  })
+})
+
 describe('start from an example', () => {
   it('two cards; picking one fills the list with the unresolved step marked by its sentence, and Create stays disabled', async () => {
     const w = await mountNew()
