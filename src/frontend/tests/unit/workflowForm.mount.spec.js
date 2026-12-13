@@ -434,23 +434,22 @@ async function add(w, text) {
 }
 
 describe('who decides on an approval step (ent#1655)', () => {
-  it('offers one list built from the catalog, "label · names", unfilled ones disabled with their message; defaults to a filled choice on the step above', async () => {
+  it('lists only the filled choices, agents the workflow uses first, as "names · label"; defaults to a filled choice on the step above', async () => {
     setReader({ catalog: async () => withRoles(ROLES), check })
     const w = await mountNew()
     await w.get('[data-testid="wf-form-name"]').setValue('Gate')
     await add(w, '/draft')
     await add(w, 'approve')
     const opts = w.findAll('[data-testid="wf-form-decider-option"]')
-    expect(opts.map((o) => o.get('[data-testid="wf-form-decider-text"]').text())).toEqual([
-      'The primary of piper · admin', 'Anyone who approves for piper', 'The primary of ruby',
-      'Anyone who approves for ruby · dana', 'The primary of sage', 'Anyone who approves for sage',
-    ])
-    const input = (i) => opts[i].get('input')
-    expect(input(1).attributes('disabled')).toBeDefined()
-    expect(opts[1].text()).toContain('Nobody approves for piper yet.')
-    expect(input(0).attributes('disabled')).toBeUndefined()
+    // ruby (the draft step's agent) first, then piper; the four unfilled are folded.
+    expect(opts.map((o) => [
+      o.findAll('[data-testid="workflow-person"]').map((p) => p.findAll('span').at(-1).text()),
+      o.get('[data-testid="wf-form-decider-label"]').text(),
+    ])).toEqual([[['dana'], '· Anyone who approves for ruby'], [['admin'], '· The primary of piper']])
+    expect(opts.every((o) => o.get('input').attributes('disabled') === undefined)).toBe(true)
     // The default: the filled choice on ruby, the agent of the step above.
-    expect(input(3).element.checked).toBe(true)
+    expect(opts[0].get('input').element.checked).toBe(true)
+    expect(w.get('[data-testid="wf-form-decider-unfilled-toggle"]').text()).toBe('4 others have nobody to decide yet')
     // Closed: the people as avatars with short names, the label quiet.
     await w.findAll('[data-testid="wf-form-step-toggle"]')[1].trigger('click')
     const row = w.findAll('[data-testid="wf-form-step"]')[1]
@@ -458,6 +457,58 @@ describe('who decides on an approval step (ent#1655)', () => {
     expect(row.get('[data-testid="wf-form-step-decider-label"]').text()).toBe('Anyone who approves for ruby')
     await settle()
     expect(check.mock.calls.at(-1)[0].stations[1].approver).toEqual({ role: 'approver', agent: 'ruby' })
+  })
+
+  it('eight agents, two filled: two rows, one count line, which expands the rest disabled with their message', async () => {
+    const extra = ['ada', 'bo', 'cy', 'dee', 'eli'].map((n) => ({ name: n, is_owner: true, running: true, agreement: 'yours', decider: null, agreement_message: '', playbooks: [] }))
+    const cat = withRoles(ROLES)
+    cat.agents = [...cat.agents, ...extra.map((a) => ({ ...a, approval_roles: [role('primary', a.name, []), role('approver', a.name, [])] }))]
+    expect(cat.agents).toHaveLength(8)
+    setReader({ catalog: async () => cat, check })
+    const w = await mountNew()
+    await add(w, '/draft')
+    await add(w, 'approve')
+    expect(w.findAll('[data-testid="wf-form-decider-option"]')).toHaveLength(2)
+    const toggle = w.get('[data-testid="wf-form-decider-unfilled-toggle"]')
+    expect(toggle.text()).toBe('14 others have nobody to decide yet')
+    expect(w.find('[data-testid="wf-form-decider-unfilled"]').exists()).toBe(false)
+    await toggle.trigger('click')
+    const rest = w.findAll('[data-testid="wf-form-decider-unfilled"]')
+    expect(rest).toHaveLength(14)
+    expect(rest.every((r) => r.get('input').attributes('disabled') !== undefined)).toBe(true)
+    expect(rest[0].text()).toContain('Nobody approves for piper yet.')
+    expect(w.find('[data-testid="wf-form-decider-show-all"]').exists()).toBe(false)
+  })
+
+  it('more than six filled: the first six and "Show all"', async () => {
+    const many = ['ada', 'bo', 'cy', 'dee', 'eli', 'fay'].map((n) => ({ name: n, is_owner: true, running: true, agreement: 'yours', decider: null, agreement_message: '', playbooks: [], approval_roles: [role('primary', n, [`${n}@example.com`])] }))
+    const cat = withRoles(ROLES)
+    cat.agents = [...cat.agents, ...many]
+    setReader({ catalog: async () => cat, check })
+    const w = await mountNew()
+    await add(w, '/draft')
+    await add(w, 'approve')
+    expect(w.findAll('[data-testid="wf-form-decider-option"]')).toHaveLength(6)
+    await w.get('[data-testid="wf-form-decider-show-all"]').trigger('click')
+    expect(w.findAll('[data-testid="wf-form-decider-option"]')).toHaveLength(8)
+    expect(w.find('[data-testid="wf-form-decider-show-all"]').exists()).toBe(false)
+  })
+
+  it('a saved step whose decider is now unfilled still shows that choice selected, with its message', async () => {
+    const { default: WorkflowFormStep } = await import('@/components/workflows/WorkflowFormStep.vue')
+    const cat = withRoles({ ...ROLES, ruby: [role('primary', 'ruby', []), role('approver', 'ruby', [], 'dana left; nobody approves for ruby.')] })
+    const steps = [
+      { uid: 'd', kind: 'playbook', name: 'Draft', agent: 'ruby', playbook: 'draft-note' },
+      { uid: 'a', kind: 'approval', name: 'Approve', role: 'approver', agent: 'ruby' },
+    ]
+    const w = mount(WorkflowFormStep, { props: { step: steps[1], index: 1, steps, catalog: cat, open: true }, global: { stubs } })
+    const opts = w.findAll('[data-testid="wf-form-decider-option"]')
+    expect(opts).toHaveLength(2)
+    expect(opts[0].get('input').element.checked).toBe(true)
+    expect(opts[0].get('[data-testid="wf-form-decider-message"]').text()).toBe('dana left; nobody approves for ruby.')
+    expect(opts[1].get('[data-testid="wf-form-decider-label"]').text()).toBe('· The primary of piper')
+    // The stale one is not also counted among the folded rest.
+    expect(w.get('[data-testid="wf-form-decider-unfilled-toggle"]').text()).toBe('4 others have nobody to decide yet')
   })
 
   it('picking another choice sends that role and agent; with no filled choice near, the first filled one of any agent', async () => {
@@ -468,7 +519,7 @@ describe('who decides on an approval step (ent#1655)', () => {
     await add(w, 'approve')
     const opts = w.findAll('[data-testid="wf-form-decider-option"]')
     expect(opts[0].get('input').element.checked).toBe(true) // sage has none filled → piper's primary
-    await opts[3].get('input').setValue(true)
+    await opts[1].get('input').setValue(true)
     await settle()
     expect(check.mock.calls.at(-1)[0].stations[1].approver).toEqual({ role: 'approver', agent: 'ruby' })
   })

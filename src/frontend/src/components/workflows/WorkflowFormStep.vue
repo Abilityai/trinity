@@ -16,7 +16,6 @@ import BaseToggle from '@/components/base/BaseToggle.vue'
 import WorkflowKindIcon from './WorkflowKindIcon.vue'
 import WorkflowPerson from './WorkflowPerson.vue'
 import WorkflowStepPicker from './WorkflowStepPicker.vue'
-import { shortName } from '@/views/enterprise/workflows/workflowWords'
 import { FIELD_CLASS, FIELD_VALID_CLASS, LABEL_CLASS } from '@/components/base/fieldClasses'
 import { APPROVER_ROLES, approvalChoices, approverAgent, choiceOf, fieldName, findPlaybook, resultsOf, roleWords, words } from '@/views/enterprise/workflows/workflowForm'
 
@@ -43,7 +42,25 @@ const choices = computed(() => approvalChoices(props.catalog))
 const decider = computed(() => choiceOf(choices.value, s.value, deciderAgent.value))
 const noneFilled = computed(() => Boolean(choices.value) && !choices.value.some((c) => c.filled))
 const choiceKey = (c) => `${c.agent}|${c.role}`
-const choiceText = (c) => (c.people.length ? `${c.label} · ${c.people.map(shortName).join(', ')}` : c.label)
+// The open list: only the choices a person can pick (filled), those on agents
+// this workflow's steps use first; the step's own decider stays shown even when
+// it is now unfilled, so the person sees why it must change. The unfilled rest
+// fold behind one quiet count line.
+const SHOW_FIRST = 6
+const showAllFilled = ref(false)
+const showUnfilled = ref(false)
+const usedAgents = computed(() => new Set(props.steps.filter((o) => o.kind === 'playbook' && o.agent).map((o) => o.agent)))
+const filledChoices = computed(() => {
+  const filled = (choices.value || []).filter((c) => c.filled)
+  return [...filled.filter((c) => usedAgents.value.has(c.agent)), ...filled.filter((c) => !usedAgents.value.has(c.agent))]
+})
+const staleDecider = computed(() => (decider.value && !decider.value.filled ? decider.value : null))
+const shownChoices = computed(() => {
+  const filled = showAllFilled.value ? filledChoices.value : filledChoices.value.slice(0, SHOW_FIRST)
+  return staleDecider.value ? [staleDecider.value, ...filled] : filled
+})
+const moreFilled = computed(() => filledChoices.value.length > SHOW_FIRST && !showAllFilled.value)
+const unfilledChoices = computed(() => (choices.value || []).filter((c) => !c.filled && c !== staleDecider.value))
 const pickedChoice = computed({
   get: () => (decider.value ? choiceKey(decider.value) : ''),
   set: (val) => {
@@ -214,7 +231,7 @@ const inputClass = [FIELD_CLASS, FIELD_VALID_CLASS]
           <legend :class="[LABEL_CLASS, 'mb-1']">Who decides</legend>
           <p v-if="noneFilled" class="text-[12.5px] text-status-warning-700 dark:text-status-warning-400" data-testid="wf-form-step-no-decider">{{ NONE_FILLED }}</p>
           <label
-            v-for="c in choices"
+            v-for="c in shownChoices"
             :key="choiceKey(c)"
             class="flex items-start gap-2 py-1 text-sm"
             :class="c.filled ? 'text-gray-800 dark:text-gray-200' : 'text-gray-500 dark:text-gray-400'"
@@ -222,10 +239,32 @@ const inputClass = [FIELD_CLASS, FIELD_VALID_CLASS]
           >
             <input v-model="pickedChoice" type="radio" class="mt-1" :value="choiceKey(c)" :name="`wf-decider-${step.uid}`" :disabled="!c.filled" />
             <span class="min-w-0">
-              <span class="block" data-testid="wf-form-decider-text">{{ choiceText(c) }}</span>
-              <span v-if="!c.filled && c.message" class="block text-[12.5px]">{{ c.message }}</span>
+              <span class="flex min-w-0 flex-wrap items-center gap-x-2" data-testid="wf-form-decider-text">
+                <WorkflowPerson v-for="p in c.people" :key="p" :name="p" />
+                <span class="truncate text-[12.5px] text-gray-500 dark:text-gray-400" data-testid="wf-form-decider-label"><template v-if="c.people.length">· </template>{{ c.label }}</span>
+              </span>
+              <span v-if="!c.filled && c.message" class="block text-[12.5px] text-status-warning-700 dark:text-status-warning-400" data-testid="wf-form-decider-message">{{ c.message }}</span>
             </span>
           </label>
+          <button v-if="moreFilled" type="button" class="py-1 text-[12.5px] text-action-primary-700 hover:underline dark:text-action-primary-300" data-testid="wf-form-decider-show-all" @click="showAllFilled = true">Show all</button>
+          <template v-if="unfilledChoices.length">
+            <button
+              type="button"
+              class="py-1 text-left text-[12.5px] text-gray-500 hover:underline dark:text-gray-400"
+              :aria-expanded="showUnfilled ? 'true' : 'false'"
+              data-testid="wf-form-decider-unfilled-toggle"
+              @click="showUnfilled = !showUnfilled"
+            >{{ unfilledChoices.length }} {{ unfilledChoices.length === 1 ? 'other has' : 'others have' }} nobody to decide yet</button>
+            <template v-if="showUnfilled">
+              <label v-for="c in unfilledChoices" :key="choiceKey(c)" class="flex items-start gap-2 py-1 text-sm text-gray-500 dark:text-gray-400" data-testid="wf-form-decider-unfilled">
+                <input type="radio" class="mt-1" :value="choiceKey(c)" :name="`wf-decider-${step.uid}`" disabled />
+                <span class="min-w-0">
+                  <span class="block">{{ c.label }}</span>
+                  <span v-if="c.message" class="block text-[12.5px]">{{ c.message }}</span>
+                </span>
+              </label>
+            </template>
+          </template>
         </fieldset>
         <fieldset v-else data-testid="wf-form-step-decider">
           <legend :class="[LABEL_CLASS, 'mb-1']">Who decides</legend>
