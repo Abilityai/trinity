@@ -224,14 +224,10 @@ function measure() {
     .reduce((sum, el) => sum + widthOf(el) + gap, 0)
   const mirrored = new Map([...mirrorEl.value.querySelectorAll('[data-measure-action]')]
     .map((el) => [el.dataset.measureAction, widthOf(el)]))
+  // A slot control's width is always known here: a new one is drawn in the
+  // row until a measure has read it (the split is kept by id), and a measure
+  // hides only controls it has read.
   const itemWidths = packOrder.value.map((a) => (a.slot ? slotWidths.get(a.id) : mirrored.get(a.id)))
-  // A slot control that arrived while the row was full has never been drawn,
-  // so its width is unknown: draw everything once, then measure again.
-  if (itemWidths.some((w) => w === undefined)) {
-    measuredHidden.value = new Set()
-    nextTick(measure)
-    return
-  }
   const inline = computeInlineCount({
     containerWidth: row.clientWidth - pinned,
     itemWidths,
@@ -294,9 +290,9 @@ function focusLastControl() {
 function focusRowAction(id) {
   const el = id == null ? undefined : [...(rowEl.value?.children ?? [])].find((c) => c.dataset.actionId === id)
   const control = el?.matches('button, select') ? el : el?.querySelector('button, select')
-  const fallback = trigger()
+  // No control for it (it left the set): the last control, which is the
+  // trigger whenever one is drawn.
   if (control) control.focus()
-  else if (fallback) fallback.focus()
   else focusLastControl()
 }
 // The action last chosen from the menu: focus waits on the trigger after it
