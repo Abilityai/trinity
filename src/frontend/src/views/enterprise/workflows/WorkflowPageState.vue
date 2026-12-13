@@ -37,7 +37,8 @@ defineEmits(['retry'])
     />
     <div v-else-if="state === 'empty'" class="text-center px-4 py-12" data-testid="workflow-page-empty">
       <p class="font-medium text-gray-900 dark:text-gray-100">{{ emptyTitle }}</p>
-      <p class="text-sm mt-1 text-gray-600 dark:text-gray-400">{{ emptyMessage }}</p>
+      <p v-if="emptyMessage" class="text-sm mt-1 text-gray-600 dark:text-gray-400">{{ emptyMessage }}</p>
+      <div v-if="$slots['empty-action']" class="mt-4"><slot name="empty-action" /></div>
     </div>
     <template v-else>
       <p v-if="stale" class="mb-3 text-[12.5px] text-status-warning-700 dark:text-status-warning-400" role="status">

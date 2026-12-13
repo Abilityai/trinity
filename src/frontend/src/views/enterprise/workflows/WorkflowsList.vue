@@ -12,9 +12,11 @@
  * for the link and never shown.
  */
 import { computed, onMounted, onUnmounted } from 'vue'
+import { useRouter } from 'vue-router'
 import NavBar from '@/components/NavBar.vue'
 import BaseCard from '@/components/base/BaseCard.vue'
 import BaseBadge from '@/components/base/BaseBadge.vue'
+import BaseButton from '@/components/base/BaseButton.vue'
 import WorkflowKindIcon from '@/components/workflows/WorkflowKindIcon.vue'
 import WorkflowPerson from '@/components/workflows/WorkflowPerson.vue'
 import WorkflowLegend from '@/components/workflows/WorkflowLegend.vue'
@@ -24,6 +26,10 @@ import { STATUS_DOT, runDot } from './workflowWords'
 import WorkflowPageState from './WorkflowPageState.vue'
 
 const store = useWorkflowsStore()
+const router = useRouter()
+// trinity-enterprise#1655: a workflow is created here, in the app.
+const NEW = '/enterprise/workflows/new'
+const create = () => router.push(NEW)
 let stop = null
 onMounted(() => {
   store.loadList()
@@ -36,9 +42,7 @@ const items = computed(() => {
   return Array.isArray(d?.workflows) ? d.workflows : []
 })
 const view = computed(() => viewState({ ...store.list, count: items.value.length }))
-const emptyText = computed(
-  () => store.list.data?.empty_text || 'Ask one of your agents to set up a workflow; it will appear here.'
-)
+const emptyText = computed(() => store.list.data?.empty_text || '')
 
 const MAX_AVATARS = 4
 const rft = (w) => (w.right_first_time?.share != null ? Math.round(w.right_first_time.share * 100) : null)
@@ -55,7 +59,10 @@ const linkOf = (w) => `/enterprise/workflows/${encodeURIComponent(w.slug)}`
           Workflows
           <span v-if="view.state === 'ready'" class="text-sm font-normal tabular-nums text-gray-500 dark:text-gray-400" data-testid="workflow-count">{{ items.length }}</span>
         </h1>
-        <WorkflowLegend />
+        <div class="flex items-center gap-3">
+          <WorkflowLegend />
+          <BaseButton data-testid="workflow-new" @click="create()">New workflow</BaseButton>
+        </div>
       </div>
       <WorkflowPageState
         :state="view.state"
@@ -63,10 +70,13 @@ const linkOf = (w) => `/enterprise/workflows/${encodeURIComponent(w.slug)}`
         subject="workflows"
         :error="store.list.error || ''"
         :retrying="store.list.loading"
-        empty-title="No workflows yet"
+        empty-title="Create your first workflow"
         :empty-message="emptyText"
         @retry="store.loadList()"
       >
+        <template #empty-action>
+          <BaseButton data-testid="workflow-new-empty" @click="create()">New workflow</BaseButton>
+        </template>
         <BaseCard class="!p-0 overflow-hidden">
           <div class="overflow-x-auto max-h-[70vh] overflow-y-auto">
             <table class="w-full min-w-[56rem] table-fixed text-sm" data-testid="workflow-list">

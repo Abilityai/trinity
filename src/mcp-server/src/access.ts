@@ -635,6 +635,9 @@ export const TOOL_ACCESS_POLICY: Readonly<Record<string, ToolAccessPolicy>> = {
   approve_workflow_step: { kind: "baselined", owner: PERSON_ONLY }, // trinity-enterprise#1553
   reject_workflow_step: { kind: "baselined", owner: PERSON_ONLY }, // trinity-enterprise#1553
   set_workflow_limits: { kind: "baselined", owner: PERSON_ONLY }, // trinity-enterprise#1553
+  get_workflow_catalog: { kind: "baselined", owner: PERSON_ONLY }, // trinity-enterprise#1655
+  get_workflow_form: { kind: "baselined", owner: PERSON_ONLY }, // trinity-enterprise#1655
+  check_workflow: { kind: "baselined", owner: PERSON_ONLY }, // trinity-enterprise#1655
   record_workflow_step_output: { kind: "baselined", owner: "trinity-enterprise#1550: assert_own_agent first, then the caller's platform-stamped acting turn must be the step's live execution (turn_not_live)" },
   // --- platform_files.ts ---
   list_platform_files: { kind: "in-tool", how: ACT_AS + " — a space id; the backend resolves the space's access for the calling agent on every call (uniform 404 otherwise) (ent#1237)" },

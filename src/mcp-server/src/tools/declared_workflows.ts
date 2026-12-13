@@ -66,6 +66,15 @@ const versionId = id("The version id (from get_declared_workflow).");
 const stationKey = id("The station key, as declared.");
 const runId = id("The run id (from list_workflow_runs or start_workflow_run).");
 
+// trinity-enterprise#1655: a field's type, and one value of a step's `with`.
+const FIELD_TYPES = ["string", "number", "integer", "boolean", "object", "array"] as const;
+const fieldType = z.enum(FIELD_TYPES);
+const withValue = z.union([
+  z.object({ value: z.union([z.string(), z.number(), z.boolean(), z.null()]) }).strict(),
+  z.object({ from: z.object({ step: z.string().min(1).max(64), field: z.string().min(1).max(64) }).strict() }).strict(),
+  z.object({ start: z.string().min(1).max(64) }).strict(),
+]);
+
 // trinity-enterprise#1553 M5: an approval station (`kind: "approval"`, an
 // `approver`, no agent or playbook) and the top-level `limits` block pass
 // through to the backend unchanged; the backend validates them and its
@@ -88,6 +97,19 @@ const station = z.object({
   when: z.record(z.string(), z.unknown()).optional().describe("One field = value condition; false skips the station."),
   check: z.string().min(1).max(200).optional().describe("A check playbook whose recorded verdict must say pass."),
   fields: z.record(z.string(), z.unknown()).optional().describe("The typed output fields the platform validates."),
+  // trinity-enterprise#1655: the station's typed fields by their declared names, and the author's part of a step.
+  inputs: z.record(z.string(), fieldType).optional().describe(
+    "Playbook station only: the fields this station takes from the run, field name -> type (" + FIELD_TYPES.join(", ") + ")."),
+  outputs: z.record(z.string(), fieldType).optional().describe(
+    "Playbook station only: the fields this station records as its output, field name -> type (" + FIELD_TYPES.join(", ") +
+    "). A later station's `when` or `with.from` may read only a field an earlier station declares here."),
+  instructions: z.string().max(1200).optional().describe(
+    "Playbook station only: the author's instructions, sent with the step (at most 1,200 characters). Saved with the " +
+    "version and shown to the owner who agrees. A script playbook takes values only, so a script station refuses them."),
+  with: z.record(z.string(), withValue).optional().describe(
+    "Playbook station only: fixed values for the playbook's parameters, parameter name -> exactly one of " +
+    "`{value: text | number | true/false | null}`, `{from: {step, field}}` (an output an earlier station declares) or " +
+    "`{start: field}` (a field the run was started with). A name may not also be in `inputs`."),
 }).passthrough();
 const definition = {
   slug: z.string().min(1).max(64),
@@ -317,6 +339,47 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
       execute: async (p: { workflow_id: string } & Record<string, unknown>, ctx?: Ctx) => {
         const { workflow_id, ...body } = p;
         return run(async () => send(person(ctx, "Saving a workflow version"), "PUT", `${BASE}/${enc(workflow_id)}`, body));
+      },
+    },
+    // trinity-enterprise#1655: the reads behind the create-and-change form, a person's own (writes nothing).
+    get_workflow_catalog: {
+      name: "get_workflow_catalog",
+      canAccess: humanOnlyToolAccess("person"),
+      description:
+        "Read what a workflow can be built from, as the person you are: each agent you can open with its playbooks " +
+        "(name, description, whether it is a script, its argument hint, the parameters and results it declares, and " +
+        "whether a workflow may run it), who must agree for each agent, the limits' defaults and ceilings, and " +
+        "ready examples resolved against your agents. Writes nothing. Refuses by name: a key that is not a person's " +
+        "(`person_required`)." + NEVER_RESENT + PERSON_WHO_MAY_CALL,
+      parameters: z.object({}),
+      execute: async (_p: Record<string, never>, ctx?: Ctx) =>
+        run(async () => send(person(ctx, "Reading the workflow catalog"), "GET", `${BASE}/catalog`)),
+    },
+    get_workflow_form: {
+      name: "get_workflow_form",
+      canAccess: humanOnlyToolAccess("person"),
+      description:
+        "Read a declared workflow as the form changes it: the latest saved version's definition (send it back to " +
+        "save_workflow_version changing only what you mean to), the standing limits with their defaults and ceilings, " +
+        "and whether it can be changed here (`editable`, with the sentence why not). Writes nothing. Refuses by name: " +
+        "a key that is not a person's, and a workflow you may not see (one not-found answer)." + NEVER_RESENT + PERSON_WHO_MAY_CALL,
+      parameters: z.object({ workflow_id: workflowId }),
+      execute: async (p: { workflow_id: string }, ctx?: Ctx) =>
+        run(async () => send(person(ctx, "Reading a workflow's form"), "GET", `${BASE}/${enc(p.workflow_id)}/form`)),
+    },
+    check_workflow: {
+      name: "check_workflow",
+      canAccess: humanOnlyToolAccess("person"),
+      description:
+        "Check a declaration without saving it: every refusal a save would meet, each with the station it belongs " +
+        "to, and who must agree for each agent. Give `workflow_id` to check it as a new version of that workflow. " +
+        "Writes nothing and raises no ask. Refuses by name: a key that is not a person's; a declaration's own refusals " +
+        "come back in the answer, not as a refusal." + NEVER_RESENT + PERSON_WHO_MAY_CALL,
+      parameters: z.object({ workflow_id: workflowId.optional(), ...definition }),
+      execute: async (p: { workflow_id?: string } & Record<string, unknown>, ctx?: Ctx) => {
+        const { workflow_id, ...body } = p;
+        const q = workflow_id ? `?workflow_id=${enc(workflow_id)}` : "";
+        return run(async () => send(person(ctx, "Checking a workflow"), "POST", `${BASE}/check${q}`, body));
       },
     },
     approve_workflow_station: stationAct("approve",

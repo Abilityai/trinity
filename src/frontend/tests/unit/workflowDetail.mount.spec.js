@@ -269,7 +269,9 @@ describe('Setup tab', () => {
     expect(s.find('[data-testid="workflow-setup-may-do"]').exists()).toBe(false)
     await s.get('[data-testid="workflow-setup-may-do-toggle"]').trigger('click')
     expect(s.get('[data-testid="workflow-setup-may-do"]').text()).toContain('ruby may run only its Draft note skill')
-    expect(s.html()).toContain('Read-only. To change it, ask an agent.')
+    // ent#1655: the workflow is changed in the app — an Edit button, no "ask an agent".
+    expect(s.html()).not.toContain('ask an agent')
+    expect(s.get('[data-testid="workflow-setup-edit"]').text()).toBe('Edit')
     expect(s.findAll('button').map((b) => b.text())).not.toContain('Accept')
     expect(w.text()).not.toMatch(/proposed|Review and accept/i)
     expect(w.text()).not.toMatch(NEVER)
