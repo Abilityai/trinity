@@ -365,6 +365,8 @@ export function plainRefusal(r, step) {
       return "Needs a person's approval each time; a workflow cannot run it yet."
     case 'agent_not_running':
       return `Start ${agent}, then save again.`
+    case 'approval_role_unassigned':
+      return `Nobody approves for ${agent} yet. Choose someone else, or give a person the approver seat on ${agent}.`
     case 'station_approver_unreachable':
       return `Nobody who can agree for ${agent} can be asked.`
     case 'irreversible_without_approval':
@@ -382,6 +384,20 @@ export function plainRefusal(r, step) {
     default:
       return null
   }
+}
+
+/** True when the server's text reads as a sentence, not a code. */
+export const readsAsSentence = (t) => /\s/.test(String(t || '').trim()) && !String(t).includes('_')
+export const CANT_SAVE = "This step can't be saved yet."
+
+/**
+ * A refusal's words: the server's sentence when it reads as one, else the
+ * plain fallback with the server's text kept as a `title`. Never a code.
+ */
+export function refusalWords(message, opts = {}) {
+  const raw = String(message || '')
+  if (!readsAsSentence(refusalText(raw))) return { text: CANT_SAVE, title: raw }
+  return { text: refusalText(raw, opts), title: '' }
 }
 
 /**

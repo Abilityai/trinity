@@ -503,3 +503,38 @@ describe('who decides on an approval step (ent#1655)', () => {
     expect(w.find('[data-testid="wf-form-step-role-approver"]').exists()).toBe(true)
   })
 })
+
+describe('a refusal is never a code (ent#1655)', () => {
+  async function twoSteps() {
+    const w = await mountNew()
+    await w.get('[data-testid="wf-form-name"]').setValue('Gate')
+    await add(w, '/draft')
+    await add(w, 'approve')
+    return w
+  }
+  it('approval_role_unassigned has its own words', async () => {
+    const w = await twoSteps()
+    check.mockResolvedValue({ ok: false, message: 'x', agents: [], refusals: [
+      { code: 'approval_role_unassigned', message: 'Station approve: role_unassigned', step: 'approve', agent: 'ruby' },
+    ] })
+    await settle()
+    expect(w.findAll('[data-testid="wf-form-step"]')[1].get('[data-testid="wf-form-step-refusal"]').text())
+      .toBe('Nobody approves for ruby yet. Choose someone else, or give a person the approver seat on ruby.')
+    expect(w.text()).not.toMatch(/role_unassigned|Role_unassigned/i)
+  })
+  it("a refusal without words that is not a sentence reads \"This step can't be saved yet.\" with the server's text as its title", async () => {
+    const w = await twoSteps()
+    check.mockResolvedValue({ ok: false, message: 'x', agents: [], refusals: [
+      { code: 'something_new', message: 'Station approve: something_new', step: 'approve' },
+      { code: 'other_new', message: 'other_new', step: null },
+    ] })
+    await settle()
+    const r = w.findAll('[data-testid="wf-form-step"]')[1].get('[data-testid="wf-form-step-refusal"]')
+    expect(r.text()).toBe("This step can't be saved yet.")
+    expect(r.attributes('title')).toBe('Station approve: something_new')
+    const top = w.get('[data-testid="wf-form-refusal"]')
+    expect(top.text()).toBe("This step can't be saved yet.")
+    expect(top.get('p').attributes('title')).toBe('other_new')
+    expect(w.text()).not.toMatch(/something_new|Something_new|other_new/)
+  })
+})

@@ -27,6 +27,7 @@ const props = defineProps({
   catalog: { type: Object, default: null },
   open: { type: Boolean, default: false },
   refusal: { type: String, default: '' },
+  refusalTitle: { type: String, default: '' },
 })
 const emit = defineEmits(['toggle', 'remove', 'move', 'dragstart', 'drop'])
 
@@ -196,7 +197,7 @@ const inputClass = [FIELD_CLASS, FIELD_VALID_CLASS]
         @click="emit('toggle')"
       ><ChevronDownIcon class="h-4 w-4 transition-transform" :class="open ? 'rotate-180' : ''" aria-hidden="true" /></button>
     </div>
-    <p v-if="refusal" role="alert" class="px-4 pb-3 pl-[5.5rem] text-[12.5px] text-status-danger-700 dark:text-status-danger-400" data-testid="wf-form-step-refusal">{{ refusal }}</p>
+    <p v-if="refusal" role="alert" :title="refusalTitle || undefined" class="px-4 pb-3 pl-[5.5rem] text-[12.5px] text-status-danger-700 dark:text-status-danger-400" data-testid="wf-form-step-refusal">{{ refusal }}</p>
 
     <div v-if="open" class="space-y-4 border-t border-gray-200 px-4 py-4 pl-[5.5rem] dark:border-gray-700" data-testid="wf-form-step-body">
       <!-- An example step to resolve. -->

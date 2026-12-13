@@ -28,6 +28,7 @@ import { viewState } from '@/utils/loadingState'
 import WorkflowPageState from './WorkflowPageState.vue'
 import {
   approvalStep,
+  approverAgent,
   assignKeys,
   fromDefinition,
   fromExample,
@@ -35,7 +36,7 @@ import {
   plainRefusal,
   placeDeciders,
   playbookStep,
-  refusalText,
+  refusalWords,
   stepsComplete,
   toDefinition,
 } from './workflowForm'
@@ -159,7 +160,7 @@ const exampleKind = (s) => (s.kind === 'approval' || s.resolved === 'person' ? '
 // --- the check read ------------------------------------------------------------
 const check = ref(null) // { for: bodyJson, data }
 const checking = ref(false)
-const checkFailed = ref('')
+const checkFailed = ref(null) // { text, title }
 let timer = null
 async function runCheck() {
   if (!ready.value) {
@@ -172,11 +173,11 @@ async function runCheck() {
   checking.value = false
   if (json !== bodyJson.value) return null // the draft moved on; the next check answers
   if (!res.ok) {
-    checkFailed.value = awayText(res.message)
+    checkFailed.value = res.message ? awayText(res.message) : null
     check.value = null
     return null
   }
-  checkFailed.value = ''
+  checkFailed.value = null
   check.value = { for: json, data: res.data }
   saveRefusal.value = null
   return res.data
@@ -196,7 +197,8 @@ const refusals = computed(() => {
   return Array.isArray(current.value?.refusals) ? current.value.refusals : []
 })
 // A sentence shown away from its step leads with the step's number and name, never its key.
-const awayText = (m) => refusalText(m, { steps: steps.value, keys: assignKeys(steps.value) })
+// A code is never shown: a text that does not read as a sentence is the plain fallback.
+const awayText = (m) => refusalWords(m, { steps: steps.value, keys: assignKeys(steps.value) })
 const placed = computed(() => {
   const out = { top: [], name: [], limits: [], steps: {} }
   for (const r of refusals.value) {
@@ -204,8 +206,11 @@ const placed = computed(() => {
     if (at === 'top') out.top.push(awayText(r.message))
     else if (at === 'name' || at === 'limits') out[at].push(awayText(r.message))
     else {
-      const st = steps.value.find((s) => s.uid === at)
-      ;(out.steps[at] ||= []).push(plainRefusal(r, st) ?? refusalText(r.message))
+      const i = steps.value.findIndex((s) => s.uid === at)
+      const st = steps.value[i]
+      const agent = st?.kind === 'approval' ? approverAgent(steps.value, i) : st?.agent
+      const plain = plainRefusal(r, st && { ...st, agent })
+      ;(out.steps[at] ||= []).push(plain ? { text: plain, title: '' } : refusalWords(r.message))
     }
   }
   return out
@@ -262,11 +267,11 @@ async function save() {
   const id = formRead.value?.workflow?.id
   if (limitsChanged.value) {
     const l = await store.setLimits(id, limitsPlain.value)
-    outcomes.value.push({ what: 'limits', ok: l.ok, text: l.ok ? 'The new limits are saved.' : awayText(l.refusal.message) })
+    outcomes.value.push({ what: 'limits', ok: l.ok, ...(l.ok ? { text: 'The new limits are saved.', title: '' } : awayText(l.refusal.message)) })
     if (l.ok) standing = JSON.parse(JSON.stringify(limitsPlain.value))
   }
   const v = await store.saveVersion(id, sent)
-  outcomes.value.push({ what: 'version', ok: v.ok, text: v.ok ? 'The change is saved as a new version.' : awayText(v.refusal.message) })
+  outcomes.value.push({ what: 'version', ok: v.ok, ...(v.ok ? { text: 'The change is saved as a new version.', title: '' } : awayText(v.refusal.message)) })
   if (!v.ok) saveRefusal.value = v.refusal
   saving.value = false
 }
@@ -306,7 +311,7 @@ const crumb = computed(() => (isEdit.value ? name.value || formRead.value?.workf
                 :class="placed.name.length ? 'border-status-danger-500' : 'border-gray-300 dark:border-gray-700'"
                 data-testid="wf-form-name"
               />
-              <p v-for="(m, i) in placed.name" :key="i" role="alert" class="mt-1 text-[12.5px] text-status-danger-700 dark:text-status-danger-400" data-testid="wf-form-name-refusal">{{ m }}</p>
+              <p v-for="(m, i) in placed.name" :key="i" role="alert" class="mt-1 text-[12.5px] text-status-danger-700 dark:text-status-danger-400" data-testid="wf-form-name-refusal" :title="m.title || undefined">{{ m.text }}</p>
             </div>
             <div class="flex gap-2">
               <BaseButton variant="secondary" data-testid="wf-form-cancel" @click="router.push(backTo)">Cancel</BaseButton>
@@ -315,8 +320,8 @@ const crumb = computed(() => (isEdit.value ? name.value || formRead.value?.workf
           </div>
 
           <div v-if="placed.top.length || checkFailed" role="alert" class="mb-4 rounded-lg border border-status-danger-500/40 bg-status-danger-50 px-4 py-3 text-sm text-status-danger-700 dark:bg-status-danger-500/10 dark:text-status-danger-300" data-testid="wf-form-refusal">
-            <p v-for="(m, i) in placed.top" :key="i">{{ m }}</p>
-            <p v-if="checkFailed">{{ checkFailed }}</p>
+            <p v-for="(m, i) in placed.top" :key="i" :title="m.title || undefined">{{ m.text }}</p>
+            <p v-if="checkFailed" :title="checkFailed.title || undefined">{{ checkFailed.text }}</p>
           </div>
 
           <div class="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_20rem]">
@@ -358,7 +363,8 @@ const crumb = computed(() => (isEdit.value ? name.value || formRead.value?.workf
                   :steps="steps"
                   :catalog="catalog"
                   :open="openUid === s.uid"
-                  :refusal="(placed.steps[s.uid] || []).join(' ')"
+                  :refusal="(placed.steps[s.uid] || []).map((m) => m.text).join(' ')"
+                  :refusal-title="(placed.steps[s.uid] || []).map((m) => m.title).filter(Boolean).join(' ')"
                   @toggle="toggle(s.uid)"
                   @remove="removeStep(i)"
                   @move="moveStep(i, $event)"
@@ -377,12 +383,12 @@ const crumb = computed(() => (isEdit.value ? name.value || formRead.value?.workf
                 :agreements="agreements"
                 :limits="limits"
                 :numbers="catalog?.limits || formRead?.limit_numbers || null"
-                :limits-refusal="placed.limits.join(' ')"
+                :limits-refusal="placed.limits.map((m) => m.text).join(' ')"
                 :checking="checking"
               />
               <div v-if="outcomes.length" class="mt-4 space-y-2">
                 <BaseCard v-for="o in outcomes" :key="o.what" :data-testid="`wf-form-outcome-${o.what}`">
-                  <p class="text-sm" :class="o.ok ? 'text-status-success-700 dark:text-status-success-300' : 'text-status-danger-700 dark:text-status-danger-400'">{{ o.text }}</p>
+                  <p class="text-sm" :class="o.ok ? 'text-status-success-700 dark:text-status-success-300' : 'text-status-danger-700 dark:text-status-danger-400'" :title="o.title || undefined">{{ o.text }}</p>
                   <router-link v-if="o.what === 'version' && o.ok" :to="backTo" class="mt-1 inline-block text-[12.5px] text-action-primary-700 hover:underline dark:text-action-primary-300">Open the workflow</router-link>
                 </BaseCard>
               </div>
