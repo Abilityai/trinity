@@ -259,16 +259,18 @@ function trigger() {
 // A re-fit can remove the control that holds focus; focus would then fall to
 // the page. Checked before the DOM changes (flush: 'pre'), while the old
 // controls are still there:
-//   - focus on the trigger or inside the open menu, and the trigger goes
-//     (everything fits again, or Archive chosen from the menu left a set that
-//     fits): focus moves to the row's last control, where the trigger was. A
-//     dialog opened from the menu hands focus back to the trigger when it
-//     closes, before the server has answered, so that flow is covered too;
+//   - focus on an item inside the open menu whose action comes back into the
+//     row (the row widened, with or without the trigger staying): focus
+//     follows the action to its control in the row;
+//   - focus on the trigger, and the trigger goes (everything fits again, or
+//     Archive chosen from the menu left a set that fits): focus moves to the
+//     row control of the action last chosen from the menu, or to the row's
+//     last control, where the trigger was, when none was chosen since the
+//     menu last opened. A dialog opened from the menu hands focus back to the
+//     trigger when it closes, before the server has answered, so that flow is
+//     covered too;
 //   - focus on a row control that moves into the menu (the row narrowed):
-//     focus moves to the trigger, which now stands in front of it;
-//   - focus on an item inside the open menu that moves back into the row
-//     while the trigger stays (the row widened): focus follows the action to
-//     its control in the row.
+//     focus moves to the trigger, which now stands in front of it.
 // Focus anywhere else is left alone.
 function focusLastControl() {
   const row = rowEl.value
@@ -279,21 +281,29 @@ function focusLastControl() {
   controls[controls.length - 1]?.focus()
 }
 function focusRowAction(id) {
-  const el = [...(rowEl.value?.children ?? [])].find((c) => c.dataset.actionId === id)
+  const el = id == null ? undefined : [...(rowEl.value?.children ?? [])].find((c) => c.dataset.actionId === id)
   const control = el?.matches('button, select') ? el : el?.querySelector('button, select')
-  ;(control ?? trigger())?.focus()
+  const fallback = trigger()
+  if (control) control.focus()
+  else if (fallback) fallback.focus()
+  else focusLastControl()
 }
+// The action last chosen from the menu: focus waits on the trigger after it
+// runs, and follows it into the row if the trigger goes.
+let usedId = null
 watch(hiddenIds, (hidden) => {
   const a = document.activeElement
-  const onTriggerOrMenu = a === trigger() || menuEl.value?.contains(a)
-  if (onTriggerOrMenu && !hidden.size) nextTick(focusLastControl)
+  const inMenu = !!menuEl.value?.contains(a)
+  const fromMenu = inMenu ? a.closest('[data-action-id]')?.dataset.actionId : undefined
+  if (fromMenu && !hidden.has(fromMenu)) nextTick(() => focusRowAction(fromMenu))
+  else if (inMenu && !hidden.size) nextTick(focusLastControl)
+  else if (a === trigger() && !hidden.size) nextTick(() => focusRowAction(usedId))
   const item = [...rowEl.value.children].find((el) => el.contains(a))
   if (hidden.has(item?.dataset.actionId)) nextTick(() => trigger()?.focus())
-  const fromMenu = menuEl.value?.contains(a) ? a.closest('[data-action-id]')?.dataset.actionId : undefined
-  if (fromMenu && hidden.size && !hidden.has(fromMenu)) nextTick(() => focusRowAction(fromMenu))
 }, { flush: 'pre' })
 
 function openMenu() {
+  usedId = null
   open.value = true
   document.addEventListener('pointerdown', onPointerDown)
   nextTick(() => menuEl.value?.querySelector('button, select')?.focus())
@@ -336,6 +346,7 @@ function onFocusOut(e) {
 // Focus goes back to the trigger BEFORE the action runs, so a dialog the
 // action opens returns focus there when it closes.
 function choose(a) {
+  usedId = a.id
   closeMenu(true)
   a.run()
 }

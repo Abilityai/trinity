@@ -896,7 +896,7 @@ describe('#5090 — focus when a re-fit moves the control that holds it', () => 
     expect(document.activeElement).toBe(item)
   })
 
-  it('focus on an item in the open menu goes to the row\'s last control when everything comes to fit', async () => {
+  it('focus on an item in the open menu follows it into the row when everything comes to fit', async () => {
     geo.row = 360
     await page(SETS[6][0])
     await openMenu()
@@ -904,10 +904,10 @@ describe('#5090 — focus when a re-fit moves the control that holds it', () => 
     geo.row = 960
     await resize()
     expect(menu()).toBeNull()
-    expect(document.activeElement?.dataset?.testid).toBe('project-archive')
+    expect(document.activeElement).toBe(row().querySelector(':scope > [data-testid="project-edit"]'))
   })
 
-  it('focus on the Mode select in the open menu goes to the row\'s last control when everything comes to fit', async () => {
+  it('focus on the Mode select in the open menu follows it into the row when everything comes to fit', async () => {
     geo.row = 300
     await page(SETS[6][0])
     await openMenu()
@@ -916,7 +916,23 @@ describe('#5090 — focus when a re-fit moves the control that holds it', () => 
     geo.row = 960
     await resize()
     expect(menu()).toBeNull()
-    expect(document.activeElement?.dataset?.testid).toBe('project-archive')
+    expect(document.activeElement).toBe(row().querySelector(':scope > [data-action-slot="mode"] select'))
+  })
+
+  it('focus back on the trigger after choosing an item follows that action into the row when everything comes to fit', async () => {
+    geo.row = 200
+    bare([act('a', 'Alpha'), act('b', 'Beta'), act('c', 'Gamma'), act('d', 'Delta')])
+    await flushPromises()
+    expect(trigger().textContent.trim()).toBe('3 more')
+    await openMenu()
+    menu().querySelector('[data-testid="a-b"]').click()
+    await nextTick()
+    expect(document.activeElement).toBe(trigger())
+    geo.row = 900
+    await resize()
+    expect(trigger()).toBeNull()
+    // Beta, the action used, not Delta, the row's last control.
+    expect(document.activeElement).toBe(row().querySelector(':scope > [data-testid="a-b"]'))
   })
 
   it('a focused Mode select that moves into the menu hands focus to the trigger now in front of it', async () => {
