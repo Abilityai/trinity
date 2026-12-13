@@ -42,25 +42,23 @@ const choices = computed(() => approvalChoices(props.catalog))
 const decider = computed(() => choiceOf(choices.value, s.value, deciderAgent.value))
 const noneFilled = computed(() => Boolean(choices.value) && !choices.value.some((c) => c.filled))
 const choiceKey = (c) => `${c.agent}|${c.role}`
-// The open list: only the choices a person can pick (filled), those on agents
-// this workflow's steps use first; the step's own decider stays shown even when
-// it is now unfilled, so the person sees why it must change. The unfilled rest
-// fold behind one quiet count line.
+// The open list: only choices on agents this workflow's playbook steps use
+// (above or below; the server refuses any other). The filled ones a person can
+// pick; the step's own decider stays shown even when it is now unfilled, so the
+// person sees why it must change. The unfilled rest fold behind one count line.
 const SHOW_FIRST = 6
 const showAllFilled = ref(false)
 const showUnfilled = ref(false)
 const usedAgents = computed(() => new Set(props.steps.filter((o) => o.kind === 'playbook' && o.agent).map((o) => o.agent)))
-const filledChoices = computed(() => {
-  const filled = (choices.value || []).filter((c) => c.filled)
-  return [...filled.filter((c) => usedAgents.value.has(c.agent)), ...filled.filter((c) => !usedAgents.value.has(c.agent))]
-})
+const ownChoices = computed(() => (choices.value || []).filter((c) => usedAgents.value.has(c.agent)))
+const filledChoices = computed(() => ownChoices.value.filter((c) => c.filled))
 const staleDecider = computed(() => (decider.value && !decider.value.filled ? decider.value : null))
 const shownChoices = computed(() => {
   const filled = showAllFilled.value ? filledChoices.value : filledChoices.value.slice(0, SHOW_FIRST)
   return staleDecider.value ? [staleDecider.value, ...filled] : filled
 })
 const moreFilled = computed(() => filledChoices.value.length > SHOW_FIRST && !showAllFilled.value)
-const unfilledChoices = computed(() => (choices.value || []).filter((c) => !c.filled && c !== staleDecider.value))
+const unfilledChoices = computed(() => ownChoices.value.filter((c) => !c.filled && c !== staleDecider.value))
 const pickedChoice = computed({
   get: () => (decider.value ? choiceKey(decider.value) : ''),
   set: (val) => {
