@@ -293,10 +293,9 @@ function focusRowAction(id) {
 let usedId = null
 watch(hiddenIds, (hidden) => {
   const a = document.activeElement
-  const inMenu = !!menuEl.value?.contains(a)
-  const fromMenu = inMenu ? a.closest('[data-action-id]')?.dataset.actionId : undefined
+  // Every control in the panel sits inside its action's [data-action-id] box.
+  const fromMenu = menuEl.value?.contains(a) ? a.closest('[data-action-id]')?.dataset.actionId : undefined
   if (fromMenu && !hidden.has(fromMenu)) nextTick(() => focusRowAction(fromMenu))
-  else if (inMenu && !hidden.size) nextTick(focusLastControl)
   else if (a === trigger() && !hidden.size) nextTick(() => focusRowAction(usedId))
   const item = [...rowEl.value.children].find((el) => el.contains(a))
   if (hidden.has(item?.dataset.actionId)) nextTick(() => trigger()?.focus())

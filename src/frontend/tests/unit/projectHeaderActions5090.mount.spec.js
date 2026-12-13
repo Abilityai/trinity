@@ -935,6 +935,37 @@ describe('#5090 — focus when a re-fit moves the control that holds it', () => 
     expect(document.activeElement).toBe(row().querySelector(':scope > [data-testid="a-b"]'))
   })
 
+  it('focus on the trigger after choosing an item stays there while the trigger is still needed, even when that action comes back into the row', async () => {
+    geo.row = 200
+    bare([act('a', 'Alpha'), act('b', 'Beta'), act('c', 'Gamma'), act('d', 'Delta')])
+    await flushPromises()
+    await openMenu()
+    menu().querySelector('[data-testid="a-b"]').click()
+    await nextTick()
+    geo.row = 260
+    await resize()
+    expect(row().querySelector(':scope > [data-testid="a-b"]')).not.toBeNull()
+    expect(trigger().textContent.trim()).toBe('2 more')
+    expect(document.activeElement).toBe(trigger())
+  })
+
+  it('reopening the menu forgets the item chosen before: with nothing chosen since, the vanishing trigger hands focus to the last control', async () => {
+    geo.row = 200
+    bare([act('a', 'Alpha'), act('b', 'Beta'), act('c', 'Gamma'), act('d', 'Delta')])
+    await flushPromises()
+    await openMenu()
+    menu().querySelector('[data-testid="a-b"]').click()
+    await nextTick()
+    await openMenu()
+    document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await nextTick()
+    expect(document.activeElement).toBe(trigger())
+    geo.row = 900
+    await resize()
+    expect(trigger()).toBeNull()
+    expect(document.activeElement).toBe(row().querySelector(':scope > [data-testid="a-d"]'))
+  })
+
   it('a focused Mode select that moves into the menu hands focus to the trigger now in front of it', async () => {
     geo.row = 576
     await page(SETS[6][0])
