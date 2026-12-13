@@ -1,0 +1,267 @@
+// @vitest-environment jsdom
+/**
+ * trinity-enterprise#1655 — the create-and-change workflow form, mounted:
+ * add a step by typing and by keyboard, a refusal beside its step, the
+ * read-only sentence, limits on edit (the limits act first, each outcome on
+ * its own card), an example with an unresolved step, Create disabled until
+ * the check read passes, and the exact definition sent on create and on edit.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mount, flushPromises, RouterLinkStub } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { reactive } from 'vue'
+
+const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), put: vi.fn() }))
+vi.mock('axios', () => {
+  const inst = {
+    get: (...a) => http.get(...a), post: (...a) => http.post(...a), put: (...a) => http.put(...a),
+    interceptors: { request: { use: vi.fn() }, response: { use: vi.fn() } }, defaults: { headers: { common: {} } },
+  }
+  return { default: { ...inst, create: () => inst } }
+})
+const route = reactive({ params: {} })
+const push = vi.fn()
+vi.mock('vue-router', async (orig) => ({ ...(await orig()), useRoute: () => route, useRouter: () => ({ push }) }))
+
+import WorkflowForm from '../../src/views/enterprise/workflows/WorkflowForm.vue'
+import { setReader } from '../../src/stores/workflows'
+
+const stubs = { NavBar: true, 'router-link': RouterLinkStub, RouterLink: RouterLinkStub }
+const B = '/api/enterprise/workflows'
+const GATE = "Needs a person's approval each time; a workflow cannot run it yet."
+const LIMITS = {
+  defaults: { open_runs: 3, waiting_approvals: 2, starts: { count: 10, per: 'hour' } },
+  ceilings: { open_runs: 50, waiting_approvals: 50, starts: { hour: 120, day: 1000 } },
+}
+const pb = (name, extra = {}) => ({ name, description: `Does ${name}.`, script: false, argument_hint: null, parameters: [], results: [], gated: false, selectable: true, message: null, ...extra })
+const CATALOG = {
+  agents: [
+    { name: 'piper', is_owner: true, running: true, agreement: 'yours', decider: null, agreement_message: 'Your agent: accepted when you save.',
+      playbooks: [pb('fact-sheet'), pb('facts-count', { script: true }), pb('fact-publish', { gated: true, selectable: false, message: GATE })] },
+    { name: 'ruby', is_owner: true, running: true, agreement: 'yours', decider: null, agreement_message: 'Your agent: accepted when you save.',
+      playbooks: [pb('draft-note', { results: [{ name: 'the_note', type: 'string' }] })] },
+    { name: 'sage', is_owner: false, running: true, agreement: 'asked', decider: 'dana', agreement_message: 'dana is asked to agree.',
+      playbooks: [pb('fact-check', { parameters: [{ name: 'text' }, { name: 'source' }] })] },
+  ],
+  limits: LIMITS,
+  examples: [
+    { id: 'weekly-numbers', name: 'Weekly numbers report', description: 'Collect, summarise, send.', ready: false,
+      steps: [
+        { key: 'collect', name: 'Collect the numbers', playbook: 'collect-numbers', resolved: 'unresolved', agent: null, candidates: [], message: 'No agent you can open has /collect-numbers. Pick a playbook.' },
+        { key: 'summarise', name: 'Summarise', playbook: 'draft-note', resolved: 'prefilled', agent: 'ruby', candidates: ['ruby'], message: null },
+      ] },
+    { id: 'release-note', name: 'Release note', description: 'Draft, check, approve, publish.', ready: true, steps: [] },
+  ],
+}
+const OK = (agents = []) => ({ ok: true, refusals: [], agents, message: 'Ready to save.' })
+
+let check
+beforeEach(() => {
+  setActivePinia(createPinia())
+  route.params = {}
+  push.mockReset()
+  http.get.mockReset(); http.post.mockReset(); http.put.mockReset()
+  check = vi.fn(async () => OK())
+  setReader({ catalog: async () => CATALOG, check })
+  vi.useFakeTimers()
+})
+afterEach(() => { vi.useRealTimers(); setReader(null) })
+
+async function settle() {
+  await flushPromises()
+  await vi.advanceTimersByTimeAsync(600)
+  await flushPromises()
+}
+async function mountNew() {
+  const w = mount(WorkflowForm, { global: { stubs }, attachTo: document.body })
+  await flushPromises()
+  return w
+}
+async function type(w, text) {
+  const input = w.get('[data-testid="wf-form-add-step"]')
+  await input.trigger('focus')
+  await input.setValue(text)
+}
+const titles = (w) => w.findAll('[data-testid="wf-form-step-title"], [data-testid="wf-form-step-name"]').map((x) => x.element.value ?? x.text())
+
+describe('adding a step', () => {
+  it('by typing: `/fact` lists the matching playbooks, the typed part marked, a gated one disabled with its sentence; Enter adds', async () => {
+    const w = await mountNew()
+    await type(w, '/fact')
+    const opts = w.findAll('[data-testid="wf-form-picker-option"]')
+    expect(opts.map((o) => o.find('mark').text())).toEqual(['fact', 'fact', 'fact', 'fact'])
+    const gated = opts.find((o) => o.text().includes('fact-publish'))
+    expect(gated.attributes('aria-disabled')).toBe('true')
+    expect(gated.text()).toContain(GATE)
+    expect(w.find('[data-testid="wf-form-picker-approval"]').exists()).toBe(true)
+    await w.get('[data-testid="wf-form-add-step"]').trigger('keydown', { key: 'Enter' })
+    expect(w.findAll('[data-testid="wf-form-step"]')).toHaveLength(1)
+    expect(w.get('[data-testid="wf-form-step-name"]').element.value).toBe('Fact sheet')
+    expect(w.text()).not.toMatch(/fact-sheet-|wf_|\{/)
+  })
+
+  it('by keyboard: ↓ skips the disabled row, Enter adds; "approve" offers A person approves; the handle moves a step with ↑', async () => {
+    const w = await mountNew()
+    await type(w, '/fact')
+    const input = w.get('[data-testid="wf-form-add-step"]')
+    await input.trigger('keydown', { key: 'ArrowDown' }) // fact-sheet → facts-count
+    await input.trigger('keydown', { key: 'ArrowDown' }) // skips gated fact-publish → fact-check
+    await input.trigger('keydown', { key: 'Enter' })
+    expect(w.findAll('[data-testid="wf-form-step"]')).toHaveLength(1)
+    await type(w, 'approve')
+    expect(w.findAll('[data-testid="wf-form-picker-option"]')).toHaveLength(0)
+    await w.get('[data-testid="wf-form-add-step"]').trigger('keydown', { key: 'Enter' })
+    const rows = w.findAll('[data-testid="wf-form-step"]')
+    expect(rows).toHaveLength(2)
+    expect(rows[1].get('[data-testid="workflow-kind-icon"]').attributes('data-kind')).toBe('person')
+    expect(rows[0].text()).toContain('sage')
+    await rows[1].get('[data-testid="wf-form-step-handle"]').trigger('keydown', { key: 'ArrowUp' })
+    const after = w.findAll('[data-testid="wf-form-step"]')
+    expect(after[0].get('[data-testid="workflow-kind-icon"]').attributes('data-kind')).toBe('person')
+    // The step just added is open in place: its "Remove step" removes it.
+    expect(after[0].get('[data-testid="wf-form-step-toggle"]').attributes('aria-expanded')).toBe('true')
+    await after[0].get('[data-testid="wf-form-step-remove"]').trigger('click')
+    expect(w.findAll('[data-testid="wf-form-step"]')).toHaveLength(1)
+  })
+})
+
+describe('check and save', () => {
+  it('Create is disabled until the check read says ok, then sends the exact definition and opens the workflow', async () => {
+    http.post.mockResolvedValue({ data: { workflow: { id: 'wf_1', slug: 'release-note' } } })
+    const w = await mountNew()
+    const save = () => w.get('[data-testid="wf-form-save"]')
+    expect(save().attributes('disabled')).toBeDefined()
+    await w.get('[data-testid="wf-form-name"]').setValue('Release note')
+    await type(w, '/draft')
+    await w.get('[data-testid="wf-form-add-step"]').trigger('keydown', { key: 'Enter' })
+    await w.get('[data-testid="wf-form-step-instructions"]').setValue('Plain words, under 200 words.')
+    await type(w, '/fact-check')
+    await w.get('[data-testid="wf-form-add-step"]').trigger('keydown', { key: 'Enter' })
+    // Step 2's "Text to check" takes step 1's result; "Source" is typed.
+    await w.get('[data-testid="wf-form-use-result"]').trigger('click')
+    const texts = w.findAll('[data-testid="wf-form-value-text"]')
+    await texts[texts.length - 1].setValue('CHANGELOG.md')
+    expect(w.get('[data-testid="wf-form-value-chip"]').text()).toBe('Draft note · the note')
+    expect(save().attributes('disabled')).toBeDefined() // not checked yet
+    check.mockResolvedValueOnce({ ok: false, refusals: [{ code: 'agent_not_running', message: 'x', step: 'fact-check', agent: 'sage' }], agents: [] })
+    await settle()
+    expect(save().attributes('disabled')).toBeDefined()
+    await w.get('[data-testid="wf-form-limit-open"]').setValue('4')
+    check.mockResolvedValue(OK([
+      { agent: 'ruby', steps: ['draft-note'], agreement: 'yours', decider: null, message: '' },
+      { agent: 'sage', steps: ['fact-check'], agreement: 'asked', decider: 'dana', message: 'dana is asked to agree for sage.' },
+    ]))
+    await settle()
+    expect(save().attributes('disabled')).toBeUndefined()
+    expect(w.get('[data-testid="wf-form-agree-footer"]').text()).toBe('Runs can start once dana agrees to step 2.')
+    await save().trigger('click')
+    await flushPromises()
+    expect(http.post).toHaveBeenCalledTimes(1)
+    expect(http.post.mock.calls[0][0]).toBe(B)
+    expect(http.post.mock.calls[0][1]).toEqual({
+      slug: 'release-note',
+      name: 'Release note',
+      limits: { open_runs: 4, waiting_approvals: 2, starts: { count: 10, per: 'hour' } },
+      stations: [
+        { key: 'draft-note', name: 'Draft note', after: [], agent: 'ruby', playbook: 'draft-note',
+          instructions: 'Plain words, under 200 words.', outputs: { the_note: 'string' } },
+        { key: 'fact-check', name: 'Fact check', after: ['draft-note'], agent: 'sage', playbook: 'fact-check',
+          with: { text: { from: { step: 'draft-note', field: 'the_note' } }, source: { value: 'CHANGELOG.md' } } },
+      ],
+    })
+    expect(push).toHaveBeenCalledWith('/enterprise/workflows/release-note')
+  })
+
+  it("a refusal is shown beside its step in plain words; one the form has no words for at the top in the server's sentence", async () => {
+    const w = await mountNew()
+    await w.get('[data-testid="wf-form-name"]').setValue('Facts')
+    await type(w, '/fact-sheet')
+    await w.get('[data-testid="wf-form-add-step"]').trigger('keydown', { key: 'Enter' })
+    await type(w, '/fact-check')
+    await w.get('[data-testid="wf-form-add-step"]').trigger('keydown', { key: 'Enter' })
+    check.mockResolvedValue({ ok: false, message: '2 things to fix before this can be saved.', agents: [], refusals: [
+      { code: 'playbook_not_found', message: 'Station fact-check: sage has no playbook fact-check.', step: 'fact-check', agent: 'sage', playbook: 'fact-check' },
+      { code: 'schedule_invalid', message: 'The schedule is not valid.', step: null, agent: null },
+    ] })
+    await settle()
+    const rows = w.findAll('[data-testid="wf-form-step"]')
+    expect(rows[0].find('[data-testid="wf-form-step-refusal"]').exists()).toBe(false)
+    expect(rows[1].get('[data-testid="wf-form-step-refusal"]').text()).toBe('sage no longer has this playbook. Pick another.')
+    expect(w.get('[data-testid="wf-form-refusal"]').text()).toBe('The schedule is not valid.')
+    expect(w.get('[data-testid="wf-form-save"]').attributes('disabled')).toBeDefined()
+  })
+})
+
+describe('start from an example', () => {
+  it('two cards; picking one fills the list with the unresolved step marked by its sentence, and Create stays disabled', async () => {
+    const w = await mountNew()
+    const cards = w.findAll('[data-testid="wf-form-example"]')
+    expect(cards).toHaveLength(2)
+    await cards[0].trigger('click')
+    expect(w.find('[data-testid="wf-form-examples"]').exists()).toBe(false)
+    expect(w.get('[data-testid="wf-form-name"]').element.value).toBe('Weekly numbers report')
+    const rows = w.findAll('[data-testid="wf-form-step"]')
+    expect(rows).toHaveLength(2)
+    expect(rows[0].get('[data-testid="wf-form-step-note"]').text()).toBe('No agent you can open has /collect-numbers. Pick a playbook.')
+    expect(rows[1].text()).toContain('ruby')
+    await settle()
+    expect(check).not.toHaveBeenCalled()
+    expect(w.get('[data-testid="wf-form-save"]').attributes('disabled')).toBeDefined()
+  })
+})
+
+describe('change a workflow', () => {
+  const DEF = {
+    slug: 'board-brief', name: 'Board brief', stop_owner: null,
+    schedule: { cron: '0 9 * * 1', enabled: false },
+    stations: [
+      { key: 'fetch', agent: 'ruby', playbook: 'draft-note', after: [], when: null, inputs: {}, outputs: { url: 'string' }, check: 'draft-note' },
+      { key: 'draft', agent: 'sage', playbook: 'fact-check', after: ['fetch'], when: null, inputs: {}, outputs: {}, check: null,
+        instructions: 'Keep it short.', with: { tone: { value: 'plain' }, url: { from: { step: 'fetch', field: 'url' } } } },
+    ],
+  }
+  const FORM = (extra = {}) => ({
+    workflow: { id: 'wf_7', slug: 'board-brief', name: 'Board brief' },
+    version: { id: 'wfv_2', version_no: 2 },
+    definition: DEF,
+    limits: { open_runs: 4, waiting_approvals: 2, starts: { count: 10, per: 'hour' } },
+    limit_numbers: LIMITS, editable: true, reason: null, message: null, ...extra,
+  })
+
+  it('shows the read-only sentence instead of the form when it cannot be changed here', async () => {
+    route.params = { slug: 'board-brief' }
+    const msg = "This workflow has steps that run side by side, so it can't be changed here."
+    setReader({ catalog: async () => CATALOG, form: async () => FORM({ editable: false, reason: 'steps_side_by_side', message: msg }), check })
+    const w = mount(WorkflowForm, { global: { stubs } })
+    await flushPromises()
+    expect(w.get('[data-testid="wf-form-readonly"]').text()).toContain(msg)
+    expect(w.find('[data-testid="wf-form-steps"]').exists()).toBe(false)
+    expect(w.find('[data-testid="wf-form-save"]').exists()).toBe(false)
+  })
+
+  it('prefills, sends the definition back changing only what is drawn, and calls the limits act first, each outcome on its own card', async () => {
+    route.params = { slug: 'board-brief' }
+    setReader({ catalog: async () => CATALOG, form: async () => FORM(), check })
+    http.put.mockResolvedValue({ data: {} })
+    const w = mount(WorkflowForm, { global: { stubs } })
+    await flushPromises()
+    expect(w.get('[data-testid="wf-form-name"]').element.value).toBe('Board brief')
+    expect(w.findAll('[data-testid="wf-form-step-title"]').map((t) => t.text())).toEqual(['Fetch', 'Draft'])
+    expect(w.get('[data-testid="wf-form-limit-open"]').element.value).toBe('4')
+    const rows = w.findAll('[data-testid="wf-form-step"]')
+    await rows[1].get('[data-testid="wf-form-step-toggle"]').trigger('click')
+    await w.get('[data-testid="wf-form-step-instructions"]').setValue('Keep it shorter.')
+    await w.get('[data-testid="wf-form-limit-open"]').setValue('6')
+    await settle()
+    expect(check).toHaveBeenLastCalledWith(expect.objectContaining({ slug: 'board-brief' }), 'wf_7')
+    await w.get('[data-testid="wf-form-save"]').trigger('click')
+    await flushPromises()
+    expect(http.put.mock.calls.map((c) => c[0])).toEqual([`${B}/wf_7/limits`, `${B}/wf_7`])
+    expect(http.put.mock.calls[0][1]).toEqual({ open_runs: 6, waiting_approvals: 2, starts: { count: 10, per: 'hour' } })
+    const expected = JSON.parse(JSON.stringify(DEF))
+    expected.stations[1].instructions = 'Keep it shorter.'
+    expect(http.put.mock.calls[1][1]).toEqual(expected)
+    expect(w.get('[data-testid="wf-form-outcome-limits"]').text()).toContain('The new limits are saved.')
+    expect(w.get('[data-testid="wf-form-outcome-version"]').text()).toContain('The change is saved as a new version.')
+  })
+})
