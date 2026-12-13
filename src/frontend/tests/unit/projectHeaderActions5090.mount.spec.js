@@ -84,7 +84,9 @@ beforeAll(() => {
   saved.mm = window.matchMedia
   Element.prototype.getBoundingClientRect = function rect() {
     const w = isRow(this) ? geo.row : widthOf(this)
-    return { x: 0, y: 0, left: 0, top: 0, width: w, height: 34, right: w, bottom: 34, toJSON() {} }
+    // The open panel's top on screen, when a test sets one (everything else sits at 0).
+    const top = this.dataset?.testid === 'project-actions-menu' ? (geo.menuTop ?? 0) : 0
+    return { x: 0, y: top, left: 0, top, width: w, height: 34, right: w, bottom: top + 34, toJSON() {} }
   }
   Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
     configurable: true,
@@ -595,6 +597,39 @@ describe('#5090 — the row and its menu', () => {
     await openMenu()
     const cls = menu().className.split(/\s+/)
     for (const c of ['absolute', 'right-0', 'top-full']) expect(cls).toContain(c)
+  })
+
+  it('the open panel fits the screen: at most 70% of its height, and never past its bottom edge', async () => {
+    const saved = Object.getOwnPropertyDescriptor(window, 'innerHeight')
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 375 })
+    try {
+      geo.row = 360
+      await page(SETS[7][0])
+      // A 667x375 phone held sideways: the panel opens 168px down.
+      geo.menuTop = 168
+      await openMenu()
+      const cls = menu().className.split(/\s+/)
+      for (const c of ['max-h-[70vh]', 'overflow-y-auto']) expect(cls).toContain(c)
+      // 375 - 168 - 8px clear of the edge = 199px, under 70% of 375 (262.5px).
+      expect(menu().style.maxHeight).toBe('199px')
+      trigger().click()
+      await nextTick()
+      // Opened high on a tall screen, 70% of the height is the tighter limit.
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 })
+      geo.menuTop = 20
+      await openMenu()
+      expect(menu().style.maxHeight).toBe('630px')
+      trigger().click()
+      await nextTick()
+      // Opened almost at the bottom, it keeps room for two items rather than collapsing.
+      geo.menuTop = 880
+      await openMenu()
+      expect(menu().style.maxHeight).toBe('96px')
+    } finally {
+      delete geo.menuTop
+      if (saved) Object.defineProperty(window, 'innerHeight', saved)
+      else delete window.innerHeight
+    }
   })
 
   it('the trigger is named for what it holds: "N more actions"', async () => {

@@ -84,13 +84,18 @@
       </svg>
     </BaseButton>
 
-    <!-- The panel: right-aligned under the row's right edge, where the trigger is. -->
+    <!-- The panel: right-aligned under the row's right edge, where the trigger is.
+         Capped like OverflowTabs' panel (70vh, scrolls inside), and also to the
+         room left below it on screen: on a 667x375 phone a six-item panel
+         ended 27px below the edge, and a touch scroll begun outside the row,
+         the only way to reach it, closes the menu. -->
     <div
       v-if="open && hiddenActions.length"
       :id="MENU_ID"
       ref="menuEl"
       data-testid="project-actions-menu"
-      class="absolute right-0 top-full z-20 mt-1 w-max min-w-[12rem] py-1 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-md shadow-lg dark:shadow-gray-900"
+      class="absolute right-0 top-full z-20 mt-1 w-max min-w-[12rem] max-h-[70vh] overflow-y-auto py-1 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-md shadow-lg dark:shadow-gray-900"
+      :style="menuMaxHeight ? { maxHeight: menuMaxHeight } : undefined"
       @keydown="onKeydown"
       @focusout="onFocusOut"
     >
@@ -160,6 +165,12 @@ const menuEl = ref(null)
 const mirrorEl = ref(null)
 const measureMoreEl = ref(null)
 const open = ref(false)
+// The open panel's max-height, set once it is drawn (see fitMenu).
+const menuMaxHeight = ref(null)
+// Gap kept between the panel and the screen's bottom edge, and the least
+// height it keeps (two items) when it opens almost at the bottom.
+const MENU_EDGE_GAP = 8
+const MENU_MIN_HEIGHT = 96
 // The ids the last measure put in the menu. Empty (all inline) before the
 // first measure; the first measure runs before the first paint (mounted is
 // synchronous), and the row's fixed height means even a late re-measure
@@ -301,17 +312,33 @@ watch(hiddenIds, (hidden) => {
   if (hidden.has(item?.dataset.actionId)) nextTick(() => trigger()?.focus())
 }, { flush: 'pre' })
 
+// The panel never runs past 70% of the screen's height nor past its bottom
+// edge; what does not fit scrolls inside the panel. Its top does not move
+// when its height does, so one read is enough.
+function fitMenu() {
+  const m = menuEl.value
+  if (!m) return
+  const room = window.innerHeight - m.getBoundingClientRect().top - MENU_EDGE_GAP
+  menuMaxHeight.value = `${Math.max(MENU_MIN_HEIGHT, Math.min(room, window.innerHeight * 0.7))}px`
+}
+
 function openMenu() {
   usedId = null
   open.value = true
   document.addEventListener('pointerdown', onPointerDown)
-  nextTick(() => menuEl.value?.querySelector('button, select')?.focus())
+  window.addEventListener('resize', fitMenu)
+  nextTick(() => {
+    fitMenu()
+    menuEl.value?.querySelector('button, select')?.focus()
+  })
 }
 
 function closeMenu(returnFocus = false) {
   if (!open.value) return
   open.value = false
+  menuMaxHeight.value = null
   document.removeEventListener('pointerdown', onPointerDown)
+  window.removeEventListener('resize', fitMenu)
   if (returnFocus) trigger()?.focus()
 }
 
@@ -364,5 +391,6 @@ onUnmounted(() => {
   if (ro) ro.disconnect()
   if (raf != null) cancelAnimationFrame(raf)
   document.removeEventListener('pointerdown', onPointerDown)
+  window.removeEventListener('resize', fitMenu)
 })
 </script>
