@@ -403,6 +403,32 @@ describe('#5090 — keyboard', () => {
     expect(document.activeElement).toBe(trigger())
   })
 
+  it('tabbing out of the open menu closes it; moving between the trigger and its items does not', async () => {
+    geo.row = 360
+    await page(SETS[6][0])
+    await openMenu()
+    const item = menu().querySelector('button')
+    item.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: trigger() }))
+    await nextTick()
+    expect(menu()).not.toBeNull()
+    trigger().dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: item }))
+    await nextTick()
+    expect(menu()).not.toBeNull()
+    // Focus going nowhere (the window losing focus, or a click on a menu item
+    // in a browser that does not focus buttons on click) is not tabbing out.
+    item.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null }))
+    await nextTick()
+    expect(menu()).not.toBeNull()
+    const outside = row().querySelector('[data-testid="project-start"]')
+    item.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: outside }))
+    await nextTick()
+    expect(menu()).toBeNull()
+    await openMenu()
+    trigger().dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: outside }))
+    await nextTick()
+    expect(menu()).toBeNull()
+  })
+
   it('a pointer press outside the row closes the menu', async () => {
     await page(SETS[7][0])
     await openMenu()

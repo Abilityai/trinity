@@ -21,7 +21,8 @@
   NavBar's are router links — so this is the DOM half for an action row, and
   its menu keeps their disclosure contract: a plain panel (not role="menu") of
   controls in tab order after the trigger, focus to the first one on open,
-  Escape closes and returns focus to the trigger, a press outside closes.
+  Escape closes and returns focus to the trigger, a press outside closes, and
+  so does tabbing out of the trigger or the panel.
 
   Which actions leave the row is decided by order and width alone:
     - `pinned` never leaves (the primary verb, principle 11);
@@ -71,6 +72,7 @@
       :aria-controls="MENU_ID"
       @click="toggleMenu"
       @keydown="onKeydown"
+      @focusout="onFocusOut"
     >
       {{ moreText }}
       <svg
@@ -90,6 +92,7 @@
       data-testid="project-actions-menu"
       class="absolute right-0 top-full z-20 mt-1 w-max min-w-[12rem] py-1 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-md shadow-lg dark:shadow-gray-900"
       @keydown="onKeydown"
+      @focusout="onFocusOut"
     >
       <template v-for="a in hiddenActions" :key="a.id">
         <div v-if="a.slot" class="px-2" :data-action-slot="a.id" :data-action-id="a.id">
@@ -316,6 +319,18 @@ function onKeydown(e) {
     e.preventDefault()
     closeMenu(true)
   }
+}
+
+// Tabbing out of the trigger or the panel closes the panel, so it never sits
+// open over the page while focus is somewhere else. Moving between the
+// trigger and its items does not, and neither does focus going nowhere (the
+// window losing focus, or a click on an item in a browser that does not focus
+// buttons on click, where closing first would swallow the click).
+function onFocusOut(e) {
+  const to = e.relatedTarget
+  if (!open.value || !to) return
+  if (trigger()?.contains(to) || menuEl.value?.contains(to)) return
+  closeMenu()
 }
 
 // Focus goes back to the trigger BEFORE the action runs, so a dialog the
