@@ -142,6 +142,9 @@ class Resolution:
     ``stood_in`` — True only from :func:`resolve_addressee`, when the provider
     answered "nobody fills primary" and the agent's owner was stood in
     (abilityai/trinity-enterprise#1134); never set by :func:`resolve`.
+    ``seated`` — True only when a seat provider named ``people``
+    (abilityai/trinity-enterprise#1629), never for the core's owner default:
+    the ask sink fences a primary approval only when a seat chose its audience.
     """
 
     role: str
@@ -149,6 +152,7 @@ class Resolution:
     single: Optional[str] = None
     resolved: bool = True
     stood_in: bool = False
+    seated: bool = False
 
 
 def owner_email(agent_name: str) -> Optional[str]:
@@ -195,7 +199,8 @@ def resolve(
         raise RoleRefused("invalid_to", str(role), "Unknown role.")
     people = assignment_provider.resolve_role_people(agent_name, role)
     if people:
-        return Resolution(role, people, people[0] if len(people) == 1 else None, True)
+        return Resolution(role, people, people[0] if len(people) == 1 else None, True,
+                          seated=True)
     if role == "primary":
         if people is not None:   # the provider answered: nobody fills primary
             return Resolution(role, [], None, False)
