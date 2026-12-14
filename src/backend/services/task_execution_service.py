@@ -1743,10 +1743,12 @@ def _log_retry_budget(
 
 # trinity-enterprise#751: the attribution a producer may leave off its call but
 # wrote on the row it pre-created. `/api/internal/execute-task` sends neither the
-# schedule id nor the person who pressed Run now — both live on the row.
+# schedule id nor the person who pressed Run now — both live on the row. The
+# account a door matched is read the same way (abilityai/trinity-enterprise#1625),
+# so a request held on a row created in advance replays as that account.
 _ROW_ATTRIBUTION = ("source_user_id", "source_user_email", "source_agent_name",
                     "source_mcp_key_id", "source_mcp_key_name", "schedule_id",
-                    "continues_execution_id")
+                    "continues_execution_id", "source_matched_user_id")
 
 
 def _with_row_attribution(fields: dict, execution_id: Optional[str]) -> dict:

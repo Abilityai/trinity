@@ -1259,6 +1259,42 @@ def test_execute_task_records_the_match_and_hands_it_to_the_gate(world, monkeypa
     assert _rated(world, result.execution_id) == ("share", "person", world.ids[MATE])
 
 
+def test_the_gate_reads_the_match_off_a_row_created_in_advance(world, monkeypatch):
+    """A producer that creates its row first and calls `execute_task` without
+    the match (the column is on the row): the skill gate fills it from the row
+    (`_ROW_ATTRIBUTION`), so the request it holds replays as the account."""
+    import services.task_execution_service as tes
+    from db.write_params import TaskExecutionFields
+    from services import skill_gate_service as sg
+    from services.task_execution_service import TaskExecutionService
+
+    row = world.db.create_task_execution(
+        agent_name=AGENT, message="hello", triggered_by="public",
+        fields=TaskExecutionFields(source_user_email=MATE_EMAIL,
+                                   **{"source_matched_user_id": world.ids[MATE]}))
+    held = {}
+
+    class _Held(Exception):
+        pass
+
+    async def _enforce(agent_name, **kwargs):
+        held.update(kwargs["dispatch"])
+        raise _Held()
+
+    monkeypatch.setattr(sg, "read_gates", lambda agent_name: {"pay-invoice": {"approver": OWNER}})
+    monkeypatch.setattr(sg, "enforce", _enforce)
+    monkeypatch.setattr(tes, "build_pull_queue_payload", lambda **kw: None)
+    monkeypatch.setattr(tes, "dispatch_breaker_active", lambda name: False)
+    monkeypatch.setattr(tes, "get_capacity_manager", lambda: SimpleNamespace())
+    # execute_task turns the stand-in's exception into a failed result; what
+    # matters is what the gate was handed.
+    asyncio.run(TaskExecutionService().execute_task(
+        agent_name=AGENT, message="hello", triggered_by="public", model="fake-model",
+        timeout_seconds=60, execution_id=row.id))
+    assert held, "the skill gate was not reached"
+    assert held.get("source_matched_user_id") == world.ids[MATE]
+
+
 @pytest.mark.parametrize("who,shell", [(MATE, False), (OWNER, True)])
 def test_a_held_request_replays_with_the_match(world, who, shell):
     from services import skill_gate_service as sg
@@ -1324,8 +1360,9 @@ _ALLOWED = {
     ("services/public_chat_service.py", "run_public_chat"),
     ("services/public_chat_service.py", "_execute_public_chat_background"),
     ("services/mcp_auth_service.py", "dispatch_chat"),
-    # the pass-through and the gated replay
+    # the pass-through, the gate's read of a row created in advance, and the gated replay
     ("services/task_execution_service.py", "execute_task"),
+    ("services/task_execution_service.py", "<module>"),
     ("services/skill_gate_service.py", "<module>"),
     ("services/skill_gate_service.py", "_dispatch_approved"),
     ("services/skill_gate_service.py", "_replay_actor"),
