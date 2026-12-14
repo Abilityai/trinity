@@ -1,7 +1,7 @@
 # mcp: auth.ts (request_login, verify_login) + connector.ts over the internal /api/internal/mcp-auth/* surface (#848)
 """Internal surface for MCP inline email auth (#848).
 
-Four endpoints the Trinity MCP server calls on behalf of a **keyless** MCP
+Five endpoints the Trinity MCP server calls on behalf of a **keyless** MCP
 session, authenticating itself with ``X-Internal-Secret`` (the same C-003 gate
 as ``routers/internal.py``, whose dependency is reused verbatim):
 
@@ -9,6 +9,7 @@ as ``routers/internal.py``, whose dependency is reused verbatim):
     POST /api/internal/mcp-auth/verify     check the code, resolve reachable agents
     POST /api/internal/mcp-auth/playbooks  exposed playbooks for a verified email
     POST /api/internal/mcp-auth/chat       one turn, attributed to a verified email
+    POST /api/internal/mcp-auth/receipt    which run a chat's idempotency key names
 
 Router-only concerns live here (HTTP shape, status codes, rate-limiter
 bookkeeping that needs the client IP, audit, idempotency). All logic is in
@@ -34,11 +35,13 @@ from fastapi.responses import JSONResponse
 
 from models import (
     ConnectorPlaybook,
+    ConnectorRunReceipt,
     McpInlineChatRequest,
     McpInlineChatResponse,
     McpInlineLoginRequest,
     McpInlineLoginVerify,
     McpInlinePlaybooksRequest,
+    McpInlineReceiptRequest,
     McpInlineVerifyResponse,
 )
 from routers.auth import (
@@ -217,6 +220,19 @@ async def inline_chat(
     scope would let two different verified users of the same shared agent
     collide and replay each other's response snapshot. See
     ``idempotency_service.make_inline_auth_scope``.
+
+    **The claim names its run from the start (trinity-enterprise#1412).** The
+    MCP server stops waiting long before a run ends, and then reads which run
+    its key started (``/receipt``). So the row is created before dispatch and
+    recorded on the claim at once, and a duplicate of a call in flight answers
+    409 WITH that run's id. What the claim is left as follows what the run did:
+
+      * answered            → completed with the reply (a repeat replays it);
+      * wait ended, run alive → completed with a receipt, never released: a
+        release would let a retry start that run a second time;
+      * failed / cancelled / refused → released, so a retry runs;
+      * the request itself interrupted (a cancel is not an ``Exception``) →
+        released, in the ``finally``.
     """
     key = idempotency_key or body.idempotency_key
 
@@ -231,25 +247,71 @@ async def inline_chat(
         if idem.in_flight:
             raise HTTPException(
                 status_code=409,
-                detail="A chat with this Idempotency-Key is still being processed.",
+                detail={
+                    "error": "request_in_progress",
+                    "message": "A chat with this Idempotency-Key is still being processed.",
+                    "execution_id": idem.execution_id,
+                },
             )
         if idem.snapshot is not None:
             return JSONResponse(
                 content=idem.snapshot, headers={"X-Idempotent-Replay": "true"}
             )
 
-    try:
-        result = await mcp_auth_service.dispatch_chat(
-            body.email, body.agent, body.message
-        )
-    except Exception:
-        idempotency_service.fail(idem)
-        raise
+    settled = False
+    started: dict = {}
 
-    response = McpInlineChatResponse(
-        agent=body.agent,
-        response=result.response or "",
-        execution_id=result.execution_id,
-    )
-    idempotency_service.complete(idem, result.execution_id, response.model_dump())
-    return response
+    def _run_started(execution_id: str) -> None:
+        """Called once the row exists (in the dispatch's thread hop)."""
+        started["execution_id"] = execution_id
+        idempotency_service.attach_execution(idem, execution_id)
+
+    try:
+        try:
+            result = await mcp_auth_service.dispatch_chat(
+                body.email, body.agent, body.message, on_started=_run_started,
+            )
+        except mcp_auth_service.ChatStillRunning:
+            # The id is the row THIS request created; nothing in the answer is
+            # read off the exception (#4284).
+            execution_id = started["execution_id"]
+            idempotency_service.complete(
+                idem, execution_id, mcp_auth_service.chat_receipt(body.agent, execution_id))
+            settled = True
+            raise HTTPException(
+                status_code=504,
+                detail={
+                    "error": "wait_ended",
+                    "message": "The run did not finish within the wait and is still going.",
+                    "execution_id": execution_id,
+                },
+            )
+        response = McpInlineChatResponse(
+            agent=body.agent,
+            response=result.response or "",
+            execution_id=result.execution_id,
+        )
+        idempotency_service.complete(idem, result.execution_id, response.model_dump())
+        settled = True
+        return response
+    finally:
+        # Sync, and first: nothing here awaits, so a cancelled request still
+        # frees its key.
+        if not settled:
+            idempotency_service.fail(idem)
+
+
+@router.post("/receipt", response_model=ConnectorRunReceipt)
+def inline_chat_receipt(body: McpInlineReceiptRequest) -> ConnectorRunReceipt:
+    """Which run a chat's idempotency key names, for a verified email
+    (trinity-enterprise#1412).
+
+    A READ of the claim (``idempotency_service.peek``): it takes no claim and
+    starts nothing, which is why the MCP server asks here when its wait ends
+    rather than sending the chat again. Same 403 gate as ``/chat``, first. The
+    scope carries the verified email, so the key of another address reads
+    ``none``: the internal secret learns nothing about a run that email did not
+    start.
+    """
+    mcp_auth_service.assert_email_may_reach_agent(body.email, body.agent)
+    return mcp_auth_service.read_chat_receipt(body.email, body.agent, body.idempotency_key)

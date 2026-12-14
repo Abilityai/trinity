@@ -462,7 +462,7 @@ Coverage: agent lifecycle, auth, sharing, credentials, settings, rename; request
 
 ### MCP Inline Email Auth (#848 — flag-gated, default OFF)
 
-All four require `X-Internal-Secret` **AND** `MCP_INLINE_AUTH_ENABLED`; with the flag off the whole surface **404s** (a disabled deploy does not advertise it). The secret authenticates the *caller*, never the *action* — the last two re-gate on the asserted email's own standing via `assert_email_may_reach_agent` → `db.email_has_agent_access(agent, email)` + connector-enabled, so a compromised MCP server cannot reach an agent that email cannot. See [mcp-connector.md](../feature-flows/mcp-connector.md) and requirements `mcp.md` §7.6.
+All five require `X-Internal-Secret` **AND** `MCP_INLINE_AUTH_ENABLED`; with the flag off the whole surface **404s** (a disabled deploy does not advertise it). The secret authenticates the *caller*, never the *action* — the last three re-gate on the asserted email's own standing via `assert_email_may_reach_agent` → `db.email_has_agent_access(agent, email)` + connector-enabled, so a compromised MCP server cannot reach an agent that email cannot. See [mcp-connector.md](../feature-flows/mcp-connector.md) and requirements `mcp.md` §7.6.
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
@@ -470,6 +470,7 @@ All four require `X-Internal-Secret` **AND** `MCP_INLINE_AUTH_ENABLED`; with the
 | POST | `/api/internal/mcp-auth/verify` | `X-Internal-Secret` + flag | Verify the code; returns the verified email + the agents it may reach (a **selector** list, not a grant — every later call is re-gated). Rate limit is **account-scoped, never per-IP**: `client_ip` is always the MCP server, so a per-IP bucket would collapse all users into one and let 30 wrong codes lock inline login out fleet-wide (#591). Creates the user account if the email is whitelisted |
 | GET | `/api/internal/mcp-auth/playbooks` | `X-Internal-Secret` + flag | Exposed-playbook allow-list for one `(agent, verified email)` pair; re-gated per call |
 | POST | `/api/internal/mcp-auth/chat` | `X-Internal-Secret` + flag | Dispatch a playbook turn as the verified email; re-gated per call. Idempotency is scoped by `make_inline_auth_scope(agent, email)` — folding the **email** in, because MCP clients derive deterministic keys from call args, so two verified users of one shared agent would otherwise share a `(scope, key)` and the second would receive the first's response snapshot and `execution_id` (cross-user disclosure reachable by accident, not just malice) |
+| POST | `/api/internal/mcp-auth/receipt` | `X-Internal-Secret` + flag | Which run a chat's idempotency key names, for one `(agent, verified email, key)`: `{state: none \| in_flight \| completed, execution_id}`. A read of the claim (`idempotency_service.peek`): takes no claim, starts nothing; re-gated per call (trinity-enterprise#1412). The connector key's twin is `GET /api/agents/{name}/connector/receipt?key=` |
 
 ### Fan-Out (FANOUT-001)
 | Method | Path | Auth | Description |

@@ -24,6 +24,7 @@ Enforcement lives at the **router** layer, not solely in `TaskExecutionService`,
 | `POST /api/agents/{name}/fan-out` | `agent:{name}:caller:{principal}` (ent#830) | optional `Idempotency-Key` header | `routers/fan_out.py:134` |
 | Scheduler dispatch | `agent:{name}` | `sched:{execution_id}` (deterministic) | `src/scheduler/service.py:1042` |
 | MCP `chat_with_agent` / `fan_out` | `agent:{name}:caller:{principal}` (sent as the header) | `mcp:{sha256(args)}` (deterministic) | `src/mcp-server/src/tools/chat.ts:284,746` |
+| MCP connector `run_playbook` / `ask` (trinity-enterprise#1412) | connector key: `agent:{name}:caller:{principal}` (header); email session: `make_inline_auth_scope(agent, email)` (body field) | `mcp:conn:{uuid}`, **random per call**, kept in the MCP server's memory until the call's answer is handed over (a deterministic key would make a gated playbook single-use and replay an answer for 24 h) | `src/mcp-server/src/tools/connector.ts` (`ConnectorRetryKeys`); flow: [mcp-connector.md](mcp-connector.md) Part C |
 
 **Invariant #18 contract:** *Any new trigger type must accept an idempotency key before merge.* The dedup layer is fail-open, so the cost of wiring it is one `begin`/`complete`/`fail` triple.
 

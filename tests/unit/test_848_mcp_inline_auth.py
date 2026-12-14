@@ -53,12 +53,17 @@ def inline_db(tmp_path, monkeypatch):
         enterprise_connectors,
         mcp_api_keys,
         idempotency_keys,
+        schedule_executions,
+        system_settings,
     )
     oss_metadata.create_all(
         get_engine(),
         tables=[
             users, agent_ownership, agent_sharing, email_login_codes,
             email_whitelist, enterprise_connectors, mcp_api_keys, idempotency_keys,
+            # trinity-enterprise#1412: the chat creates its row before dispatch
+            # (and resolves the model it stamps on it from the settings).
+            schedule_executions, system_settings,
         ],
     )
 
@@ -398,6 +403,7 @@ class TestVerify:
 
 _PLAYBOOKS = "/api/internal/mcp-auth/playbooks"
 _CHAT = "/api/internal/mcp-auth/chat"
+_RECEIPT = "/api/internal/mcp-auth/receipt"
 
 
 class TestAccessGate:
@@ -570,6 +576,7 @@ class TestInlineAuthFlagGate:
         ("/api/internal/mcp-auth/verify", {"email": _SHARED, "code": "123456"}),
         (_PLAYBOOKS, {"email": _SHARED, "agent": "agent-a"}),
         (_CHAT, {"email": _SHARED, "agent": "agent-a", "message": "hi"}),
+        (_RECEIPT, {"email": _SHARED, "agent": "agent-a", "idempotency_key": "k"}),
     ]
 
     @pytest.mark.parametrize("path,body", _CALLS)
@@ -588,7 +595,7 @@ class TestInlineAuthFlagGate:
 
 
 # ---------------------------------------------------------------------------
-# C-003 — the internal-secret gate on all four endpoints
+# C-003 — the internal-secret gate on all five endpoints
 # ---------------------------------------------------------------------------
 
 class TestInternalSecretGate:
@@ -597,6 +604,7 @@ class TestInternalSecretGate:
         ("/api/internal/mcp-auth/verify", {"email": _SHARED, "code": "123456"}),
         (_PLAYBOOKS, {"email": _SHARED, "agent": "agent-a"}),
         (_CHAT, {"email": _SHARED, "agent": "agent-a", "message": "hi"}),
+        (_RECEIPT, {"email": _SHARED, "agent": "agent-a", "idempotency_key": "k"}),
     ]
 
     @pytest.mark.parametrize("path,body", _CALLS)
@@ -667,3 +675,348 @@ class TestGlobalRequestRateLimit:
         from services.channel_login_limit import _address_key
         assert seen == ["mcp_inline_auth:request", _address_key(_UNKNOWN)], \
             "the global limiter must run for an unknown address, not be skipped"
+
+
+# ---------------------------------------------------------------------------
+# trinity-enterprise#1412 — the chat is a full trigger boundary: its claim
+# names the run while the run is in flight, and is never left pointing at a
+# run that cannot answer.
+# ---------------------------------------------------------------------------
+
+def _execution(execution_id):
+    from db.engine import get_engine
+    from db.tables import schedule_executions
+    from sqlalchemy import select
+    with get_engine().connect() as conn:
+        return conn.execute(
+            select(schedule_executions).where(schedule_executions.c.id == execution_id)
+        ).mappings().first()
+
+
+def _claim(agent, email, key):
+    """The live claim for (agent, email, key), read through the router's own
+    idempotency service (module eviction: see ``audit_rows``)."""
+    import routers.mcp_auth as router_mod
+    idem = router_mod.idempotency_service
+    return idem.peek(idem.make_inline_auth_scope(agent, email), key)
+
+
+def _result(status="success", response="done", error=None, error_code=None):
+    """An ``execute_task`` double that answers for the row it was handed."""
+    from services.task_execution_service import TaskExecutionResult
+
+    async def _run(**kwargs):
+        return TaskExecutionResult(
+            execution_id=kwargs["execution_id"], status=status, response=response,
+            error=error, error_code=error_code,
+        )
+    return _run
+
+
+def _service(execute):
+    svc = AsyncMock()
+    svc.execute_task = AsyncMock(side_effect=execute)
+    return patch("services.task_execution_service.get_task_execution_service",
+                 return_value=svc), svc
+
+
+_BODY = {"email": _SHARED, "agent": "agent-a", "message": "long one",
+         "idempotency_key": "k-1412"}
+
+
+class TestChatRowIsCreatedBeforeDispatch:
+    def test_the_row_exists_and_carries_its_attribution_when_dispatch_starts(self, client):
+        seen = {}
+
+        async def _run(**kwargs):
+            seen["kwargs"] = kwargs
+            seen["row"] = _execution(kwargs["execution_id"])
+            seen["claim"] = _claim("agent-a", _SHARED, "k-1412")
+            return await _result()(**kwargs)
+
+        ctx, svc = _service(_run)
+        with ctx:
+            r = client.post(_CHAT, json=_BODY, headers=_HDR)
+
+        assert r.status_code == 200
+        row = seen["row"]
+        assert row is not None, "dispatch started with no row to name"
+        assert row["agent_name"] == "agent-a"
+        assert row["triggered_by"] == "mcp"
+        assert row["source_user_email"] == _SHARED
+        assert row["source_mcp_key_id"] is None and row["source_agent_name"] is None
+        assert row["model_used"], "a pre-created row is stamped here or never"
+        assert seen["kwargs"]["model"] == row["model_used"]
+        # The claim names the run WHILE it runs: that is what a receipt reads.
+        assert seen["claim"].in_flight is True
+        assert seen["claim"].execution_id == seen["kwargs"]["execution_id"]
+        assert r.json()["execution_id"] == seen["kwargs"]["execution_id"]
+
+    def test_every_attribution_keyword_reaches_the_row(self, client):
+        """A door that creates its own row stamps whose turn it is itself:
+        ``execute_task`` stamps nothing on a row it was handed. One keyword in,
+        one column out — a new attribution column is one more keyword here."""
+        import routers.mcp_auth as router_mod
+        svc = router_mod.mcp_auth_service
+        execution_id = svc.create_chat_execution(
+            "agent-a", "hi", model="model-x", source_user_email=_SHARED,
+        )
+        row = _execution(execution_id)
+        assert row["source_user_email"] == _SHARED
+        assert row["model_used"] == "model-x"
+        with pytest.raises(TypeError):
+            svc.create_chat_execution("agent-a", "hi", model="m", not_a_column=1)
+
+    def test_the_row_is_created_off_the_event_loop(self, client):
+        """The model read, the insert and the claim update are synchronous
+        database calls. On the loop they would hold every other request of the
+        worker for as long as they take (#4674)."""
+        import threading
+        import routers.mcp_auth as router_mod
+        svc_mod = router_mod.mcp_auth_service
+        seen = {}
+        real_create = svc_mod.create_chat_execution
+
+        def _create(*args, **kwargs):
+            seen["create"] = threading.get_ident()
+            return real_create(*args, **kwargs)
+
+        async def _run(**kwargs):
+            seen["loop"] = threading.get_ident()
+            return await _result()(**kwargs)
+
+        ctx, _svc = _service(_run)
+        with ctx, patch.object(svc_mod, "create_chat_execution", side_effect=_create):
+            r = client.post(_CHAT, json=_BODY, headers=_HDR)
+        assert r.status_code == 200
+        assert seen["create"] != seen["loop"], "the row insert ran on the event loop"
+
+    def test_the_new_row_is_offered_to_the_attribution_seam(self, client):
+        """``execute_task`` offers only the rows it creates itself, so a door
+        that creates its own must offer it, or this door's turns silently stop
+        reaching an edition's attribution (they always did before this row
+        was pre-created)."""
+        import routers.mcp_auth as router_mod
+        svc = router_mod.mcp_auth_service
+        offered = []
+        with patch.object(svc.execution_attribution, "record_row", side_effect=offered.append):
+            execution_id = svc.create_chat_execution(
+                "agent-a", "hi", model="model-x", source_user_email=_SHARED)
+        assert [row.id for row in offered] == [execution_id]
+        assert offered[0].source_user_email == _SHARED
+
+    def test_a_model_that_cannot_be_resolved_refuses_the_turn_before_any_row(self, client):
+        """Resolved strictly, before the row: a settings read that fails must
+        not leave a row that nothing will ever close."""
+        import routers.mcp_auth as router_mod
+        svc_mod = router_mod.mcp_auth_service
+        from db.engine import get_engine
+        from db.tables import schedule_executions
+        from sqlalchemy import func, select
+        ctx, svc = _service(_result())
+        with ctx, patch.object(svc_mod, "resolve_default_model",
+                               side_effect=RuntimeError("settings unreadable")) as resolve:
+            with pytest.raises(RuntimeError):
+                client.post(_CHAT, json=_BODY, headers=_HDR)
+        assert resolve.call_args.kwargs["strict"] is True
+        with get_engine().connect() as conn:
+            assert conn.execute(select(func.count()).select_from(schedule_executions)).scalar() == 0
+        svc.execute_task.assert_not_awaited()
+        assert _claim("agent-a", _SHARED, "k-1412") is None
+
+    def test_a_row_that_cannot_be_created_releases_the_claim_and_dispatches_nothing(self, client):
+        import routers.mcp_auth as router_mod
+        ctx, svc = _service(_result())
+        with ctx, patch.object(router_mod.mcp_auth_service.db, "create_task_execution",
+                               return_value=None):
+            with pytest.raises(RuntimeError):
+                client.post(_CHAT, json=_BODY, headers=_HDR)
+        svc.execute_task.assert_not_awaited()
+        assert _claim("agent-a", _SHARED, "k-1412") is None, "an orphan claim blocks the retry"
+
+
+class TestChatClaimWhileTheRunIsInFlight:
+    def test_a_duplicate_answers_409_with_the_run_id_and_starts_nothing(self, client):
+        """The first request is truly in flight (its dispatch is held) while the
+        duplicate arrives. One dispatch, a 409 naming an existing row, then the
+        stored answer."""
+        import threading
+        started, release = threading.Event(), threading.Event()
+        first = {}
+
+        async def _held(**kwargs):
+            import asyncio
+            first["execution_id"] = kwargs["execution_id"]
+            started.set()
+            while not release.is_set():
+                await asyncio.sleep(0.01)
+            return await _result(response="the answer")(**kwargs)
+
+        ctx, svc = _service(_held)
+        with ctx:
+            t = threading.Thread(
+                target=lambda: first.update(response=client.post(_CHAT, json=_BODY, headers=_HDR)))
+            t.start()
+            try:
+                assert started.wait(10), "the first request never reached dispatch"
+                dup = client.post(_CHAT, json=_BODY, headers=_HDR)
+                read = client.post(_RECEIPT, json={
+                    "email": _SHARED, "agent": "agent-a", "idempotency_key": "k-1412"}, headers=_HDR)
+            finally:
+                release.set()
+                t.join(10)
+            after = client.post(_CHAT, json=_BODY, headers=_HDR)
+
+        assert dup.status_code == 409
+        assert dup.json()["detail"]["execution_id"] == first["execution_id"]
+        assert _execution(first["execution_id"]) is not None
+        assert read.status_code == 200
+        assert read.json() == {"state": "in_flight", "execution_id": first["execution_id"]}
+        assert first["response"].status_code == 200
+        assert after.headers.get("X-Idempotent-Replay") == "true"
+        assert after.json()["response"] == "the answer"
+        assert svc.execute_task.await_count == 1, "a duplicate must never dispatch"
+
+
+class TestChatClaimWhenTheWaitEnds:
+    _TIMED_OUT = dict(status="failed", response="",
+                      error="Execution timed out after 1020s waiting for the queued execution")
+
+    def test_a_wait_that_ends_on_a_live_run_keeps_the_claim_as_a_receipt(self, client):
+        ctx, svc = _service(_result(**self._TIMED_OUT))   # the row stays RUNNING
+        with ctx:
+            first = client.post(_CHAT, json=_BODY, headers=_HDR)
+            claim = _claim("agent-a", _SHARED, "k-1412")
+            again = client.post(_CHAT, json=_BODY, headers=_HDR)
+
+        assert first.status_code == 504
+        assert claim is not None and claim.in_flight is False
+        assert claim.snapshot["status"] == "queued_timeout"
+        assert claim.snapshot["execution_id"] == claim.execution_id == first.json()["detail"]["execution_id"]
+        assert again.status_code == 200 and again.json()["status"] == "queued_timeout"
+        assert again.headers.get("X-Idempotent-Replay") == "true"
+        assert svc.execute_task.await_count == 1, "a live run must not be started twice"
+
+    def test_a_timeout_on_a_run_that_ended_releases_the_claim(self, client):
+        import routers.mcp_auth as router_mod
+        from models import TaskExecutionStatus
+
+        async def _dead(**kwargs):
+            router_mod.mcp_auth_service.db.update_execution_status(
+                kwargs["execution_id"], TaskExecutionStatus.FAILED)
+            return await _result(**self._TIMED_OUT)(**kwargs)
+
+        ctx, svc = _service(_dead)
+        with ctx:
+            first = client.post(_CHAT, json=_BODY, headers=_HDR)
+            assert _claim("agent-a", _SHARED, "k-1412") is None
+            client.post(_CHAT, json=_BODY, headers=_HDR)
+        assert first.status_code == 504
+        assert svc.execute_task.await_count == 2, "a dead run's key must be free again"
+
+    @pytest.mark.parametrize("verdict", ["maybe_alive", "indeterminate", "succeeded"])
+    def test_only_a_run_known_to_be_over_frees_the_key(self, client, verdict):
+        """"Timed out" says the WAIT ended. The key is freed only when the run
+        is known to be over without an answer. A run that may still report
+        back, one whose state could not be read, and one that succeeded in the
+        meantime all keep the claim as a receipt: a retry reads that run."""
+        import routers.mcp_auth as router_mod
+        idem = router_mod.mcp_auth_service.idempotency_service
+        ctx, svc = _service(_result(**self._TIMED_OUT))
+        with ctx, patch.object(idem, "execution_liveness", return_value=idem.Liveness(verdict)):
+            first = client.post(_CHAT, json=_BODY, headers=_HDR)
+            again = client.post(_CHAT, json=_BODY, headers=_HDR)
+        detail = first.json()["detail"]
+        assert first.status_code == 504
+        assert isinstance(detail, dict) and detail["error"] == "wait_ended", detail
+        assert again.status_code == 200 and again.json()["status"] == "queued_timeout"
+        assert svc.execute_task.await_count == 1, f"a {verdict} run was started twice"
+
+    @pytest.mark.parametrize("verdict", ["ended", "gone"])
+    def test_a_run_known_to_be_over_frees_the_key(self, client, verdict):
+        import routers.mcp_auth as router_mod
+        idem = router_mod.mcp_auth_service.idempotency_service
+        ctx, svc = _service(_result(**self._TIMED_OUT))
+        with ctx, patch.object(idem, "execution_liveness", return_value=idem.Liveness(verdict)):
+            first = client.post(_CHAT, json=_BODY, headers=_HDR)
+        assert first.status_code == 504 and first.json()["detail"] == "Request timed out. Please try again."
+        assert _claim("agent-a", _SHARED, "k-1412") is None
+
+    @pytest.mark.parametrize("status,error,code", [
+        ("failed", "boom", 502), ("failed", "Agent at capacity", 429), ("cancelled", "", 502),
+    ])
+    def test_a_run_that_ended_without_an_answer_releases_the_claim(self, client, status, error, code):
+        ctx, svc = _service(_result(status=status, response="", error=error))
+        with ctx:
+            r = client.post(_CHAT, json=_BODY, headers=_HDR)
+        assert r.status_code == code
+        assert _claim("agent-a", _SHARED, "k-1412") is None
+
+    def test_a_gated_request_frees_the_key_so_a_repeat_is_a_new_request(self, client):
+        """The skill gate stops this door's turn inside ``execute_task`` and
+        raises its answer. Nothing ran, so the key is free again. On THIS door
+        a repeat is therefore a new request to the gate (its occurrence is the
+        row, and each call has its own row); only the connector key's ``/chat``
+        passes the key to the gate as the occurrence."""
+        from services.skill_gate_errors import SkillApprovalRequired
+
+        async def _gated(**kwargs):
+            raise SkillApprovalRequired(
+                request_id="gate-1", agent_name="agent-a", skills=["report"],
+                approver_role="primary", expires_at=None)
+
+        ctx, svc = _service(_gated)
+        with ctx:
+            for _ in range(2):
+                with pytest.raises(SkillApprovalRequired):
+                    client.post(_CHAT, json=_BODY, headers=_HDR)
+                assert _claim("agent-a", _SHARED, "k-1412") is None
+        assert svc.execute_task.await_count == 2
+
+    def test_an_interrupted_request_releases_the_claim(self, client):
+        """A cancel is not an ``Exception``: a release written in ``except
+        Exception`` leaves the key claimed for a day."""
+        import asyncio
+        import concurrent.futures
+
+        async def _cancelled(**kwargs):
+            raise asyncio.CancelledError()
+
+        ctx, svc = _service(_cancelled)
+        with ctx:
+            # The test client hands the cancel back through a concurrent future.
+            with pytest.raises((asyncio.CancelledError, concurrent.futures.CancelledError)):
+                client.post(_CHAT, json=_BODY, headers=_HDR)
+        assert _claim("agent-a", _SHARED, "k-1412") is None
+
+
+class TestReceiptRead:
+    _READ = {"email": _SHARED, "agent": "agent-a", "idempotency_key": "k-1412"}
+
+    def test_no_claim_reads_none(self, client):
+        r = client.post(_RECEIPT, json=self._READ, headers=_HDR)
+        assert r.status_code == 200
+        assert r.json() == {"state": "none", "execution_id": None}
+
+    def test_a_finished_call_reads_completed_with_its_run(self, client):
+        ctx, svc = _service(_result())
+        with ctx:
+            sent = client.post(_CHAT, json=_BODY, headers=_HDR)
+            r = client.post(_RECEIPT, json=self._READ, headers=_HDR)
+        assert r.json() == {"state": "completed", "execution_id": sent.json()["execution_id"]}
+        assert svc.execute_task.await_count == 1, "a read never dispatches"
+
+    def test_the_read_is_scoped_to_the_verified_email(self, client):
+        """Another verified address with access to the same agent, holding the
+        same key, learns nothing about this one's run."""
+        ctx, _svc = _service(_result())
+        with ctx:
+            client.post(_CHAT, json=_BODY, headers=_HDR)
+            other = client.post(_RECEIPT, json={**self._READ, "email": _OWNER}, headers=_HDR)
+        assert other.json() == {"state": "none", "execution_id": None}
+
+    def test_the_gate_runs_first(self, client):
+        for body in ({**self._READ, "email": _UNKNOWN}, {**self._READ, "agent": "agent-b"}):
+            r = client.post(_RECEIPT, json=body, headers=_HDR)
+            assert r.status_code == 403
+            assert r.json()["detail"] == "This address cannot access that agent."

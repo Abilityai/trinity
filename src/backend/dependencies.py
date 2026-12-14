@@ -1061,9 +1061,17 @@ async def _resolve_platform_credential(request: Request, token: str) -> User:
                 # resolve this principal to the owner) can't be reached by a
                 # leaked connector snippet. The allowlist is the exact set of
                 # backend routes the connector MCP tools call.
+                # trinity-enterprise#1412: a run that outlasts the tool call is
+                # named by a receipt and read later, so the key also reaches the
+                # read of its own claim (`/connector/receipt`) and the read of a
+                # run it started (`/connector/result`, served by an edition;
+                # absent, the path answers 404). Both take their id as a query
+                # value: the set stays exact paths, never a prefix.
                 allowed = {
                     ("POST", f"/api/agents/{connector_agent}/chat"),
                     ("GET", f"/api/agents/{connector_agent}/connector/playbooks"),
+                    ("GET", f"/api/agents/{connector_agent}/connector/receipt"),
+                    ("GET", f"/api/agents/{connector_agent}/connector/result"),
                 }
                 if (request.method.upper(), request.scope["path"]) not in allowed:
                     raise HTTPException(
