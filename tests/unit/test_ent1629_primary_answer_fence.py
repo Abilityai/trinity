@@ -14,7 +14,10 @@ refused 403 `not_addressee`, and the refusal names the role, never a person.
 What stays open, pinned here so a later narrowing is a deliberate change: a
 question or an alert to primary; an approval no seat provider addressed (no
 provider, a provider that does not answer, an owner with no email); a row with
-no stamp (raised before the stamp existed); every cancel.
+no stamp (raised before the stamp existed); every cancel. A primary who
+cannot open the agent still holds the fence: the approval waits on them, and
+meanwhile anyone with access can cancel it, the agent can withdraw it and an
+admin can re-address it.
 
 Harness: the unit island's per-process SQLite, the real sink, the REAL
 operator-queue router and the real Workspace answer service; rows are raised
@@ -368,8 +371,8 @@ class TestTheSeatedPrimaryDecides:
 
 
 class TestTheOwnerStandsIn:
-    """Δ11: the owner stands in for an unfilled primary only if the owner is a
-    person with an email."""
+    """The owner stands in for an unfilled primary only if the owner is a person
+    with an email; otherwise the approval goes to the operators, unfenced."""
 
     def test_the_owner_with_an_email_decides_an_unfilled_primary(self, routes, agent, people,
                                                                  owner):
@@ -550,6 +553,7 @@ class TestAdminReaddress:
         routes.as_("admin")
         res = self._readdress(routes, uid)
         assert res.status_code == 200, res.text
+        assert res.json()["seat"] == "primary"
         row = routes.db.get_operator_queue_item(uid)
         assert _people_of(row) == [people["bob"]] and _stamp(row) == "primary"
         _refused(routes.respond(uid))
@@ -563,9 +567,28 @@ class TestAdminReaddress:
         uid = _raise(agent)["id"]
         provider.kinds["primary"] = []
         routes.as_("admin")
-        assert self._readdress(routes, uid).status_code == 200
+        res = self._readdress(routes, uid)
+        assert res.status_code == 200, res.text
+        assert res.json()["seat"] == "owner"
         row = routes.db.get_operator_queue_item(uid)
         assert _people_of(row) == [people["owner"]] and _stamp(row) == "owner"
+
+    def test_by_rule_with_no_provider_answer_it_opens_and_names_no_seat(self, routes, agent,
+                                                                        people, owner):
+        """The provider stops answering (not entitled any more): the rule re-run
+        is the owner default, unstamped and open, so the body names no seat."""
+        owner[agent] = people["owner"]
+        provider = _seat(people)
+        uid = _raise(agent)["id"]
+        del provider.kinds["primary"]
+        routes.as_("admin")
+        res = self._readdress(routes, uid)
+        assert res.status_code == 200, res.text
+        assert res.json()["waiting_on"] == [people["owner"]] and res.json()["seat"] is None
+        row = routes.db.get_operator_queue_item(uid)
+        assert _people_of(row) == [people["owner"]] and _stamp(row) is None
+        routes.as_("carol")
+        _answered(routes, routes.respond(uid), uid)
 
     def test_unchanged_names_the_seat_and_the_admin_seat_is_refused(self, routes, agent, people):
         _seat(people)
@@ -623,19 +646,45 @@ class TestTheWorkspaceDoor:
 
 
 class TestReach:
-    """A fence on someone who can never see the ask would strand it: the stamp
-    is skipped only when nobody it reaches can open the agent."""
+    """The fence never depends on whether the primary can open the agent: an
+    approval a seat addressed waits on that person until they can, and
+    meanwhile anyone with access cancels it, the agent withdraws it, or an
+    admin re-addresses it. Nothing is left that nobody can end."""
 
-    def test_a_primary_who_cannot_open_the_agent_is_not_fenced_to(self, routes, agent, people,
-                                                                 reach):
+    def test_a_primary_who_cannot_open_the_agent_still_holds_the_fence(self, routes, agent,
+                                                                       people, owner, reach):
+        owner[agent] = people["owner"]
         reach[people["alice"]] = False
         _seat(people)
         row = _raise(agent)
-        assert _people_of(row) == [people["alice"]] and _stamp(row) is None
-        routes.as_("carol")
-        _answered(routes, routes.respond(row["id"]), row["id"])
+        assert _people_of(row) == [people["alice"]] and _stamp(row) == "primary"
+        for who in OTHERS:
+            routes.as_(who)
+            _refused(routes.respond(row["id"]))
+        _untouched(routes, row["id"])
 
-    def test_one_reachable_primary_is_enough(self, routes, agent, people, reach):
+    def test_nobody_can_open_it_and_a_shared_operator_still_cancels(self, routes, agent,
+                                                                    people, reach):
+        reach[people["alice"]] = False
+        _seat(people)
+        uid = _raise(agent)["id"]
+        routes.as_("carol")
+        res = routes.client.post(f"/api/operator-queue/{uid}/cancel")
+        assert res.status_code == 200, res.text
+        assert routes.db.get_operator_queue_item(uid)["disposition"] == "cancelled"
+
+    def test_nobody_can_open_it_and_the_agent_withdraws_it(self, agent, people, reach,
+                                                           real_db):
+        from services import ask_service
+        reach[people["alice"]] = False
+        _seat(people)
+        row = _raise(agent)
+        assert _stamp(row) == "primary"
+        out = ask_service.withdraw(agent, row["request_id"], "no longer needed")
+        assert out["status"] == "withdrawn", out
+        assert real_db.get_operator_queue_item(row["id"])["status"] != "pending"
+
+    def test_one_reachable_primary_of_two_is_fenced_too(self, routes, agent, people, reach):
         reach[people["alice"]] = False
         _seat(people, primary=[people["alice"], people["bob"]])
         row = _raise(agent)
@@ -650,3 +699,40 @@ class TestReach:
         assert _stamp(row) == "primary"
         routes.as_("carol")
         _refused(routes.respond(row["id"]))
+
+    def test_an_admin_readdress_after_the_primary_lost_reach_keeps_the_fence(
+            self, routes, agent, people, reach):
+        """The admin is refused, the primary then loses access, and the admin
+        re-addresses by rule: the rule still names the primary, so nothing
+        moves and the admin is still refused."""
+        _seat(people)
+        row = _raise(agent)
+        assert _stamp(row) == "primary"
+        routes.as_("admin")
+        _refused(routes.respond(row["id"]))
+        reach[people["alice"]] = False
+        res = routes.client.post(f"/api/operator-queue/{row['id']}/readdress",
+                                 json={"to": "rule", "reason": "the primary lost access"})
+        assert res.status_code == 409, res.text
+        assert res.json()["detail"]["code"] == "audience_unchanged"
+        assert res.json()["detail"]["seat"] == "primary"
+        after = routes.db.get_operator_queue_item(row["id"])
+        assert _people_of(after) == [people["alice"]] and _stamp(after) == "primary"
+        _refused(routes.respond(row["id"]))
+        assert routes.db.get_operator_queue_item(row["id"])["status"] == "pending"
+
+    def test_a_seat_moved_to_a_primary_who_cannot_open_the_agent_is_fenced_to_them(
+            self, routes, agent, people, reach):
+        from services import ask_service
+        provider = _seat(people)
+        uid = _raise(agent)["id"]
+        reach[people["bob"]] = False
+        provider.kinds["primary"] = [people["bob"]]
+        assert ask_service.readdress_role(agent, "primary", reason="assignment_changed")[
+            "readdressed"] == 1
+        row = routes.db.get_operator_queue_item(uid)
+        assert _people_of(row) == [people["bob"]] and _stamp(row) == "primary"
+        for who in ("alice", "carol", "admin"):
+            routes.as_(who)
+            _refused(routes.respond(uid))
+        assert routes.db.get_operator_queue_item(uid)["status"] == "pending"

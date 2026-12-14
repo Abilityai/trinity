@@ -226,10 +226,8 @@ class AskNotAddressee(Exception):
         if self.role == "primary":
             # abilityai/trinity-enterprise#1629: the seated primary, or the
             # owner standing in for an unfilled one — "a person seated in it"
-            # would be false for the owner.
-            if cancelling:
-                return ("This approval was addressed to the agent's primary; only the person "
-                        "it waits on or an admin can cancel it.")
+            # would be false for the owner. No cancel wording: a cancel of a
+            # primary approval is never refused (`_seat_fenced`).
             return ("This approval was addressed to the agent's primary; only the person it "
                     "waits on — the primary, or the agent's owner while no primary is "
                     "assigned — can decide it. Ask them to answer it from their Inbox, or "
@@ -484,7 +482,7 @@ def may_end(row: Mapping[str, Any], actor: "Actor", *, cancelling: bool = False)
     whose decision runs a business action, and the answer to an ask addressed to
     a canon role id (trinity-enterprise#1042 — the role addresses the ask, the
     seat authorises the answer), to the approver (#1053) or, for an approval,
-    to the primary a seat provider chose (#1629). An empty or
+    to the primary a seat provider chose (abilityai/trinity-enterprise#1629). An empty or
     unreadable snapshot is nobody — except on an `approver` row, which is then
     not fenced at all (a legacy row, open as it was), and on a gate approval
     the platform stamped with the `admin` decider seat
@@ -1459,8 +1457,10 @@ def admin_readdress(item_id: str, *, to: str, reason: str, actor: Actor) -> Dict
         seat = row["to_role"]
         if _primary_approval(row):
             # trinity-enterprise#1629: the rule re-run also re-decides the
-            # seat that fences the answer (None removes a stale one).
+            # seat that fences the answer (None removes a stale one), and the
+            # body names that seat — None when the row is now open.
             stamps = {oqs._WORKSPACE_DECIDER_SEAT_KEY: stamp}
+            seat = stamp
         if row.get("type") == "credential" and not single:
             raise ReaddressRefused(409, "rule_refused",
                                    "A credential ask must reach exactly one person, and its role "
@@ -2565,26 +2565,18 @@ def _primary_stamp(agent_name: str, role: str, resolution: Any) -> Optional[str]
     open, as every primary approval was before. The stamp is what fences the
     answer to `resolved_to` (`_primary_seated`).
 
-    Skipped when NOBODY it reaches can open the agent: a fence on people who
-    never see the ask would strand it (the #4501 lesson). A reach read that
-    could not answer still stamps — this read guards against stranding, it is
-    not the authorisation. The audience itself is never changed here."""
-    from services import role_addressing
-
+    Whether those people can open the agent does not matter: a primary who
+    cannot open it still holds the fence, and the approval waits until they
+    can. It is never stranded — any person with access cancels it, the agent
+    withdraws it, an admin re-addresses it. The audience itself is never
+    changed here."""
     if role != "primary" or not resolution.people:
         return None
     if resolution.seated:
-        stamp = PRIMARY_SEAT
-    elif resolution.stood_in:
-        stamp = OWNER_SEAT
-    else:
-        return None
-    reach = role_addressing.reach_of(agent_name, list(resolution.people))
-    if reach and all(value is False for value in reach.values()):
-        logger.info("[AskService] a primary approval on %s is not fenced to its seat: "
-                    "nobody it reaches can open the agent", agent_name)
-        return None
-    return stamp
+        return PRIMARY_SEAT
+    if resolution.stood_in:
+        return OWNER_SEAT
+    return None
 
 
 def _resolve_for_ask(agent_name: str, role: str) -> Any:
