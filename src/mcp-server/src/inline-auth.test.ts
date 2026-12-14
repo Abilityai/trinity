@@ -537,6 +537,40 @@ describe("#1412 a keyless run longer than the tool-call window", () => {
     assert.notEqual(sent[0].key, sent[1].key);
   });
 
+  it("a repeat after the run finished is that run's reply, marked as a replay; the call after it is a new run", async () => {
+    // What the backend's door answers a repeat with once the run a receipt
+    // names has finished: the reply, with the replay header (marked by the client).
+    const finished = { agent: "agent-1", response: "the long answer", execution_id: RUN, idempotent_replay: true };
+    const { client, sent, state } = keylessClient([waitEnded, finished, { response: "fresh" }]);
+    state.claim = { state: "in_flight", execution_id: RUN };
+    const tools = createConnectorTools(client, true);
+    const session = signedIn("a@example.com");
+
+    const first = parse(await tools.ask.execute({ message: "long one" }, { session }));
+    const second = parse(await tools.ask.execute({ message: "long one" }, { session }));
+    const third = parse(await tools.ask.execute({ message: "long one" }, { session }));
+
+    assert.equal(first.status, "queued_timeout");
+    assert.equal(sent[0].key, sent[1].key, "the repeat must re-send the key or it starts a second run");
+    assert.equal(second.response, "the long answer");
+    assert.equal(second.idempotent_replay, true, "the answer of an earlier run must say it is one");
+    assert.notEqual(sent[2].key, sent[1].key, "the occurrence ended with the reply: the next call is a new run");
+    assert.equal(third.response, "fresh");
+    assert.equal(third.idempotent_replay, undefined);
+  });
+
+  it("a replayed receipt is marked too, and keeps the occurrence", async () => {
+    const stored = { status: "queued_timeout", agent: "agent-1", execution_id: RUN, async_mode: true, idempotent_replay: true };
+    const { client, sent } = keylessClient([stored, stored]);
+    const tools = createConnectorTools(client, true);
+    const session = signedIn("a@example.com");
+    const out = parse(await tools.ask.execute({ message: "long one" }, { session }));
+    await tools.ask.execute({ message: "long one" }, { session });
+    assert.equal(out.idempotent_replay, true);
+    assert.equal(out.run_id, RUN);
+    assert.equal(sent[0].key, sent[1].key);
+  });
+
   it("get_result reads as the verified email, and refuses before sign-in", async () => {
     const { client, reads, state } = keylessClient([]);
     state.result = { kind: "result", body: { run_id: RUN, agent: "agent-1", status: "finished", response: "42" } };

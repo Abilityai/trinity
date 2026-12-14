@@ -207,6 +207,13 @@ When the caller is an agent serving a Slack, Telegram or Workspace conversation,
 
 `requested` means a report was attached, not a guarantee that a note lands — a conversation can refuse such notes. See [Agent Network](../collaboration/agent-network.md) for the delegation pattern.
 
+**Connector tools.** `run_playbook` and `ask` return a receipt with a `run_id` when a run outlasts the call, and `get_result(run_id)` reads the result where the instance serves that read. Calling the same tool again with the same arguments never starts a second run while the first is open: it returns the same receipt while the run is going, and that run's answer once it has finished. Both are marked `idempotent_replay: true`.
+
+A run stays open this way for up to 24 hours after its receipt, until you read its result to the end or are handed its answer. So a playbook you call every day with identical arguments can be answered with yesterday's run if yesterday's receipt was never followed up. To run it again, do one of these:
+
+- read the earlier run to its end with `get_result`, then call again;
+- call again after the answer marked `idempotent_replay`: that answer closes the earlier run, and the next call starts a new one.
+
 ### Your agent and the assistant
 
 On a private self-serve instance, your own agent can ask the instance's assistant to build and change things with `ask_trinity_assistant`, using your own key.
@@ -297,6 +304,7 @@ Both answer outside clients only while [External MCP access](#external-mcp-acces
 - MCP clients must be manually reconnected after a backend restart.
 - A client connected with an API key keeps its MCP session when the MCP server itself restarts or is redeployed: its next call picks the session up again, provided the key is still active and the session is less than 30 days old. Each revival is written to the audit log. This does not cover a keyless email-code session (log in again), a call that was in flight at the moment of the restart, or the legacy `/sse` transport; a revived session sees an agent's dedicated `chat_with_<agent>` tools again within about 20 seconds. The session ids are signed with `INTERNAL_API_SECRET`, so changing that secret costs every connected client one reconnect.
 - Outside clients are refused with `external_mcp_access_off` until an admin turns on External MCP access; a fresh install starts with it off.
+- A connector `run_playbook` or `ask` repeated with identical arguments within 24 hours of a receipt can be answered with the earlier run, marked `idempotent_replay: true`. See [Receipts](#receipts) for how to run it again.
 - `chat_with_agent` and `fan_out` sync modes cap at `MCP_CHAT_TIMEOUT_MS` (default 25s). Longer calls switch to poll-mode via the returned `execution_id` (or `fan_out_id`); a receipt is issued only when the running work can be attributed to your call unambiguously.
 - A `model` passed to `chat_with_agent` (it applies with `parallel=true`) must look like a model id — a short alias such as `sonnet` or a full id such as `claude-sonnet-4-6`. Anything else is refused with `422` before the task starts. See [Chat API](../api-reference/chat-api.md#model-override).
 - Fan-out is self-only: an agent fans out to itself, not to another agent.

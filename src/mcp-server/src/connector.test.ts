@@ -154,6 +154,7 @@ describe("#1412 connector receipt", () => {
     await call(tools.ask, { message: "long one" });           // receipt
     const second = await call(tools.ask, { message: "long one" });  // retry: the stored answer
     assert.equal(second.response, "done");
+    assert.equal(second.idempotent_replay, true, "the answer of an earlier run must say it is one");
     await call(tools.ask, { message: "long one" });           // a deliberate repeat
     assert.equal(sent[0].key, sent[1].key, "the retry must reuse the key or it starts a second run");
     assert.notEqual(sent[1].key, sent[2].key, "a repeat after the answer was handed over is a new run");

@@ -224,6 +224,29 @@ describe("#1412 result reads", () => {
     assert.deepEqual(await keyless(), { kind: "unavailable" });
   });
 
+  it("a plain-string refusal leaves its status and text in the debug log", async () => {
+    // "Not served here" is also what a wrong internal secret answers on the
+    // keyless path. The caller is told the same thing; the log tells them apart.
+    process.env.DEBUG_MCP_CLIENT = "true";
+    // The debug switch is read when the module loads: a fresh instance of it.
+    const debugClient = await import(`./client.js?debug=${Date.now()}`);
+    const lines: string[] = [];
+    const realLog = console.log;
+    console.log = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
+    let read: unknown;
+    try {
+      read = await debugClient.readConnectorResult(
+        json({ detail: "Invalid or missing internal API secret" }, 403), "agent-a");
+    } finally {
+      console.log = realLog;
+      delete process.env.DEBUG_MCP_CLIENT;
+    }
+    assert.deepEqual(read, { kind: "unavailable" });
+    const line = lines.find((l) => l.includes("[connector]") && l.includes("agent-a"));
+    assert.ok(line, `no debug line for the refusal:\n${lines.join("\n")}`);
+    assert.ok(line.includes("403") && line.includes("Invalid or missing internal API secret"), line);
+  });
+
   it("a gate answer keeps its name", async () => {
     stubFetch([["/connector/result", () => json(
       { detail: { status: "refused", code: "skill_refused", message: "Not run: refused." } }, 403,

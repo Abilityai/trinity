@@ -195,7 +195,10 @@ will settle is taken back right after `begin`, by the rule `/chat` and `/task` u
 (`dispatch_admission_service.reclaim_dead_claim`): one a dead process left in flight, once
 its lease has passed and its run has ended or never existed, and a stored receipt whose run
 ended without an answer. A run that is alive, may still report back or succeeded keeps its
-claim.
+claim. A repeat that finds a stored receipt is answered with the receipt while the run goes
+on, and with the run's reply (`{agent, response, execution_id}`, marked as a replay) once
+the run has finished with success: this door's wait ends before a long run does, and
+without that rule the reply could not be read where no result read is served.
 `POST /api/internal/mcp-auth/receipt` reads the claim (§7.5). Both re-gate on the verified
 email's own access before anything else, like every call on this surface: the internal
 secret learns nothing about a run that email did not start.

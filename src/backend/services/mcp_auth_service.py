@@ -38,7 +38,10 @@ from fastapi import BackgroundTasks, HTTPException
 
 from database import db
 from db.write_params import TaskExecutionFields
-from models import ConnectorRunReceipt, McpInlineAgent, McpInlineVerifyResponse
+from models import (
+    ConnectorRunReceipt, McpInlineAgent, McpInlineChatResponse, McpInlineVerifyResponse,
+    TaskExecutionStatus,
+)
 from services import channel_login_limit, login_policy_gate, rate_limiter
 from services import execution_attribution, idempotency_service
 from services.agent_model_service import resolve_default_model
@@ -397,7 +400,8 @@ def chat_receipt(agent: str, execution_id: str) -> dict:
     status make it a dispatch receipt (#3245): it is replayed only while its
     run can still succeed. Once the run has ended without an answer the door
     takes the receipt back (``dispatch_admission_service.reclaim_dead_claim``)
-    and the repeat runs."""
+    and the repeat runs; once it has finished with success the repeat is
+    answered with the run's reply (``replay_answer``)."""
     return {
         "status": "queued_timeout",
         "agent": agent,
@@ -405,6 +409,43 @@ def chat_receipt(agent: str, execution_id: str) -> dict:
         "async_mode": True,
         "message": "The run did not finish within the wait and is still going.",
     }
+
+
+def replay_answer(agent: str, execution_id: Optional[str], snapshot: dict) -> dict:
+    """What a repeat of a chat is answered with, given what its claim stored.
+
+    A stored reply is replayed as it was stored. A stored RECEIPT is read
+    again: this door's wait ends long before a long run does and the run never
+    writes to the claim, so the receipt would otherwise come back for the whole
+    life of the claim, and where no result read is served the reply could not
+    be read at all. Once the run the receipt names has finished with success,
+    the repeat is answered with that run's reply, the body a call that waited
+    to the end would have got.
+
+    The run is the one the claim names: the claim is scoped to (agent, verified
+    email) and this door recorded the id on it, so nothing here is a value the
+    caller typed, and the router has run the access gate. The claim is left as
+    it is (a read). Any doubt answers the receipt: a run still going, one whose
+    row and liveness disagree, a row that cannot be read.
+    """
+    if not execution_id or snapshot != chat_receipt(agent, execution_id):
+        return snapshot
+    verdict = idempotency_service.execution_liveness(execution_id, agent).verdict
+    if verdict != idempotency_service.LIVENESS_SUCCEEDED:
+        return snapshot
+    from services import task_execution_service
+
+    try:
+        done = task_execution_service.result_from_execution_row(execution_id)
+    except Exception:  # noqa: BLE001 — a replay never becomes a 500
+        logger.warning("[#848] reply read failed for %s on %s", execution_id, agent, exc_info=True)
+        return snapshot
+    status = getattr(done, "status", None)
+    if getattr(status, "value", status) != TaskExecutionStatus.SUCCESS.value:
+        return snapshot
+    return McpInlineChatResponse(
+        agent=agent, response=done.response or "", execution_id=execution_id,
+    ).model_dump()
 
 
 def read_chat_receipt(email: str, agent: str, key: str) -> ConnectorRunReceipt:

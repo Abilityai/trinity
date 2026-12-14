@@ -1079,7 +1079,7 @@ class TestChatClaimIsTakenBackWhenItsRunIsDead:
         assert again.status_code == 504
         assert again.json()["detail"]["execution_id"] != run_id, "the dead run's receipt came back"
 
-    def test_a_receipt_whose_run_succeeded_is_still_the_answer(self, client):
+    def test_a_receipt_whose_run_succeeded_is_never_started_again(self, client):
         import routers.mcp_auth as router_mod
         from models import TaskExecutionStatus
         ctx, svc = _service(_result(**self._TIMED_OUT))
@@ -1090,6 +1090,139 @@ class TestChatClaimIsTakenBackWhenItsRunIsDead:
             again = client.post(_CHAT, json=_BODY, headers=_HDR)
         assert again.status_code == 200 and again.json()["execution_id"] == run_id
         assert svc.execute_task.await_count == 1, "a run that did the work was started again"
+
+
+class TestAReceiptWhoseRunFinishedAnswersItsReply:
+    """The wait of this door ends long before a long run does, and the run
+    never writes to the claim. So a repeat of the call reads the run the
+    receipt names: once it finished with success the repeat is answered with
+    that run's reply, as a call that waited to the end would have been. Without
+    this the receipt came back for the whole life of the claim, and where no
+    result read is served the reply could not be read at all."""
+
+    _TIMED_OUT = dict(status="failed", response="",
+                      error="Execution timed out after 1020s waiting for the queued execution")
+
+    def _outlasted(self, client):
+        """One call whose wait ended on a live run. Returns that run's id."""
+        first = client.post(_CHAT, json=_BODY, headers=_HDR)
+        assert first.status_code == 504 and first.json()["detail"]["error"] == "wait_ended"
+        return first.json()["detail"]["execution_id"]
+
+    def _finish(self, run_id, response="the long answer", status="success"):
+        import routers.mcp_auth as router_mod
+        from db.write_params import ExecutionResult
+        from models import TaskExecutionStatus
+        assert router_mod.mcp_auth_service.db.update_execution_status(
+            run_id, TaskExecutionStatus(status), ExecutionResult(response=response)) is True
+
+    def test_a_repeat_after_the_run_finished_answers_that_runs_reply(self, client):
+        ctx, svc = _service(_result(**self._TIMED_OUT))
+        with ctx:
+            run_id = self._outlasted(client)
+            while_running = client.post(_CHAT, json=_BODY, headers=_HDR)
+            self._finish(run_id)
+            again = client.post(_CHAT, json=_BODY, headers=_HDR)
+
+        assert while_running.json()["status"] == "queued_timeout", "a live run is still a receipt"
+        assert again.status_code == 200
+        assert again.json() == {
+            "agent": "agent-a", "response": "the long answer", "execution_id": run_id}
+        assert again.headers.get("X-Idempotent-Replay") == "true", \
+            "the reply of an earlier run must say it is one"
+        assert svc.execute_task.await_count == 1, "the finished run was started again"
+
+    def test_the_gate_still_runs_before_the_reply_is_read(self, client):
+        """Access taken away after the run started: no reply, the usual 403."""
+        import routers.mcp_auth as router_mod
+        ctx, _svc = _service(_result(**self._TIMED_OUT))
+        with ctx:
+            run_id = self._outlasted(client)
+            self._finish(run_id)
+            router_mod.mcp_auth_service.db.upsert_connector_config("agent-a", enabled=False)
+            again = client.post(_CHAT, json=_BODY, headers=_HDR)
+        assert again.status_code == 403
+        assert again.json()["detail"] == "This address cannot access that agent."
+
+    def test_another_address_with_the_same_key_never_reads_it(self, client):
+        """The claim is scoped to (agent, verified email): the owner's call
+        with the same key is its own request and starts its own run."""
+        ctx, svc = _service(_result(**self._TIMED_OUT))
+        with ctx:
+            run_id = self._outlasted(client)
+            self._finish(run_id)
+            other = client.post(_CHAT, json={**_BODY, "email": _OWNER}, headers=_HDR)
+        assert other.status_code == 504
+        assert other.json()["detail"]["execution_id"] != run_id
+        assert svc.execute_task.await_count == 2
+
+    @pytest.mark.parametrize("status", ["cancelled"])
+    def test_a_run_that_ended_without_success_is_never_answered_as_a_reply(self, client, status):
+        """A cancelled run keeps its partial text on the row (#679). That is
+        not this call's answer: the receipt is taken back and the repeat runs."""
+        ctx, svc = _service(_result(**self._TIMED_OUT))
+        with ctx:
+            run_id = self._outlasted(client)
+            self._finish(run_id, response="half an answer", status=status)
+            again = client.post(_CHAT, json=_BODY, headers=_HDR)
+        assert again.status_code == 504 and again.json()["detail"]["execution_id"] != run_id
+        assert svc.execute_task.await_count == 2
+
+    def test_a_stored_reply_is_replayed_as_it_was_stored(self, client):
+        """Only a RECEIPT is read again. A call that was answered replays the
+        answer it was given, whatever the row holds now."""
+        ctx, svc = _service(_result(response="what the caller was told"))
+        with ctx:
+            first = client.post(_CHAT, json=_BODY, headers=_HDR)
+            self._finish(first.json()["execution_id"], response="what the row says now")
+            again = client.post(_CHAT, json=_BODY, headers=_HDR)
+        assert again.json()["response"] == "what the caller was told"
+        assert svc.execute_task.await_count == 1
+
+    def test_a_row_that_cannot_be_read_answers_the_receipt(self, client):
+        """A read error must not turn a replay into a 500: the receipt is
+        still true of what this door knows."""
+        import services.task_execution_service as tes
+        ctx, svc = _service(_result(**self._TIMED_OUT))
+        with ctx:
+            run_id = self._outlasted(client)
+            self._finish(run_id)
+            with patch.object(tes, "result_from_execution_row", side_effect=RuntimeError("db down")):
+                again = client.post(_CHAT, json=_BODY, headers=_HDR)
+        assert again.status_code == 200
+        assert again.json()["status"] == "queued_timeout" and again.json()["execution_id"] == run_id
+        assert svc.execute_task.await_count == 1
+
+    def test_a_claim_that_names_another_agents_run_never_answers_its_text(self, client):
+        """The door records the id itself, so this state is not reachable
+        through it. If a claim ever named a run of another agent, the repeat
+        must still answer the receipt and never that run's text."""
+        import routers.mcp_auth as router_mod
+        idem = router_mod.idempotency_service
+        svc_mod = router_mod.mcp_auth_service
+        foreign = svc_mod.create_chat_execution(
+            "agent-b", "theirs", model="model-x", source_user_email=_OWNER)
+        self._finish(foreign, response="another agent's answer")
+        decision = idem.begin(idem.make_inline_auth_scope("agent-a", _SHARED), "k-1412")
+        idem.complete(decision, foreign, svc_mod.chat_receipt("agent-a", foreign))
+
+        ctx, svc = _service(_result())
+        with ctx:
+            again = client.post(_CHAT, json=_BODY, headers=_HDR)
+        assert again.status_code == 200 and again.json()["status"] == "queued_timeout"
+        assert "response" not in again.json()
+        svc.execute_task.assert_not_awaited()
+
+    def test_the_receipt_read_still_names_the_run(self, client):
+        """`/receipt` is a read of the claim and is not changed by this."""
+        ctx, _svc = _service(_result(**self._TIMED_OUT))
+        with ctx:
+            run_id = self._outlasted(client)
+            self._finish(run_id)
+            client.post(_CHAT, json=_BODY, headers=_HDR)
+            r = client.post(_RECEIPT, json={"email": _SHARED, "agent": "agent-a",
+                                            "idempotency_key": "k-1412"}, headers=_HDR)
+        assert r.json() == {"state": "completed", "execution_id": run_id}
 
 
 class TestReceiptRead:

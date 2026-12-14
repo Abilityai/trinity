@@ -794,7 +794,16 @@ export async function readConnectorResult(response: Response, agent: string): Pr
     }
     const code = (detail as { code?: unknown } | undefined)?.code;
     if (response.status === 404 && code === RUN_NOT_FOUND_CODE) return { kind: "not_found" };
-    if (typeof detail === "string") return { kind: "unavailable" };
+    if (typeof detail === "string") {
+      // Usually an instance that serves no result read. A wrong internal
+      // secret on the keyless path answers the same way and is a
+      // misconfiguration: the caller is told the same thing, the log says which.
+      debugLog(
+        `[connector] result read for '${agent}' answered ${response.status} with no code ` +
+          `("${detail.slice(0, 120)}"); read as not served on this instance`
+      );
+      return { kind: "unavailable" };
+    }
   }
   throw new Error(`Result read failed (${response.status}).`);
 }

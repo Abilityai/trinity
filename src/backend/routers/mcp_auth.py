@@ -229,10 +229,20 @@ async def inline_chat(
 
       * answered            → completed with the reply (a repeat replays it);
       * wait ended, run alive → completed with a receipt, never released: a
-        release would let a retry start that run a second time;
+        release would let a retry start that run a second time. A repeat is
+        answered with the receipt while the run goes on, and with the run's
+        reply once it has finished with success
+        (``mcp_auth_service.replay_answer``);
       * failed / cancelled / refused → released, so a retry runs;
       * the request itself interrupted (a cancel is not an ``Exception``) →
         released, in the ``finally``.
+
+    **Two answers mean "the wait ended, the run goes on".** The request whose
+    own wait ended answers ``504`` with ``detail.error == "wait_ended"`` and the
+    run's id; a repeat of it answers ``200`` with the stored receipt (status
+    ``queued_timeout``) and ``X-Idempotent-Replay: true``. Neither is a failed
+    run. A plain-string ``504`` is the failure: the run is over without an
+    answer and the key is free.
 
     A claim nothing will ever settle is taken back right after ``begin``, by
     the rule ``/chat`` and ``/task`` use: one a dead process left in flight,
@@ -263,8 +273,12 @@ async def inline_chat(
                 },
             )
         if idem.snapshot is not None:
+            # A stored receipt whose run has since finished is answered with
+            # that run's reply; everything else as it was stored.
             return JSONResponse(
-                content=idem.snapshot, headers={"X-Idempotent-Replay": "true"}
+                content=mcp_auth_service.replay_answer(
+                    body.agent, idem.execution_id, idem.snapshot),
+                headers={"X-Idempotent-Replay": "true"},
             )
 
     settled = False

@@ -230,6 +230,12 @@ the same call again, while the run is in flight
   ▼
 the same receipt; nothing is dispatched
 
+the same call again, after the run finished with success
+  │  same key → the backend answers the run's reply, X-Idempotent-Replay: true
+  ▼
+the reply, marked idempotent_replay: true; the key is forgotten, so the call
+after this one is a new run
+
 get_result(run_id, agent?)                 tools/connector.ts
   │  a malformed id answers run_not_found without a backend call
   ▼
@@ -258,7 +264,7 @@ claim. Scope is derived from authentication alone: `make_caller_scope` for a con
 | The run | The claim |
 |---|---|
 | answered | completed with the reply; a repeat replays it |
-| the wait ended and the run is not known to be over (`execution_liveness`: live, may still report back, could not be read, or succeeded meanwhile) | completed with a receipt, never released: a release would let a repeat start that run again |
+| the wait ended and the run is not known to be over (`execution_liveness`: live, may still report back, could not be read, or succeeded meanwhile) | completed with a receipt, never released: a release would let a repeat start that run again. A repeat is answered with the receipt while the run goes on, and with the run's reply once it has finished with success (below) |
 | the wait ended and the run is over without an answer (`ended`, `gone`) | released; the plain `504` "try again" |
 | failed, refused, or the row could not be created | released; a repeat runs |
 | the request was interrupted | released in the `finally` (a cancel is not an `Exception`) |
@@ -270,6 +276,20 @@ once its lease has passed and its run has ended or never existed (#3298), and a 
 receipt whose run ended without an answer (#3245). A run that is alive, may still report
 back or succeeded keeps its claim. The door settles the decision that call returns, since
 a reclaim takes the claim again under a new owner token.
+
+**A stored receipt is read again on every repeat** (`mcp_auth_service.replay_answer`).
+This door's wait ends long before a long run does, and the run never writes to the claim,
+so the receipt alone would come back for the whole life of the claim; where no result read
+is served, the reply could then not be read at all and the same request could not be run
+again. So when the claim holds this door's own receipt and the run it names has finished
+with success (`execution_liveness` says `succeeded` and the row agrees), the repeat is
+answered with `{agent, response, execution_id}` built from the row
+(`task_execution_service.result_from_execution_row`), the body a call that waited to the
+end would have got, with `X-Idempotent-Replay: true`. The access gate has run first, the
+run is the one the claim names (never an id the caller typed), and the claim is left as it
+is. Any doubt answers the receipt: a run still going, a cancelled run's partial text, a
+row that cannot be read. A stored reply is replayed as stored. The MCP server hands a
+reply over and forgets the key, so the call after it starts a new run.
 
 The row for this door is created in `mcp_auth_service.create_chat_execution`, before
 dispatch. A door that creates its own row stamps whose turn it is itself (`execute_task`
@@ -295,6 +315,19 @@ caller, so `get_result` cannot read it.
 
 **Stated limits.**
 
+- **A repeat inside 24 h can be answered with the earlier run.** An occurrence that got a
+  receipt stays open until its result is read to an end with `get_result`, a repeat is
+  handed the answer, or 24 h pass. Until then the same call with the same arguments, from
+  the same caller through the same MCP server process, starts nothing: it is answered with
+  the earlier run's receipt, or with that run's reply once it has finished. Both carry
+  `idempotent_replay: true`, on both sign-in paths. A playbook called every day with
+  identical arguments meets this when yesterday's receipt was never followed up. To run it
+  again: read the earlier run to its end with `get_result`, or call once more after the
+  answer marked `idempotent_replay` (that answer ends the occurrence).
+- A connector key's call on a pull-mode agent that outlasts the backend's own wait stores a
+  receipt, and `/chat` replays a stored receipt for the life of the claim even after its
+  run finished (#3245, unchanged here). That caller reads the outcome with `get_result`,
+  where the instance serves it.
 - The retry keys live in one MCP server process. A restart, or a second replica, does not
   have them: a repeat across either can start a second run.
 - People who share one connector key are one caller: the same call from two of them is
