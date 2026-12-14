@@ -54,20 +54,20 @@ This is where the principles lead. Some of it ships today; the table below says 
 
 ## Coverage by runtime
 
-Trinity runs agents on three [runtimes](../agents/agent-runtimes.md). Everything in the **Hold** and **See & stop** rows sits in the platform, so it applies to all three: an agent can use only the credentials and platform calls it was given, whichever runtime it runs on. The in-container controls differ:
+Trinity runs agents on four [runtimes](../agents/agent-runtimes.md). Everything in the **Hold** and **See & stop** rows sits in the platform, so it applies to all four: an agent can use only the credentials and platform calls it was given, whichever runtime it runs on. The in-container controls differ:
 
-| In-container control | Claude Code | OpenAI Codex | Gemini CLI |
-|---|---|---|---|
-| Guardrail hooks (Bash deny-list, credential-file protection, leak scan) | Yes | No | No |
-| Read-only mode | Yes, through a hook | Yes, through Codex's own read-only sandbox | No |
-| Credential redaction of output | Yes, inside the container | Yes, inside the container | No; only the platform's pattern-based scrub when results are stored |
-| Turn limit | Yes | No; the execution timeout bounds the run | No; the execution timeout bounds the run |
-| Per-agent disallowed tools | Yes | No | No |
-| Send tools removed by a [tool access profile](../agents/agent-guardrails.md#tool-access) (messages, notifications, calls, room posts, file links) | Yes, refused by the platform | Yes, refused by the platform | Yes, refused by the platform |
-| A shared person's turn held to their file paths, with no shell | Yes, through a hook | Turn refused before it runs | Turn refused before it runs |
-| Gated-skill check inside the agent (a request that names a gated skill is held by the platform on every runtime) | Yes | No | No |
+| In-container control | Claude Code | OpenAI Codex | Gemini CLI | OpenCode |
+|---|---|---|---|---|
+| Guardrail hooks (Bash deny-list, credential-file protection, leak scan) | Yes | No | No | No |
+| Read-only mode | Yes, through a hook | Yes, through Codex's own read-only sandbox | No | Yes, through OpenCode's own permissions |
+| Credential redaction of output | Yes, inside the container | Yes, inside the container | No; only the platform's pattern-based scrub when results are stored | Yes, inside the container |
+| Turn limit | Yes | No; the execution timeout bounds the run | No; the execution timeout bounds the run | Tasks only; the execution timeout bounds a chat turn |
+| Per-agent disallowed tools | Yes | No | No | Yes, for tool names OpenCode has an equivalent for |
+| Send tools removed by a [tool access profile](../agents/agent-guardrails.md#tool-access) (messages, notifications, calls, room posts, file links) | Yes, refused by the platform | Yes, refused by the platform | Yes, refused by the platform | Yes, refused by the platform |
+| A shared person's turn held to their file paths, with no shell | Yes, through a hook | Turn refused before it runs | Turn refused before it runs | Turn refused before it runs |
+| Gated-skill check inside the agent (a request that names a gated skill is held by the platform on every runtime) | Yes | No | No | No |
 
-Guardrails are strongest on Claude Code. On Codex and Gemini CLI, rely on the platform boundary: what the agent holds, and the timeout.
+Guardrails are strongest on Claude Code. On Codex, Gemini CLI and OpenCode, rely on the platform boundary: what the agent holds, and the timeout.
 
 ## Honest limits
 

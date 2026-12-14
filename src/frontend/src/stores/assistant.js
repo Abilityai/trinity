@@ -301,6 +301,12 @@ function markHelloGiven() {
   } catch { /* it is simply offered again */ }
 }
 
+/** A date as the person reads it, day and month ("21 Dec"); empty when absent or unreadable. */
+function dayOf(iso) {
+  const at = iso ? new Date(iso) : null
+  return at && !Number.isNaN(at.getTime()) ? at.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : ''
+}
+
 /** When the oldest use frees up, in words: "in about 3 hours", "on Friday". Empty when unknown or past. */
 function backIn(resetsAt) {
   const at = resetsAt ? new Date(resetsAt) : null
@@ -350,6 +356,7 @@ export const useAssistantStore = defineStore('assistant', {
     openingKey: '',      // which line that was, until Trinity has been told the person saw it
     corner: 'undecided', // which button the corner of the app holds: 'assistant', 'help', or not yet known (set by App.vue)
     peek: neverOpened(), // a first visit: the launcher says hello in a few words, until opened or waved away
+    peekLift: 0, // px from the bottom of a phone screen for that hello, where the page keeps a row of its own above the corner button (the Grid's legend; set by the Dashboard). 0: the usual place
     checkedAt: 0,        // when the status was last read
     held: '',            // the message the limit stopped, to ask again after subscribing
     waiting: '',         // what the person wrote before agreeing to the terms; sent once they agree
@@ -376,6 +383,10 @@ export const useAssistantStore = defineStore('assistant', {
     /** ent#1320: `{ reason, message }` when the instance has the assistant off; else null. */
     off: (state) => offOf(state),
     subscribed: (state) => state.status?.plan === 'pro',
+    // trinity-enterprise#1663: subscribing to Pro is offered only when Trinity says so
+    // plainly. Off (prod, until legal clears the subscription terms), unknown or an
+    // older module: no Subscribe button, no terms screen, no request is sent.
+    subscribing: (state) => state.status?.subscribing === true,
     // False only when the account is known and the terms it accepted are not the
     // current version. No current version to compare with: let Trinity decide.
     termsCurrent: (state) => {
@@ -399,8 +410,11 @@ export const useAssistantStore = defineStore('assistant', {
       if (s.plan === 'pro') return 'Trinity Pro'
       if (!a) return 'Free'
       // The trial's other limit is its days (Abilityai/trinity-gateway#37); absent on an older gateway.
-      if (a.reached === 'days') return 'Free trial ended'
-      const days = typeof a.days_left === 'number' ? ` · ${a.days_left} ${a.days_left === 1 ? 'day' : 'days'} left` : ''
+      // trinity-enterprise#1661: the date the trial ends, read live from the gateway; absent on an older one.
+      const until = dayOf(a.trial_ends_at)
+      if (a.reached === 'days') return until ? `Free trial ended on ${until}` : 'Free trial ended'
+      const days = typeof a.days_left === 'number'
+        ? ` · ${a.days_left} ${a.days_left === 1 ? 'day' : 'days'} left${until ? `, until ${until}` : ''}` : ''
       const left = `Free · ${a.messages_left} ${a.messages_left === 1 ? 'message' : 'messages'} left`
       // trinity-enterprise#1645: the usage beside the true message count, never folded into it.
       const usage = usageWords(a)
@@ -711,7 +725,8 @@ export const useAssistantStore = defineStore('assistant', {
       const hidden = this.outOfSight(after)
       // ent#1416: the Chief of Staff goes on the same card as the brain.
       const core = firstSession ? this.coreIn(after) : []
-      const accepted = acceptCards(data.cards, after)
+      // ent#1663: an offer to subscribe is dropped while subscribing is not offered.
+      const accepted = acceptCards(data.cards, after).filter((c) => c.action !== 'upgrade' || this.subscribing)
       // ent#1399: a switch names the kind the instance saved or holds, never the
       // assistant's guess, and only agents its confirm would be accepted for.
       const kinds = accepted.some((c) => c.action === 'use-claude') ? await this.claudeKinds() : {}
@@ -1627,6 +1642,11 @@ export const useAssistantStore = defineStore('assistant', {
       if (entry.card.action === 'upgrade') {
         // Not a change the page can make by itself: the person signs in first.
         entry.state = 'declined'
+        // ent#1663: a card kept from before subscribing was switched off opens nothing.
+        if (!this.subscribing) {
+          entry.reason = 'Subscribing is not offered right now.'
+          return
+        }
         entry.reason = 'Continue below.'
         this.openAccount()
         return
@@ -1816,6 +1836,7 @@ export const useAssistantStore = defineStore('assistant', {
      * panel signs in by email exactly as before.
      */
     async openAccount() {
+      if (!this.subscribing) return this.closeAccount()   // ent#1663: nothing is asked for
       if (this.byCode !== false) {
         this.account = byCodeAccount({ step: 'sub-terms', busy: true })
         try {
@@ -1839,6 +1860,7 @@ export const useAssistantStore = defineStore('assistant', {
 
     /** Read the subscription terms again: the tick is the person's, for the version they now see. */
     async reloadSubscriptionTerms(notice = '') {
+      if (!this.subscribing) return this.closeAccount()
       this.account = { ...this.account, step: 'sub-terms', ticked: false, sentTo: '', busy: true, error: '' }
       try {
         const { data } = await api.get(`${BASE}/subscription/terms`)
@@ -1852,6 +1874,7 @@ export const useAssistantStore = defineStore('assistant', {
 
     /** Send the code to the registered admin, or a new one. No address goes with it. */
     async sendSubscriptionCode({ resend = false } = {}) {
+      if (!this.subscribing) return this.closeAccount()
       if (!this.account.ticked) {
         this.account.error = BY_CODE_REFUSALS.terms_required
         return
@@ -1878,6 +1901,7 @@ export const useAssistantStore = defineStore('assistant', {
 
     /** The person typed the code, having ticked the terms themselves: start the subscription. */
     async confirmSubscription(code, route) {
+      if (!this.subscribing) return this.closeAccount()
       const digits = String(code || '').trim()
       if (!digits) {
         this.account.error = BY_CODE_REFUSALS.code_required
@@ -1905,6 +1929,7 @@ export const useAssistantStore = defineStore('assistant', {
 
     /** The old sign-in-by-email path, for a module without the by-code routes. */
     openSignIn() {
+      if (!this.subscribing) return this.closeAccount()
       const email = this.status?.email
       if (email && !this.termsCurrent) {
         // The current terms are accepted with a code, as at any sign-in.
@@ -1968,6 +1993,7 @@ export const useAssistantStore = defineStore('assistant', {
 
     /** Step 3: start the subscription. A checkout address, when there is one, opens in a new tab. */
     async subscribe(route) {
+      if (!this.subscribing) return this.closeAccount()
       this.account.busy = true
       this.account.error = ''
       try {
