@@ -301,6 +301,12 @@ function markHelloGiven() {
   } catch { /* it is simply offered again */ }
 }
 
+/** A date as the person reads it, day and month ("21 Dec"); empty when absent or unreadable. */
+function dayOf(iso) {
+  const at = iso ? new Date(iso) : null
+  return at && !Number.isNaN(at.getTime()) ? at.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : ''
+}
+
 /** When the oldest use frees up, in words: "in about 3 hours", "on Friday". Empty when unknown or past. */
 function backIn(resetsAt) {
   const at = resetsAt ? new Date(resetsAt) : null
@@ -400,8 +406,11 @@ export const useAssistantStore = defineStore('assistant', {
       if (s.plan === 'pro') return 'Trinity Pro'
       if (!a) return 'Free'
       // The trial's other limit is its days (Abilityai/trinity-gateway#37); absent on an older gateway.
-      if (a.reached === 'days') return 'Free trial ended'
-      const days = typeof a.days_left === 'number' ? ` · ${a.days_left} ${a.days_left === 1 ? 'day' : 'days'} left` : ''
+      // trinity-enterprise#1661: the date the trial ends, read live from the gateway; absent on an older one.
+      const until = dayOf(a.trial_ends_at)
+      if (a.reached === 'days') return until ? `Free trial ended on ${until}` : 'Free trial ended'
+      const days = typeof a.days_left === 'number'
+        ? ` · ${a.days_left} ${a.days_left === 1 ? 'day' : 'days'} left${until ? `, until ${until}` : ''}` : ''
       const left = `Free · ${a.messages_left} ${a.messages_left === 1 ? 'message' : 'messages'} left`
       // trinity-enterprise#1645: the usage beside the true message count, never folded into it.
       const usage = usageWords(a)
