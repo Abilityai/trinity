@@ -55,7 +55,7 @@ Agent-to-agent collaboration is surfaced here — via the Agent-Triggered trigge
 
 ### Grid View
 
-![Trinity Dashboard — Grid view showing the fleet as a canvas of agent tiles with activity sparklines, success rates, cost, and inline Run/Auto toggles](../../screenshots/dashboard-grid.png)
+![Trinity Dashboard — Grid view: four fleet info tiles above the agent tiles, a department zone with a reporting line between two agents, and status, activity, success rate, cost and Run/Auto toggles on each agent tile](../../screenshots/dashboard-grid.png)
 
 A magnetic tile canvas. It holds two kinds of occupant on one lattice: **agent tiles** (one per agent) and **info tiles** (fleet-level readouts). Each agent is a five-zone tile showing its avatar, runtime badge, and inline **Running** and **Autonomy** toggles, plus live status chips (git sync health, pending operator-queue items, subscription pressure). The sync chip reads like `↑7 ↓0 · 12 dirty · pushed 3h ago` — commits ahead and behind the agent's branch on GitHub, uncommitted files, and the last successful push — colored by the agent's sync state; hover it for the reason and a recommendation. Agents with no GitHub binding, or no sync reading yet, show no chip. When an agent has a display label, the tile's name line shows the label and the meta line beneath leads with the slug in a click-to-copy code style, so the name that URLs and MCP keys use is always visible.
 

@@ -39,7 +39,7 @@ When the window is too narrow to fit every tab, the trailing tabs collapse into 
 
 ### Overview Tab
 
-![Agent detail — Overview tab (captured on an earlier version; the layout has changed since)](../../screenshots/agent-overview.png)
+![Agent detail — Overview tab: the agent header, the full tab strip, the Now and Next run line, the Activity chart and the Recent work list](../../screenshots/agent-overview.png)
 
 The Overview tab is a page about the agent: what it is doing now, what it has done, how well, what it reports about its own job, and whether it is healthy. It is database-backed and renders even when the agent is stopped. A new agent with nothing to show still gets the whole page, with each section saying what will appear there. Identity, live CPU and memory, cost, git controls and the autonomy toggle stay in the page header, not here.
 
