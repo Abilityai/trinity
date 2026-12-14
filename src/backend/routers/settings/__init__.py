@@ -27,6 +27,7 @@ from database import SystemSetting
 from . import (
     autonomy_dial,
     aauth,
+    branding,
     agent_defaults,
     credentials,
     provider_keys,
@@ -76,6 +77,8 @@ router.include_router(aauth.router)  # ent#862 the AAuth switch + issuer
 router.include_router(ops.router)
 # ent#641: validated, and BEFORE the `/{key}` catch-all (Invariant #4).
 router.include_router(autonomy_dial.router)
+# NAV-SUBTITLE-001: validated, and BEFORE the `/{key}` catch-all (Invariant #4).
+router.include_router(branding.router)
 # … and the `/{key}` catch-all LAST. See the module docstring.
 router.include_router(generic.router)
 

@@ -53,7 +53,9 @@ function checkPaletteEquivalence() {
   const failures = []
   const configText = readFileSync(join(FRONTEND_ROOT, 'tailwind.config.js'), 'utf8')
   for (const [tokenName, paletteName] of Object.entries(EXPECTED_ALIASES)) {
-    const aliasRe = new RegExp(`['"]${tokenName}['"]\\s*:\\s*colors\\.${paletteName}\\b`)
+    // BRANDING-001: a runtime-recolourable family wraps its stock palette in
+    // `brandable('<token>', colors.<palette>)`; it still aliases that palette.
+    const aliasRe = new RegExp(`['"]${tokenName}['"]\\s*:\\s*(?:brandable\\(\\s*['"][\\w-]+['"]\\s*,\\s*)?colors\\.${paletteName}\\b`)
     if (!aliasRe.test(configText)) {
       failures.push(`${tokenName}: expected alias of colors.${paletteName} not found in tailwind.config.js`)
     }

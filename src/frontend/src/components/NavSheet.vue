@@ -9,7 +9,8 @@
   <button
     type="button"
     data-nav-sheet-trigger
-    class="sm:hidden relative inline-flex h-11 w-11 flex-shrink-0 items-center justify-center self-center rounded-lg text-gray-600 dark:text-gray-300 active:bg-gray-100 dark:active:bg-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-action-primary-500"
+    class="sm:hidden relative inline-flex h-11 w-11 flex-shrink-0 items-center justify-center self-center rounded-lg focus:outline-none focus-visible:ring-2"
+    :class="triggerColour"
     :aria-expanded="open"
     :aria-label="triggerLabel"
     @click="open = true"
@@ -111,9 +112,16 @@ import { menuBadge } from '../utils/navLinks'
 const props = defineProps({
   // `buildNavLinks(...)` output — the row's own link set.
   links: { type: Array, required: true },
+  // BRANDING-001: the top bar is on the instance's anchor colour.
+  onAnchor: { type: Boolean, default: false },
 })
 
 const open = ref(false)
+
+// BRANDING-001: on an anchored top bar the trigger takes the anchor's ink.
+const triggerColour = computed(() => (props.onAnchor
+  ? 'text-anchor-ink active:bg-anchor-ink/10 focus-visible:ring-anchor-ink/70'
+  : 'text-gray-600 dark:text-gray-300 active:bg-gray-100 dark:active:bg-gray-700 focus-visible:ring-action-primary-500'))
 const badge = computed(() => menuBadge(props.links))
 const triggerLabel = computed(() =>
   badge.value ? `Open navigation, ${badge.value.text} pending in Operations` : 'Open navigation'

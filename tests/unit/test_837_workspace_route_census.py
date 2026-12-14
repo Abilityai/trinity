@@ -227,6 +227,10 @@ _KNOWN = {
 _ALLOWED_STORES = {
     "clientPortal", "projects", "portalDrafts", "portalWork", "portalRailFeeds", "portalLoops",
     "portalProgress", "auth", "userPreferences", "theme",
+    # BRANDING-001: the Workspace corner reads only the branding store's state,
+    # filled by the unauthenticated GET /api/branding (no floor applies); the
+    # store's admin actions are called from Settings only.
+    "branding",
 }
 
 

@@ -382,6 +382,8 @@ NO_TRINITY_CREDENTIAL = {
     "routers/avatar.py::get_avatar_reference": UNAUTHENTICATED + " (public asset)",
     "routers/avatar.py::get_avatar_emotions": UNAUTHENTICATED + " (public asset)",
     "routers/avatar.py::get_avatar_emotion": UNAUTHENTICATED + " (public asset)",
+    "routers/branding.py::get_branding": UNAUTHENTICATED + " (instance branding for the sign-in page)",
+    "routers/branding.py::get_branding_asset": UNAUTHENTICATED + " (public logo/favicon asset)",
     "routers/a2a.py::a2a_well_known_card": UNAUTHENTICATED + " (published agent card)",
     "routers/aauth.py::aauth_agent_metadata": UNAUTHENTICATED + " (well-known metadata)",
     "routers/aauth.py::aauth_jwks": UNAUTHENTICATED + " (well-known metadata)",

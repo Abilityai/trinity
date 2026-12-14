@@ -564,6 +564,45 @@ All three live in `routers/settings/mcp_url.py` (above the `/{key}` catch-all, w
 
 ---
 
+## Navbar subtitle (NAV-SUBTITLE-001)
+
+A short plain-text co-branding line under the "Trinity" name in the top bar (e.g. "with Acme"), replacing reverse-proxy CSS injection.
+
+| Route | Auth | Does |
+|---|---|---|
+| `GET /api/auth/mode` | none | carries `nav_subtitle` — the resolved value; `""` on any resolver fault, never a failed mode read |
+| `PUT /api/settings/nav-subtitle` | `require_admin` | `{value}` → `branding_service.set_nav_subtitle` (validate, store, or delete the row when empty); 422 names the rule; audit `CONFIGURATION`/`nav_subtitle_change`; answers `{nav_subtitle, source: setting\|env\|none, max_length: 40}` |
+
+Rules live in `services/branding_service.py`: trimmed, ≤40 characters, and no Cc / Cf / Zl / Zp character (control, bidi override, zero-width, line/paragraph separator). Resolution: `system_settings['nav_subtitle']` → `TRINITY_NAV_SUBTITLE` (forwarded by all three compose files) → `""`, each tier re-validated on read and skipped with a warning when invalid. The route is in `routers/settings/branding.py`, above the `/{key}` catch-all, which refuses the key with a 422 pointing at it. No schema change — the value is an ordinary `system_settings` row.
+
+**UI.** `authStore.detectAuthMode()` (start-up, before login) stores `navSubtitle`; `NavBar.vue` renders it under the title by interpolation (title colour on the column, the line at `opacity-50`, `forced-colors:opacity-100`, 11px/500, no wrap), nothing when empty. Settings → General → **Navbar subtitle** (`components/settings/NavSubtitlePanel.vue`) opens pre-filled from the store, caps the input at 40, saves through the route and calls `authStore.setNavSubtitle` so the bar updates live; a refused save shows in an `InlineError`. Other open tabs pick the change up on their next full load. Tests: `tests/unit/test_nav_subtitle.py`, `src/frontend/tests/unit/navBarSubtitle.mount.spec.js`, `src/frontend/tests/unit/navSubtitlePanel.mount.spec.js`.
+
+---
+
+## Instance branding (BRANDING-001)
+
+Product name, short name, sign-in tagline, help link, footer line, accent and anchor colours, logos (light/dark) and favicon — configured without rebuilding images. Requirement: [infrastructure.md § BRANDING-001](../requirements/infrastructure.md).
+
+| Route | Auth | Does |
+|---|---|---|
+| `GET /api/branding` | none | `branding_service.public_branding()`; stock on any fault, `Cache-Control: no-cache` |
+| `GET /api/branding/assets/{slot}` | none | `branding_service.read_asset(slot)` — re-validated on read; `nosniff`, sandbox CSP, ETag/304 |
+| `GET /api/settings/branding` | `require_admin` | `admin_branding()` — stored values, effective, sources, assets, limits |
+| `PUT /api/settings/branding` | `require_admin` | `BrandingUpdate` (extra=forbid) → `set_branding` (validate all, then one row `branding`, or delete it); audited `branding_change` |
+| `PUT`/`DELETE /api/settings/branding/assets/{slot}` | `require_admin` | read ≤ cap+1 bytes (413) → `set_asset` (`utils/brand_assets.validate_asset`, atomic write to `/data/branding/<slot>`) / `delete_asset`; audited |
+
+**Resolution, per field:** admin setting → `TRINITY_BRANDING_DIR/branding.json` (asset fields name a file in that directory; a name with a separator or leading dot is refused) → stock. Each tier re-validated on read; invalid input is warned and skipped.
+
+**Accent:** `utils/brand_color.derive_scale` keeps the picked hue/saturation and matches the stock indigo luminance step for step (bisection on HSL lightness, monotonic for fixed hue/saturation), so WCAG ratios against every ground are the stock ones ± rounding (`test_branding.py::TestAccentScale`).
+
+**Anchor:** `utils/brand_color.anchor_tokens` returns the ground and two inks (`ink`: white or gray-900, else white/black, whichever reaches 4.5:1; `ink_muted`: blended ≤30% toward the ground while ≥4.5:1) as channels, with ratios and `ink_is_light`. The store writes them with `utils/brandTheme.applyAnchor` (all three variables and the `data-brand-anchor` root marker, or none); `NavBar.vue`/`NavSheet.vue`/`views/Login.vue` pick a stock or anchor class arm, and `FleetGrid.vue` fills `.gv-zonehead` under `:root[data-brand-anchor]` (`test_branding.py::TestAnchorTokens`, `brandingSurfaces.mount.spec.js`, `brandAnchorZones.spec.js`).
+
+**SVG gate** (`utils/brand_assets.py`): refuse DOCTYPE/ENTITY, any PI but the XML declaration, non-SVG root, elements outside a static-drawing allowlist, `on*` attributes, `xml:base`, a backslash (CSS escape) in any attribute value, non-`#` hrefs, non-`#` `url()`, `javascript:`/`vbscript:`/`data:` values, and SVG/XHTML elements inside `<metadata>`.
+
+**Frontend:** see [frontend.md § Instance branding](../architecture/frontend.md). Asset URLs carry no file extension because the frontend nginx's static-file regex location (`\.(svg|png|ico|…)$`) wins over `/api/`.
+
+---
+
 ## Related Flows
 
 - **Downstream**: [template-registry.md](template-registry.md) - Remote registry for the GitHub half of the catalog (TMPL-002)

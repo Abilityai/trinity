@@ -1,5 +1,16 @@
 const colors = require('tailwindcss/colors')
 
+// BRANDING-001 — a token family an operator can re-colour at runtime. Each step
+// reads a CSS variable the branding store sets (`--brand-<token>-<step>`, space-
+// separated RGB channels) and FALLS BACK TO THE STOCK PALETTE VALUE, so with no
+// accent configured every utility computes to exactly the colour it always had.
+// The store derives the scale server-side at the stock luminance per step, so
+// the contrast rules written against the stock palette keep holding.
+const channels = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(' ')
+const brandable = (token, palette) => Object.fromEntries(
+  Object.entries(palette).map(([step, hex]) => [step, `rgb(var(--brand-${token}-${step}, ${channels(hex)}) / <alpha-value>)`]),
+)
+
 /** @type {import('tailwindcss').Config} */
 export default {
   content: [
@@ -20,7 +31,13 @@ export default {
       //             literal color so future accents like `accent-green` join
       //             cleanly without renaming).
       //   action-*  interactive surface that performs a verb (primary buttons,
-      //             links, focus rings).
+      //             links, focus rings). Re-colourable by instance branding
+      //             (BRANDING-001); stock values are the fallbacks.
+      //   anchor    the instance's anchor colour (BRANDING-001): a ground (top
+      //             bar, sign-in background) and the two inks on it, picked
+      //             server-side for AA contrast. Used ONLY on the arm a
+      //             component takes when an anchor is set; the fallbacks are the
+      //             stock surface and inks, never reached in practice.
       colors: {
         gray: { ...colors.gray, 750: 'rgb(42, 48, 60)' },
         'status-success':    colors.green,
@@ -33,7 +50,12 @@ export default {
         'brand-claude':      colors.orange,
         'brand-gemini':      colors.blue,
         'accent-purple':     colors.purple,
-        'action-primary':    colors.indigo,
+        'action-primary':    brandable('action-primary', colors.indigo),
+        anchor: {
+          DEFAULT: 'rgb(var(--brand-anchor, 255 255 255) / <alpha-value>)',
+          ink: `rgb(var(--brand-anchor-ink, ${channels(colors.gray[900])}) / <alpha-value>)`,
+          'ink-muted': `rgb(var(--brand-anchor-ink-muted, ${channels(colors.gray[600])}) / <alpha-value>)`,
+        },
       },
       // The dark-theme tinted-ground recipe is `token-500 at 16%`
       // (design-system.md §5 — badges, alerts, accent-soft). 16 is not in

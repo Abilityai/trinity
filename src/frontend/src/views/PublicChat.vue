@@ -6,9 +6,20 @@
         <!-- Trinity branding row -->
         <div class="flex items-center justify-between mb-2">
           <div class="flex items-center">
-            <img src="../assets/trinity-logo.svg" alt="Trinity" class="h-6 w-6 mr-2 dark:hidden" />
-            <img src="../assets/trinity-logo-white.svg" alt="Trinity" class="h-6 w-6 mr-2 hidden dark:block" />
-            <span class="text-lg font-bold text-gray-900 dark:text-white">Trinity</span>
+            <!-- BRANDING-001: the instance's logos and name, else stock. -->
+            <img
+              :src="branding.logoLightUrl || stockLogo"
+              :alt="branding.productName"
+              class="mr-2 dark:hidden"
+              :class="branding.logoLightUrl ? 'h-6 w-auto max-w-[7rem] object-contain' : 'h-6 w-6'"
+            />
+            <img
+              :src="branding.logoDarkUrl || stockLogoWhite"
+              :alt="branding.productName"
+              class="mr-2 hidden dark:block"
+              :class="branding.logoDarkUrl ? 'h-6 w-auto max-w-[7rem] object-contain' : 'h-6 w-6'"
+            />
+            <span class="text-lg font-bold text-gray-900 dark:text-white">{{ branding.productName }}</span>
           </div>
           <!-- Header action buttons -->
           <div class="flex items-center gap-1">
@@ -301,10 +312,14 @@ import { ChatMessages, ChatInput, ChatEmptyState, ChatHistoryDropdown } from '..
 import { shouldCancelOnEscape, restoreDraft, cancelOutcome, isNoopCancel } from '../utils/turnCancel'
 import { getStatusFromStreamEvent, MIN_LABEL_DISPLAY_MS, HEARTBEAT_TIMEOUT_MS } from '../utils/execution-status'
 import { useAuthStore } from '../stores/auth'
+import { useBrandingStore } from '../stores/branding'
+import stockLogo from '../assets/trinity-logo.svg'
+import stockLogoWhite from '../assets/trinity-logo-white.svg'
 
 const route = useRoute()
 const token = computed(() => route.params.token)
 const authStore = useAuthStore()
+const branding = useBrandingStore()  // BRANDING-001
 
 // State
 const loading = ref(true)

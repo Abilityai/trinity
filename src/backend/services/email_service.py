@@ -12,6 +12,7 @@ import smtplib
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 import logging
+from html import escape as html_escape
 from typing import Awaitable, Callable, Optional, Sequence, Tuple
 
 from config import (
@@ -24,6 +25,17 @@ from config import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _product_name() -> str:
+    """The instance's product name for mail text (BRANDING-001). Imported
+    lazily (the branding service reads the DB) and never raises: a mail must
+    not fail because branding could not be resolved."""
+    try:
+        from services import branding_service
+        return branding_service.get_product_name()
+    except Exception:
+        return "Trinity"
 
 def _console_body_allowed() -> bool:
     """Read per send, so a test or an operator's restart-free change applies."""
@@ -224,13 +236,11 @@ class EmailService:
         Returns:
             True if email was sent successfully, False otherwise
         """
-        if agent_name:
-            subject = f'Your Trinity access code for "{agent_name}"'
-        else:
-            subject = f"Your {context_label or 'Trinity'} verification code"
+        subject = self._verification_subject(agent_name=agent_name, context_label=context_label)
+        brand = _product_name()
 
         relayed = await self._relayed("code", to_email, {
-            "code": code, "label": f"Trinity ({agent_name})" if agent_name else (context_label or "Trinity")})
+            "code": code, "label": f"{brand} ({agent_name})" if agent_name else (context_label or brand)})
         if relayed is not None:
             if not relayed:
                 # Say it was not sent, and nothing more: a sign-in code written to the log is one
@@ -282,6 +292,15 @@ class EmailService:
             logger.error(f"Failed to send email to {to_email}: {e}")
             return False
 
+    @staticmethod
+    def _verification_subject(agent_name: Optional[str] = None, context_label: Optional[str] = None) -> str:
+        """The verification subject line, naming the instance's product name
+        (BRANDING-001; "Trinity" when unset)."""
+        brand = _product_name()
+        if agent_name:
+            return f'Your {brand} access code for "{agent_name}"'
+        return f"Your {context_label or brand} verification code"
+
     def _get_verification_email_body(
         self,
         code: str,
@@ -289,12 +308,13 @@ class EmailService:
         context_label: Optional[str] = None,
     ) -> str:
         """Get the plain-text verification email body."""
+        brand = _product_name()
         if agent_name:
-            intro = f'You requested access to {agent_name} on Trinity. Use the code below to verify your identity.'
+            intro = f'You requested access to {agent_name} on {brand}. Use the code below to verify your identity.'
         elif context_label:
             intro = f'You requested to sign in to {context_label}. Use the code below to verify your identity.'
         else:
-            intro = 'You requested to sign in to Trinity. Use the code below to verify your identity.'
+            intro = f'You requested to sign in to {brand}. Use the code below to verify your identity.'
 
         return f"""{intro}
 
@@ -331,7 +351,11 @@ If you didn't request this code, you can safely ignore this email.
         (already-rendered HTML lines, 8-space indented), then the closing tags.
         The verification mail is rendered on it byte-for-byte as before — pinned
         by ``tests/unit/test_ent1054_email_html_shell.py``."""
-        return cls._HTML_SHELL_HEAD + "\n".join(blocks) + cls._HTML_SHELL_TAIL
+        head = cls._HTML_SHELL_HEAD
+        brand = _product_name()
+        if brand != "Trinity":  # BRANDING-001; stock stays byte-for-byte unchanged
+            head = head.replace(">Trinity</p>", f">{html_escape(brand)}</p>", 1)
+        return head + "\n".join(blocks) + cls._HTML_SHELL_TAIL
 
     def _get_verification_email_html(
         self,
@@ -340,12 +364,13 @@ If you didn't request this code, you can safely ignore this email.
         context_label: Optional[str] = None,
     ) -> str:
         """Get the HTML verification email body."""
+        brand = html_escape(_product_name())
         if agent_name:
-            intro = f'You requested access to <strong>{agent_name}</strong> on Trinity.'
+            intro = f'You requested access to <strong>{agent_name}</strong> on {brand}.'
         elif context_label:
             intro = f'You requested to sign in to <strong>{context_label}</strong>.'
         else:
-            intro = 'You requested to sign in to <strong>Trinity</strong>.'
+            intro = f'You requested to sign in to <strong>{brand}</strong>.'
 
         return self._html_shell(
             f'        <p style="margin: 0 0 24px 0; font-size: 15px; color: #555;">{intro} Use the code below to verify your identity.</p>',
