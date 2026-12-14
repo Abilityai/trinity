@@ -1,6 +1,6 @@
 {
   "last_run": "2026-12-14",
-  "commit_sha": "16f6f31a0",
+  "commit_sha": "2eb9384da",
   "hotspot_top3": [
     {
       "file": "src/backend/services/system_service.py",
