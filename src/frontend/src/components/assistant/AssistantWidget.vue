@@ -303,7 +303,7 @@
               <ChatBubble :role="m.role" :content="m.content" boxed />
             </div>
 
-            <template v-for="c in m.cards || []" :key="c.id">
+            <template v-for="c in shownCards(m)" :key="c.id">
             <!-- A question answered with a click (or by writing instead) -->
             <div v-if="c.card.action === 'choice'" class="space-y-1.5" data-testid="assistant-choice">
               <p class="font-medium text-gray-900 dark:text-gray-100">{{ c.card.question }}</p>
@@ -508,18 +508,21 @@
         >
           <p class="font-medium text-gray-900 dark:text-gray-100">{{ limitWords }}</p>
           <p class="text-[12.5px] text-gray-600 dark:text-gray-300">
-            <template v-if="trialEnded">Subscribe to Trinity Pro to keep using the assistant; nothing you built is stopped. Ask stays free either way.</template>
+            <!-- trinity-enterprise#1663: subscribing is offered only when Trinity says so -->
+            <template v-if="trialEnded && store.subscribing">Subscribe to Trinity Pro to keep using the assistant; nothing you built is stopped. Ask stays free either way.</template>
+            <template v-else-if="trialEnded">Nothing you built is stopped. Ask stays free.</template>
             <template v-else>
               <template v-if="resetWords">It comes back {{ resetWords }}. </template>
-              <template v-if="!store.subscribed">Trinity Pro gives you much more, and bigger teams. Ask stays free either way.</template>
+              <template v-if="!store.subscribed && store.subscribing">Trinity Pro gives you much more, and bigger teams. Ask stays free either way.</template>
+              <template v-else-if="!store.subscribed">Ask stays free.</template>
             </template>
           </p>
-          <BaseButton v-if="!store.subscribed" size="sm" data-testid="assistant-upgrade" @click="store.openAccount()">Subscribe to Trinity Pro</BaseButton>
+          <BaseButton v-if="!store.subscribed && store.subscribing" size="sm" data-testid="assistant-upgrade" @click="store.openAccount()">Subscribe to Trinity Pro</BaseButton>
         </div>
 
         <!-- Signing in and subscribing -->
         <div
-          v-if="store.account.step"
+          v-if="store.account.step && store.subscribing"
           class="mx-4 mb-2 rounded-lg border border-gray-200 dark:border-gray-700 p-3 space-y-3 text-sm"
           data-testid="assistant-account"
         >
@@ -1034,6 +1037,8 @@ function elapsed(since) {
 // Which limit was reached, in one sentence (Abilityai/trinity-gateway#37): the trial's days
 // end it for good, so nothing "comes back"; messages name their number and period.
 const trialEnded = computed(() => store.limit?.reached === 'days')
+// trinity-enterprise#1663: an offer to subscribe kept from before is not shown while subscribing is off.
+const shownCards = (m) => (m.cards || []).filter((c) => c.card?.action !== 'upgrade' || store.subscribing)
 const limitWords = computed(() => {
   const l = store.limit || {}
   // trinity-enterprise#1645: the instance's own sentence when it sends one; the words below are for an older one.
