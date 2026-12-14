@@ -26,6 +26,7 @@ import { createMonitoringTools } from "./tools/monitoring.js";
 import { createNeverminedTools } from "./tools/nevermined.js";
 import { createExecutionTools } from "./tools/executions.js";
 import { createEventTools } from "./tools/events.js";
+import { createAddonTools } from "./tools/addon_tools.js";
 import { createChannelTools } from "./tools/channels.js";
 import { createMessageTools } from "./tools/messages.js";
 import { createVoiceReplyTools } from "./tools/voice.js";
@@ -679,6 +680,7 @@ export async function createServer(config: ServerConfig = {}) {
     createNeverminedTools(client, requireApiKey),
     createExecutionTools(client, requireApiKey),
     createEventTools(client, requireApiKey),
+    createAddonTools(client, requireApiKey),      // Add-on tools offered to agents (ADDON-002)
     createChannelTools(client, requireApiKey),
     createMessageTools(client, requireApiKey),
     createVoiceReplyTools(client, requireApiKey), // send_voice_reply — per-message voice (ent#117)

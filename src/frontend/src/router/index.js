@@ -199,6 +199,15 @@ export const routes = [
     component: () => import('../views/Settings.vue'),
     meta: { requiresAuth: true, requiresAdmin: true, title: 'Settings' }
   },
+  // ADDON-001 — the page an installed add-on gets when its manifest declares
+  // `nav`. Admin-only like every /api/addons route; an unknown id renders the
+  // view's "not installed" state rather than redirecting.
+  {
+    path: '/addons/:id',
+    name: 'AddonPage',
+    component: () => import('../views/AddonPage.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, title: (to) => `Add-on · ${to.params.id}` }
+  },
   // Legacy redirect for /system-agent -> agents page (consolidated)
   {
     path: '/system-agent',

@@ -680,6 +680,14 @@ async def _terminal_side_effects(execution_id: Optional[str]) -> None:
         await report_approved_run(execution_id)
     except Exception as e:  # noqa: BLE001
         logger.warning("[ent#1437] approved-run report failed for %s: %s", execution_id, e)
+    try:
+        # ADDON-002 §d: `execution.finished` for subscribed add-ons. The row is
+        # read only when one listens; delivery runs on the add-on's own worker.
+        from services import addon_events
+
+        await addon_events.publish_execution_finished(execution_id)
+    except Exception as e:  # noqa: BLE001
+        logger.debug("[ADDON-002] execution.finished not queued for %s: %s", execution_id, e)
 
 
 def _spawn_named(tag: str, coro: "Any") -> None:

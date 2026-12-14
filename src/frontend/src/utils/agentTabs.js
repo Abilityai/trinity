@@ -44,6 +44,7 @@ export const TAB_ALIASES = Object.freeze({
 export function buildTabs({
   isSystem = false, hasDashboardFlag = false, hasDeclaredMetrics = false,
   brainOrbVisible = false, canShare = false, a2aVisible = false, gitSync = false,
+  addonPanels = false,
 } = {}) {
 
   // Primary tabs - most frequently used. Overview leads (#1107).
@@ -115,6 +116,12 @@ export function buildTabs({
   // DEPRECATED: Terminal tab hidden for all users (candidate for removal)
   // tabs.push({ id: 'terminal', label: 'Terminal' })
   tabs.push({ id: 'files', label: 'Files' })
+
+  // ADDON-002 §c: per-agent panels from enabled add-ons. Admin-only — the
+  // caller passes true only for a verified admin with such an add-on.
+  if (addonPanels) {
+    tabs.push({ id: 'addons', label: 'Add-ons' })
+  }
 
   // Settings — the one configuration home, last on the strip
   // (trinity-enterprise#887, trinity#966). Owner-only, as the Settings tab has

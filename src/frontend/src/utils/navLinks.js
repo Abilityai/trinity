@@ -21,9 +21,10 @@
  * @param {boolean} o.hasAnyEnterprise  #847 — any entitled enterprise module
  * @param {number}  o.opsCount          operator-queue + notifications pending
  * @param {boolean} o.opsCritical       any critical/urgent item pending
+ * @param {Array}   o.addonLinks        ADDON-001 — links for installed add-ons that declare `nav`
  * @returns {Array<{id,label,to,active,target?,rel?,badge?,badgeCritical?,pill?}>}
  */
-export function buildNavLinks({ path = '/', hasAnyEnterprise = false, opsCount = 0, opsCritical = false } = {}) {
+export function buildNavLinks({ path = '/', hasAnyEnterprise = false, opsCount = 0, opsCritical = false, addonLinks = [] } = {}) {
   const links = [
     {
       id: 'dashboard',
@@ -71,6 +72,11 @@ export function buildNavLinks({ path = '/', hasAnyEnterprise = false, opsCount =
       pill: 'PRO',
     })
   }
+  // ADDON-001 — installed add-ons that declare `nav` come last, so the
+  // priority+ strip folds them into the overflow menu before any built-in link.
+  // Built by `utils/addons.js::addonNavLinks`; admin-only (NavBar passes [] for
+  // everyone else).
+  for (const l of Array.isArray(addonLinks) ? addonLinks : []) links.push(l)
   return links
 }
 

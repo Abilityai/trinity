@@ -511,6 +511,8 @@ export const TOOL_ACCESS_POLICY: Readonly<Record<string, ToolAccessPolicy>> = {
   },
   // --- events.ts ---
   emit_event: { kind: "none", why: "emits as the calling agent (EVT-001)" },
+  list_addon_tools: { kind: "none", why: "names no agent: tools of admin-enabled add-ons (ADDON-002)" },
+  call_addon_tool: { kind: "none", why: "calls as the key's own agent; the backend sends the add-on the verified name (ADDON-002)" },
   subscribe_to_event: { kind: "baselined", owner: EVENT_EDGE },
   list_event_subscriptions: { kind: "none", why: "the calling agent's own subscriptions" },
   delete_event_subscription: { kind: "none", why: "a subscription id owned by the calling agent" },

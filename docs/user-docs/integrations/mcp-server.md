@@ -1,6 +1,6 @@
 # MCP Server
 
-Trinity's MCP server exposes 199 tools across 42 modules for agent orchestration via the Model Context Protocol, enabling programmatic control from Claude Code, other MCP clients, or agent-to-agent communication. 194 of them are the operator tool set; three consumption-only tools are visible only to connector keys, and two sign-in tools are registered only when inline email auth is enabled. A few operator tools are enterprise-gated and return `"disabled"` (or a `not available` result) where not entitled.
+Trinity's MCP server exposes 201 tools across 43 modules for agent orchestration via the Model Context Protocol, enabling programmatic control from Claude Code, other MCP clients, or agent-to-agent communication. 196 of them are the operator tool set; three consumption-only tools are visible only to connector keys, and two sign-in tools are registered only when inline email auth is enabled. A few operator tools are enterprise-gated and return `"disabled"` (or a `not available` result) where not entitled.
 
 > 📺 **Watch:** [From Zero to Deployed AI Agent — MCP setup](https://youtu.be/-TSZyekDS6o) *(Apr 2026)* · [all videos](../videos.md)
 
@@ -102,6 +102,7 @@ The JSON-RPC error code is `-32003` for both. Only `GET` or `HEAD /health` (the 
 | `nevermined.ts` | 6 | Payment configuration, payment history, agent spending and delegation revocation. `configure_nevermined` takes a signed-in session and is shown to no key; `toggle_nevermined` and `revoke_agent_delegation` are shown only to your own user-scoped key |
 | `notifications.ts` | 1 | `send_notification` — agent-to-platform notifications (`alert`, `info`, `status`, `completion`, `question`) |
 | `events.ts` | 4 | Agent event pub/sub |
+| `addon_tools.ts` | 2 | `list_addon_tools`, `call_addon_tool` — tools that admin-approved add-ons offer to agents; agent-scoped key only, the add-on is told which agent is calling |
 | `docs.ts` | 2 | `get_agent_requirements`, `ask_trinity` — agent documentation and grounded Q&A about Trinity |
 | `channels.ts` | 2 | Channel group discovery + proactive group messaging (Telegram and Slack) |
 | `messages.ts` | 1 | `send_message` — proactive message to a person, addressed by role |

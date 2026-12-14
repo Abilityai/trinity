@@ -74,6 +74,9 @@
           <CredentialVaultPanel v-if="activeTab === 'credential-vault'" />
           <SkillRunnerPanel v-if="activeTab === 'skill-runner'" @navigate-tab="selectTab" />
 
+          <!-- ADDON-001 — installed add-ons and their settings -->
+          <AddonsPanel v-if="activeTab === 'addons'" />
+
           <!-- Retention Tab Content (#1039) -->
           <div v-if="activeTab === 'retention'" class="bg-white dark:bg-gray-800 shadow dark:shadow-gray-900 rounded-lg">
             <div class="px-6 py-5">
@@ -2411,6 +2414,8 @@ import {
 } from '../components/onboarding/hardeningGuide'
 import { MODEL_CATALOG } from '../constants/modelCatalog'
 import TemplateRegistryPanel from '../components/settings/TemplateRegistryPanel.vue'
+import AddonsPanel from '../components/settings/AddonsPanel.vue'
+import { useAddonsStore } from '../stores/addons'
 import AgentCreationAllowlistPanel from '../components/settings/AgentCreationAllowlistPanel.vue'
 import AAuthPanel from '../components/settings/AAuthPanel.vue'
 import A2AEndpointsPanel from '../components/settings/A2AEndpointsPanel.vue'
@@ -2438,6 +2443,8 @@ const sessionsStore = useSessionsStore()
 // it during setup to gate the enterprise-only Security tab (#5). Declaring it
 // later would hit the temporal dead zone and blank the whole Settings page.
 const enterpriseStore = useEnterpriseStore()
+// ADDON-001 — gates the Add-ons tab; declared up here for the same reason.
+const addonsStore = useAddonsStore()
 
 // #926: cached fetch of /api/version (singleton shared with NavBar).
 const buildInfo = useBuildInfo()
@@ -2493,6 +2500,9 @@ const ALL_TABS = [
   // this operator view is entitlement-gated (`telemetry`), so the tab is hidden
   // in OSS-only builds. Local-only data, admin-only.
   { id: 'activation',   label: 'Activation',   adminOnly: true, requires: 'telemetry' },
+  // ADDON-001 — offered only while an add-on is installed (or a manifest was
+  // refused, so the admin can see why); `/api/addons` is admin-only.
+  { id: 'addons',       label: 'Add-ons',      adminOnly: true, requiresAddons: true },
 ]
 const { isAdmin } = useRole()
 const visibleTabs = computed(() =>
@@ -2500,6 +2510,7 @@ const visibleTabs = computed(() =>
     // #5 — the Security (2FA) tab only appears when the enterprise `2fa`
     // feature is entitled; otherwise it's hidden in OSS-only builds.
     if (t.requires) return enterpriseStore.isEntitled(t.requires)
+    if (t.requiresAddons) return isAdmin.value && addonsStore.hasAny
     return isAdmin.value || !t.adminOnly
   })
 )

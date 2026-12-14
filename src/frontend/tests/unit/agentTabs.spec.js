@@ -74,3 +74,14 @@ describe('buildTabs stays a pure, defaulted builder', () => {
     expect(a).toEqual(b)
   })
 })
+
+
+describe('ADDON-002 §c — Add-ons agent tab', () => {
+  it('is absent by default and present before Settings when addonPanels is set', () => {
+    expect(buildTabs({ canShare: true }).map((t) => t.id)).not.toContain('addons')
+    const ids = buildTabs({ canShare: true, addonPanels: true }).map((t) => t.id)
+    expect(ids).toContain('addons')
+    expect(ids.indexOf('addons')).toBe(ids.indexOf('files') + 1)
+    expect(ids.indexOf('addons')).toBeLessThan(ids.indexOf('settings'))
+  })
+})

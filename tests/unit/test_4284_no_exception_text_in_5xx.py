@@ -1593,6 +1593,20 @@ _ALLOWED: Tuple[_Allowed, ...] = (
         "(a 409/503 body). " + _FAILURE_REASON,
         no_exception_text=_FAILURE_REASON_CLASSES,
     ),
+    _Allowed(
+        _BE + "services/addon_service.py", "fetch_panel", "AddonError",
+        frozenset({"exc"}),
+        "Trinity's own validation of the add-on's panel answer (ADDON-001): "
+        "`_format_validation_error` renders at most three `loc: msg` pairs from the "
+        "canvas-block models, never the input values, so the admin sees which block "
+        "Trinity refused and why (for example a refused `html` kind).",
+    ),
+    _Allowed(
+        _BE + "services/addon_service.py", "fetch_agent_panel", "AddonError",
+        frozenset({"exc"}),
+        "The per-agent twin of `fetch_panel` (ADDON-002 §c): the same field-path "
+        "validation of the add-on's answer, never the input values.",
+    ),
 )
 
 # Constructions the A2A entry pins: each must carry this reason code, and the

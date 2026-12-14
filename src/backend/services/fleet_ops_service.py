@@ -608,26 +608,13 @@ async def stop_fleet_impl(
     }
 
 
-async def emergency_stop_impl(
-    request: Request,
-    current_user: User,
-    system_prefix: Optional[str] = Query(
-        None,
-        description="Optional: Only stop agents whose names start with this prefix"
-    )
-):
+async def emergency_stop_core(system_prefix: Optional[str] = None) -> dict:
+    """Pause enabled schedules and stop every running non-system agent.
+
+    The orchestration shared by the admin route and the add-on principal's
+    emergency stop (ADDON-002 §h). Callers authorize and audit; this does not.
+    Returns {schedules_paused, agents_stopped, errors}.
     """
-    Emergency stop: Pause all schedules and stop all non-system agents.
-
-    Admin-only. Use for runaway costs or critical issues.
-
-    Agents are stopped in parallel using a thread pool for faster response time.
-
-    Args:
-        system_prefix: Optional filter to only stop agents with names starting with this prefix
-    """
-    # auth: the route gate ran assert_admin before delegating (#1028)
-
     results = {
         "schedules_paused": 0,
         "agents_stopped": 0,
@@ -693,6 +680,30 @@ async def emergency_stop_impl(
                         results["errors"].append(f"Agent {agent_name}: {result.get('error', 'unknown error')}")
                 except Exception as e:
                     results["errors"].append(f"Agent {agent_name}: {e}")
+    return results
+
+
+async def emergency_stop_impl(
+    request: Request,
+    current_user: User,
+    system_prefix: Optional[str] = Query(
+        None,
+        description="Optional: Only stop agents whose names start with this prefix"
+    )
+):
+    """
+    Emergency stop: Pause all schedules and stop all non-system agents.
+
+    Admin-only. Use for runaway costs or critical issues.
+
+    Agents are stopped in parallel using a thread pool for faster response time.
+
+    Args:
+        system_prefix: Optional filter to only stop agents with names starting with this prefix
+    """
+    # auth: the route gate ran assert_admin before delegating (#1028)
+
+    results = await emergency_stop_core(system_prefix)
 
     await platform_audit_service.log(
         event_type=AuditEventType.SYSTEM,

@@ -377,6 +377,21 @@ class ProactiveMessageService:
         # message adds nothing the operator does not already hold in Settings.
         text = scrub_staged(text)
 
+        # ADDON-002 §e: the `channel.outbound` policy hook. Free when no enabled
+        # add-on hooks it. The add-on sees the recipient's domain and the length,
+        # never the text or the full address. A deny sends nothing.
+        from services import addon_policy
+        if addon_policy.has_hooks("channel.outbound"):
+            decision = await addon_policy.evaluate("channel.outbound", {
+                "agent_name": agent_name,
+                "channel": channel,
+                "recipient_domain": recipient_email.rpartition("@")[2] or None,
+                "text_length": len(text or ""),
+            })
+            if decision.outcome == "deny":
+                return DeliveryResult(success=False, channel=channel,
+                                      error=f"refused by add-on {decision.addon_id}: {decision.reason}")
+
         # Effect-scoped dedup (#1084): guard at the entry, keyed on the resolved
         # recipient + channel (never the body). A chunked message is ONE effect —
         # a mid-chunk crash re-sends the whole message on retry (at-least-once for
