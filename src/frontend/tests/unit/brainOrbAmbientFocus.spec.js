@@ -50,6 +50,14 @@ describe('#5071 focus after ambient mode', () => {
     expect(document.activeElement).toBe(document.getElementById('scene'))
   })
 
+  it('a value that cannot take focus (a click event handed straight in) is not kept as the opener', () => {
+    const scene = document.getElementById('scene')
+    amb.enter(new MouseEvent('click'))
+    expect(() => amb.exit()).not.toThrow()
+    expect(document.activeElement).toBe(scene)
+    expect(document.body.classList.contains('ambient-on')).toBe(false)
+  })
+
   it('the opener is used once: a later M-key round trip does not jump back to the button', () => {
     const btn = document.getElementById('ambientBtn')
     amb.enter(btn); amb.exit()
