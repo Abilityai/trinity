@@ -798,6 +798,21 @@ describe('assistant panel', () => {
     expect(wrapper.get('[data-testid="assistant-plan"]').text()).toBe('Free · 24 messages left today · 1 day left')
   })
 
+  // trinity-enterprise#1661: the trial terms say "as shown in the product", so the header says the date the
+  // trial ends beside the days left, read live from the gateway; an older gateway sends no date.
+  it('shows the date the trial ends beside the days left, and after it ended', async () => {
+    const ends = '2026-12-21T12:00:00+00:00'
+    const day = new Date(ends).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
+    turns = [final('It is running.', [], { ...ALLOWANCE, days_left: 6, days_limit: 7, trial_ends_at: ends })]
+    await openPanel()
+    await say('is it running?')
+    expect(wrapper.get('[data-testid="assistant-plan"]').text()).toBe(`Free · 24 messages left today · 6 days left, until ${day}`)
+    turns = [{ status: 'limit', conversation_id: null, text: '', cards: [],
+      allowance: { ...ALLOWANCE, days_left: 0, days_limit: 7, reached: 'days', trial_ends_at: ends } }]
+    await say('one more thing')
+    expect(wrapper.get('[data-testid="assistant-plan"]').text()).toBe(`Free trial ended on ${day}`)
+  })
+
   it('at the end of the trial names the days, offers to subscribe, and promises no reset', async () => {
     turns = [{ status: 'limit', conversation_id: null, text: '', cards: [],
       allowance: { ...ALLOWANCE, days_left: 0, days_limit: 7, reached: 'days', resets_at: new Date(Date.now() + 5 * 3600000).toISOString() } }]
