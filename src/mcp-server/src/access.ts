@@ -628,6 +628,8 @@ export const TOOL_ACCESS_POLICY: Readonly<Record<string, ToolAccessPolicy>> = {
   start_workflow_run: { kind: "baselined", owner: PERSON_ONLY },
   pause_workflow: { kind: "baselined", owner: PERSON_ONLY },
   resume_workflow: { kind: "baselined", owner: PERSON_ONLY },
+  archive_workflow: { kind: "baselined", owner: PERSON_ONLY }, // trinity-enterprise#1655
+  restore_workflow: { kind: "baselined", owner: PERSON_ONLY }, // trinity-enterprise#1655
   cancel_workflow_run: { kind: "baselined", owner: PERSON_ONLY },
   retry_workflow_step: { kind: "baselined", owner: PERSON_ONLY }, // trinity-enterprise#1552
   get_workflow_measures: { kind: "in-tool", how: "door by key scope (user or agent, allow-list) — a workflow slug; the backend answers an agent key only for a workflow it is a station of, one uniform 404 otherwise (trinity-enterprise#1554)" },

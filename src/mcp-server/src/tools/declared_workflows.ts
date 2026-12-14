@@ -441,6 +441,32 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
       execute: async (p: { workflow_id: string }, ctx?: Ctx) =>
         run(async () => send(person(ctx, "Resuming a workflow"), "POST", `${BASE}/${enc(p.workflow_id)}/resume`)),
     },
+    // trinity-enterprise#1655: archive and restore, never delete
+    archive_workflow: {
+      name: "archive_workflow",
+      canAccess: humanOnlyToolAccess("person"),
+      description:
+        "Archive a declared workflow: its schedule stops firing, no run starts, it leaves the default list, and " +
+        "its runs, steps, setup history and measures stay readable. Nothing is deleted and its name stays taken. " +
+        "Archiving an archived workflow answers the same state. Refuses by name while a run is running or " +
+        "waiting to start (`archive_run_open`), and a caller who is not its owner, stop owner or an admin." +
+        NEVER_RESENT + PERSON_WHO_MAY_CALL,
+      parameters: z.object({ workflow_id: workflowId }),
+      execute: async (p: { workflow_id: string }, ctx?: Ctx) =>
+        run(async () => send(person(ctx, "Archiving a workflow"), "POST", `${BASE}/${enc(p.workflow_id)}/archive`)),
+    },
+    restore_workflow: {
+      name: "restore_workflow",
+      canAccess: humanOnlyToolAccess("person"),
+      description:
+        "Restore an archived workflow. It comes back paused, never running: its schedule fires again only after " +
+        "a person resumes it. Restoring a workflow that is not archived answers the same state. Refuses a caller " +
+        "who is not its owner, stop owner or an admin." +
+        NEVER_RESENT + PERSON_WHO_MAY_CALL,
+      parameters: z.object({ workflow_id: workflowId }),
+      execute: async (p: { workflow_id: string }, ctx?: Ctx) =>
+        run(async () => send(person(ctx, "Restoring a workflow"), "POST", `${BASE}/${enc(p.workflow_id)}/restore`)),
+    },
     cancel_workflow_run: {
       name: "cancel_workflow_run",
       canAccess: humanOnlyToolAccess("person"),
