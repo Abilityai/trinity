@@ -9734,6 +9734,18 @@
       "description": "A Workspace-only /ws slot that gains a share mid-connection: an allowed event about the agent is withheld until agent_shared is read and delivered (cut to the Workspace fields) right after; an access change observed while the slot's roster refresh is in flight sets refresh_again and the dispatcher reads once more instead of swallowing it; a quiet refresh reads once."
     },
     {
+      "file": "unit/test_4922_new_agent_opus_default.py",
+      "feature": "#4922",
+      "added": "2026-12-14",
+      "categories": [
+        "backend",
+        "execution",
+        "database",
+        "unit"
+      ],
+      "description": "#4922: a new Claude Code agent that names no model starts on claude-opus-5-5. Through the real _register_agent over the unit SQLite and the real resolver: the create seed writes NEW_AGENT_DEFAULT_MODEL into the new agent's own default_model and its turns resolve to it as the agent's own; an existing agent with no model stays on the platform default, which did not move; a model on the request, one the template declares and one another writer stored still win; an admin's saved platform default is kept (nothing written); an agent whose Claude Code is unlabelled, older or unparseable is not seeded and steps down to OLD_CLI_DEFAULT_MODEL; a failed version or settings read writes nothing and never fails the create; other runtimes are untouched; the constant is a catalog entry the pinned base-image CLI can run."
+    },
+    {
       "file": "unit/test_4442_wake_model.py",
       "feature": "#4442",
       "added": "2026-11-11",
