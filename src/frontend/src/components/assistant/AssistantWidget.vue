@@ -1,8 +1,13 @@
 <template>
-  <!-- A first visit: the assistant says hello beside its button, so nobody has to guess what the circle is -->
+  <!-- A first visit: the assistant says hello beside its button, so nobody has to guess what the circle is.
+       On a phone that is just above the button (6rem). A page that keeps a row
+       of its own there (the Grid's legend) says how far up the hello must sit
+       instead (`store.peekLift`, px); one `bottom` utility reads it, so from
+       768 px up `md:bottom-auto` still puts it by the top bar. -->
   <div
     v-if="store.peek && !store.off && !isOpen && !firstRun.overlayOpen"
-    class="assistant-peek fixed z-50 bottom-24 left-4 md:bottom-auto md:top-[4.25rem] md:left-2 max-w-[250px] flex items-start gap-1 rounded-2xl rounded-bl-sm md:rounded-bl-2xl md:rounded-tl-sm bg-action-primary-600 text-white shadow-xl shadow-action-primary-600/30"
+    class="assistant-peek fixed z-50 bottom-[var(--peek-bottom,6rem)] left-4 md:bottom-auto md:top-[4.25rem] md:left-2 max-w-[250px] flex items-start gap-1 rounded-2xl rounded-bl-sm md:rounded-bl-2xl md:rounded-tl-sm bg-action-primary-600 text-white shadow-xl shadow-action-primary-600/30"
+    :style="store.peekLift ? { '--peek-bottom': `${store.peekLift}px` } : null"
     data-testid="assistant-peek"
   >
     <button type="button" class="flex-1 text-left text-[13.5px] leading-snug pl-3.5 py-2.5 focus:outline-none focus-visible:underline" data-testid="assistant-peek-open" @click="open()">
