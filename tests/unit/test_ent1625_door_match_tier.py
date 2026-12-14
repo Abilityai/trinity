@@ -1,0 +1,1006 @@
+"""abilityai/trinity-enterprise#1625 — a verified email on a channel, a public
+link or a keyless MCP connection is rated as the matching account.
+
+A Slack, Telegram or WhatsApp sender, a public-link visitor and a keyless MCP
+caller carry no `source_user_id`, so `turn_tier_service.turn_actor` rated every
+one of them a visitor, whatever address the door had verified. Each door now
+decides the match at dispatch, right after its own access gate, and records the
+matched account on the row (`schedule_executions.source_matched_user_id`); the
+row is then rated as that account by the normal rules: the owner and an admin
+are `owner`, a shared person is a shared `person`. Anything unverified,
+multi-party or unmatched stays a visitor.
+
+Every test drives the real door: the channel router's `_handle_message_inner`
+with the real Slack, Telegram and WhatsApp adapters' identity code, the public
+router's verify + chat routes over HTTP, and the inline MCP auth chat route.
+The dispatch is replaced by a writer that records the RUNNING row from the
+keywords the door handed it (`TaskExecutionFields` by name, as `execute_task`
+does); the row is then rated by the real `turn_actor`, by id and from the
+ledger. `execute_task`'s own pass-through is pinned separately below.
+"""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+import dataclasses
+import os
+import secrets
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+_BACKEND = Path(__file__).resolve().parents[2] / "src" / "backend"
+if str(_BACKEND) not in sys.path:
+    sys.path.insert(0, str(_BACKEND))
+
+from db_harness import db_backend, run as _hrun, scalar as _hscalar  # noqa: E402,F401
+
+# Imported at collection: a later-collected file installs a stub `routers.auth`
+# when none is loaded yet, and `routers.public` imports from it.
+import routers.mcp_auth  # noqa: E402,F401
+import routers.public  # noqa: E402,F401
+
+pytestmark = pytest.mark.unit
+
+AGENT = "zq1625-agent"
+OWNER, OWNER_EMAIL = "zq1625-owner", "zq1625-owner@example.com"
+ADMIN, ADMIN_EMAIL = "zq1625-admin", "zq1625-admin@example.com"
+MATE, MATE_EMAIL = "zq1625-mate", "zq1625-mate@example.com"
+STRANGER, STRANGER_EMAIL = "zq1625-stranger", "zq1625-stranger@example.com"
+SEATED, SEATED_EMAIL = "zq1625-seated", "zq1625-seated@example.com"
+SUSPENDED, SUSPENDED_EMAIL = "zq1625-suspended", "zq1625-suspended@example.com"
+# Shared, but no account holds the address.
+PENDING_EMAIL = "zq1625-pending@example.com"
+
+OWNER_TIER = ("owner", None, None)
+VISITOR = ("share", "visitor", None)
+
+# Telegram user ids / WhatsApp numbers bound by `/login` to each address.
+TG = {OWNER: "2001", ADMIN: "2002", MATE: "2003", STRANGER: "2004", SEATED: "2005",
+      SUSPENDED: "2006", "pending": "2007", "padded": "2008"}
+WA = {k: f"whatsapp:+1555000{v}" for k, v in TG.items()}
+EMAIL = {OWNER: OWNER_EMAIL, ADMIN: ADMIN_EMAIL, MATE: MATE_EMAIL, STRANGER: STRANGER_EMAIL,
+         SEATED: SEATED_EMAIL, SUSPENDED: SUSPENDED_EMAIL, "pending": PENDING_EMAIL,
+         # The chat link may hold the address as `/login` stored it.
+         "padded": "  ZQ1625-Owner@Example.COM "}
+
+
+def _tts():
+    from services import turn_tier_service
+    return turn_tier_service
+
+
+def _seat_provider(seated_ids):
+    """Register a stand-in for the private seat answer, if the seam exists."""
+    register = getattr(_tts(), "register_person_match_provider", None)
+    if register is not None:
+        register(lambda db, user_id, agent: user_id in seated_ids and agent == AGENT)
+
+
+@pytest.fixture
+def world(db_backend, monkeypatch):
+    monkeypatch.setenv("CREDENTIAL_ENCRYPTION_KEY", secrets.token_hex(32))
+    from database import db
+    from db_models import UserCreate
+
+    for username, role in ((OWNER, "creator"), (ADMIN, "admin"), (MATE, "user"),
+                           (STRANGER, "user"), (SEATED, "user"), (SUSPENDED, "user")):
+        db.create_user(UserCreate(username=username, role=role, email=EMAIL[username]))
+    db.register_agent_owner(AGENT, OWNER)
+    db.share_agent(AGENT, OWNER, MATE_EMAIL)
+    db.share_agent(AGENT, OWNER, SUSPENDED_EMAIL)
+    db.share_agent(AGENT, OWNER, PENDING_EMAIL)
+    # open_access: a stranger and a seated person reach the dispatch, so the
+    # match (not the gate) is what is tested for them.
+    db.set_access_policy(AGENT, require_email=False, open_access=True)
+
+    db.create_telegram_binding(agent_name=AGENT, bot_token="tok-fake", bot_id="111")
+    tg = db.get_telegram_binding(AGENT)["id"]
+    db.create_whatsapp_binding(agent_name=AGENT, account_sid="AC" + "x" * 32, auth_token="tok-fake",
+                               from_number="whatsapp:+15551230000")
+    wa = db.get_whatsapp_binding(AGENT)["id"]
+    for who, sender in TG.items():
+        db.set_telegram_verified_email(tg, sender, EMAIL[who])
+        db.set_whatsapp_verified_email(wa, WA[who], EMAIL[who])
+    if "padded" in TG:
+        # set_*_verified_email lower-cases only; keep the stray spaces.
+        _hrun("UPDATE telegram_chat_links SET verified_email=:e WHERE telegram_user_id=:u",
+              e=EMAIL["padded"].lower(), u=TG["padded"])
+
+    ids = {u: db.get_user_by_username(u)["id"] for u in (OWNER, ADMIN, MATE, STRANGER, SEATED, SUSPENDED)}
+    T = _tts()
+    getattr(T, "clear_person_match_providers", lambda: None)()
+    T.clear_person_tier_providers()
+    yield SimpleNamespace(db=db, ids=ids, tg=tg, wa=wa)
+    getattr(T, "clear_person_match_providers", lambda: None)()
+    T.clear_person_tier_providers()
+
+
+def _suspend(username):
+    _hrun("UPDATE users SET suspended_at='2026-12-01T00:00:00Z' WHERE username=:u", u=username)
+
+
+class _Dispatch:
+    """Stands in for `dispatch_and_await_terminal`: records the RUNNING row
+    from the keywords the door passed, by `TaskExecutionFields` field name, the
+    way `execute_task` writes it."""
+
+    def __init__(self):
+        self.calls, self.ids = [], []
+        self.fail = None
+
+    async def __call__(self, *, agent_name, message, triggered_by, service=None,
+                       wait_timeout=None, claim_budget=None, caller_waiting=False, **kw):
+        from database import db
+        from db.write_params import TaskExecutionFields
+
+        self.calls.append(dict(kw, triggered_by=triggered_by, agent_name=agent_name))
+        execution_id = kw.get("execution_id")
+        if not execution_id:
+            names = {f.name for f in dataclasses.fields(TaskExecutionFields)}
+            execution_id = db.create_task_execution(
+                agent_name=agent_name, message=message, triggered_by=triggered_by,
+                fields=TaskExecutionFields(**{k: v for k, v in kw.items() if k in names}),
+            ).id
+        self.ids.append(execution_id)
+        return SimpleNamespace(status="success", response="ok", error=None, cost=0.0,
+                               execution_id=execution_id, context_used=None, context_max=None)
+
+
+def _rated(world, execution_id):
+    """`turn_actor` by id; the ledger row must rate the same, and `turn_person`
+    must name the same person for a share turn."""
+    T, db = _tts(), world.db
+    by_id = T.turn_actor(db, AGENT, execution_id)
+    ledger = [r for r in db.get_running_turn_attribution(AGENT) if r["id"] == execution_id]
+    assert len(ledger) == 1
+    assert T.turn_actor(db, AGENT, execution=ledger[0]) == by_id
+    if by_id[0] == "share":
+        assert T.turn_person(db, AGENT, ledger[0]) == by_id[2]
+    return by_id
+
+
+def _matched(execution_id):
+    if not _has_column():
+        return None
+    return _hscalar("SELECT source_matched_user_id FROM schedule_executions WHERE id=:i", i=execution_id)
+
+
+def _has_column():
+    from db.tables import schedule_executions
+    return "source_matched_user_id" in schedule_executions.c
+
+
+# ---------------------------------------------------------------------------
+# channels: the real router and the real adapters' identity code
+# ---------------------------------------------------------------------------
+
+_IO = ("enrich_message", "handle_verification", "record_inbound_activity", "indicate_processing",
+       "indicate_done", "send_response", "on_response_sent", "prompt_auth", "prompt_group_auth",
+       "note_untagged_seen", "group_context_enabled", "set_group_verified", "is_group_verified")
+
+
+def _quiet(adapter, *, group_verified=False):
+    for name in _IO:
+        setattr(adapter, name, AsyncMock(return_value=None))
+    adapter.handle_verification = AsyncMock(return_value=True)
+    adapter.group_context_enabled = AsyncMock(return_value=False)
+    adapter.is_group_verified = AsyncMock(return_value=group_verified)
+    return adapter
+
+
+@pytest.fixture
+def channel(world, monkeypatch):
+    import adapters.message_router as mr
+    import services.task_execution_service as tes
+
+    dispatch = _Dispatch()
+    monkeypatch.setattr(tes, "dispatch_and_await_terminal", dispatch)
+    monkeypatch.setattr(mr, "get_agent_container", lambda name: SimpleNamespace(status="running"))
+    monkeypatch.setattr(mr, "_check_rate_limit", lambda *a, **k: True)
+    monkeypatch.setattr(mr, "build_public_channel_caller_prompt", lambda *a, **k: None)
+    monkeypatch.setattr(mr, "build_voice_capability_prompt", lambda *a, **k: None)
+    monkeypatch.setattr(mr, "format_user_memory_block", lambda *a, **k: None)
+    monkeypatch.setattr(mr.memory_service, "recall", AsyncMock(return_value=[]))
+
+    async def _resolve(self, adapter, message, channel):
+        return AGENT, "bot-token"
+
+    monkeypatch.setattr(mr.ChannelMessageRouter, "_resolve_agent_and_token", _resolve)
+    monkeypatch.setattr(mr.ChannelMessageRouter, "_finalize_response", AsyncMock())
+    monkeypatch.setattr(mr.ChannelMessageRouter, "_arm_progress_driver", lambda *a, **k: None)
+    return dispatch
+
+
+def _turn(dispatch, adapter, message):
+    from adapters.message_router import ChannelMessageRouter
+
+    before = len(dispatch.ids)
+    asyncio.run(ChannelMessageRouter()._handle_message_inner(adapter, message))
+    assert len(dispatch.ids) == before + 1, "the door did not dispatch the turn"
+    return dispatch.ids[-1]
+
+
+def _message(sender, *, channel_id, metadata, thread_id=None):
+    from adapters.base import NormalizedMessage
+    return NormalizedMessage(sender_id=sender, text="hello", channel_id=channel_id,
+                             thread_id=thread_id, timestamp="1", metadata=metadata)
+
+
+# -- Slack -------------------------------------------------------------------
+
+TEAM = "T0FAKE1"
+
+
+def _slack_user(email, **over):
+    """A `users.info` user object for a full member of the connected workspace."""
+    user = {"id": "U0FAKE1", "team_id": TEAM, "deleted": False, "is_bot": False,
+            "is_restricted": False, "is_ultra_restricted": False, "is_email_confirmed": True,
+            "profile": {"email": email}}
+    user.update(over)
+    return user
+
+
+def _slack(monkeypatch, user, ok=True):
+    from adapters.slack_adapter import SlackAdapter
+    from services.slack_service import slack_service
+
+    class _Resp:
+        def json(self):
+            return {"ok": ok, "user": user} if ok else {"ok": False, "error": "user_not_found"}
+
+    class _Client:
+        async def get(self, url, headers=None, params=None):
+            assert url.endswith("/users.info")
+            return _Resp()
+
+    monkeypatch.setattr(slack_service, "_client", _Client())
+    adapter = _quiet(SlackAdapter())
+    adapter.get_bot_token = lambda message: "xoxb-fake"
+    return adapter
+
+
+def _slack_dm(team=TEAM):
+    return _message("U0FAKE1", channel_id="D0FAKE1", metadata={"team_id": team, "is_dm": True})
+
+
+def _slack_thread():
+    return _message("U0FAKE1", channel_id="C0FAKE1", thread_id="1700000000.000100",
+                    metadata={"team_id": TEAM, "is_dm": False})
+
+
+@pytest.mark.parametrize("who,expected", [
+    (OWNER, lambda w: OWNER_TIER),
+    (ADMIN, lambda w: OWNER_TIER),
+    (MATE, lambda w: ("share", "person", w.ids[MATE])),
+    (STRANGER, lambda w: VISITOR),
+    ("pending", lambda w: VISITOR),
+])
+def test_slack_dm_from_a_confirmed_full_member_is_rated_as_the_account(world, channel, monkeypatch, who, expected):
+    adapter = _slack(monkeypatch, _slack_user(EMAIL[who]))
+    eid = _turn(channel, adapter, _slack_dm())
+    assert _rated(world, eid) == expected(world)
+
+
+@pytest.mark.parametrize("over", [
+    {"is_email_confirmed": False},
+    {"is_email_confirmed": None},
+    {"team_id": "T0OTHER"},          # another workspace (Slack Connect, another Grid workspace)
+    {"is_restricted": True},          # multi-channel guest
+    {"is_ultra_restricted": True},    # single-channel guest
+    {"is_stranger": True},
+    {"is_bot": True},
+    {"deleted": True},
+    {"is_invited_user": True},
+    {"is_external": True},
+], ids=lambda o: next(iter(o)) + "=" + str(next(iter(o.values()))))
+def test_slack_owner_address_without_every_identity_fact_stays_a_visitor(world, channel, monkeypatch, over):
+    adapter = _slack(monkeypatch, _slack_user(OWNER_EMAIL, **over))
+    eid = _turn(channel, adapter, _slack_dm())
+    assert _rated(world, eid) == VISITOR
+    assert not _matched(eid)
+
+
+@pytest.mark.parametrize("missing", ["is_email_confirmed", "team_id", "is_restricted",
+                                     "is_ultra_restricted", "is_bot", "deleted"])
+def test_slack_a_fact_slack_did_not_return_is_not_verified(world, channel, monkeypatch, missing):
+    user = _slack_user(OWNER_EMAIL)
+    user.pop(missing)
+    adapter = _slack(monkeypatch, user)
+    eid = _turn(channel, adapter, _slack_dm())
+    assert _rated(world, eid) == VISITOR
+
+
+def test_slack_channel_thread_never_matches_even_the_owner(world, channel, monkeypatch):
+    adapter = _slack(monkeypatch, _slack_user(OWNER_EMAIL))
+    eid = _turn(channel, adapter, _slack_thread())
+    assert _rated(world, eid) == VISITOR
+    assert not _matched(eid)
+
+
+def test_slack_event_from_another_team_than_the_users_home_never_matches(world, channel, monkeypatch):
+    adapter = _slack(monkeypatch, _slack_user(OWNER_EMAIL))
+    eid = _turn(channel, adapter, _slack_dm(team="T0OTHER"))
+    assert _rated(world, eid) == VISITOR
+
+
+def test_slack_an_unreadable_profile_is_a_visitor(world, channel, monkeypatch):
+    adapter = _slack(monkeypatch, None, ok=False)
+    eid = _turn(channel, adapter, _slack_dm())
+    assert _rated(world, eid) == VISITOR
+
+
+# -- Telegram ----------------------------------------------------------------
+
+def _telegram():
+    from adapters.telegram_adapter import TelegramAdapter
+    return _quiet(TelegramAdapter())
+
+
+def _tg_dm(sender, chat_type="private"):
+    return _message(sender, channel_id=sender, metadata={"agent_name": AGENT, "chat_type": chat_type})
+
+
+@pytest.mark.parametrize("who,expected", [
+    (OWNER, lambda w: OWNER_TIER),
+    (ADMIN, lambda w: OWNER_TIER),
+    (MATE, lambda w: ("share", "person", w.ids[MATE])),
+    (STRANGER, lambda w: VISITOR),
+    ("pending", lambda w: VISITOR),
+    ("padded", lambda w: OWNER_TIER),
+])
+def test_telegram_dm_with_a_code_verified_link_is_rated_as_the_account(world, channel, who, expected):
+    eid = _turn(channel, _telegram(), _tg_dm(TG[who]))
+    assert _rated(world, eid) == expected(world)
+
+
+def test_telegram_dm_with_no_verified_link_is_a_visitor(world, channel):
+    eid = _turn(channel, _telegram(), _tg_dm("2999"))
+    assert _rated(world, eid) == VISITOR
+
+
+@pytest.mark.parametrize("chat_type", ["channel", None])
+def test_telegram_a_chat_that_is_not_private_never_matches(world, channel, chat_type):
+    eid = _turn(channel, _telegram(), _tg_dm(TG[OWNER], chat_type=chat_type))
+    assert _rated(world, eid) == VISITOR
+
+
+@pytest.mark.parametrize("mode", ["none", "any_verified"])
+def test_telegram_group_never_matches_even_the_owner_who_unlocked_it(world, channel, mode):
+    world.db.set_access_policy(AGENT, require_email=False, open_access=True, group_auth_mode=mode)
+    message = _message(TG[OWNER], channel_id="-1001",
+                       metadata={"agent_name": AGENT, "is_group": True, "chat_type": "supergroup"})
+    eid = _turn(channel, _telegram(), message)          # the unlocking message
+    assert _rated(world, eid) == VISITOR
+    later = _message(TG[MATE], channel_id="-1001",
+                     metadata={"agent_name": AGENT, "is_group": True, "chat_type": "supergroup"})
+    adapter = _telegram()
+    adapter.is_group_verified = AsyncMock(return_value=True)
+    eid2 = _turn(channel, adapter, later)
+    assert _rated(world, eid2) == VISITOR
+
+
+# -- WhatsApp ----------------------------------------------------------------
+
+def _whatsapp():
+    from adapters.whatsapp_adapter import WhatsAppAdapter
+    return _quiet(WhatsAppAdapter())
+
+
+@pytest.mark.parametrize("who,expected", [
+    (OWNER, lambda w: OWNER_TIER),
+    (ADMIN, lambda w: OWNER_TIER),
+    (MATE, lambda w: ("share", "person", w.ids[MATE])),
+    (STRANGER, lambda w: VISITOR),
+    ("pending", lambda w: VISITOR),
+])
+def test_whatsapp_dm_with_a_code_verified_link_is_rated_as_the_account(world, channel, who, expected):
+    message = _message(WA[who], channel_id=WA[who], metadata={"agent_name": AGENT})
+    eid = _turn(channel, _whatsapp(), message)
+    assert _rated(world, eid) == expected(world)
+
+
+# -- shared to every channel -------------------------------------------------
+
+@pytest.mark.parametrize("door", ["telegram", "whatsapp"])
+def test_channel_seated_person_is_matched_only_through_the_seat_answer(world, channel, door):
+    def turn():
+        if door == "telegram":
+            return _turn(channel, _telegram(), _tg_dm(TG[SEATED]))
+        return _turn(channel, _whatsapp(), _message(WA[SEATED], channel_id=WA[SEATED],
+                                                     metadata={"agent_name": AGENT}))
+    assert _rated(world, turn()) == VISITOR             # no seat answer: unmatched
+    _seat_provider({world.ids[SEATED]})
+    assert _rated(world, turn()) == ("share", "person", world.ids[SEATED])
+
+
+def test_channel_a_seat_answer_that_raises_matches_nobody(world, channel):
+    register = getattr(_tts(), "register_person_match_provider", None)
+    assert register is not None, "the seat seam is missing"
+
+    def boom(db, user_id, agent):
+        raise RuntimeError("seat store down")
+
+    register(boom)
+    eid = _turn(channel, _telegram(), _tg_dm(TG[SEATED]))
+    assert _rated(world, eid) == VISITOR
+
+
+def test_channel_a_seat_answer_that_is_merely_truthy_matches_nobody(world, channel):
+    register = getattr(_tts(), "register_person_match_provider", None)
+    assert register is not None, "the seat seam is missing"
+    register(lambda db, user_id, agent: "yes")
+    eid = _turn(channel, _telegram(), _tg_dm(TG[SEATED]))
+    assert _rated(world, eid) == VISITOR
+
+
+def test_channel_suspended_shared_account_is_refused_at_the_gate_as_before(world, channel):
+    _suspend(SUSPENDED)
+    from adapters.message_router import ChannelMessageRouter
+    asyncio.run(ChannelMessageRouter()._handle_message_inner(_telegram(), _tg_dm(TG[SUSPENDED])))
+    assert channel.ids == []
+
+
+def test_channel_a_lookup_that_fails_at_dispatch_refuses_the_turn(world, channel, monkeypatch):
+    """Neither "visitor" (who may hold the shell) nor "matched" is safe when
+    the account cannot be read: nothing runs and the sender gets the failure
+    line."""
+    import adapters.message_router as mr
+    T = _tts()
+    assert hasattr(T, "door_match"), "no dispatch-time match"
+    # The gate reads accounts through its own helpers; the match reads the
+    # account itself, after the gate.
+    def down(email):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(mr.db, "get_user_by_email", down)
+    adapter = _telegram()
+    from adapters.message_router import ChannelMessageRouter
+    asyncio.run(ChannelMessageRouter()._handle_message_inner(adapter, _tg_dm(TG[MATE])))
+    assert channel.ids == []
+    adapter.send_response.assert_awaited()
+
+
+# ---------------------------------------------------------------------------
+# public link: the real verify and chat routes over HTTP
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def public(world, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import routers.public as pub
+    import services.public_chat_service as pcs
+    import services.task_execution_service as tes
+
+    dispatch = _Dispatch()
+    monkeypatch.setattr(tes, "dispatch_and_await_terminal", dispatch)
+    codes = {}
+
+    async def _send(email, code, agent_name=None):
+        codes[email] = code
+        return True
+
+    monkeypatch.setattr(pub.email_service, "send_verification_code", _send)
+    monkeypatch.setattr(pub, "check_public_link_rate_limit", lambda ip: None)
+    monkeypatch.setattr(pub, "check_login_rate_limit", lambda ip: None)
+    monkeypatch.setattr(pub, "record_login_attempt", lambda *a, **k: None)
+    monkeypatch.setattr(pub, "_get_client_ip", lambda request: "203.0.113.9")
+    monkeypatch.setattr(pub.login_policy_gate, "email_code_allowed", lambda: True)
+    monkeypatch.setattr(pub.login_policy_gate, "email_code_allowed_for", lambda email: True)
+    monkeypatch.setattr(pcs, "get_agent_container", lambda name: SimpleNamespace(status="running"))
+    monkeypatch.setattr(pcs.memory_service, "recall", AsyncMock(return_value=[]))
+    background = []
+
+    async def _background(**kwargs):
+        background.append(kwargs)
+
+    monkeypatch.setattr(pcs, "_execute_public_chat_background", _background)
+    world.db.set_access_policy(AGENT, require_email=True, open_access=True)
+    link = world.db.create_public_link(AGENT, OWNER)
+    app = FastAPI()
+    app.include_router(pub.router)
+    return SimpleNamespace(http=TestClient(app), token=link["token"], codes=codes,
+                           dispatch=dispatch, background=background)
+
+
+def _session(public, email, confirm_as=None):
+    r = public.http.post("/api/public/verify/request", json={"token": public.token, "email": email})
+    assert r.status_code == 200, r.text
+    r = public.http.post("/api/public/verify/confirm", json={
+        "token": public.token, "email": confirm_as or email, "code": public.codes[email]})
+    assert r.status_code == 200 and r.json()["verified"], r.text
+    return r.json()["session_token"]
+
+
+def _public_chat(public, session_token=None, async_mode=False, **extra):
+    body = {"message": "hello", "async_mode": async_mode, **extra}
+    if session_token:
+        body["session_token"] = session_token
+    return public.http.post(f"/api/public/chat/{public.token}", json=body)
+
+
+def _public_turn(public, email, async_mode=False):
+    r = _public_chat(public, _session(public, email), async_mode=async_mode)
+    assert r.status_code == 200, r.text
+    if async_mode:
+        return r.json()["execution_id"]
+    return public.dispatch.ids[-1]
+
+
+@pytest.mark.parametrize("async_mode", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("who,expected", [
+    (OWNER, lambda w: OWNER_TIER),
+    (ADMIN, lambda w: OWNER_TIER),
+    (MATE, lambda w: ("share", "person", w.ids[MATE])),
+    (STRANGER, lambda w: VISITOR),
+    ("pending", lambda w: VISITOR),
+])
+def test_public_link_confirmed_session_is_rated_as_the_account(world, public, who, expected, async_mode):
+    eid = _public_turn(public, EMAIL[who], async_mode=async_mode)
+    assert _rated(world, eid) == expected(world)
+
+
+def test_public_link_async_background_dispatch_carries_the_match(world, public):
+    """The async row is written by the route; the background turn's dispatch
+    carries the same match, so a gated request freezes it."""
+    _public_turn(public, OWNER_EMAIL, async_mode=True)
+    assert public.background[-1].get("source_matched_user_id") == world.ids[OWNER]
+
+
+def test_public_link_oddly_cased_address_matches_the_one_account(world, public):
+    eid = _public_turn(public, "ZQ1625-Owner@Example.COM")
+    assert _rated(world, eid) == OWNER_TIER
+
+
+def test_public_link_a_code_requested_but_never_confirmed_runs_nothing(world, public):
+    r = public.http.post("/api/public/verify/request", json={"token": public.token, "email": OWNER_EMAIL})
+    assert r.status_code == 200
+    assert _public_chat(public).status_code == 401
+    assert _public_chat(public, "not-a-session").status_code == 401
+    assert public.dispatch.ids == []
+
+
+def test_public_link_a_session_for_one_address_cannot_claim_another(world, public):
+    tok = _session(public, STRANGER_EMAIL)
+    r = _public_chat(public, tok, email=OWNER_EMAIL, source_matched_user_id=world.ids[OWNER],
+                     source_user_id=world.ids[OWNER])
+    assert r.status_code == 200, r.text
+    assert _rated(world, public.dispatch.ids[-1]) == VISITOR
+
+
+def test_public_link_without_an_email_requirement_is_a_visitor(world, public):
+    world.db.set_access_policy(AGENT, require_email=False, open_access=True)
+    r = _public_chat(public)
+    assert r.status_code == 200, r.text
+    assert _rated(world, public.dispatch.ids[-1]) == VISITOR
+
+
+def test_public_link_seated_person_is_matched_only_through_the_seat_answer(world, public):
+    assert _rated(world, _public_turn(public, SEATED_EMAIL)) == VISITOR
+    _seat_provider({world.ids[SEATED]})
+    assert _rated(world, _public_turn(public, SEATED_EMAIL)) == ("share", "person", world.ids[SEATED])
+
+
+@pytest.mark.parametrize("who", [SUSPENDED, ADMIN, OWNER])
+def test_public_link_suspended_account_is_never_matched(world, public, who):
+    """This door has no suspended-account check of its own (an open-access agent
+    lets the address through); the match refuses it."""
+    tok = _session(public, EMAIL[who])
+    _suspend(who)
+    r = _public_chat(public, tok)
+    assert r.status_code == 200, r.text
+    eid = public.dispatch.ids[-1]
+    assert not _matched(eid)
+    assert _rated(world, eid) == VISITOR
+
+
+def test_public_link_a_lookup_that_fails_at_dispatch_refuses_the_turn(world, public, monkeypatch):
+    import services.public_chat_service as pcs
+    assert hasattr(_tts(), "door_match"), "no dispatch-time match"
+    tok = _session(public, MATE_EMAIL)
+    def down(email):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(pcs.db, "get_user_by_email", down)
+    r = _public_chat(public, tok)
+    assert r.status_code == 503
+    assert public.dispatch.ids == []
+
+
+# ---------------------------------------------------------------------------
+# keyless MCP (inline email auth): the real internal chat route
+# ---------------------------------------------------------------------------
+
+_SECRET = "unit-internal-secret"
+
+
+@pytest.fixture
+def mcp(world, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import config
+    import services.task_execution_service as tes
+
+    monkeypatch.setenv("INTERNAL_API_SECRET", _SECRET)
+    monkeypatch.setattr(config, "MCP_INLINE_AUTH_ENABLED", True)
+    from routers.mcp_auth import router
+
+    dispatch = _Dispatch()
+    monkeypatch.setattr(tes, "dispatch_and_await_terminal", dispatch)
+    world.db.upsert_connector_config(AGENT, enabled=True)
+    app = FastAPI()
+    app.include_router(router)
+    return SimpleNamespace(http=TestClient(app), dispatch=dispatch)
+
+
+def _mcp_chat(mcp, email, **extra):
+    return mcp.http.post("/api/internal/mcp-auth/chat", headers={"X-Internal-Secret": _SECRET},
+                         json={"email": email, "agent": AGENT, "message": "hello", **extra})
+
+
+@pytest.mark.parametrize("who,expected", [
+    (OWNER, lambda w: OWNER_TIER),
+    (ADMIN, lambda w: OWNER_TIER),
+    (MATE, lambda w: ("share", "person", w.ids[MATE])),
+])
+def test_keyless_mcp_caller_is_rated_as_the_account(world, mcp, who, expected):
+    r = _mcp_chat(mcp, EMAIL[who])
+    assert r.status_code == 200, r.text
+    assert _rated(world, r.json()["execution_id"]) == expected(world)
+
+
+def test_keyless_mcp_padded_address_matches_the_one_account(world, mcp):
+    r = _mcp_chat(mcp, "  ZQ1625-Admin@Example.COM ")
+    assert r.status_code == 200, r.text
+    assert _rated(world, r.json()["execution_id"]) == OWNER_TIER
+
+
+def test_keyless_mcp_body_cannot_name_the_account(world, mcp):
+    r = _mcp_chat(mcp, MATE_EMAIL, source_matched_user_id=world.ids[OWNER],
+                  source_user_id=world.ids[OWNER], triggered_by="schedule")
+    assert r.status_code == 200, r.text
+    assert _rated(world, r.json()["execution_id"]) == ("share", "person", world.ids[MATE])
+
+
+@pytest.mark.parametrize("who", [STRANGER, SEATED, SUSPENDED])
+def test_keyless_mcp_gate_is_unchanged_no_access_runs_nothing(world, mcp, who):
+    if who == SUSPENDED:
+        _suspend(SUSPENDED)
+    _seat_provider({world.ids[SEATED]})
+    assert _mcp_chat(mcp, EMAIL[who]).status_code == 403
+    assert mcp.dispatch.ids == []
+
+
+def test_keyless_mcp_a_lookup_that_fails_at_dispatch_refuses_the_turn(world, mcp, monkeypatch):
+    import services.mcp_auth_service as svc
+    assert hasattr(_tts(), "door_match"), "no dispatch-time match"
+    def down(email):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(svc.db, "get_user_by_email", down)
+    assert _mcp_chat(mcp, MATE_EMAIL).status_code == 502
+    assert mcp.dispatch.ids == []
+
+
+# ---------------------------------------------------------------------------
+# the rating of a matched row: live, never above the account, never a visitor
+# ---------------------------------------------------------------------------
+
+def _door_row(world, trigger, user, email, **fields):
+    from db.write_params import TaskExecutionFields
+    if _has_column():
+        fields["source_matched_user_id"] = world.ids[user] if user else None
+    return world.db.create_task_execution(
+        agent_name=AGENT, message="m", triggered_by=trigger,
+        fields=TaskExecutionFields(source_user_email=email, **fields)).id
+
+
+@pytest.mark.parametrize("change,expected", [
+    ("unshare", lambda w: ("share", "person", w.ids[MATE])),
+    ("suspend", lambda w: ("share", "person", None)),
+    ("delete", lambda w: ("share", "person", None)),
+])
+def test_a_matched_share_changed_mid_turn_never_becomes_a_visitor(world, change, expected):
+    eid = _door_row(world, "telegram", MATE, MATE_EMAIL, source_channel="telegram")
+    assert _rated(world, eid) == ("share", "person", world.ids[MATE])
+    if change == "unshare":
+        world.db.unshare_agent(AGENT, OWNER, MATE_EMAIL)
+    elif change == "suspend":
+        _suspend(MATE)
+    else:
+        _hrun("DELETE FROM users WHERE username=:u", u=MATE)
+    assert _rated(world, eid) == expected(world)
+
+
+def test_a_matched_admin_suspended_mid_turn_loses_owner_tier(world):
+    eid = _door_row(world, "mcp", ADMIN, ADMIN_EMAIL)
+    assert _rated(world, eid) == OWNER_TIER
+    _suspend(ADMIN)
+    assert _rated(world, eid) == ("share", "person", None)
+
+
+def test_a_matched_admin_demoted_mid_turn_is_rated_by_the_live_role(world):
+    eid = _door_row(world, "public", ADMIN, ADMIN_EMAIL)
+    _hrun("UPDATE users SET role='user' WHERE username=:u", u=ADMIN)
+    assert _rated(world, eid) == ("share", "person", world.ids[ADMIN])
+
+
+@pytest.mark.parametrize("trigger", ["chat", "agent", "fan_out", "self_task", "a2a", "paid", "schedule"])
+def test_the_column_counts_only_on_a_door_trigger(world, trigger):
+    """Defence in depth: an id on any other row's column is not read."""
+    if not _has_column():
+        pytest.fail("no source_matched_user_id column")
+    eid = _door_row(world, trigger, OWNER, OWNER_EMAIL)
+    expected = OWNER_TIER if trigger == "schedule" else VISITOR
+    assert _rated(world, eid) == expected
+
+
+def test_a_public_row_without_the_column_stays_a_visitor_whatever_its_email(world):
+    """A Workspace feedback filing is `public` with a verified email and no
+    `source_channel`: it carries no match, so it is rated as before."""
+    eid = _door_row(world, "public", None, OWNER_EMAIL)
+    assert _rated(world, eid) == VISITOR
+
+
+def test_a_continuation_of_a_matched_owner_turn_rates_as_it(world):
+    origin = _door_row(world, "telegram", OWNER, OWNER_EMAIL, source_channel="telegram")
+    from db.write_params import TaskExecutionFields
+    wake = world.db.create_task_execution(agent_name=AGENT, message="m", triggered_by="caller_wake",
+                                          fields=TaskExecutionFields(continues_execution_id=origin)).id
+    assert _rated(world, wake) == OWNER_TIER
+
+
+@pytest.mark.parametrize("who,expected_child", [
+    (MATE, lambda w: w.ids[MATE]),
+    (OWNER, lambda w: w.ids[OWNER]),      # the owner's own: the agent's owner, as on the Workspace
+    (ADMIN, lambda w: w.ids[OWNER]),
+])
+def test_a_child_turn_of_a_matched_turn_carries_that_person(world, who, expected_child):
+    from models import User
+    eid = _door_row(world, "slack", who, EMAIL[who], source_channel="slack")
+    key = User(id=world.ids[OWNER], username=OWNER, email=OWNER_EMAIL, role="creator",
+               agent_name=AGENT, mcp_scope="agent", mcp_key_id="k-1", mcp_key_name="agent-key")
+    key._acting_execution_id = eid
+    assert _tts().turn_origin_user_id(world.db, key) == expected_child(world)
+
+
+def test_a_child_turn_of_a_visitor_turn_carries_nobody(world):
+    from models import User
+    eid = _door_row(world, "slack", None, OWNER_EMAIL, source_channel="slack")
+    key = User(id=world.ids[OWNER], username=OWNER, email=OWNER_EMAIL, role="creator",
+               agent_name=AGENT, mcp_scope="agent", mcp_key_id="k-1", mcp_key_name="agent-key")
+    key._acting_execution_id = eid
+    assert _tts().turn_origin_user_id(world.db, key) is None
+
+
+def test_overlap_a_matched_share_is_a_separate_person_and_a_matched_owner_is_none(world):
+    T = _tts()
+    _door_row(world, "public", None, "anonymous (203.0.113.9)")
+    assert T.running_share_people(world.db, AGENT) == {None}
+    _door_row(world, "telegram", MATE, MATE_EMAIL, source_channel="telegram")
+    _door_row(world, "mcp", OWNER, OWNER_EMAIL)
+    assert T.running_share_people(world.db, AGENT) == {None, world.ids[MATE]}
+
+
+def test_turn_tier_answer_a_matched_share_has_no_shell_and_the_owner_has_it(world):
+    T = _tts()
+    mate = _door_row(world, "whatsapp", MATE, MATE_EMAIL, source_channel="whatsapp")
+    owner = _door_row(world, "whatsapp", OWNER, OWNER_EMAIL, source_channel="whatsapp")
+    assert T.turn_tier_answer(world.db, AGENT, mate)["shell"] is False
+    assert T.turn_tier_answer(world.db, AGENT, mate)["kind"] == "person"
+    assert T.turn_tier_answer(world.db, AGENT, owner)["shell"] is True
+    assert T.turn_tier_answer(world.db, AGENT, owner)["tier"] == "owner"
+
+
+# ---------------------------------------------------------------------------
+# the dispatch-time match itself
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("email,who", [
+    (OWNER_EMAIL, OWNER), (ADMIN_EMAIL, ADMIN), (MATE_EMAIL, MATE), (" Zq1625-Mate@EXAMPLE.com ", MATE),
+    (STRANGER_EMAIL, None), (PENDING_EMAIL, None), ("", None), (None, None), ("not-an-address", None),
+    ("zq1625-mate+x@example.com", None),
+])
+def test_door_match(world, email, who):
+    T = _tts()
+    assert hasattr(T, "door_match")
+    expected = world.ids[who] if who else None
+    assert T.door_match(world.db, AGENT, email) == expected
+
+
+def test_door_match_refuses_a_suspended_admin(world):
+    _suspend(ADMIN)
+    assert _tts().door_match(world.db, AGENT, ADMIN_EMAIL) is None
+
+
+def test_door_match_an_account_with_no_access_to_this_agent_is_unmatched(world):
+    world.db.register_agent_owner("zq1625-other", STRANGER)
+    assert _tts().door_match(world.db, AGENT, STRANGER_EMAIL) is None
+    assert _tts().door_match(world.db, "zq1625-other", STRANGER_EMAIL) == world.ids[STRANGER]
+
+
+# ---------------------------------------------------------------------------
+# execute_task passes the match through; the skill gate freezes it
+# ---------------------------------------------------------------------------
+
+def test_execute_task_records_the_match_and_hands_it_to_the_gate(world, monkeypatch):
+    import services.task_execution_service as tes
+    from services.task_execution_service import TaskExecutionService
+
+    seen = {}
+
+    async def _backstop(self, **kwargs):
+        seen.update(kwargs["fields"])
+
+    async def _deny(self, **kwargs):
+        return False, SimpleNamespace(status="failed", execution_id=kwargs["execution_id"])
+
+    monkeypatch.setattr(TaskExecutionService, "_skill_gate_backstop", _backstop)
+    monkeypatch.setattr(TaskExecutionService, "_admission_gate", _deny)
+    monkeypatch.setattr(tes, "build_pull_queue_payload", lambda **kw: None)
+    monkeypatch.setattr(tes, "dispatch_breaker_active", lambda name: False)
+    monkeypatch.setattr(tes, "get_capacity_manager", lambda: SimpleNamespace())
+
+    result = asyncio.run(TaskExecutionService().execute_task(
+        agent_name=AGENT, message="hello", triggered_by="telegram", model="fake-model",
+        timeout_seconds=60, source_user_email=MATE_EMAIL, source_channel="telegram",
+        **{"source_matched_user_id": world.ids[MATE]}))
+    assert seen.get("source_matched_user_id") == world.ids[MATE]
+    assert _rated(world, result.execution_id) == ("share", "person", world.ids[MATE])
+
+
+@pytest.mark.parametrize("who,shell", [(MATE, False), (OWNER, True)])
+def test_a_held_request_replays_with_the_match(world, who, shell):
+    from services import skill_gate_service as sg
+    frozen = sg.frozen_dispatch(triggered_by="telegram", source_user_email=EMAIL[who],
+                                source_channel="telegram",
+                                **{"source_matched_user_id": world.ids[who]})
+    record = {"request_id": "r-1625", "agent_name": AGENT, "triggered_by": "telegram",
+              "dispatch": frozen, "request_text": "run it"}
+    expected = ("share", "person", world.ids[MATE]) if who == MATE else OWNER_TIER
+    assert _tts().turn_actor(world.db, AGENT, execution=sg._replay_actor(record, frozen)) == expected
+    assert sg._replays_without_shell(record) is (not shell)
+
+
+# ---------------------------------------------------------------------------
+# only the three doors (and the pass-through) ever write the column
+# ---------------------------------------------------------------------------
+
+_NAME = "source_matched_user_id"
+# (file relative to src/backend, enclosing function or class) for every place
+# the name appears as a keyword, a string, a parameter, an attribute or a field.
+_ALLOWED = {
+    # the doors
+    ("adapters/message_router.py", "_run_agent_task"),
+    ("services/public_chat_service.py", "run_public_chat"),
+    ("services/public_chat_service.py", "_execute_public_chat_background"),
+    ("services/mcp_auth_service.py", "dispatch_chat"),
+    # the pass-through and the gated replay
+    ("services/task_execution_service.py", "execute_task"),
+    ("services/skill_gate_service.py", "<module>"),
+    ("services/skill_gate_service.py", "_dispatch_approved"),
+    ("services/skill_gate_service.py", "_replay_actor"),
+    # the row: write params, model, reads
+    ("db/write_params.py", "TaskExecutionFields"),
+    ("db_models.py", "ScheduleExecution"),
+    ("db/tables.py", "<module>"),
+    ("db/schedules/executions.py", "_row_to_schedule_execution"),
+    ("db/schedules/executions.py", "get_running_turn_attribution"),
+    ("db/schedules/executions.py", "get_turn_attribution"),
+    # the rating
+    ("services/turn_tier_service.py", "<module>"),
+    ("services/turn_tier_service.py", "_door_person"),
+}
+
+
+def _occurrences():
+    found = set()
+    for path in _BACKEND.rglob("*.py"):
+        rel = path.relative_to(_BACKEND).as_posix()
+        if rel.startswith(("enterprise/", "migrations/")) or "/tests/" in rel:
+            continue
+        if rel in ("db/migrations.py", "db/schema.py"):
+            continue
+        try:
+            tree = ast.parse(path.read_text())
+        except SyntaxError:
+            continue
+        for scope, node in _walk(tree, "<module>"):
+            hit = ((isinstance(node, ast.keyword) and node.arg == _NAME)
+                   or (isinstance(node, ast.Constant) and node.value == _NAME)
+                   or (isinstance(node, ast.arg) and node.arg == _NAME)
+                   or (isinstance(node, ast.Attribute) and node.attr == _NAME)
+                   or (isinstance(node, ast.Name) and node.id == _NAME))
+            if hit:
+                found.add((rel, scope))
+    return found
+
+
+def _walk(node, scope):
+    for child in ast.iter_child_nodes(node):
+        inner = child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else scope
+        yield inner, child
+        yield from _walk(child, inner)
+
+
+def test_only_the_doors_write_the_matched_account():
+    found = _occurrences()
+    assert {("adapters/message_router.py", "_run_agent_task"),
+            ("services/public_chat_service.py", "run_public_chat"),
+            ("services/mcp_auth_service.py", "dispatch_chat")} <= found, \
+        "a door no longer records the match: the scan went blind"
+    assert found <= _ALLOWED, sorted(found - _ALLOWED)
+
+
+def test_no_request_model_accepts_the_matched_account():
+    import models
+    import db_models
+    from pydantic import BaseModel
+    for module in (models, db_models):
+        for name, cls in vars(module).items():
+            if isinstance(cls, type) and issubclass(cls, BaseModel) and cls is not BaseModel:
+                if name == "ScheduleExecution":
+                    continue
+                assert _NAME not in cls.model_fields, f"{module.__name__}.{name}"
+
+
+# ---------------------------------------------------------------------------
+# schema: both tracks
+# ---------------------------------------------------------------------------
+
+SQLITE_MIGRATION = "execution_source_matched_user"
+ALEMBIC_REVISION = "0128_execution_source_matched_user"
+ALEMBIC_PARENT = "0127_operator_queue_raise_history"
+
+
+def test_the_sqlite_migration_is_registered_once_and_is_idempotent():
+    import sqlite3
+    from db import migrations
+    names = [name for name, _fn in migrations.MIGRATIONS]
+    assert names.count(SQLITE_MIGRATION) == 1
+    assert names.index(SQLITE_MIGRATION) > names.index("execution_continues_execution_id")
+    fn = dict(migrations.MIGRATIONS)[SQLITE_MIGRATION]
+    conn = sqlite3.connect(":memory:")
+    cur = conn.cursor()
+    cur.execute("CREATE TABLE schedule_executions (id TEXT PRIMARY KEY)")
+    fn(cur, conn)
+    fn(cur, conn)
+    cols = {r[1]: r[2] for r in cur.execute("PRAGMA table_info(schedule_executions)")}
+    assert cols.get(_NAME) == "INTEGER"
+
+
+def test_the_alembic_revision_issues_the_same_ddl():
+    import importlib.util
+    path = os.path.join(_BACKEND, "migrations", "versions", f"{ALEMBIC_REVISION}.py")
+    spec = importlib.util.spec_from_file_location("rev_1625_matched_user", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert (mod.revision, mod.down_revision) == (ALEMBIC_REVISION, ALEMBIC_PARENT)
+
+    class _Op:
+        def __init__(self):
+            self.sent = []
+
+        def execute(self, sql):
+            self.sent.append(" ".join(str(sql).split()))
+
+    op = _Op()
+    mod.op = op
+    mod.upgrade()
+    assert op.sent == [f"ALTER TABLE schedule_executions ADD COLUMN IF NOT EXISTS {_NAME} INTEGER"]
+    op.sent.clear()
+    mod.downgrade()
+    assert op.sent == [f"ALTER TABLE schedule_executions DROP COLUMN IF EXISTS {_NAME}"]
+
+
+def test_the_fresh_schema_has_the_column(world):
+    assert _has_column()
+    eid = _door_row(world, "mcp", MATE, MATE_EMAIL)
+    assert world.db.get_execution(eid).source_matched_user_id == world.ids[MATE]

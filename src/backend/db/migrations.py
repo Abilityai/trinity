@@ -5098,6 +5098,25 @@ def _migrate_execution_continues_execution_id(cursor, conn):
     conn.commit()
 
 
+def _migrate_execution_source_matched_user(cursor, conn):
+    """abilityai/trinity-enterprise#1625 — a door records the account it matched.
+
+    One nullable column on `schedule_executions`. A channel DM, a public-link
+    session and a keyless MCP caller carry no `source_user_id`; when the door's
+    verified address matches an account with access to the agent, the door
+    records that account here at dispatch and the row is rated as it. Nullable,
+    no backfill: old rows stay NULL and are rated as before.
+    PostgreSQL half: Alembic `0128_execution_source_matched_user`.
+    """
+    _safe_add_column(
+        cursor,
+        "schedule_executions",
+        "source_matched_user_id",
+        "ALTER TABLE schedule_executions ADD COLUMN source_matched_user_id INTEGER",
+    )
+    conn.commit()
+
+
 def _migrate_idempotency_claim_token(cursor, conn):
     """#3298 — an idempotency claim names its owner.
 
@@ -6613,4 +6632,5 @@ MIGRATIONS = [
     ("guardrail_events_table", _migrate_guardrail_events_table),
     ("schedule_email_results", _migrate_schedule_email_results),
     ("operator_queue_raise_history", _migrate_operator_queue_raise_history),
+    ("execution_source_matched_user", _migrate_execution_source_matched_user),
 ]

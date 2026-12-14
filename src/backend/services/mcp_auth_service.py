@@ -38,6 +38,7 @@ from fastapi import BackgroundTasks, HTTPException
 from database import db
 from models import McpInlineAgent, McpInlineVerifyResponse
 from services import channel_login_limit, login_policy_gate, rate_limiter
+from services import turn_tier_service
 from services.connector_service import fetch_live_playbooks, resolve_exposed_playbooks
 
 logger = logging.getLogger(__name__)
@@ -381,6 +382,15 @@ async def dispatch_chat(email: str, agent: str, message: str) -> "object":
     assert_email_may_reach_agent(email, agent)
     email = normalize_email(email)
 
+    # abilityai/trinity-enterprise#1625: the address was proven by the sign-in code, so
+    # the turn is rated as its account (the gate above guarantees access). A
+    # lookup that fails refuses the turn rather than guessing either way.
+    try:
+        matched_user_id = turn_tier_service.door_match(db, agent, email)
+    except Exception:
+        logger.exception("[abilityai/trinity-enterprise#1625] account match failed for agent=%s", agent)
+        raise HTTPException(status_code=502, detail="Failed to process your request.")
+
     from services.task_execution_service import dispatch_and_await_terminal
 
     # #3114: on a pull pilot the turn is queued and awaited here.
@@ -394,6 +404,7 @@ async def dispatch_chat(email: str, agent: str, message: str) -> "object":
         # over a public-facing surface, so it takes the public-channel model
         # override, not the owner's default.
         model=db.get_public_channel_model(agent),
+        source_matched_user_id=matched_user_id,
     )
 
     if result.status in ("failed", "cancelled"):

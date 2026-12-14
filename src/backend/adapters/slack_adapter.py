@@ -45,6 +45,33 @@ async def _send_code_if_allowed(user_id: str, team_id: str, email: str) -> None:
         logger.exception("Failed to issue Slack verification code")
 
 
+# abilityai/trinity-enterprise#1625: the address `users.info` vouched for on this message
+# (`_identifies_member`), set by `resolve_verified_email` only.
+_IDENTITY_EMAIL_KEY = "_slack_identity_email"
+
+# `users.info` facts that must be present and false (a missing one is not
+# verified), and facts Slack sends only when true.
+_MUST_BE_FALSE = ("deleted", "is_bot", "is_restricted", "is_ultra_restricted")
+_ABSENT_OR_FALSE = ("is_stranger", "is_invited_user", "is_external")
+
+
+def _identifies_member(user, team_id) -> bool:
+    """Whether a `users.info` user object shows a full member of the workspace
+    the event came from, with a confirmed address: the same team, the address
+    confirmed, not deactivated, not a bot, not a guest, not a stranger, an
+    invitee or an external member. Every fact is read strictly; one Slack did
+    not send counts as not verified."""
+    if not isinstance(user, dict) or not team_id:
+        return False
+    if user.get("team_id") != team_id:
+        return False
+    if user.get("is_email_confirmed") is not True:
+        return False
+    if any(user.get(flag) is not False for flag in _MUST_BE_FALSE):
+        return False
+    return all(user.get(flag) in (None, False) for flag in _ABSENT_OR_FALSE)
+
+
 class SlackAdapter(ChannelAdapter):
     """Slack implementation of ChannelAdapter with multi-agent channel routing."""
 
@@ -85,16 +112,41 @@ class SlackAdapter(ChannelAdapter):
 
         Issue #311. Cached per process for the lifetime of the message
         (no persistence needed: the workspace OAuth token already proves identity).
+
+        abilityai/trinity-enterprise#1625: the same `users.info` answer also says whether
+        the address may name an account (`email_identifies_sender`). Recorded
+        on this message only; the address returned to the gate is unchanged.
         """
+        message.metadata.pop(_IDENTITY_EMAIL_KEY, None)
         bot_token = self.get_bot_token(message)
         if not bot_token:
             return None
         try:
-            email = await slack_service.get_user_email(bot_token, message.sender_id)
+            user = await slack_service.get_user_record(bot_token, message.sender_id)
         except Exception as e:
             logger.warning(f"Slack resolve_verified_email failed: {e}")
             return None
-        return email.lower() if email else None
+        profile = (user or {}).get("profile") or {}
+        email = profile.get("email") if isinstance(profile, dict) else None
+        if not isinstance(email, str) or not email:
+            return None
+        email = email.lower()
+        if _identifies_member(user, message.metadata.get("team_id")):
+            message.metadata[_IDENTITY_EMAIL_KEY] = email
+        return email
+
+    def email_identifies_sender(self, message: NormalizedMessage, email: Optional[str]) -> bool:
+        """abilityai/trinity-enterprise#1625: a direct message whose `users.info` answer
+        (read by `resolve_verified_email` for this message) shows a full member
+        of the connected workspace with a confirmed address. That is the Slack
+        workspace's word, not a code the platform sent: a workspace admin can
+        change a member's address. A channel thread or group DM never counts."""
+        if message.metadata.get("is_dm") is not True:
+            return False
+        held = message.metadata.get(_IDENTITY_EMAIL_KEY)
+        if not (isinstance(email, str) and isinstance(held, str)):
+            return False
+        return bool(held) and held.strip().lower() == email.strip().lower()
 
     def get_bot_token(self, message: NormalizedMessage) -> Optional[str]:
         team_id = message.metadata.get("team_id")

@@ -412,6 +412,12 @@ class TelegramAdapter(ChannelAdapter):
             return None
         return db.get_telegram_verified_email(binding["id"], message.sender_id)
 
+    def email_identifies_sender(self, message: NormalizedMessage, email: Optional[str]) -> bool:
+        """abilityai/trinity-enterprise#1625: the chat link's address is written only by
+        `/login <code>`, the platform's own sign-in code to that mailbox. Only
+        in a private chat with the bot."""
+        return bool(email) and message.metadata.get("chat_type") == "private"
+
     def requester_identity(self, message: NormalizedMessage) -> dict:
         """trinity-enterprise#737: the Telegram user id, @username and the
         first/last name from the update itself (a DM carries no

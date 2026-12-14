@@ -603,6 +603,11 @@ class WhatsAppAdapter(ChannelAdapter):
             return None
         return db.get_whatsapp_verified_email(binding["id"], message.sender_id)
 
+    def email_identifies_sender(self, message: NormalizedMessage, email: Optional[str]) -> bool:
+        """abilityai/trinity-enterprise#1625: the chat link's address is written only by
+        `/login <code>`, the platform's own sign-in code to that mailbox."""
+        return bool(email)
+
     def requester_identity(self, message: NormalizedMessage) -> dict:
         """trinity-enterprise#737: the sender's WhatsApp number is the stable
         id, and the profile name Twilio forwards is the display name. WhatsApp
