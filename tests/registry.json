@@ -165,16 +165,6 @@
       "description": "trinity-enterprise#978: through the real executions, schedules, fan-out and activity routers, real get_current_user, real JWTs, a real agent key and real execution rows on SQLite: while a shared person's turn runs, an agent key's reads carry X-Trinity-Read-Narrowed (running_turn for the owner's concurrent run with or without a turn header, turn_person for the key's own shared turn, unverified for an unreadable ledger or an unknown turn id with nothing running) on lists, detail, log, schedule history, fan-out, the fleet list and the timeline; a run that exists and one that does not answer the same status, body, headers and query count; a signed-in person and a route that reads no scope are never marked; the full view returns unmarked when the turn ends; the pure-ASGI middleware carries the code on JSON, 404 and streamed responses between two BaseHTTPMiddleware layers, first code wins, nothing leaks between requests, websocket and lifespan pass through, and main.py mounts it; a refusal caused by another running turn says so at the fence and at assert_agent_owner, and an unreadable ledger keeps the old text; every backend code has MCP wording."
     },
     {
-      "file": "unit/test_4674_operator_queue_sync_off_loop.py",
-      "feature": "#4674",
-      "added": "2026-12-14",
-      "categories": [
-        "backend",
-        "reliability"
-      ],
-      "description": "#4674: the operator-queue sync does its database and Docker work off the event loop. Drives the real _poll_cycle and _sync_agent and asserts the thread each db call and the Docker read ran on, that the loop keeps running other work during a slow cycle, that the sync never runs more calls at once than its own executor's cap, and that a failed state write is still contained."
-    },
-    {
       "file": "unit/test_4674_sync_on_loop_ratchet.py",
       "feature": "#4674",
       "added": "2026-11-20",
@@ -9744,6 +9734,18 @@
       "description": "A Workspace-only /ws slot that gains a share mid-connection: an allowed event about the agent is withheld until agent_shared is read and delivered (cut to the Workspace fields) right after; an access change observed while the slot's roster refresh is in flight sets refresh_again and the dispatcher reads once more instead of swallowing it; a quiet refresh reads once."
     },
     {
+      "file": "unit/test_5127_one_success_rate.py",
+      "feature": "#5127",
+      "added": "2026-12-14",
+      "categories": [
+        "backend",
+        "database",
+        "api",
+        "unit"
+      ],
+      "description": "#5127: one definition of success rate. finished_success_rate is success / (success + failed) over finished runs and None when none has finished. Over the unit database (SQLite, PostgreSQL when configured), the issue's case (4 successful, 0 failed, 4 running, 2 skipped) reads 100% from the dashboard-tile reader, both agents-list readers (24h and 7d), the per-schedule headline, the schedules summary and the agent analytics, and the dashboard tile builder shows 100% in green; a running, queued, skipped, cancelled or retry-pending run never lowers the rate; a legacy error row is a failure; a window with only unfinished runs or none has no rate on every reader, the dashboard shows no success tile for it, and the execution-stats route lists an agent with schedules and no runs with null in both windows; the schedule analytics response model accepts null."
+    },
+    {
       "file": "unit/test_4442_wake_model.py",
       "feature": "#4442",
       "added": "2026-11-11",
@@ -10954,6 +10956,16 @@
         "security"
       ],
       "description": "abilityai/trinity-enterprise#1318: GuardrailsPanel.vue, mounted. The seat reach switch is shown only where people can be seated on agents; absent reads as on and a stored false as off; its help text says what on gives, what the agent still cannot do in that turn and that on means trusting the person with what the agent can reach. The toggle saves what is stored plus primary_reach and never an unsaved field edit; it is the only save that sends the key: the visitor switch and a save of the turn limits leave it out, whatever was stored when the form opened; a failed save puts the switch back and shows the detail."
+    },
+    {
+      "file": "unit/test_4674_operator_queue_sync_off_loop.py",
+      "feature": "#4674",
+      "added": "2026-12-14",
+      "categories": [
+        "backend",
+        "reliability"
+      ],
+      "description": "#4674: the operator-queue sync does its database and Docker work off the event loop. Drives the real _poll_cycle and _sync_agent and asserts the thread each db call and the Docker read ran on, that the loop keeps running other work during a slow cycle, that the sync never runs more calls at once than its own executor's cap, and that a failed state write is still contained."
     }
   ]
 }
