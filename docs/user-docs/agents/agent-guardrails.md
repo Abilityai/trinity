@@ -148,7 +148,17 @@ Under **Settings › Guardrails › Bounds › Manage rules**, the **Channel and
 - **On** (the default, so channel agents keep working as before): those conversations can use the shell, schedule standing work, and a Gemini, Codex or OpenCode agent answers them. The shell reaches everything the agent can, so turn this off if those visitors should not.
 - **Off**: they get answers without running commands. On a Gemini, Codex or OpenCode agent, a visitor's message is refused; a public-link visitor sees *This agent isn't taking conversations from public links right now. Please contact its owner.*
 
-The switch saves as soon as you change it and applies to the next message, with no restart. People you share the agent with never get the shell, whatever this switch says. If Trinity cannot read the agent's guardrail settings (for example, the stored settings are damaged), it treats the switch as **off** for that message and records a warning in the backend log (`visitor_shell_unreadable`).
+The switch saves as soon as you change it and applies to the next message, with no restart. People you share the agent with never get the shell, whatever this switch says, except the agent's primary person (below). If Trinity cannot read the agent's guardrail settings (for example, the stored settings are damaged), it treats the switch as **off** for that message and records a warning in the backend log (`visitor_shell_unreadable`).
+
+### The Agent's Primary Person
+
+On an instance where people are seated on agents, the person an admin seated as **primary** has the agent work in full for them: commands, its own playbooks and the tools you added, on every runtime, in their own chat, in the Workspace, in a run of a schedule they created, and when another agent calls this one during their turn. The agent must also be shared with them; a seat alone gives nothing. A seat on the built-in system agent gives nothing either, whatever the switch says.
+
+During their turn the agent still cannot use Trinity to change its settings, credentials, instructions, keys or sharing, cannot set up schedules, loops, reminders or events, and reads only that person's executions and chat history. With commands it can still read and edit the files in its own home, its instructions and `.env` included (see below). If the agent asks you to approve something for them, your approval runs as your own turn, as before.
+
+The **The agent works in full for its primary person** switch, below the visitor switch, turns this off for one agent (on by default). Off, the primary is treated like anyone else the agent is shared with, and the refusal says the owner turned it off. It saves on change and applies to the next message, with no restart. On a Gemini CLI or Codex agent a turn already running finishes first. Changing it takes a signed-in owner or admin: a key cannot change it, and a save that leaves it out keeps what is stored. If Trinity cannot read the agent's guardrail settings, it treats this switch as **off** for that message too (`seat_reach_unreadable` in the backend log). The switch appears only where people can be seated on agents.
+
+**On means you trust this person with what the agent can reach.** The shell reaches everything the agent can: its own files, which it can also edit (its instructions and playbooks, which later turns follow, and its `.env`), and the agent's own key. That key reaches this agent, the agents it may call or created, and what its permissions to change itself allow; it does not reach admin functions, and sharing and key management always take a person. A user's own Trinity key kept in the agent's `.env` would give them that user's access, so do not keep one there. Turn the switch off for an agent whose secrets this person should not see. Turning the switch off later, or removing the seat, takes nothing back: a key or a secret a turn already read stays read, so in that case replace the agent's secrets.
 
 ## Per-Agent Configuration
 
@@ -165,6 +175,7 @@ Owners can tighten guardrails for specific agents. Overrides are additive -- you
 | `extra_path_deny` | list (max 50) | Additional paths to protect |
 | `disallowed_tools` | list (max 50) | Claude Code tools to disable. Normally set through a [tool access profile](#tool-access) |
 | `visitor_shell` | bool | Whether channel and public-link visitors may run commands ([Visitors and the Shell](#visitors-and-the-shell)); default on |
+| `primary_reach` | bool | Whether the agent works in full for its primary person ([The Agent's Primary Person](#the-agents-primary-person)); default on. Changed only from a signed-in session; kept when a save leaves it out |
 
 A task that stops at its turn limit fails with HTTP `422` and the error code `max_turns` (on the `X-Trinity-Error-Code` response header), and the execution's error reads *Task exceeded turn limit*. This applies to whichever cap stopped the task: the `max_turns_task` guardrail, or a tighter per-task `max_turns` sent with `POST /api/agents/{name}/task`. Retrying the same task stops at the same limit. The error text names the cap that bound and its remedy: if the guardrail stopped it, raise `max_turns_task`; if the caller's per-task `max_turns` stopped it, send a larger per-task value (it may not exceed the guardrail). Either way, splitting the work into smaller tasks also helps.
 
@@ -176,7 +187,7 @@ A task that stops at its turn limit fails with HTTP `422` and the error code `ma
 4. Click **Save**
 5. **Restart the agent** — the save is listed as **Guardrail rules** in the bar at the top of Settings, with a **Restart now** button
 
-The rules editor exposes the turn limits and the visitor switch. Disallowed tools are set through [Tool access](#tool-access) above; the extra deny lists are API-only. A UI save preserves both, so it never wipes overrides set via the API. The execution timeout has its own control under **Settings › General › Execution** (see [Agent Configuration](agent-configuration.md#execution-timeout)).
+The rules editor exposes the turn limits, the visitor switch and, where people can be seated on agents, the primary person switch. Disallowed tools are set through [Tool access](#tool-access) above; the extra deny lists are API-only. A UI save preserves both, so it never wipes overrides set via the API. The execution timeout has its own control under **Settings › General › Execution** (see [Agent Configuration](agent-configuration.md#execution-timeout)).
 
 The same pane reads everything else that bounds the agent: [permissions to change itself](agent-configuration.md#permissions-to-change-itself), how many of its skills need approval (**Open Skills** to change them), the autonomy switch (read-only here; the chip in the header is the control), cross-model validation when the instance has the matching entitlement, and the [dispatch circuit breaker](agent-configuration.md#dispatch-circuit-breaker).
 

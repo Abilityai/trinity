@@ -377,6 +377,13 @@ def merge_guardrails_put(stored, cleaned: dict) -> dict:
     """
     stored = stored if isinstance(stored, dict) else {}
     cleaned = dict(cleaned or {})
+    # trinity-enterprise#1318: the seat-reach switch is kept when the body
+    # leaves it out. Absent means on, so a save of something else would
+    # otherwise turn a stored "off" back on. A stored value that is not a
+    # boolean is kept too: it reads as no reach, and only a save that names
+    # the key (a signed-in session) replaces it.
+    if "primary_reach" not in cleaned and "primary_reach" in stored:
+        cleaned["primary_reach"] = stored["primary_reach"]
     if _stored_tool_access(stored) is None:
         cleaned.pop("tool_access", None)
         return cleaned
