@@ -315,18 +315,33 @@ def _opens_agent(db, user_id: int, agent_name: str) -> bool:
         return False
 
 
+def _is_system_agent(db, agent_name: str) -> bool:
+    """Is this the built-in system agent? Its key is `system` scope: it passes
+    the admin gates and no turn fences it (`dependencies.restricted_agent_turn`
+    holds agent-scoped keys only), so a turn with the shell there reads an
+    admin-equivalent key. A seat on it gives nothing (trinity-enterprise#1318).
+    Fails closed: only an explicit False says it is an ordinary agent."""
+    try:
+        return db.is_system_agent(agent_name) is not False
+    except Exception:  # noqa: BLE001 - fail closed: an unreadable answer elevates nobody
+        return True
+
+
 def _seated_person(db, user_id: int, agent_name: str) -> bool:
-    """Seated on this agent, and able to open it. Cheapest first: a person
-    with no seat costs the provider's one answer."""
-    return _holds_seat(db, user_id, agent_name) and _opens_agent(db, user_id, agent_name)
+    """Seated on this agent, able to open it, and the agent is one a seat
+    counts on. Cheapest first: a person with no seat costs the provider's one
+    answer."""
+    return (_holds_seat(db, user_id, agent_name) and _opens_agent(db, user_id, agent_name)
+            and not _is_system_agent(db, agent_name))
 
 
 def _seat_gives_reach(db, user_id: int, agent_name: str) -> bool:
-    """The seat rule: the provider's yes, the owner's switch on, and a live
-    person who can open the agent. Never raises."""
+    """The seat rule: the provider's yes, the owner's switch on, a live person
+    who can open the agent, and never on the system agent. Never raises."""
     return (_holds_seat(db, user_id, agent_name)
             and seat_reach_setting(db, agent_name) is True
-            and _opens_agent(db, user_id, agent_name))
+            and _opens_agent(db, user_id, agent_name)
+            and not _is_system_agent(db, agent_name))
 
 
 def seat_reach_off(db, agent_name: str, person) -> bool:
@@ -667,11 +682,12 @@ class RunTierLookups:
     sharing.py`) over the memo: an admin, or the username `get_agent_owner`
     names. A parity test drives both over one table of users.
 
-    The seat rule (trinity-enterprise#1318) reads three more answers, each
+    The seat rule (trinity-enterprise#1318) reads four more answers, each
     asked of the database once per request and kept: the access rule, the
-    agent's guardrails and the seat provider's answer (`seat_answers`, which
-    `_holds_seat` fills). Without them a schedule read would rate a seated
-    creator below what the run itself gets."""
+    agent's guardrails, whether it is the system agent, and the seat
+    provider's answer (`seat_answers`, which `_holds_seat` fills). Without
+    them a schedule read would rate a seated creator differently from the run
+    itself."""
 
     def __init__(self, db):
         self._db = db
@@ -680,6 +696,7 @@ class RunTierLookups:
         self._owners: Dict[str, Optional[Dict]] = {}
         self._access: Dict[Tuple[str, str], bool] = {}
         self._guardrails: Dict[Tuple[str, bool], object] = {}
+        self._system: Dict[str, object] = {}
         self.seat_answers: Dict[Tuple[int, str], bool] = {}
 
     def _remember(self, user_id, user: Optional[Dict]) -> None:
@@ -735,6 +752,11 @@ class RunTierLookups:
         if key not in self._guardrails:
             self._guardrails[key] = self._db.get_guardrails_config(agent_name, strict=strict)
         return self._guardrails[key]
+
+    def is_system_agent(self, agent_name):
+        if agent_name not in self._system:
+            self._system[agent_name] = self._db.is_system_agent(agent_name)
+        return self._system[agent_name]
 
 
 # What a schedule read says about its runs (`ScheduleResponse.runs_as*`).

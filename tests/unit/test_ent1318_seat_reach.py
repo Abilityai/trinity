@@ -56,8 +56,9 @@ class _Db:
     """The database as far as the rating reads it, from one table of users,
     one ownership map and one set of shares. Every call is counted."""
 
-    def __init__(self, *, owners=None, shares=None, guardrails=None, suspended=()):
+    def __init__(self, *, owners=None, shares=None, guardrails=None, suspended=(), system=()):
         self.owners = owners if owners is not None else {A: OWNER, B: OWNER, C: OWNER}
+        self.system = set(system)
         self.shares = shares if shares is not None else {("mate", A), ("mate", B), ("mate", C)}
         self.guardrails = guardrails if guardrails is not None else {}
         self.suspended = set(suspended)
@@ -104,6 +105,10 @@ class _Db:
     def get_agent_owner(self, agent):
         oid = self.owners.get(agent)
         return None if oid is None else {"owner_id": oid, "owner_username": USERS[oid]["username"]}
+
+    def is_system_agent(self, agent):
+        self.calls["is_system_agent"] += 1
+        return agent in self.system
 
     def can_user_share_agent(self, username, agent):
         user = BY_NAME.get(username)
@@ -322,6 +327,63 @@ class TestSeatNeedsAccess:
 
 
 # ---- without the module, or with an unclear answer, nothing changes ---------------------
+
+class TestSystemAgent:
+    """The built-in system agent's key is `system` scope: it passes admin
+    gates and no turn fences it, so the shell there would hand over an
+    admin-equivalent key. A seat on it gives nothing."""
+
+    def test_a_seat_on_the_system_agent_gives_no_reach(self):
+        db = _Db(system={A})
+        _seat((MATE, A), (MATE, B))
+        tier, kind, person = tts.turn_actor(db, A, execution=_row(A))
+        assert (tier, kind, person) == SHARED
+        assert tts.shell_allowed(db, A, tier, kind) is False
+        assert tts.turn_actor(db, B, execution=_row(B)) == (tts.OWNER, tts.SEAT, MATE)
+
+    def test_the_owner_and_an_admin_keep_their_tier_there(self):
+        db = _Db(system={A})
+        _seat((MATE, A))
+        assert tts.turn_actor(db, A, execution=_row(A, uid=OWNER)) == (tts.OWNER, None, None)
+        assert tts.turn_actor(db, A, execution=_row(A, uid=ADMIN)) == (tts.OWNER, None, None)
+
+    def test_the_refusal_does_not_blame_the_switch(self):
+        """Turning the switch back on would change nothing there."""
+        db = _Db(system={A}, guardrails={A: {tts.SEAT_REACH_KEY: False}})
+        _seat((MATE, A))
+        db.executions["e1"] = _row(A)
+        assert tts.seat_reach_off(db, A, MATE) is False
+        assert "reason" not in tts.turn_tier_answer(db, A, "e1")
+
+    @pytest.mark.parametrize("answer", [None, "no", 0, RuntimeError("down")])
+    def test_an_answer_that_cannot_be_read_gives_no_reach(self, answer):
+        db = _Db()
+
+        def unreadable(agent):
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        db.is_system_agent = unreadable
+        _seat((MATE, A))
+        assert tts.turn_actor(db, A, execution=_row(A)) == SHARED
+
+    def test_a_person_with_no_seat_is_never_asked_about(self):
+        db = _Db()
+        _seat()
+        assert tts.turn_actor(db, A, execution=_row(A)) == SHARED
+        assert db.calls["is_system_agent"] == 0
+
+    def test_the_memoised_lookups_agree_and_ask_once_per_agent(self):
+        db = _Db(system={A})
+        _seat((MATE, A), (MATE, B))
+        lookups = tts.RunTierLookups(db)
+        for sid in ("s1", "s2"):
+            assert tts.schedule_run_tier(
+                lookups, A, SimpleNamespace(id=sid, agent_name=A, owner_id=MATE)).tier == tts.SHARE
+            assert tts.schedule_run_tier(
+                lookups, B, SimpleNamespace(id=sid, agent_name=B, owner_id=MATE)).kind == tts.SEAT
+        assert db.calls["is_system_agent"] == 2
+
 
 class TestUnchanged:
     @pytest.mark.parametrize("provider", [

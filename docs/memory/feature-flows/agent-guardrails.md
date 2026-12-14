@@ -309,7 +309,7 @@ MCP set_agent_run_limits / the assistant ── PUT /run-limits ── tool_acce
 
 ## Seat reach switch (`primary_reach`, trinity-enterprise#1318)
 
-A guardrails key that decides nothing in the container's config: it is read live, per turn, by `services/turn_tier_service.seat_reach_setting`, like `visitor_shell`. The rule it switches (a person seated on the agent by an optional module has the agent work in full for them, while the agent key's platform reach stays theirs) is in `architecture/security.md` §5g; this section is the setting's own path.
+A guardrails key that decides nothing in the container's config: it is read live, per turn, by `services/turn_tier_service.seat_reach_setting`, like `visitor_shell`. The rule it switches (a person seated on the agent by an optional module has the agent work in full for them, while the agent key's platform reach stays theirs) is in `architecture/security.md` §5g; this section is the setting's own path. The switch decides nothing on the built-in system agent, where a seat gives no reach (`turn_tier_service._is_system_agent`).
 
 | Step | Where | What |
 |------|-------|------|
