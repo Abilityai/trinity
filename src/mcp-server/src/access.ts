@@ -625,7 +625,7 @@ export const TOOL_ACCESS_POLICY: Readonly<Record<string, ToolAccessPolicy>> = {
   approve_workflow_station: { kind: "baselined", owner: PERSON_ONLY },
   reject_workflow_station: { kind: "baselined", owner: PERSON_ONLY },
   withdraw_workflow_station: { kind: "baselined", owner: PERSON_ONLY },
-  start_workflow_run: { kind: "baselined", owner: PERSON_ONLY },
+  start_workflow_run: { kind: "in-tool", how: "door by key scope (user or agent, allow-list) — a workflow id; the backend accepts an agent key only for a workflow a person named it a starter of, in the current agreed version, in its owner's own turn; one uniform 404 otherwise (trinity-enterprise#1655)" },
   pause_workflow: { kind: "baselined", owner: PERSON_ONLY },
   resume_workflow: { kind: "baselined", owner: PERSON_ONLY },
   cancel_workflow_run: { kind: "baselined", owner: PERSON_ONLY },

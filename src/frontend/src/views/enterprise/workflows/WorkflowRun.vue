@@ -25,6 +25,7 @@ import { useWorkflowsStore, follow } from '@/stores/workflows'
 import { viewState } from '@/utils/loadingState'
 import { KIND_VARIANT, runVariant, seatShort, shortName } from './workflowWords'
 import WorkflowPageState from './WorkflowPageState.vue'
+import { startedByAgent } from './workflowStarters'
 
 const route = useRoute()
 const store = useWorkflowsStore()
@@ -98,9 +99,11 @@ const STATE_VARIANT = {
 const meta = computed(() => {
   const h = header.value
   if (!run.value) return null
+  // A run an agent started reads "Started by <its label>", never its owner (ent#1655).
+  const agent = startedByAgent(h)
   return {
-    who: h.started_by_email || '',
-    whoText: h.started_by_email ? '' : String(h.started_by_text || '').replace(/^Started /, '').replace(/\.$/, ''),
+    who: agent ? '' : h.started_by_email || '',
+    whoText: agent || (h.started_by_email ? '' : String(h.started_by_text || '').replace(/^Started /, '').replace(/\.$/, '')),
     at: h.started_at_text || '',
     took: h.seconds_text || '',
     tookTitle: [h.machine_text, h.person_wait_text].filter(Boolean).join(' '),
@@ -140,7 +143,8 @@ const headerSentence = computed(() => {
   const h = header.value
   if (!run.value) return ''
   const parts = []
-  const by = h.started_by_email ? `${String(h.started_by_text || '').replace(/\.$/, '')} by ${h.started_by_email}` : h.started_by_text
+  const by = startedByAgent(h) ||
+    (h.started_by_email ? `${String(h.started_by_text || '').replace(/\.$/, '')} by ${h.started_by_email}` : h.started_by_text)
   const at = h.started_at_text || ''
   if (by) parts.push(`${String(by).replace(/\.$/, '')}${at ? ` at ${at}` : ''}.`)
   if (h.seconds_text) parts.push(`${run.value.state === 'running' ? 'Running for' : 'Took'} ${h.seconds_text}:`)

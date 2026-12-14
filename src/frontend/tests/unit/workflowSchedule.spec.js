@@ -14,7 +14,6 @@ import {
   scheduleSentence,
   nextRun,
   localTimeLine,
-  readSchedule,
   startValueSteps,
   startConflictText,
   START_OFF,
@@ -132,13 +131,6 @@ describe('the sentence and the next run', () => {
     expect(localTimeLine(C('day', { hour: 2 }), NOW, 'America/New_York')).toBe('That is 21:30 the day before in your time zone (America/New_York).')
     expect(localTimeLine(C('day'), NOW, 'UTC')).toBe('Your time zone is UTC too.')
     expect(localTimeLine(C('hour'), NOW, 'Europe/Berlin')).toBe('')
-  })
-  it('a read keeps the server\'s sentence unless it would show the cron and the choices can say it', () => {
-    expect(readSchedule('0 * * * *', "On the schedule '0 * * * *' (UTC), or by hand, or by an agent.")).toBe('Every hour on the hour, or by hand, or by an agent.')
-    expect(readSchedule('0 9 1 * *', "On the schedule '0 9 1 * *' (UTC), or by hand, or by an agent.")).toBe('On day 1 of every month at 09:00 UTC, or by hand, or by an agent.')
-    expect(readSchedule('0 9 * * 1-5', 'Weekdays at 09:00 UTC, or by hand, or by an agent.')).toBe('Weekdays at 09:00 UTC, or by hand, or by an agent.')
-    expect(readSchedule('*/5 * * * *', 'Server words.')).toBe('Server words.')
-    expect(readSchedule(null, 'Starts by hand or by an agent; no schedule.')).toBe('Starts by hand or by an agent; no schedule.')
   })
 })
 

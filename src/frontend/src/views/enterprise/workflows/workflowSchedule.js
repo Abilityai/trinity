@@ -189,17 +189,6 @@ export function localTimeLine(c, now = new Date(), tz = ownTimeZone()) {
   return `That is ${time} ${local > utc ? 'the next day' : 'the day before'} in your time zone (${tz}).`
 }
 
-/**
- * A read's schedule in words: the server's sentence, except where that
- * sentence would show the cron itself and the form's choices can say it.
- */
-export function readSchedule(cron, serverText = '') {
-  const text = serverText || ''
-  if (!cron || (text && !text.includes(cron))) return text
-  const c = cronToChoice(cron)
-  return c ? `${choiceWords(c)}, or by hand, or by an agent.` : text
-}
-
 /** Who a scheduled run starts as (the schedule itself; the saver is recorded). */
 export const SCHEDULED_AS = "A scheduled run starts in the schedule's own name, with no person at the keyboard; it is recorded as scheduled by you."
 

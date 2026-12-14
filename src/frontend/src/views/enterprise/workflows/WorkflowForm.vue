@@ -12,7 +12,8 @@
  * check read says the workflow would be accepted; every refusal that names a
  * step or field is shown beside it (in the form's words, else the server's
  * sentence without its "Station <key>:" lead), and only one that names neither
- * goes to the top. No key, id, slug or JSON is drawn.
+ * goes to the top. "Who can start a run" names agents beside the people who
+ * can open the workflow (sent as `starters`). No key, id, slug or JSON is drawn.
  */
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -23,6 +24,7 @@ import WorkflowFormStep from '@/components/workflows/WorkflowFormStep.vue'
 import WorkflowFormRail from '@/components/workflows/WorkflowFormRail.vue'
 import WorkflowStepPicker from '@/components/workflows/WorkflowStepPicker.vue'
 import WorkflowKindIcon from '@/components/workflows/WorkflowKindIcon.vue'
+import WorkflowFormStarters from '@/components/workflows/WorkflowFormStarters.vue'
 import { useWorkflowsStore } from '@/stores/workflows'
 import { viewState } from '@/utils/loadingState'
 import WorkflowPageState from './WorkflowPageState.vue'
@@ -43,6 +45,7 @@ import {
   toDefinition,
 } from './workflowForm'
 import { scheduleBlock, scheduleState, startConflictText } from './workflowSchedule'
+import { starterChoices, startersBlock } from './workflowStarters'
 
 const CHECK_DEBOUNCE_MS = 500
 
@@ -74,6 +77,10 @@ let prefilled = false
 // How a run starts: "By hand" until an edit's saved version says otherwise.
 const schedule = reactive(scheduleState(null))
 const baseSchedule = computed(() => (isEdit.value ? formRead.value?.definition?.schedule || null : null))
+// Who can start a run: the agents named, by name; an edit starts from the saved list.
+const starters = reactive([])
+const baseStarters = computed(() => (isEdit.value ? formRead.value?.definition?.starters || null : null))
+const starterOptions = computed(() => starterChoices(catalog.value, formRead.value?.starters || []))
 const now = ref(new Date())
 const clock = setInterval(() => (now.value = new Date()), 60_000)
 onUnmounted(() => clearInterval(clock))
@@ -100,7 +107,7 @@ watch(
     name.value = f.workflow?.name || f.definition?.name || ''
     if (f.editable !== false) steps.value = fromDefinition(f.definition, catalog.value)
     Object.assign(schedule, scheduleState(f.definition?.schedule || null))
-    if (schedule.custom) store.loadWorkflow(editSlug.value)
+    starters.splice(0, starters.length, ...(Array.isArray(f.definition?.starters) ? f.definition.starters : []))
     setLimits(f.limits)
     standing = JSON.parse(JSON.stringify(f.limits || {}))
     prefilled = true
@@ -128,12 +135,13 @@ const body = computed(() =>
     base: isEdit.value ? formRead.value?.definition || null : null,
     limits: isEdit.value ? null : limitsPlain.value,
     schedule: scheduleBlock(schedule, baseSchedule.value),
+    starters: startersBlock(starters, baseStarters.value),
   })
 )
-// A custom schedule's words are the server's own (the overview read), only for that very cron.
+// A custom schedule's words are the server's own (the form read carries them), only for that very cron.
 const customText = computed(() => {
-  const o = store.workflow.data
-  return schedule.custom && o?.schedule?.cron === schedule.custom ? o.schedule_text || '' : ''
+  const f = formRead.value
+  return schedule.custom && f?.definition?.schedule?.cron === schedule.custom ? f.schedule_text || '' : ''
 })
 // A scheduled run starts with nothing given: the steps that take a value from the start, named.
 const startConflict = computed(() => (schedule.mode === 'schedule' ? startConflictText(steps.value) : ''))
@@ -228,11 +236,11 @@ const refusals = computed(() => {
 // A code is never shown: a text that does not read as a sentence is the plain fallback.
 const awayText = (m) => refusalWords(m, { steps: steps.value, keys: assignKeys(steps.value) })
 const placed = computed(() => {
-  const out = { top: [], name: [], limits: [], steps: {} }
+  const out = { top: [], name: [], limits: [], starters: [], steps: {} }
   for (const r of refusals.value) {
     const at = placeOf(r, keyToUid.value)
     if (at === 'top') out.top.push(awayText(r.message))
-    else if (at === 'name' || at === 'limits') out[at].push(awayText(r.message))
+    else if (at === 'name' || at === 'limits' || at === 'starters') out[at].push(awayText(r.message))
     else {
       const i = steps.value.findIndex((s) => s.uid === at)
       const st = steps.value[i]
@@ -426,6 +434,12 @@ const crumb = computed(() => (isEdit.value ? name.value || formRead.value?.workf
                 :now="now"
                 :schedule-text="customText"
                 :schedule-conflict="startConflict"
+              />
+              <WorkflowFormStarters
+                class="mt-4"
+                :picked="starters"
+                :choices="starterOptions"
+                :refusal="placed.starters.map((m) => m.text).join(' ')"
               />
               <div v-if="outcomes.length" class="mt-4 space-y-2">
                 <BaseCard v-for="o in outcomes" :key="o.what" :data-testid="`wf-form-outcome-${o.what}`">
