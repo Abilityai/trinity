@@ -826,8 +826,9 @@ describe("ent#719 human-only tools are listed exactly to the keys their backend 
     // also open to an agent a person named, so its row is in-tool, trinity-enterprise#1655),
     // and retrying a stopped step (trinity-enterprise#1552), and approving or
     // rejecting a step and setting a workflow's limits (trinity-enterprise#1553).
-    // Plus the three person-only reads behind the workflow form (trinity-enterprise#1655).
-    assert.equal(rows, 32, "the rows naming a human-only rule are not the thirty-two this guard expects");
+    // Plus the three person-only reads behind the workflow form (trinity-enterprise#1655),
+    // and archiving and restoring a workflow (trinity-enterprise#1655).
+    assert.equal(rows, 34, "the rows naming a human-only rule are not the thirty-four this guard expects");
   });
 
   it("each description says who may call it and fits the 2,048-character cap, hidden tools included", async () => {
