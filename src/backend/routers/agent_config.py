@@ -21,6 +21,7 @@ from dependencies import (
     AuthorizedAgentByName,
     assert_agent_access,
     assert_agent_owner,
+    require_interactive,
     require_person,
 )
 from services import settings_service
@@ -806,6 +807,14 @@ def _validate_guardrails_payload(body: dict) -> dict:
             raise HTTPException(status_code=400, detail="visitor_shell must be true or false")
         cleaned["visitor_shell"] = body["visitor_shell"]
 
+    # trinity-enterprise#1318: does the agent work in full (commands, its own
+    # tools, a Gemini/Codex turn) for a person seated on it? Read live per turn
+    # by turn_tier_service; absent = on.
+    if "primary_reach" in body:
+        if not isinstance(body["primary_reach"], bool):
+            raise HTTPException(status_code=400, detail="primary_reach must be true or false")
+        cleaned["primary_reach"] = body["primary_reach"]
+
     return cleaned
 
 
@@ -837,6 +846,22 @@ async def get_agent_guardrails(
     }
 
 
+def _require_session_to_change_seat_reach(stored, cleaned: dict, current_user: User) -> None:
+    """Changing `primary_reach` takes a signed-in session (trinity-enterprise#1318):
+    never a key, a person's own user key included, which can sit in an agent's
+    environment where a turn with the shell reads it. A save that leaves the
+    key out, or echoes what is stored, changes nothing and is not asked.
+
+    `stored` is the row this save replaces, handed over by
+    `apply_guardrails_put`, whose write is a compare-and-set on that row: there
+    is no second read for a key to slip a save past."""
+    if "primary_reach" not in cleaned:
+        return
+    stored = stored if isinstance(stored, dict) else {}
+    if cleaned["primary_reach"] is not stored.get("primary_reach", True):
+        require_interactive(current_user)
+
+
 @router.put("/{agent_name}/guardrails")
 async def set_agent_guardrails(
     agent_name: str,
@@ -845,7 +870,9 @@ async def set_agent_guardrails(
 ):
     """Set per-agent guardrails overrides. Owner-only. Requires container
     recreation to take effect (the runtime config file is written during
-    startup). An empty object clears all overrides."""
+    startup). An empty object clears the overrides, except a stored
+    `primary_reach`: a body that leaves it out keeps it
+    (trinity-enterprise#1318)."""
     assert_agent_owner(current_user, agent_name, detail="Only agent owners can change guardrails settings")
 
     container = get_agent_container(agent_name)
@@ -856,7 +883,9 @@ async def set_agent_guardrails(
     # trinity-enterprise#341: the stored tool-access profile is kept (never
     # taken from the body), and once one is stored the tool list belongs to it.
     from services.agent_service.tool_access import apply_guardrails_put
-    stored = apply_guardrails_put(agent_name, cleaned)
+    stored = apply_guardrails_put(
+        agent_name, cleaned,
+        before_write=lambda row: _require_session_to_change_seat_reach(row, cleaned, current_user))
 
     return {
         "message": "Guardrails updated (restart agent to apply)",

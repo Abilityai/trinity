@@ -300,14 +300,19 @@ def _matched_account(
     multi-participant shape ``_assistant_sender_email`` also refuses). The
     adapter must vouch that the address names the sender
     (``email_identifies_sender``), and the address must match an account with
-    access to the agent (``turn_tier_service.door_match``). A lookup that fails
-    raises: the caller refuses the turn.
+    access to the agent (``turn_tier_service.door_match``). Every channel goes
+    through the chat-link age rule: the link's ``verified_at`` the adapter put
+    on the message, and a message without one is never matched. A lookup that
+    fails raises: the caller refuses the turn.
     """
     if not verified_email or is_group or message.metadata.get("is_dm") is False:
         return None
     if adapter.email_identifies_sender(message, verified_email) is not True:
         return None
-    return turn_tier_service.door_match(db, agent_name, verified_email)
+    return turn_tier_service.door_match(
+        db, agent_name, verified_email,
+        link_verified_at=message.metadata.get(ChannelAdapter.CHAT_LINK_VERIFIED_AT_KEY),
+    )
 
 
 def _agent_avatar_url(agent_name: str) -> Optional[str]:

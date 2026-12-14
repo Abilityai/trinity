@@ -1,14 +1,16 @@
 """abilityai/trinity-enterprise#1625 — a verified email on a channel, a public
 link or a keyless MCP connection is rated as the matching account.
 
-A Slack, Telegram or WhatsApp sender, a public-link visitor and a keyless MCP
-caller carry no `source_user_id`, so `turn_tier_service.turn_actor` rated every
+A Telegram or WhatsApp sender, a public-link visitor and a keyless MCP caller
+carry no `source_user_id`, so `turn_tier_service.turn_actor` rated every
 one of them a visitor, whatever address the door had verified. Each door now
 decides the match at dispatch, right after its own access gate, and records the
 matched account on the row (`schedule_executions.source_matched_user_id`); the
 row is then rated as that account by the normal rules: the owner and an admin
 are `owner`, a shared person is a shared `person`. Anything unverified,
-multi-party or unmatched stays a visitor.
+multi-party or unmatched stays a visitor, and so does every Slack sender: a
+Slack profile address is the Slack workspace's word, not a code the platform
+sent.
 
 Every test drives the real door: the channel router's `_handle_message_inner`
 with the real Slack, Telegram and WhatsApp adapters' identity code, the public
@@ -283,70 +285,19 @@ def _slack_dm(team=TEAM):
     return _message("U0FAKE1", channel_id="D0FAKE1", metadata={"team_id": team, "is_dm": True})
 
 
-def _slack_thread():
-    return _message("U0FAKE1", channel_id="C0FAKE1", thread_id="1700000000.000100",
-                    metadata={"team_id": TEAM, "is_dm": False})
-
-
-@pytest.mark.parametrize("who,expected", [
-    (OWNER, lambda w: OWNER_TIER),
-    (ADMIN, lambda w: OWNER_TIER),
-    (MATE, lambda w: ("share", "person", w.ids[MATE])),
-    (STRANGER, lambda w: VISITOR),
-    ("pending", lambda w: VISITOR),
-])
-def test_slack_dm_from_a_confirmed_full_member_is_rated_as_the_account(world, channel, monkeypatch, who, expected):
+@pytest.mark.parametrize("who", [OWNER, ADMIN, MATE])
+def test_slack_dm_from_a_confirmed_full_member_stays_a_visitor(world, channel, monkeypatch, who):
+    """Slack is parked: the address `users.info` reports for a confirmed full
+    member of the connected workspace still lets the sender in, but it is the
+    workspace's word, not a code the platform sent, so the turn is never rated
+    as the account it names, not even the owner's or an admin's."""
     adapter = _slack(monkeypatch, _slack_user(EMAIL[who]))
     eid = _turn(channel, adapter, _slack_dm())
-    assert _rated(world, eid) == expected(world)
-
-
-@pytest.mark.parametrize("over", [
-    {"is_email_confirmed": False},
-    {"is_email_confirmed": None},
-    {"team_id": "T0OTHER"},          # another workspace (Slack Connect, another Grid workspace)
-    {"is_restricted": True},          # multi-channel guest
-    {"is_ultra_restricted": True},    # single-channel guest
-    {"is_stranger": True},
-    {"is_bot": True},
-    {"deleted": True},
-    {"is_invited_user": True},
-    {"is_external": True},
-], ids=lambda o: next(iter(o)) + "=" + str(next(iter(o.values()))))
-def test_slack_owner_address_without_every_identity_fact_stays_a_visitor(world, channel, monkeypatch, over):
-    adapter = _slack(monkeypatch, _slack_user(OWNER_EMAIL, **over))
-    eid = _turn(channel, adapter, _slack_dm())
+    # The real identity path resolved the address (so the visitor below is the
+    # park, not a profile that failed to read).
+    assert channel.calls[-1]["source_channel_client"] == EMAIL[who].lower()
     assert _rated(world, eid) == VISITOR
     assert not _matched(eid)
-
-
-@pytest.mark.parametrize("missing", ["is_email_confirmed", "team_id", "is_restricted",
-                                     "is_ultra_restricted", "is_bot", "deleted"])
-def test_slack_a_fact_slack_did_not_return_is_not_verified(world, channel, monkeypatch, missing):
-    user = _slack_user(OWNER_EMAIL)
-    user.pop(missing)
-    adapter = _slack(monkeypatch, user)
-    eid = _turn(channel, adapter, _slack_dm())
-    assert _rated(world, eid) == VISITOR
-
-
-def test_slack_channel_thread_never_matches_even_the_owner(world, channel, monkeypatch):
-    adapter = _slack(monkeypatch, _slack_user(OWNER_EMAIL))
-    eid = _turn(channel, adapter, _slack_thread())
-    assert _rated(world, eid) == VISITOR
-    assert not _matched(eid)
-
-
-def test_slack_event_from_another_team_than_the_users_home_never_matches(world, channel, monkeypatch):
-    adapter = _slack(monkeypatch, _slack_user(OWNER_EMAIL))
-    eid = _turn(channel, adapter, _slack_dm(team="T0OTHER"))
-    assert _rated(world, eid) == VISITOR
-
-
-def test_slack_an_unreadable_profile_is_a_visitor(world, channel, monkeypatch):
-    adapter = _slack(monkeypatch, None, ok=False)
-    eid = _turn(channel, adapter, _slack_dm())
-    assert _rated(world, eid) == VISITOR
 
 
 # -- Telegram ----------------------------------------------------------------
@@ -1057,6 +1008,201 @@ def test_turn_tier_answer_a_matched_share_has_no_shell_and_the_owner_has_it(worl
 
 
 # ---------------------------------------------------------------------------
+# a chat link matches only while its /login is under 30 days old
+# ---------------------------------------------------------------------------
+
+_LINK = {"telegram": ("telegram_chat_links", "telegram_user_id", TG),
+         "whatsapp": ("whatsapp_chat_links", "wa_user_phone", WA)}
+_PEOPLE = [
+    (OWNER, lambda w: OWNER_TIER),
+    (ADMIN, lambda w: OWNER_TIER),
+    (MATE, lambda w: ("share", "person", w.ids[MATE])),
+]
+
+
+def _ago(days, *, shape="z", seconds=0):
+    """A time `days` (+ `seconds`) before now, written the way a row may hold it."""
+    from datetime import datetime, timedelta, timezone
+    t = datetime.now(timezone.utc) - timedelta(days=days, seconds=seconds)
+    if shape == "z":
+        return t.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    if shape == "offset":
+        return t.isoformat()                          # ...+00:00
+    if shape == "naive":
+        return t.replace(tzinfo=None).isoformat()     # no zone: read as UTC
+    raise ValueError(shape)
+
+
+def _backdate_account(who, days=400):
+    """The account signed up long before it linked a chat."""
+    _hrun("UPDATE users SET created_at=:c WHERE username=:u", c=_ago(days), u=who)
+
+
+def _set_link_verified_at(world, door, who, value):
+    """Rewrite the chat link's `verified_at`; the account is made older than
+    any link here (a test that needs it younger sets it afterwards)."""
+    table, column, ids = _LINK[door]
+    binding = world.tg if door == "telegram" else world.wa
+    _hrun(f"UPDATE {table} SET verified_at=:v WHERE binding_id=:b AND {column}=:u",
+          v=value, b=binding, u=ids[who])
+    _backdate_account(who)
+
+
+def _chat_turn(channel, door, who):
+    if door == "telegram":
+        return _turn(channel, _telegram(), _tg_dm(TG[who]))
+    return _turn(channel, _whatsapp(), _message(WA[who], channel_id=WA[who],
+                                                 metadata={"agent_name": AGENT}))
+
+
+@pytest.mark.parametrize("door", ["telegram", "whatsapp"])
+@pytest.mark.parametrize("who,expected", _PEOPLE)
+def test_chat_link_verified_29_days_ago_still_matches(world, channel, door, who, expected):
+    _set_link_verified_at(world, door, who, _ago(29))
+    eid = _chat_turn(channel, door, who)
+    assert _rated(world, eid) == expected(world)
+    assert _matched(eid) == world.ids[who]
+
+
+@pytest.mark.parametrize("door", ["telegram", "whatsapp"])
+@pytest.mark.parametrize("who,expected", _PEOPLE)
+def test_chat_link_verified_31_days_ago_is_a_visitor(world, channel, door, who, expected):
+    _set_link_verified_at(world, door, who, _ago(31))
+    eid = _chat_turn(channel, door, who)
+    assert _rated(world, eid) == VISITOR
+    assert not _matched(eid)
+
+
+@pytest.mark.parametrize("door", ["telegram", "whatsapp"])
+@pytest.mark.parametrize("who,expected", _PEOPLE)
+def test_chat_link_with_no_verified_at_is_a_visitor(world, channel, door, who, expected):
+    _set_link_verified_at(world, door, who, None)
+    eid = _chat_turn(channel, door, who)
+    assert _rated(world, eid) == VISITOR
+    assert not _matched(eid)
+
+
+@pytest.mark.parametrize("door", ["telegram", "whatsapp"])
+@pytest.mark.parametrize("who,expected", _PEOPLE)
+def test_chat_link_never_matches_an_account_created_after_it(world, channel, door, who, expected):
+    """The link was proven before the account existed: whoever created the
+    account later is not who redeemed the code."""
+    _set_link_verified_at(world, door, who, _ago(2))
+    _hrun("UPDATE users SET created_at=:c WHERE username=:u", c=_ago(1), u=who)
+    eid = _chat_turn(channel, door, who)
+    assert _rated(world, eid) == VISITOR
+    assert not _matched(eid)
+
+
+@pytest.mark.parametrize("door", ["telegram", "whatsapp"])
+@pytest.mark.parametrize("who,expected", _PEOPLE)
+def test_chat_link_a_fresh_login_renews_an_old_link(world, channel, limits, door, who, expected):
+    """An old link is a visitor until the sender redeems a new code through the
+    real `/login <code>` handler, which rewrites `verified_at`."""
+    import adapters.telegram_adapter as ta
+    import adapters.whatsapp_adapter as wa
+    from adapters.base import NormalizedMessage
+
+    _set_link_verified_at(world, door, who, _ago(45))
+    assert _rated(world, _chat_turn(channel, door, who)) == VISITOR
+
+    mod, binding, sender = ((ta, world.tg, TG[who]) if door == "telegram"
+                            else (wa, world.wa, WA[who]))
+    mod._set_pending_login(binding, sender, EMAIL[who])
+    code = world.db.create_login_code(EMAIL[who])["code"]
+    adapter = mod.TelegramAdapter() if door == "telegram" else mod.WhatsAppAdapter()
+    text = f"/login {code}"
+    message = NormalizedMessage(sender_id=sender, text=text, channel_id=sender, thread_id=None,
+                                timestamp="1", metadata={"agent_name": AGENT, "chat_type": "private"})
+    assert "Verified" in asyncio.run(adapter._handle_login_command(message, text))
+
+    eid = _chat_turn(channel, door, who)
+    assert _rated(world, eid) == expected(world)
+    assert _matched(eid) == world.ids[who]
+
+
+@pytest.mark.parametrize("door", ["telegram", "whatsapp"])
+@pytest.mark.parametrize("value", ["not-a-time", "", "2026-13-45T99:99:99Z"])
+def test_chat_link_an_unreadable_verified_at_is_a_visitor_not_a_refusal(world, channel, door, value):
+    eid = _chat_turn(channel, door, OWNER)          # dispatched: not refused
+    assert _rated(world, eid) == OWNER_TIER
+    _set_link_verified_at(world, door, OWNER, value)
+    eid = _chat_turn(channel, door, OWNER)
+    assert _rated(world, eid) == VISITOR
+    assert not _matched(eid)
+
+
+@pytest.mark.parametrize("door", ["telegram", "whatsapp"])
+def test_chat_link_an_unreadable_account_created_at_is_a_visitor(world, channel, door):
+    _hrun("UPDATE users SET created_at=:c WHERE username=:u", c="not-a-time", u=OWNER)
+    eid = _chat_turn(channel, door, OWNER)
+    assert _rated(world, eid) == VISITOR
+    assert not _matched(eid)
+
+
+@pytest.mark.parametrize("door", ["telegram", "whatsapp"])
+def test_chat_link_age_must_be_strictly_under_30_days(world, channel, door):
+    """Exactly 30 days old (written before the turn, so older still when the
+    turn is matched) is a visitor; a minute short of it still matches."""
+    _set_link_verified_at(world, door, OWNER, _ago(30))
+    assert _rated(world, _chat_turn(channel, door, OWNER)) == VISITOR
+    _set_link_verified_at(world, door, OWNER, _ago(30, seconds=-60))
+    assert _rated(world, _chat_turn(channel, door, OWNER)) == OWNER_TIER
+
+
+@pytest.mark.parametrize("door", ["telegram", "whatsapp"])
+@pytest.mark.parametrize("shape", ["naive", "offset", "z"])
+def test_chat_link_verified_at_is_compared_as_a_time_whatever_its_shape(world, channel, door, shape):
+    """A naive value is read as UTC and a `+00:00` value as itself, never
+    compared as text."""
+    _set_link_verified_at(world, door, ADMIN, _ago(29, shape=shape))
+    assert _rated(world, _chat_turn(channel, door, ADMIN)) == OWNER_TIER
+    _set_link_verified_at(world, door, ADMIN, _ago(31, shape=shape))
+    assert _rated(world, _chat_turn(channel, door, ADMIN)) == VISITOR
+
+
+@pytest.mark.parametrize("door", ["telegram", "whatsapp"])
+def test_chat_link_the_account_created_time_is_compared_as_a_time(world, channel, door):
+    """An account created the same instant the link was verified, written in
+    another shape, is not "after" it."""
+    from datetime import datetime, timedelta, timezone
+    t = datetime.now(timezone.utc) - timedelta(days=3)
+    _set_link_verified_at(world, door, MATE, t.strftime("%Y-%m-%dT%H:%M:%S.%fZ"))
+    _hrun("UPDATE users SET created_at=:c WHERE username=:u",
+          c=t.replace(tzinfo=None).isoformat(), u=MATE)
+    assert _rated(world, _chat_turn(channel, door, MATE)) == ("share", "person", world.ids[MATE])
+
+
+def _expire_the_owners_chat_links(world):
+    """The owner's own chat links long expired, and the account years old."""
+    for door in ("telegram", "whatsapp"):
+        _set_link_verified_at(world, door, OWNER, _ago(400))
+    _hrun("UPDATE users SET created_at=:c WHERE username=:u", c=_ago(900), u=OWNER)
+
+
+def test_public_link_match_carries_no_chat_link_age(world, public):
+    """A public link's proof is its session, not a chat link: still matched."""
+    _expire_the_owners_chat_links(world)
+    assert _rated(world, _public_turn(public, OWNER_EMAIL)) == OWNER_TIER
+
+
+def test_keyless_mcp_match_carries_no_chat_link_age(world, mcp):
+    """A keyless caller's proof is its connection, not a chat link: still matched."""
+    _expire_the_owners_chat_links(world)
+    r = _mcp_chat(mcp, OWNER_EMAIL)
+    assert r.status_code == 200, r.text
+    assert _rated(world, r.json()["execution_id"]) == OWNER_TIER
+
+
+def test_door_match_on_the_chat_link_path_a_missing_verified_at_is_no_match(world):
+    T = _tts()
+    _backdate_account(OWNER)
+    assert T.door_match(world.db, AGENT, OWNER_EMAIL) == world.ids[OWNER]
+    assert T.door_match(world.db, AGENT, OWNER_EMAIL, link_verified_at=None) is None
+    assert T.door_match(world.db, AGENT, OWNER_EMAIL, link_verified_at=_ago(1)) == world.ids[OWNER]
+
+
+# ---------------------------------------------------------------------------
 # the dispatch-time match itself
 # ---------------------------------------------------------------------------
 
@@ -1111,6 +1257,42 @@ def test_execute_task_records_the_match_and_hands_it_to_the_gate(world, monkeypa
         **{"source_matched_user_id": world.ids[MATE]}))
     assert seen.get("source_matched_user_id") == world.ids[MATE]
     assert _rated(world, result.execution_id) == ("share", "person", world.ids[MATE])
+
+
+def test_the_gate_reads_the_match_off_a_row_created_in_advance(world, monkeypatch):
+    """A producer that creates its row first and calls `execute_task` without
+    the match (the column is on the row): the skill gate fills it from the row
+    (`_ROW_ATTRIBUTION`), so the request it holds replays as the account."""
+    import services.task_execution_service as tes
+    from db.write_params import TaskExecutionFields
+    from services import skill_gate_service as sg
+    from services.task_execution_service import TaskExecutionService
+
+    row = world.db.create_task_execution(
+        agent_name=AGENT, message="hello", triggered_by="public",
+        fields=TaskExecutionFields(source_user_email=MATE_EMAIL,
+                                   **{"source_matched_user_id": world.ids[MATE]}))
+    held = {}
+
+    class _Held(Exception):
+        pass
+
+    async def _enforce(agent_name, **kwargs):
+        held.update(kwargs["dispatch"])
+        raise _Held()
+
+    monkeypatch.setattr(sg, "read_gates", lambda agent_name: {"pay-invoice": {"approver": OWNER}})
+    monkeypatch.setattr(sg, "enforce", _enforce)
+    monkeypatch.setattr(tes, "build_pull_queue_payload", lambda **kw: None)
+    monkeypatch.setattr(tes, "dispatch_breaker_active", lambda name: False)
+    monkeypatch.setattr(tes, "get_capacity_manager", lambda: SimpleNamespace())
+    # execute_task turns the stand-in's exception into a failed result; what
+    # matters is what the gate was handed.
+    asyncio.run(TaskExecutionService().execute_task(
+        agent_name=AGENT, message="hello", triggered_by="public", model="fake-model",
+        timeout_seconds=60, execution_id=row.id))
+    assert held, "the skill gate was not reached"
+    assert held.get("source_matched_user_id") == world.ids[MATE]
 
 
 @pytest.mark.parametrize("who,shell", [(MATE, False), (OWNER, True)])
@@ -1178,8 +1360,9 @@ _ALLOWED = {
     ("services/public_chat_service.py", "run_public_chat"),
     ("services/public_chat_service.py", "_execute_public_chat_background"),
     ("services/mcp_auth_service.py", "dispatch_chat"),
-    # the pass-through and the gated replay
+    # the pass-through, the gate's read of a row created in advance, and the gated replay
     ("services/task_execution_service.py", "execute_task"),
+    ("services/task_execution_service.py", "<module>"),
     ("services/skill_gate_service.py", "<module>"),
     ("services/skill_gate_service.py", "_dispatch_approved"),
     ("services/skill_gate_service.py", "_replay_actor"),

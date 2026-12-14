@@ -381,8 +381,9 @@ def test_reading_disabling_and_cancelling_stay_open_to_a_visitor_turn(client, wo
 # ---------------------------------------------------------------------------
 # 2b. With a door that matched an account (abilityai/trinity-enterprise#1625)
 # ---------------------------------------------------------------------------
-# A channel DM, a public link or a keyless MCP turn whose verified address
-# matched an account with access is rated as that account, not as a visitor.
+# A Telegram or WhatsApp DM, a public link or a keyless MCP turn whose verified
+# address matched an account with access is rated as that account, not as a
+# visitor. A Slack sender is never matched, so the unmatched row below is one.
 # These four pin how that rule and this change's standing-work rule meet.
 
 def _door_run(agent, trigger, matched_user_id=None):
@@ -402,7 +403,7 @@ def _turn_tier_answer(world, execution_id):
 _SCHEDULE = {"cron_expression": "0 9 * * 1", "message": "Weekly brief", "timezone": "UTC"}
 
 
-@pytest.mark.parametrize("trigger", ["slack", "telegram", "whatsapp", "public", "mcp"])
+@pytest.mark.parametrize("trigger", ["telegram", "whatsapp", "public", "mcp"])
 def test_a_door_matched_owner_turn_sets_up_standing_work_and_has_the_shell_with_the_switch_off(
         client, world, trigger):
     """The owner reached through a door that matched them is the owner, so
@@ -422,7 +423,7 @@ def test_a_door_matched_shared_persons_turn_has_no_shell_and_no_standing_work_wh
     """A shared person matched on a door is a shared person, not a visitor: the
     switch, which may give a visitor the shell, never gives it to them."""
     assert db.set_guardrails_config(world.agent, {"visitor_shell": switch})
-    turn = _door_run(world.agent, "slack", world.mate.id)
+    turn = _door_run(world.agent, "telegram", world.mate.id)
     answer = _turn_tier_answer(world, turn)
     assert (answer["tier"], answer["kind"], answer["shell"]) == ("share", "person", False)
     detail = _refusal(_send(client, world, "POST", f"/api/agents/{world.agent}/schedules", turn=turn,

@@ -4143,6 +4143,9 @@ class DatabaseManager:
     def get_whatsapp_verified_email(self, binding_id, wa_user_phone):
         return self._whatsapp_channel_ops.get_verified_email(binding_id, wa_user_phone)
 
+    def get_whatsapp_verified_link(self, binding_id, wa_user_phone):
+        return self._whatsapp_channel_ops.get_verified_link(binding_id, wa_user_phone)
+
     def set_whatsapp_verified_email(self, binding_id, wa_user_phone, email):
         return self._whatsapp_channel_ops.set_verified_email(binding_id, wa_user_phone, email)
 

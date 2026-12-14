@@ -93,6 +93,21 @@ SHELL_VISITOR_OFF = (
     "This conversation comes from a channel or a public link, and the agent's owner "
     "has turned off running commands for those. Answer without the shell."
 )
+# trinity-enterprise#1318: a person seated on the agent, held back by the
+# owner's switch. The platform says so with `reason` on a share answer; the
+# words name no seat kind, so widening who is seated changes nothing here.
+SEAT_REACH_OFF = "seat_reach_off"
+SHELL_SEAT_REACH_OFF = (
+    "This turn is for a person seated on this agent, and the agent's owner has turned off "
+    "the agent working in full for them here, so running commands is owner-only. Answer "
+    "without the shell; the owner can turn it back on in the agent's Guardrails settings."
+)
+MCP_SEAT_REACH_OFF = (
+    "This turn is for a person seated on this agent, and the agent's owner has turned off "
+    "the agent working in full for them here, which includes the MCP servers the owner "
+    "added. Answer without them; the owner can turn it back on in the agent's Guardrails "
+    "settings."
+)
 MCP_OWNER_ONLY = (
     "This turn is for a person the agent is shared with, and the MCP servers the agent's "
     "owner added are owner-only (they can reach files and commands the agent's own tools "
@@ -312,7 +327,8 @@ def deny_for_schedule(detail: dict, surface: str, **fields) -> None:
 
 def ask_turn(container_env: dict, agent: str, run: str):
     """(tier, shell, kind, schedule) for this turn; shell is False unless the
-    platform says True; kind is `person` or `visitor` for a share turn, else
+    platform says True; kind is `person` or `visitor` for a share turn, or
+    `seat_reach_off` for a seated person the owner's switch holds back, else
     None; schedule is `schedule_detail` for a share turn, else None."""
     import http.client
     from urllib.parse import quote, urlsplit
@@ -341,6 +357,9 @@ def ask_turn(container_env: dict, agent: str, run: str):
             if tier not in ("owner", "share"):
                 return "unreachable", False, None, None
             kind = answer.get("kind") if answer.get("kind") in ("person", "visitor") else None
+            # Only on a share answer: the reason chooses words, it never widens.
+            if tier == "share" and answer.get("reason") == SEAT_REACH_OFF:
+                kind = SEAT_REACH_OFF
             schedule = schedule_detail(answer) if tier == "share" else None
             return tier, answer.get("shell") is True, kind, schedule
         except (ConnectionRefusedError, ConnectionResetError, BrokenPipeError):
@@ -380,9 +399,15 @@ def guard_shell(tool: str, *, verb: str = "exec") -> None:
         deny_for_schedule(schedule, "mcp" if verb == "mcp" else "shell",
                           tool=tool, verb=verb, tier=tier, turn_kind=kind)
     if verb == "mcp":
-        reason, code = (MCP_VISITOR_OFF, "mcp_visitor_off") if kind == "visitor" else (MCP_OWNER_ONLY, "mcp_owner_only")
+        reason, code = {
+            "visitor": (MCP_VISITOR_OFF, "mcp_visitor_off"),
+            SEAT_REACH_OFF: (MCP_SEAT_REACH_OFF, "mcp_seat_reach_off"),
+        }.get(kind, (MCP_OWNER_ONLY, "mcp_owner_only"))
     else:
-        reason, code = (SHELL_VISITOR_OFF, "shell_visitor_off") if kind == "visitor" else (SHELL_OWNER_ONLY, "shell_owner_only")
+        reason, code = {
+            "visitor": (SHELL_VISITOR_OFF, "shell_visitor_off"),
+            SEAT_REACH_OFF: (SHELL_SEAT_REACH_OFF, "shell_seat_reach_off"),
+        }.get(kind, (SHELL_OWNER_ONLY, "shell_owner_only"))
     # `kind` is the spool record's own field (trinity-enterprise#165): the turn's
     # kind is `turn_kind`.
     deny(reason, tool=tool, verb=verb, tier=tier, turn_kind=kind, code=code)

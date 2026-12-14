@@ -403,14 +403,22 @@ class TelegramAdapter(ChannelAdapter):
     async def resolve_verified_email(
         self, message: NormalizedMessage
     ) -> Optional[str]:
-        """Look up the verified email bound to this Telegram user, if any."""
+        """Look up the verified email bound to this Telegram user, if any.
+
+        abilityai/trinity-enterprise#1625: the link's `verified_at`, read in the
+        same row, goes on the message for `door_match`'s age rule."""
+        message.metadata.pop(self.CHAT_LINK_VERIFIED_AT_KEY, None)
         agent_name = message.metadata.get("agent_name")
         if not agent_name:
             return None
         binding = db.get_telegram_binding(agent_name)
         if not binding:
             return None
-        return db.get_telegram_verified_email(binding["id"], message.sender_id)
+        link = db.get_telegram_chat_link(binding["id"], message.sender_id)
+        if not link or not link.get("verified_email"):
+            return None
+        message.metadata[self.CHAT_LINK_VERIFIED_AT_KEY] = link.get("verified_at")
+        return link["verified_email"]
 
     def email_identifies_sender(self, message: NormalizedMessage, email: Optional[str]) -> bool:
         """abilityai/trinity-enterprise#1625: the chat link's address is written only by

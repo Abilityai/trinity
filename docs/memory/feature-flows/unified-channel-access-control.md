@@ -607,10 +607,10 @@ The gate above decides whether a sender gets in. Right after it, `_run_agent_tas
 
 | Channel | `email_identifies_sender` | Verified by |
 |---|---|---|
-| Telegram, WhatsApp | `True` for the chat link's address | `/login <code>`, the platform sign-in code; the link is written nowhere else |
-| Slack | only `is_dm is True` and the address `resolve_verified_email` recorded on this message after `_identifies_member(users.info user, event team_id)` | the Slack workspace's word: same `team_id`, `is_email_confirmed` true, `deleted`/`is_bot`/`is_restricted`/`is_ultra_restricted` present and false, `is_stranger`/`is_invited_user`/`is_external` absent or false |
+| Telegram, WhatsApp | `True` for the chat link's address | `/login <code>`, the platform sign-in code; the link is written nowhere else. Matched only while the link's `verified_at` (put on the message by `resolve_verified_email` under `ChannelAdapter.CHAT_LINK_VERIFIED_AT_KEY`, handed to `door_match` as `link_verified_at`) is strictly under 30 days old and not before the account's `created_at` |
+| Slack | `False` (the base method): never matched, a DM included | not verified by the platform: the profile address is the Slack workspace's word, which a workspace admin or the workspace's provisioning can set. Stated limit; bringing it back would need an opt-in on the workspace connection |
 
-A group (the email is the unlocker's), a Slack channel thread, a sender with no account or no access: no match, a visitor as before. A `door_match` lookup that raises lands in the step's `except` and the sender gets the failure line: the turn is refused, never guessed. Tests: `tests/unit/test_ent1625_door_match_tier.py` (the real router and the real adapters' identity code, per channel: owner, admin, shared, stranger, no-account share, seat, every Slack fact, threads, groups).
+Any Slack message, a group (the email is the unlocker's), a sender with no account or no access, a chat link 30 days old or more (or with no readable `verified_at`, or older than the account): no match, a visitor as before. The router passes `link_verified_at` for every channel, so a channel whose adapter vouches for an address but puts no time on the message is never matched. A `door_match` lookup that raises lands in the step's `except` and the sender gets the failure line: the turn is refused, never guessed. Tests: `tests/unit/test_ent1625_door_match_tier.py` (the real router and the real adapters' identity code, per channel: owner, admin, shared, stranger, no-account share, seat, groups; a Slack DM from the owner, an admin or a shared person stays a visitor).
 
 ---
 
