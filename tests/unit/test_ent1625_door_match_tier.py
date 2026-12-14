@@ -553,6 +553,27 @@ def test_public_link_async_background_dispatch_carries_the_match(world, public):
     assert public.background[-1].get("source_matched_user_id") == world.ids[OWNER]
 
 
+def test_public_link_async_background_turn_hands_the_match_to_its_dispatch(world, monkeypatch):
+    """The real background coroutine: its dispatch (the one a skill gate
+    freezes for an approved replay) carries the match the route decided."""
+    import services.public_chat_service as pcs
+    import services.task_execution_service as tes
+    seen = {}
+
+    async def _dispatch(**kwargs):
+        seen.update(kwargs)
+        return SimpleNamespace(status="failed", response=None, error="stub", cost=0.0,
+                               execution_id=kwargs.get("execution_id"))
+
+    monkeypatch.setattr(tes, "dispatch_and_await_terminal", _dispatch)
+    asyncio.run(pcs._execute_public_chat_background(
+        agent_name=AGENT, context_prompt="hello", source_email=OWNER_EMAIL, execution_id="e-bg",
+        chat_session_id="s-bg", session_identifier=OWNER_EMAIL, identifier_type="email",
+        verified_email=OWNER_EMAIL, request_text="hello",
+        source_matched_user_id=world.ids[OWNER]))
+    assert seen.get("source_matched_user_id") == world.ids[OWNER]
+
+
 def test_public_link_oddly_cased_address_matches_the_one_account(world, public):
     eid = _public_turn(public, "ZQ1625-Owner@Example.COM")
     assert _rated(world, eid) == OWNER_TIER
