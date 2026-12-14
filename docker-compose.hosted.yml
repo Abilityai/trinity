@@ -551,6 +551,9 @@ services:
       # why alert attribution improves on every managed instance without an .env
       # rollout. Set it only to override that derivation.
       - TRINITY_INSTANCE_NAME=${TRINITY_INSTANCE_NAME:-}
+      # Optional line under the "Trinity" name in the top bar (NAV-SUBTITLE-001),
+      # e.g. "with Acme". Default only: Settings -> General -> Navbar subtitle wins.
+      - TRINITY_NAV_SUBTITLE=${TRINITY_NAV_SUBTITLE:-}
       # SSH access host override (read by services/ssh_service.py). Mirrors
       # docker-compose.yml; without this line the .env value is inert in prod (the
       # #1039 packaging-gap class) and SSH host detection falls back to localhost.

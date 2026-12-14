@@ -383,6 +383,11 @@ async def update_setting(
     # the DEFAULT at every consumer, so the catch-all would be a silent way to
     # disarm the dial rather than to set it. Same 422-with-a-pointer as the
     # retention windows (ent#297) and the registry URL (ent#14).
+    # NAV-SUBTITLE-001: plain text with a cap; one validated write path.
+    from services.branding_service import NAV_SUBTITLE_KEY
+    if key == NAV_SUBTITLE_KEY:
+        raise HTTPException(status_code=422, detail=(
+            f"{key} must be set via PUT /api/settings/nav-subtitle (one line of plain text, admin-only, audited)"))
     from services import autonomy_dial_service
 
     if key == autonomy_dial_service.LEVEL_KEY:

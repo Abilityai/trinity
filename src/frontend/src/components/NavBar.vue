@@ -20,7 +20,19 @@
           <router-link to="/" class="flex-shrink-0 flex items-center hover:opacity-80 transition-opacity" :class="{ 'md:hidden': brandDocked }">
             <img src="../assets/trinity-logo.svg" alt="Trinity Logo" class="h-8 w-8 mr-2 dark:hidden" />
             <img src="../assets/trinity-logo-white.svg" alt="Trinity Logo" class="h-8 w-8 mr-2 hidden dark:block" />
-            <h1 class="text-xl font-bold text-gray-900 dark:text-white">Trinity</h1>
+            <!-- NAV-SUBTITLE-001: the title colour sits on this column so the
+                 admin-set subtitle inherits it and only fades (opacity), in
+                 normal flow under the name. Interpolated text, never v-html;
+                 absent when empty, so the bar is unchanged by default. Name +
+                 subtitle measure ~41px, inside the 64px bar. -->
+            <div class="flex flex-col text-gray-900 dark:text-white" data-testid="nav-brand">
+              <h1 class="text-xl font-bold">Trinity</h1>
+              <span
+                v-if="authStore.navSubtitle"
+                class="block mt-0.5 text-[11px] font-medium leading-none tracking-[0.02em] whitespace-nowrap opacity-50 forced-colors:opacity-100"
+                data-testid="nav-subtitle"
+              >{{ authStore.navSubtitle }}</span>
+            </div>
           </router-link>
           <!-- ent#1420 — the quiet mark of a closed public door; nothing on any other instance. -->
           <PrivateAccessMark class="flex-shrink-0 self-center ml-3" />

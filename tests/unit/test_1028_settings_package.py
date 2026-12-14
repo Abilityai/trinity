@@ -216,6 +216,10 @@ _ADDED_SINCE_SPLIT = {
     ("/api/settings/api-keys/openrouter", ("DELETE",), "delete_openrouter_key"),
     ("/api/settings/opencode-provider/base-url", ("PUT",),
      "update_opencode_default_base_url"),
+    # NAV-SUBTITLE-001 — the navbar subtitle's one validated write path (admin,
+    # audited); the generic catch-all refuses the key. In `branding`, above
+    # the catch-all (Invariant #4).
+    ("/api/settings/nav-subtitle", ("PUT",), "set_nav_subtitle"),
 }
 
 

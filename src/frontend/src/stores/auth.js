@@ -32,6 +32,9 @@ export const useAuthStore = defineStore('auth', {
     // An undelivered code is readable in the backend log: a development install only
     // (`console` provider with EMAIL_CONSOLE_LOG_BODY). False on an older backend too.
     emailCodeInLog: false,
+    // NAV-SUBTITLE-001: the admin-set line under "Trinity" in the top bar.
+    // Plain text, rendered by interpolation only. '' = nothing (older backend too).
+    navSubtitle: '',
     modeDetected: false,
     // Enterprise 2FA (#5): set when a login returns an MFA challenge instead
     // of a token. { token, enrolled, enrollmentRequired }. The Login view
@@ -106,6 +109,7 @@ export const useAuthStore = defineStore('auth', {
           response.data.email_code_login_enabled !== false
         this.emailDeliveryAvailable = response.data.email_delivery_available !== false
         this.emailCodeInLog = response.data.email_code_in_log === true
+        this.navSubtitle = typeof response.data.nav_subtitle === 'string' ? response.data.nav_subtitle : ''
         this.modeDetected = true
 
         console.log(`🔐 Auth mode: EMAIL=${this.emailAuthEnabled}`)
@@ -118,6 +122,11 @@ export const useAuthStore = defineStore('auth', {
         this.modeDetected = true
         return true
       }
+    },
+
+    // NAV-SUBTITLE-001: the Settings field's save lands here so the bar updates live.
+    setNavSubtitle(value) {
+      this.navSubtitle = typeof value === 'string' ? value : ''
     },
 
     // Returns a promise that resolves when auth initialization is complete (PERF-269)

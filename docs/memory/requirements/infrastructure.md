@@ -1041,3 +1041,39 @@
   commit metadata. Follow-ups if useful.
 
 ---
+
+## Navbar Subtitle — Admin-Set Co-Branding Line (NAV-SUBTITLE-001)
+
+- **Status**: 🚧 In Progress
+- **Description**: An operator who runs Trinity for (or together with) another
+  organisation wants a small co-branding line under the "Trinity" name in the
+  top bar, e.g. "with Acme". Until now the only way was to inject CSS through a
+  reverse-proxy `sub_filter`, which breaks on every frontend change and is
+  invisible to the app. This makes the line a supported, admin-editable setting.
+- **Setting**: system setting `nav_subtitle` — plain text, trimmed, at most
+  **40 characters**; control characters, line/paragraph separators and
+  invisible format characters (bidi overrides, zero-width) are refused. Empty
+  means unset.
+- **Env default**: `TRINITY_NAV_SUBTITLE` on the backend container is used
+  when the setting is unset (same validation; an invalid value is ignored with
+  a warning, never a boot failure). Forwarded by all three compose files and
+  documented in `.env.example`. Saving the setting overrides it; clearing the
+  setting falls back to it.
+- **Write path**: `PUT /api/settings/nav-subtitle` — `require_admin`
+  (agent keys refused), validated server-side (422 naming the rule), audited
+  (`nav_subtitle_change`). The generic `PUT /api/settings/{key}` catch-all
+  refuses `nav_subtitle` with a 422 pointing at the dedicated route, so there
+  is exactly one validated write path.
+- **Read path**: the unauthenticated `GET /api/auth/mode` (already read by the
+  SPA at start-up, before login) carries `nav_subtitle` — the resolved value
+  (setting, else env, else `""`). An unreadable setting answers `""`; the
+  mode read never fails because of it. No new public endpoint.
+- **Frontend**: `NavBar.vue` renders the value under "Trinity" in normal flow
+  with text interpolation only (never `v-html`): 11px / 500, letter-spacing
+  0.02em, no wrap, the title's colour at 50 % opacity (full opacity under
+  `forced-colors`). Nothing is rendered when it is empty. The 64px bar height is
+  unchanged and the nav links keep their priority+ overflow. **Settings →
+  General** carries a "Navbar subtitle" field (40-character cap enforced in the
+  input too) that saves through the dedicated route and updates the bar live.
+- **Out of scope**: a logo upload, a renamed product name, colour theming,
+  per-user subtitles.

@@ -91,6 +91,7 @@
 | GET | `/api/agents/{name}/decisions?execution_id=` | The seat's standing decisions (criterion first, active by default, `include_history`) + evidence stats; email-free (trinity-enterprise#638) |
 | GET | `/api/agents/{name}/seat-autonomy?execution_id=` | The seat's autonomy dial as the companion reads it — which ask classes run unprompted and, for the rest, every named blocker plus the sentence for each. Seat from the execution; no person named. **`/autonomy` is taken** by the agent-level toggle above and `agent_config` registers first, so the seat read needs its own noun — a second declaration on the same path is silently never reached (trinity-enterprise#641) |
 | GET/PUT | `/api/settings/autonomy-dial` | The instance autonomy level (L0–L3). PUT is admin **and** interactive (a grant) and audited; the generic `/{key}` catch-all refuses the key (trinity-enterprise#641) |
+| PUT | `/api/settings/nav-subtitle` | The navbar subtitle `{value}` — one line of plain text, trimmed, ≤40 chars; empty clears it (env default `TRINITY_NAV_SUBTITLE` then applies). `require_admin`, audited `nav_subtitle_change`, answers `{nav_subtitle, source, max_length}`; the generic `/{key}` catch-all refuses the key. Read via `GET /api/auth/mode` (NAV-SUBTITLE-001) |
 | POST | `/api/agents/{name}/data/export` | Export agent `data/` as a tar (owner/admin; `?format=stream`\|`base64`; 413 over cap; per-agent op lock). See [Agent Runtime Data](agent-lifecycle.md#agent-runtime-data--data_paths--snapshotexport-1169) (#1169) |
 | POST | `/api/agents/{name}/data/import` | Restore an uploaded tar into agent `data/` via the agent-server restore primitive (owner/admin; `data/**` allowlist + traversal guard; `Idempotency-Key`; op lock) (#1169) |
 | POST | `/api/agents/{name}/executions/{execution_id}/terminate` | Stop an in-flight turn (existing route; ent#155 makes it the operator arm of a three-surface cancel). Service is now principal-agnostic — `current_user` optional, `actor_kind` on the activity — so the public-link and Workspace arms delegate to it instead of re-implementing cancellation. See [chat-turn-cancellation.md](../feature-flows/chat-turn-cancellation.md) |
@@ -254,7 +255,7 @@ The four `terms_*` keys are refused on `PUT` and `DELETE /api/settings/{key}` (4
 ### Auth, Users & MCP (21 endpoints)
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/api/auth/mode` | Auth mode config (unauthenticated) |
+| GET | `/api/auth/mode` | Auth mode config (unauthenticated); also carries `nav_subtitle`, the resolved top-bar subtitle (NAV-SUBTITLE-001) |
 | POST | `/api/token` | Admin login — `username` accepts `admin` OR the admin's registered email + password (#82); form-encoded. `client=web` (the SPA) mints `interactive: true`, the claim the terms gate asks (ent#1107); the CLI sends nothing |
 | POST | `/api/auth/email/request` / `/verify` | Request email code / verify and login |
 | POST | `/api/auth/logout` | Revoke the caller's JWT — blacklists its `jti` in Redis until the token's own expiry, so an exfiltrated 7-day token dies on logout (#187). Idempotent; MCP-key callers are a no-op (keys revoke via key management) |

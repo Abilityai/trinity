@@ -215,6 +215,10 @@
 
           <!-- ent#581 — Re-run setup: reopens the first-run overlay the same
                way `?onboarding=1` does, so a skipped step is recoverable. -->
+          <!-- NAV-SUBTITLE-001: the admin-set line under "Trinity" in the top bar. -->
+          <div v-if="activeTab === 'general'" class="mb-6">
+            <NavSubtitlePanel />
+          </div>
           <div v-if="activeTab === 'general'" class="mb-6">
             <FirstRunRerunPanel />
           </div>
@@ -2391,6 +2395,7 @@ import ActivationFunnelPanel from '../components/settings/ActivationFunnelPanel.
 import TelemetrySharingPanel from '../components/settings/TelemetrySharingPanel.vue'
 import RetrievalMemoryPanel from '../components/settings/RetrievalMemoryPanel.vue'
 import FirstRunRerunPanel from '../components/settings/FirstRunRerunPanel.vue'
+import NavSubtitlePanel from '../components/settings/NavSubtitlePanel.vue'
 import OperatorIntakePanel from '../components/settings/OperatorIntakePanel.vue'
 import PortalSessionPolicyPanel from '../components/settings/PortalSessionPolicyPanel.vue'
 import RoomBudgetDefaultsPanel from '../components/settings/RoomBudgetDefaultsPanel.vue'
