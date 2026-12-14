@@ -60,6 +60,9 @@ const WRITES: Array<[string, Record<string, unknown>, string]> = [
   ["start_workflow_run", { workflow_id: "p1" }, `POST ${B}/p1/runs`],
   ["pause_workflow", { workflow_id: "p1" }, `POST ${B}/p1/pause`],
   ["resume_workflow", { workflow_id: "p1" }, `POST ${B}/p1/resume`],
+  // trinity-enterprise#1655: archive and restore, never delete
+  ["archive_workflow", { workflow_id: "p1" }, `POST ${B}/p1/archive`],
+  ["restore_workflow", { workflow_id: "p1" }, `POST ${B}/p1/restore`],
   ["cancel_workflow_run", { run_id: "r1" }, `POST ${B}/runs/r1/cancel`],
   ["retry_workflow_step", { run_id: "r1" }, `POST ${B}/runs/r1/retry`],
   // trinity-enterprise#1553
@@ -246,7 +249,7 @@ describe("trinity-enterprise#1549 the platform-run tools say workflow, never pip
 
   it("no tool name, description or parameter description says pipeline, except the pointer to the agent-owned tools", () => {
     const all = Object.values(tools()) as Array<{ name: string; description: string; parameters: z.ZodType }>;
-    assert.equal(all.length, 23, "the declared-workflow tools are twenty-three");
+    assert.equal(all.length, 25, "the declared-workflow tools are twenty-five");
     for (const t of all) {
       assert.doesNotMatch(t.name, /pipeline/i, `${t.name}: the name says pipeline`);
       assert.doesNotMatch(t.description.replace(AGENT_OWNED, ""), /pipeline/i, `${t.name}: the description says pipeline`);

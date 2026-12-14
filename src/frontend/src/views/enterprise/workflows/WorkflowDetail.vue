@@ -6,6 +6,9 @@
  * shown only when the overview's `may` flag allows it, and a refusal shown in
  * the server's own sentence) over four tabs: Flow, Board, Measures, Setup.
  * While open, the page re-reads on a heard workflow change and every 30 s.
+ * trinity-enterprise#1655: Archive sits beside Pause behind a confirm that says
+ * what stops and what is kept; an archived workflow shows one plain line and
+ * Restore in place of Start a run / Pause (it comes back paused).
  */
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
@@ -74,6 +77,17 @@ async function act(verb) {
   else if (verb === 'start' && res.run?.run_no) opened.value = res.run.run_no
 }
 
+// trinity-enterprise#1655: archive asks first; restore needs no confirm (it comes back paused).
+const archiving = ref(false)
+function askArchive() {
+  refusal.value = ''
+  archiving.value = true
+}
+async function confirmArchive() {
+  archiving.value = false
+  await act('archive')
+}
+
 // ent#1551 round 4: a start that needs fields asks for them first.
 const startFields = computed(() => (Array.isArray(wf.value?.start_fields) ? wf.value.start_fields : []))
 const asking = ref(false)
@@ -134,11 +148,16 @@ async function submitStart() {
           </template>
         </div>
         <div v-if="wf" class="flex flex-wrap gap-2" data-testid="workflow-actions">
+          <BaseButton v-if="may.restore" :loading="acting === 'restore'" @click="act('restore')">Restore</BaseButton>
           <BaseButton v-if="may.pause" variant="secondary" :loading="acting === 'pause'" @click="act('pause')">Pause</BaseButton>
+          <BaseButton v-if="may.archive" variant="secondary" :loading="acting === 'archive'" @click="askArchive()">Archive</BaseButton>
           <BaseButton v-if="may.resume" variant="secondary" :loading="acting === 'resume'" @click="act('resume')">Resume</BaseButton>
           <BaseButton v-if="may.start" :loading="acting === 'start'" @click="startRun()">Start a run</BaseButton>
         </div>
       </div>
+      <p v-if="wf?.archived" class="mb-2 text-sm text-gray-700 dark:text-gray-200" data-testid="workflow-archived">
+        {{ wf.archived_text || 'Archived.' }}
+      </p>
       <p v-if="refusal" role="alert" class="mb-2 text-sm text-status-danger-700 dark:text-status-danger-400" data-testid="workflow-refusal">
         {{ refusal }}
       </p>
@@ -171,6 +190,23 @@ async function submitStart() {
             <BaseButton type="button" :loading="acting === 'start'" data-testid="workflow-start-submit" @click="submitStart()">Start</BaseButton>
           </div>
         </form>
+      </BaseModal>
+      <BaseModal v-model="archiving" labelledby="workflow-archive-title"
+                 panel-class="relative w-full max-w-md rounded-lg bg-white p-6 shadow-xl dark:bg-gray-800">
+        <div data-testid="workflow-archive-dialog">
+          <h2 id="workflow-archive-title" class="text-lg font-semibold text-gray-900 dark:text-gray-100 mb-2">Archive this workflow?</h2>
+          <p class="text-sm text-gray-700 dark:text-gray-200 mb-2">
+            Its schedule stops and no new run starts. It leaves the list of workflows; the Archived filter shows it.
+          </p>
+          <p class="text-sm text-gray-700 dark:text-gray-200">
+            Nothing is deleted. Every run, step, setup history and measure is kept, and its name stays taken.
+            Restore brings it back paused; it runs again only after someone resumes it.
+          </p>
+          <div class="mt-5 flex justify-end gap-2">
+            <BaseButton type="button" variant="secondary" data-testid="workflow-archive-cancel" @click="archiving = false">Keep it</BaseButton>
+            <BaseButton type="button" data-destructive data-testid="workflow-archive-confirm" @click="confirmArchive()">Archive</BaseButton>
+          </div>
+        </div>
       </BaseModal>
       <OverflowTabs v-model="tab" :tabs="TABS" tablist-label="Workflow views" class="mb-4" />
       <WorkflowPageState

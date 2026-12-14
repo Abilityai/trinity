@@ -1086,6 +1086,7 @@ describe("trinity-enterprise#1550 declared-workflow tools are listed to exactly 
     "retry_workflow_step", // trinity-enterprise#1552
     "approve_workflow_step", "reject_workflow_step", "set_workflow_limits", // trinity-enterprise#1553
     "get_workflow_catalog", "get_workflow_form", "check_workflow", // trinity-enterprise#1655
+    "archive_workflow", "restore_workflow", // trinity-enterprise#1655: archive, never delete
   ];
   const EXPECTED: Record<string, string[]> = {
     ...Object.fromEntries(READS.map((t) => [t, ["agent", "user"]])),

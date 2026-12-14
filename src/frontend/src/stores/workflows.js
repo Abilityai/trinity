@@ -70,8 +70,9 @@ const RUN_STEP_STATE = {
 }
 
 export const apiReader = {
-  async list() {
-    const { data } = await api.get(BASE)
+  // trinity-enterprise#1655: the Archived filter reads only the archived ones.
+  async list(opts = {}) {
+    const { data } = await api.get(BASE, opts.archived ? { params: { archived: true } } : undefined)
     return data
   },
   async workflow(slug) {
@@ -204,6 +205,7 @@ async function runLoad(slot, fn) {
 export const useWorkflowsStore = defineStore('workflows', {
   state: () => ({
     list: blank(), // data: { workflows: [...], empty_text? }
+    listArchived: false, // trinity-enterprise#1655: the list's Archived filter, off by default
     workflow: blank(), // data: the overview body
     board: blank(), // data: { open: [run card], ended: [run card], queue_text }
     run: blank(), // data: the run page body + { title, workflowName, summary, steps, states, pageSteps }
@@ -226,7 +228,14 @@ export const useWorkflowsStore = defineStore('workflows', {
   }),
   actions: {
     async loadList() {
-      await runLoad(this.list, () => reader.list())
+      await runLoad(this.list, () => reader.list({ archived: this.listArchived }))
+    },
+    /** The Archived filter: a different set, so the list starts over (an older read lands in the old slot). */
+    async setListArchived(on) {
+      if (this.listArchived === !!on) return
+      this.listArchived = !!on
+      this.list = blank()
+      await this.loadList()
     },
     async loadWorkflow(slug) {
       if (this.workflowSlug !== slug) {
@@ -334,7 +343,7 @@ export const useWorkflowsStore = defineStore('workflows', {
     },
 
     /**
-     * Start a run / Pause / Resume — the module's own routes, addressed by the
+     * Start a run / Pause / Resume / Archive / Restore — the module's own routes, addressed by the
      * workflow id the overview carries (never rendered). Resolves to
      * `{ ok, message, run }`; a refusal carries the server's sentence. A
      * start may carry `fields` (ent#1551 round 4: the overview's start_fields).
@@ -342,7 +351,7 @@ export const useWorkflowsStore = defineStore('workflows', {
     async act(verb, body = {}) {
       const id = this.workflow.data?.id
       if (!id) return { ok: false, message: 'This workflow is not loaded yet.' }
-      const path = { start: 'runs', pause: 'pause', resume: 'resume' }[verb]
+      const path = { start: 'runs', pause: 'pause', resume: 'resume', archive: 'archive', restore: 'restore' }[verb]
       if (!path) return { ok: false, message: 'Unknown action.' }
       let res
       try {
