@@ -274,7 +274,7 @@ def test_a_channel_turn_is_a_visitor():
     ("owner", None, {"visitor_shell": False}, True),       # the owner's turns always
     ("share", "person", {}, False),                        # a shared person never
     ("share", "person", {"visitor_shell": True}, False),
-    ("share", "visitor", {}, False),                       # default off (trinity-enterprise#1624)
+    ("share", "visitor", {}, False),                       # default off (abilityai/trinity-enterprise#1624)
     ("share", "visitor", {"visitor_shell": True}, True),   # the owner turned it on
     ("share", "visitor", {"visitor_shell": False}, False), # the owner turned it off
     ("unknown", None, {}, False),
@@ -285,7 +285,7 @@ def test_who_gets_the_shell(tier, kind, setting, expected):
     db.get_guardrails_config.return_value = setting
     assert t.shell_allowed(db, AGENT, tier, kind) is expected
     # Owner-tier routes follow the shell; standing work never follows the switch
-    # (trinity-enterprise#1624): every turn that is not the owner's is refused it.
+    # (abilityai/trinity-enterprise#1624): every turn that is not the owner's is refused it.
     assert t.restricts_owner_tier(db, AGENT, tier, kind) is (tier != "owner" and not expected)
     assert t.restricts_standing_work(db, AGENT, tier, kind) is (tier != "owner")
 

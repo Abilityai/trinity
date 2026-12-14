@@ -99,7 +99,7 @@ def _stored(name=LEAD):
 
 
 # What a new agent's guardrails hold before anything is written
-# (trinity-enterprise#1624: visitor_shell is stored off at creation).
+# (abilityai/trinity-enterprise#1624: visitor_shell is stored off at creation).
 NEW_AGENT = {"visitor_shell": False}
 
 

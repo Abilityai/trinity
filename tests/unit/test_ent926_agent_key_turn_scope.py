@@ -211,7 +211,7 @@ def visitor_shell(monkeypatch):
 def test_a_shared_persons_turn_cannot_set_up_standing_work(method, path, visitor_shell):
     with pytest.raises(dep.HTTPException) as exc:
         dep._enforce_standing_work_fence(_Req(method, path), _key("e-mate"))
-    # trinity-enterprise#1624: a standing-work refusal carries a code.
+    # abilityai/trinity-enterprise#1624: a standing-work refusal carries a code.
     assert exc.value.status_code == 403 and exc.value.detail["code"] == "standing_work_refused"
     assert "owner" in exc.value.detail["message"]
 
@@ -241,7 +241,7 @@ def test_reading_the_agent_list_is_not_fenced(visitor_shell):
 
 def test_a_visitor_sets_up_no_standing_work_whatever_the_switch(visitor_shell):
     """It used to follow `visitor_shell` (allowed while on); since
-    trinity-enterprise#1624 a visitor's turn is refused standing work with the
+    abilityai/trinity-enterprise#1624 a visitor's turn is refused standing work with the
     switch not set, on, or off."""
     req = _Req("POST", "/api/agents/agent-a/reminders")
     for setting in ({}, {"visitor_shell": True}, {"visitor_shell": False}):
@@ -399,7 +399,7 @@ def test_a_route_that_names_no_agent_is_not_the_census_s_question(visitor_shell)
 
 def test_a_visitor_reaches_owner_tier_routes_only_while_the_owner_allows_the_shell(visitor_shell):
     req = _Req("POST", "/api/agents/agent-a/git/sync")
-    with pytest.raises(dep.HTTPException):                            # not set: off (ent#1624)
+    with pytest.raises(dep.HTTPException):                            # not set: off (abilityai/trinity-enterprise#1624)
         dep._enforce_standing_work_fence(req, _key("e-visitor"))
     visitor_shell["visitor_shell"] = True
     dep._enforce_standing_work_fence(req, _key("e-visitor"))

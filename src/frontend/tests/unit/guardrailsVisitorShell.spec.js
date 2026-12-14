@@ -36,7 +36,7 @@ beforeEach(() => {
 })
 
 describe('the visitor shell switch', () => {
-  it('reads absent as off (trinity-enterprise#1624: new agents start off)', async () => {
+  it('reads absent as off (abilityai/trinity-enterprise#1624: new agents start off)', async () => {
     const { toggle } = await open({})
     expect(toggle().props('modelValue')).toBe(false)
   })

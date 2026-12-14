@@ -442,7 +442,7 @@ def test_an_unreadable_setting_turns_the_shell_off_and_is_logged(caplog, db_kwar
 
 @pytest.mark.parametrize("value,expected", [
     (None, False),                     # no row
-    ({}, False),                       # nothing set: the default (off since ent#1624)
+    ({}, False),                       # nothing set: the default (off since abilityai/trinity-enterprise#1624)
     ({"tool_access": {}}, False),      # other settings, not this one
     ({"visitor_shell": True}, True),
     ({"visitor_shell": False}, False),
@@ -498,7 +498,7 @@ def test_broken_json_in_the_row_turns_the_shell_off(ownership_db):
     assert t.visitor_shell_allowed(ops, AGENT) is False
     put(json.dumps({"visitor_shell": True}))
     assert t.visitor_shell_allowed(ops, AGENT) is True
-    put(json.dumps({}))                       # not set: off (ent#1624), and not logged as broken
+    put(json.dumps({}))                       # not set: off (abilityai/trinity-enterprise#1624), and not logged as broken
     assert t.visitor_shell_allowed(ops, AGENT) is False
 
 

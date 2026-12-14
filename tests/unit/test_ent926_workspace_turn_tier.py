@@ -60,7 +60,7 @@ def _db(monkeypatch):
     monkeypatch.setattr(dep.db, "get_user_by_email", lambda email: BY_EMAIL.get(email))
     monkeypatch.setattr(dep.db, "can_user_share_agent", lambda u, a: u == "owner")
     monkeypatch.setattr(dep.db, "get_schedule", lambda sid: SCHEDULES.get(sid))
-    # visitor_shell on (since trinity-enterprise#1624 a setting that is not there reads off)
+    # visitor_shell on (since abilityai/trinity-enterprise#1624 a setting that is not there reads off)
     monkeypatch.setattr(dep.db, "get_guardrails_config", lambda a, strict=False: {"visitor_shell": True})
     RUNNING.clear()
     monkeypatch.setattr(dep.db, "get_running_turn_attribution", lambda agent: list(RUNNING))
@@ -127,7 +127,7 @@ class TestTheFenceMeetsTheTurnsRunning:
 
     def test_a_visitor_turn_with_visitor_shell_on_is_not_fenced(self):
         """From owner-tier routes. Standing work is fenced whatever the switch
-        (trinity-enterprise#1624)."""
+        (abilityai/trinity-enterprise#1624)."""
         RUNNING.append(_row("someone@example.org", channel="public_link", rid="e-pl"))
         assert dep.restricted_agent_turn(self._key(run=None)) is False
         assert dep.restricted_agent_turn(self._key(run=None), standing_work=True) is True

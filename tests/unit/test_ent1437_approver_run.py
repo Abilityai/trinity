@@ -454,7 +454,7 @@ def test_the_owners_own_ask_keeps_its_continuation(world, wired):
 
 def test_a_visitors_ask_lifts_only_when_its_wake_has_no_shell(world, wired):
     """Ruling 2: any origin, only when needed. A visitor keeps the shell while
-    the owner has it on (off by default since trinity-enterprise#1624)."""
+    the owner has it on (off by default since abilityai/trinity-enterprise#1624)."""
     db.set_guardrails_config(world.agent, {T.VISITOR_SHELL_KEY: True})
     _, kept = _raise(wired, world, _turn(world, "visitor"))
     assert not _answer(wired, kept, _person(world, OWNER)).startswith("ar-")

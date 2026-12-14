@@ -505,7 +505,7 @@ def test_the_owners_concurrent_run_is_told_a_shared_turn_is_running(client, worl
     for turn in (world.owner_live, None):
         assert _refused(client, world, f"/api/agents/{agent}/uncensused",
                         turn=turn) == dep.OWNER_TIER_TURN_REFUSED_RUNNING_TURN
-        # trinity-enterprise#1624: a standing-work refusal carries a code.
+        # abilityai/trinity-enterprise#1624: a standing-work refusal carries a code.
         assert _refused(client, world, f"/api/agents/{agent}/schedules", turn=turn, method="POST",
                         json=SCHEDULE) == {"code": dep.STANDING_WORK_TURN_RUNNING_CODE,
                                            "message": dep.STANDING_WORK_REFUSED_RUNNING_TURN}
@@ -534,7 +534,7 @@ def test_an_unreadable_ledger_keeps_the_old_text(client, world, monkeypatch):
 
 
 def test_the_two_texts_differ_and_name_nobody():
-    # trinity-enterprise#1624: standing work is refused to a visitor's turn
+    # abilityai/trinity-enterprise#1624: standing work is refused to a visitor's turn
     # whatever the switch, so its running-turn text names a visitor first and
     # never "a visitor the owner has limited".
     for old, new, opening in (

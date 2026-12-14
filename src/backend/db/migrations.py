@@ -6428,8 +6428,12 @@ def visitor_shell_materialised(raw):
     value (NULL or empty text), JSON `null`, or an object without the key.
     Those get `"visitor_shell": true` written, every other key kept. An
     explicit value of any kind, JSON that is not an object, and text that is
-    not JSON already read off (or as set) and are left alone. Pure, so both
-    tracks and the tests share it.
+    not JSON already read off (or as set) and are left alone. So is a value
+    nested too deep to parse (RecursionError): the reader answers off for it,
+    and the upgrade must not stop the backend from starting over it. Pure, so
+    both tracks and the tests share it. The Alembic revision 0128 calls this
+    at upgrade time, so its behaviour is frozen: change it only with a new
+    migration.
     """
     import json
 
@@ -6437,7 +6441,7 @@ def visitor_shell_materialised(raw):
         return json.dumps({"visitor_shell": True})
     try:
         config = json.loads(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return None
     if config is None:
         return json.dumps({"visitor_shell": True})
@@ -6452,7 +6456,7 @@ def _visitor_shell_on(raw) -> bool:
 
     try:
         config = json.loads(raw) if raw else None
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return False
     return isinstance(config, dict) and config.get("visitor_shell") is True
 
@@ -6515,7 +6519,7 @@ def _migrate_visitor_shell_default_off(cursor, conn):
     told = run_visitor_shell_default_off(_run, now_iso=utc_now_iso())
     conn.commit()
     if told:
-        logger.info("visitor_shell kept on for %d existing agent(s); one alert each at boot (ent#1624)",
+        logger.info("visitor_shell kept on for %d existing agent(s); one alert each at boot (abilityai/trinity-enterprise#1624)",
                     len(told))
 
 

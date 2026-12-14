@@ -83,11 +83,12 @@
           />
           <p :class="HELP_CLASS">
             On: conversations from channels and public links can use the shell, and a Gemini or
-            Codex agent answers them. The shell reaches everything the agent can, so turn this
-            off if those visitors should not. Off (the default for new agents): they get answers
-            without running commands. People you share the agent with never run commands, and
-            no visitor can set up schedules, loops, reminders or event subscriptions, whatever
-            this says. Applies to the next message.
+            Codex agent answers them. The shell reaches everything the agent can, so leave this
+            off unless you trust those visitors with the agent. Off (the default for new
+            agents): they get answers without running commands. A visitor's conversation cannot
+            set up schedules, loops, reminders, events or event subscriptions, but with the shell
+            a visitor can leave work behind that sets them up after the conversation ends. People
+            you share the agent with never run commands. Applies to the next message.
           </p>
         </div>
       </form>
@@ -137,7 +138,7 @@ const otherKeys = ref({})
 // What is stored now, so the visitor toggle saves exactly that plus its own key
 // and never an unsaved edit in the fields above.
 const stored = ref({})
-// ent#926: off unless stored true (trinity-enterprise#1624: new agents start off,
+// ent#926: off unless stored true (abilityai/trinity-enterprise#1624: new agents start off,
 // and the backend reads a missing value as off too).
 const visitorShell = ref(false)
 const savingVisitor = ref(false)

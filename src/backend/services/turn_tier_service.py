@@ -26,8 +26,11 @@ The shell (and running on Gemini/Codex, which no hook can scope) is owner tier,
 with one owner-controlled exception: visitors, by the per-agent guardrail
 `visitor_shell` (default off, abilityai/trinity-enterprise#1624; off while the
 setting cannot be read, trinity-enterprise#978). A shared person's turn never
-gets it (ruling 2026-10-19). Standing work (work that later runs as the owner)
-is never a visitor's, whatever the switch says (`restricts_standing_work`).
+gets it (ruling 2026-10-19). A visitor's turn cannot set up standing work
+(work that later runs as the owner), whatever the switch says
+(`restricts_standing_work`). With the switch on, though, a visitor can run
+commands, and so can leave work behind (a process, or a run it starts on the
+agent) that sets up standing work after the turn has ended.
 
 A schedule run carries no `source_user_id`: the person behind it is the
 schedule's creator (`agent_schedules.owner_id`). A share holder may create a
@@ -962,9 +965,12 @@ def restricts_standing_work(db, agent_name: str, tier: str, kind: Optional[str])
     """May this turn NOT set up work that later runs as the agent's owner
     (schedules, loops, reminders, events, event subscriptions)? Every turn that
     is not the owner's, whatever `visitor_shell` says
-    (abilityai/trinity-enterprise#1624): the switch lets visitors run commands,
-    never leave work behind that runs as the owner. A visitor the platform has
-    matched to an account is rated as that account before this is asked."""
+    (abilityai/trinity-enterprise#1624). This judges the turn only: with the
+    switch on, a visitor's turn can run commands, and work it leaves behind (a
+    process, or a run it starts on the agent, rated as the owner's) can still
+    set up standing work after the turn has ended. Where the platform matches
+    a visitor to an account, the turn is rated as that account before this is
+    asked."""
     return tier != OWNER
 
 

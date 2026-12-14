@@ -3475,6 +3475,9 @@ def _acting_turn_narrowing(current_user: User) -> Tuple[Optional[int], Optional[
 # reminders, events, event subscriptions: work that later runs as the owner) is
 # refused to every turn that is not the owner's, a visitor's included whatever
 # `visitor_shell` says (abilityai/trinity-enterprise#1624), with a coded detail.
+# Known limit: with the switch on, a visitor's turn can run commands, and a
+# run it starts on the agent with the key (rated as the owner's) or a process
+# it leaves behind is not refused once the visitor's turn has ended.
 # The table is `services/agent_route_tiers.json`, held to the code by the census test.
 
 # The two codes a standing-work refusal carries (`detail={"code", "message"}`):

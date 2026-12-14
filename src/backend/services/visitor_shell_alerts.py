@@ -48,9 +48,11 @@ QUESTION = (
     "Channel and public-link visitors (Slack, Telegram, WhatsApp, public links, paid calls) "
     "can run shell commands on this agent, because \"Channel and public visitors may run "
     "commands\" is on. A shell reaches everything the agent can, including its platform key. "
-    "New agents now start with this off; this agent kept the setting it had. Visitors can no "
-    "longer set up schedules, loops, reminders or event subscriptions, whatever this setting "
-    "says. Turn it off under Settings › Guardrails unless visitors need to run commands."
+    "New agents now start with this off; this agent kept the setting it had. A visitor's "
+    "conversation cannot set up schedules, loops, reminders, events or event subscriptions. "
+    "But a visitor who can run commands can leave work behind (a process, or a run it starts "
+    "on this agent) that sets them up after the conversation ends. Unless you trust these "
+    "visitors with the agent, turn it off under Settings › Guardrails."
 )
 
 _KEEP = (platform_alerts.OBSERVED_FAILED, platform_alerts.OBSERVED_REFUSED_UNREGISTERED)
@@ -62,7 +64,7 @@ def _names(raw) -> List[str]:
     try:
         value = json.loads(raw)
     except (TypeError, ValueError):
-        logger.warning("[ent#1624] the visitor_shell alert record is not JSON; nothing to file")
+        logger.warning("[abilityai/trinity-enterprise#1624] the visitor_shell alert record is not JSON; nothing to file")
         return []
     if not isinstance(value, list):
         return []
@@ -76,7 +78,7 @@ def file_pending() -> Dict[str, str]:
     try:
         names = _names(db.get_setting_value(VISITOR_SHELL_ALERT_MARKER))
     except Exception:  # noqa: BLE001
-        logger.warning("[ent#1624] could not read the visitor_shell alert record", exc_info=True)
+        logger.warning("[abilityai/trinity-enterprise#1624] could not read the visitor_shell alert record", exc_info=True)
         return {}
     if not names:
         return {}
@@ -90,7 +92,7 @@ def file_pending() -> Dict[str, str]:
                 name, KIND, KEY, title=TITLE, question=QUESTION, priority=PRIORITY,
                 context={"setting": turn_tier_service.VISITOR_SHELL_KEY}, keep_text=True)
         except Exception:  # noqa: BLE001 - one agent never stops the others
-            logger.error("[ent#1624] could not file the visitor_shell alert for %s", name, exc_info=True)
+            logger.error("[abilityai/trinity-enterprise#1624] could not file the visitor_shell alert for %s", name, exc_info=True)
             outcomes[name] = platform_alerts.OBSERVED_FAILED
     done = {name for name, outcome in outcomes.items() if outcome not in _KEEP}
 
@@ -104,8 +106,8 @@ def file_pending() -> Dict[str, str]:
     try:
         db.update_settings_together([VISITOR_SHELL_ALERT_MARKER], _shrink)
     except Exception:  # noqa: BLE001 - the next boot files into the same rows
-        logger.warning("[ent#1624] could not update the visitor_shell alert record", exc_info=True)
+        logger.warning("[abilityai/trinity-enterprise#1624] could not update the visitor_shell alert record", exc_info=True)
     filed = sum(1 for o in outcomes.values() if o == platform_alerts.OBSERVED_CREATED)
     if filed:
-        logger.info("[ent#1624] filed %d visitor_shell alert(s)", filed)
+        logger.info("[abilityai/trinity-enterprise#1624] filed %d visitor_shell alert(s)", filed)
     return outcomes

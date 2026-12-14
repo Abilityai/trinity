@@ -13,9 +13,11 @@ standing work (abilityai/trinity-enterprise#1624).
   agents are on, and the boot step files one alert per agent from that record,
   once.
 * **Standing work.** A turn that is not the owner's (a visitor, a person the
-  agent is shared with) can never set up work that later runs as the owner:
+  agent is shared with) cannot set up work that later runs as the owner:
   schedules, loops, reminders, events and event subscriptions, whatever the
-  switch says. The refusal carries a code: `standing_work_refused` for the turn
+  switch says. With the switch on, work a visitor's turn leaves behind can
+  still do it after the turn ends: a known limit, pinned by
+  `test_known_limit_a_run_a_visitor_turn_starts_sets_up_standing_work_after_that_turn_ends`. The refusal carries a code: `standing_work_refused` for the turn
   itself, `standing_work_turn_running` when such a turn is running on the agent
   and the request does not name it. Owner-tier routes keep following the switch.
 
@@ -267,6 +269,64 @@ def test_with_no_visitor_turn_running_the_owners_turn_sets_up_standing_work(clie
         resp = _send(client, world, "POST", f"/api/agents/{world.agent}/schedules",
                      turn=turn, json=dict(body, name=f"brief-{uuid.uuid4().hex[:6]}"))
         assert resp.status_code == 201, resp.text
+
+
+def _dispatch_app():
+    """`/task`'s own derivation and row creation, on a route of its own so no
+    agent container is needed to run the child."""
+    from services import chat_execution_service as ces
+    from models import ParallelTaskRequest
+    app = FastAPI()
+
+    @app.post("/dispatch/{name}")
+    async def dispatch(name: str, current_user=Depends(get_current_user)):
+        derived = ces.derive_source_and_trigger(
+            name=name, x_source_agent=None, x_via_mcp=None, x_event_trigger=None,
+            x_internal_secret=None, current_user=current_user)
+        execution_id, *_ = await ces.create_task_execution_and_activities(
+            request=ParallelTaskRequest(message="later, set up a weekly schedule"), name=name,
+            current_user=current_user, x_source_agent=None, triggered_by=derived.triggered_by,
+            is_self_task=derived.is_self_task, idem=SimpleNamespace(enabled=False, replay=False))
+        return {"execution_id": execution_id}
+    return TestClient(app)
+
+
+@pytest.mark.parametrize("names_its_turn", [True, False], ids=["header", "no-header"])
+def test_known_limit_a_run_a_visitor_turn_starts_sets_up_standing_work_after_that_turn_ends(
+        client, world, names_its_turn):
+    """A KNOWN LIMIT, recorded here on purpose; not the behaviour anyone wants.
+
+    With the switch on, a visitor's turn can run commands, so it holds the
+    agent's key. With that key it can start a run on its own agent (a `curl`
+    to `/task`). Nothing on that run says a visitor asked for it, so the run
+    is rated as the owner's. While the visitor's turn is running the child is
+    refused standing work (`standing_work_turn_running`); once the visitor's
+    turn has ended, the child sets up a schedule. A process the visitor's
+    shell leaves running behind it reaches the same place (the header-less
+    201 in the test above). This is why the alert, the Guardrails panel and
+    the user docs say to leave the switch off unless visitors are trusted
+    with the agent. A credential bound to one turn would close it; if this
+    test starts failing because the child is refused, the limit is closed:
+    update those texts and turn this test around."""
+    visitor = _run(world.agent, "slack")
+    headers = {"Authorization": f"Bearer {world.key}"}
+    if names_its_turn:
+        headers[TURN] = visitor
+    resp = _dispatch_app().post(f"/dispatch/{world.agent}", headers=headers)
+    assert resp.status_code == 200, resp.text
+    child = resp.json()["execution_id"]
+    assert db.get_execution(child).triggered_by == "manual"
+    assert turn_tier_service.turn_actor(db, world.agent, child)[0] == turn_tier_service.OWNER
+    body = {"cron_expression": "0 9 * * 1", "message": "Weekly brief", "timezone": "UTC"}
+
+    detail = _refusal(_send(client, world, "POST", f"/api/agents/{world.agent}/schedules",
+                            turn=child, json=dict(body, name=f"left-{uuid.uuid4().hex[:6]}")))
+    assert detail["code"] == RUNNING
+
+    assert db.update_execution_status(visitor, "success")
+    resp = _send(client, world, "POST", f"/api/agents/{world.agent}/schedules",
+                 turn=child, json=dict(body, name=f"left-{uuid.uuid4().hex[:6]}"))
+    assert resp.status_code == 201, resp.text
 
 
 @pytest.mark.parametrize("trigger", ["schedule", "reminder", "loop", "event"])
@@ -549,6 +609,41 @@ def test_for_every_stored_value_the_new_rule_on_the_migrated_value_answers_as_be
         assert visitor_shell_materialised(after) is None
 
 
+# Nested past the parser's recursion limit: `json.loads` raises RecursionError,
+# which is not a ValueError. Only a direct database write or a restore can
+# store such a value (the guardrails route validates every field).
+TOO_DEEP = "[" * 200_000 + "]" * 200_000
+
+
+@pytest.mark.parametrize("runner", ["sqlite", "alembic"])
+def test_a_value_nested_too_deep_to_parse_is_left_alone_by_both_runners(full_sqlite, ownership_db,
+                                                                         monkeypatch, runner):
+    """The upgrade must not stop the backend from starting over a value it
+    cannot parse. Such a value already reads off, so it is left exactly as it
+    is, and every other row is still migrated and recorded."""
+    _seed_sqlite(full_sqlite)
+    full_sqlite.execute(
+        "INSERT INTO agent_ownership (agent_name, owner_id, created_at, guardrails_config)"
+        " VALUES ('too-deep', 1, '2026-12-01T00:00:00Z', ?)", (TOO_DEEP,))
+    full_sqlite.commit()
+    if runner == "sqlite":
+        from db.migrations import run_all_migrations
+        run_all_migrations(full_sqlite.cursor(), full_sqlite)
+    else:
+        import sqlalchemy as sa
+        rev = _revision()
+        engine = sa.create_engine("sqlite://", creator=lambda: full_sqlite)
+        with engine.begin() as conn:
+            monkeypatch.setattr(rev.op, "get_bind", lambda: conn)
+            rev.upgrade()
+    stored = _stored(full_sqlite)
+    assert stored.pop("too-deep") == TOO_DEEP
+    _assert_migrated(stored, _marker(full_sqlite))
+    ops, put = ownership_db
+    put(TOO_DEEP)
+    assert turn_tier_service.visitor_shell_allowed(ops, "a") is False
+
+
 def test_registered_on_both_tracks_with_one_head():
     from db import migrations
     names = [n for n, _ in migrations.MIGRATIONS]
@@ -625,6 +720,58 @@ def test_two_workers_booting_at_once_file_one_alert(alerts_world):
         t.join()
     assert len(_alerts(alerts_world.on)) == 1
     assert _record() == []
+
+
+@pytest.mark.parametrize("late", ["w1", "w2"])
+def test_two_workers_finishing_in_either_order_never_refill_or_lose_a_name(alerts_world, monkeypatch, late):
+    """Each worker takes off the record only what it filed, decided on the
+    record as it stands when it writes. Here one worker files `a`, the other
+    `b`, and neither can file `c`. The early worker runs from start to finish
+    at the moment the late one would read the record back through the
+    settings API to shrink it; a shrink read that way and written later would
+    put back the name the early worker took off. Whichever worker is late,
+    `c` alone is left, and `a` and `b` have one alert each."""
+    from services import platform_alerts, visitor_shell_alerts
+    a, b, c = (_agent(alerts_world.owner) for _ in range(3))
+    for name in (a, b, c):
+        assert db.set_guardrails_config(name, {"visitor_shell": True})
+    db.set_setting(MARKER, json.dumps([a, b, c]))
+    cannot_file = {"w1": {b, c}, "w2": {a, c}}
+    early = "w2" if late == "w1" else "w1"
+    worker, reads, early_ran = [late], {"w1": 0, "w2": 0}, []
+
+    real_observe = platform_alerts.observe
+
+    def observe(name, *args, **kwargs):
+        if name in cannot_file[worker[-1]]:
+            return platform_alerts.OBSERVED_FAILED
+        return real_observe(name, *args, **kwargs)
+
+    real_read = db.get_setting_value
+
+    def read(key, *args, **kwargs):
+        value = real_read(key, *args, **kwargs)
+        if key == MARKER:
+            reads[worker[-1]] += 1
+            if worker[-1] == late and reads[late] > 1 and not early_ran:
+                run_early()
+        return value
+
+    def run_early():
+        early_ran.append(True)
+        worker.append(early)
+        try:
+            visitor_shell_alerts.file_pending()
+        finally:
+            worker.pop()
+
+    monkeypatch.setattr(platform_alerts, "observe", observe)
+    monkeypatch.setattr(db, "get_setting_value", read)
+    visitor_shell_alerts.file_pending()
+    if not early_ran:   # the late worker never read the record back outside the lock
+        run_early()
+    assert _record() == [c]
+    assert [len(_alerts(n)) for n in (a, b, c)] == [1, 1, 0]
 
 
 def _end_as_person(row):
