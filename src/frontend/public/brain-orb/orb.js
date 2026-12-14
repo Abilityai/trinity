@@ -11,9 +11,9 @@
  *   main loop · boot
  */
 import * as THREE from './vendor/three.module.js';
-import { createAmbient } from './ambient-mode.js?v=2026-12-13';
-import { createView, showAgentName, VIEW } from './orb-view.js?v=2026-12-13';
-import { createPanels } from './orb-panels.js?v=2026-12-13';
+import { createAmbient } from './ambient-mode.js?v=2026-12-14';
+import { createView, showAgentName, VIEW } from './orb-view.js?v=2026-12-14';
+import { createPanels } from './orb-panels.js?v=2026-12-14';
 
 /* ============================ ambient mode — exit seam (trinity-enterprise#1302) ============================ */
 /* Registered FIRST, in the capture phase, so that the click / key / scroll that leaves
