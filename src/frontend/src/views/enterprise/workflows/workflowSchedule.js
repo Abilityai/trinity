@@ -143,11 +143,23 @@ export function nextRun(c, now = new Date()) {
 
 const dayWords = (d) => `${DAYS[d.getUTCDay()]} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`
 const OFF = 'the schedule is off, so no run starts on its own'
-export const BY_HAND = 'A person or an agent starts each run.'
+export const BY_HAND = 'A person starts each run.'
 
-/** One plain sentence: what was chosen and when the next run is. */
-export function scheduleSentence(state, { now = new Date(), customText = '' } = {}) {
-  if (!state || state.mode !== 'schedule') return BY_HAND
+/**
+ * "By hand": a person starts each run, and so does each agent named as one that
+ * may start it (`agents`, their labels): "A person or Ruby starts each run.",
+ * "A person, Piper or Ruby starts each run." With none named, a person only.
+ */
+export function byHandSentence(agents = []) {
+  const names = [...new Set((agents || []).filter(Boolean))]
+  if (!names.length) return BY_HAND
+  const who = ['A person', ...names]
+  return `${who.slice(0, -1).join(', ')} or ${who.at(-1)} starts each run.`
+}
+
+/** One plain sentence: what was chosen and when the next run is. `agents`: the named starters' labels. */
+export function scheduleSentence(state, { now = new Date(), customText = '', agents = [] } = {}) {
+  if (!state || state.mode !== 'schedule') return byHandSentence(agents)
   if (state.choice.often === 'custom') {
     const said = customText || 'A custom schedule, kept as it was saved.'
     return state.enabled === false ? `${said} The schedule is off, so no run starts on its own.` : said

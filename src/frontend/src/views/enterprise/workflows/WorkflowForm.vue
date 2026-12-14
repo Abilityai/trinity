@@ -81,6 +81,7 @@ const baseSchedule = computed(() => (isEdit.value ? formRead.value?.definition?.
 const starters = reactive([])
 const baseStarters = computed(() => (isEdit.value ? formRead.value?.definition?.starters || null : null))
 const starterOptions = computed(() => starterChoices(catalog.value, formRead.value?.starters || []))
+const starterLabels = computed(() => starterOptions.value.filter((o) => starters.includes(o.agent)).map((o) => o.label))
 const now = ref(new Date())
 const clock = setInterval(() => (now.value = new Date()), 60_000)
 onUnmounted(() => clearInterval(clock))
@@ -434,6 +435,7 @@ const crumb = computed(() => (isEdit.value ? name.value || formRead.value?.workf
                 :now="now"
                 :schedule-text="customText"
                 :schedule-conflict="startConflict"
+                :starter-labels="starterLabels"
               />
               <WorkflowFormStarters
                 class="mt-4"

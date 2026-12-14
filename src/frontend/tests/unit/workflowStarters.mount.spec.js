@@ -30,6 +30,7 @@ import WorkflowForm from '../../src/views/enterprise/workflows/WorkflowForm.vue'
 import WorkflowSetupTab from '../../src/views/enterprise/workflows/WorkflowSetupTab.vue'
 import WorkflowDetail from '../../src/views/enterprise/workflows/WorkflowDetail.vue'
 import WorkflowRun from '../../src/views/enterprise/workflows/WorkflowRun.vue'
+import WorkflowBoardTab from '../../src/views/enterprise/workflows/WorkflowBoardTab.vue'
 import { setReader, useWorkflowsStore } from '../../src/stores/workflows'
 
 const stubs = { NavBar: true, 'router-link': RouterLinkStub, RouterLink: RouterLinkStub }
@@ -107,6 +108,23 @@ describe('the form: who can start a run', () => {
     await w.get('[data-testid="wf-form-save"]').trigger('click')
     await flushPromises()
     expect(http.post.mock.calls.at(-1)[1].starters).toEqual(['piper', 'ruby'])
+    w.unmount()
+  })
+
+  it('"By hand" says a person starts each run when no agent is named, and names the ticked agents by their labels', async () => {
+    const w = mount(WorkflowForm, { global: { stubs }, attachTo: document.body })
+    await flushPromises()
+    const sentence = () => w.get('[data-testid="wf-form-schedule-sentence"]').text()
+    expect(sentence()).toBe('A person starts each run.')
+    const options = w.findAll('[data-testid="wf-form-starter-option"]')
+    await options[1].get('input').setValue(true)
+    expect(sentence()).toBe('A person or Ruby starts each run.')
+    await options[0].get('input').setValue(true)
+    expect(sentence()).toBe('A person, Piper the planner or Ruby starts each run.')
+    expect(sentence()).not.toMatch(/\bpiper\b|\bruby\b/)
+    await options[0].get('input').setValue(false)
+    await options[1].get('input').setValue(false)
+    expect(sentence()).toBe('A person starts each run.')
     w.unmount()
   })
 
@@ -229,6 +247,30 @@ describe('a run an agent started', () => {
     expect(recent.find('[data-testid="workflow-person"]').exists()).toBe(false)
     expect(recent.text()).not.toContain('owner')
     expect(recent.text()).not.toMatch(/\bnova\b/)
+  })
+
+  it('the board says "Started by <label>" on an open card and in Finished, not the owner and not the name', async () => {
+    const store = useWorkflowsStore()
+    const open = [{ ...AGENT_RUN, run_no: 8, label: 'Run 8', state: 'running', state_text: 'Running',
+      at_step: { key: 'a', name: 'Draft', seconds_text: '2m', step_state: 'dispatched' } }]
+    const PERSON_RUN = { ...AGENT_RUN, run_no: 6, label: 'Run 6', trigger_kind: 'manual', started_by_agent: null,
+      started_by_agent_label: null, started_by_text: null, started_by_email: 'dana@example.com' }
+    store.board = { data: { open, ended: [AGENT_RUN, PERSON_RUN], queue_text: '' }, hasLoaded: true, loading: false, error: null }
+    store.boardSlug = 'brief'
+    const w = mount(WorkflowBoardTab, { props: { wf: { steps: [{ key: 'a', name: 'Draft', agent: 'ruby', kind: 'ai', after: [] }] }, slug: 'brief' },
+      global: { stubs } })
+    await flushPromises()
+    const card = w.get('[data-testid="workflow-board-card"]')
+    expect(card.get('[data-testid="workflow-run-started-by-agent"]').text()).toBe('Started by Nova reporter')
+    const finished = w.get('[data-testid="workflow-finished"]')
+    const rows = finished.findAll('tr')
+    expect(rows[0].get('[data-testid="workflow-run-started-by-agent"]').text()).toBe('Started by Nova reporter')
+    expect(rows[1].find('[data-testid="workflow-run-started-by-agent"]').exists()).toBe(false)   // a person's run shows the person
+    expect(rows[1].text()).toContain('dana')
+    for (const part of [card, rows[0]]) {
+      expect(part.text()).not.toContain('owner')
+      expect(part.text()).not.toMatch(/\bnova\b/)
+    }
   })
 
   it('the run page says "Started by <label>" in its meta row and header sentence', async () => {

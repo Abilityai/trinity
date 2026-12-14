@@ -24,6 +24,7 @@ const props = defineProps({
   now: { type: Date, default: () => new Date() },
   scheduleText: { type: String, default: '' }, // the server's sentence for a custom schedule
   scheduleConflict: { type: String, default: '' },
+  starterLabels: { type: Array, default: () => [] }, // the named starters' labels, for the "By hand" sentence
 })
 
 const lim = computed(() => props.limits)
@@ -58,7 +59,7 @@ const footer = computed(() => {
 
 <template>
   <div class="space-y-4">
-    <WorkflowFormSchedule v-if="schedule" :state="schedule" :now="now" :custom-text="scheduleText" :conflict="scheduleConflict" />
+    <WorkflowFormSchedule v-if="schedule" :state="schedule" :now="now" :custom-text="scheduleText" :conflict="scheduleConflict" :starters="starterLabels" />
     <BaseCard data-testid="wf-form-agree">
       <h2 class="mb-3 text-base font-[650] text-gray-900 dark:text-gray-100">Who must agree</h2>
       <ul class="space-y-3" :aria-busy="checking ? 'true' : undefined">

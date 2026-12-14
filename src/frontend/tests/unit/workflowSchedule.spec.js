@@ -123,7 +123,9 @@ describe('the sentence and the next run', () => {
     expect(scheduleSentence(s, { now: NOW, customText: 'On a custom schedule.' })).toBe('On a custom schedule.')
     expect(scheduleSentence(s, { now: NOW })).not.toContain('*')
     expect(scheduleSentence({ ...s, enabled: false }, { now: NOW, customText: 'On a custom schedule.' })).toBe('On a custom schedule. The schedule is off, so no run starts on its own.')
-    expect(scheduleSentence({ ...s, mode: 'hand' }, { now: NOW })).toBe('A person or an agent starts each run.')
+    expect(scheduleSentence({ ...s, mode: 'hand' }, { now: NOW })).toBe('A person starts each run.')
+    expect(scheduleSentence({ ...s, mode: 'hand' }, { now: NOW, agents: ['Ruby'] })).toBe('A person or Ruby starts each run.')
+    expect(scheduleSentence({ ...s, mode: 'hand' }, { now: NOW, agents: ['Piper the planner', 'Ruby'] })).toBe('A person, Piper the planner or Ruby starts each run.')
   })
   it('the same time in the person\'s own time zone today', () => {
     expect(localTimeLine(C('day'), NOW, 'Europe/Berlin')).toBe('That is 10:30 in your time zone (Europe/Berlin) today.')
