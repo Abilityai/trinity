@@ -22,6 +22,7 @@ import WorkflowLegend from '@/components/workflows/WorkflowLegend.vue'
 import { useWorkflowsStore } from '@/stores/workflows'
 import { viewState } from '@/utils/loadingState'
 import WorkflowPageState from './WorkflowPageState.vue'
+import { readSchedule } from './workflowSchedule'
 
 const props = defineProps({ slug: { type: String, required: true } })
 // trinity-enterprise#1655: a workflow is changed in the app, through the form.
@@ -55,13 +56,15 @@ const authored = computed(() =>
   steps.value.map((st) => ({ name: st.name, instructions: st.instructions || '', values: valuesOf(st) })).filter((st) => st.instructions || st.values.length)
 )
 
+// The schedule in the form's words where its choices express the cron, else the server's sentence (ent#1655).
+const scheduleWords = computed(() => readSchedule(d.value.schedule?.cron, d.value.schedule_text || ''))
 const PERIOD = { hour: 'an hour', day: 'a day' }
 const limits = computed(() => {
   const l = d.value.limits || {}
   const st = l.starts || {}
   const title = d.value.limits_text || ''
   return [
-    { key: 'starts', value: d.value.schedule ? 'On a schedule' : 'By hand', label: 'How a run starts', title: d.value.schedule_text || '' },
+    { key: 'starts', value: d.value.schedule ? 'On a schedule' : 'By hand', label: 'How a run starts', title: scheduleWords.value },
     { key: 'open', value: l.open_runs ?? '–', label: 'Open runs at most', title },
     { key: 'waiting', value: l.waiting_approvals ?? '–', label: 'Waiting on a person at most', title },
     { key: 'per', value: st.count ?? '–', label: `Starts ${PERIOD[st.per] || (st.per ? `a ${st.per}` : 'a period')} at most`, title },
@@ -99,7 +102,7 @@ const listed = computed(() => (showAll.value ? mayDo.value : notAllowed.value))
             <p class="truncate text-[12.5px] text-gray-600 dark:text-gray-400">{{ l.label }}</p>
           </div>
         </div>
-        <span class="sr-only" data-testid="workflow-setup-starts">{{ d.schedule_text }}</span>
+        <span class="sr-only" data-testid="workflow-setup-starts">{{ scheduleWords }}</span>
       </BaseCard>
 
       <BaseCard>

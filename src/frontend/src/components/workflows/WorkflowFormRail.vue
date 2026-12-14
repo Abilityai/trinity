@@ -1,6 +1,7 @@
 <script setup>
 /**
- * The form's right rail (trinity-enterprise#1655, mockups v2): "Who must
+ * The form's right rail (trinity-enterprise#1655, mockups v2): "How a run
+ * starts" (WorkflowFormSchedule, when the page passes a schedule state), "Who must
  * agree" — each agent the workflow uses, "your agent" ticked, someone else's
  * with who is asked, or that nobody can be — and Limits with the server's
  * defaults and ceilings. The page passes the agreements (the catalog's at once,
@@ -10,6 +11,7 @@ import { computed } from 'vue'
 import { CheckIcon, ClockIcon, ExclamationTriangleIcon } from '@heroicons/vue/20/solid'
 import BaseCard from '@/components/base/BaseCard.vue'
 import WorkflowPerson from './WorkflowPerson.vue'
+import WorkflowFormSchedule from './WorkflowFormSchedule.vue'
 import { FIELD_CLASS, FIELD_VALID_CLASS, FIELD_INVALID_CLASS } from '@/components/base/fieldClasses'
 
 const props = defineProps({
@@ -18,6 +20,10 @@ const props = defineProps({
   numbers: { type: Object, default: null }, // { defaults, ceilings }
   limitsRefusal: { type: String, default: '' },
   checking: { type: Boolean, default: false },
+  schedule: { type: Object, default: null }, // workflowSchedule.scheduleState, edited in place
+  now: { type: Date, default: () => new Date() },
+  scheduleText: { type: String, default: '' }, // the server's sentence for a custom schedule
+  scheduleConflict: { type: String, default: '' },
 })
 
 const lim = computed(() => props.limits)
@@ -52,6 +58,7 @@ const footer = computed(() => {
 
 <template>
   <div class="space-y-4">
+    <WorkflowFormSchedule v-if="schedule" :state="schedule" :now="now" :custom-text="scheduleText" :conflict="scheduleConflict" />
     <BaseCard data-testid="wf-form-agree">
       <h2 class="mb-3 text-base font-[650] text-gray-900 dark:text-gray-100">Who must agree</h2>
       <ul class="space-y-3" :aria-busy="checking ? 'true' : undefined">

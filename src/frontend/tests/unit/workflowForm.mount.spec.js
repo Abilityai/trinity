@@ -768,3 +768,166 @@ describe('"Cannot be undone" needs an approval directly above (ent#1655)', () =>
     expect(rows()[3].find('[data-testid="wf-form-step-refusal"]').exists()).toBe(false)
   })
 })
+
+describe('how a run starts (ent#1655)', () => {
+  const NOW = new Date(Date.UTC(2026, 11, 14, 15, 29)) // Monday
+  async function draftOneStep(w) {
+    await w.get('[data-testid="wf-form-name"]').setValue('Morning note')
+    await type(w, '/draft')
+    await w.get('[data-testid="wf-form-add-step"]').trigger('keydown', { key: 'Enter' })
+  }
+
+  it('By hand is the default and sends no schedule; On a schedule sends the chosen days and UTC time, with the switch as enabled', async () => {
+    vi.setSystemTime(NOW)
+    http.post.mockResolvedValue({ data: { workflow: { id: 'wf_1', slug: 'morning-note' } } })
+    const w = await mountNew()
+    await draftOneStep(w)
+    const card = () => w.get('[data-testid="wf-form-schedule"]')
+    expect(card().text()).toContain('How a run starts')
+    expect(w.get('[data-testid="wf-form-starts-hand"]').element.checked).toBe(true)
+    expect(w.find('[data-testid="wf-form-schedule-often"]').exists()).toBe(false)
+    await settle()
+    expect('schedule' in check.mock.calls.at(-1)[0]).toBe(false)
+
+    await w.get('[data-testid="wf-form-starts-schedule"]').setValue(true)
+    await w.get('[data-testid="wf-form-schedule-often"]').setValue('week')
+    await w.get('[data-testid="wf-form-schedule-weekday"]').setValue('5')
+    await w.get('[data-testid="wf-form-schedule-time"]').setValue('07:45')
+    expect(w.get('[data-testid="wf-form-schedule-time-label"]').text()).toContain('UTC')
+    expect(w.get('[data-testid="wf-form-schedule-sentence"]').text()).toBe('Every Friday at 07:45 UTC; the next run is Friday 18 December at 07:45 UTC.')
+    expect(w.get('[data-testid="wf-form-schedule-local"]').text()).toMatch(/^(That is .* in your time zone|Your time zone is UTC too\.)/)
+    expect(w.get('[data-testid="wf-form-schedule-who"]').text()).toBe('A scheduled run starts in the schedule\'s own name, with no person at the keyboard; it is recorded as scheduled by you.')
+    await settle()
+    expect(check.mock.calls.at(-1)[0].schedule).toEqual({ cron: '45 7 * * 5', enabled: true })
+
+    await w.get('[data-testid="wf-form-schedule-on"]').trigger('click')
+    expect(w.get('[data-testid="wf-form-schedule-sentence"]').text()).toBe('Every Friday at 07:45 UTC, but the schedule is off, so no run starts on its own.')
+    await settle()
+    await w.get('[data-testid="wf-form-save"]').trigger('click')
+    await flushPromises()
+    expect(http.post.mock.calls[0][1].schedule).toEqual({ cron: '45 7 * * 5', enabled: false })
+    // No cron text, field name or code on screen.
+    expect(card().text()).not.toMatch(/\*|cron|enabled|schedule:/)
+  })
+
+  it('every weekday and every month (day 1 to 28) map to their days; every hour asks only for the minute', async () => {
+    vi.setSystemTime(NOW)
+    const w = await mountNew()
+    await draftOneStep(w)
+    await w.get('[data-testid="wf-form-starts-schedule"]').setValue(true)
+    await w.get('[data-testid="wf-form-schedule-often"]').setValue('month')
+    const days = w.get('[data-testid="wf-form-schedule-monthday"]').findAll('option').map((o) => o.element.value)
+    expect(days[0]).toBe('1')
+    expect(days.at(-1)).toBe('28')
+    await w.get('[data-testid="wf-form-schedule-monthday"]').setValue('3')
+    await w.get('[data-testid="wf-form-schedule-time"]').setValue('06:00')
+    await settle()
+    expect(check.mock.calls.at(-1)[0].schedule.cron).toBe('0 6 3 * *')
+    await w.get('[data-testid="wf-form-schedule-often"]').setValue('weekday')
+    await settle()
+    expect(check.mock.calls.at(-1)[0].schedule.cron).toBe('0 6 * * 1-5')
+    await w.get('[data-testid="wf-form-schedule-often"]').setValue('hour')
+    expect(w.find('[data-testid="wf-form-schedule-time"]').exists()).toBe(false)
+    await w.get('[data-testid="wf-form-schedule-minute"]').setValue('20')
+    await settle()
+    expect(check.mock.calls.at(-1)[0].schedule.cron).toBe('20 * * * *')
+  })
+
+  const SCHED_DEF = (schedule, withSpec = { tone: { value: 'plain' } }) => ({
+    slug: 'brief', name: 'Brief', schedule,
+    stations: [{ key: 'draft', name: 'Draft', agent: 'ruby', playbook: 'draft-note', after: [], with: withSpec }],
+  })
+  const editWith = (def, overview = null) => {
+    route.params = { slug: 'brief' }
+    setReader({
+      catalog: async () => CATALOG, check,
+      form: async () => ({ workflow: { id: 'wf_5', slug: 'brief', name: 'Brief' }, definition: def,
+        limits: { open_runs: 3, waiting_approvals: 2, starts: { count: 10, per: 'hour' } }, limit_numbers: LIMITS, editable: true }),
+      workflow: async () => overview,
+    })
+    http.put.mockResolvedValue({ data: {} })
+  }
+
+  it('an edit prefills a saved schedule from the latest version', async () => {
+    vi.setSystemTime(NOW)
+    editWith(SCHED_DEF({ cron: '0 9 * * 1-5', enabled: false }))
+    const w = mount(WorkflowForm, { global: { stubs } })
+    await flushPromises()
+    expect(w.get('[data-testid="wf-form-starts-schedule"]').element.checked).toBe(true)
+    expect(w.get('[data-testid="wf-form-schedule-often"]').element.value).toBe('weekday')
+    expect(w.get('[data-testid="wf-form-schedule-time"]').element.value).toBe('09:00')
+    expect(w.get('[data-testid="wf-form-schedule-on"]').attributes('aria-checked')).toBe('false')
+  })
+
+  it('a saved schedule the choices cannot express shows as Custom schedule with the server\'s sentence and is kept byte for byte; By hand drops it', async () => {
+    vi.setSystemTime(NOW)
+    const sched = { cron: '*/15 8-18 * * 1-5', enabled: true }
+    editWith(SCHED_DEF(sched), { id: 'wf_5', slug: 'brief', schedule: { cron: sched.cron }, schedule_text: 'Every 15 minutes in working hours, or by hand, or by an agent.' })
+    const w = mount(WorkflowForm, { global: { stubs } })
+    await flushPromises()
+    const often = w.get('[data-testid="wf-form-schedule-often"]')
+    expect(often.element.value).toBe('custom')
+    expect(often.find('option:checked').text()).toBe('Custom schedule')
+    expect(w.get('[data-testid="wf-form-schedule-sentence"]').text()).toBe('Every 15 minutes in working hours, or by hand, or by an agent.')
+    expect(w.get('[data-testid="wf-form-schedule"]').text()).not.toContain('*/15')
+    await w.get('[data-testid="wf-form-name"]').setValue('Brief two')
+    await settle()
+    await w.get('[data-testid="wf-form-save"]').trigger('click')
+    await flushPromises()
+    expect(http.put.mock.calls.at(-1)[1].schedule).toEqual(sched)
+    await w.get('[data-testid="wf-form-starts-hand"]').setValue(true)
+    await settle()
+    expect('schedule' in check.mock.calls.at(-1)[0]).toBe(false)
+  })
+
+  it('choosing On a schedule while a step takes a value from the start names that step before Save; the step says why it cannot', async () => {
+    vi.setSystemTime(NOW)
+    editWith(SCHED_DEF(undefined, { topic: { start: 'topic' } }))
+    const w = mount(WorkflowForm, { global: { stubs } })
+    await flushPromises()
+    expect(w.find('[data-testid="wf-form-schedule-conflict"]').exists()).toBe(false)
+    await w.get('[data-testid="wf-form-step-toggle"]').trigger('click')
+    expect(w.get('[data-testid="wf-form-value-start"]').text()).toContain('From the start')
+    expect(w.find('[data-testid="wf-form-step-start-off"]').exists()).toBe(false)
+    await w.get('[data-testid="wf-form-starts-schedule"]').setValue(true)
+    const sentence = 'Step 1, Draft takes a value from the start, and a scheduled run starts with nothing given. Change that value, or start runs by hand.'
+    expect(w.get('[data-testid="wf-form-schedule-conflict"]').text()).toBe(sentence)
+    expect(w.get('[data-testid="wf-form-save-reason"]').text()).toBe(sentence)
+    expect(w.get('[data-testid="wf-form-step-start-off"]').text()).toMatch(/scheduled run/)
+    await settle()
+    expect(w.get('[data-testid="wf-form-save"]').attributes('disabled')).toBeDefined()
+    // Taking the value off clears it.
+    await w.get('[data-testid="wf-form-value-start"]').get('button').trigger('click')
+    expect(w.find('[data-testid="wf-form-schedule-conflict"]').exists()).toBe(false)
+  })
+
+  it('the server\'s refusal still shows as its sentence beside the step', async () => {
+    vi.setSystemTime(NOW)
+    editWith(SCHED_DEF({ cron: '0 9 * * *', enabled: true }))
+    check.mockResolvedValue({ ok: false, message: 'x', agents: [], refusals: [
+      { code: 'with_start_on_schedule', step: 'draft', message: 'Station draft: topic takes a start value, but a scheduled run has no starter.' },
+    ] })
+    const w = mount(WorkflowForm, { global: { stubs } })
+    await flushPromises()
+    await w.get('[data-testid="wf-form-name"]').setValue('Brief two')
+    await settle()
+    expect(w.get('[data-testid="wf-form-step-refusal"]').text()).toBe('Topic takes a start value, but a scheduled run has no starter.')
+  })
+
+  it('Setup and the header read a saved schedule in the form\'s words, never its cron', async () => {
+    const { default: WorkflowSetupTab } = await import('../../src/views/enterprise/workflows/WorkflowSetupTab.vue')
+    const { useWorkflowsStore } = await import('../../src/stores/workflows')
+    const store = useWorkflowsStore()
+    store.setup = { hasLoaded: true, loading: false, error: null, data: {
+      describes_version_no: 2, read_only_text: '', versions: [], may_do: [],
+      steps: [{ key: 'a', name: 'Draft the note', kind: 'ai', agent: 'ruby', skill: 'draft-note' }],
+      schedule: { cron: '0 * * * *' }, schedule_text: "On the schedule '0 * * * *' (UTC), or by hand, or by an agent.",
+      limits: { open_runs: 3, waiting_approvals: 2, starts: { count: 10, per: 'hour' } },
+    } }
+    const w = mount(WorkflowSetupTab, { props: { slug: 'brief' }, global: { stubs } })
+    await flushPromises()
+    expect(w.get('[data-testid="workflow-setup-starts"]').text()).toBe('Every hour on the hour, or by hand, or by an agent.')
+    expect(w.get('[data-testid="workflow-setup-limit-starts"]').attributes('title')).toBe('Every hour on the hour, or by hand, or by an agent.')
+    expect(w.html()).not.toContain('0 * * * *')
+  })
+})
