@@ -130,6 +130,15 @@ let `Mcp-Session-Id` alone stand in for a key that was never presented.
   holder can assert any verified email over the internal surface. It grants no privilege
   beyond internal-secret compromise (already backend god-mode over `/api/internal/*`), but
   the value now deserves its own rotation lifecycle rather than `SECRET_KEY`'s. (CSO N1.)
+- **A keyless caller's turn is rated as their account (abilityai/trinity-enterprise#1625):** the chat
+  route records the verified address's account on the turn (`source_matched_user_id`), so
+  the agent's owner or an admin gets the full owner tier and a shared person is a shared
+  person: no shell, refused on Gemini/Codex/OpenCode agents, no standing work. Before, every
+  keyless turn was a visitor and held the shell while the agent's visitor switch was on.
+  Every keyless caller has an account (sign-in creates one) and the per-call gate requires
+  access, so every keyless caller is matched: script-running playbooks that relied on the
+  visitor shell stop working for shared callers. The match adds nothing for a holder of the
+  internal secret, who could already set any trigger. OAuth sign-in is not part of this.
 - With it on, a request carrying **no** `Authorization` header yields a truthy
   **anonymous sentinel** auth context (`scope: "anonymous"`), not `undefined`. A request
   carrying an **invalid** key still throws — a wrong credential is an error, an absent one

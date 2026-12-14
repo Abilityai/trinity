@@ -23,6 +23,10 @@ Shareable URLs that let unauthenticated users chat with agents. Supports optiona
 
 **The link shown is always a full URL.** It uses the **Public URL** under **Settings → General** when one is set (the `external_url`), otherwise `FRONTEND_URL`. When neither is set, the **Settings › Channels** completes the path with the address you opened Trinity on, so what you copy is a working `https://…/chat/{token}` URL rather than a bare `/chat/{token}` path. Set a public URL when the address you use internally is not the one outsiders can reach — see [Public Access](../guides/deploying/public-access.md).
 
+### Who a Verified Visitor Is
+
+When the agent requires a verified email and the address a visitor confirmed with the code belongs to a Trinity account with access to the agent, the conversation is treated as that account's: the agent's owner and an admin get everything they get in their own chats, and a person the agent is shared with (or, when seats are in use, a person seated on the agent) is treated as a shared person — no commands, no schedules or reminders, and on a Gemini, Codex or OpenCode agent their message is refused. Anyone else, and every visitor on a link without email verification, is a visitor, governed by the **Channel and public visitors may run commands** switch in [Guardrails](../agents/agent-guardrails.md#visitors-and-the-shell). A suspended account is never treated as its owner.
+
 ### Model and Instructions for Public Chats
 
 Two per-agent settings in **Settings › Channels** shape public-link conversations (and channel chats) without touching the agent's core configuration: the **Public chat model** override and the **Additional instructions — public & channel chats only** field. Both apply to public links, Slack/Telegram/WhatsApp, and paid chat — never to the owner's own chats or schedules. See [Agent Sharing & Access](agent-sharing.md#public-chat-model).

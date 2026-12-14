@@ -190,3 +190,12 @@ email, so it stays as sensitive as the rest of the internal surface.
 **Deferred:** an explicit "request access to agent X" affordance. The per-call gate
 returns a flat 403 rather than writing an `access_requests` row, because that gate
 runs per tool call and would otherwise be a spam vector (§7.6).
+
+**Turn tier (abilityai/trinity-enterprise#1625):** after the per-call gate, `dispatch_chat` asks
+`turn_tier_service.door_match(db, agent, email)` and passes the account as
+`source_matched_user_id`; the turn is rated as it (owner or admin `owner`, a shared
+person `(share, person, uid)`). The gate already requires access and sign-in creates
+the account, so every keyless caller is matched and a shared caller has no shell. A
+failing lookup answers `502` and dispatches nothing. The request body cannot name the
+account (`McpInlineChatRequest` has no such field; the email is the MCP session's,
+bound at `verify_login`). OAuth sign-in is not part of this.

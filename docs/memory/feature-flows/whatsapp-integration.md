@@ -470,6 +470,10 @@ CREATE INDEX idx_whatsapp_chat_links_binding ON whatsapp_chat_links(binding_id);
 | 21408 | Region not enabled for WhatsApp | Log, skip |
 | 63016 | Freeform message outside 24-hour customer-service window | Log — MVP limitation; templates come in Phase 3 |
 
+## Turn Tier of a Verified Sender (abilityai/trinity-enterprise#1625)
+
+A conversation whose chat link holds a `/login`-verified address that matches an account with access to the agent is rated as that account (the owner or an admin `owner`, a shared person `(share, person, uid)`). See [Unified Channel Access Control](unified-channel-access-control.md#the-turn-is-rated-as-the-matched-account-abilityaitrinity-enterprise1625).
+
 ## Related
 
 - `docs/memory/feature-flows/telegram-integration.md` — closest precedent; diffs noted in this doc

@@ -1123,6 +1123,9 @@ rendering). Telegram-side surface added here:
 - The proactive group-send endpoint is deliberately NOT gated on this flag
   (follow-up: coherence gate with ent#223's Slack shape).
 
+## Turn Tier of a Verified Sender (abilityai/trinity-enterprise#1625)
+A DM whose chat link holds a `/login`-verified address that matches an account with access to the agent is rated as that account (the owner or an admin `owner`, a shared person `(share, person, uid)`); a group message never is, the unlocking one included. See [Unified Channel Access Control](unified-channel-access-control.md#the-turn-is-rated-as-the-matched-account-abilityaitrinity-enterprise1625).
+
 ## Related Flows
 - [channel-completion-report.md](channel-completion-report.md) — Delegated/background terminals report into the originating chat (ent#224/ent#265)
 - [unified-channel-access-control.md](unified-channel-access-control.md) — Cross-channel access primitive (policy, router gate, access requests, group_auth_mode) (#311)
