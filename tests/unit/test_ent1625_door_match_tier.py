@@ -40,15 +40,26 @@ if str(_BACKEND) not in sys.path:
 from db_harness import db_backend, run as _hrun, scalar as _hscalar  # noqa: E402,F401
 
 # Imported at collection: a later-collected file installs a stub `routers.auth`
-# when none is loaded yet, and `routers.public` imports from it. A stub that an
-# earlier-collected file left there (it has no `__file__`) is replaced by the
-# real module first, so this file collects in any order.
-if not getattr(sys.modules.get("routers.auth"), "__file__", None):
-    sys.modules.pop("routers.auth", None)
-import routers.mcp_auth  # noqa: E402,F401
-import routers.public  # noqa: E402,F401
+# when none is loaded yet, and `routers.public` imports from it. If an
+# earlier-collected file already left that stub (it has no `__file__`), the
+# imports wait, and `_real_routers_auth` loads the real module for each test.
+_AUTH = sys.modules.get("routers.auth")
+if _AUTH is None or getattr(_AUTH, "__file__", None):
+    import routers.mcp_auth  # noqa: E402,F401
+    import routers.public  # noqa: E402,F401
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def _real_routers_auth(monkeypatch):
+    """The real `routers.auth` for this test when a stub holds the slot; the
+    stub and the package attribute are put back at teardown."""
+    if not getattr(sys.modules.get("routers.auth"), "__file__", None):
+        import importlib
+        import module_split_guard
+        module_split_guard.evict(monkeypatch, "routers.auth")
+        importlib.import_module("routers.auth")
 
 AGENT = "zq1625-agent"
 OWNER, OWNER_EMAIL = "zq1625-owner", "zq1625-owner@example.com"
