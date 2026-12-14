@@ -10898,6 +10898,29 @@
         "unit"
       ],
       "description": "abilityai/trinity-enterprise#1436: PublicChat.vue, mounted, with axios stubbed by URL and fetch stubbed for the stream. On an email link the status poll and the stream fetch carry the visitor's session as a URL-encoded session_token query parameter; an open link sends none. A 401 on the poll, or on the stream, mid-turn shows the verify card with the #3406 notice, clears the stored session, stops the poll (no status request is sent without a session) and leaves the sent words out of the input; the same on a link whose policy changed after the page loaded. Any other failed poll is retried and the reply still arrives; a stream refused for another reason leaves the turn on the poll."
+    },
+    {
+      "file": "unit/test_ent1318_seat_reach.py",
+      "feature": "abilityai/trinity-enterprise#1318",
+      "added": "2026-12-14",
+      "categories": [
+        "backend",
+        "unit",
+        "security",
+        "auth"
+      ],
+      "description": "abilityai/trinity-enterprise#1318: a person an optional module seats on an agent rates (owner, seat, P) on a direct turn, a Workspace turn, a run of their schedule and every agent-to-agent hop, while the owner's primary_reach switch is on and the person can open the agent; the provider is asked with (person, this agent) only, after the owner or admin and the member rule, and a person with no seat costs one question. Off rates a shared person and the turn-tier answer carries reason seat_reach_off; a setting that cannot be read gives no reach and no reason; a seat without access, a suspended person, no provider or an unclear answer rate as before. The agent key in a seated turn is refused every owner-tier and standing-work row of the route census, by header and by ledger, also through get_current_user, assert_agent_owner and the Files tier; its reads are narrowed to the person with the by-id reach of the turn and the later-turn result rule. RunTierLookups rates a seated creator's schedule as the database does and asks once per creator; a key cannot run such a schedule now (409 schedule_runs_as_seated_person). Approvals and a link-less wake keep their rule. The guardrails key is a strict boolean, read live (no recreate), kept by a save that leaves it out, and changed from a signed-in session only."
+    },
+    {
+      "file": "../src/frontend/tests/unit/guardrailsSeatReach.mount.spec.js",
+      "feature": "abilityai/trinity-enterprise#1318",
+      "added": "2026-12-14",
+      "categories": [
+        "frontend",
+        "unit",
+        "security"
+      ],
+      "description": "abilityai/trinity-enterprise#1318: GuardrailsPanel.vue, mounted. The seat reach switch is shown only where people can be seated on agents; absent reads as on and a stored false as off; its help text says what on gives, what the agent still cannot do in that turn and that on means trusting the person with what the agent can reach. The toggle saves what is stored plus primary_reach and never an unsaved field edit; it is the only save that sends the key: the visitor switch and a save of the turn limits leave it out, whatever was stored when the form opened; a failed save puts the switch back and shows the detail."
     }
   ]
 }
