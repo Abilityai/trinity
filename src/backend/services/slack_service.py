@@ -396,37 +396,6 @@ class SlackService:
             logger.error(f"Failed to get Slack user email: {e}")
             return None
 
-    async def get_user_record(
-        self,
-        bot_token: str,
-        user_id: str
-    ) -> Optional[dict]:
-        """
-        The `users.info` user object, or None on error (abilityai/trinity-enterprise#1625).
-
-        The same call and scopes as `get_user_email` (`users:read` plus
-        `users:read.email` for `profile.email`); the caller reads the profile
-        address and the membership facts from one answer.
-        """
-        try:
-            response = await self.client.get(
-                f"{self.SLACK_API_BASE}/users.info",
-                headers={"Authorization": f"Bearer {bot_token}"},
-                params={"user": user_id}
-            )
-            data = response.json()
-
-            if not data.get("ok"):
-                logger.warning(f"Failed to get Slack user info: {data.get('error')}")
-                return None
-
-            user = data.get("user")
-            return user if isinstance(user, dict) else None
-
-        except Exception as e:
-            logger.error(f"Failed to get Slack user record: {e}")
-            return None
-
     async def get_user_info(
         self,
         bot_token: str,

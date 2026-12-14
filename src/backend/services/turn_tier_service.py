@@ -46,12 +46,11 @@ visitor. Only that channel's email counts: a public-link turn shares
 `triggered_by="public"`, and a Workspace feedback filing writes the same
 columns, so a row's email alone never names an account.
 
-A channel direct message, a public-link session and a keyless MCP caller are
-rated as the account their door matched (abilityai/trinity-enterprise#1625). Each door
-decides at dispatch, right after its own access gate, through `door_match`: the
-address it verified (a Telegram or WhatsApp `/login` code, a public link's
-confirmed code, the keyless sign-in code, or the Slack workspace's confirmed
-address of a full member of the connected workspace in a DM) names an active
+A Telegram or WhatsApp direct message, a public-link session and a keyless MCP
+caller are rated as the account their door matched (abilityai/trinity-enterprise#1625).
+Each door decides at dispatch, right after its own access gate, through
+`door_match`: the address it verified (a Telegram or WhatsApp `/login` code, a
+public link's confirmed code, the keyless sign-in code) names an active
 account that is the agent's owner, an admin, a person it is shared with, or —
 when a private module answers through `register_person_match_provider` — a
 person seated on it. The door records that account on the row
@@ -61,9 +60,10 @@ as every other turn of theirs is: the owner or an admin is `owner`, a seated
 person with reach `(owner, seat, P)` (below), anyone else a shared `person`. An account
 suspended or deleted since rates a shared person with nobody behind it, and a
 share removed mid-turn leaves a shared person: never a visitor, whom
-`visitor_shell` may give the shell. No match — a group, a Slack channel thread,
-an anonymous link, an address with no account or no access — is a visitor, as
-before.
+`visitor_shell` may give the shell. No match — any Slack message (a Slack
+profile address is the workspace's word, not a code the platform sent), a
+group, an anonymous link, an address with no account or no access — is a
+visitor, as before.
 
 A room turn is rated the same way (trinity-enterprise#1392). The room stamps
 its row with the person whose post started the turn: `source_user_id` for a

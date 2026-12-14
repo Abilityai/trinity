@@ -1,14 +1,16 @@
 """abilityai/trinity-enterprise#1625 — a verified email on a channel, a public
 link or a keyless MCP connection is rated as the matching account.
 
-A Slack, Telegram or WhatsApp sender, a public-link visitor and a keyless MCP
-caller carry no `source_user_id`, so `turn_tier_service.turn_actor` rated every
+A Telegram or WhatsApp sender, a public-link visitor and a keyless MCP caller
+carry no `source_user_id`, so `turn_tier_service.turn_actor` rated every
 one of them a visitor, whatever address the door had verified. Each door now
 decides the match at dispatch, right after its own access gate, and records the
 matched account on the row (`schedule_executions.source_matched_user_id`); the
 row is then rated as that account by the normal rules: the owner and an admin
 are `owner`, a shared person is a shared `person`. Anything unverified,
-multi-party or unmatched stays a visitor.
+multi-party or unmatched stays a visitor, and so does every Slack sender: a
+Slack profile address is the Slack workspace's word, not a code the platform
+sent.
 
 Every test drives the real door: the channel router's `_handle_message_inner`
 with the real Slack, Telegram and WhatsApp adapters' identity code, the public
@@ -283,70 +285,19 @@ def _slack_dm(team=TEAM):
     return _message("U0FAKE1", channel_id="D0FAKE1", metadata={"team_id": team, "is_dm": True})
 
 
-def _slack_thread():
-    return _message("U0FAKE1", channel_id="C0FAKE1", thread_id="1700000000.000100",
-                    metadata={"team_id": TEAM, "is_dm": False})
-
-
-@pytest.mark.parametrize("who,expected", [
-    (OWNER, lambda w: OWNER_TIER),
-    (ADMIN, lambda w: OWNER_TIER),
-    (MATE, lambda w: ("share", "person", w.ids[MATE])),
-    (STRANGER, lambda w: VISITOR),
-    ("pending", lambda w: VISITOR),
-])
-def test_slack_dm_from_a_confirmed_full_member_is_rated_as_the_account(world, channel, monkeypatch, who, expected):
+@pytest.mark.parametrize("who", [OWNER, ADMIN, MATE])
+def test_slack_dm_from_a_confirmed_full_member_stays_a_visitor(world, channel, monkeypatch, who):
+    """Slack is parked: the address `users.info` reports for a confirmed full
+    member of the connected workspace still lets the sender in, but it is the
+    workspace's word, not a code the platform sent, so the turn is never rated
+    as the account it names, not even the owner's or an admin's."""
     adapter = _slack(monkeypatch, _slack_user(EMAIL[who]))
     eid = _turn(channel, adapter, _slack_dm())
-    assert _rated(world, eid) == expected(world)
-
-
-@pytest.mark.parametrize("over", [
-    {"is_email_confirmed": False},
-    {"is_email_confirmed": None},
-    {"team_id": "T0OTHER"},          # another workspace (Slack Connect, another Grid workspace)
-    {"is_restricted": True},          # multi-channel guest
-    {"is_ultra_restricted": True},    # single-channel guest
-    {"is_stranger": True},
-    {"is_bot": True},
-    {"deleted": True},
-    {"is_invited_user": True},
-    {"is_external": True},
-], ids=lambda o: next(iter(o)) + "=" + str(next(iter(o.values()))))
-def test_slack_owner_address_without_every_identity_fact_stays_a_visitor(world, channel, monkeypatch, over):
-    adapter = _slack(monkeypatch, _slack_user(OWNER_EMAIL, **over))
-    eid = _turn(channel, adapter, _slack_dm())
+    # The real identity path resolved the address (so the visitor below is the
+    # park, not a profile that failed to read).
+    assert channel.calls[-1]["source_channel_client"] == EMAIL[who].lower()
     assert _rated(world, eid) == VISITOR
     assert not _matched(eid)
-
-
-@pytest.mark.parametrize("missing", ["is_email_confirmed", "team_id", "is_restricted",
-                                     "is_ultra_restricted", "is_bot", "deleted"])
-def test_slack_a_fact_slack_did_not_return_is_not_verified(world, channel, monkeypatch, missing):
-    user = _slack_user(OWNER_EMAIL)
-    user.pop(missing)
-    adapter = _slack(monkeypatch, user)
-    eid = _turn(channel, adapter, _slack_dm())
-    assert _rated(world, eid) == VISITOR
-
-
-def test_slack_channel_thread_never_matches_even_the_owner(world, channel, monkeypatch):
-    adapter = _slack(monkeypatch, _slack_user(OWNER_EMAIL))
-    eid = _turn(channel, adapter, _slack_thread())
-    assert _rated(world, eid) == VISITOR
-    assert not _matched(eid)
-
-
-def test_slack_event_from_another_team_than_the_users_home_never_matches(world, channel, monkeypatch):
-    adapter = _slack(monkeypatch, _slack_user(OWNER_EMAIL))
-    eid = _turn(channel, adapter, _slack_dm(team="T0OTHER"))
-    assert _rated(world, eid) == VISITOR
-
-
-def test_slack_an_unreadable_profile_is_a_visitor(world, channel, monkeypatch):
-    adapter = _slack(monkeypatch, None, ok=False)
-    eid = _turn(channel, adapter, _slack_dm())
-    assert _rated(world, eid) == VISITOR
 
 
 # -- Telegram ----------------------------------------------------------------
