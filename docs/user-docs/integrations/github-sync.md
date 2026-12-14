@@ -142,7 +142,7 @@ The ages start counting at the first check after the upgrade that introduced the
 
 ### Pausing schedules when sync is unhealthy
 
-With **freeze schedules if sync failing** on (`PUT /api/agents/{name}/git/freeze-schedules-if-failing`), the scheduler skips the agent's scheduled runs when either:
+With **Pause schedules while sync is failing** on (`PUT /api/agents/{name}/git/freeze-schedules-if-failing`), the scheduler skips the agent's scheduled runs when either:
 
 - its git sync has failed on three consecutive checks, or
 - it is an agent that owns its branch (a working branch, or auto-sync on) and has been ahead of or behind its repository for more than 24 hours.
