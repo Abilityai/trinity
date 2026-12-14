@@ -167,6 +167,20 @@ describe('the list: the Archived filter', () => {
     expect(w.text()).toContain('Live one')
   })
 
+  it('the archived empty state says its line once and offers no "New workflow" (ent#1655 F2)', async () => {
+    http.get.mockImplementation(async (url, opts) => ({
+      data: opts?.params?.archived ? { workflows: [], empty_text: 'No archived workflows.' }
+        : { workflows: [], empty_text: 'No workflow you can see yet.' },
+    }))
+    const w = mount(WorkflowsList, { global: { stubs } })
+    await flushPromises()
+    expect(w.find('[data-testid="workflow-new-empty"]').exists()).toBe(true)     // the live empty state offers it
+    await w.get('[data-testid="workflow-filter-archived"]').trigger('click')
+    await flushPromises()
+    expect((w.text().match(/No archived workflows/g) || []).length).toBe(1)
+    expect(w.find('[data-testid="workflow-new-empty"]').exists()).toBe(false)
+  })
+
   it('the store keeps the filter for the follow refresh', async () => {
     http.get.mockResolvedValue({ data: { workflows: [] } })
     const s = useWorkflowsStore()

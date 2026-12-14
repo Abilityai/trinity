@@ -105,6 +105,8 @@ const meta = computed(() => {
     who: agent ? '' : h.started_by_email || '',
     whoText: agent || (h.started_by_email ? '' : String(h.started_by_text || '').replace(/^Started /, '').replace(/\.$/, '')),
     at: h.started_at_text || '',
+    // "Started" once: beside "Started by <label>" the time stands alone (ent#1655 F2).
+    atLabel: /^Started\b/.test(agent || '') ? '' : 'Started',
     took: h.seconds_text || '',
     tookTitle: [h.machine_text, h.person_wait_text].filter(Boolean).join(' '),
     cost: h.cost_text || '',
@@ -235,7 +237,7 @@ function toggleHistory() {
         <template v-if="meta">
           <WorkflowPerson v-if="meta.who" :name="meta.who" class="text-gray-900 dark:text-gray-100" data-testid="run-meta-who" />
           <span v-else-if="meta.whoText" class="text-gray-900 dark:text-gray-100">{{ meta.whoText }}</span>
-          <span v-if="meta.at">Started <span class="text-gray-900 dark:text-gray-100">{{ meta.at }}</span></span>
+          <span v-if="meta.at">{{ meta.atLabel ? `${meta.atLabel} ` : '' }}<span class="text-gray-900 dark:text-gray-100">{{ meta.at }}</span></span>
           <span v-if="meta.took" class="inline-flex items-center gap-1" :title="meta.tookTitle || undefined">
             <ClockIcon class="h-3.5 w-3.5" aria-hidden="true" /><span class="tabular-nums text-gray-900 dark:text-gray-100">{{ meta.took }}</span>
           </span>

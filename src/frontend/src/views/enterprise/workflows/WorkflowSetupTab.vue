@@ -60,6 +60,8 @@ const authored = computed(() =>
 const scheduleWords = computed(() => d.value.schedule_text || '')
 const startsValue = computed(() => {
   if (!d.value.schedule) return 'By hand'
+  // An archived workflow's schedule is stopped, whatever its switch says (ent#1655 F2).
+  if (d.value.archived) return 'Stopped while archived'
   return d.value.schedule_on === false || d.value.schedule?.enabled === false ? 'On a schedule, switched off' : 'On a schedule'
 })
 // Who can start a run: the server's sentence; the named agents by their labels.

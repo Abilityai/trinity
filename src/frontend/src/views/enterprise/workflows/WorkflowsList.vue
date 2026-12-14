@@ -83,7 +83,7 @@ const linkOf = (w) => `/enterprise/workflows/${encodeURIComponent(w.slug)}`
         :error="store.list.error || ''"
         :retrying="store.list.loading"
         :empty-title="archived ? 'No archived workflows' : 'Create your first workflow'"
-        :empty-message="emptyText"
+        :empty-message="archived ? '' : emptyText"
         @retry="store.loadList()"
       >
         <template #empty-action>

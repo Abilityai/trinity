@@ -201,6 +201,44 @@ describe('the form: who can start a run', () => {
   })
 })
 
+describe('the form: a custom schedule follows its switch (ent#1655 F1)', () => {
+  const CUSTOM = '*/15 8-18 * * 1-5'
+  const OFF_TEXT = 'A custom schedule, switched off; starts by hand.'
+  const ON_TEXT = 'A custom schedule; next run Monday 14 December at 10:15 UTC, or by hand.'
+  const sentence = (w) => w.get('[data-testid="wf-form-schedule-sentence"]').text()
+  const times = (text, re) => (text.match(re) || []).length
+  const open = async (enabled, text) => {
+    vi.setSystemTime(new Date('2026-12-14T10:00:00Z'))
+    editWith(DEF({ schedule: { cron: CUSTOM, enabled } }), { schedule_text: text, schedule_on: enabled })
+    const w = mount(WorkflowForm, { global: { stubs } })
+    await flushPromises()
+    return w
+  }
+
+  it('saved off and untouched: the off sentence, said once', async () => {
+    const w = await open(false, OFF_TEXT)
+    expect(sentence(w)).toBe(OFF_TEXT)
+    expect(times(sentence(w), /off/g)).toBe(1)
+  })
+
+  it('saved off, then switched on: it reads as on', async () => {
+    const w = await open(false, OFF_TEXT)
+    await w.get('[data-testid="wf-form-schedule-on"]').trigger('click')
+    expect(sentence(w)).not.toMatch(/off/)
+    expect(sentence(w)).toMatch(/^A custom schedule/)
+  })
+
+  it('saved on, then switched off: off once, and no next run; back on reads the saved sentence', async () => {
+    const w = await open(true, ON_TEXT)
+    expect(sentence(w)).toBe(ON_TEXT)
+    await w.get('[data-testid="wf-form-schedule-on"]').trigger('click')
+    expect(times(sentence(w), /off/g)).toBe(1)
+    expect(sentence(w)).not.toMatch(/next run/)
+    await w.get('[data-testid="wf-form-schedule-on"]').trigger('click')
+    expect(sentence(w)).toBe(ON_TEXT)
+  })
+})
+
 describe('Setup and the header', () => {
   const SETUP = (extra = {}) => ({
     describes_version_no: 2, read_only_text: '', versions: [], may_do: [],
@@ -240,6 +278,16 @@ describe('Setup and the header', () => {
     expect(w.get('[data-testid="workflow-setup-limit-starts"]').text()).toContain('On a schedule')
     expect(w.get('[data-testid="workflow-setup-limit-starts"]').text()).not.toContain('switched off')
     expect(w.get('[data-testid="workflow-setup-limit-starts"]').attributes('title')).toBe(text)
+  })
+
+  it('an archived workflow: Setup says its schedule is stopped, not "On a schedule" (ent#1655 F2)', async () => {
+    const text = 'The schedule is stopped while this workflow is archived.'
+    const w = mountSetup(SETUP({ archived: true, schedule: { cron: '0 9 * * 1-5', enabled: true }, schedule_on: false, schedule_text: text }))
+    await flushPromises()
+    const tile = w.get('[data-testid="workflow-setup-limit-starts"]')
+    expect(tile.text()).toContain('Stopped while archived')
+    expect(tile.text()).not.toContain('On a schedule')
+    expect(tile.attributes('title')).toBe(text)
   })
 
   it("the header takes the server's schedule sentence as it is", async () => {
@@ -309,6 +357,10 @@ describe('a run an agent started', () => {
     const w = mount(WorkflowRun, { global: { stubs } })
     await flushPromises()
     expect(w.text()).toContain('Started by Nova reporter')
+    // ent#1655 F2: "Started" is said once in the header, not "Started by Nova reporter" beside "Started Today 09:00"
+    const head = w.get('[data-testid="workflow-run-header"]').text()
+    expect((head.match(/Started/g) || []).length).toBe(1)
+    expect(head).toContain('Today 09:00')
     expect(w.text()).not.toContain('owner@example.com')
     expect(w.text()).not.toMatch(/\bnova\b/)
   })

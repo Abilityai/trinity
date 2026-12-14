@@ -112,20 +112,36 @@ describe('the sentence and the next run', () => {
   })
   it('says what was chosen and when the next run is, in plain words with no cron', () => {
     const s = { mode: 'schedule', choice: C('weekday'), custom: null, enabled: true }
-    expect(scheduleSentence(s, { now: NOW })).toBe('Every weekday at 09:30 UTC; the next run is Tuesday 15 December at 09:30 UTC.')
+    expect(scheduleSentence(s, { now: NOW })).toBe('Weekdays at 09:30 UTC; the next run is Tuesday 15 December at 09:30 UTC.')
     expect(scheduleSentence({ ...s, choice: C('hour') }, { now: NOW })).toBe('Every hour at 30 minutes past; the next run is Monday 14 December at 15:30 UTC.')
-    expect(scheduleSentence({ ...s, choice: C('week', { weekday: 5 }) }, { now: NOW })).toBe('Every Friday at 09:30 UTC; the next run is Friday 18 December at 09:30 UTC.')
+    expect(scheduleSentence({ ...s, choice: C('week', { weekday: 5 }) }, { now: NOW })).toBe('Fridays at 09:30 UTC; the next run is Friday 18 December at 09:30 UTC.')
     expect(scheduleSentence({ ...s, choice: C('month') }, { now: NOW })).toBe('On day 15 of every month at 09:30 UTC; the next run is Tuesday 15 December at 09:30 UTC.')
-    expect(scheduleSentence({ ...s, enabled: false }, { now: NOW })).toBe('Every weekday at 09:30 UTC, but the schedule is off, so no run starts on its own.')
+    expect(scheduleSentence({ ...s, enabled: false }, { now: NOW })).toBe('Weekdays at 09:30 UTC, switched off; starts by hand.')
+    // ent#1655 F2: a switched-off schedule keeps its time; with an agent named it says so too, as the server does
+    expect(scheduleSentence({ ...s, enabled: false }, { now: NOW, agents: ['Ruby'] })).toBe('Weekdays at 09:30 UTC, switched off; starts by hand or by an agent.')
   })
   it('a custom schedule says the server\'s own sentence; by hand says so', () => {
     const s = { mode: 'schedule', choice: { ...C('day'), often: 'custom' }, custom: '*/15 * * * *', enabled: true }
     expect(scheduleSentence(s, { now: NOW, customText: 'On a custom schedule.' })).toBe('On a custom schedule.')
     expect(scheduleSentence(s, { now: NOW })).not.toContain('*')
-    expect(scheduleSentence({ ...s, enabled: false }, { now: NOW, customText: 'On a custom schedule.' })).toBe('On a custom schedule. The schedule is off, so no run starts on its own.')
+    // ent#1655 F1: the server's sentence already says on or off for the saved state; it is said once, as is
+    expect(scheduleSentence({ ...s, enabled: false }, { now: NOW, customText: 'A custom schedule, switched off; starts by hand.' })).toBe('A custom schedule, switched off; starts by hand.')
+    expect(scheduleSentence({ ...s, enabled: false }, { now: NOW })).toBe('A custom schedule, switched off; starts by hand.')
+    expect(scheduleSentence(s, { now: NOW })).not.toMatch(/off/)
     expect(scheduleSentence({ ...s, mode: 'hand' }, { now: NOW })).toBe('A person starts each run.')
     expect(scheduleSentence({ ...s, mode: 'hand' }, { now: NOW, agents: ['Ruby'] })).toBe('A person or Ruby starts each run.')
     expect(scheduleSentence({ ...s, mode: 'hand' }, { now: NOW, agents: ['Piper the planner', 'Ruby'] })).toBe('A person, Piper the planner or Ruby starts each run.')
+  })
+  it('the form says each schedule in the words the server says it in (ent#1655 F2)', () => {
+    const s = { mode: 'schedule', custom: null, enabled: true }
+    const words = (choice) => scheduleSentence({ ...s, choice }, { now: NOW }).split(';')[0]
+    // the server's screens.schedule_text for the same cron, less its ", or by hand."
+    expect(words(C('weekday', { hour: 9, minute: 0 }))).toBe('Weekdays at 09:00 UTC')
+    expect(words(C('week', { weekday: 1, hour: 7, minute: 30 }))).toBe('Mondays at 07:30 UTC')
+    expect(words(C('day', { hour: 9, minute: 0 }))).toBe('Every day at 09:00 UTC')
+    expect(words(C('hour', { minute: 15 }))).toBe('Every hour at 15 minutes past')
+    expect(words(C('hour', { minute: 0 }))).toBe('Every hour on the hour')
+    expect(words(C('month', { monthDay: 3, hour: 6, minute: 15 }))).toBe('On day 3 of every month at 06:15 UTC')
   })
   it('the same time in the person\'s own time zone today', () => {
     expect(localTimeLine(C('day'), NOW, 'Europe/Berlin')).toBe('That is 10:30 in your time zone (Europe/Berlin) today.')

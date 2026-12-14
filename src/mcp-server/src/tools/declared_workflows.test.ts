@@ -479,3 +479,14 @@ describe("trinity-enterprise#1655 a step's instructions and fixed values", () =>
     assert.deepEqual(sent[0].body, STEP_DEF);
   });
 });
+
+describe("start_workflow_run access note (trinity-enterprise#1655)", () => {
+  it("says what the backend answers a not-named agent: one uniform 403, never a 404", async () => {
+    const { TOOL_ACCESS_POLICY } = await import("../access.js");
+    const how = (TOOL_ACCESS_POLICY.start_workflow_run as { how: string }).how;
+    assert.match(how, /403/);
+    assert.match(how, /agent_not_a_starter/);
+    assert.doesNotMatch(how, /404/);
+    assert.match(how, /owner's own and running now/);
+  });
+});

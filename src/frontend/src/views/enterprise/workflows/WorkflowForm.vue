@@ -139,10 +139,13 @@ const body = computed(() =>
     starters: startersBlock(starters, baseStarters.value),
   })
 )
-// A custom schedule's words are the server's own (the form read carries them), only for that very cron.
+// A custom schedule's words are the server's own (the form read carries them), only for that very cron
+// and that very switch: the server's sentence says on or off, so a moved switch has the form's own (ent#1655 F1).
 const customText = computed(() => {
   const f = formRead.value
-  return schedule.custom && f?.definition?.schedule?.cron === schedule.custom ? f.schedule_text || '' : ''
+  const saved = f?.definition?.schedule
+  if (!schedule.custom || saved?.cron !== schedule.custom) return ''
+  return (saved.enabled !== false) === (schedule.enabled !== false) ? f.schedule_text || '' : ''
 })
 // A scheduled run starts with nothing given: the steps that take a value from the start, named.
 const startConflict = computed(() => (schedule.mode === 'schedule' ? startConflictText(steps.value) : ''))

@@ -95,7 +95,7 @@ export function scheduleBlock(state, base = null) {
   return { cron, enabled }
 }
 
-/** The choices in words: "Every weekday at 09:00 UTC". */
+/** The choices in words, as the server says the same cron (ent#1655): "Weekdays at 09:00 UTC". */
 export function choiceWords(c) {
   const t = `${timeOf(c)} UTC`
   switch (c.often) {
@@ -106,9 +106,9 @@ export function choiceWords(c) {
     case 'day':
       return `Every day at ${t}`
     case 'weekday':
-      return `Every weekday at ${t}`
+      return `Weekdays at ${t}`
     case 'week':
-      return `Every ${DAYS[clamp(c.weekday, 0, 6, 1)]} at ${t}`
+      return `${DAYS[clamp(c.weekday, 0, 6, 1)]}s at ${t}`
     case 'month':
       return `On day ${clamp(c.monthDay, 1, 28, 1)} of every month at ${t}`
     default:
@@ -142,7 +142,8 @@ export function nextRun(c, now = new Date()) {
 }
 
 const dayWords = (d) => `${DAYS[d.getUTCDay()]} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`
-const OFF = 'the schedule is off, so no run starts on its own'
+// A switched-off schedule keeps its time and says who starts a run instead, in the server's words (ent#1655).
+const offWords = (what, agents) => `${what}, switched off; starts by hand${(agents || []).filter(Boolean).length ? ' or by an agent' : ''}.`
 export const BY_HAND = 'A person starts each run.'
 
 /**
@@ -161,11 +162,13 @@ export function byHandSentence(agents = []) {
 export function scheduleSentence(state, { now = new Date(), customText = '', agents = [] } = {}) {
   if (!state || state.mode !== 'schedule') return byHandSentence(agents)
   if (state.choice.often === 'custom') {
-    const said = customText || 'A custom schedule, kept as it was saved.'
-    return state.enabled === false ? `${said} The schedule is off, so no run starts on its own.` : said
+    // `customText` is the server's sentence for the saved cron AND switch, so it already says on or off:
+    // said as is, once. Once the switch moves away from the saved state the form says its own (ent#1655 F1).
+    if (customText) return customText
+    return state.enabled === false ? offWords('A custom schedule', agents) : 'A custom schedule, kept as it was saved.'
   }
   const what = choiceWords(state.choice)
-  if (state.enabled === false) return `${what}, but ${OFF}.`
+  if (state.enabled === false) return offWords(what, agents)
   const next = nextRun(state.choice, now)
   return next ? `${what}; the next run is ${dayWords(next)} at ${two(next.getUTCHours())}:${two(next.getUTCMinutes())} UTC.` : `${what}.`
 }
