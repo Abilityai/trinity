@@ -898,6 +898,7 @@ import { ServerIcon } from '@heroicons/vue/24/outline'
 import axios from 'axios'
 import { syncHealthColor, syncHealthLabel as syncHealthLabelFn } from '../utils/syncHealth'
 import { pressureBadge, isSubscriptionFunded } from '../utils/subscriptionPressure'
+import { ratePercent } from '../utils/successRate'
 
 const props = defineProps({
   // Names that joined the fleet just now (networkStore.arrivals).
@@ -1113,9 +1114,11 @@ const getActivityLabelClass = (agentName) => {
 }
 
 // Success rate bar helpers
+// #5127: a rate is over finished runs, and null while none has finished. A row
+// shows a window's bar only when that window has a rate.
 const getSuccessBarPercent = (agentName) => {
   const stats = networkStore.executionStats[agentName]
-  return stats ? Math.round(stats.successRate || 0) : 0
+  return (stats && ratePercent(stats.successRate)) || 0
 }
 
 const getSuccessBarColor = (agentName) => {
@@ -1127,22 +1130,20 @@ const getSuccessBarColor = (agentName) => {
 
 const hasSuccessData = (agentName) => {
   const stats = networkStore.executionStats[agentName]
-  return stats && stats.taskCount > 0
-}
-
-const has7dOnlyStats = (agentName) => {
-  const stats = networkStore.executionStats[agentName]
-  return stats && stats.taskCount === 0 && stats.taskCount7d > 0
+  return !!stats && stats.taskCount > 0 && ratePercent(stats.successRate) !== null
 }
 
 const has7dStats = (agentName) => {
   const stats = networkStore.executionStats[agentName]
-  return stats && stats.taskCount7d > 0
+  return !!stats && stats.taskCount7d > 0 && ratePercent(stats.successRate7d) !== null
 }
+
+// The week's rate stands in when today has none: no runs today, or none finished yet.
+const has7dOnlyStats = (agentName) => !hasSuccessData(agentName) && has7dStats(agentName)
 
 const get7dSuccessRate = (agentName) => {
   const stats = networkStore.executionStats[agentName]
-  return stats ? Math.round(stats.successRate7d || 0) : 0
+  return (stats && ratePercent(stats.successRate7d)) || 0
 }
 
 const get7dSuccessBarColor = (agentName) => {

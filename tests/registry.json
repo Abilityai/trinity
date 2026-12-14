@@ -10954,6 +10954,18 @@
         "reliability"
       ],
       "description": "#4674: the operator-queue sync does its database and Docker work off the event loop. Drives the real _poll_cycle and _sync_agent and asserts the thread each db call and the Docker read ran on, that the loop keeps running other work during a slow cycle, that the sync never runs more calls at once than its own executor's cap, and that a failed state write is still contained."
+    },
+    {
+      "file": "unit/test_5127_one_success_rate.py",
+      "feature": "#5127",
+      "added": "2026-12-14",
+      "categories": [
+        "backend",
+        "database",
+        "api",
+        "unit"
+      ],
+      "description": "#5127: one definition of success rate. finished_success_rate is success / (success + failed) over finished runs and None when none has finished. Over the unit database (SQLite, PostgreSQL when configured), the issue's case (4 successful, 0 failed, 4 running, 2 skipped) reads 100% from the dashboard-tile reader, both agents-list readers (24h and 7d), the per-schedule headline, the schedules summary and the agent analytics, and the dashboard tile builder shows 100% in green; a running, queued, skipped, cancelled or retry-pending run never lowers the rate; a legacy error row is a failure; a window with only unfinished runs or none has no rate on every reader, the dashboard shows no success tile for it, and the execution-stats route lists an agent with schedules and no runs with null in both windows; the schedule analytics response model accepts null."
     }
   ]
 }
