@@ -9,7 +9,8 @@
  * `inputs`, `stop_owner`) travels back untouched, so an unchanged workflow
  * sends back the definition it read. A value taken from the start is drawn
  * (it can be taken off, not added) and goes back as it was read; the
- * `schedule` block is the "How a run starts" section's (workflowSchedule.js).
+ * `schedule` block is the "How a run starts" section's (workflowSchedule.js),
+ * `starters` the "Who can start a run" section's (workflowStarters.js).
  */
 
 let seq = 0
@@ -245,7 +246,7 @@ export function approverAgent(steps, i) {
  * block "How a run starts" sends (null: by hand, and a saved one is dropped);
  * left undefined, a saved block travels back untouched.
  */
-export function toDefinition({ name, steps, catalog, base = null, limits = null, schedule = undefined }) {
+export function toDefinition({ name, steps, catalog, base = null, limits = null, schedule = undefined, starters = undefined }) {
   const keys = assignKeys(steps)
   const byUid = Object.fromEntries(steps.map((s) => [s.uid, s]))
   // Outputs the steps below need: a value taken from a step, or an "Only when" field.
@@ -319,6 +320,9 @@ export function toDefinition({ name, steps, catalog, base = null, limits = null,
   } else if (limits) body.limits = limits
   if (schedule) body.schedule = schedule
   else if (schedule === null) delete body.schedule
+  // Who can start a run: the agents named (workflowStarters.startersBlock); null names none.
+  if (starters) body.starters = starters
+  else if (starters === null) delete body.starters
   return body
 }
 
@@ -444,6 +448,7 @@ export function needsApprovalAbove(steps, i) {
  * that names a step on the form is shown beside it, words or not.
  */
 export function placeOf(r, keyToUid) {
+  if (['starters_invalid', 'starter_agent_unreachable'].includes(r.code)) return 'starters'
   if (['invalid_name', 'invalid_slug', 'slug_taken', 'slug_mismatch'].includes(r.code)) return 'name'
   if (String(r.code || '').startsWith('limit')) return 'limits'
   if (r.step && keyToUid[r.step]) return keyToUid[r.step]

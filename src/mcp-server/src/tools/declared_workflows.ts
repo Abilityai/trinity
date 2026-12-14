@@ -11,8 +11,12 @@
  * Doors, picked by the key's scope from an allow-list (#848, #2323):
  * - reads (list/get declarations, list/get runs, what waits): a person's own user key or
  *   an agent's own key; the backend narrows an agent key to workflows it is a
- *   station of, and answers unknown and not-yours with one 404.
- * - a person's acts (declare, new version, approve, reject, withdraw, start,
+ *   station of or a named starter of, and answers unknown and not-yours with one 404.
+ * - start a run: a person's own user key, or an agent's own key when a person
+ *   named that agent on the workflow as one that may start it; the backend
+ *   decides an agent key's start (trinity-enterprise#1655), with the turn the
+ *   agent is acting in sent as `X-Trinity-Execution-Id`.
+ * - a person's acts (declare, new version, approve, reject, withdraw,
  *   pause, resume, cancel, retry a stopped step, approve or reject an approval
  *   step, set a workflow's limits): a person's own user key
  *   only. Overriding a stopped step has no tool: it is a person's act on an
@@ -49,8 +53,17 @@ const NEVER_RESENT =
 const PERSON_WHO_MAY_CALL =
   " WHO MAY CALL: a person, as themself, with their own user-scoped key. " + HUMAN_ONLY_KEYS_NOT_SHOWN.person +
   " An agent key that calls it anyway is refused by name (`persons_act`) before any request is sent.";
+// trinity-enterprise#1655: the one act an agent key may take, and only where a person allowed it.
+const START_WHO_MAY_CALL =
+  " WHO MAY CALL: a person, as themself, with their own user-scoped key; or an agent, with its own key, when a " +
+  "person who saved the workflow names it as one that may start it, in the version that runs now. An agent may " +
+  "start it only in its owner's own turn: a turn for a person it is shared with or for a visitor is refused " +
+  "(`agent_turn_not_owner`), as is an agent not named (`agent_not_a_starter`) and a chain of agents too deep " +
+  "(`chain_too_deep`); the run records the agent as its starter and the person who saved that version as " +
+  "answerable. Fields, limits and `idempotency_key` work as for a person. System, ops, connector and delegate " +
+  "keys are not shown it.";
 const READ_WHO_MAY_CALL =
-  " WHO MAY CALL: a person's own user key (workflows they own, stop, administer or name an agent of) or an agent's own key (only workflows it is a station of). Unknown and not-yours are one not-found answer. System, ops, connector and delegate keys are not shown it.";
+  " WHO MAY CALL: a person's own user key (workflows they own, stop, administer or name an agent of) or an agent's own key (only workflows it is a station of, or one a person named it as able to start). Unknown and not-yours are one not-found answer. System, ops, connector and delegate keys are not shown it.";
 const RECORD_WHO_MAY_CALL =
   " WHO MAY CALL: the step's own agent, with its own key, from inside the step's live turn. A person's key is refused by name (`agent_key_only`) before any request is sent; the backend refuses a turn that is not the step's live execution (`turn_not_live`).";
 
@@ -393,24 +406,31 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
       "a station that is not approved"),
     start_workflow_run: {
       name: "start_workflow_run",
-      canAccess: humanOnlyToolAccess("person"),
+      canAccess: projectToolAccess,
       description:
         "Start a run of a declared workflow on its active version, as the person you are (its owner, stop owner or " +
-        "an admin). Pass `idempotency_key` to make a retried call safe: the same key answers with the run it already " +
+        "an admin), or as an agent a person named on the workflow as one that may start it. Pass `idempotency_key` to make a retried call safe: the same key answers with the run it already " +
         "made (`replayed: true`), never a second run. A start over the workflow's open-run or waiting-approval " +
         "limit, or behind a start already waiting, waits in order: the run comes back with state `queued`, its " +
         "`position` and the `limit` that holds it, and enters by itself when there is room. Refuses by name: a " +
         "paused workflow, no active version, too many starts in the period (`start_limit_reached`, with " +
         "`retry_after`), a full waiting line (`start_queue_full`), a non-manual trigger, and a caller who may not " +
-        "start it." + NEVER_RESENT + PERSON_WHO_MAY_CALL,
+        "start it." + NEVER_RESENT + START_WHO_MAY_CALL + NOT_THE_HARNESS,
       parameters: z.object({
         workflow_id: workflowId,
         fields: z.record(z.string(), z.unknown()).optional().describe("The run's input fields, passed to stations as data."),
         idempotency_key: z.string().min(1).max(200).optional(),
       }),
       execute: async (p: { workflow_id: string; fields?: Record<string, unknown>; idempotency_key?: string }, ctx?: Ctx) =>
-        run(async () => send(person(ctx, "Starting a workflow run"), "POST", `${BASE}/${enc(p.workflow_id)}/runs`,
-          { fields: p.fields ?? {} }, p.idempotency_key ? { "Idempotency-Key": p.idempotency_key } : undefined)),
+        run(async () => {
+          const c = reader(ctx);
+          const headers: Record<string, string> = {};
+          if (p.idempotency_key) headers["Idempotency-Key"] = p.idempotency_key;
+          // trinity-enterprise#1655: an agent's start is judged on the turn it is acting in.
+          if (ctx?.session?.scope === "agent" && ctx.session.executionId) headers["X-Trinity-Execution-Id"] = ctx.session.executionId;
+          return send(c, "POST", `${BASE}/${enc(p.workflow_id)}/runs`, { fields: p.fields ?? {} },
+            Object.keys(headers).length ? headers : undefined);
+        }),
     },
     pause_workflow: {
       name: "pause_workflow",

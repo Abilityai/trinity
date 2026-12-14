@@ -16,6 +16,7 @@ import WorkflowPerson from '@/components/workflows/WorkflowPerson.vue'
 import { useWorkflowsStore } from '@/stores/workflows'
 import { viewState } from '@/utils/loadingState'
 import { runDot } from './workflowWords'
+import { startedByAgent } from './workflowStarters'
 import WorkflowPageState from './WorkflowPageState.vue'
 
 const props = defineProps({
@@ -130,7 +131,7 @@ const runLink = (r) => `/enterprise/workflows/${encodeURIComponent(props.slug)}/
                     </span>
                   </div>
                   <div class="mt-1.5 flex min-w-0 items-center gap-2 text-[12.5px] text-gray-700 dark:text-gray-300">
-                    <WorkflowPerson :name="startedBy(r)" />
+                    <span v-if="startedByAgent(r)" class="truncate" :title="startedByAgent(r)" data-testid="workflow-run-started-by-agent">{{ startedByAgent(r) }}</span><WorkflowPerson v-else :name="startedBy(r)" />
                     <span v-if="r.at_step?.others" class="ml-auto text-gray-500 dark:text-gray-400">+{{ r.at_step.others }}</span>
                   </div>
                   <span v-if="why(r)" class="sr-only" data-testid="workflow-board-why">{{ why(r) }}</span>
@@ -152,7 +153,7 @@ const runLink = (r) => `/enterprise/workflows/${encodeURIComponent(props.slug)}/
             <td class="pr-3 font-[650]">
               <router-link :to="runLink(r)" class="text-action-primary-700 dark:text-action-primary-300 hover:underline">{{ r.label }}</router-link>
             </td>
-            <td class="pr-3 text-gray-800 dark:text-gray-200"><WorkflowPerson :name="startedBy(r)" class="max-w-full" /></td>
+            <td class="pr-3 text-gray-800 dark:text-gray-200"><span v-if="startedByAgent(r)" class="block max-w-full truncate" :title="startedByAgent(r)" data-testid="workflow-run-started-by-agent">{{ startedByAgent(r) }}</span><WorkflowPerson v-else :name="startedBy(r)" class="max-w-full" /></td>
             <td class="pr-3" :title="r.stop_reason_text || undefined">
               <span class="flex min-w-0 items-center gap-2 text-gray-800 dark:text-gray-200">
                 <span class="h-2 w-2 flex-none rounded-full" :class="runDot(r)" aria-hidden="true" /><span class="truncate">{{ r.state_text }}</span>

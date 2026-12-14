@@ -822,11 +822,12 @@ describe("ent#719 human-only tools are listed exactly to the keys their backend 
     // revoke_agent_delegation `enforce`); the first test above pins those three.
     // Plus the five person-only project tools (trinity-enterprise#1322), and
     // set_agent_autonomy (#4902), and set_agent_run_limits (trinity-enterprise#1512).
-    // Plus the nine person's acts on a declared workflow (trinity-enterprise#1550),
+    // Plus eight of the nine person's acts on a declared workflow (trinity-enterprise#1550; starting a run is
+    // also open to an agent a person named, so its row is in-tool, trinity-enterprise#1655),
     // and retrying a stopped step (trinity-enterprise#1552), and approving or
     // rejecting a step and setting a workflow's limits (trinity-enterprise#1553).
     // Plus the three person-only reads behind the workflow form (trinity-enterprise#1655).
-    assert.equal(rows, 33, "the rows naming a human-only rule are not the thirty-three this guard expects");
+    assert.equal(rows, 32, "the rows naming a human-only rule are not the thirty-two this guard expects");
   });
 
   it("each description says who may call it and fits the 2,048-character cap, hidden tools included", async () => {
@@ -1082,7 +1083,7 @@ describe("trinity-enterprise#1550 declared-workflow tools are listed to exactly 
     "get_workflow_measures"]; // trinity-enterprise#1554
   const PERSON = [
     "declare_workflow", "save_workflow_version", "approve_workflow_station", "reject_workflow_station",
-    "withdraw_workflow_station", "start_workflow_run", "pause_workflow", "resume_workflow", "cancel_workflow_run",
+    "withdraw_workflow_station", "pause_workflow", "resume_workflow", "cancel_workflow_run",
     "retry_workflow_step", // trinity-enterprise#1552
     "approve_workflow_step", "reject_workflow_step", "set_workflow_limits", // trinity-enterprise#1553
     "get_workflow_catalog", "get_workflow_form", "check_workflow", // trinity-enterprise#1655
@@ -1092,6 +1093,8 @@ describe("trinity-enterprise#1550 declared-workflow tools are listed to exactly 
     ...Object.fromEntries(READS.map((t) => [t, ["agent", "user"]])),
     ...Object.fromEntries(PERSON.map((t) => [t, ["user"]])),
     record_workflow_step_output: ["agent"],
+    // trinity-enterprise#1655: a person, or an agent a person named as one that may start it (the backend decides)
+    start_workflow_run: ["agent", "user"],
   };
   const KEYS: Record<string, KeyRow> = {
     user: { scope: "user" },
