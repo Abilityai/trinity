@@ -65,28 +65,28 @@ Enforcement notes:
 
 ## **Settings › Channels** — External Clients
 
-The **Settings › Channels** is organized around "who outside the team can reach this agent, and through what." Sections, top to bottom:
+The **Settings › Channels** pane is organized around "who outside the team can reach this agent, and through what." A summary line at the top reads the current state (for example *Restricted · No one waiting · Reachable on Slack*). Under it are five sections, top to bottom: **Who can chat**, **Messaging**, **Web**, **How it speaks outside**, and **Who has talked to it**. The subsections below describe their rows; they are grouped by topic, not in screen order.
 
 ### Who can chat
 
-A single **Restricted ↔ Open** control:
+The **Access policy** row holds a single **Restricted ↔ Open** control:
 
-- **🔒 Restricted** — only approved people chat. Unknown verified users generate a pending access request you approve or deny right below the switch.
-- **🌐 Open** — anyone with a verified email chats immediately.
+- **Restricted** — only approved people chat. Unknown verified users generate a pending access request. The **Pending requests** row under the switch shows how many are waiting, and **Review** opens the list with **Approve** and **Deny**.
+- **Open** — anyone with a verified email chats immediately.
 
 This is the same cross-channel policy described in [Access Control](access-control.md) — approving a request admits that email on every channel at once.
 
 ### Public chat model
 
-Pick the Claude model used for **public-facing** conversations only — the public link, Slack/Telegram/WhatsApp channels, and paid chat. Your own authenticated chats and scheduled runs are unaffected. The default option ("Use platform default") inherits the platform-wide model; selecting a model overrides it for this agent's public surfaces.
+A row under **How it speaks outside**; **Change** opens it. Pick the Claude model used for **public-facing** conversations only — the public link, Slack/Telegram/WhatsApp channels, and paid chat. Your own authenticated chats and scheduled runs are unaffected. The default option ("Use platform default") inherits the platform-wide model; selecting a model overrides it for this agent's public surfaces.
 
 ### Additional instructions — public & channel chats only
 
-A free-text field (up to 4,000 characters) injected into the agent's system prompt **for outside audiences only**: public links, Slack/Telegram/WhatsApp, and paid chat. It does not affect your own authenticated chats, scheduled runs, loops, or agent-to-agent calls. Use it to set tone, disclosure rules, or scope limits for strangers without touching the agent's core instructions. Leave empty to disable. (Voice/VoIP has its own prompt — see [Voice Chat](../advanced/voice-chat.md).)
+A row under **How it speaks outside**; **Edit** opens it. A free-text field (up to 4,000 characters) injected into the agent's system prompt **for outside audiences only**: public links, Slack/Telegram/WhatsApp, and paid chat. It does not affect your own authenticated chats, scheduled runs, loops, or agent-to-agent calls. Use it to set tone, disclosure rules, or scope limits for strangers without touching the agent's core instructions. Leave empty to disable. (Voice/VoIP has its own prompt — see [Voice Chat](../advanced/voice-chat.md).)
 
 ### Channels
 
-Compact status rows for **Slack**, **Telegram**, **WhatsApp**, and **Voice calls** (when VoIP is enabled platform-wide). Each row shows a connection status dot and a **Configure** (not connected) or **Manage** (connected) button that opens the channel's full configuration in a dialog. Per-channel setup guides:
+In the pane this section is headed **Messaging**. It has compact status rows for **Slack**, **Telegram**, **WhatsApp**, and **Voice calls** (when VoIP is enabled platform-wide). Each row shows a connection status dot and a **Configure** (not connected) or **Manage** (connected) button that opens the channel's full configuration in a dialog. Per-channel setup guides:
 
 - [Slack Integration](../integrations/slack-integration.md)
 - [Telegram Integration](../integrations/telegram-integration.md)
@@ -97,7 +97,7 @@ Each channel dialog also carries that channel's **voice-replies allow flag** —
 
 ### Portal clients
 
-A list of the people you've shared this agent with, as Workspace (client portal) sign-ins: each row shows when they were last seen, whether they are blocked, and when their sessions were last ended. **Refresh** reloads it.
+A row under **Web**; **Manage** opens it. A list of the people you've shared this agent with, as Workspace (client portal) sign-ins: each row shows when they were last seen, whether they are blocked, and when their sessions were last ended. **Refresh** reloads it.
 
 - **Log out** — ends this person's live Workspace sessions everywhere. One sign-in covers every agent shared with them, so there is no per-agent session to end. They can sign straight back in. Any owner of an agent shared with them can do this.
 - **Block** / **Unblock** — admins only. A block keeps the person out of the whole platform until an admin lifts it, and ends their sessions; their chat history and memory are kept. To remove someone from *this agent only*, unshare them instead.
@@ -106,7 +106,7 @@ Both actions are recorded in the audit log, and an agent's own API key cannot pe
 
 ### Client roster — who's reaching this agent
 
-A table of external channel users who have messaged the agent, aggregated across Telegram and WhatsApp (more channels to follow): client name, channel, verified email, message count, last-active time, and access, ordered by most recent. The roster is database-sourced, so it renders even when the agent container is stopped.
+The **Client roster** row under **Who has talked to it**; **Open roster** opens it. A table of external channel users who have messaged the agent, aggregated across Telegram and WhatsApp (more channels to follow): client name, channel, verified email, message count, last-active time, and access, ordered by most recent. The roster is database-sourced, so it renders even when the agent container is stopped.
 
 Each row has its own controls:
 
@@ -120,7 +120,7 @@ Each action affects this agent only, is available to the agent's owner (and admi
 
 - **Public links** — shareable chat URLs; see [Public Links](public-links.md).
 
-**File sharing** — signed download URLs for files the agent publishes — is under **Settings › Storage**, because it governs what leaves the agent's disk; see [Agent Files](../agents/agent-files.md#outbound-file-sharing).
+**Shared files** — signed download URLs for files the agent publishes — has a row here that links to **Settings › Storage**, where it is managed, because it governs what leaves the agent's disk; see [Agent Files](../agents/agent-files.md#outbound-file-sharing).
 
 ## For Agents
 

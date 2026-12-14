@@ -22,7 +22,7 @@ Two ways to connect — pick one tab:
 
 Pasting a subscription token into the API key tab (or the other way round) is caught before anything is sent, and the step offers to move it to the right tab.
 
-**What happens when you connect the first credential.** Agents that were created before any Claude credential existed — for example the starter fleet a fresh install comes with — are switched onto it automatically. Running ones restart in the background, which takes about a minute — except one in the middle of a task, which picks the credential up the next time it starts. Agents that were deliberately set up with their own key, or have already completed a run, are left alone. New agents pick up a credential when they are created.
+**What happens when you connect the first credential.** Agents that were created before any Claude credential existed — for example the agents a fresh install comes with — are switched onto it automatically. Running ones restart in the background, which takes about a minute — except one in the middle of a task, which picks the credential up the next time it starts. Agents that were deliberately set up with their own key, or have already completed a run, are left alone. New agents pick up a credential when they are created.
 
 The same connection happens in reverse: **Remove** the API key on an install that has subscriptions registered, and the agents that were running on it move onto a subscription automatically (see [Subscription Credentials](subscription-credentials.md#registering-a-subscription)).
 
@@ -52,7 +52,7 @@ If you skip it, nobody can sign in with an email code — only the admin passwor
 
 Powers voice conversations with agents and Telegram voice-note transcription, and generates agent avatars. (Phone calls and the Brain Orb voice tile also use it, but each has its own feature switch as well.) An agent created on the Gemini runtime receives it as `GEMINI_API_KEY`. Create a key at [aistudio.google.com/apikey](https://aistudio.google.com/apikey) (it starts with `AIza` or `AQ.` — a key without one of those prefixes is refused).
 
-If you skip it, voice is off and agents get no generated avatars — the starter fleet keeps the pictures it ships with; other agents show initials. Add the key later and voice switches on without a restart; generate avatars with **Generate Default Avatars** under **Settings → General**, or from each agent's avatar menu. See [Voice Chat](../advanced/voice-chat.md) and [Agent Avatars](../advanced/agent-avatars.md).
+If you skip it, voice is off and agents get no generated avatars — an agent whose template ships a picture keeps it; other agents show initials. Add the key later and voice switches on without a restart; generate avatars with **Generate Default Avatars** under **Settings → General**, or from each agent's avatar menu. See [Voice Chat](../advanced/voice-chat.md) and [Agent Avatars](../advanced/agent-avatars.md).
 
 ## For admins and automation
 
