@@ -187,12 +187,13 @@ class TestGate:
                                     email="rls1512-other@example.com", role="operator")
         res = _put(world, {"max_turns_task": 300})
         assert res.status_code in (403, 404), res.text
-        assert db.get_guardrails_config(AGENT) in (None, {})
+        # a new agent's own (trinity-enterprise#1624): nothing written
+        assert db.get_guardrails_config(AGENT) == {"visitor_shell": False}
 
     def test_the_agent_itself_cannot_raise_its_own_limits(self, world):
         world.who["p"] = _Principal(id=world.owner_id, username=OWNER, email=None,
                                     role="operator", agent_name=AGENT, mcp_scope="agent")
         res = _put(world, {"max_turns_task": 300})
         assert res.status_code == 403, res.text
-        assert db.get_guardrails_config(AGENT) in (None, {})
+        assert db.get_guardrails_config(AGENT) == {"visitor_shell": False}
 

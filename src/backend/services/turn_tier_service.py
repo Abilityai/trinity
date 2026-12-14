@@ -24,9 +24,10 @@ the runs it started (`dependencies.acting_turn_reach`, #4173).
 
 The shell (and running on Gemini/Codex, which no hook can scope) is owner tier,
 with one owner-controlled exception: visitors, by the per-agent guardrail
-`visitor_shell` (default on, so channel agents keep working; off while the
+`visitor_shell` (default off, abilityai/trinity-enterprise#1624; off while the
 setting cannot be read, trinity-enterprise#978). A shared person's turn never
-gets it (ruling 2026-10-19).
+gets it (ruling 2026-10-19). Standing work (work that later runs as the owner)
+is never a visitor's, whatever the switch says (`restricts_standing_work`).
 
 A schedule run carries no `source_user_id`: the person behind it is the
 schedule's creator (`agent_schedules.owner_id`). A share holder may create a
@@ -915,23 +916,27 @@ def _visitor_shell_unreadable(agent_name: str, reason: str) -> bool:
 
 
 def visitor_shell_allowed(db, agent_name: str) -> bool:
-    """The owner's choice for channel and public-link visitors (default on).
+    """The owner's choice for channel and public-link visitors (default off,
+    abilityai/trinity-enterprise#1624).
 
     A setting that cannot be read turns the shell off for that turn (ruling
     2026-11-25, trinity-enterprise#978): the read raising, a stored value that
     is not JSON or not an object, or a `visitor_shell` that is not true or
     false (the route writes booleans only). Logged, so an owner can find why a
-    channel agent lost its shell. A setting that is simply not there keeps the
-    default, so channel agents keep working."""
+    channel agent lost its shell. A setting that is simply not there is off:
+    a new agent is created with it off, and every agent that existed before
+    this default changed had it written as it read then (the
+    `visitor_shell_default_off` migration), so an agent is on only where the
+    owner has it on."""
     try:
         config = db.get_guardrails_config(agent_name, strict=True)
     except Exception as exc:  # noqa: BLE001 - unreadable: fail closed
         return _visitor_shell_unreadable(agent_name, type(exc).__name__)
     if config is None:
-        return True
+        return False
     if not isinstance(config, dict):
         return _visitor_shell_unreadable(agent_name, "not_an_object")
-    value = config.get(VISITOR_SHELL_KEY, True)
+    value = config.get(VISITOR_SHELL_KEY, False)
     if not isinstance(value, bool):
         return _visitor_shell_unreadable(agent_name, "not_a_boolean")
     return value
@@ -946,28 +951,50 @@ def shell_allowed(db, agent_name: str, tier: str, kind: Optional[str]) -> bool:
     return False
 
 
-def restricts_standing_work(db, agent_name: str, tier: str, kind: Optional[str]) -> bool:
-    """May this turn NOT set up work that later runs as the agent's owner
-    (schedules, loops, reminders, events)? Same line as the shell: a shared
-    person never; a visitor when the owner turned `visitor_shell` off."""
+def restricts_owner_tier(db, agent_name: str, tier: str, kind: Optional[str]) -> bool:
+    """May this turn NOT reach what only the agent's owner may do? Same line as
+    the shell: a shared person never; a visitor while the owner has
+    `visitor_shell` off."""
     return tier != OWNER and not shell_allowed(db, agent_name, tier, kind)
 
 
-def running_turn_restricts(db, agent_name: str) -> bool:
-    """Is any RUNNING turn on `agent_name` one that `restricts_standing_work`?
+def restricts_standing_work(db, agent_name: str, tier: str, kind: Optional[str]) -> bool:
+    """May this turn NOT set up work that later runs as the agent's owner
+    (schedules, loops, reminders, events, event subscriptions)? Every turn that
+    is not the owner's, whatever `visitor_shell` says
+    (abilityai/trinity-enterprise#1624): the switch lets visitors run commands,
+    never leave work behind that runs as the owner. A visitor the platform has
+    matched to an account is rated as that account before this is asked."""
+    return tier != OWNER
 
-    Read from the ledger, never from a request: an agent key that omits the
-    turn header (a shell `curl`) or names an owner turn still meets the turns
-    actually running, the way its reads do (`running_share_people`, ent#875).
-    An unreadable ledger restricts — the fence fails closed."""
+
+def _running_turn_restricts(db, agent_name: str, restricts) -> bool:
     try:
         rows = db.get_running_turn_attribution(agent_name)
     except Exception:  # noqa: BLE001 - fail closed
         return True
     for _, (tier, kind, _) in _rated_rows(db, agent_name, rows):
-        if restricts_standing_work(db, agent_name, tier, kind):
+        if restricts(db, agent_name, tier, kind):
             return True
     return False
+
+
+def running_turn_restricts(db, agent_name: str) -> bool:
+    """Is any RUNNING turn on `agent_name` one that `restricts_owner_tier`?
+
+    Read from the ledger, never from a request: an agent key that omits the
+    turn header (a shell `curl`) or names an owner turn still meets the turns
+    actually running, the way its reads do (`running_share_people`, ent#875).
+    An unreadable ledger restricts — the fence fails closed."""
+    return _running_turn_restricts(db, agent_name, restricts_owner_tier)
+
+
+def running_turn_restricts_standing_work(db, agent_name: str) -> bool:
+    """`running_turn_restricts` for standing work: is any RUNNING turn on
+    `agent_name` not the owner's? A visitor turn with the shell can call with
+    the agent's key and no header, so while one runs no call with the key sets
+    up standing work (abilityai/trinity-enterprise#1624). Fails closed."""
+    return _running_turn_restricts(db, agent_name, restricts_standing_work)
 
 
 # --- the turn an agent's key is acting in (#2392 header, ent#926) ------------

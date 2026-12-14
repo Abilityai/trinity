@@ -98,6 +98,11 @@ def _stored(name=LEAD):
     return db.get_guardrails_config(name)
 
 
+# What a new agent's guardrails hold before anything is written
+# (trinity-enterprise#1624: visitor_shell is stored off at creation).
+NEW_AGENT = {"visitor_shell": False}
+
+
 class TestCensus:
     def test_run_limits_is_reconciled(self):
         cls, why = system_service.APPLY_FIELD_CLASSIFICATION["SystemAgentConfig.run_limits"]
@@ -115,7 +120,7 @@ class TestPlan:
         assert lead.restart_required is True
         assert res.summary["run_limits"]["write"] == 1
         assert res.summary["run_limits"]["held_back"] == []
-        assert _stored() == {}   # a dry run writes nothing
+        assert _stored() == NEW_AGENT   # a dry run writes nothing
 
     def test_a_limit_that_still_holds_the_declared_value_is_rewritten(self, world):
         world.seed_agent(LEAD)
@@ -187,7 +192,7 @@ class TestExecute:
         world.seed_agent(LEAD)
         res = _apply(world, _manifest({"max_turns_task": 300}), world.user(W.ALICE), dry_run=False)
         assert res.status == "applied", res.failed
-        assert _stored() == {"max_turns_task": 300, DECLARED: {"max_turns_task": 300}}
+        assert _stored() == {**NEW_AGENT, "max_turns_task": 300, DECLARED: {"max_turns_task": 300}}
         assert res.summary["run_limits"]["write"] == 1
         # The container still runs without it: the platform's own predicate says so.
         assert _member(res).restart_required is True
@@ -230,13 +235,13 @@ class TestExecute:
     def test_a_created_member_starts_with_its_limits(self, world):
         res = _apply(world, _manifest({"max_turns_task": 300}), world.user(W.ALICE), dry_run=False)
         assert res.status == "applied", res.failed
-        assert world.calls == [("start", LEAD, {"max_turns_task": 300,
+        assert world.calls == [("start", LEAD, {**NEW_AGENT, "max_turns_task": 300,
                                                 DECLARED: {"max_turns_task": 300}})]
 
     def test_a_held_back_caller_writes_nothing(self, world):
         res = _apply(world, _manifest({"max_turns_task": 300}), _agent_key(world), dry_run=False)
         assert res.status == "applied", res.failed
-        assert _stored() == {}
+        assert _stored() == NEW_AGENT
 
     def test_an_agent_key_holding_agents_manage_writes_a_created_members_limits(self, world):
         db.register_agent_owner("orchestrator", W.ADMIN)

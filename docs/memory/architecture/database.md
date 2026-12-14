@@ -74,7 +74,7 @@ CREATE TABLE agent_ownership (
     voice_name TEXT,                               -- #28: persisted Gemini voice (NULL → 'Kore')
     public_channel_model TEXT,                     -- #894: per-agent model for public channels (NULL → platform default)
     public_channel_system_prompt TEXT,             -- #1205: public/channel-only custom-instructions fragment
-    guardrails_config TEXT,
+    guardrails_config TEXT,                        -- JSON; new rows store {"visitor_shell": false} (trinity-enterprise#1624, data migration visitor_shell_default_off / 0128)
     file_sharing_enabled INTEGER DEFAULT 0,        -- FILES-001
     circuit_breaker_enabled INTEGER DEFAULT 0,     -- RELIABILITY-007 (#526): dispatch-breaker opt-in
     mcp_exposed INTEGER DEFAULT 0,                 -- #846: dedicated chat_with_<slug> MCP tool opt-in

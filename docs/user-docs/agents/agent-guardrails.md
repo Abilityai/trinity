@@ -145,10 +145,14 @@ The read-only part applies at once; the tool list applies when the agent restart
 
 Under **Settings › Guardrails › Bounds › Manage rules**, the **Channel and public visitors may run commands** switch decides what the agent may do for conversations from Slack, Telegram, WhatsApp, a public link, voice or a paid call:
 
-- **On** (the default, so channel agents keep working as before): those conversations can use the shell, schedule standing work, and a Gemini, Codex or OpenCode agent answers them. The shell reaches everything the agent can, so turn this off if those visitors should not.
-- **Off**: they get answers without running commands. On a Gemini, Codex or OpenCode agent, a visitor's message is refused; a public-link visitor sees *This agent isn't taking conversations from public links right now. Please contact its owner.*
+- **On**: those conversations can use the shell, and a Gemini, Codex or OpenCode agent answers them. The shell reaches everything the agent can, so turn this off if those visitors should not.
+- **Off** (the default for new agents): they get answers without running commands. On a Gemini, Codex or OpenCode agent, a visitor's message is refused; a public-link visitor sees *This agent isn't taking conversations from public links right now. Please contact its owner.*
 
-The switch saves as soon as you change it and applies to the next message, with no restart. People you share the agent with never get the shell, whatever this switch says. If Trinity cannot read the agent's guardrail settings (for example, the stored settings are damaged), it treats the switch as **off** for that message and records a warning in the backend log (`visitor_shell_unreadable`).
+The switch saves as soon as you change it and applies to the next message, with no restart. People you share the agent with never get the shell, whatever this switch says.
+
+**Visitors never set up standing work.** Whatever this switch says, a visitor's conversation cannot make the agent create a schedule, a loop, a reminder, an event or an event subscription: the request is refused with `standing_work_refused`. While a visitor's conversation is running on the agent, the agent's own key cannot set up standing work at all, even for a run of yours (`standing_work_turn_running`); try again once that conversation ends, or set it up yourself in Trinity. Reading, disabling a schedule and cancelling a reminder stay open.
+
+**Agents from before the default changed** kept the setting they had: an agent whose visitors could run commands still can, and its owner gets one alert in the Operating Room, *Visitors can run commands on this agent*. Turn the switch off for an agent once Trinity matches that agent's visitors to their accounts on the doors they use (a visitor matched to an account is treated as that person, not as a visitor, so this switch no longer applies to them). Until then, turning it off also takes the shell from people with an account who reach the agent as visitors. If Trinity cannot read the agent's guardrail settings (for example, the stored settings are damaged), it treats the switch as **off** for that message and records a warning in the backend log (`visitor_shell_unreadable`).
 
 ## Per-Agent Configuration
 
@@ -164,7 +168,7 @@ Owners can tighten guardrails for specific agents. Overrides are additive -- you
 | `extra_bash_deny` | list (max 50) | Additional bash patterns to block |
 | `extra_path_deny` | list (max 50) | Additional paths to protect |
 | `disallowed_tools` | list (max 50) | Claude Code tools to disable. Normally set through a [tool access profile](#tool-access) |
-| `visitor_shell` | bool | Whether channel and public-link visitors may run commands ([Visitors and the Shell](#visitors-and-the-shell)); default on |
+| `visitor_shell` | bool | Whether channel and public-link visitors may run commands ([Visitors and the Shell](#visitors-and-the-shell)); off when not set (new agents are created with `false`). A save that leaves it out turns it off |
 
 A task that stops at its turn limit fails with HTTP `422` and the error code `max_turns` (on the `X-Trinity-Error-Code` response header), and the execution's error reads *Task exceeded turn limit*. This applies to whichever cap stopped the task: the `max_turns_task` guardrail, or a tighter per-task `max_turns` sent with `POST /api/agents/{name}/task`. Retrying the same task stops at the same limit. The error text names the cap that bound and its remedy: if the guardrail stopped it, raise `max_turns_task`; if the caller's per-task `max_turns` stopped it, send a larger per-task value (it may not exceed the guardrail). Either way, splitting the work into smaller tasks also helps.
 

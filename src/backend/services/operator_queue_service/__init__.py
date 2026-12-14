@@ -272,6 +272,8 @@ _RESERVED_ID_PREFIXES = (
                          # create_item's ON CONFLICT silently suppress, the row
                          # that says its own queue is not moving
     "schedule-restricted-",  # schedule_tier_alerts (#4281): keyed by the creator's guessable id
+    "visitor-shell-default-",  # visitor_shell_alerts (trinity-enterprise#1624): names the agent's
+                               # own security setting; an agent must not pre-create and swallow it
     "poison-",           # lease_reaper_service poison-park (#1402)
     "cb-dormant-",       # agent_client circuit-breaker-dormant alert
     "sync-failing-",     # sync_health_service
@@ -363,7 +365,11 @@ _LEADER_KEY = "opqueue:leader"
 # notice the person who decided; `gate-` covers `gate-note-`). A subset of
 # `_RESERVED_ID_PREFIXES`, so no agent can mint a row into it.
 _ABOUT_A_PERSON_ID_PREFIXES = ("workspace-problem-", "portal-inbox-collision-", "gate-",
-                               "mention-", "schedule-restricted-")  # mentions (ent#631), restricted schedules (#4281)
+                               "mention-", "schedule-restricted-",  # mentions (ent#631), restricted schedules (#4281)
+                               # trinity-enterprise#1624: about the owner's own setting rather
+                               # than a person, listed because every owner-only row is kept from
+                               # machine keys (the agent itself has nothing to do with it)
+                               "visitor-shell-default-")
 
 
 # trinity-enterprise#815: the same tuple, public, for the SQL twin of
@@ -378,7 +384,9 @@ ABOUT_A_PERSON_ID_PREFIXES = _ABOUT_A_PERSON_ID_PREFIXES
 # and what they wrote — the facts `evaluations.py` already withholds from a
 # shared non-owner. Deliberately not the whole `_ABOUT_A_PERSON_ID_PREFIXES`:
 # a shared operator must still see and answer a skill gate's approval (`gate-`).
-OWNER_ONLY_ID_PREFIXES = ("workspace-problem-", "schedule-restricted-")  # #4281: names a share holder
+OWNER_ONLY_ID_PREFIXES = ("workspace-problem-", "schedule-restricted-",  # #4281: names a share holder
+                          # trinity-enterprise#1624: a setting only the owner can change
+                          "visitor-shell-default-")
 
 # trinity-enterprise#980: the gate asks that are their ADDRESSEE's alone (and
 # admins'). A project steward's proposal names people and tasks of a project

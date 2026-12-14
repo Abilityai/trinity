@@ -84,8 +84,10 @@
           <p :class="HELP_CLASS">
             On: conversations from channels and public links can use the shell, and a Gemini or
             Codex agent answers them. The shell reaches everything the agent can, so turn this
-            off if those visitors should not. Off: they get answers without running commands.
-            People you share the agent with never run commands. Applies to the next message.
+            off if those visitors should not. Off (the default for new agents): they get answers
+            without running commands. People you share the agent with never run commands, and
+            no visitor can set up schedules, loops, reminders or event subscriptions, whatever
+            this says. Applies to the next message.
           </p>
         </div>
       </form>
@@ -135,8 +137,9 @@ const otherKeys = ref({})
 // What is stored now, so the visitor toggle saves exactly that plus its own key
 // and never an unsaved edit in the fields above.
 const stored = ref({})
-// ent#926: absent means on (the default keeps channel agents working).
-const visitorShell = ref(true)
+// ent#926: off unless stored true (trinity-enterprise#1624: new agents start off,
+// and the backend reads a missing value as off too).
+const visitorShell = ref(false)
 const savingVisitor = ref(false)
 
 function showToast(message, type = 'success') {
@@ -166,7 +169,7 @@ async function load() {
     }
     otherKeys.value = rest
     stored.value = copy
-    visitorShell.value = g.visitor_shell !== false
+    visitorShell.value = g.visitor_shell === true
   } catch (err) {
     console.error('Failed to load guardrails:', err)
     errorMessage.value = err.response?.data?.detail || 'Failed to load guardrails'

@@ -130,7 +130,9 @@ def test_the_rating_matrix_is_frozen(execution, triple, shell, person, visitor_s
     assert t.turn_tier(db, agent, "e1") == triple[0]
     assert t.turn_actor(db, agent, execution=execution) == triple
     assert t.shell_allowed(db, agent, tier, kind) is expected_shell
-    assert t.restricts_standing_work(db, agent, tier, kind) is (tier != "owner" and not expected_shell)
+    assert t.restricts_owner_tier(db, agent, tier, kind) is (tier != "owner" and not expected_shell)
+    # trinity-enterprise#1624: standing work does not follow the switch.
+    assert t.restricts_standing_work(db, agent, tier, kind) is (tier != "owner")
     assert t.turn_person(db, agent, execution) == person
 
 
@@ -140,6 +142,7 @@ def test_a_missing_execution_is_unknown_and_restricted():
     assert t.turn_actor(db, AGENT, "e-missing") == ("unknown", None, None)
     assert t.turn_actor(db, AGENT, None) == ("unknown", None, None)
     assert t.shell_allowed(db, AGENT, "unknown", None) is False
+    assert t.restricts_owner_tier(db, AGENT, "unknown", None) is True
     assert t.restricts_standing_work(db, AGENT, "unknown", None) is True
 
 

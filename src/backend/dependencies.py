@@ -3468,17 +3468,25 @@ def _acting_turn_narrowing(current_user: User) -> Tuple[Optional[int], Optional[
 # An agent key acting in a turn the platform restricts (a shared person's, or a
 # visitor's once the owner turned `visitor_shell` off) is refused, at the one
 # auth entry point like the ephemeral and ops fences, on every route the route
-# census rates owner tier, on standing work (schedules and their webhooks and
-# triggers, loops, reminders, events, event subscriptions: work that later runs
-# as the owner), and on an agent-naming route the census has never seen (ent#926
-# ruling 2026-10-19; PR #3778 review: a fixed list of regexes left every other
-# owner-tier route open, because the agent's key resolves to its owner). The
-# table is `services/agent_route_tiers.json`, held to the code by the census test.
+# census rates owner tier and on an agent-naming route the census has never
+# seen (ent#926 ruling 2026-10-19; PR #3778 review: a fixed list of regexes left
+# every other owner-tier route open, because the agent's key resolves to its
+# owner). Standing work (schedules and their webhooks and triggers, loops,
+# reminders, events, event subscriptions: work that later runs as the owner) is
+# refused to every turn that is not the owner's, a visitor's included whatever
+# `visitor_shell` says (abilityai/trinity-enterprise#1624), with a coded detail.
+# The table is `services/agent_route_tiers.json`, held to the code by the census test.
+
+# The two codes a standing-work refusal carries (`detail={"code", "message"}`):
+# the request's own turn is not the owner's, or a turn that is not the owner's
+# is running on the agent and the request does not name it (retry after it ends).
+STANDING_WORK_REFUSED_CODE = "standing_work_refused"
+STANDING_WORK_TURN_RUNNING_CODE = "standing_work_turn_running"
 
 STANDING_WORK_REFUSED = (
-    "This turn is for a person the agent is shared with (or a visitor the owner has "
-    "limited), so it cannot set up work that runs later as the agent's owner: schedules, "
-    "loops, reminders and events. Ask the agent's owner to set it up."
+    "Work that runs later as the agent's owner (schedules, loops, reminders, events and "
+    "event subscriptions) can only be set up in the owner's own turn. This turn is for a "
+    "visitor or a person the agent is shared with. Ask the agent's owner to set it up."
 )
 OWNER_TIER_TURN_REFUSED = (
     "This turn is for a person the agent is shared with (or a visitor the owner has "
@@ -3497,8 +3505,10 @@ _SHARE_TURN_RUNNING = (
     "the owner has limited). Until that turn ends, no run on the agent can "
 )
 STANDING_WORK_REFUSED_RUNNING_TURN = (
-    _SHARE_TURN_RUNNING + "set up work that runs later as the agent's owner: schedules, "
-    "loops, reminders and events. Try again after that turn ends."
+    "A turn is running on this agent for a visitor or a person it is shared with. Until "
+    "that turn ends, no run on the agent can set up work that runs later as the agent's "
+    "owner: schedules, loops, reminders, events and event subscriptions. Try again after "
+    "that turn ends."
 )
 OWNER_TIER_TURN_REFUSED_RUNNING_TURN = (
     _SHARE_TURN_RUNNING + "do what only the agent's owner may do. Try again after that "
@@ -3506,27 +3516,39 @@ OWNER_TIER_TURN_REFUSED_RUNNING_TURN = (
 )
 
 
-def restricted_agent_turn(principal) -> bool:
+def _restricts(standing_work: bool):
+    from services import turn_tier_service
+    return (turn_tier_service.restricts_standing_work if standing_work
+            else turn_tier_service.restricts_owner_tier)
+
+
+def restricted_agent_turn(principal, *, standing_work: bool = False) -> bool:
     """Whether `principal` is an agent key acting in a turn the platform rates
     below the owner (the shell's line: a shared person always, a visitor when
     the owner turned `visitor_shell` off, an unknown or foreign turn always).
+    With `standing_work`, the line for work that later runs as the owner: any
+    turn that is not the owner's, a visitor's whatever the switch says
+    (abilityai/trinity-enterprise#1624).
 
     The turn header can only narrow: a call that omits it (a shell `curl` with
     the agent's key) or names an owner turn is still restricted while any
     running turn on the agent is (`running_turn_restricts`, the ledger — the
     rule the key's reads follow, ent#875). The price is the same as there: while
-    a shared person's turn runs, the owner's concurrent runs are fenced too."""
+    a shared person's turn runs, the owner's concurrent runs are fenced too, and
+    for standing work while a visitor's turn runs."""
     agent = getattr(principal, "agent_name", None)
     if getattr(principal, "mcp_scope", None) != "agent" or not (isinstance(agent, str) and agent):
         return False
     from services import turn_tier_service
     acting = turn_tier_service.acting_turn(db, principal)
-    if acting is not None and turn_tier_service.restricts_standing_work(db, agent, acting[0], acting[1]):
+    if acting is not None and _restricts(standing_work)(db, agent, acting[0], acting[1]):
         return True
+    if standing_work:
+        return turn_tier_service.running_turn_restricts_standing_work(db, agent)
     return turn_tier_service.running_turn_restricts(db, agent)
 
 
-def _refused_by_another_turn(principal) -> bool:
+def _refused_by_another_turn(principal, *, standing_work: bool = False) -> bool:
     """For a principal `restricted_agent_turn` already refused: is the cause a
     share-tier turn RUNNING on the agent, rather than a turn the request itself
     names as restricted (trinity-enterprise#978)?
@@ -3541,18 +3563,22 @@ def _refused_by_another_turn(principal) -> bool:
     from services import turn_tier_service
     try:
         acting = turn_tier_service.acting_turn(db, principal)
-        if acting is not None and turn_tier_service.restricts_standing_work(db, agent, acting[0], acting[1]):
+        if acting is not None and _restricts(standing_work)(db, agent, acting[0], acting[1]):
             return False
         return bool(turn_tier_service.running_share_people(db, agent))
     except Exception:  # noqa: BLE001 — only the wording depends on it
         return False
 
 
-def _turn_refusal_detail(principal, refused: str) -> str:
-    """The 403 text of a route refused in a restricted turn."""
-    another = _refused_by_another_turn(principal)
+def _turn_refusal_detail(principal, refused: str):
+    """The 403 detail of a route refused in a restricted turn: a plain string
+    for an owner-tier route, `{"code", "message"}` for standing work
+    (abilityai/trinity-enterprise#1624)."""
     if refused == "standing_work":
-        return STANDING_WORK_REFUSED_RUNNING_TURN if another else STANDING_WORK_REFUSED
+        if _refused_by_another_turn(principal, standing_work=True):
+            return {"code": STANDING_WORK_TURN_RUNNING_CODE, "message": STANDING_WORK_REFUSED_RUNNING_TURN}
+        return {"code": STANDING_WORK_REFUSED_CODE, "message": STANDING_WORK_REFUSED}
+    another = _refused_by_another_turn(principal)
     return OWNER_TIER_TURN_REFUSED_RUNNING_TURN if another else OWNER_TIER_TURN_REFUSED
 
 
@@ -3560,7 +3586,7 @@ def _enforce_standing_work_fence(request, principal: User) -> None:
     from services import route_tier_service
     method = (getattr(request, "method", "") or "").upper()
     refused = route_tier_service.refused_in_restricted_turn(method, request)
-    if refused is None or not restricted_agent_turn(principal):
+    if refused is None or not restricted_agent_turn(principal, standing_work=refused == "standing_work"):
         return
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                         detail=_turn_refusal_detail(principal, refused))
