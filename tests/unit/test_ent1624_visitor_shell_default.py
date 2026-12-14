@@ -458,6 +458,106 @@ def test_while_a_door_matched_shared_persons_turn_runs_the_owners_turn_gets_the_
 
 
 # ---------------------------------------------------------------------------
+# 2c. A person seated on the agent (trinity-enterprise#1318)
+# ---------------------------------------------------------------------------
+# An optional module may seat a person on an agent. While the owner leaves
+# `primary_reach` on, their turn is owner tier with the kind `seat` and has the
+# shell, but the agent's key in that turn is still held to the person: no
+# owner-tier route and no standing work (a schedule the key creates would be
+# recorded as the owner's and outlive the seat). With `primary_reach` off they
+# are a shared person. The two guardrails keys live in one stored object and
+# each keeps its own rule on a save.
+
+@pytest.fixture
+def seated(world, monkeypatch):
+    """`world`, with its shared person seated on the agent by a provider
+    registered the way an optional module registers one."""
+    monkeypatch.setattr(turn_tier_service, "_seat_reach_provider", turn_tier_service._seat_reach_provider)
+    turn_tier_service.register_seat_reach_provider(
+        lambda db_, user_id, agent_name: (user_id, agent_name) == (world.mate.id, world.agent))
+    world.seat_turn = _run(world.agent, "user", world.mate.id)
+    return world
+
+
+def test_a_seated_persons_turn_with_reach_on_has_the_shell_and_sets_up_no_standing_work(client, seated):
+    """Reach on (not stored, so on): owner tier with the kind `seat` and the
+    shell, and still refused standing work with `standing_work_refused` and
+    the owner-tier routes with their plain-string refusal."""
+    answer = _turn_tier_answer(seated, seated.seat_turn)
+    assert (answer["tier"], answer["kind"], answer["shell"]) == (turn_tier_service.OWNER, "seat", True)
+    detail = _refusal(_send(client, seated, "POST", f"/api/agents/{seated.agent}/schedules",
+                            turn=seated.seat_turn,
+                            json=dict(_SCHEDULE, name=f"seat-{uuid.uuid4().hex[:6]}")))
+    assert detail == {"code": REFUSED, "message": dep.STANDING_WORK_REFUSED}
+    assert _refusal(_send(client, seated, "GET", f"/api/agents/{seated.agent}/uncensused",
+                          turn=seated.seat_turn)) == dep.OWNER_TIER_TURN_REFUSED
+
+
+def test_a_seated_persons_turn_with_reach_off_is_a_shared_persons(client, seated):
+    """Reach off: a shared person, no shell (the answer says the owner turned
+    it off), and the same standing-work refusal, whatever `visitor_shell` says."""
+    assert db.set_guardrails_config(seated.agent, {"visitor_shell": True, "primary_reach": False})
+    answer = _turn_tier_answer(seated, seated.seat_turn)
+    assert (answer["tier"], answer["kind"], answer["shell"]) == ("share", "person", False)
+    assert answer.get("reason") == turn_tier_service.SEAT_REACH_OFF
+    detail = _refusal(_send(client, seated, "POST", f"/api/agents/{seated.agent}/schedules",
+                            turn=seated.seat_turn,
+                            json=dict(_SCHEDULE, name=f"seat-{uuid.uuid4().hex[:6]}")))
+    assert detail == {"code": REFUSED, "message": dep.STANDING_WORK_REFUSED}
+
+
+def test_a_save_of_one_guardrails_switch_keeps_or_clears_the_other_by_its_own_rule(client, world):
+    """A save that carries only `primary_reach` leaves `visitor_shell` out, so
+    it is off (the rule of this change: a save that leaves it out turns it
+    off). A save that carries only `visitor_shell` keeps the stored
+    `primary_reach` (a save that leaves it out keeps it)."""
+    url = f"/api/agents/{world.agent}/guardrails"
+    resp = _send(client, world, "PUT", url, who="owner", json={"primary_reach": False})
+    assert resp.status_code == 200, resp.text
+    assert db.get_guardrails_config(world.agent) == {"primary_reach": False}
+    assert turn_tier_service.visitor_shell_allowed(db, world.agent) is False
+    resp = _send(client, world, "PUT", url, who="owner", json={"visitor_shell": True})
+    assert resp.status_code == 200, resp.text
+    assert db.get_guardrails_config(world.agent) == {"visitor_shell": True, "primary_reach": False}
+    assert turn_tier_service.visitor_shell_allowed(db, world.agent) is True
+    assert turn_tier_service.seat_reach_setting(db, world.agent) is False
+    resp = _send(client, world, "GET", url, who="owner")
+    assert resp.json()["guardrails"] == {"visitor_shell": True, "primary_reach": False}
+
+
+SEAT_REACH_ROWS = {
+    "reach-off": ('{"primary_reach": false}', {"primary_reach": False, "visitor_shell": True}),
+    "reach-on-shell-off": ('{"primary_reach": true, "visitor_shell": false}',
+                           {"primary_reach": True, "visitor_shell": False}),
+}
+
+
+@pytest.mark.parametrize("runner", ["sqlite", "alembic"])
+def test_the_migration_keeps_a_stored_seat_reach_switch(full_sqlite, monkeypatch, runner):
+    """The migration writes only `visitor_shell`; `primary_reach` stays as
+    stored, on both runners."""
+    for name, (raw, _after) in SEAT_REACH_ROWS.items():
+        full_sqlite.execute(
+            "INSERT INTO agent_ownership (agent_name, owner_id, created_at, guardrails_config)"
+            " VALUES (?, 1, '2026-12-01T00:00:00Z', ?)", (name, raw))
+    full_sqlite.commit()
+    if runner == "sqlite":
+        from db.migrations import _migrate_visitor_shell_default_off
+        _migrate_visitor_shell_default_off(full_sqlite.cursor(), full_sqlite)
+    else:
+        import sqlalchemy as sa
+        rev = _revision()
+        engine = sa.create_engine("sqlite://", creator=lambda: full_sqlite)
+        with engine.begin() as conn:
+            monkeypatch.setattr(rev.op, "get_bind", lambda: conn)
+            rev.upgrade()
+    stored = _stored(full_sqlite)
+    assert {name: json.loads(stored[name]) for name in SEAT_REACH_ROWS} == {
+        name: after for name, (_raw, after) in SEAT_REACH_ROWS.items()}
+    assert _marker(full_sqlite) == ["reach-off"]
+
+
+# ---------------------------------------------------------------------------
 # 3. The migration: existing agents keep exactly what they had
 # ---------------------------------------------------------------------------
 
