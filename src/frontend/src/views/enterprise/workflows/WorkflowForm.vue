@@ -30,6 +30,7 @@ import {
   approvalStep,
   approverAgent,
   assignKeys,
+  deciderGap,
   fromDefinition,
   fromExample,
   needsApprovalAbove,
@@ -147,6 +148,13 @@ function dropAt(i) {
   dragFrom.value = -1
 }
 const toggle = (uid) => (openUid.value = openUid.value === uid ? null : uid)
+// A step added, removed, moved or re-picked (here or inside the step): an
+// approval with no decider, or one on an agent the workflow no longer uses, is
+// placed again. The shape counts playbook agents by position, not deciders.
+watch(
+  [() => steps.value.map((s) => (s.kind === 'playbook' ? `p:${s.agent || ''}` : `a:${s.uid}`)).join('|'), catalog],
+  () => placeDeciders(steps.value, catalog.value)
+)
 
 // --- examples ----------------------------------------------------------------
 const examples = computed(() => (Array.isArray(catalog.value?.examples) ? catalog.value.examples.slice(0, 2) : []))
@@ -190,6 +198,8 @@ watch(bodyJson, () => {
 onUnmounted(() => timer && clearTimeout(timer))
 const current = computed(() => (check.value && check.value.for === bodyJson.value ? check.value.data : null))
 const canSave = computed(() => editable.value && ready.value && current.value?.ok === true && !saving.value)
+// An approval step with no decider yet: its quiet sentence is why Create waits.
+const saveReason = computed(() => steps.value.map((_, i) => deciderGap(steps.value, i)).find(Boolean) || '')
 
 // --- refusals, where they are shown ------------------------------------------
 const saveRefusal = ref(null)
@@ -319,9 +329,12 @@ const crumb = computed(() => (isEdit.value ? name.value || formRead.value?.workf
               />
               <p v-for="(m, i) in placed.name" :key="i" role="alert" class="mt-1 text-[12.5px] text-status-danger-700 dark:text-status-danger-400" data-testid="wf-form-name-refusal" :title="m.title || undefined">{{ m.text }}</p>
             </div>
-            <div class="flex gap-2">
-              <BaseButton variant="secondary" data-testid="wf-form-cancel" @click="router.push(backTo)">Cancel</BaseButton>
-              <BaseButton :disabled="!canSave" :loading="saving" data-testid="wf-form-save" @click="save()">{{ isEdit ? 'Save changes' : 'Create workflow' }}</BaseButton>
+            <div class="flex flex-col items-end gap-1">
+              <div class="flex gap-2">
+                <BaseButton variant="secondary" data-testid="wf-form-cancel" @click="router.push(backTo)">Cancel</BaseButton>
+                <BaseButton :disabled="!canSave" :loading="saving" :title="saveReason || undefined" data-testid="wf-form-save" @click="save()">{{ isEdit ? 'Save changes' : 'Create workflow' }}</BaseButton>
+              </div>
+              <p v-if="saveReason" class="max-w-xs text-right text-[12.5px] text-gray-600 dark:text-gray-400" data-testid="wf-form-save-reason">{{ saveReason }}</p>
             </div>
           </div>
 

@@ -17,7 +17,7 @@ import WorkflowKindIcon from './WorkflowKindIcon.vue'
 import WorkflowPerson from './WorkflowPerson.vue'
 import WorkflowStepPicker from './WorkflowStepPicker.vue'
 import { FIELD_CLASS, FIELD_VALID_CLASS, LABEL_CLASS } from '@/components/base/fieldClasses'
-import { APPROVER_ROLES, approvalChoices, approverAgent, choiceOf, fieldName, findPlaybook, resultsOf, roleWords, words } from '@/views/enterprise/workflows/workflowForm'
+import { APPROVER_ROLES, approvalChoices, approverAgent, choiceOf, deciderGap, fieldName, findPlaybook, resultsOf, roleWords, words } from '@/views/enterprise/workflows/workflowForm'
 
 const props = defineProps({
   step: { type: Object, required: true },
@@ -40,27 +40,26 @@ const deciderAgent = computed(() => approverAgent(props.steps, props.index))
 // Who decides, from the catalog (null when the catalog does not say).
 const choices = computed(() => approvalChoices(props.catalog))
 const decider = computed(() => choiceOf(choices.value, s.value, deciderAgent.value))
-const noneFilled = computed(() => Boolean(choices.value) && !choices.value.some((c) => c.filled))
+// No decider yet: one quiet sentence saying what brings one in.
+const gap = computed(() => deciderGap(props.steps, props.index))
 const choiceKey = (c) => `${c.agent}|${c.role}`
-// The open list: only the choices a person can pick (filled), those on agents
-// this workflow's steps use first; the step's own decider stays shown even when
-// it is now unfilled, so the person sees why it must change. The unfilled rest
-// fold behind one quiet count line.
+// The open list: only choices on agents this workflow's playbook steps use
+// (above or below; the server refuses any other). The filled ones a person can
+// pick; the step's own decider stays shown even when it is now unfilled, so the
+// person sees why it must change. The unfilled rest fold behind one count line.
 const SHOW_FIRST = 6
 const showAllFilled = ref(false)
 const showUnfilled = ref(false)
 const usedAgents = computed(() => new Set(props.steps.filter((o) => o.kind === 'playbook' && o.agent).map((o) => o.agent)))
-const filledChoices = computed(() => {
-  const filled = (choices.value || []).filter((c) => c.filled)
-  return [...filled.filter((c) => usedAgents.value.has(c.agent)), ...filled.filter((c) => !usedAgents.value.has(c.agent))]
-})
+const ownChoices = computed(() => (choices.value || []).filter((c) => usedAgents.value.has(c.agent)))
+const filledChoices = computed(() => ownChoices.value.filter((c) => c.filled))
 const staleDecider = computed(() => (decider.value && !decider.value.filled ? decider.value : null))
 const shownChoices = computed(() => {
   const filled = showAllFilled.value ? filledChoices.value : filledChoices.value.slice(0, SHOW_FIRST)
   return staleDecider.value ? [staleDecider.value, ...filled] : filled
 })
 const moreFilled = computed(() => filledChoices.value.length > SHOW_FIRST && !showAllFilled.value)
-const unfilledChoices = computed(() => (choices.value || []).filter((c) => !c.filled && c !== staleDecider.value))
+const unfilledChoices = computed(() => ownChoices.value.filter((c) => !c.filled && c !== staleDecider.value))
 const pickedChoice = computed({
   get: () => (decider.value ? choiceKey(decider.value) : ''),
   set: (val) => {
@@ -68,13 +67,13 @@ const pickedChoice = computed({
     if (!c) return
     s.value.role = c.role
     s.value.agent = c.agent
+    s.value.undecided = false
   },
 })
-const NONE_FILLED = 'Nobody can approve a step on any of your agents yet.'
 
 const quiet = computed(() => {
   if (s.value.note) return s.value.note
-  if (s.value.kind === 'approval') return noneFilled.value ? NONE_FILLED : 'The run waits here for a yes or a no.'
+  if (s.value.kind === 'approval') return gap.value || 'The run waits here for a yes or a no.'
   if (s.value.whenOn && s.value.when?.field) return `Runs only when ${words(s.value.when.field)} is ${s.value.when.equals || '…'}.`
   return s.value.instructions || playbook.value?.description || ''
 })
@@ -204,7 +203,7 @@ const inputClass = [FIELD_CLASS, FIELD_VALID_CLASS]
         <WorkflowPerson v-for="p in decider.people" :key="p" :name="p" class="text-sm text-gray-900 dark:text-gray-100" />
         <span class="hidden truncate text-[12.5px] text-gray-600 dark:text-gray-400 sm:inline" data-testid="wf-form-step-decider-label">{{ decider.people.length ? decider.label : decider.message || decider.label }}</span>
       </span>
-      <span v-else class="hidden flex-none truncate text-[12.5px] text-gray-600 dark:text-gray-400 sm:inline">{{ roleWords(step.role, deciderAgent) }}</span>
+      <span v-else-if="!gap" class="hidden flex-none truncate text-[12.5px] text-gray-600 dark:text-gray-400 sm:inline">{{ roleWords(step.role, deciderAgent) }}</span>
       <button
         type="button"
         class="flex-none rounded p-1 text-gray-500 hover:text-gray-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action-primary-500/40 dark:text-gray-400 dark:hover:text-gray-200"
@@ -229,7 +228,7 @@ const inputClass = [FIELD_CLASS, FIELD_VALID_CLASS]
       <template v-if="step.kind === 'approval'">
         <fieldset v-if="choices" data-testid="wf-form-step-decider">
           <legend :class="[LABEL_CLASS, 'mb-1']">Who decides</legend>
-          <p v-if="noneFilled" class="text-[12.5px] text-status-warning-700 dark:text-status-warning-400" data-testid="wf-form-step-no-decider">{{ NONE_FILLED }}</p>
+          <p v-if="gap" class="text-[12.5px] text-gray-600 dark:text-gray-400" data-testid="wf-form-step-no-decider">{{ gap }}</p>
           <label
             v-for="c in shownChoices"
             :key="choiceKey(c)"
