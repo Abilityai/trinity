@@ -6,8 +6,10 @@
  * The form writes strictly sequential workflows (each step runs after the one
  * above it). The step key and the workflow slug are made from the names and
  * never shown. On an edit every key the form does not draw (`check`,
- * `inputs`, a `start` value, `stop_owner`, `schedule`) travels back untouched,
- * so an unchanged workflow sends back the definition it read.
+ * `inputs`, `stop_owner`) travels back untouched, so an unchanged workflow
+ * sends back the definition it read. A value taken from the start is drawn
+ * (it can be taken off, not added) and goes back as it was read; the
+ * `schedule` block is the "How a run starts" section's (workflowSchedule.js).
  */
 
 let seq = 0
@@ -239,9 +241,11 @@ export function approverAgent(steps, i) {
 
 /**
  * The declaration the form sends. `base` is the definition the form read on an
- * edit (null on create); `limits` is sent only on create.
+ * edit (null on create); `limits` is sent only on create. `schedule` is the
+ * block "How a run starts" sends (null: by hand, and a saved one is dropped);
+ * left undefined, a saved block travels back untouched.
  */
-export function toDefinition({ name, steps, catalog, base = null, limits = null }) {
+export function toDefinition({ name, steps, catalog, base = null, limits = null, schedule = undefined }) {
   const keys = assignKeys(steps)
   const byUid = Object.fromEntries(steps.map((s) => [s.uid, s]))
   // Outputs the steps below need: a value taken from a step, or an "Only when" field.
@@ -291,6 +295,8 @@ export function toDefinition({ name, steps, catalog, base = null, limits = null 
       if (!n) continue
       if (v.mode === 'from') {
         if (v.from?.step && v.from?.field) w[n] = { from: { step: keys[v.from.step], field: v.from.field } }
+      } else if (v.mode === 'start') {
+        if (v.spec) w[n] = v.spec
       } else if (String(v.text ?? '') !== '') {
         w[n] = { value: scalarOf(v) }
       }
@@ -311,6 +317,8 @@ export function toDefinition({ name, steps, catalog, base = null, limits = null 
   if (base) {
     for (const k of Object.keys(base)) if (!(k in body)) body[k] = base[k]
   } else if (limits) body.limits = limits
+  if (schedule) body.schedule = schedule
+  else if (schedule === null) delete body.schedule
   return body
 }
 
@@ -343,6 +351,7 @@ export function fromDefinition(def, catalog) {
     const extraWith = {}
     for (const [n, spec] of Object.entries(st.with || {})) {
       if ('value' in spec) values.push({ name: n, mode: 'text', text: String(spec.value ?? ''), base: spec.value })
+      else if (spec && 'start' in spec) values.push({ name: n, mode: 'start', text: '', spec })
       else if (spec.from) values.push({ name: n, mode: 'from', text: '', from: { step: uids[spec.from.step], field: spec.from.field } })
       else extraWith[n] = spec
     }

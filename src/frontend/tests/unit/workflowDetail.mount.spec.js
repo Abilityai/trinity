@@ -86,6 +86,13 @@ describe('header and Flow tab', () => {
     expect(w.find('[data-testid="workflow-actions"]').exists()).toBe(false)
   })
 
+  it('the header reads a schedule saved from the form in plain words, never its cron (ent#1655)', async () => {
+    setReader({ workflow: async () => ({ ...OVERVIEW(), schedule: { cron: '15 6 3 * *' }, schedule_text: "On the schedule '15 6 3 * *' (UTC), or by hand, or by an agent." }) })
+    const w = mountView()
+    await flushPromises()
+    expect(w.get('[data-testid="workflow-schedule"]').attributes('title')).toBe('On day 3 of every month at 06:15 UTC, or by hand, or by an agent.')
+  })
+
   it('empty when the workflow has no steps', async () => {
     setReader({ workflow: async () => ({ ...OVERVIEW(), steps: [], recent_runs: [] }) })
     const w = mountView()

@@ -42,6 +42,7 @@ import {
   stepsComplete,
   toDefinition,
 } from './workflowForm'
+import { scheduleBlock, scheduleState, startConflictText } from './workflowSchedule'
 
 const CHECK_DEBOUNCE_MS = 500
 
@@ -70,6 +71,12 @@ const openUid = ref(null)
 const limits = reactive({ open_runs: null, waiting_approvals: null, starts: { count: null, per: 'hour' } })
 let standing = null
 let prefilled = false
+// How a run starts: "By hand" until an edit's saved version says otherwise.
+const schedule = reactive(scheduleState(null))
+const baseSchedule = computed(() => (isEdit.value ? formRead.value?.definition?.schedule || null : null))
+const now = ref(new Date())
+const clock = setInterval(() => (now.value = new Date()), 60_000)
+onUnmounted(() => clearInterval(clock))
 
 function setLimits(l) {
   if (!l) return
@@ -92,6 +99,8 @@ watch(
     if (!f || !(store.catalog.hasLoaded || store.catalog.error)) return
     name.value = f.workflow?.name || f.definition?.name || ''
     if (f.editable !== false) steps.value = fromDefinition(f.definition, catalog.value)
+    Object.assign(schedule, scheduleState(f.definition?.schedule || null))
+    if (schedule.custom) store.loadWorkflow(editSlug.value)
     setLimits(f.limits)
     standing = JSON.parse(JSON.stringify(f.limits || {}))
     prefilled = true
@@ -118,8 +127,16 @@ const body = computed(() =>
     catalog: catalog.value,
     base: isEdit.value ? formRead.value?.definition || null : null,
     limits: isEdit.value ? null : limitsPlain.value,
+    schedule: scheduleBlock(schedule, baseSchedule.value),
   })
 )
+// A custom schedule's words are the server's own (the overview read), only for that very cron.
+const customText = computed(() => {
+  const o = store.workflow.data
+  return schedule.custom && o?.schedule?.cron === schedule.custom ? o.schedule_text || '' : ''
+})
+// A scheduled run starts with nothing given: the steps that take a value from the start, named.
+const startConflict = computed(() => (schedule.mode === 'schedule' ? startConflictText(steps.value) : ''))
 const bodyJson = computed(() => JSON.stringify(body.value))
 const ready = computed(() => Boolean(name.value.trim()) && steps.value.length > 0 && stepsComplete(steps.value))
 const keyToUid = computed(() => Object.fromEntries(Object.entries(assignKeys(steps.value)).map(([u, k]) => [k, u])))
@@ -197,9 +214,9 @@ watch(bodyJson, () => {
 })
 onUnmounted(() => timer && clearTimeout(timer))
 const current = computed(() => (check.value && check.value.for === bodyJson.value ? check.value.data : null))
-const canSave = computed(() => editable.value && ready.value && current.value?.ok === true && !saving.value)
+const canSave = computed(() => editable.value && ready.value && !startConflict.value && current.value?.ok === true && !saving.value)
 // An approval step with no decider yet: its quiet sentence is why Create waits.
-const saveReason = computed(() => steps.value.map((_, i) => deciderGap(steps.value, i)).find(Boolean) || '')
+const saveReason = computed(() => startConflict.value || steps.value.map((_, i) => deciderGap(steps.value, i)).find(Boolean) || '')
 
 // --- refusals, where they are shown ------------------------------------------
 const saveRefusal = ref(null)
@@ -381,6 +398,7 @@ const crumb = computed(() => (isEdit.value ? name.value || formRead.value?.workf
                   :index="i"
                   :steps="steps"
                   :catalog="catalog"
+                  :scheduled="schedule.mode === 'schedule'"
                   :open="openUid === s.uid"
                   :refusal="(placed.steps[s.uid] || []).map((m) => m.text).join(' ')"
                   :refusal-title="(placed.steps[s.uid] || []).map((m) => m.title).filter(Boolean).join(' ')"
@@ -404,6 +422,10 @@ const crumb = computed(() => (isEdit.value ? name.value || formRead.value?.workf
                 :numbers="catalog?.limits || formRead?.limit_numbers || null"
                 :limits-refusal="placed.limits.map((m) => m.text).join(' ')"
                 :checking="checking"
+                :schedule="schedule"
+                :now="now"
+                :schedule-text="customText"
+                :schedule-conflict="startConflict"
               />
               <div v-if="outcomes.length" class="mt-4 space-y-2">
                 <BaseCard v-for="o in outcomes" :key="o.what" :data-testid="`wf-form-outcome-${o.what}`">

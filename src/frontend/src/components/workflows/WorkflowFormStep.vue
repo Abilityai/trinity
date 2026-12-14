@@ -17,6 +17,7 @@ import WorkflowKindIcon from './WorkflowKindIcon.vue'
 import WorkflowPerson from './WorkflowPerson.vue'
 import WorkflowStepPicker from './WorkflowStepPicker.vue'
 import { FIELD_CLASS, FIELD_VALID_CLASS, LABEL_CLASS } from '@/components/base/fieldClasses'
+import { START_OFF } from '@/views/enterprise/workflows/workflowSchedule'
 import { APPROVER_ROLES, approvalChoices, approverAgent, choiceOf, deciderGap, fieldName, findPlaybook, resultsOf, roleWords, words } from '@/views/enterprise/workflows/workflowForm'
 
 const props = defineProps({
@@ -27,6 +28,7 @@ const props = defineProps({
   open: { type: Boolean, default: false },
   refusal: { type: String, default: '' },
   refusalTitle: { type: String, default: '' },
+  scheduled: { type: Boolean, default: false }, // "On a schedule" is chosen: no value from the start
 })
 const emit = defineEmits(['toggle', 'remove', 'move', 'dragstart', 'drop'])
 
@@ -115,6 +117,7 @@ function useResult(r) {
 function clearFrom(v) {
   v.mode = 'text'
   v.from = null
+  v.spec = null
   v.text = ''
 }
 function removeValue(v) {
@@ -300,6 +303,16 @@ const inputClass = [FIELD_CLASS, FIELD_VALID_CLASS]
                 <button type="button" class="flex-none" :aria-label="`Stop taking ${chipText(v)}`" @click="clearFrom(v)"><XMarkIcon class="h-3.5 w-3.5" aria-hidden="true" /></button>
               </span>
             </div>
+            <div v-else-if="v.mode === 'start'" :class="[...inputClass, 'flex items-center']">
+              <span
+                class="inline-flex min-w-0 items-center gap-1 rounded px-2 py-0.5 text-[12.5px] font-[550]"
+                :class="scheduled ? 'bg-status-warning-100 text-status-warning-700 dark:bg-status-warning-500/16 dark:text-status-warning-300' : 'bg-gray-100 text-gray-700 dark:bg-gray-750 dark:text-gray-300'"
+                data-testid="wf-form-value-start"
+              >
+                <span class="truncate">From the start</span>
+                <button type="button" class="flex-none" aria-label="Stop taking this value from the start" @click="clearFrom(v)"><XMarkIcon class="h-3.5 w-3.5" aria-hidden="true" /></button>
+              </span>
+            </div>
             <div v-else class="flex items-center gap-1">
               <input
                 v-model="v.text"
@@ -317,6 +330,8 @@ const inputClass = [FIELD_CLASS, FIELD_VALID_CLASS]
             <button type="button" class="inline-flex items-center gap-1 text-[12.5px] text-action-primary-700 hover:underline dark:text-action-primary-300" data-testid="wf-form-value-add" @click="addValue()"><PlusIcon class="h-4 w-4" aria-hidden="true" />Add a value</button>
           </div>
         </div>
+
+        <p v-if="scheduled" class="text-[12.5px] text-gray-600 dark:text-gray-400" data-testid="wf-form-step-start-off">{{ START_OFF }}</p>
 
         <div v-if="!step.script">
           <label :for="`wf-instr-${step.uid}`" :class="[LABEL_CLASS, 'mb-1']">Instructions <span class="font-normal text-gray-500 dark:text-gray-400">· optional</span></label>

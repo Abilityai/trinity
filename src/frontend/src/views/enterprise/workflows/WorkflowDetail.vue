@@ -18,6 +18,7 @@ import { useWorkflowsStore, follow } from '@/stores/workflows'
 import { viewState } from '@/utils/loadingState'
 import { STATUS_DOT } from './workflowWords'
 import WorkflowPageState from './WorkflowPageState.vue'
+import { readSchedule } from './workflowSchedule'
 import WorkflowFlowTab from './WorkflowFlowTab.vue'
 import WorkflowBoardTab from './WorkflowBoardTab.vue'
 import WorkflowSetupTab from './WorkflowSetupTab.vue'
@@ -129,7 +130,7 @@ async function submitStart() {
             <span class="inline-flex flex-none items-center gap-1.5 text-sm text-gray-800 dark:text-gray-200" :title="wf.status_text" data-testid="workflow-status">
               <span class="h-2 w-2 rounded-full" :class="STATUS_DOT[wf.status] || STATUS_DOT.not_active" aria-hidden="true" />{{ statusWord }}
             </span>
-            <span v-if="wf.version_no" class="flex-none text-[12.5px] text-gray-500 dark:text-gray-400" :title="wf.schedule_text || undefined" data-testid="workflow-schedule">Version {{ wf.version_no }}</span>
+            <span v-if="wf.version_no" class="flex-none text-[12.5px] text-gray-500 dark:text-gray-400" :title="readSchedule(wf.schedule?.cron, wf.schedule_text || '') || undefined" data-testid="workflow-schedule">Version {{ wf.version_no }}</span>
             <span class="sr-only" data-testid="workflow-times-utc">Times in UTC</span>
           </template>
         </div>
