@@ -869,7 +869,9 @@ async def set_agent_guardrails(
 ):
     """Set per-agent guardrails overrides. Owner-only. Requires container
     recreation to take effect (the runtime config file is written during
-    startup). An empty object clears all overrides."""
+    startup). An empty object clears the overrides, except a stored
+    `primary_reach`: a body that leaves it out keeps it
+    (trinity-enterprise#1318)."""
     assert_agent_owner(current_user, agent_name, detail="Only agent owners can change guardrails settings")
 
     container = get_agent_container(agent_name)
