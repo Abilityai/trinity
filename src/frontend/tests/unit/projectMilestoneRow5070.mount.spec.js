@@ -708,7 +708,7 @@ describe('#5070 — tab order is the order you see', () => {
       // the row's bottom padding matches the button's top padding
       expect(rem(styleOf(li('ms_g'), ctx)['padding-bottom'])).toBe(rem(styleOf(openBtn('ms_g'), ctx)['padding-top']))
       // a row without Mark reached keeps Edit beside the button
-      expect(styleOf(openBtn('ms_d'), ctx)['flex-basis']).toBe('0%')
+      expect(styleOf(openBtn('ms_d'), ctx)['flex-basis']).toBe('0px')
       expect(styleOf(li('ms_d'), ctx)['padding-bottom']).toBeUndefined()
     }
   })
@@ -808,5 +808,30 @@ describe('#5070 — a row without a reading gives its name the whole column', ()
         expect(rem(s['column-gap'])).toBe(0.75)
       }
     }
+  })
+})
+
+describe('#5070 — one class per property', () => {
+  it('no element in the list sets one CSS property from two classes under the same condition', () => {
+    const clashes = []
+    for (const el of q('project-milestone-list').querySelectorAll('*')) {
+      const classes = new Set(el.classList)
+      const seen = new Map()
+      for (const r of rules) {
+        if (!classes.has(r.cls)) continue
+        const cond = `${r.dark}|${r.at.map((a) => `${a.name} ${a.params}`).join('&')}`
+        const longhands = r.decls.flatMap(([prop]) => (prop === 'flex' ? ['flex-grow', 'flex-shrink', 'flex-basis'] : EXPAND[prop] || [prop]))
+        for (const prop of longhands) {
+          // Tailwind's transition-* writes a default duration and easing that duration-* / ease-*
+          // are made to override (the BaseButton primitive): a designed default, not a clash.
+          if (prop === 'transition-duration' || prop === 'transition-timing-function') continue
+          const key = `${cond}|${prop}`
+          const prev = seen.get(key)
+          if (prev && prev !== r.cls) clashes.push(`${el.getAttribute('data-testid') || el.tagName}: ${prev} vs ${r.cls} (${prop})`)
+          seen.set(key, r.cls)
+        }
+      }
+    }
+    expect([...new Set(clashes)]).toEqual([])
   })
 })

@@ -63,8 +63,8 @@
         :data-testid="`project-milestone-${row.m.id}`">
         <button
           type="button"
-          class="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5 text-left hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-action-primary-500/40 dark:hover:bg-gray-750"
-          :class="canEdit && row.m.suggest_reached ? 'basis-full [@container_milestone-list_(min-width:58rem)]:basis-0' : ''"
+          class="flex min-w-0 grow flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5 text-left hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-action-primary-500/40 dark:hover:bg-gray-750"
+          :class="canEdit && row.m.suggest_reached ? 'basis-full [@container_milestone-list_(min-width:58rem)]:basis-0' : 'basis-0'"
           :aria-label="`${row.m.name} — ${row.state.label}. Open its tasks`"
           :data-testid="`project-milestone-open-${row.m.id}`"
           @click="$emit('open-milestone', row.m.id)"
@@ -115,7 +115,7 @@
                   :title="valueTitle(row.line)"
                 >{{ row.line.value }} <span class="text-gray-500 dark:text-gray-400">{{ row.line.relation }} {{ row.line.target }}</span></span><span
                   v-if="row.line.unit"
-                  class="mr-3 min-w-0 max-w-max grow basis-0 truncate whitespace-pre text-gray-500 dark:text-gray-400 [@container_milestone-list_(min-width:40rem)]:mr-0 [@container_milestone-list_(min-width:40rem)]:w-0"
+                  class="mr-3 min-w-0 max-w-max grow basis-0 overflow-hidden text-ellipsis whitespace-pre text-gray-500 dark:text-gray-400 [@container_milestone-list_(min-width:40rem)]:mr-0 [@container_milestone-list_(min-width:40rem)]:w-0"
                   :title="valueTitle(row.line)"
                 >{{ ` ${row.line.unit}` }}</span>
               </span>
