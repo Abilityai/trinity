@@ -123,9 +123,10 @@ that person when they are owner tier on the delegator, and nobody otherwise:
 
 * the owner's own work (the agent's owner, an admin, a provider-rated member)
   wakes as an owner turn and reads at the full view;
-* a person the delegator is only shared with, a person who cannot open it at
-  all (a hub's member, whose delegating turn ran ``delegated``), and a visitor
-  wake as the no-person turn they always were. No column records the
+* a person the delegator is only shared with, a person seated on it (rated
+  owner but held to that person, trinity-enterprise#1318), a person who cannot
+  open it at all (a hub's member, whose delegating turn ran ``delegated``),
+  and a visitor wake as the no-person turn they always were. No column records the
   delegating turn, so its exact standing cannot be rebuilt here, and a
   non-owner's wake is left unchanged rather than re-rated on a guess.
 
@@ -473,13 +474,17 @@ def _standing_person(caller: str, row) -> Optional[int]:
         from database import db
         from services import turn_tier_service
 
-        tier = turn_tier_service.turn_actor(
+        tier, kind, _ = turn_tier_service.turn_actor(
             db, caller, execution={"agent_name": caller, "source_user_id": person}
-        )[0]
+        )
     except Exception:  # noqa: BLE001 — never raise on the billed terminal path
         logger.debug("ent#1216: standing unreadable for %s", caller)
         return None
-    return person if tier == turn_tier_service.OWNER else None
+    # Owner tier, and not held to the person: a seated person's turn is rated
+    # owner and reads narrowed (trinity-enterprise#1318), so it wakes as before.
+    if tier != turn_tier_service.OWNER or turn_tier_service.held_to_person(tier, kind):
+        return None
+    return person
 
 
 def _wake_budget_limit() -> int:
