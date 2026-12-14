@@ -55,6 +55,7 @@ export const STATUS_DOT = {
   active: 'bg-status-success-500',
   paused: 'bg-status-warning-500',
   not_active: 'bg-gray-400 dark:bg-gray-500',
+  archived: 'ring-1 ring-inset ring-gray-400 dark:ring-gray-500', // trinity-enterprise#1655: a hollow dot — kept, not running
 }
 
 /**

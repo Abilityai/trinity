@@ -57,9 +57,11 @@ const WRITES: Array<[string, Record<string, unknown>, string]> = [
   ["approve_workflow_station", { workflow_id: "p1", version_id: "v1", station_key: "a" }, `POST ${B}/p1/versions/v1/stations/a/approve`],
   ["reject_workflow_station", { workflow_id: "p1", version_id: "v1", station_key: "a" }, `POST ${B}/p1/versions/v1/stations/a/reject`],
   ["withdraw_workflow_station", { workflow_id: "p1", version_id: "v1", station_key: "a" }, `POST ${B}/p1/versions/v1/stations/a/withdraw`],
-  ["start_workflow_run", { workflow_id: "p1" }, `POST ${B}/p1/runs`],
   ["pause_workflow", { workflow_id: "p1" }, `POST ${B}/p1/pause`],
   ["resume_workflow", { workflow_id: "p1" }, `POST ${B}/p1/resume`],
+  // trinity-enterprise#1655: archive and restore, never delete
+  ["archive_workflow", { workflow_id: "p1" }, `POST ${B}/p1/archive`],
+  ["restore_workflow", { workflow_id: "p1" }, `POST ${B}/p1/restore`],
   ["cancel_workflow_run", { run_id: "r1" }, `POST ${B}/runs/r1/cancel`],
   ["retry_workflow_step", { run_id: "r1" }, `POST ${B}/runs/r1/retry`],
   // trinity-enterprise#1553
@@ -92,6 +94,46 @@ describe("trinity-enterprise#1550 declared-workflow reads", () => {
       assert.deepEqual(sent, []);
     });
   }
+});
+
+describe("trinity-enterprise#1655 start_workflow_run: a person, or an agent a person named as one that may start it", () => {
+  it("a person's own user key sends exactly the start", async () => {
+    const out = JSON.parse(await tools().start_workflow_run.execute({ workflow_id: "p1" }, as("user")));
+    assert.notEqual(out.success, false, JSON.stringify(out));
+    assert.deepEqual(sent.map((s) => `${s.method} ${s.path}`), [`POST ${B}/p1/runs`]);
+    assert.equal(sent[0].headers["authorization"], "Bearer trinity_mcp_user");
+  });
+  it("an agent's own key sends the start with its own key and the turn it is acting in; the backend decides", async () => {
+    const out = JSON.parse(await tools().start_workflow_run.execute(
+      { workflow_id: "p1", fields: { topic: "x" }, idempotency_key: "k2" }, as("agent")));
+    assert.notEqual(out.success, false, JSON.stringify(out));
+    assert.deepEqual(sent.map((s) => `${s.method} ${s.path}`), [`POST ${B}/p1/runs`]);
+    assert.equal(sent[0].headers["authorization"], "Bearer trinity_mcp_agent");
+    assert.equal(sent[0].headers["x-trinity-execution-id"], "exec-1");
+    assert.equal(sent[0].headers["idempotency-key"], "k2");
+    assert.deepEqual(sent[0].body, { fields: { topic: "x" } });
+  });
+  for (const code of ["agent_not_a_starter", "agent_turn_not_owner", "chain_too_deep", "workflow_paused"]) {
+    it(`an agent key's refusal passes through by its code: ${code}`, async () => {
+      answer = { status: 403, body: { detail: { code, message: "Refused in plain words." } } };
+      const out = JSON.parse(await tools().start_workflow_run.execute({ workflow_id: "p1" }, as("agent")));
+      assert.equal(out.success, false);
+      assert.equal(out.code, code);
+    });
+  }
+  it("any other scope is refused in the tool, with no request", async () => {
+    for (const scope of OTHER) {
+      const out = JSON.parse(await tools().start_workflow_run.execute({ workflow_id: "p1" }, as(scope)));
+      assert.equal(out.code, "key_not_supported", `${scope}`);
+    }
+    assert.deepEqual(sent, []);
+  });
+  it("the description says when an agent may use it", () => {
+    const d = tools().start_workflow_run.description;
+    assert.match(d, /names? (it|the agent|your agent)[^.]*may start/i);
+    assert.match(d, /owner's (own )?turn/i);
+    assert.match(d, /`agent_not_a_starter`/);
+  });
 });
 
 describe("trinity-enterprise#1550 a person's acts", () => {
@@ -246,7 +288,7 @@ describe("trinity-enterprise#1549 the platform-run tools say workflow, never pip
 
   it("no tool name, description or parameter description says pipeline, except the pointer to the agent-owned tools", () => {
     const all = Object.values(tools()) as Array<{ name: string; description: string; parameters: z.ZodType }>;
-    assert.equal(all.length, 23, "the declared-workflow tools are twenty-three");
+    assert.equal(all.length, 25, "the declared-workflow tools are twenty-five");
     for (const t of all) {
       assert.doesNotMatch(t.name, /pipeline/i, `${t.name}: the name says pipeline`);
       assert.doesNotMatch(t.description.replace(AGENT_OWNED, ""), /pipeline/i, `${t.name}: the description says pipeline`);
@@ -435,5 +477,16 @@ describe("trinity-enterprise#1655 a step's instructions and fixed values", () =>
     await tools().check_workflow.execute({ workflow_id: "p1", ...STEP_DEF }, as("user"));
     assert.equal(sent[0].path, `${B}/check?workflow_id=p1`);
     assert.deepEqual(sent[0].body, STEP_DEF);
+  });
+});
+
+describe("start_workflow_run access note (trinity-enterprise#1655)", () => {
+  it("says what the backend answers a not-named agent: one uniform 403, never a 404", async () => {
+    const { TOOL_ACCESS_POLICY } = await import("../access.js");
+    const how = (TOOL_ACCESS_POLICY.start_workflow_run as { how: string }).how;
+    assert.match(how, /403/);
+    assert.match(how, /agent_not_a_starter/);
+    assert.doesNotMatch(how, /404/);
+    assert.match(how, /owner's own and running now/);
   });
 });

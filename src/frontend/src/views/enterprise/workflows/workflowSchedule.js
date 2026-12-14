@@ -95,7 +95,7 @@ export function scheduleBlock(state, base = null) {
   return { cron, enabled }
 }
 
-/** The choices in words: "Every weekday at 09:00 UTC". */
+/** The choices in words, as the server says the same cron (ent#1655): "Weekdays at 09:00 UTC". */
 export function choiceWords(c) {
   const t = `${timeOf(c)} UTC`
   switch (c.often) {
@@ -106,9 +106,9 @@ export function choiceWords(c) {
     case 'day':
       return `Every day at ${t}`
     case 'weekday':
-      return `Every weekday at ${t}`
+      return `Weekdays at ${t}`
     case 'week':
-      return `Every ${DAYS[clamp(c.weekday, 0, 6, 1)]} at ${t}`
+      return `${DAYS[clamp(c.weekday, 0, 6, 1)]}s at ${t}`
     case 'month':
       return `On day ${clamp(c.monthDay, 1, 28, 1)} of every month at ${t}`
     default:
@@ -142,18 +142,33 @@ export function nextRun(c, now = new Date()) {
 }
 
 const dayWords = (d) => `${DAYS[d.getUTCDay()]} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`
-const OFF = 'the schedule is off, so no run starts on its own'
-export const BY_HAND = 'A person or an agent starts each run.'
+// A switched-off schedule keeps its time and says who starts a run instead, in the server's words (ent#1655).
+const offWords = (what, agents) => `${what}, switched off; starts by hand${(agents || []).filter(Boolean).length ? ' or by an agent' : ''}.`
+export const BY_HAND = 'A person starts each run.'
 
-/** One plain sentence: what was chosen and when the next run is. */
-export function scheduleSentence(state, { now = new Date(), customText = '' } = {}) {
-  if (!state || state.mode !== 'schedule') return BY_HAND
+/**
+ * "By hand": a person starts each run, and so does each agent named as one that
+ * may start it (`agents`, their labels): "A person or Ruby starts each run.",
+ * "A person, Piper or Ruby starts each run." With none named, a person only.
+ */
+export function byHandSentence(agents = []) {
+  const names = [...new Set((agents || []).filter(Boolean))]
+  if (!names.length) return BY_HAND
+  const who = ['A person', ...names]
+  return `${who.slice(0, -1).join(', ')} or ${who.at(-1)} starts each run.`
+}
+
+/** One plain sentence: what was chosen and when the next run is. `agents`: the named starters' labels. */
+export function scheduleSentence(state, { now = new Date(), customText = '', agents = [] } = {}) {
+  if (!state || state.mode !== 'schedule') return byHandSentence(agents)
   if (state.choice.often === 'custom') {
-    const said = customText || 'A custom schedule, kept as it was saved.'
-    return state.enabled === false ? `${said} The schedule is off, so no run starts on its own.` : said
+    // `customText` is the server's sentence for the saved cron AND switch, so it already says on or off:
+    // said as is, once. Once the switch moves away from the saved state the form says its own (ent#1655 F1).
+    if (customText) return customText
+    return state.enabled === false ? offWords('A custom schedule', agents) : 'A custom schedule, kept as it was saved.'
   }
   const what = choiceWords(state.choice)
-  if (state.enabled === false) return `${what}, but ${OFF}.`
+  if (state.enabled === false) return offWords(what, agents)
   const next = nextRun(state.choice, now)
   return next ? `${what}; the next run is ${dayWords(next)} at ${two(next.getUTCHours())}:${two(next.getUTCMinutes())} UTC.` : `${what}.`
 }
@@ -187,17 +202,6 @@ export function localTimeLine(c, now = new Date(), tz = ownTimeZone()) {
   const time = `${parts.hour}:${parts.minute}`
   if (local === utc) return `That is ${time} in your time zone (${tz}) today.`
   return `That is ${time} ${local > utc ? 'the next day' : 'the day before'} in your time zone (${tz}).`
-}
-
-/**
- * A read's schedule in words: the server's sentence, except where that
- * sentence would show the cron itself and the form's choices can say it.
- */
-export function readSchedule(cron, serverText = '') {
-  const text = serverText || ''
-  if (!cron || (text && !text.includes(cron))) return text
-  const c = cronToChoice(cron)
-  return c ? `${choiceWords(c)}, or by hand, or by an agent.` : text
 }
 
 /** Who a scheduled run starts as (the schedule itself; the saver is recorded). */

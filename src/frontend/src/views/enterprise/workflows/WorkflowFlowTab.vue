@@ -19,6 +19,7 @@ import WorkflowPerson from '@/components/workflows/WorkflowPerson.vue'
 import WorkflowLegend from '@/components/workflows/WorkflowLegend.vue'
 import { useAuthStore } from '@/stores/auth'
 import { runDot, runStateShort } from './workflowWords'
+import { startedByAgent } from './workflowStarters'
 
 const props = defineProps({
   wf: { type: Object, required: true },
@@ -189,7 +190,7 @@ const ink = (r) => ((r.display_state || r.state) === 'waiting_on_person' ? 'text
               <td class="pr-3 font-[650]">
                 <router-link :to="runLink(r)" class="text-action-primary-700 dark:text-action-primary-300 hover:underline">{{ r.label }}</router-link>
               </td>
-              <td class="pr-3 text-gray-800 dark:text-gray-200"><WorkflowPerson :name="startedBy(r)" class="max-w-full" /></td>
+              <td class="pr-3 text-gray-800 dark:text-gray-200"><span v-if="startedByAgent(r)" class="block max-w-full truncate" :title="startedByAgent(r)" data-testid="workflow-run-started-by-agent">{{ startedByAgent(r) }}</span><WorkflowPerson v-else :name="startedBy(r)" class="max-w-full" /></td>
               <td class="pr-3" :title="[r.state_text, r.started_at_text ? `Started ${r.started_at_text}` : ''].filter(Boolean).join('. ') || undefined">
                 <span class="flex items-center gap-2 whitespace-nowrap" :class="ink(r)" :title="r.state_text || undefined" data-testid="workflow-recent-run-state">
                   <span class="h-2 w-2 flex-none rounded-full" :class="runDot(r)" aria-hidden="true" />

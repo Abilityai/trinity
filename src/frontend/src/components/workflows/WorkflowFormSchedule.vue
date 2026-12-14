@@ -31,6 +31,7 @@ const props = defineProps({
   now: { type: Date, required: true },
   customText: { type: String, default: '' }, // the server's sentence for a custom schedule
   conflict: { type: String, default: '' }, // the steps that take a value from the start
+  starters: { type: Array, default: () => [] }, // the labels of the agents named as ones that may start it
 })
 
 const timeId = `wf-form-schedule-time-${useId()}`
@@ -65,7 +66,7 @@ const monthDay = computed({
 })
 const MINUTES = Array.from({ length: 12 }, (_, i) => i * 5)
 const minutes = computed(() => (MINUTES.includes(c.value.minute) ? MINUTES : [...MINUTES, c.value.minute].sort((a, b) => a - b)))
-const sentence = computed(() => scheduleSentence(s.value, { now: props.now, customText: props.customText }))
+const sentence = computed(() => scheduleSentence(s.value, { now: props.now, customText: props.customText, agents: props.starters }))
 const local = computed(() => localTimeLine(c.value, props.now))
 const showsTime = computed(() => ['day', 'weekday', 'week', 'month'].includes(c.value.often))
 </script>

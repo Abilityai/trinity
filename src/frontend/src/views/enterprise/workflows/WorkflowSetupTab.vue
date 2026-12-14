@@ -22,7 +22,7 @@ import WorkflowLegend from '@/components/workflows/WorkflowLegend.vue'
 import { useWorkflowsStore } from '@/stores/workflows'
 import { viewState } from '@/utils/loadingState'
 import WorkflowPageState from './WorkflowPageState.vue'
-import { readSchedule } from './workflowSchedule'
+import { STARTERS_TITLE } from './workflowStarters'
 
 const props = defineProps({ slug: { type: String, required: true } })
 // trinity-enterprise#1655: a workflow is changed in the app, through the form.
@@ -56,15 +56,23 @@ const authored = computed(() =>
   steps.value.map((st) => ({ name: st.name, instructions: st.instructions || '', values: valuesOf(st) })).filter((st) => st.instructions || st.values.length)
 )
 
-// The schedule in the form's words where its choices express the cron, else the server's sentence (ent#1655).
-const scheduleWords = computed(() => readSchedule(d.value.schedule?.cron, d.value.schedule_text || ''))
+// The schedule in the server's own plain words (ent#1655): it never carries the cron.
+const scheduleWords = computed(() => d.value.schedule_text || '')
+const startsValue = computed(() => {
+  if (!d.value.schedule) return 'By hand'
+  // An archived workflow's schedule is stopped, whatever its switch says (ent#1655 F2).
+  if (d.value.archived) return 'Stopped while archived'
+  return d.value.schedule_on === false || d.value.schedule?.enabled === false ? 'On a schedule, switched off' : 'On a schedule'
+})
+// Who can start a run: the server's sentence; the named agents by their labels.
+const starterLabels = computed(() => (Array.isArray(d.value.starters) ? d.value.starters.map((s) => s.label || s.agent) : []))
 const PERIOD = { hour: 'an hour', day: 'a day' }
 const limits = computed(() => {
   const l = d.value.limits || {}
   const st = l.starts || {}
   const title = d.value.limits_text || ''
   return [
-    { key: 'starts', value: d.value.schedule ? 'On a schedule' : 'By hand', label: 'How a run starts', title: scheduleWords.value },
+    { key: 'starts', value: startsValue.value, label: 'How a run starts', title: scheduleWords.value },
     { key: 'open', value: l.open_runs ?? '–', label: 'Open runs at most', title },
     { key: 'waiting', value: l.waiting_approvals ?? '–', label: 'Waiting on a person at most', title },
     { key: 'per', value: st.count ?? '–', label: `Starts ${PERIOD[st.per] || (st.per ? `a ${st.per}` : 'a period')} at most`, title },
@@ -103,6 +111,14 @@ const listed = computed(() => (showAll.value ? mayDo.value : notAllowed.value))
           </div>
         </div>
         <span class="sr-only" data-testid="workflow-setup-starts">{{ scheduleWords }}</span>
+      </BaseCard>
+
+      <BaseCard v-if="d.starters_text" data-testid="workflow-setup-starters">
+        <h3 class="mb-1 text-base font-[650] text-gray-900 dark:text-gray-100">{{ STARTERS_TITLE }}</h3>
+        <p class="text-sm text-gray-800 dark:text-gray-200">{{ d.starters_text }}</p>
+        <ul v-if="starterLabels.length" class="mt-2 flex flex-wrap gap-2" :aria-label="STARTERS_TITLE">
+          <li v-for="(l, i) in starterLabels" :key="i"><WorkflowPerson :name="l" class="text-[12.5px] text-gray-800 dark:text-gray-200" /></li>
+        </ul>
       </BaseCard>
 
       <BaseCard>

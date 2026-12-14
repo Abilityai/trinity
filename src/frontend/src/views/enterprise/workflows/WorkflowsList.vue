@@ -10,6 +10,8 @@
  * right first time a small bar with the number. Every explanation is a
  * `title`. Only the server's words and names are rendered; the slug is used
  * for the link and never shown.
+ * trinity-enterprise#1655: an "Archived" filter, off by default, shows only the
+ * archived workflows (they leave the default list; nothing is deleted).
  */
 import { computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
@@ -43,6 +45,8 @@ const items = computed(() => {
 })
 const view = computed(() => viewState({ ...store.list, count: items.value.length }))
 const emptyText = computed(() => store.list.data?.empty_text || '')
+const archived = computed(() => store.listArchived)
+const toggleArchived = () => store.setListArchived(!store.listArchived)
 
 const MAX_AVATARS = 4
 const rft = (w) => (w.right_first_time?.share != null ? Math.round(w.right_first_time.share * 100) : null)
@@ -61,6 +65,14 @@ const linkOf = (w) => `/enterprise/workflows/${encodeURIComponent(w.slug)}`
         </h1>
         <div class="flex items-center gap-3">
           <WorkflowLegend />
+          <BaseButton
+            variant="secondary"
+            size="sm"
+            :aria-pressed="archived ? 'true' : 'false'"
+            :class="archived ? 'ring-2 ring-action-primary-500/40 dark:ring-action-primary-400/40' : ''"
+            data-testid="workflow-filter-archived"
+            @click="toggleArchived()"
+          >Archived</BaseButton>
           <BaseButton data-testid="workflow-new" @click="create()">New workflow</BaseButton>
         </div>
       </div>
@@ -70,12 +82,12 @@ const linkOf = (w) => `/enterprise/workflows/${encodeURIComponent(w.slug)}`
         subject="workflows"
         :error="store.list.error || ''"
         :retrying="store.list.loading"
-        empty-title="Create your first workflow"
-        :empty-message="emptyText"
+        :empty-title="archived ? 'No archived workflows' : 'Create your first workflow'"
+        :empty-message="archived ? '' : emptyText"
         @retry="store.loadList()"
       >
         <template #empty-action>
-          <BaseButton data-testid="workflow-new-empty" @click="create()">New workflow</BaseButton>
+          <BaseButton v-if="!archived" data-testid="workflow-new-empty" @click="create()">New workflow</BaseButton>
         </template>
         <BaseCard class="!p-0 overflow-hidden">
           <div class="overflow-x-auto max-h-[70vh] overflow-y-auto">

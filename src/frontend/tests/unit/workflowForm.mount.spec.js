@@ -449,7 +449,8 @@ describe('who decides on an approval step (ent#1655)', () => {
     expect(opts[0].get('input').attributes('disabled')).toBeUndefined()
     expect(opts[0].get('input').element.checked).toBe(true)
     expect(w.get('[data-testid="wf-form-decider-unfilled-toggle"]').text()).toBe('1 other has nobody to decide yet')
-    expect(w.text()).not.toContain('piper')
+    // The steps offer no agent off the workflow ("Who can start a run" lists every catalog agent by design).
+    expect(w.get('[data-testid="wf-form-steps"]').text()).not.toContain('piper')
     // Closed: the people as avatars with short names, the label quiet.
     await w.findAll('[data-testid="wf-form-step-toggle"]')[1].trigger('click')
     const row = w.findAll('[data-testid="wf-form-step"]')[1]
@@ -585,7 +586,8 @@ describe('an approval step with nobody to decide yet (ent#1655)', () => {
     expect(quiet.attributes('role')).toBeUndefined()
     expect(row.find('[data-testid="wf-form-step-refusal"]').exists()).toBe(false)
     expect(row.findAll('input[type="radio"]').some((r) => r.element.checked)).toBe(false)
-    expect(w.text()).not.toContain('piper')
+    // The steps offer no agent off the workflow ("Who can start a run" lists every catalog agent by design).
+    expect(w.get('[data-testid="wf-form-steps"]').text()).not.toContain('piper')
     // The check read is not asked to judge it; Create stays disabled with the sentence as the reason.
     expect(sentStations().some((st) => st.kind === 'approval')).toBe(false)
     expect(w.get('[data-testid="wf-form-save"]').attributes('disabled')).toBeDefined()
@@ -794,14 +796,14 @@ describe('how a run starts (ent#1655)', () => {
     await w.get('[data-testid="wf-form-schedule-weekday"]').setValue('5')
     await w.get('[data-testid="wf-form-schedule-time"]').setValue('07:45')
     expect(w.get('[data-testid="wf-form-schedule-time-label"]').text()).toContain('UTC')
-    expect(w.get('[data-testid="wf-form-schedule-sentence"]').text()).toBe('Every Friday at 07:45 UTC; the next run is Friday 18 December at 07:45 UTC.')
+    expect(w.get('[data-testid="wf-form-schedule-sentence"]').text()).toBe('Fridays at 07:45 UTC; the next run is Friday 18 December at 07:45 UTC.')
     expect(w.get('[data-testid="wf-form-schedule-local"]').text()).toMatch(/^(That is .* in your time zone|Your time zone is UTC too\.)/)
     expect(w.get('[data-testid="wf-form-schedule-who"]').text()).toBe('A scheduled run starts in the schedule\'s own name, with no person at the keyboard; it is recorded as scheduled by you.')
     await settle()
     expect(check.mock.calls.at(-1)[0].schedule).toEqual({ cron: '45 7 * * 5', enabled: true })
 
     await w.get('[data-testid="wf-form-schedule-on"]').trigger('click')
-    expect(w.get('[data-testid="wf-form-schedule-sentence"]').text()).toBe('Every Friday at 07:45 UTC, but the schedule is off, so no run starts on its own.')
+    expect(w.get('[data-testid="wf-form-schedule-sentence"]').text()).toBe('Fridays at 07:45 UTC, switched off; starts by hand.')
     await settle()
     await w.get('[data-testid="wf-form-save"]').trigger('click')
     await flushPromises()
@@ -837,13 +839,12 @@ describe('how a run starts (ent#1655)', () => {
     slug: 'brief', name: 'Brief', schedule,
     stations: [{ key: 'draft', name: 'Draft', agent: 'ruby', playbook: 'draft-note', after: [], with: withSpec }],
   })
-  const editWith = (def, overview = null) => {
+  const editWith = (def, formExtra = {}) => {
     route.params = { slug: 'brief' }
     setReader({
       catalog: async () => CATALOG, check,
       form: async () => ({ workflow: { id: 'wf_5', slug: 'brief', name: 'Brief' }, definition: def,
-        limits: { open_runs: 3, waiting_approvals: 2, starts: { count: 10, per: 'hour' } }, limit_numbers: LIMITS, editable: true }),
-      workflow: async () => overview,
+        limits: { open_runs: 3, waiting_approvals: 2, starts: { count: 10, per: 'hour' } }, limit_numbers: LIMITS, editable: true, ...formExtra }),
     })
     http.put.mockResolvedValue({ data: {} })
   }
@@ -862,7 +863,7 @@ describe('how a run starts (ent#1655)', () => {
   it('a saved schedule the choices cannot express shows as Custom schedule with the server\'s sentence and is kept byte for byte; By hand drops it', async () => {
     vi.setSystemTime(NOW)
     const sched = { cron: '*/15 8-18 * * 1-5', enabled: true }
-    editWith(SCHED_DEF(sched), { id: 'wf_5', slug: 'brief', schedule: { cron: sched.cron }, schedule_text: 'Every 15 minutes in working hours, or by hand, or by an agent.' })
+    editWith(SCHED_DEF(sched), { schedule_on: true, schedule_text: 'Every 15 minutes in working hours, or by hand, or by an agent.' })
     const w = mount(WorkflowForm, { global: { stubs } })
     await flushPromises()
     const often = w.get('[data-testid="wf-form-schedule-often"]')
@@ -914,14 +915,14 @@ describe('how a run starts (ent#1655)', () => {
     expect(w.get('[data-testid="wf-form-step-refusal"]').text()).toBe('Topic takes a start value, but a scheduled run has no starter.')
   })
 
-  it('Setup and the header read a saved schedule in the form\'s words, never its cron', async () => {
+  it('Setup reads a saved schedule in the server\'s own words, which never carry its cron', async () => {
     const { default: WorkflowSetupTab } = await import('../../src/views/enterprise/workflows/WorkflowSetupTab.vue')
     const { useWorkflowsStore } = await import('../../src/stores/workflows')
     const store = useWorkflowsStore()
     store.setup = { hasLoaded: true, loading: false, error: null, data: {
       describes_version_no: 2, read_only_text: '', versions: [], may_do: [],
       steps: [{ key: 'a', name: 'Draft the note', kind: 'ai', agent: 'ruby', skill: 'draft-note' }],
-      schedule: { cron: '0 * * * *' }, schedule_text: "On the schedule '0 * * * *' (UTC), or by hand, or by an agent.",
+      schedule: { cron: '0 * * * *', enabled: true }, schedule_on: true, schedule_text: 'Every hour on the hour, or by hand, or by an agent.',
       limits: { open_runs: 3, waiting_approvals: 2, starts: { count: 10, per: 'hour' } },
     } }
     const w = mount(WorkflowSetupTab, { props: { slug: 'brief' }, global: { stubs } })
