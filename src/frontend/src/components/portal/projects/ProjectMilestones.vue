@@ -75,11 +75,15 @@
           </span>
           <!--
             The name and the reading share one column, so the reading only
-            ever takes width the name can spare. Every row reserves the same
+            ever takes width the name can spare; a row without a reading has
+            no second column and no gap. Every row reserves the same
             height, with or without a reading: three lines stacked, two side
             by side.
           -->
-          <span class="grid min-h-[3.25rem] min-w-0 flex-1 grid-cols-[minmax(0,1fr)] content-center [@container_milestone-list_(min-width:40rem)]:min-h-[2.25rem] [@container_milestone-list_(min-width:40rem)]:grid-cols-[minmax(0,1fr)_auto] [@container_milestone-list_(min-width:40rem)]:items-center [@container_milestone-list_(min-width:40rem)]:gap-x-3">
+          <span
+            class="grid min-h-[3.25rem] min-w-0 flex-1 grid-cols-[minmax(0,1fr)] content-center [@container_milestone-list_(min-width:40rem)]:min-h-[2.25rem] [@container_milestone-list_(min-width:40rem)]:items-center"
+            :class="row.line ? '[@container_milestone-list_(min-width:40rem)]:grid-cols-[minmax(0,1fr)_auto] [@container_milestone-list_(min-width:40rem)]:gap-x-3' : ''"
+          >
             <span>
               <span class="block truncate text-sm font-[550] text-gray-900 dark:text-gray-100" :title="row.m.name">{{ row.m.name }}</span>
               <span v-if="row.m.reached_means" class="block truncate text-xs text-gray-500 dark:text-gray-400" :title="row.m.reached_means">{{ row.m.reached_means }}</span>

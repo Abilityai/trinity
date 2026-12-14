@@ -793,3 +793,20 @@ describe('#5070 — every switch in the row sits on its breakpoint', () => {
     for (const edge of [432, 640, 928]) expect(snapshot(edge - 1)).not.toBe(snapshot(edge))
   })
 })
+
+describe('#5070 — a row without a reading gives its name the whole column', () => {
+  it('from 40rem only a row with a reading has the second column and its gap', () => {
+    for (const ctx of [{ viewport: 1024, list: 640 }, { viewport: 1024, list: 700 }, DESKTOP]) {
+      for (const id of ['ms_a', 'ms_b', 'ms_c', 'ms_f']) {
+        const s = styleOf(textBlock(id), ctx)
+        expect(s['grid-template-columns']).toBe('minmax(0,1fr)')
+        expect(s['column-gap']).toBeUndefined()
+      }
+      for (const id of ['ms_d', 'ms_e', 'ms_g']) {
+        const s = styleOf(textBlock(id), ctx)
+        expect(s['grid-template-columns']).toBe('minmax(0,1fr) auto')
+        expect(rem(s['column-gap'])).toBe(0.75)
+      }
+    }
+  })
+})
