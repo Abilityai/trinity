@@ -49,7 +49,11 @@ vi.mock('@/api', () => {
     if (url === '/api/enterprise/assistant/status') {
       // trinity-enterprise#1663: these fixtures are an instance whose gateway offers
       // subscribing; a test of the switch sets `subscribing: false` itself.
-      const read = { subscribing: true, ...(statusReads.length ? statusReads.shift() : status) }
+      // `omitSubscribing` answers with no `subscribing` field at all: an enterprise module older than the switch.
+      const src = statusReads.length ? statusReads.shift() : status
+      const read = src.omitSubscribing
+        ? Object.fromEntries(Object.entries(src).filter(([k]) => k !== 'omitSubscribing' && k !== 'subscribing'))
+        : { subscribing: true, ...src }
       if (read.fails) throw { response: { status: 500, data: { detail: 'The assistant is not answering.' } } }
       return read
     }
@@ -1270,8 +1274,15 @@ describe('assistant panel', () => {
     const SUBSCRIBE_ROUTES = ['/subscription/terms', '/subscription/code', '/subscription/confirm',
       '/subscription/start', '/account/start', '/account/verify'].map((r) => `/api/enterprise/assistant${r}`)
     const noSubscribeRequest = () => expect(calls.filter((c) => SUBSCRIBE_ROUTES.includes(c.url))).toEqual([])
-    const offerOff = async (subscribing = false) => {
-      status = { ...status, subscribing }
+    // Rest args, not a default: a default parameter turns an explicit `undefined` into `false`,
+    // and the `undefined` case is the one that must run — the field missing, as from an
+    // enterprise module that predates the switch.
+    const offerOff = async (...said) => {
+      const rest = { ...status }
+      delete rest.subscribing
+      status = said.length && said[0] === undefined
+        ? { ...rest, omitSubscribing: true }
+        : { ...rest, subscribing: said.length ? said[0] : false }
       const { useAssistantStore } = await import('@/stores/assistant')
       await useAssistantStore().loadStatus()
     }
