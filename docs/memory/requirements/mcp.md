@@ -190,9 +190,12 @@ event cannot be correlated back to the minted credential) and would leak rows in
 the idempotency claim at once, so the claim names its run while the run is in flight
 (the in-flight `409` carries `execution_id`). A wait that ends while the run is not known to be over (still live, may still
 report back, unreadable, or succeeded meanwhile) completes the claim with a receipt instead
-of releasing it; a failed, cancelled, refused or interrupted run releases it. The door does
-not yet apply `/chat`'s reclaim of a dead claim: one left in flight by a dead process answers
-`409` until it expires, and a stored receipt is replayed for the life of the claim.
+of releasing it; a failed, cancelled, refused or interrupted run releases it. A claim nothing
+will settle is taken back right after `begin`, by the rule `/chat` and `/task` use
+(`dispatch_admission_service.reclaim_dead_claim`): one a dead process left in flight, once
+its lease has passed and its run has ended or never existed, and a stored receipt whose run
+ended without an answer. A run that is alive, may still report back or succeeded keeps its
+claim.
 `POST /api/internal/mcp-auth/receipt` reads the claim (§7.5). Both re-gate on the verified
 email's own access before anything else, like every call on this surface: the internal
 secret learns nothing about a run that email did not start.

@@ -990,6 +990,108 @@ class TestChatClaimWhenTheWaitEnds:
         assert _claim("agent-a", _SHARED, "k-1412") is None
 
 
+class TestChatClaimIsTakenBackWhenItsRunIsDead:
+    """This door takes a dead claim back by the rule ``/chat`` and ``/task``
+    use (#3298 a claim left in flight by a dead process, #3245 a receipt whose
+    run ended without an answer), through the admission module's public entry
+    point. Without it such a key answers 409, or the dead run's receipt, for
+    the whole life of the claim."""
+
+    _TIMED_OUT = dict(status="failed", response="",
+                      error="Execution timed out after 1020s waiting for the queued execution")
+
+    def _much_later(self):
+        """Past any claim lease, with the agent's timeout readable."""
+        from contextlib import ExitStack
+        from datetime import timedelta
+        import routers.mcp_auth as router_mod
+        from utils.helpers import utc_now
+        admission = router_mod.dispatch_admission_service
+        stack = ExitStack()
+        stack.enter_context(patch.object(admission.db, "get_execution_timeout", return_value=900))
+        stack.enter_context(patch.object(
+            admission.idempotency_service, "_now",
+            return_value=utc_now() + timedelta(days=20)))
+        return stack
+
+    def _orphan(self, execution_id=None):
+        """A claim a request took and never settled (its process died)."""
+        import routers.mcp_auth as router_mod
+        idem = router_mod.idempotency_service
+        decision = idem.begin(idem.make_inline_auth_scope("agent-a", _SHARED), "k-1412")
+        assert decision.replay is False
+        if execution_id:
+            idem.attach_execution(decision, execution_id)
+
+    def _row(self, status):
+        import routers.mcp_auth as router_mod
+        from models import TaskExecutionStatus
+        svc_mod = router_mod.mcp_auth_service
+        execution_id = svc_mod.create_chat_execution(
+            "agent-a", "long one", model="model-x", source_user_email=_SHARED)
+        if status is not None:
+            svc_mod.db.update_execution_status(execution_id, TaskExecutionStatus(status))
+        return execution_id
+
+    def test_a_claim_that_named_no_run_is_taken_back_after_its_lease(self, client):
+        self._orphan()
+        ctx, svc = _service(_result())
+        with ctx:
+            young = client.post(_CHAT, json=_BODY, headers=_HDR)
+            with self._much_later():
+                retried = client.post(_CHAT, json=_BODY, headers=_HDR)
+        assert young.status_code == 409, "a young claim is somebody's request in flight"
+        assert retried.status_code == 200
+        assert svc.execute_task.await_count == 1
+
+    def test_a_claim_whose_run_ended_is_taken_back_after_its_lease(self, client):
+        self._orphan(self._row("failed"))
+        ctx, svc = _service(_result())
+        with ctx, self._much_later():
+            retried = client.post(_CHAT, json=_BODY, headers=_HDR)
+        assert retried.status_code == 200
+        assert svc.execute_task.await_count == 1
+
+    @pytest.mark.parametrize("status", [None, "success"])
+    def test_a_claim_whose_run_is_alive_or_succeeded_is_held(self, client, status):
+        """Running, or already did the work: starting it again is the duplicate
+        the key exists to prevent, however old the claim is."""
+        run_id = self._row(status)
+        self._orphan(run_id)
+        ctx, svc = _service(_result())
+        with ctx, self._much_later():
+            retried = client.post(_CHAT, json=_BODY, headers=_HDR)
+        assert retried.status_code == 409
+        assert retried.json()["detail"]["execution_id"] == run_id
+        svc.execute_task.assert_not_awaited()
+
+    def test_a_receipt_is_taken_back_once_its_run_ended_without_an_answer(self, client):
+        import routers.mcp_auth as router_mod
+        from models import TaskExecutionStatus
+        ctx, svc = _service(_result(**self._TIMED_OUT))     # the row stays live: a receipt is stored
+        with ctx:
+            first = client.post(_CHAT, json=_BODY, headers=_HDR)
+            run_id = first.json()["detail"]["execution_id"]
+            replayed = client.post(_CHAT, json=_BODY, headers=_HDR)
+            router_mod.mcp_auth_service.db.update_execution_status(run_id, TaskExecutionStatus.FAILED)
+            again = client.post(_CHAT, json=_BODY, headers=_HDR)
+        assert replayed.json()["execution_id"] == run_id and svc.execute_task.await_count == 2
+        assert again.status_code == 504
+        assert again.json()["detail"]["execution_id"] != run_id, "the dead run's receipt came back"
+
+    def test_a_receipt_whose_run_succeeded_is_still_the_answer(self, client):
+        import routers.mcp_auth as router_mod
+        from models import TaskExecutionStatus
+        ctx, svc = _service(_result(**self._TIMED_OUT))
+        with ctx:
+            first = client.post(_CHAT, json=_BODY, headers=_HDR)
+            run_id = first.json()["detail"]["execution_id"]
+            router_mod.mcp_auth_service.db.update_execution_status(run_id, TaskExecutionStatus.SUCCESS)
+            again = client.post(_CHAT, json=_BODY, headers=_HDR)
+        assert again.status_code == 200 and again.json()["execution_id"] == run_id
+        assert svc.execute_task.await_count == 1, "a run that did the work was started again"
+
+
 class TestReceiptRead:
     _READ = {"email": _SHARED, "agent": "agent-a", "idempotency_key": "k-1412"}
 

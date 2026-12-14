@@ -52,7 +52,7 @@ from routers.auth import (
 )
 import config
 from routers.internal import verify_internal_secret
-from services import idempotency_service, mcp_auth_service
+from services import dispatch_admission_service, idempotency_service, mcp_auth_service
 from services.platform_audit_service import platform_audit_service, AuditEventType
 
 logger = logging.getLogger(__name__)
@@ -233,6 +233,11 @@ async def inline_chat(
       * failed / cancelled / refused → released, so a retry runs;
       * the request itself interrupted (a cancel is not an ``Exception``) →
         released, in the ``finally``.
+
+    A claim nothing will ever settle is taken back right after ``begin``, by
+    the rule ``/chat`` and ``/task`` use: one a dead process left in flight,
+    once its lease has passed and its run has ended or never existed (#3298),
+    and a stored receipt whose run ended without an answer (#3245).
     """
     key = idempotency_key or body.idempotency_key
 
@@ -243,6 +248,10 @@ async def inline_chat(
     idem = idempotency_service.begin(
         idempotency_service.make_inline_auth_scope(body.agent, body.email), key
     )
+    # A claim a dead process left in flight, and a receipt whose run ended
+    # without an answer, are taken back by the rule `/chat` uses. Everything
+    # below settles the decision this returns.
+    idem = dispatch_admission_service.reclaim_dead_claim(idem, name=body.agent)
     if idem.replay:
         if idem.in_flight:
             raise HTTPException(

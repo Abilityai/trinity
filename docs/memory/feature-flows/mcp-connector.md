@@ -263,10 +263,13 @@ claim. Scope is derived from authentication alone: `make_caller_scope` for a con
 | failed, refused, or the row could not be created | released; a repeat runs |
 | the request was interrupted | released in the `finally` (a cancel is not an `Exception`) |
 
-This door does not yet take back a dead claim the way `/chat` admission does. A claim that
-a dead process left in flight answers `409` until it expires, and a stored receipt is
-replayed for the life of the claim, also after its run has ended. With a result read
-served, reading an ended run forgets the call's key, so the next call is a new run.
+A claim nothing will settle is taken back right after `begin`, by the rule `/chat` and
+`/task` use, through the admission module's public entry point
+(`dispatch_admission_service.reclaim_dead_claim`): a claim a dead process left in flight,
+once its lease has passed and its run has ended or never existed (#3298), and a stored
+receipt whose run ended without an answer (#3245). A run that is alive, may still report
+back or succeeded keeps its claim. The door settles the decision that call returns, since
+a reclaim takes the claim again under a new owner token.
 
 The row for this door is created in `mcp_auth_service.create_chat_execution`, before
 dispatch. A door that creates its own row stamps whose turn it is itself (`execute_task`

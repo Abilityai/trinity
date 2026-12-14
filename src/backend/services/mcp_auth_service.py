@@ -394,9 +394,10 @@ class ChatStillRunning(Exception):
 def chat_receipt(agent: str, execution_id: str) -> dict:
     """What the claim stores when the wait ends on a run that may still answer,
     and what a repeat of the call is answered with. ``async_mode`` and the
-    status make it a dispatch receipt (#3245). This door replays it for as long
-    as the claim lives; it does not yet take the receipt back when the run
-    ends, as ``/chat`` admission does."""
+    status make it a dispatch receipt (#3245): it is replayed only while its
+    run can still succeed. Once the run has ended without an answer the door
+    takes the receipt back (``dispatch_admission_service.reclaim_dead_claim``)
+    and the repeat runs."""
     return {
         "status": "queued_timeout",
         "agent": agent,
