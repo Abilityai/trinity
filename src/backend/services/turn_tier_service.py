@@ -56,8 +56,9 @@ account that is the agent's owner, an admin, a person it is shared with, or —
 when a private module answers through `register_person_match_provider` — a
 person seated on it. The door records that account on the row
 (`source_matched_user_id`); only those doors write it, and it counts only on
-their triggers. The row is then rated live as that account by `_person_tier`:
-the owner or an admin is `owner`, anyone else a shared `person`. An account
+their triggers. The row is then rated live as that account by `_person_tier`,
+as every other turn of theirs is: the owner or an admin is `owner`, a seated
+person with reach `(owner, seat, P)` (below), anyone else a shared `person`. An account
 suspended or deleted since rates a shared person with nobody behind it, and a
 share removed mid-turn leaves a shared person: never a visitor, whom
 `visitor_shell` may give the shell. No match — a group, a Slack channel thread,
