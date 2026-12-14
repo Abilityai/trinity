@@ -7,7 +7,7 @@ standing work (abilityai/trinity-enterprise#1624).
   and a setting that is not there reads off.
 * **Existing agents keep exactly what they had.** A data migration on both
   tracks (`db/migrations.py::visitor_shell_default_off` and the Alembic
-  revision 0128) writes `visitor_shell: true` into every row that read on only
+  revision 0129) writes `visitor_shell: true` into every row that read on only
   because the key was missing, so for every stored value the new rule answers
   what the old rule answered. In the same transaction it records which live
   agents are on, and the boot step files one alert per agent from that record,
@@ -63,8 +63,11 @@ pytestmark = pytest.mark.unit
 _REPO = Path(__file__).resolve().parents[2]
 _BACKEND = _REPO / "src" / "backend"
 TURN = "X-Trinity-Execution-Id"
-REVISION = "0128_visitor_shell_default_off"
-PREVIOUS = "0127_operator_queue_raise_history"
+REVISION = "0129_visitor_shell_default_off"
+PREVIOUS = "0128_execution_source_matched_user"
+# The head before either revision of this pair of changes; the PostgreSQL test
+# upgrades from here so the matched-account column revision runs first.
+BEFORE_BOTH = "0127_operator_queue_raise_history"
 MIGRATION = "visitor_shell_default_off"
 KIND = "visitor_shell_default_changed"
 MARKER = "visitor_shell_alert_pending"
@@ -376,6 +379,84 @@ def test_reading_disabling_and_cancelling_stay_open_to_a_visitor_turn(client, wo
 
 
 # ---------------------------------------------------------------------------
+# 2b. With a door that matched an account (abilityai/trinity-enterprise#1625)
+# ---------------------------------------------------------------------------
+# A channel DM, a public link or a keyless MCP turn whose verified address
+# matched an account with access is rated as that account, not as a visitor.
+# These four pin how that rule and this change's standing-work rule meet.
+
+def _door_run(agent, trigger, matched_user_id=None):
+    """A door's row as the door writes it: no `source_user_id`, the matched
+    account (if any) in `source_matched_user_id`."""
+    return db.create_task_execution(
+        agent, "work", trigger, TaskExecutionFields(source_matched_user_id=matched_user_id)).id
+
+
+def _turn_tier_answer(world, execution_id):
+    """The answer the guard hook and the Gemini/Codex runtimes act on."""
+    from routers import agents as agents_router
+    request = SimpleNamespace(headers={"Authorization": f"Bearer {world.key}"})
+    return asyncio.run(agents_router.agent_execution_turn_tier(world.agent, execution_id, request))
+
+
+_SCHEDULE = {"cron_expression": "0 9 * * 1", "message": "Weekly brief", "timezone": "UTC"}
+
+
+@pytest.mark.parametrize("trigger", ["slack", "telegram", "whatsapp", "public", "mcp"])
+def test_a_door_matched_owner_turn_sets_up_standing_work_and_has_the_shell_with_the_switch_off(
+        client, world, trigger):
+    """The owner reached through a door that matched them is the owner, so
+    neither the switch nor the standing-work rule for visitors applies."""
+    assert db.set_guardrails_config(world.agent, {"visitor_shell": False})
+    turn = _door_run(world.agent, trigger, world.owner.id)
+    answer = _turn_tier_answer(world, turn)
+    assert (answer["tier"], answer["shell"]) == (turn_tier_service.OWNER, True)
+    resp = _send(client, world, "POST", f"/api/agents/{world.agent}/schedules", turn=turn,
+                 json=dict(_SCHEDULE, name=f"matched-{uuid.uuid4().hex[:6]}"))
+    assert resp.status_code == 201, resp.text
+
+
+@pytest.mark.parametrize("switch", [True, False], ids=["switch-on", "switch-off"])
+def test_a_door_matched_shared_persons_turn_has_no_shell_and_no_standing_work_whatever_the_switch(
+        client, world, switch):
+    """A shared person matched on a door is a shared person, not a visitor: the
+    switch, which may give a visitor the shell, never gives it to them."""
+    assert db.set_guardrails_config(world.agent, {"visitor_shell": switch})
+    turn = _door_run(world.agent, "slack", world.mate.id)
+    answer = _turn_tier_answer(world, turn)
+    assert (answer["tier"], answer["kind"], answer["shell"]) == ("share", "person", False)
+    detail = _refusal(_send(client, world, "POST", f"/api/agents/{world.agent}/schedules", turn=turn,
+                            json=dict(_SCHEDULE, name=f"matched-{uuid.uuid4().hex[:6]}")))
+    assert detail == {"code": REFUSED, "message": dep.STANDING_WORK_REFUSED}
+
+
+def test_an_unmatched_visitor_with_the_switch_on_has_the_shell_and_no_standing_work(client, world):
+    """A door that matched no account leaves a visitor: the switch (on in
+    `world`) gives the shell, and standing work is still refused."""
+    turn = _door_run(world.agent, "slack")
+    answer = _turn_tier_answer(world, turn)
+    assert (answer["tier"], answer["kind"], answer["shell"]) == ("share", "visitor", True)
+    detail = _refusal(_send(client, world, "POST", f"/api/agents/{world.agent}/schedules", turn=turn,
+                            json=dict(_SCHEDULE, name=f"visitor-{uuid.uuid4().hex[:6]}")))
+    assert detail == {"code": REFUSED, "message": dep.STANDING_WORK_REFUSED}
+
+
+def test_while_a_door_matched_shared_persons_turn_runs_the_owners_turn_gets_the_running_code(
+        client, world):
+    """A matched shared person's running turn fences the agent's key as any
+    shared person's does: the owner's own turn is refused standing work with
+    the running-turn code, and, unlike a visitor's turn with the switch on (as
+    in `world`), it also fences the owner-tier routes."""
+    _door_run(world.agent, "telegram", world.mate.id)
+    detail = _refusal(_send(client, world, "POST", f"/api/agents/{world.agent}/schedules",
+                            turn=world.owner_live,
+                            json=dict(_SCHEDULE, name=f"owner-{uuid.uuid4().hex[:6]}")))
+    assert detail == {"code": RUNNING, "message": dep.STANDING_WORK_REFUSED_RUNNING_TURN}
+    assert _refusal(_send(client, world, "GET", f"/owner-check?agent={world.agent}",
+                          turn=world.owner_live)) == dep.OWNER_TIER_TURN_REFUSED_RUNNING_TURN
+
+
+# ---------------------------------------------------------------------------
 # 3. The migration: existing agents keep exactly what they had
 # ---------------------------------------------------------------------------
 
@@ -510,7 +591,7 @@ def test_a_fresh_install_records_nobody(tmp_path):
 
 def _revision():
     path = _BACKEND / "migrations" / "versions" / f"{REVISION}.py"
-    spec = importlib.util.spec_from_file_location("rev0128_ent1624", path)
+    spec = importlib.util.spec_from_file_location("rev0129_ent1624", path)
     rev = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(rev)
     return rev
@@ -533,7 +614,8 @@ def test_the_alembic_revision_does_the_same_on_the_same_rows(full_sqlite, monkey
 
 @pytest.mark.requires_postgres
 def test_the_alembic_revision_on_postgresql(db_backend):
-    """Stamped at the previous head, upgraded by Alembic itself."""
+    """Stamped at the head before both revisions (0127), upgraded by Alembic
+    itself through 0128 and this one."""
     if db_backend != "postgres":
         pytest.skip("PostgreSQL only: TEST_POSTGRES_URL names no test database")
     from alembic import command
@@ -553,7 +635,7 @@ def test_the_alembic_revision_on_postgresql(db_backend):
         # The width the baseline gives it (#1420); our revision ids are longer than 32.
         conn.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(255) NOT NULL PRIMARY KEY)"))
     cfg = alembic_runner._config()
-    command.stamp(cfg, PREVIOUS)
+    command.stamp(cfg, BEFORE_BOTH)
     command.upgrade(cfg, "head")
     with get_engine().connect() as conn:
         stored = dict(conn.execute(text("SELECT agent_name, guardrails_config FROM agent_ownership")).fetchall())
@@ -647,7 +729,7 @@ def test_a_value_nested_too_deep_to_parse_is_left_alone_by_both_runners(full_sql
 def test_registered_on_both_tracks_with_one_head():
     from db import migrations
     names = [n for n, _ in migrations.MIGRATIONS]
-    assert names[-1] == MIGRATION or names.index(MIGRATION) > names.index("operator_queue_raise_history")
+    assert names[-1] == MIGRATION or names.index(MIGRATION) > names.index("execution_source_matched_user")
     versions = _BACKEND / "migrations" / "versions"
     text_ = (versions / f"{REVISION}.py").read_text()
     assert "run_visitor_shell_default_off" in text_   # one decision function, two drivers

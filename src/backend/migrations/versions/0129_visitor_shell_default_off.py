@@ -9,17 +9,18 @@ text, JSON ``null``, an object without the key) gets ``"visitor_shell": true``
 written, so the new default (off) changes no existing agent. The live,
 non-ephemeral agents that are on afterwards are recorded in ``system_settings``
 for the boot step that files one alert each, in this same transaction. Data
-only — no DDL. Chained after 0127 so the version-line keeps ONE head (#2068).
+only — no DDL. Chained after 0128 (the matched-account column,
+abilityai/trinity-enterprise#1625) so the version-line keeps ONE head (#2068).
 
-Revision ID: 0128_visitor_shell_default_off
-Revises: 0127_operator_queue_raise_history
+Revision ID: 0129_visitor_shell_default_off
+Revises: 0128_execution_source_matched_user
 """
 from alembic import op
 from sqlalchemy import text
 
 
-revision = "0128_visitor_shell_default_off"
-down_revision = "0127_operator_queue_raise_history"
+revision = "0129_visitor_shell_default_off"
+down_revision = "0128_execution_source_matched_user"
 branch_labels = None
 depends_on = None
 

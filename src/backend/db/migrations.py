@@ -6450,7 +6450,7 @@ def visitor_shell_materialised(raw):
     not JSON already read off (or as set) and are left alone. So is a value
     nested too deep to parse (RecursionError): the reader answers off for it,
     and the upgrade must not stop the backend from starting over it. Pure, so
-    both tracks and the tests share it. The Alembic revision 0128 calls this
+    both tracks and the tests share it. The Alembic revision 0129 calls this
     at upgrade time, so its behaviour is frozen: change it only with a new
     migration.
     """
@@ -6522,7 +6522,7 @@ def _migrate_visitor_shell_default_off(cursor, conn):
     not set; existing agents keep what they had (`run_visitor_shell_default_off`).
     Data only. On a fresh install the first pass meets no tables and the
     second an empty `agent_ownership`, so nothing is written. Mirrored by the
-    Alembic revision 0128_visitor_shell_default_off.
+    Alembic revision 0129_visitor_shell_default_off.
     """
     cursor.execute(
         "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' "
