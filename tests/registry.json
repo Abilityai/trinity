@@ -165,6 +165,17 @@
       "description": "trinity-enterprise#978: through the real executions, schedules, fan-out and activity routers, real get_current_user, real JWTs, a real agent key and real execution rows on SQLite: while a shared person's turn runs, an agent key's reads carry X-Trinity-Read-Narrowed (running_turn for the owner's concurrent run with or without a turn header, turn_person for the key's own shared turn, unverified for an unreadable ledger or an unknown turn id with nothing running) on lists, detail, log, schedule history, fan-out, the fleet list and the timeline; a run that exists and one that does not answer the same status, body, headers and query count; a signed-in person and a route that reads no scope are never marked; the full view returns unmarked when the turn ends; the pure-ASGI middleware carries the code on JSON, 404 and streamed responses between two BaseHTTPMiddleware layers, first code wins, nothing leaks between requests, websocket and lifespan pass through, and main.py mounts it; a refusal caused by another running turn says so at the fence and at assert_agent_owner, and an unreadable ledger keeps the old text; every backend code has MCP wording."
     },
     {
+      "file": "unit/test_4980_room_wake_cap.py",
+      "feature": "#4980",
+      "added": "2026-12-14",
+      "categories": [
+        "backend",
+        "reliability",
+        "rooms"
+      ],
+      "description": "#4980: the room wake cap refuses a wake past the limit. Runs the real rate limiter (in-process window) and the real RateLimitResult through shared_sessions.service._apply_wake_cap: the wake past the limit is refused and the room says how many did not wake, the limit holds across messages, one sender's spent budget is not another sender's, room's or kind's, the agent's own ask return is declined once spent, a refusing result is read from .allowed and not from its truthiness, and a limiter that raises still allows the wake."
+    },
+    {
       "file": "unit/test_4674_sync_on_loop_ratchet.py",
       "feature": "#4674",
       "added": "2026-11-20",
