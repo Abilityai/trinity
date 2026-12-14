@@ -12,7 +12,7 @@ Trinity doesn't cap fleet size, and the number of agents matters less than how m
 
 ## I claimed my new instance in the browser — when does the system agent appear?
 
-Shortly after you create the admin. On a browser-claimed install there is no admin when the backend first boots, so the system agent (`trinity-system`) cannot be deployed then; creating the admin at `/setup` deploys it in the background, before the first-run starter fleet is seeded. If it still has not appeared after a few minutes, check `docker logs trinity-backend` for the deploy error. Restarting the backend also retries it. See [Single-Server Deployment → Claim the admin account](../guides/deploying/single-server.md#claim-the-admin-account).
+Shortly after you create the admin. On a browser-claimed install there is no admin when the backend first boots, so the system agent (`trinity-system`) cannot be deployed then; creating the admin at `/setup` deploys it in the background, before the first-run agents are seeded. If it still has not appeared after a few minutes, check `docker logs trinity-backend` for the deploy error. Restarting the backend also retries it. See [Single-Server Deployment → Claim the admin account](../guides/deploying/single-server.md#claim-the-admin-account).
 
 ## Should I deploy Trinity locally, on a single server, or with public access?
 
@@ -109,6 +109,22 @@ Back up the database first (the platform also takes a pre-migration copy at boot
 ## What changes by default when I upgrade from 0.9.5 to 1.0?
 
 A few behaviours switch on for existing installs. Users with the platform role `user` become Workspace-only, agents can no longer change skills or run another agent's library skills until an admin grants it, and every inbound A2A call needs a credential. Delegated work reports back into the conversation that asked for it, Telegram groups pass recent conversation to a tagged agent, and agents with auto-sync start pulling from their remote. A hosted install run straight from `docker-compose.hosted.yml` now defaults to the bundled PostgreSQL, so set `DATABASE_URL=` (empty) first if your data is in `trinity.db`. See [What's New in v1.0.0](../whats-new/v1.0.0.md#upgrade-notes).
+
+## Why did my update stop and ask for `--accept-port-change`?
+
+The update compares the ports the new version publishes on the host with what is running, and stops before any container changes when a binding would move or disappear. An install still on v1.0.5 or earlier meets this once: those releases published the log collector's and the metrics collector's ports on the host and later ones publish none, so each is listed as `MOVED … -> [none]`. Nothing outside the stack should depend on those ports, so run the update again with `--accept-port-change`. In any other case, update your proxy or firewall for the new binding first, then pass the flag. See [Upgrading](../guides/deploying/upgrading.md).
+
+## My update ended with "The update did not verify". Should I roll back?
+
+Not for that message alone. An update is carried out by the script of the version you are leaving, so a fix to the update itself takes effect from the following update on. On an install started with plain `./scripts/deploy/start.sh` (the development compose file), an update to v1.1.0 is applied and then fails its last check, because the older script does not accept the development server's page; the line above the message says the page `references no hashed /assets/ bundle`. Check the running backend instead: `docker exec trinity-backend printenv VERSION` starts with the new version after a good update. See [Upgrading](../guides/deploying/upgrading.md).
+
+## The rollback's restore command ended with a `pg_restore` error. Did the restore fail?
+
+On the bundled PostgreSQL the printed restore command ends with one `pg_restore` error line about `transaction_timeout` and exit code 1. The restore is complete; go on with `--rollback --db-restored`. This is a known issue in v1.1.0. A rollback recreates no agent, so an agent that was restarted after the update keeps the newer image until its next stop and start. See [Upgrading](../guides/deploying/upgrading.md).
+
+## Why does every request answer "400 Request Header Or Cookie Too Large"?
+
+The request's headers are larger than the frontend web server's buffers, which usually means a sign-in proxy in front of Trinity sets large session cookies. On prod and hosted installs the buffer size is `TRINITY_CLIENT_HEADER_BUFFER_SIZE` in `.env`: `8k`, `16k`, `32k` (the default) or `64k`. Raise it and restart the frontend. Any other value stops the frontend container at start, with a log line naming the four accepted values. See [Single-Server Deployment](../guides/deploying/single-server.md).
 
 ## Why should I use docker compose restart instead of down and up?
 

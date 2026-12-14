@@ -3054,7 +3054,8 @@ class ScheduleAnalyticsResponse(BaseModel):
     success_count: int
     failed_count: int
     cancelled_count: int
-    success_rate: float
+    # Over finished runs; None when none has finished (#5127).
+    success_rate: Optional[float] = None
     duration_ms: DurationPercentiles
     cost: CostTotals
     tool_calls: ToolCallSummary

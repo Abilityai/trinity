@@ -9734,6 +9734,18 @@
       "description": "A Workspace-only /ws slot that gains a share mid-connection: an allowed event about the agent is withheld until agent_shared is read and delivered (cut to the Workspace fields) right after; an access change observed while the slot's roster refresh is in flight sets refresh_again and the dispatcher reads once more instead of swallowing it; a quiet refresh reads once."
     },
     {
+      "file": "unit/test_5127_one_success_rate.py",
+      "feature": "#5127",
+      "added": "2026-12-14",
+      "categories": [
+        "backend",
+        "database",
+        "api",
+        "unit"
+      ],
+      "description": "#5127: one definition of success rate. finished_success_rate is success / (success + failed) over finished runs and None when none has finished. Over the unit database (SQLite, PostgreSQL when configured), the issue's case (4 successful, 0 failed, 4 running, 2 skipped) reads 100% from the dashboard-tile reader, both agents-list readers (24h and 7d), the per-schedule headline, the schedules summary and the agent analytics, and the dashboard tile builder shows 100% in green; a running, queued, skipped, cancelled or retry-pending run never lowers the rate; a legacy error row is a failure; a window with only unfinished runs or none has no rate on every reader, the dashboard shows no success tile for it, and the execution-stats route lists an agent with schedules and no runs with null in both windows; the schedule analytics response model accepts null."
+    },
+    {
       "file": "unit/test_4442_wake_model.py",
       "feature": "#4442",
       "added": "2026-11-11",
@@ -10863,8 +10875,8 @@
         "guard"
       ],
       "description": "#4971: no unit test reaches the network. tests/network_guard.py (an audit hook on the socket events, installed by tests/unit/conftest.py) refuses a lookup of a public name (str or bytes host), a connect, sendto or sendmsg to a non-loopback address and a reverse lookup, before any packet leaves, as an ordinary OSError (httpx sees ConnectError), and records it; loopback, localhost, AF_UNIX, IP-literal lookups and a UDP connect to a documentation address are allowed; a single-label or reserved name fails like no network and is not recorded. Sample files run in a subprocess show a swallowed refusal becomes a teardown ERROR naming the guard, refusals in module-fixture setup and teardown and in session-fixture teardown are each reported, and a refusal at collection fails that module. The record names the backend frame to stub, and the template registry is off for the unit suite."
-      },
-      {
+    },
+    {
       "file": "unit/test_4977_gate_outcome_reach.py",
       "feature": "trinity#4977",
       "added": "2026-12-05",
@@ -10900,6 +10912,29 @@
       "description": "abilityai/trinity-enterprise#1436: PublicChat.vue, mounted, with axios stubbed by URL and fetch stubbed for the stream. On an email link the status poll and the stream fetch carry the visitor's session as a URL-encoded session_token query parameter; an open link sends none. A 401 on the poll, or on the stream, mid-turn shows the verify card with the #3406 notice, clears the stored session, stops the poll (no status request is sent without a session) and leaves the sent words out of the input; the same on a link whose policy changed after the page loaded. Any other failed poll is retried and the reply still arrives; a stream refused for another reason leaves the turn on the poll."
     },
     {
+      "file": "unit/test_4980_room_wake_cap.py",
+      "feature": "#4980",
+      "added": "2026-12-14",
+      "categories": [
+        "backend",
+        "reliability",
+        "rooms"
+      ],
+      "description": "#4980: the room wake cap refuses a wake past the limit. Runs the real rate limiter (in-process window) and the real RateLimitResult through shared_sessions.service._apply_wake_cap: the wake past the limit is refused and the room says how many did not wake, the limit holds across messages, one sender's spent budget is not another sender's, room's or kind's, the agent's own ask return is declined once spent, a refusing result is read from .allowed and not from its truthiness, and a limiter that raises still allows the wake."
+    },
+    {
+      "file": "unit/test_4922_new_agent_opus_default.py",
+      "feature": "#4922",
+      "added": "2026-12-14",
+      "categories": [
+        "backend",
+        "execution",
+        "database",
+        "unit"
+      ],
+      "description": "#4922: a new Claude Code agent that names no model starts on claude-opus-5-5. Through the real _register_agent over the unit SQLite and the real resolver: the create seed writes NEW_AGENT_DEFAULT_MODEL into the new agent's own default_model and its turns resolve to it as the agent's own; an existing agent with no model stays on the platform default, which did not move; a model on the request, one the template declares and one another writer stored still win; an admin's saved platform default is kept (nothing written); an agent whose Claude Code is unlabelled, older or unparseable is not seeded and steps down to OLD_CLI_DEFAULT_MODEL; a failed version or settings read writes nothing and never fails the create; other runtimes are untouched; the constant is a catalog entry the pinned base-image CLI can run."
+    },
+    {
       "file": "unit/test_ent1318_seat_reach.py",
       "feature": "abilityai/trinity-enterprise#1318",
       "added": "2026-12-14",
@@ -10921,6 +10956,16 @@
         "security"
       ],
       "description": "abilityai/trinity-enterprise#1318: GuardrailsPanel.vue, mounted. The seat reach switch is shown only where people can be seated on agents; absent reads as on and a stored false as off; its help text says what on gives, what the agent still cannot do in that turn and that on means trusting the person with what the agent can reach. The toggle saves what is stored plus primary_reach and never an unsaved field edit; it is the only save that sends the key: the visitor switch and a save of the turn limits leave it out, whatever was stored when the form opened; a failed save puts the switch back and shows the detail."
+    },
+    {
+      "file": "unit/test_4674_operator_queue_sync_off_loop.py",
+      "feature": "#4674",
+      "added": "2026-12-14",
+      "categories": [
+        "backend",
+        "reliability"
+      ],
+      "description": "#4674: the operator-queue sync does its database and Docker work off the event loop. Drives the real _poll_cycle and _sync_agent and asserts the thread each db call and the Docker read ran on, that the loop keeps running other work during a slow cycle, that the sync never runs more calls at once than its own executor's cap, and that a failed state write is still contained."
     },
     {
       "file": "unit/test_1412_connector_receipt.py",

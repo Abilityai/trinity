@@ -84,7 +84,7 @@ What it does not cover:
 - **Trinity's own MCP tools:** not scanned here, because some of them hand the agent a credential on purpose. That also leaves output such as an agent's container logs (`get_agent_logs`) unscanned.
 - **Another hook that also rewrites the output:** a hook the agent or a template adds in its own settings can bring the original back. The scanner's change is not final in that case.
 - **A scanner that cannot run in time** (30 seconds) or whose change Claude Code rejects: the original output goes through.
-- **Codex and Gemini agents:** these hooks run on Claude Code only.
+- **Codex, Gemini and OpenCode agents:** these hooks run on Claude Code only.
 
 Trinity also redacts credentials again on the way out: in chat replies from Claude Code and Codex agents, and in stored execution logs on every runtime. That protects what leaves the agent, not what the model has already read.
 
@@ -96,7 +96,7 @@ Gemini CLI, Codex and OpenCode run no Claude Code hooks, so on those runtimes th
 
 ### 5. Turn Limits
 
-Every Claude Code invocation enforces a maximum turn count via `--max-turns`. Gemini CLI and Codex have no turn cap, so on those runtimes the limit is logged and the execution timeout bounds the run:
+Every Claude Code invocation enforces a maximum turn count via `--max-turns`. Gemini CLI and Codex have no turn cap, so on those runtimes the limit is logged and the execution timeout bounds the run. OpenCode enforces the task limit and not the chat limit:
 
 | Mode | Default | Range |
 |------|---------|-------|
@@ -117,7 +117,18 @@ If one of your skills relies on a shell line for live output (for example `` !`g
 
 Each hook runs as a fixed command, not through a shell. It starts with an empty environment under an isolated Python interpreter that ignores user site-packages. A shell prefix or a startup file the agent sets therefore cannot run code ahead of the hook. The image build runs every registered hook exactly as it is registered, so a broken hook fails the build instead of every tool call.
 
-The hooks are Claude Code hooks. Codex enforces read-only mode through its own sandbox, and Gemini CLI turns do not pass through these hooks — see [Agent Runtimes](agent-runtimes.md).
+The hooks are Claude Code hooks. Codex enforces read-only mode through its own sandbox, OpenCode through its own permissions, and Gemini CLI turns do not pass through these hooks — see [Agent Runtimes](agent-runtimes.md).
+
+### When Claude Code Is Not Running the Hooks
+
+Claude Code can be told by its own organization settings to ignore hooks that come from anywhere else. Before each Claude Code turn the agent checks whether that is the case, and reports it to the platform. While it is:
+
+- **Turns that depend on the hooks are refused.** A turn for someone the agent is shared with, a visitor's turn on an agent whose visitor shell is off, and a scheduled run that does not carry the owner's reach are refused with a `403`. A person the agent is shared with reads *This agent cannot limit what this turn may do right now, because its guardrails are not running. Only the agent's owner can use it until that is fixed.*; a scheduled run and a public-link visitor get a sentence of their own. The owner's own turns still run.
+- **An alert names the agents.** One operator-queue item, *Guardrails are not running on N agent(s)*, lists them. The platform ends it when no agent reports the condition any more.
+
+The fix depends on the cause. If the agent's Claude organization uses managed settings, an organization Owner adds `"managedSourcesBehavior": "merge"` to them, and the agent's owner then runs one turn on the agent so it picks the change up. If the organization has no managed settings, the settings file was written inside the agent, so treat the agent as tampered with.
+
+This check is new in v1.1.0. It is covered by automated tests; before the release it was not run against a Claude organization that uses managed settings.
 
 ## Tool Access
 
@@ -177,6 +188,22 @@ Owners can tighten guardrails for specific agents. Overrides are additive -- you
 | `visitor_shell` | bool | Whether channel and public-link visitors may run commands ([Visitors and the Shell](#visitors-and-the-shell)); default on |
 | `primary_reach` | bool | Whether the agent works in full for its primary person ([The Agent's Primary Person](#the-agents-primary-person)); default on. Changed only from a signed-in session; kept when a save leaves it out |
 
+**Run limits in a template or a manifest.** The three limits can also be declared where the agent is defined, as a `run_limits:` map with the same keys and ranges. It goes at the top level of `template.yaml`, on an agent entry in a [system manifest](../collaboration/system-manifest.md), or in the `POST /api/agents` body:
+
+```yaml
+run_limits:
+  max_turns_task: 300
+  max_turns_chat: 200
+  execution_timeout_sec: 3600
+```
+
+- A value outside its range, a key that is not one of the three, or a value that is not a whole number is refused, and the answer names the reason (`run_limits_out_of_range`, `run_limits_unknown_field` or `run_limits_invalid`): a `400` when the value comes from a template or a manifest, a `422` when it is in the `POST /api/agents` body or sent to `PUT /api/agents/{name}/run-limits`. Nothing is clamped silently.
+- A declared **turn** limit below the platform default of 200 is raised to 200, and the answer says so (`run_limits_raised` on create, each entry with the field, the declared value and the applied one). The time limit has no such floor. To run an agent with a lower turn limit, set it by hand under **Settings › Guardrails** or with `PUT /api/agents/{name}/guardrails`, which accept 1 to 500.
+- At creation, a value from the manifest entry or the request wins over the template's, field by field. An agent's key that lacks the `agents.manage` permission does not set run limits: the declared values are held back and the defaults apply.
+- Applying a manifest again writes a limit only while it is unset or still holds the declared value. A limit someone set by hand is reported and left alone.
+- `PUT /api/agents/{name}/run-limits` sets these three limits alone and keeps every other guardrail. It applies the same floor, returns what it raised, and takes effect at the agent's next restart. The MCP tool `set_agent_run_limits` uses it; `get_agent_run_limits` reads the `run_limits` block of `GET /api/agents/{name}/guardrails`.
+- `GET /api/agents/{name}/guardrails` includes a `run_limits` block: each limit with its value and where it comes from (`default`, `declared` or `set_by_hand`), the agent's runtime, and whether that runtime enforces the turn limit.
+
 A task that stops at its turn limit fails with HTTP `422` and the error code `max_turns` (on the `X-Trinity-Error-Code` response header), and the execution's error reads *Task exceeded turn limit*. This applies to whichever cap stopped the task: the `max_turns_task` guardrail, or a tighter per-task `max_turns` sent with `POST /api/agents/{name}/task`. Retrying the same task stops at the same limit. The error text names the cap that bound and its remedy: if the guardrail stopped it, raise `max_turns_task`; if the caller's per-task `max_turns` stopped it, send a larger per-task value (it may not exceed the guardrail). Either way, splitting the work into smaller tasks also helps.
 
 ### Configure via UI
@@ -233,7 +260,7 @@ An empty list is not taken as good news. Both places say which kind of silence i
 | This agent isn't reporting guardrail events (older image) | No report has ever arrived. Recreate the agent on a current image. |
 | The system agent doesn't report guardrail events | Shown for the built-in system agent, which runs without a connection back to the platform's event store by design. Nothing to fix. |
 | Not reporting since *time* | The agent reported before and has been silent for more than 15 minutes. Events it sent earlier are still listed. |
-| Guardrail hooks run on the Claude Code runtime only | A Codex or Gemini agent. These hooks don't run on those runtimes, so they produce no events. |
+| Guardrail hooks run on the Claude Code runtime only | A Codex, Gemini or OpenCode agent. These hooks don't run on those runtimes, so they produce no events. |
 
 The agent itself reports its events, so this is a view for honest agents and misconfigured ones. It is not a tamper-proof audit trail: an agent acting deliberately can hide its own events. Events not yet sent when a container stops are lost.
 
@@ -265,6 +292,7 @@ The agent can acknowledge the denial and try an alternative approach.
 |----------|--------|-------------|
 | `/api/agents/{name}/guardrails` | GET | Get per-agent guardrails config |
 | `/api/agents/{name}/guardrails` | PUT | Set per-agent guardrails overrides |
+| `/api/agents/{name}/run-limits` | PUT | Set the turn and time limits alone; every other guardrail is kept |
 | `/api/agents/{name}/guardrail-events` | GET | The agent's guardrail events and reporting state (owners and admins) |
 | `/api/ops/guardrail-stats` | GET | Guardrail event counts across the agents you own, or the whole fleet for an admin |
 | `/api/agents/{name}/tool-access` | GET | The agent's tool access profile, whether it is applied, and the five cards with each one's coverage line for the agent's runtime (owner tier) |
@@ -281,7 +309,7 @@ See [Backend API Docs](http://localhost:8000/docs) for full request/response sch
 - **Restart required** -- Guardrail changes require stopping and starting the agent; the bar at the top of Settings lists the pending save and restarts the agent for you. The rule for gated skills is the exception: it follows the agent's gates with no restart.
 - **Pattern matching** -- Bash deny-list uses regex patterns; creative command reformulation may evade detection. The patterns do not parse quotes, so text inside a quoted string or heredoc that reads like a command can be refused too.
 - **Built-in commands keep their shell lines** -- Claude Code's built-in commands and bundled skills still run their own fixed commands as they load, with no hook. Shell lines in your own and installed skills are off (see above).
-- **Claude Code only** -- The hooks and the turn limit apply to Claude Code. Codex honours read-only mode through its sandbox; Gemini CLI turns are not covered.
+- **Claude Code only** -- The hooks apply to Claude Code. Codex honours read-only mode through its sandbox and OpenCode through its permissions; Gemini CLI turns are not covered. The turn limit applies to Claude Code, and on OpenCode to tasks only.
 - **Partial UI coverage** -- Settings › Guardrails manages tool access, turn limits and the visitor switch, and Settings › General the execution timeout; the extra deny lists are configured via the API.
 
 ## See Also
