@@ -1008,6 +1008,9 @@ class NotificationCreate(BaseModel):
     priority: str = "normal"  # low, normal, high, urgent
     category: Optional[str] = None  # progress, anomaly, health, error, etc.
     metadata: Optional[dict] = None  # Any structured data
+    # Dedup key: a new notification from the same agent with the same key
+    # supersedes that agent's earlier pending ones with that key.
+    thread_key: Optional[str] = None
 
 
 class Notification(BaseModel):
@@ -1024,6 +1027,12 @@ class Notification(BaseModel):
     created_at: str
     acknowledged_at: Optional[str] = None
     acknowledged_by: Optional[str] = None
+    thread_key: Optional[str] = None
+    # Set when the agent closed it (superseded by a newer notification with the
+    # same thread_key, or resolved): {kind, reason, by, at[, superseded_by]}.
+    resolution: Optional[dict] = None
+    # Only on the create response: the ids this notification superseded.
+    superseded_ids: Optional[List[str]] = None
 
 
 class NotificationList(BaseModel):

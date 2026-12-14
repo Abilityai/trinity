@@ -244,6 +244,22 @@ When a notification is created, broadcast to connected clients:
 
 ---
 
+## Notification Threads and Agent Resolve (NOTIF-002, #5056)
+
+**Problem.** An agent that reports one ongoing problem on every run left one pending notification per run, and nothing let it close them when the problem cleared: a person had to dismiss each by hand.
+
+**Requirements.**
+
+1. `send_notification` / `POST /api/notifications` accept an optional `thread_key` (1-200 chars, trimmed). A new notification from the **same agent** with the same key supersedes that agent's earlier **pending** notifications with that key, in the same transaction: they become `dismissed` with a resolution record `{kind: "superseded", reason, superseded_by, by: "agent:<name>", at}`. They leave Pending but stay in the history (`status=dismissed`). Acknowledged rows, other keys, unkeyed rows and other agents' rows are untouched. The create response carries `thread_key` and `superseded_ids`.
+2. `resolve_notification` / `POST /api/notifications/resolve` lets an agent close its **own** open (pending or acknowledged) notifications by `notification_id` **or** `thread_key` (exactly one) with a `reason` (1-500 chars). Resolved rows become `dismissed` with `{kind: "resolved", reason, by, at}`. Idempotent: nothing open returns `{"resolved": 0, "notification_ids": []}`.
+3. **Scope.** Only an agent-scoped key may resolve (others get 403; people keep `/dismiss`, `/acknowledge`, `/dismiss-all`). The agent comes from the key, never the request, and is part of every match, so an agent can never close another agent's notifications; an id belonging to another agent answers the same 404 as an absent one.
+4. **Audit.** Each resolve and each supersede that closed at least one row writes a platform audit row (`notification` / `resolve` or `supersede`) naming the agent, key, reason and ids, and broadcasts a thin `notifications_cleared` trigger (count and agent name only) so open UIs refetch.
+5. **Data model.** No schema change: `thread_key` and the resolution record are stored in the existing `metadata` JSON column under the reserved names `_thread_key` / `_resolution` (stripped from agent-supplied metadata) and surfaced as the top-level `thread_key` / `resolution` fields; the existing `dismissed` status is reused.
+
+**Agent guidance.** Key every notification about one problem with a stable id for it (e.g. the alert or request id). When the problem clears, call `resolve_notification(thread_key=...)` and report the outcome in your digest instead of sending a new "all clear" notification.
+
+---
+
 ## Agent Instructions Template
 
 Add to agent CLAUDE.md or as a skill:

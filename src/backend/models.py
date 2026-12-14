@@ -4493,6 +4493,20 @@ class DismissAllRequest(BaseModel):
     agent_name: Optional[str] = None
 
 
+class NotificationResolveRequest(BaseModel):
+    """Body for an agent resolving its own notifications: exactly one of
+    `notification_id` / `thread_key`, plus a short reason."""
+    notification_id: Optional[str] = None
+    thread_key: Optional[str] = None
+    reason: str = ""
+
+
+class NotificationResolveResult(BaseModel):
+    """What an agent's resolve closed (empty when nothing was open)."""
+    resolved: int
+    notification_ids: List[str]
+
+
 # =============================================================================
 # Operator Queue Models (routers/operator_queue.py)
 # =============================================================================

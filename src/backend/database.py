@@ -3595,6 +3595,9 @@ class DatabaseManager:
     def dismiss_notification(self, notification_id: str, dismissed_by: str):
         return self._notification_ops.dismiss_notification(notification_id, dismissed_by)
 
+    def resolve_agent_notifications(self, agent_name: str, reason: str, notification_id=None, thread_key=None):
+        return self._notification_ops.resolve_agent_notifications(agent_name, reason, notification_id, thread_key)
+
     def dismiss_all_notifications(self, dismissed_by: str, agent_name=None,
                                   accessible_agent_names=None):
         return self._notification_ops.dismiss_all(

@@ -8,7 +8,7 @@ Notifications are persisted, broadcast via WebSocket, and queryable via API.
 import json
 from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from models import DismissAllRequest
+from models import DismissAllRequest, NotificationResolveRequest, NotificationResolveResult
 
 from database import db
 from dependencies import get_current_user, AuthorizedAgent, assert_agent_access
@@ -66,6 +66,29 @@ async def _broadcast_notification(notification: Notification):
         await _filtered_websocket_manager.broadcast_filtered(event)
 
 
+THREAD_KEY_MAX = 200
+RESOLVE_REASON_MAX = 500
+
+
+def _valid_thread_key(value: str) -> str:
+    key = value.strip()
+    if not key or len(key) > THREAD_KEY_MAX:
+        raise HTTPException(
+            status_code=400,
+            detail=f"thread_key must be 1-{THREAD_KEY_MAX} characters",
+        )
+    return key
+
+
+async def _broadcast_cleared(count: int, agent_name: str):
+    """Thin trigger (identifiers only): listeners refetch the badge and list."""
+    if _websocket_manager:
+        await _websocket_manager.broadcast(json.dumps({
+            "type": "notifications_cleared",
+            "data": {"count": count, "agent_name": agent_name},
+        }))
+
+
 # ============================================================================
 # Notification Endpoints
 # ============================================================================
@@ -73,6 +96,7 @@ async def _broadcast_notification(notification: Notification):
 @router.post("/notifications", response_model=Notification, status_code=201)
 async def create_notification(
     data: NotificationCreate,
+    request: Request,
     current_user: User = Depends(get_current_user)
 ):
     """
@@ -109,6 +133,9 @@ async def create_notification(
             detail="Title too long (max 200 characters)"
         )
 
+    if data.thread_key is not None:
+        data.thread_key = _valid_thread_key(data.thread_key)
+
     # Get agent name from user context
     # For agent-scoped keys, current_user.agent_name is the agent sending the notification
     # For user-scoped keys, we fall back to username (for manual testing/admin use)
@@ -118,6 +145,24 @@ async def create_notification(
 
     # Broadcast the notification
     await _broadcast_notification(notification)
+
+    if notification.superseded_ids:
+        await platform_audit_service.log(
+            event_type=AuditEventType.NOTIFICATION,
+            event_action="supersede",
+            source="api",
+            actor_user=current_user,
+            actor_ip=request.client.host if request.client else None,
+            target_type="notification",
+            target_id=notification.id,
+            endpoint=request.scope["path"],
+            details={
+                "agent_name": agent_name,
+                "thread_key": notification.thread_key,
+                "notification_ids": notification.superseded_ids,
+            },
+        )
+        await _broadcast_cleared(len(notification.superseded_ids), agent_name)
 
     return notification
 
@@ -230,6 +275,67 @@ async def dismiss_all_notifications(
             }))
 
     return {"dismissed": dismissed}
+
+
+@router.post("/notifications/resolve", response_model=NotificationResolveResult)
+async def resolve_own_notifications(
+    body: NotificationResolveRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user)
+):
+    """
+    An agent resolves its OWN open notifications, by id or by thread_key.
+
+    Agent-scoped keys only: the agent comes from the key, never from the
+    request, and every match is scoped to it, so one agent can never close
+    another's notifications. People keep the dismiss / acknowledge routes.
+    Resolved rows become `dismissed` with a resolution record and stay in the
+    history. Idempotent: nothing open returns {"resolved": 0}.
+    """
+    agent_name = current_user.agent_name
+    if not agent_name:
+        raise HTTPException(
+            status_code=403,
+            detail="Only an agent-scoped key resolves its notifications; "
+                   "use /dismiss or /acknowledge instead",
+        )
+    if bool(body.notification_id) == bool(body.thread_key):
+        raise HTTPException(status_code=400, detail="Give exactly one of notification_id or thread_key")
+    reason = body.reason.strip()
+    if not reason or len(reason) > RESOLVE_REASON_MAX:
+        raise HTTPException(status_code=400, detail=f"reason must be 1-{RESOLVE_REASON_MAX} characters")
+    thread_key = _valid_thread_key(body.thread_key) if body.thread_key else None
+
+    if body.notification_id:
+        existing = db.get_notification(body.notification_id)
+        # One answer for "absent" and "another agent's" (#186).
+        if not existing or existing.agent_name != agent_name:
+            raise HTTPException(status_code=404, detail="Notification not found")
+
+    ids = db.resolve_agent_notifications(
+        agent_name, reason, notification_id=body.notification_id, thread_key=thread_key
+    )
+
+    if ids:
+        await platform_audit_service.log(
+            event_type=AuditEventType.NOTIFICATION,
+            event_action="resolve",
+            source="api",
+            actor_user=current_user,
+            actor_ip=request.client.host if request.client else None,
+            target_type="notification",
+            target_id=body.notification_id or thread_key,
+            endpoint=request.scope["path"],
+            details={
+                "agent_name": agent_name,
+                "thread_key": thread_key,
+                "reason": reason,
+                "notification_ids": ids,
+            },
+        )
+        await _broadcast_cleared(len(ids), agent_name)
+
+    return NotificationResolveResult(resolved=len(ids), notification_ids=ids)
 
 
 @router.get("/notifications/count")

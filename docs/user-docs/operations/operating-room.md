@@ -156,7 +156,8 @@ A walk's guarantee has one stated bound: a change that ends an item (an answer, 
 | `respond_to_operator_queue` | Answer an item — shown only to a person's user-scoped key; agent- and system-scoped keys are not shown it, and the backend refuses them (403 `person_required`) |
 | `get_my_ask` | From inside an agent: how one of its own asks ended |
 | `withdraw_ask` | From inside an agent: end one of its own pending asks that no longer needs an answer, with a one-line reason (see [Approvals](../automation/approvals.md)) |
-| `send_notification` | Send a notification to the Notifications tab from within an agent |
+| `send_notification` | Send a notification to the Notifications tab from within an agent; pass `thread_key` so a newer one replaces the agent's earlier pending ones about the same problem |
+| `resolve_notification` | Close the agent's own notifications (by id or `thread_key`) with a reason once the problem clears; they leave Pending and stay in history |
 
 ## See Also
 

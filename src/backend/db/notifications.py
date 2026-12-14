@@ -21,6 +21,15 @@ from .tables import agent_notifications
 from db_models import Notification, NotificationCreate
 from utils.helpers import utc_now_iso
 
+# The dedup key and the closing record ride the existing `metadata` JSON column
+# under reserved names (no schema change). An agent's own metadata can never set
+# them: both are stripped from what it sends and surfaced as top-level fields.
+THREAD_KEY_FIELD = "_thread_key"
+RESOLUTION_FIELD = "_resolution"
+_RESERVED_METADATA = (THREAD_KEY_FIELD, RESOLUTION_FIELD)
+# Statuses an agent may close: what the notifications feed still shows.
+_OPEN_STATUSES = ("pending", "acknowledged")
+
 # Columns returned for a full notification record (stable ordering for reads).
 _NOTIFICATION_COLUMNS = (
     agent_notifications.c.id,
@@ -58,9 +67,16 @@ class NotificationOperations:
         """
         notification_id = f"notif_{secrets.token_urlsafe(12)}"
         now = utc_now_iso()
+        thread_key = data.thread_key or None
 
-        # Serialize metadata to JSON if provided
-        metadata_json = json.dumps(data.metadata) if data.metadata else None
+        # Serialize metadata to JSON if provided (reserved names stripped, the
+        # thread key stored under its own)
+        stored = {k: v for k, v in (data.metadata or {}).items() if k not in _RESERVED_METADATA}
+        if thread_key:
+            stored[THREAD_KEY_FIELD] = thread_key
+        metadata_json = json.dumps(stored) if stored else None
+        agent_metadata = {k: v for k, v in stored.items() if k not in _RESERVED_METADATA} or None
+        superseded_ids: List[str] = []
 
         with get_engine().begin() as conn:
             conn.execute(
@@ -77,6 +93,22 @@ class NotificationOperations:
                     created_at=now,
                 )
             )
+            if thread_key:
+                # Same transaction: the new row and the rows it replaces land together.
+                superseded_ids = self._close_open(
+                    conn,
+                    agent_name,
+                    statuses=("pending",),
+                    thread_key=thread_key,
+                    exclude_id=notification_id,
+                    resolution={
+                        "kind": "superseded",
+                        "reason": f"superseded by {notification_id}",
+                        "superseded_by": notification_id,
+                        "by": f"agent:{agent_name}",
+                        "at": now,
+                    },
+                )
 
         return Notification(
             id=notification_id,
@@ -86,12 +118,107 @@ class NotificationOperations:
             message=data.message,
             priority=data.priority,
             category=data.category,
-            metadata=data.metadata,
+            metadata=agent_metadata,
             status="pending",
             created_at=now,
             acknowledged_at=None,
-            acknowledged_by=None
+            acknowledged_by=None,
+            thread_key=thread_key,
+            superseded_ids=superseded_ids if thread_key else None,
         )
+
+    def resolve_agent_notifications(
+        self,
+        agent_name: str,
+        reason: str,
+        notification_id: Optional[str] = None,
+        thread_key: Optional[str] = None,
+    ) -> List[str]:
+        """Close an agent's OWN open (pending or acknowledged) notifications,
+        by id or by thread key, recording why. Rows of any other agent are
+        never matched: `agent_name` is part of every predicate.
+
+        Returns the ids closed (empty when nothing was open — idempotent).
+        """
+        if not notification_id and not thread_key:
+            return []
+        with get_engine().begin() as conn:
+            return self._close_open(
+                conn,
+                agent_name,
+                statuses=_OPEN_STATUSES,
+                thread_key=thread_key,
+                notification_id=notification_id,
+                resolution={
+                    "kind": "resolved",
+                    "reason": reason,
+                    "by": f"agent:{agent_name}",
+                    "at": utc_now_iso(),
+                },
+            )
+
+    def _close_open(
+        self,
+        conn,
+        agent_name: str,
+        statuses,
+        resolution: dict,
+        thread_key: Optional[str] = None,
+        notification_id: Optional[str] = None,
+        exclude_id: Optional[str] = None,
+    ) -> List[str]:
+        """Dismiss one agent's matching rows in `statuses`, writing
+        `resolution` into their metadata. Each update re-checks the status, so a
+        row a person dismissed meanwhile is not rewritten or counted."""
+        conds = [
+            agent_notifications.c.agent_name == agent_name,
+            agent_notifications.c.status.in_(statuses),
+        ]
+        if notification_id:
+            conds.append(agent_notifications.c.id == notification_id)
+        if exclude_id:
+            conds.append(agent_notifications.c.id != exclude_id)
+        if thread_key:
+            # Coarse SQL prefilter; the exact key match is on the parsed JSON.
+            conds.append(agent_notifications.c.metadata.contains(THREAD_KEY_FIELD, autoescape=True))
+        rows = conn.execute(
+            select(agent_notifications.c.id, agent_notifications.c.metadata)
+            .where(and_(*conds))
+            .order_by(agent_notifications.c.created_at)
+        ).mappings().all()
+
+        closed: List[str] = []
+        for row in rows:
+            meta = self._parse_metadata(row["metadata"])
+            if thread_key and meta.get(THREAD_KEY_FIELD) != thread_key:
+                continue
+            meta[RESOLUTION_FIELD] = resolution
+            result = conn.execute(
+                update(agent_notifications)
+                .where(and_(
+                    agent_notifications.c.id == row["id"],
+                    agent_notifications.c.status.in_(statuses),
+                ))
+                .values(
+                    status="dismissed",
+                    acknowledged_at=resolution["at"],
+                    acknowledged_by=resolution["by"],
+                    metadata=json.dumps(meta),
+                )
+            )
+            if result.rowcount == 1:
+                closed.append(row["id"])
+        return closed
+
+    @staticmethod
+    def _parse_metadata(raw) -> dict:
+        if not raw:
+            return {}
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
 
     def get_notification(self, notification_id: str) -> Optional[Notification]:
         """
@@ -350,12 +477,10 @@ class NotificationOperations:
 
     def _row_to_notification(self, row) -> Notification:
         """Convert a database row (RowMapping) to a Notification model."""
-        metadata = None
-        if row["metadata"]:
-            try:
-                metadata = json.loads(row["metadata"])
-            except json.JSONDecodeError:
-                pass
+        stored = self._parse_metadata(row["metadata"])
+        thread_key = stored.pop(THREAD_KEY_FIELD, None)
+        resolution = stored.pop(RESOLUTION_FIELD, None)
+        metadata = stored or None
 
         return Notification(
             id=row["id"],
@@ -369,5 +494,7 @@ class NotificationOperations:
             status=row["status"],
             created_at=row["created_at"],
             acknowledged_at=row["acknowledged_at"],
-            acknowledged_by=row["acknowledged_by"]
+            acknowledged_by=row["acknowledged_by"],
+            thread_key=thread_key,
+            resolution=resolution,
         )
