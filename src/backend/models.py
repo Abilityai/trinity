@@ -2724,6 +2724,22 @@ class McpInlineChatResponse(BaseModel):
     execution_id: Optional[str] = None
 
 
+class McpInlineReceiptRequest(BaseModel):
+    """Body for POST /api/internal/mcp-auth/receipt (trinity-enterprise#1412)."""
+    email: str = Field(..., min_length=3, max_length=254)
+    agent: str = Field(..., min_length=1, max_length=100)
+    idempotency_key: str = Field(..., min_length=1, max_length=255)
+
+
+class ConnectorRunReceipt(BaseModel):
+    """Which run a connector call's idempotency claim names
+    (trinity-enterprise#1412). ``none`` — no live claim; ``in_flight`` — the
+    call is still running; ``completed`` — it answered (a reply, or a receipt
+    for a run still going). A read: it never takes a claim or starts a run."""
+    state: str
+    execution_id: Optional[str] = None
+
+
 # ---------------------------------------------------------------------------
 # Agent MCP key — detection, self-heal & rotation (#1854)
 # ---------------------------------------------------------------------------

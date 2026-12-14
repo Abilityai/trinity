@@ -10966,6 +10966,29 @@
         "reliability"
       ],
       "description": "#4674: the operator-queue sync does its database and Docker work off the event loop. Drives the real _poll_cycle and _sync_agent and asserts the thread each db call and the Docker read ran on, that the loop keeps running other work during a slow cycle, that the sync never runs more calls at once than its own executor's cap, and that a failed state write is still contained."
+    },
+    {
+      "file": "unit/test_1412_connector_receipt.py",
+      "feature": "abilityai/trinity-enterprise#1412",
+      "added": "2026-12-14",
+      "categories": [
+        "backend",
+        "auth",
+        "mcp",
+        "unit"
+      ],
+      "description": "abilityai/trinity-enterprise#1412: the connector key's read of its own idempotency claim, through the real routers.connector router. GET /api/agents/{agent}/connector/receipt?key= answers none, in_flight with the run id, or completed with the run id and never a result; another key holding the same idempotency key reads none; the read takes no claim (a chat after three reads is not a replay); a disabled connector is 403; the key is required and bounded. The connector fence in get_current_user admits the route's own path and the result-read path on the bound agent, and refuses the same paths on another agent, another method, a longer path, and the execution routes."
+    },
+    {
+      "file": "../src/mcp-server/src/connector-long-runs.test.ts",
+      "feature": "abilityai/trinity-enterprise#1412",
+      "added": "2026-12-14",
+      "categories": [
+        "mcp-server",
+        "connector",
+        "unit"
+      ],
+      "description": "abilityai/trinity-enterprise#1412: the real TrinityClient over a stubbed fetch. chat() with recovery claim ends its wait with ChatWaitEnded on its own abort and on the backend's 504 and makes no operator execution lookup; the keyless chat sends the idempotency key in the body, ends its wait the same way, turns a 409 with a run id into a receipt and a 409 without one into a call-again message; the two receipt reads are bounded and answer undefined on any failure; the two result reads map a result, a coded 404 (run_not_found), a plain-string 404 or 403 (no result read served) and a skill-gate answer."
     }
   ]
 }
