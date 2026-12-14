@@ -1008,6 +1008,201 @@ def test_turn_tier_answer_a_matched_share_has_no_shell_and_the_owner_has_it(worl
 
 
 # ---------------------------------------------------------------------------
+# a chat link matches only while its /login is under 30 days old
+# ---------------------------------------------------------------------------
+
+_LINK = {"telegram": ("telegram_chat_links", "telegram_user_id", TG),
+         "whatsapp": ("whatsapp_chat_links", "wa_user_phone", WA)}
+_PEOPLE = [
+    (OWNER, lambda w: OWNER_TIER),
+    (ADMIN, lambda w: OWNER_TIER),
+    (MATE, lambda w: ("share", "person", w.ids[MATE])),
+]
+
+
+def _ago(days, *, shape="z", seconds=0):
+    """A time `days` (+ `seconds`) before now, written the way a row may hold it."""
+    from datetime import datetime, timedelta, timezone
+    t = datetime.now(timezone.utc) - timedelta(days=days, seconds=seconds)
+    if shape == "z":
+        return t.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    if shape == "offset":
+        return t.isoformat()                          # ...+00:00
+    if shape == "naive":
+        return t.replace(tzinfo=None).isoformat()     # no zone: read as UTC
+    raise ValueError(shape)
+
+
+def _backdate_account(who, days=400):
+    """The account signed up long before it linked a chat."""
+    _hrun("UPDATE users SET created_at=:c WHERE username=:u", c=_ago(days), u=who)
+
+
+def _set_link_verified_at(world, door, who, value):
+    """Rewrite the chat link's `verified_at`; the account is made older than
+    any link here (a test that needs it younger sets it afterwards)."""
+    table, column, ids = _LINK[door]
+    binding = world.tg if door == "telegram" else world.wa
+    _hrun(f"UPDATE {table} SET verified_at=:v WHERE binding_id=:b AND {column}=:u",
+          v=value, b=binding, u=ids[who])
+    _backdate_account(who)
+
+
+def _chat_turn(channel, door, who):
+    if door == "telegram":
+        return _turn(channel, _telegram(), _tg_dm(TG[who]))
+    return _turn(channel, _whatsapp(), _message(WA[who], channel_id=WA[who],
+                                                 metadata={"agent_name": AGENT}))
+
+
+@pytest.mark.parametrize("door", ["telegram", "whatsapp"])
+@pytest.mark.parametrize("who,expected", _PEOPLE)
+def test_chat_link_verified_29_days_ago_still_matches(world, channel, door, who, expected):
+    _set_link_verified_at(world, door, who, _ago(29))
+    eid = _chat_turn(channel, door, who)
+    assert _rated(world, eid) == expected(world)
+    assert _matched(eid) == world.ids[who]
+
+
+@pytest.mark.parametrize("door", ["telegram", "whatsapp"])
+@pytest.mark.parametrize("who,expected", _PEOPLE)
+def test_chat_link_verified_31_days_ago_is_a_visitor(world, channel, door, who, expected):
+    _set_link_verified_at(world, door, who, _ago(31))
+    eid = _chat_turn(channel, door, who)
+    assert _rated(world, eid) == VISITOR
+    assert not _matched(eid)
+
+
+@pytest.mark.parametrize("door", ["telegram", "whatsapp"])
+@pytest.mark.parametrize("who,expected", _PEOPLE)
+def test_chat_link_with_no_verified_at_is_a_visitor(world, channel, door, who, expected):
+    _set_link_verified_at(world, door, who, None)
+    eid = _chat_turn(channel, door, who)
+    assert _rated(world, eid) == VISITOR
+    assert not _matched(eid)
+
+
+@pytest.mark.parametrize("door", ["telegram", "whatsapp"])
+@pytest.mark.parametrize("who,expected", _PEOPLE)
+def test_chat_link_never_matches_an_account_created_after_it(world, channel, door, who, expected):
+    """The link was proven before the account existed: whoever created the
+    account later is not who redeemed the code."""
+    _set_link_verified_at(world, door, who, _ago(2))
+    _hrun("UPDATE users SET created_at=:c WHERE username=:u", c=_ago(1), u=who)
+    eid = _chat_turn(channel, door, who)
+    assert _rated(world, eid) == VISITOR
+    assert not _matched(eid)
+
+
+@pytest.mark.parametrize("door", ["telegram", "whatsapp"])
+@pytest.mark.parametrize("who,expected", _PEOPLE)
+def test_chat_link_a_fresh_login_renews_an_old_link(world, channel, limits, door, who, expected):
+    """An old link is a visitor until the sender redeems a new code through the
+    real `/login <code>` handler, which rewrites `verified_at`."""
+    import adapters.telegram_adapter as ta
+    import adapters.whatsapp_adapter as wa
+    from adapters.base import NormalizedMessage
+
+    _set_link_verified_at(world, door, who, _ago(45))
+    assert _rated(world, _chat_turn(channel, door, who)) == VISITOR
+
+    mod, binding, sender = ((ta, world.tg, TG[who]) if door == "telegram"
+                            else (wa, world.wa, WA[who]))
+    mod._set_pending_login(binding, sender, EMAIL[who])
+    code = world.db.create_login_code(EMAIL[who])["code"]
+    adapter = mod.TelegramAdapter() if door == "telegram" else mod.WhatsAppAdapter()
+    text = f"/login {code}"
+    message = NormalizedMessage(sender_id=sender, text=text, channel_id=sender, thread_id=None,
+                                timestamp="1", metadata={"agent_name": AGENT, "chat_type": "private"})
+    assert "Verified" in asyncio.run(adapter._handle_login_command(message, text))
+
+    eid = _chat_turn(channel, door, who)
+    assert _rated(world, eid) == expected(world)
+    assert _matched(eid) == world.ids[who]
+
+
+@pytest.mark.parametrize("door", ["telegram", "whatsapp"])
+@pytest.mark.parametrize("value", ["not-a-time", "", "2026-13-45T99:99:99Z"])
+def test_chat_link_an_unreadable_verified_at_is_a_visitor_not_a_refusal(world, channel, door, value):
+    eid = _chat_turn(channel, door, OWNER)          # dispatched: not refused
+    assert _rated(world, eid) == OWNER_TIER
+    _set_link_verified_at(world, door, OWNER, value)
+    eid = _chat_turn(channel, door, OWNER)
+    assert _rated(world, eid) == VISITOR
+    assert not _matched(eid)
+
+
+@pytest.mark.parametrize("door", ["telegram", "whatsapp"])
+def test_chat_link_an_unreadable_account_created_at_is_a_visitor(world, channel, door):
+    _hrun("UPDATE users SET created_at=:c WHERE username=:u", c="not-a-time", u=OWNER)
+    eid = _chat_turn(channel, door, OWNER)
+    assert _rated(world, eid) == VISITOR
+    assert not _matched(eid)
+
+
+@pytest.mark.parametrize("door", ["telegram", "whatsapp"])
+def test_chat_link_age_must_be_strictly_under_30_days(world, channel, door):
+    """Exactly 30 days old (written before the turn, so older still when the
+    turn is matched) is a visitor; a minute short of it still matches."""
+    _set_link_verified_at(world, door, OWNER, _ago(30))
+    assert _rated(world, _chat_turn(channel, door, OWNER)) == VISITOR
+    _set_link_verified_at(world, door, OWNER, _ago(30, seconds=-60))
+    assert _rated(world, _chat_turn(channel, door, OWNER)) == OWNER_TIER
+
+
+@pytest.mark.parametrize("door", ["telegram", "whatsapp"])
+@pytest.mark.parametrize("shape", ["naive", "offset", "z"])
+def test_chat_link_verified_at_is_compared_as_a_time_whatever_its_shape(world, channel, door, shape):
+    """A naive value is read as UTC and a `+00:00` value as itself, never
+    compared as text."""
+    _set_link_verified_at(world, door, ADMIN, _ago(29, shape=shape))
+    assert _rated(world, _chat_turn(channel, door, ADMIN)) == OWNER_TIER
+    _set_link_verified_at(world, door, ADMIN, _ago(31, shape=shape))
+    assert _rated(world, _chat_turn(channel, door, ADMIN)) == VISITOR
+
+
+@pytest.mark.parametrize("door", ["telegram", "whatsapp"])
+def test_chat_link_the_account_created_time_is_compared_as_a_time(world, channel, door):
+    """An account created the same instant the link was verified, written in
+    another shape, is not "after" it."""
+    from datetime import datetime, timedelta, timezone
+    t = datetime.now(timezone.utc) - timedelta(days=3)
+    _set_link_verified_at(world, door, MATE, t.strftime("%Y-%m-%dT%H:%M:%S.%fZ"))
+    _hrun("UPDATE users SET created_at=:c WHERE username=:u",
+          c=t.replace(tzinfo=None).isoformat(), u=MATE)
+    assert _rated(world, _chat_turn(channel, door, MATE)) == ("share", "person", world.ids[MATE])
+
+
+def _expire_the_owners_chat_links(world):
+    """The owner's own chat links long expired, and the account years old."""
+    for door in ("telegram", "whatsapp"):
+        _set_link_verified_at(world, door, OWNER, _ago(400))
+    _hrun("UPDATE users SET created_at=:c WHERE username=:u", c=_ago(900), u=OWNER)
+
+
+def test_public_link_match_carries_no_chat_link_age(world, public):
+    """A public link's proof is its session, not a chat link: still matched."""
+    _expire_the_owners_chat_links(world)
+    assert _rated(world, _public_turn(public, OWNER_EMAIL)) == OWNER_TIER
+
+
+def test_keyless_mcp_match_carries_no_chat_link_age(world, mcp):
+    """A keyless caller's proof is its connection, not a chat link: still matched."""
+    _expire_the_owners_chat_links(world)
+    r = _mcp_chat(mcp, OWNER_EMAIL)
+    assert r.status_code == 200, r.text
+    assert _rated(world, r.json()["execution_id"]) == OWNER_TIER
+
+
+def test_door_match_on_the_chat_link_path_a_missing_verified_at_is_no_match(world):
+    T = _tts()
+    _backdate_account(OWNER)
+    assert T.door_match(world.db, AGENT, OWNER_EMAIL) == world.ids[OWNER]
+    assert T.door_match(world.db, AGENT, OWNER_EMAIL, link_verified_at=None) is None
+    assert T.door_match(world.db, AGENT, OWNER_EMAIL, link_verified_at=_ago(1)) == world.ids[OWNER]
+
+
+# ---------------------------------------------------------------------------
 # the dispatch-time match itself
 # ---------------------------------------------------------------------------
 

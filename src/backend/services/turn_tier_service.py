@@ -141,9 +141,11 @@ lookup that can raise must not become a 500 there.
 """
 import logging
 import unicodedata
+from datetime import datetime, timedelta, timezone
 from typing import Callable, Dict, Iterable, NamedTuple, Optional, Tuple
 
-from config import PORTAL_SOURCE_CHANNEL, ROOM_SOURCE_CHANNEL
+from config import CHAT_LINK_MATCH_MAX_AGE_DAYS, PORTAL_SOURCE_CHANNEL, ROOM_SOURCE_CHANNEL
+from utils.helpers import parse_iso_timestamp
 
 logger = logging.getLogger(__name__)
 
@@ -433,7 +435,47 @@ def _provider_matches(db, user_id: int, agent_name: str) -> bool:
         return False
 
 
-def door_match(db, agent_name: str, email: Optional[str]) -> Optional[int]:
+# A door with no chat link (a public-link session, a keyless MCP connection):
+# its proof ends with the session or the connection, so no age rule applies.
+_NO_CHAT_LINK = object()
+
+
+def _as_utc(value) -> Optional[datetime]:
+    """A stored time as an aware UTC datetime, or None when it cannot be read.
+    ISO-Z, `+HH:MM` and naive values (read as UTC) are all stored; they are
+    compared as times, never as text (Invariant #16)."""
+    if isinstance(value, datetime):
+        moment = value
+    elif isinstance(value, str) and value.strip():
+        try:
+            moment = parse_iso_timestamp(value.strip())
+        except (ValueError, TypeError, OverflowError):
+            return None
+    else:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc)
+
+
+def _chat_link_vouches(link_verified_at, account_created_at) -> bool:
+    """A chat link names an account only while its `/login <code>` is strictly
+    under CHAT_LINK_MATCH_MAX_AGE_DAYS old, and never an account created after
+    the code was redeemed (abilityai/trinity-enterprise#1625). A missing,
+    unreadable or future `verified_at`, or an unreadable `created_at`, vouches
+    for nobody."""
+    verified = _as_utc(link_verified_at)
+    created = _as_utc(account_created_at)
+    if verified is None or created is None:
+        return False
+    age = datetime.now(timezone.utc) - verified
+    if age < timedelta(0) or age >= timedelta(days=CHAT_LINK_MATCH_MAX_AGE_DAYS):
+        return False
+    return created <= verified
+
+
+def door_match(db, agent_name: str, email: Optional[str], *,
+               link_verified_at=_NO_CHAT_LINK) -> Optional[int]:
     """The account a door's verified address is rated as on `agent_name`, or
     None (abilityai/trinity-enterprise#1625).
 
@@ -443,6 +485,12 @@ def door_match(db, agent_name: str, email: Optional[str]) -> Optional[int]:
     is not suspended, and it is the agent's owner, an admin or a person it is
     shared with (`email_has_agent_access`), or the registered provider says it
     is seated on the agent. Anything else is None: the turn stays a visitor.
+
+    `link_verified_at`: the channel router passes it for every channel turn,
+    the chat link's `verified_at` as its adapter read it (None when there is
+    none). It then must be under CHAT_LINK_MATCH_MAX_AGE_DAYS old and not
+    older than the account (`_chat_link_vouches`), or nobody is matched. A
+    public-link session and a keyless MCP connection leave it out.
 
     A lookup that fails raises: the door refuses the turn, since neither a
     visitor (who may hold the shell) nor a match is safe to assume."""
@@ -454,6 +502,9 @@ def door_match(db, agent_name: str, email: Optional[str]) -> Optional[int]:
     user = db.get_user_by_email(address)
     person = _int_or_none((user or {}).get("id"))
     if person is None or user.get("suspended_at"):
+        return None
+    if link_verified_at is not _NO_CHAT_LINK and not _chat_link_vouches(
+            link_verified_at, user.get("created_at")):
         return None
     if db.email_has_agent_access(agent_name, address):
         return person

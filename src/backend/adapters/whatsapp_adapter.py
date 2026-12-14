@@ -594,14 +594,22 @@ class WhatsAppAdapter(ChannelAdapter):
     async def resolve_verified_email(
         self, message: NormalizedMessage
     ) -> Optional[str]:
-        """Look up verified email for this WhatsApp user (#311 Phase 2)."""
+        """Look up verified email for this WhatsApp user (#311 Phase 2).
+
+        abilityai/trinity-enterprise#1625: the link's `verified_at`, read in the
+        same row, goes on the message for `door_match`'s age rule."""
+        message.metadata.pop(self.CHAT_LINK_VERIFIED_AT_KEY, None)
         agent_name = message.metadata.get("agent_name")
         if not agent_name:
             return None
         binding = db.get_whatsapp_binding(agent_name)
         if not binding:
             return None
-        return db.get_whatsapp_verified_email(binding["id"], message.sender_id)
+        link = db.get_whatsapp_verified_link(binding["id"], message.sender_id)
+        if not link:
+            return None
+        message.metadata[self.CHAT_LINK_VERIFIED_AT_KEY] = link.get("verified_at")
+        return link["verified_email"]
 
     def email_identifies_sender(self, message: NormalizedMessage, email: Optional[str]) -> bool:
         """abilityai/trinity-enterprise#1625: the chat link's address is written only by
