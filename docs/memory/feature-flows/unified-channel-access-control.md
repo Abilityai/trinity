@@ -601,6 +601,19 @@ Approving an access request inserts the email into `agent_sharing` so all future
 
 ---
 
+## The Turn Is Rated as the Matched Account (abilityai/trinity-enterprise#1625)
+
+The gate above decides whether a sender gets in. Right after it, `_run_agent_task` decides who the turn is for: `message_router._matched_account` returns an account only for a one-to-one conversation (`not is_group` and `is_dm` not `False`), when the adapter vouches for the address (`ChannelAdapter.email_identifies_sender`, default `False`), through `turn_tier_service.door_match` (active account, owner / admin / share by `email_has_agent_access`, or a seat through `register_person_match_provider`). The account goes to `execute_task(source_matched_user_id=…)` and onto the row; `turn_actor` then rates the row by `_person_tier`, so the owner and an admin are `owner` and a shared person is `(share, person, uid)`, never the visitor switch.
+
+| Channel | `email_identifies_sender` | Verified by |
+|---|---|---|
+| Telegram, WhatsApp | `True` for the chat link's address | `/login <code>`, the platform sign-in code; the link is written nowhere else |
+| Slack | only `is_dm is True` and the address `resolve_verified_email` recorded on this message after `_identifies_member(users.info user, event team_id)` | the Slack workspace's word: same `team_id`, `is_email_confirmed` true, `deleted`/`is_bot`/`is_restricted`/`is_ultra_restricted` present and false, `is_stranger`/`is_invited_user`/`is_external` absent or false |
+
+A group (the email is the unlocker's), a Slack channel thread, a sender with no account or no access: no match, a visitor as before. A `door_match` lookup that raises lands in the step's `except` and the sender gets the failure line: the turn is refused, never guessed. Tests: `tests/unit/test_ent1625_door_match_tier.py` (the real router and the real adapters' identity code, per channel: owner, admin, shared, stranger, no-account share, seat, every Slack fact, threads, groups).
+
+---
+
 ## Testing
 
 ### Prerequisites

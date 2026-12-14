@@ -1856,6 +1856,12 @@ class TaskExecutionService:
         # A continuation trigger is rated as that turn. Ignored when
         # `execution_id` is given (the producer wrote the row).
         continues_execution_id: Optional[str] = None,
+        # abilityai/trinity-enterprise#1625: the account a door (a channel direct
+        # message, a public-link session, a keyless MCP caller) matched its
+        # verified address to, through `turn_tier_service.door_match`. The turn
+        # is rated as that account. Ignored when `execution_id` is given (the
+        # producer wrote the row).
+        source_matched_user_id: Optional[int] = None,
     ) -> TaskExecutionResult:
         """
         Execute a task on an agent container with full lifecycle management.
@@ -1957,6 +1963,7 @@ class TaskExecutionService:
                     source_channel_agent=source_channel_agent,
                     chain_depth=chain_depth,
                     continues_execution_id=continues_execution_id,
+                    source_matched_user_id=source_matched_user_id,
                 ),
             )
             execution_id = execution.id if execution else None
@@ -2040,6 +2047,7 @@ class TaskExecutionService:
                         source_channel_client=source_channel_client,
                         max_turns=max_turns,
                         continues_execution_id=continues_execution_id,
+                        source_matched_user_id=source_matched_user_id,
                     ),
                 )
 

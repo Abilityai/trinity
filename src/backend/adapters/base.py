@@ -244,6 +244,19 @@ class ChannelAdapter(ABC):
         """
         return None
 
+    def email_identifies_sender(
+        self, message: NormalizedMessage, email: Optional[str]
+    ) -> bool:
+        """
+        Whether ``email`` — what ``resolve_verified_email`` returned for this
+        message — proves who the sender is well enough for the turn to be
+        rated as the account it names (abilityai/trinity-enterprise#1625). The access
+        gate asks less of an address: it only lets a sender in.
+
+        Default: False. A channel that does not say so is never matched.
+        """
+        return False
+
     async def prompt_auth(
         self,
         message: NormalizedMessage,

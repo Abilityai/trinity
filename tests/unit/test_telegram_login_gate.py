@@ -52,6 +52,10 @@ if "routers" not in sys.modules:
 if "routers.auth" not in sys.modules:
     _routers_auth = types.ModuleType("routers.auth")
     _routers_auth.get_redis_client = lambda: None
+    # `/login <code>` charges the address's sign-in budget; with no Redis the
+    # real limiter allows every attempt and records nothing, as these do.
+    _routers_auth.check_login_rate_limit_account_only = lambda account: True
+    _routers_auth.record_login_attempt_account_only = lambda account, success: None
     sys.modules["routers.auth"] = _routers_auth
     sys.modules["routers"].auth = _routers_auth
 

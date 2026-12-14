@@ -762,6 +762,8 @@ The existing `slack_user_verifications` + `slack_pending_verifications` tables (
 
 The #311 gate — for **workspace-connected agents** routed via the channel adapter (SLACK-002) — does not use these tables. It reads directly from the Slack API on each message. The tables remain in place for the legacy public-link path; no new per-message persistence is added.
 
+**Turn tier (abilityai/trinity-enterprise#1625).** In a direct message, the same `users.info` call also decides whether the address names the sender well enough to rate the turn as the matching account: `slack_service.get_user_record` returns the user object, `_identifies_member` requires the connected workspace's `team_id`, `is_email_confirmed` true, and not deactivated, a bot, a guest, a stranger, an invitee or external (a fact Slack did not return is not verified). No new scope: the call and scopes are the ones the gate already used. This is the Slack workspace's word, not a platform code: a workspace admin can change a member's address. A channel thread or group DM never matches. See [Unified Channel Access Control](unified-channel-access-control.md#the-turn-is-rated-as-the-matched-account-abilityaitrinity-enterprise1625).
+
 ### See also
 
 - **[Unified Channel Access Control](unified-channel-access-control.md)** — canonical reference for policy columns, `access_requests` table, the router gate, `AccessPolicyMixin`, and approval UI.

@@ -326,6 +326,9 @@ class ScheduleExecution(BaseModel):
     # ent#1225 — the platform-recorded turn this row continues (a wake, an ask
     # resume or ending, a gate notice; a delegated callee's caller turn).
     continues_execution_id: Optional[str] = None
+    # abilityai/trinity-enterprise#1625 — the account a channel DM, a public-link session or a keyless
+    # MCP caller verified and matched at dispatch (the turn is rated as it).
+    source_matched_user_id: Optional[int] = None
 
 
 # =========================================================================

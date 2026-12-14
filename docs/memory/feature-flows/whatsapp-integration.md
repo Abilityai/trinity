@@ -163,7 +163,11 @@ WhatsApp user sends "/login 123456"
         ▼
 _handle_login_command("/login 123456")
    1. pending_email = _get_pending_login(binding_id, phone)  — Redis GET
-   2. db.verify_login_code(pending_email, "123456")          — crypto gate
+   1b. check_login_rate_limit_account_only(pending_email)    — the address's
+       sign-in budget, shared with the web sign-in (abilityai/trinity-enterprise#1625);
+       spent → "Too many attempts. Try again in a few minutes." even for the right code
+   2. db.verify_login_code(pending_email, "123456")          — crypto gate; a wrong
+       code (or a policy refusal) is charged to the budget, a success clears it
    3. db.set_whatsapp_verified_email(binding_id, phone, email)
    4. _clear_pending_login(binding_id, phone)
    5. RUN ACCESS GATE INLINE:
@@ -469,6 +473,10 @@ CREATE INDEX idx_whatsapp_chat_links_binding ON whatsapp_chat_links(binding_id);
 | 21211 | `To` number is not a valid WhatsApp number | Log, skip |
 | 21408 | Region not enabled for WhatsApp | Log, skip |
 | 63016 | Freeform message outside 24-hour customer-service window | Log — MVP limitation; templates come in Phase 3 |
+
+## Turn Tier of a Verified Sender (abilityai/trinity-enterprise#1625)
+
+A conversation whose chat link holds a `/login`-verified address that matches an account with access to the agent is rated as that account (the owner or an admin `owner`, a shared person `(share, person, uid)`). `/login <code>` is charged to the address's sign-in budget (5 wrong codes in 15 minutes, the web sign-in's bucket, so wrong guesses here also lock that address's web sign-in for the window). See [Unified Channel Access Control](unified-channel-access-control.md#the-turn-is-rated-as-the-matched-account-abilityaitrinity-enterprise1625).
 
 ## Related
 

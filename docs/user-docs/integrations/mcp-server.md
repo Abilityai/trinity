@@ -32,6 +32,8 @@ If your admin has enabled inline authentication, you can connect with **no API k
 
 You can then use the exposed skills of every agent shared with that email. This mirrors the `/login` flow that Telegram and WhatsApp already use.
 
+Your conversations through a keyless connection are treated as your account's: if you own the agent or are an admin, the agent works for you as it does in your own chats; if the agent is shared with you, you are a shared person — the agent runs no commands for you, sets up no schedules or reminders, and a Gemini, Codex or OpenCode agent refuses your message. (Before, every keyless caller was a visitor, and shared callers could have playbooks run commands while the agent's visitor switch was on.) Signing in with OAuth is not available yet.
+
 Two things to know: the login binds a **session**, not a key — nothing is written to disk and you are never handed a `trinity_mcp_*` token. And MCP sessions are per-connection, so restarting your client means logging in again.
 
 Inline authentication is **off by default** (`MCP_INLINE_AUTH_ENABLED`). Operators enabling it should set `INTERNAL_API_SECRET` explicitly rather than relying on its fallback.

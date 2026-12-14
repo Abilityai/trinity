@@ -740,7 +740,12 @@ user sends "/login 123456"
     v
 handle_command:
     email = _PENDING_LOGINS[(binding_id, user_id)]
+    check_login_rate_limit_account_only(email)   ← the address's sign-in budget, shared
+        with the web sign-in (abilityai/trinity-enterprise#1625); spent →
+        "Too many attempts. Try again in a few minutes." even for the right code
     db.verify_login_code(email, "123456") → OK
+        (a wrong code, or one the login policy refuses, is charged to that budget;
+        record_login_attempt_account_only(email, success=True) clears it)
     db.set_telegram_verified_email(binding_id, user_id, email)
     _PENDING_LOGINS.pop(...)
     reply: "✅ Verified as user@example.com"
@@ -1122,6 +1127,9 @@ rendering). Telegram-side surface added here:
   replied (the no-double-post rule).
 - The proactive group-send endpoint is deliberately NOT gated on this flag
   (follow-up: coherence gate with ent#223's Slack shape).
+
+## Turn Tier of a Verified Sender (abilityai/trinity-enterprise#1625)
+A DM whose chat link holds a `/login`-verified address that matches an account with access to the agent is rated as that account (the owner or an admin `owner`, a shared person `(share, person, uid)`); a group message never is, the unlocking one included. `/login <code>` is charged to the address's sign-in budget (5 wrong codes in 15 minutes, the web sign-in's bucket, so wrong guesses here also lock that address's web sign-in for the window). See [Unified Channel Access Control](unified-channel-access-control.md#the-turn-is-rated-as-the-matched-account-abilityaitrinity-enterprise1625).
 
 ## Related Flows
 - [channel-completion-report.md](channel-completion-report.md) — Delegated/background terminals report into the originating chat (ent#224/ent#265)
