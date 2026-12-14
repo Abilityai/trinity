@@ -10886,8 +10886,8 @@
         "guard"
       ],
       "description": "#4971: no unit test reaches the network. tests/network_guard.py (an audit hook on the socket events, installed by tests/unit/conftest.py) refuses a lookup of a public name (str or bytes host), a connect, sendto or sendmsg to a non-loopback address and a reverse lookup, before any packet leaves, as an ordinary OSError (httpx sees ConnectError), and records it; loopback, localhost, AF_UNIX, IP-literal lookups and a UDP connect to a documentation address are allowed; a single-label or reserved name fails like no network and is not recorded. Sample files run in a subprocess show a swallowed refusal becomes a teardown ERROR naming the guard, refusals in module-fixture setup and teardown and in session-fixture teardown are each reported, and a refusal at collection fails that module. The record names the backend frame to stub, and the template registry is off for the unit suite."
-      },
-      {
+    },
+    {
       "file": "unit/test_4977_gate_outcome_reach.py",
       "feature": "trinity#4977",
       "added": "2026-12-05",
@@ -10944,6 +10944,16 @@
         "security"
       ],
       "description": "abilityai/trinity-enterprise#1318: GuardrailsPanel.vue, mounted. The seat reach switch is shown only where people can be seated on agents; absent reads as on and a stored false as off; its help text says what on gives, what the agent still cannot do in that turn and that on means trusting the person with what the agent can reach. The toggle saves what is stored plus primary_reach and never an unsaved field edit; it is the only save that sends the key: the visitor switch and a save of the turn limits leave it out, whatever was stored when the form opened; a failed save puts the switch back and shows the detail."
+    },
+    {
+      "file": "unit/test_4674_operator_queue_sync_off_loop.py",
+      "feature": "#4674",
+      "added": "2026-12-14",
+      "categories": [
+        "backend",
+        "reliability"
+      ],
+      "description": "#4674: the operator-queue sync does its database and Docker work off the event loop. Drives the real _poll_cycle and _sync_agent and asserts the thread each db call and the Docker read ran on, that the loop keeps running other work during a slow cycle, that the sync never runs more calls at once than its own executor's cap, and that a failed state write is still contained."
     }
   ]
 }
