@@ -40,7 +40,11 @@ if str(_BACKEND) not in sys.path:
 from db_harness import db_backend, run as _hrun, scalar as _hscalar  # noqa: E402,F401
 
 # Imported at collection: a later-collected file installs a stub `routers.auth`
-# when none is loaded yet, and `routers.public` imports from it.
+# when none is loaded yet, and `routers.public` imports from it. A stub that an
+# earlier-collected file left there (it has no `__file__`) is replaced by the
+# real module first, so this file collects in any order.
+if not getattr(sys.modules.get("routers.auth"), "__file__", None):
+    sys.modules.pop("routers.auth", None)
 import routers.mcp_auth  # noqa: E402,F401
 import routers.public  # noqa: E402,F401
 
@@ -488,7 +492,7 @@ def public(world, monkeypatch):
 
     monkeypatch.setattr(pub.email_service, "send_verification_code", _send)
     monkeypatch.setattr(pub, "check_public_link_rate_limit", lambda ip: None)
-    monkeypatch.setattr(pub, "check_login_rate_limit", lambda ip: None)
+    monkeypatch.setattr(pub, "check_login_rate_limit", lambda *a, **k: None)
     monkeypatch.setattr(pub, "record_login_attempt", lambda *a, **k: None)
     monkeypatch.setattr(pub, "_get_client_ip", lambda request: "203.0.113.9")
     monkeypatch.setattr(pub.login_policy_gate, "email_code_allowed", lambda: True)
@@ -711,6 +715,183 @@ def test_keyless_mcp_a_lookup_that_fails_at_dispatch_refuses_the_turn(world, mcp
 
 
 # ---------------------------------------------------------------------------
+# a sign-in code redeemed on a door is charged to the address's attempt budget
+# ---------------------------------------------------------------------------
+# A matched owner or admin gets the owner tier, so the code a door redeems is
+# an owner sign-in. Telegram and WhatsApp `/login <code>` and the public-link
+# confirm charge the same per-address budget as the web sign-in
+# (`routers.auth`, LOGIN_ACCOUNT_LIMIT failures per window), the way keyless
+# MCP already does; a success clears it, as a web sign-in success does.
+
+WEB_IP = "198.51.100.7"
+_SENDER = {"telegram": "2999901", "whatsapp": "whatsapp:+15559990001"}
+_LOCKED_REPLY = "Too many attempts. Try again in a few minutes."
+
+
+@pytest.fixture
+def limits(world, monkeypatch):
+    """The real login limiter, on an in-memory Redis."""
+    import fakeredis
+    import routers.auth as ra
+    from services import login_policy_gate
+
+    r = fakeredis.FakeRedis(decode_responses=True)
+    monkeypatch.setattr(ra, "_redis_client", r, raising=False)
+    monkeypatch.setattr(ra, "get_redis_client", lambda: r)
+    monkeypatch.setattr(login_policy_gate, "email_code_allowed_for", lambda email: True)
+    return SimpleNamespace(ra=ra, redis=r, limit=ra.LOGIN_ACCOUNT_LIMIT,
+                           spent=lambda email: r.get(ra._account_key(email)))
+
+
+def _web_sign_in_locked(limits, email):
+    """Whether the web sign-in for `email` is refused by the shared budget."""
+    from fastapi import HTTPException
+    try:
+        limits.ra.check_login_rate_limit(WEB_IP, account=email)
+    except HTTPException as exc:
+        return exc.status_code == 429
+    return False
+
+
+def _wrong(code, n):
+    """`n` six-digit codes that are not `code`."""
+    out, guess = [], int(code)
+    while len(out) < n:
+        guess = (guess + 1) % 1000000
+        out.append(f"{guess:06d}")
+    return out
+
+
+class _ChannelLogin:
+    """`/login <code>` from one sender, through the adapter's real handler."""
+
+    def __init__(self, world, door):
+        import adapters.telegram_adapter as ta
+        import adapters.whatsapp_adapter as wa
+        self.world, self.door, self.sender = world, door, _SENDER[door]
+        self.mod = ta if door == "telegram" else wa
+        self.binding = world.tg if door == "telegram" else world.wa
+
+    def ask_for(self, email):
+        """What `/login <email>` leaves behind, and the code mailed to the address."""
+        self.mod._set_pending_login(self.binding, self.sender, email)
+        return self.world.db.create_login_code(email)["code"]
+
+    def send(self, code):
+        from adapters.base import NormalizedMessage
+        adapter = self.mod.TelegramAdapter() if self.door == "telegram" else self.mod.WhatsAppAdapter()
+        text = f"/login {code}"
+        message = NormalizedMessage(sender_id=self.sender, text=text, channel_id=self.sender,
+                                    thread_id=None, timestamp="1",
+                                    metadata={"agent_name": AGENT, "chat_type": "private"})
+        return asyncio.run(adapter._handle_login_command(message, text))
+
+    def linked(self):
+        get = (self.world.db.get_telegram_verified_email if self.door == "telegram"
+               else self.world.db.get_whatsapp_verified_email)
+        return get(self.binding, self.sender)
+
+    def turn(self, channel):
+        if self.door == "telegram":
+            return _turn(channel, _telegram(), _tg_dm(self.sender))
+        return _turn(channel, _whatsapp(), _message(self.sender, channel_id=self.sender,
+                                                    metadata={"agent_name": AGENT}))
+
+
+@pytest.mark.parametrize("door", ["telegram", "whatsapp"])
+def test_channel_login_code_guesses_stop_at_the_address_budget(world, channel, limits, door):
+    """Wrong codes until the budget is spent, then the RIGHT code: refused, the
+    chat link is not written, and the sender's next message is a visitor's."""
+    login = _ChannelLogin(world, door)
+    code = login.ask_for(OWNER_EMAIL)
+    for guess in _wrong(code, limits.limit):
+        assert "Invalid or expired code" in login.send(guess)
+    assert login.send(code) == _LOCKED_REPLY
+    assert login.linked() is None
+    assert _rated(world, login.turn(channel)) == VISITOR
+
+
+@pytest.mark.parametrize("door", ["telegram", "whatsapp"])
+def test_channel_wrong_codes_count_against_the_addresses_web_sign_in(world, limits, door):
+    login = _ChannelLogin(world, door)
+    code = login.ask_for(OWNER_EMAIL)
+    assert not _web_sign_in_locked(limits, OWNER_EMAIL)
+    for guess in _wrong(code, limits.limit):
+        login.send(guess)
+    assert _web_sign_in_locked(limits, OWNER_EMAIL)
+
+
+@pytest.mark.parametrize("door", ["telegram", "whatsapp"])
+def test_channel_right_code_within_the_budget_signs_in_and_clears_it(world, channel, limits, door):
+    """Web sign-in failures and channel failures share one budget. A right code
+    inside it signs in, and clears the budget as a web sign-in success does."""
+    for _ in range(limits.limit - 2):
+        limits.ra.record_login_attempt(WEB_IP, success=False, account=OWNER_EMAIL)
+    login = _ChannelLogin(world, door)
+    code = login.ask_for(OWNER_EMAIL)
+    assert "Invalid or expired code" in login.send(_wrong(code, 1)[0])
+    assert "Verified" in login.send(code)
+    assert login.linked() == OWNER_EMAIL
+    assert limits.spent(OWNER_EMAIL) is None
+    assert _rated(world, login.turn(channel)) == OWNER_TIER
+
+
+@pytest.fixture
+def public_limits(public, limits, monkeypatch):
+    """The public door with its real login limiter, and a new client address on
+    every request (a caller rotating through an IPv6 range)."""
+    import itertools
+    import routers.public as pub
+
+    addresses = (f"2001:db8::{n:x}" for n in itertools.count(1))
+    monkeypatch.setattr(pub, "check_login_rate_limit", limits.ra.check_login_rate_limit)
+    monkeypatch.setattr(pub, "record_login_attempt", limits.ra.record_login_attempt)
+    monkeypatch.setattr(pub, "_get_client_ip", lambda request: next(addresses))
+    return public
+
+
+def _confirm(public, email, code):
+    return public.http.post("/api/public/verify/confirm",
+                            json={"token": public.token, "email": email, "code": code})
+
+
+def _request_code(public, email):
+    r = public.http.post("/api/public/verify/request", json={"token": public.token, "email": email})
+    assert r.status_code == 200, r.text
+    return public.codes[email]
+
+
+def test_public_link_confirm_guesses_stop_at_the_address_budget_whatever_the_ip(world, public_limits, limits):
+    """Every guess from a new client address, half of them with the address
+    upper-cased: once the budget is spent the RIGHT code gets no session."""
+    public = public_limits
+    code = _request_code(public, OWNER_EMAIL)
+    for i, guess in enumerate(_wrong(code, limits.limit)):
+        r = _confirm(public, OWNER_EMAIL.upper() if i % 2 else OWNER_EMAIL, guess)
+        assert r.status_code == 200 and r.json()["verified"] is False, r.text
+    r = _confirm(public, OWNER_EMAIL, code)
+    assert r.status_code == 429, r.text
+    assert "session_token" not in r.text
+    assert _public_chat(public).status_code == 401
+    assert public.dispatch.ids == []
+    assert _web_sign_in_locked(limits, OWNER_EMAIL)
+
+
+def test_public_link_right_code_within_the_budget_signs_in_and_clears_it(world, public_limits, limits):
+    public = public_limits
+    for _ in range(limits.limit - 2):
+        limits.ra.record_login_attempt(WEB_IP, success=False, account=MATE_EMAIL)
+    code = _request_code(public, MATE_EMAIL)
+    assert _confirm(public, MATE_EMAIL, _wrong(code, 1)[0]).json()["verified"] is False
+    r = _confirm(public, MATE_EMAIL, code)
+    assert r.status_code == 200 and r.json()["verified"], r.text
+    assert limits.spent(MATE_EMAIL) is None
+    r = _public_chat(public, r.json()["session_token"])
+    assert r.status_code == 200, r.text
+    assert _rated(world, public.dispatch.ids[-1]) == ("share", "person", world.ids[MATE])
+
+
+# ---------------------------------------------------------------------------
 # the rating of a matched row: live, never above the account, never a visitor
 # ---------------------------------------------------------------------------
 
@@ -751,6 +932,23 @@ def test_a_matched_admin_demoted_mid_turn_is_rated_by_the_live_role(world):
     eid = _door_row(world, "public", ADMIN, ADMIN_EMAIL)
     _hrun("UPDATE users SET role='user' WHERE username=:u", u=ADMIN)
     assert _rated(world, eid) == ("share", "person", world.ids[ADMIN])
+
+
+@pytest.mark.parametrize("who", [OWNER, MATE])
+def test_an_unreadable_account_at_rating_is_a_shared_person_with_nobody_behind_it(world, monkeypatch, who):
+    """The matched account cannot be read when the turn is rated: a shared
+    person with nobody behind it (no shell), never the owner and never a
+    visitor, whom the visitor switch may give the shell."""
+    eid = _door_row(world, "telegram", who, EMAIL[who], source_channel="telegram")
+    ledger = [r for r in world.db.get_running_turn_attribution(AGENT) if r["id"] == eid]
+
+    def down(_user_id):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(world.db, "get_user_by_id", down)
+    T = _tts()
+    assert T.turn_actor(world.db, AGENT, eid) == ("share", "person", None)
+    assert T.turn_actor(world.db, AGENT, execution=ledger[0]) == ("share", "person", None)
 
 
 @pytest.mark.parametrize("trigger", ["chat", "agent", "fan_out", "self_task", "a2a", "paid", "schedule"])
@@ -799,6 +997,33 @@ def test_a_child_turn_of_a_visitor_turn_carries_nobody(world):
                agent_name=AGENT, mcp_scope="agent", mcp_key_id="k-1", mcp_key_name="agent-key")
     key._acting_execution_id = eid
     assert _tts().turn_origin_user_id(world.db, key) is None
+
+
+@pytest.mark.parametrize("who,expected", [
+    (MATE, lambda w: ("owner", "delegated", w.ids[MATE])),
+    (None, lambda w: VISITOR),
+])
+def test_a_matched_persons_call_into_a_sibling_they_cannot_open_follows_the_delegation_rule(world, who, expected):
+    """A matched shared person's door turn calls another agent of the same
+    owner, one the person cannot open. The child carries the person, as a
+    Workspace person's child does, so the existing delegation rule runs it at
+    that agent's owner tier with the person named. A visitor's child carries
+    nobody and stays a visitor there."""
+    from db.write_params import TaskExecutionFields
+    from models import User
+    T, callee = _tts(), "zq1625-callee"
+    world.db.register_agent_owner(callee, OWNER)
+    assert world.db.can_user_access_agent(MATE, callee) is False
+    parent = _door_row(world, "telegram", who, EMAIL[who] if who else OWNER_EMAIL,
+                       source_channel="telegram")
+    key = User(id=world.ids[OWNER], username=OWNER, email=OWNER_EMAIL, role="creator",
+               agent_name=AGENT, mcp_scope="agent", mcp_key_id="k-1", mcp_key_name="agent-key")
+    key._acting_execution_id = parent
+    child = world.db.create_task_execution(
+        agent_name=callee, message="m", triggered_by="agent",
+        fields=TaskExecutionFields(source_user_id=T.turn_origin_user_id(world.db, key),
+                                   source_agent_name=AGENT)).id
+    assert T.turn_actor(world.db, callee, child) == expected(world)
 
 
 def test_overlap_a_matched_share_is_a_separate_person_and_a_matched_owner_is_none(world):
@@ -890,6 +1115,42 @@ def test_a_held_request_replays_with_the_match(world, who, shell):
     assert sg._replays_without_shell(record) is (not shell)
 
 
+@pytest.mark.parametrize("who", [MATE, OWNER])
+def test_an_approved_replay_writes_a_row_rated_as_the_matched_account(world, monkeypatch, who):
+    """The row the approved run actually executes under, written by
+    `_dispatch_approved` from the frozen request, is rated as the matched
+    account: a shared person stays a shared person (no shell), never a
+    visitor. The approval does not lift to its approver here."""
+    from services import skill_gate_service as sg
+    import services.capacity_manager as cm
+    import services.chat_execution_service as ce
+    import services.platform_prompt_service as pps
+    import services.task_execution_service as tes
+
+    class _Cap:
+        async def acquire(self, **kw):
+            return SimpleNamespace(state="admitted", queue_position=None)
+
+    async def _run(**kw):
+        return None
+
+    monkeypatch.setattr(cm, "get_capacity_manager", lambda: _Cap())
+    monkeypatch.setattr(ce, "run_async_task", _run)
+    monkeypatch.setattr(tes, "dispatch_breaker_active", lambda name: False)
+    monkeypatch.setattr(pps, "build_public_channel_caller_prompt", lambda agent: None)
+    monkeypatch.setattr(sg, "_approver_of", lambda record: None)
+    frozen = sg.frozen_dispatch(triggered_by="telegram", source_user_email=EMAIL[who],
+                                source_channel="telegram",
+                                **{"source_matched_user_id": world.ids[who]})
+    record = {"request_id": f"r-1625-{who}", "agent_name": AGENT, "triggered_by": "telegram",
+              "dispatch": frozen, "request_text": "run it"}
+    eid = f"e-1625-replay-{who}"
+    assert asyncio.run(sg._dispatch_approved(record, eid)) == "admitted"
+    assert _matched(eid) == world.ids[who]
+    expected = ("share", "person", world.ids[MATE]) if who == MATE else OWNER_TIER
+    assert _rated(world, eid) == expected
+
+
 # ---------------------------------------------------------------------------
 # only the three doors (and the pass-through) ever write the column
 # ---------------------------------------------------------------------------
@@ -897,6 +1158,9 @@ def test_a_held_request_replays_with_the_match(world, who, shell):
 _NAME = "source_matched_user_id"
 # (file relative to src/backend, enclosing function or class) for every place
 # the name appears as a keyword, a string, a parameter, an attribute or a field.
+# An AST scan: a name built at run time (`**{"source_matched_" + "user_id": x}`)
+# or a whole request passed on (`**dict(body)`) is not seen. No such pass-through
+# exists today: every `**` call into `execute_task` builds its keywords itself.
 _ALLOWED = {
     # the doors
     ("adapters/message_router.py", "_run_agent_task"),

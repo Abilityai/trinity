@@ -147,7 +147,12 @@ Public User -> POST /api/public/verify/request
             -> Return {expires_in_seconds: 600}
 
 Public User -> POST /api/public/verify/confirm
-            -> Backend validates code
+            -> check_login_rate_limit(client_ip, account=email): per IP, and the
+               address's sign-in budget shared with the web sign-in
+               (abilityai/trinity-enterprise#1625; 5 wrong codes in 15 minutes,
+               whatever IP they come from) -> 429 when spent, even for the right code
+            -> Backend validates code (record_login_attempt(..., account=email):
+               a wrong code is charged to both buckets, a success clears both)
             -> Generate session_token (24h validity)
             -> Return {session_token: "..."}
 
@@ -2176,7 +2181,7 @@ const viewingHistorySession = ref(null)   // non-null = read-only history mode
 
 ## A Confirmed Session Is Rated as Its Account (abilityai/trinity-enterprise#1625)
 
-`run_public_chat`, on an agent that requires an email, takes the session's confirmed address (`db.validate_session`, a per-link code), runs the access gate as before, then `turn_tier_service.door_match(db, agent, verified_email)`: an active account that is the owner, an admin, shared, or seated when seats are in use. The account is written on the async row (`TaskExecutionFields(source_matched_user_id=…)`), passed to the background dispatch (so a held request freezes it), and to the sync dispatch. `turn_actor` rates the row as that account: owner or admin `owner`, a shared person `(share, person, uid)`. No session (an anonymous link) or no match: a visitor. A suspended account is never matched (this door's gate has no suspension check of its own; an open-access agent still lets the address in, as a visitor). A failing lookup answers `503` and dispatches nothing. A request body cannot name the account: `PublicChatRequest` has no such field. Tests: `tests/unit/test_ent1625_door_match_tier.py` (the verify and chat routes over HTTP, sync and async).
+`run_public_chat`, on an agent that requires an email, takes the session's confirmed address (`db.validate_session`, a per-link code; the confirm is charged to the address's sign-in budget, so guesses from rotating IPs stop at 5 wrong codes in 15 minutes), runs the access gate as before, then `turn_tier_service.door_match(db, agent, verified_email)`: an active account that is the owner, an admin, shared, or seated when seats are in use. The account is written on the async row (`TaskExecutionFields(source_matched_user_id=…)`), passed to the background dispatch (so a held request freezes it), and to the sync dispatch. `turn_actor` rates the row as that account: owner or admin `owner`, a shared person `(share, person, uid)`. No session (an anonymous link) or no match: a visitor. A suspended account is never matched (this door's gate has no suspension check of its own; an open-access agent still lets the address in, as a visitor). A failing lookup answers `503` and dispatches nothing. A request body cannot name the account: `PublicChatRequest` has no such field. Tests: `tests/unit/test_ent1625_door_match_tier.py` (the verify and chat routes over HTTP, sync and async).
 
 ---
 

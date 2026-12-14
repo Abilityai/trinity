@@ -64,7 +64,7 @@ When a Trinity user who is logged in opens a public chat link, a **history dropd
 
 ## Limitations
 
-- Rate limits are fixed, not set per link: 30 messages a minute per IP address and 60 a minute per link, plus a cap on link lookups per IP. Verification codes are limited to 3 requests per email every 10 minutes.
+- Rate limits are fixed, not set per link: 30 messages a minute per IP address and 60 a minute per link, plus a cap on link lookups per IP. Verification codes are limited to 3 requests per email every 10 minutes. After 5 wrong codes for an address in 15 minutes, confirming is refused for that address, even with the right code, until the 15 minutes pass. These wrong codes count together with the same address's platform sign-in, so they lock that sign-in for the same time.
 - Anonymous sessions have no cross-session continuity.
 - A link whose stored expiry cannot be read (a value written before validation existed) is treated as already expired: visitors get the expired notice and the owner's list shows it as expired, so it can be fixed or deleted.
 - Per-user memory requires email verification to be enabled.

@@ -84,7 +84,7 @@ Not as a built-in channel. The channels Trinity connects out of the box are Slac
 
 ## How do users verify their email from Telegram or WhatsApp?
 
-Users send `/login user@example.com` to the bot, receive a 6-digit code at that address, and reply `/login 123456` to complete verification. `/whoami` shows the currently verified email and `/logout` clears it. On Slack no command is needed — the workspace OAuth already provides each user's email. Verification matters for agents with a restricted access policy: unverified users are prompted to log in before the agent responds. See [Access Control](../sharing-and-access/access-control.md).
+Users send `/login user@example.com` to the bot, receive a 6-digit code at that address, and reply `/login 123456` to complete verification. After 5 wrong codes for an address in 15 minutes the bot answers "Too many attempts. Try again in a few minutes.", even to the right code, until the 15 minutes pass; these count together with the same address's platform sign-in, so they lock that sign-in for the same time. `/whoami` shows the currently verified email and `/logout` clears it. On Slack no command is needed — the workspace OAuth already provides each user's email. Verification matters for agents with a restricted access policy: unverified users are prompted to log in before the agent responds. See [Access Control](../sharing-and-access/access-control.md).
 
 ## Does the agent treat me as its owner when I message it from Slack, Telegram, WhatsApp or a public link?
 
