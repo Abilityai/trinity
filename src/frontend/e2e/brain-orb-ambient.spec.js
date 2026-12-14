@@ -209,26 +209,39 @@ for (const [w, h] of [[667, 324], [568, 320], [740, 360], [640, 360], [667, 375]
   })
 }
 
-// On a phone the ambient button sits in the bottom-right corner, and a note's panel is
-// in the right gutter: a tall note must stop above the button, not cover it.
-for (const [w, h] of [[390, 600], [360, 640], [667, 375], [390, 844]]) {
+// On a phone the ambient button sits in the bottom-right corner and a note's panel in the
+// right gutter above it, its top floored at 224 px under the state box. On a short screen a
+// long note reaches the corner: while a note is open the button gives way and the panel
+// keeps its full height, min(82vh, 100vh − 250 px); closing the note brings the button back,
+// tappable. 667 × 326, 667 × 275 and 568 × 271 are the orb's frame on the agent page of a
+// 667 × 375, 667 × 324 and 568 × 320 phone (the app's 49 px header above it).
+for (const [w, h] of [[390, 600], [360, 640], [390, 844], [667, 375], [640, 360], [740, 360], [568, 320], [667, 326], [667, 275], [568, 271]]) {
   test.describe(`brain orb — a note's panel on a ${w} × ${h} phone (#5071)`, () => {
     test.use({ viewport: { width: w, height: h }, hasTouch: true })
 
-    test(`@smoke at ${w} × ${h} a tall note's panel leaves the ambient button uncovered`, async ({ page }) => {
+    test(`@smoke at ${w} × ${h} a long note keeps its panel's full height, and the ambient button is never under it`, async ({ page }) => {
       await openOrb(page)
       await page.keyboard.press('/')
       await page.keyboard.type('note 12')
       await page.keyboard.press('Enter')
       await expect(page.locator('#inspector')).toBeVisible()
       await growInspector(page)
-      const m = await page.evaluate(() => {
-        const a = document.getElementById('inspector').getBoundingClientRect(), b = document.getElementById('ambientBtn').getBoundingClientRect()
-        const area = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top))
-        const top = document.elementFromPoint((b.left + b.right) / 2, (b.top + b.bottom) / 2)
-        return { area, onTop: !!(top && top.closest('#ambientBtn')), insideFrame: a.bottom <= innerHeight }
+      const open = await page.evaluate(() => {
+        const a = document.getElementById('inspector').getBoundingClientRect()
+        return { height: a.height, full: Math.min(0.82 * innerHeight, innerHeight - 250), bottom: a.bottom, frame: innerHeight }
       })
-      expect(m).toEqual({ area: 0, onTop: true, insideFrame: true })
+      expect(open.height).toBeGreaterThanOrEqual(open.full)      // the panel's own cap, as before this change
+      expect(open.bottom).toBeLessThanOrEqual(open.frame)
+      await expect(page.locator('#ambientBtn')).toBeHidden()
+      // the note's ✕ brings the button back, uncovered and tappable
+      await page.locator('#inspClose').tap()
+      await expect(page.locator('#ambientBtn')).toBeVisible()
+      const m = await page.evaluate(() => {
+        const b = document.getElementById('ambientBtn').getBoundingClientRect()
+        const top = document.elementFromPoint((b.left + b.right) / 2, (b.top + b.bottom) / 2)
+        return { onTop: !!(top && top.closest('#ambientBtn')), inside: b.bottom <= innerHeight && b.right <= innerWidth, h: b.height }
+      })
+      expect(m).toEqual({ onTop: true, inside: true, h: 44 })
       await page.locator('#ambientBtn').tap()
       await expect(page.locator('#ambientHud')).toBeVisible()
     })

@@ -56,7 +56,7 @@ function specificity(sel) {
     root.walk((n) => {
       if (n.type === 'id') a++
       else if (n.type === 'class' || n.type === 'attribute') b++
-      else if (n.type === 'pseudo') { if (!/^:(not|is)$/.test(n.value)) b++ }   // :not()/:is() count their argument, walked below
+      else if (n.type === 'pseudo') { if (!/^:(not|is|has)$/.test(n.value)) b++ }   // :not()/:is()/:has() count their argument, walked below
       else if (n.type === 'tag') c++
     })
   }).processSync(sel)
@@ -433,20 +433,33 @@ describe('#5071 a phone held upright keeps the one-column rows', () => {
   })
 })
 
-// A length the cascade gives in px / vh / min() / calc(), at a window `H` px tall.
-const lengthAt = (v, H) => Function(`return ${v.replace(/min\(/g, 'Math.min(').replace(/calc\(/g, '(')
-  .replace(/([\d.]+)vh/g, (_, n) => String((+n * H) / 100)).replace(/([\d.]+)px/g, '$1')}`)()
-
-describe('#5071 on a phone a tall note\'s panel stops above the ambient button', () => {
-  // the panel's top edge is floored at 224 px (#2539); the button is 44 px tall, 16 px off the bottom
-  it.each([[390, 600], [360, 640], [667, 375], [390, 844]])('%s × %s', (W, H) => {
-    const css = at(W)
-    const bottom = 224 + lengthAt(css('#inspector', 'max-height'), H)
-    const buttonTop = H - px(css('#controls', 'bottom')) - px(css('#ambientBtn', 'min-height'))
-    expect(bottom).toBeLessThanOrEqual(buttonTop - 8)
+// On a phone the button sits in the bottom-right corner and a note's panel in the right
+// gutter above it (its top floored at 224 px under the state box, styles.css). On a short
+// screen a long note reaches the corner, so while a note is open the button gives way and
+// the panel keeps the height it always had; closing the note brings the button back.
+describe('#5071 on a phone the ambient button gives way while a note is open', () => {
+  const insp = () => document.getElementById('inspector')
+  afterEach(() => insp().classList.remove('show'))
+  it.each([[390], [568], [760]])('at %s px: hidden while the note panel is shown, back once it closes', (w) => {
+    expect(shown('#ambientBtn', w)).toBe(true)
+    insp().classList.add('show')
+    expect(shown('#ambientBtn', w)).toBe(false)
+    expect(shown('#ambientBtn', w, { pointer: 'coarse' })).toBe(false)
+    expect(shown('#ambientBtn', w, { height: 320 })).toBe(false)   // held sideways too
+    insp().classList.remove('show')
+    expect(shown('#ambientBtn', w)).toBe(true)
   })
-  it('a wide screen keeps the panel\'s own cap', () => {
-    expect(at(1440)('#inspector', 'max-height')).toBe('min(82vh, calc(100vh - 224px - 26px))')
+  it('a closed legend stays closed and a dragged one is not moved: only display changes', () => {
+    insp().classList.add('show')
+    expect(at(390)('#controls', 'right')).toBe('16px')
+    expect(at(390)('#controls', 'bottom')).toBe('16px')
+  })
+  it('on a wide screen the legend row stays while a note is open', () => {
+    insp().classList.add('show')
+    for (const w of [761, 1440]) expect(shown('#ambientBtn', w)).toBe(true)
+  })
+  it('the note panel keeps its own height cap at every width: no phone-only cut', () => {
+    for (const w of [360, 390, 568, 667, 740, 760, 1440]) expect(at(w)('#inspector', 'max-height'), `${w} px`).toBe('min(82vh, calc(100vh - 224px - 26px))')
   })
 })
 

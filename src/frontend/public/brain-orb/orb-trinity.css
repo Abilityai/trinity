@@ -179,8 +179,13 @@ body.ambient-on #amLabels { display: block; position: fixed; inset: 0; pointer-e
     -webkit-backdrop-filter: blur(7px); backdrop-filter: blur(7px);
     color: var(--color-ice-blue); font-size: 12.5px; letter-spacing: .06em; }
   #ambientBtn:focus-visible { border-radius: var(--r-pill); }   /* the wide rule's 4 px would square the pill */
-  /* a tall note's panel (top floored at 224 px, styles.css) stops 16 px above the button */
-  #inspector { max-height: min(82vh, calc(100vh - 224px - 76px)); }
+}
+/* A note's panel fills the right gutter above the button (its top floored at 224 px under
+ * the state box, styles.css), and on a short screen a long note reaches the corner. While a
+ * note is open the button gives way, so the panel keeps its full height; closing the note
+ * brings the button back. */
+@media (max-width: 760px) {
+  body:has(#inspector.show) #controls { display: none !important; }
 }
 /* the "M" names a key: a touch phone has no keyboard to press it on */
 @media (max-width: 760px) and (pointer: coarse) {
