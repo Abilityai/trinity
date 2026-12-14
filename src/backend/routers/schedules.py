@@ -904,14 +904,29 @@ _RUNS_AS_SHARED_PERSON = {
 }
 
 
+# trinity-enterprise#1318: the same per-run take-over, of a schedule a seated
+# person created. Its runs work in full for that person and stay held to them;
+# a key's manual run would be the owner's own. No take-over is offered: that
+# route answers a schedule whose runs are restricted, and these are not.
+_RUNS_AS_SEATED_PERSON = {
+    "code": "schedule_runs_as_seated_person",
+    "message": ("This schedule's runs have the access of the person who created it, who is seated "
+                "on the agent and is not its owner or an admin. A key cannot run it now with the "
+                "owner's access; a person at the agent's owner tier can."),
+}
+
+
 def _refuse_key_run_of_a_shared_persons_schedule(name: str, schedule, current_user) -> None:
     """409 when a non-person (an agent, system or connector key) asks to run
-    a schedule rated as a shared person's. A rating that cannot be computed
-    raises: a key is not given owner tier on a guess."""
+    a schedule rated as a shared person's, or as a seated person's. A rating
+    that cannot be computed raises: a key is not given owner tier on a guess."""
     if _is_person(current_user):
         return
-    if turn_tier_service.schedule_run_tier(db, name, schedule).tier != turn_tier_service.OWNER:
+    rated = turn_tier_service.schedule_run_tier(db, name, schedule)
+    if rated.tier != turn_tier_service.OWNER:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=dict(_RUNS_AS_SHARED_PERSON))
+    if rated.kind == turn_tier_service.SEAT:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=dict(_RUNS_AS_SEATED_PERSON))
 
 
 def _scheduler_conflict_body(response) -> dict:
