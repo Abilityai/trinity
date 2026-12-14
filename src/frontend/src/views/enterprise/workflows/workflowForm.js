@@ -13,6 +13,8 @@
  * `starters` the "Who can start a run" section's (workflowStarters.js).
  */
 
+import { STARTER_CODES } from './workflowStarters'
+
 let seq = 0
 export const uid = () => `s${++seq}`
 
@@ -448,7 +450,7 @@ export function needsApprovalAbove(steps, i) {
  * that names a step on the form is shown beside it, words or not.
  */
 export function placeOf(r, keyToUid) {
-  if (['starters_invalid', 'starter_agent_unreachable'].includes(r.code)) return 'starters'
+  if (STARTER_CODES.includes(r.code)) return 'starters'
   if (['invalid_name', 'invalid_slug', 'slug_taken', 'slug_mismatch'].includes(r.code)) return 'name'
   if (String(r.code || '').startsWith('limit')) return 'limits'
   if (r.step && keyToUid[r.step]) return keyToUid[r.step]

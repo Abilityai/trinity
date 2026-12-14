@@ -167,6 +167,30 @@ describe('the form: who can start a run', () => {
     expect(w.get('[data-testid="wf-form-save"]').attributes('disabled')).toBeDefined()
   })
 
+  it("the platform's own agent is never offered as a starter (the catalog marks it may_start: false)", async () => {
+    setReader({ catalog: async () => ({ ...CATALOG, agents: [...CATALOG.agents,
+      { name: 'trinity-system', label: 'trinity-system', is_owner: false, may_start: false, running: true, agreement: 'yours', playbooks: [pb('health')] }] }), check })
+    const w = mount(WorkflowForm, { global: { stubs } })
+    await flushPromises()
+    const options = w.findAll('[data-testid="wf-form-starter-option"]')
+    expect(options.map((o) => o.text())).toEqual(['Piper the planner', 'Ruby'])
+    w.unmount()
+  })
+
+  it("the server's refusal of the platform's own agent shows in that section as its sentence", async () => {
+    editWith(DEF({ starters: ['ruby'] }), { starters: [{ agent: 'ruby', label: 'Ruby' }] })
+    const SENT = "The platform's own agent, trinity-system, can't be named to start this workflow."
+    check.mockResolvedValue({ ok: false, message: 'x', agents: [], refusals: [
+      { code: 'starter_is_system_agent', step: null, agent: 'trinity-system', message: SENT },
+    ] })
+    const w = mount(WorkflowForm, { global: { stubs } })
+    await flushPromises()
+    await w.get('[data-testid="wf-form-name"]').setValue('Brief two')
+    await settle()
+    expect(w.get('[data-testid="wf-form-starters-refusal"]').text()).toBe(SENT)
+    expect(w.find('[data-testid="wf-form-refusal"]').exists()).toBe(false)
+  })
+
   it("a saved custom schedule's words come from the form read itself", async () => {
     vi.setSystemTime(new Date('2026-12-14T10:00:00Z'))
     editWith(DEF({ schedule: { cron: '*/15 8-18 * * 1-5', enabled: true } }),

@@ -8,16 +8,18 @@
 export const STARTERS_TITLE = 'Who can start a run'
 export const PEOPLE_LINE = 'People who can open this workflow'
 export const AGENTS_LINE = 'These agents too'
-export const STARTER_CODES = ['starters_invalid', 'starter_agent_unreachable']
+export const STARTER_CODES = ['starters_invalid', 'starter_agent_unreachable', 'starter_is_system_agent']
 
 /**
- * The agents the picker offers: every catalog agent, plus a saved starter the
- * person cannot pick any more (shown by the label the form read gives it).
+ * The agents the picker offers: every catalog agent the server lets start a
+ * run (never the platform's own agent, `may_start: false`), plus a saved
+ * starter the person cannot pick any more (shown by the label the form read
+ * gives it).
  * Sorted by label.
  */
 export function starterChoices(catalog, saved = []) {
   const out = new Map()
-  for (const a of catalog?.agents || []) if (a?.name) out.set(a.name, { agent: a.name, label: a.label || a.name })
+  for (const a of catalog?.agents || []) if (a?.name && a.may_start !== false) out.set(a.name, { agent: a.name, label: a.label || a.name })
   for (const s of saved || []) if (s?.agent && !out.has(s.agent)) out.set(s.agent, { agent: s.agent, label: s.label || s.agent })
   return [...out.values()].sort((x, y) => x.label.localeCompare(y.label))
 }
