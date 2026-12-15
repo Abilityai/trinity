@@ -34,6 +34,7 @@ Revoking first 401s all four at once.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import contextlib
 import json
@@ -364,8 +365,11 @@ async def rebake_system_agent_key(container) -> bool:
             )
             return False
         try:
-            captured = list(db.list_active_agent_key_ids(name, scope="system"))
-            new_key = db.create_agent_mcp_api_key(
+            captured = list(await asyncio.to_thread(
+                db.list_active_agent_key_ids, name, scope="system",
+            ))
+            new_key = await asyncio.to_thread(
+                db.create_agent_mcp_api_key,
                 name, admin_username(), "System agent key re-bake (#4239)", scope="system",
             )
             if not new_key or not getattr(new_key, "api_key", None):
@@ -381,20 +385,27 @@ async def rebake_system_agent_key(container) -> bool:
             )
         except Exception:
             with contextlib.suppress(Exception):  # keep the recreate's error
-                db.delete_superseded_agent_keys(name, "", [new_key.id], scope="system")
+                await asyncio.to_thread(
+                    db.delete_superseded_agent_keys, name, "", [new_key.id], scope="system",
+                )
             raise
 
         # The recreate succeeded, so the bookkeeping below must not fail the start.
         deleted, outcome = 0, "bookkeeping_failed"
         try:
-            if await _new_key_is_live(get_agent_container(name), new_key.api_key):
+            live = await asyncio.to_thread(get_agent_container, name)
+            if await _new_key_is_live(live, new_key.api_key):
                 outcome = "baked"
-                deleted = db.delete_superseded_agent_keys(name, new_key.id, captured, scope="system")
+                deleted = await asyncio.to_thread(
+                    db.delete_superseded_agent_keys, name, new_key.id, captured, scope="system",
+                )
             else:
                 # A concurrent worker's container won the name conflict and was
                 # adopted. It holds some other key; removing that key would 401 it.
                 outcome = "not_live"
-                db.delete_superseded_agent_keys(name, "", [new_key.id], scope="system")
+                await asyncio.to_thread(
+                    db.delete_superseded_agent_keys, name, "", [new_key.id], scope="system",
+                )
                 logger.warning(
                     "System agent key re-bake: the running container does not carry the "
                     "new key (concurrent recreate). The new key was dropped and no keys "
