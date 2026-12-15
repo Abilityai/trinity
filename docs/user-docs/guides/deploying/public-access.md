@@ -46,7 +46,7 @@ In the Cloudflare dashboard, add a public hostname for your tunnel under the **P
 
 **Simplest: one catch-all rule** — route the whole hostname to the frontend, `http://trinity-frontend:8080`. The production frontend's nginx already proxies `/api/`, `/a2a/`, `/mcp`, `/ws` and `/health` to the right upstream, so a single rule serves the web UI, every webhook, and MCP. (The frontend container listens on **8080** inside the network; `FRONTEND_PORT` only changes the host-side mapping.)
 
-**Narrower: path-split rules** — if you want to publish only the webhook surface rather than the whole UI. **Anchor the A2A rules.** An unanchored `/a2a/*` also matches `/api/agents/{name}/a2a/call` — Trinity's *outbound* A2A caller, an authenticated internal endpoint that has no business on a public hostname — so use the two anchored rules below rather than a prefix. **Anchor the MCP rule the same way.** An unanchored `/mcp` also matches every path that contains it, such as `/api/mcp/keys`, `/api/agents/{name}/mcp-key` and `/api/settings/mcp-url` — backend endpoints for managing MCP keys and MCP settings, which the frontend forwards with the rest of `/api/`. They are not the MCP endpoint and do not belong on a public hostname. If you published `/mcp` from an earlier version of this page, change that rule's path to `^/mcp$`.
+**Narrower: path-split rules** — if you want to publish only the webhook surface rather than the whole UI. **Anchor the A2A rules.** An unanchored `/a2a/*` also matches `/api/agents/{name}/a2a/call` — Trinity's *outbound* A2A caller, an authenticated internal endpoint that has no business on a public hostname — so use the two anchored rules below rather than a prefix. **Anchor the MCP rule the same way.** An unanchored `/mcp` also matches every path that contains it, such as `/api/mcp/keys`, `/api/agents/{name}/mcp-key` and `/api/settings/mcp-url` — backend endpoints for managing MCP keys and MCP settings, which the frontend forwards with the rest of `/api/`. They are not the MCP endpoint and do not belong on a public hostname. If you published `/mcp` from an earlier version of this page, change that rule's path to `^/mcp$`. **And the chat rule.** An unanchored `/chat/*` also matches `/api/agents/{name}/chat` and the paths under it — the authenticated chat API, which the frontend forwards with the rest of `/api/`. The public chat page lives under `/chat/` only. If you published `/chat/*` from an earlier version of this page, change that rule's path to `^/chat/.*`.
 
 | Path prefix | Routes to | Purpose |
 |---|---|---|
@@ -59,7 +59,7 @@ In the Cloudflare dashboard, add a public hostname for your tunnel under the **P
 | `/api/webhooks/*` | `http://trinity-backend:8000` | Schedule webhook triggers |
 | `/api/voip/*` | `http://trinity-backend:8000` | VoIP media streams (WebSocket) |
 | `^/mcp$` | `http://trinity-frontend:8080` | MCP server, proxied by the frontend |
-| `/chat/*` | `http://trinity-frontend:8080` | Public chat UI |
+| `^/chat/.*` | `http://trinity-frontend:8080` | Public chat UI |
 | `/assets/*` | `http://trinity-frontend:8080` | Static assets |
 
 These rules publish the webhook surface and not the web interface. To publish the interface as well, add a `/` catch-all routing to `http://trinity-frontend:8080`. To keep it private, leave that out and reach it over a private network — [Hardening → Step 2c](hardening.md#step-2c-both--the-tunnel-carries-the-callbacks-the-tailnet-carries-you).

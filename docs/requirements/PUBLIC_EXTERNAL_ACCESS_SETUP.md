@@ -40,7 +40,7 @@ Configure these paths in Cloudflare dashboard ingress rules:
 | Route | Service | Purpose |
 |-------|---------|---------|
 | `/` | `http://frontend:80` | Frontend SPA root |
-| `/chat/*` | `http://frontend:80` | Public chat UI |
+| `^/chat/.*` | `http://frontend:80` | Public chat UI |
 | `/api/public/*` | `http://backend:8000` | Public API + Slack OAuth callback |
 | `/api/telegram/webhook/*` | `http://backend:8000` | Telegram bot webhooks |
 | `/api/whatsapp/webhook/*` | `http://backend:8000` | Twilio WhatsApp inbound webhooks |
@@ -48,6 +48,8 @@ Configure these paths in Cloudflare dashboard ingress rules:
 | `/api/paid/*/info` | `http://backend:8000` | Payment info (public) |
 | `/assets/*` | `http://frontend:80` | Static assets (JS, CSS) |
 | `/favicon.ico`, `/vite.svg` | `http://frontend:80` | Icons |
+
+A route's path is a regular expression, and it matches when the request path contains a match. The chat rule is anchored for that reason: an unanchored `/chat/*` also matches `/api/agents/{name}/chat` and the paths under it — the authenticated chat API, which the frontend forwards with the rest of `/api/`. If you published `/chat/*` from an earlier version of this page, change that rule's path to `^/chat/.*`.
 
 Everything else is not routed (returns 404 from Cloudflare).
 
