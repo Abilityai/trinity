@@ -54,6 +54,13 @@
     </div>
 
     <p v-if="store.error" class="text-sm text-red-600 mb-3">{{ store.error }}</p>
+    <!-- ?report=<id> that does not resolve: say so instead of guessing. -->
+    <p
+      v-if="deepLinkNote"
+      data-testid="report-deeplink-note"
+      role="status"
+      class="text-xs text-status-warning-700 dark:text-status-warning-300 mb-3"
+    >{{ deepLinkNote }}</p>
 
     <div v-if="store.loading && store.reports.length === 0" class="text-sm text-gray-400">Loading…</div>
     <div v-else-if="store.reports.length === 0" class="text-sm text-gray-400">No reports match these filters.</div>
@@ -62,7 +69,14 @@
       <li
         v-for="report in store.reports"
         :key="report.id"
-        class="border border-gray-200 dark:border-gray-700 rounded-lg"
+        :data-report-id="report.id"
+        :data-deeplinked="highlightId === report.id ? 'true' : null"
+        :class="[
+          'border rounded-lg scroll-mt-4 focus:outline-none',
+          highlightId === report.id
+            ? 'border-status-info-500 ring-2 ring-status-info-500/40'
+            : 'border-gray-200 dark:border-gray-700',
+        ]"
       >
         <button
           class="w-full flex items-center justify-between gap-3 px-3 py-2 text-left"
@@ -72,7 +86,7 @@
             <p class="text-sm font-medium text-gray-900 dark:text-gray-100 truncate">{{ report.title }}</p>
             <div class="flex items-center gap-2 mt-0.5">
               <router-link
-                :to="'/agents/' + report.agent_name + '?tab=reports'"
+                :to="agentReportPath(report.agent_name, report.id)"
                 class="text-[11px] text-blue-600 dark:text-blue-400 hover:underline"
                 @click.stop
               >{{ report.agent_name }}</router-link>
@@ -129,9 +143,13 @@ import { useFleetReportsStore, downloadReportExport } from '../stores/reports'
 import { useAgentsStore } from '../stores/agents'
 import { agentOptionLabel } from '../utils/agentName'
 import ReportRenderer from './reports/ReportRenderer.vue'
+import { useReportDeepLink } from '../composables/useReportDeepLink'
+import { agentReportPath } from '../utils/reportDeepLink'
 
 const store = useFleetReportsStore()
 const agentsStore = useAgentsStore()
+// ?report=<id>: open, scroll to and highlight that report after the first load.
+const { deepLinkNote, highlightId, applyDeepLink } = useReportDeepLink(store)
 
 const agentNames = computed(() => (agentsStore.agents || []).map((a) => a.name).sort())
 const typeOptions = computed(() => Object.keys(store.stats?.by_type || {}).sort())
@@ -143,12 +161,14 @@ function onSearch(value) {
   _searchTimer = setTimeout(() => store.setFilter('search', value), 300)
 }
 
-onMounted(() => {
+onMounted(async () => {
   store.setActive(true)
-  store.refresh()
+  const loaded = store.refresh()
   if (!agentsStore.agents || agentsStore.agents.length === 0) {
     agentsStore.fetchAgents && agentsStore.fetchAgents()
   }
+  await loaded
+  await applyDeepLink()
 })
 onUnmounted(() => {
   store.setActive(false)

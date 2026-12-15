@@ -2860,6 +2860,7 @@ export class TrinityClient {
     report_type: string;
     title: string;
     created_at: string;
+    web_url?: string | null;
   }> {
     return this.request(
       "POST",

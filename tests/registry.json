@@ -1,6 +1,15 @@
 {
   "test_files": [
     {
+      "file": "unit/test_report_web_url.py",
+      "feature": "report deep links",
+      "added": "2026-12-07",
+      "categories": [
+        "reports"
+      ],
+      "description": "Report API responses (create, detail, agent list, fleet list) carry web_url, the absolute UI link that opens one report: FRONTEND_URL + /agents/<name>?tab=reports&report=<id>, name and id URL-encoded, trailing slash on the base ignored. No usable FRONTEND_URL (unset, blank, no scheme, non-http(s), no host) or a missing name or id means None, never a guessed host."
+    },
+    {
       "file": "unit/test_ent1384_opencode_turn_scope.py",
       "feature": "abilityai/trinity-enterprise#1384",
       "added": "2026-11-26",

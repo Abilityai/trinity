@@ -1187,6 +1187,10 @@ class ReportSummary(BaseModel):
     # access-controlled REST surfaces only — deliberately NOT on the `/ws`
     # broadcast, which is SCOPE_ALL and unfiltered (the #918 rule).
     addressed_to: Optional[str] = None
+    # The absolute UI link that opens this report (FRONTEND_URL + the agent's
+    # Reports tab with `report=<id>`); None when FRONTEND_URL is not set.
+    # Computed per response by routers/reports.py, never stored.
+    web_url: Optional[str] = None
 
     class Config:
         from_attributes = True

@@ -23,7 +23,9 @@ The frontend fetches the actual content through the access-gated REST endpoint.
 
 import json
 import logging
+import os
 from typing import Dict, Optional
+from urllib.parse import quote, urlencode, urlsplit
 
 from database import db
 
@@ -34,6 +36,29 @@ logger = logging.getLogger(__name__)
 # ``broadcast_filtered`` → /ws/events (SCOPE_SCOPED, access-filtered).
 _websocket_manager = None
 _filtered_websocket_manager = None
+
+
+def report_web_url(agent_name: str, report_id: str) -> Optional[str]:
+    """The absolute UI link that opens ONE report:
+    `<FRONTEND_URL>/agents/<name>?tab=reports&report=<id>`.
+
+    Returned on the report API responses (`web_url`) so an agent that links a
+    report from outside Trinity (a chat card, an email) uses the platform's link
+    rather than building one. `FRONTEND_URL` is the address people sign in at;
+    it is read per call and never guessed: unset, or not an http(s) origin,
+    means None, and the caller omits the link.
+    """
+    if not agent_name or not report_id:
+        return None
+    base = (os.getenv("FRONTEND_URL") or "").strip().rstrip("/")
+    try:
+        parts = urlsplit(base)
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return None
+    query = urlencode({"tab": "reports", "report": report_id}, quote_via=quote)
+    return f"{base}/agents/{quote(agent_name, safe='')}?{query}"
 
 
 def set_websocket_manager(manager) -> None:

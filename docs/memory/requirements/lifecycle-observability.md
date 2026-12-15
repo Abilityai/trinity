@@ -444,6 +444,15 @@ endpoint — reports flow agent → MCP → backend.
   gate and its uniform 404 rather than re-deriving either. Same honest limit as FR-9: the slice
   is Python-side after the whole blob is read, so it bounds the **response**, not the read — and
   because it is client-reachable and loopable it is **rate-limited** per (client, agent).
+- **FR-5b — Deep link to one report**: `/agents/{name}?tab=reports&report={id}` and
+  `/operations?tab=reports&report={id}` open that report: expanded, scrolled into view, focused
+  and highlighted. A report outside the list's window (older than the time filter, past the first
+  page) is read by id through `GET /api/reports/{id}` and pinned on top of the list, so a refresh
+  does not drop it. An id that does not resolve (404: missing or not readable), or another agent's
+  report on an agent's tab, shows a one-line "Report not found" note and opens nothing. The report
+  API responses carry `web_url`, the absolute agent-tab link under `FRONTEND_URL` (null when it
+  is unset), and the MCP `report` tool returns it, so an agent linking a report from outside
+  Trinity uses the platform's link rather than building one.
 - **FR-6 — Retention**: cleanup sweep deletes `agent_reports` older than
   `agent_reports_retention_days` (default 90; `0` disables), chunked like the #772 sweeps.
 - **FR-8 — Agent read-back** (#1538, epic #1534): MCP `list_reports` (metadata; filters
