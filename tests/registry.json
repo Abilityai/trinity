@@ -10933,6 +10933,18 @@
       "description": "#4980: the room wake cap refuses a wake past the limit. Runs the real rate limiter (in-process window) and the real RateLimitResult through shared_sessions.service._apply_wake_cap: the wake past the limit is refused and the room says how many did not wake, the limit holds across messages, one sender's spent budget is not another sender's, room's or kind's, the agent's own ask return is declined once spent, a refusing result is read from .allowed and not from its truthiness, and a limiter that raises still allows the wake."
     },
     {
+      "file": "unit/test_5234_log_archive_off_loop.py",
+      "feature": "#5234",
+      "added": "2026-12-15",
+      "categories": [
+        "backend",
+        "unit",
+        "reliability",
+        "logging"
+      ],
+      "description": "#5234: log archival does not hold the event loop and one worker runs it. Drives the real service on real files: no file step runs on the loop thread, the loop keeps ticking while a file is hashed, a second run is skipped while one holds the lease, the lease is renewed and released, two overlapping runs without Redis cannot damage each other's archive, verifying a file does not load it into memory, a corrupt archive keeps the original, stale staging is swept, and a manual run answers 409 while another is in progress."
+    },
+    {
       "file": "unit/test_4922_new_agent_opus_default.py",
       "feature": "#4922",
       "added": "2026-12-14",
