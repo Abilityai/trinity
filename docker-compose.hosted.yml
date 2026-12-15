@@ -808,9 +808,9 @@ services:
   # end-of-support on 2026-09-01 (#1278), so every one-click channel starts on
   # this service. It is hosted-only: docker-compose.prod.yml leaves the database
   # to the operator, and the parity test allowlists exactly this service, its
-  # volume and the two depends_on edges. An install that keeps SQLite (an
-  # existing /data/trinity.db) still starts it, idle, so one file renders for
-  # both. Platform network only: agents NEVER reach it (Issue #589).
+  # volume and the two depends_on edges. An install that still holds a SQLite
+  # /data/trinity.db is refused at boot until it is copied (#4175, HOST-023).
+  # Platform network only: agents NEVER reach it (Issue #589).
   postgres:
     image: postgres:16-alpine
     container_name: trinity-postgres
