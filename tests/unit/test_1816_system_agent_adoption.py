@@ -742,6 +742,7 @@ def _stub_recreate_dependencies(mod, monkeypatch):
     """
     monkeypatch.setattr(mod, "container_stop", AsyncMock())
     monkeypatch.setattr(mod, "container_remove", AsyncMock())
+    monkeypatch.setattr(mod, "container_rename", AsyncMock())  # recreate parks the old container
     monkeypatch.setattr(mod, "validate_base_image", MagicMock())
     monkeypatch.setattr(mod, "image_get", AsyncMock(return_value=MagicMock(labels={})))
     monkeypatch.setattr(mod, "get_anthropic_api_key", lambda: "sk-test")

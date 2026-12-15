@@ -497,6 +497,7 @@ def test_07b_recreate_bakes_both_vars_into_a_container_that_had_neither(monkeypa
         return None
     monkeypatch.setattr(lifecycle, "container_stop", _noop)
     monkeypatch.setattr(lifecycle, "container_remove", _noop)
+    monkeypatch.setattr(lifecycle, "container_rename", _noop)  # recreate parks the old container
 
     async def _img(_i):
         return SimpleNamespace(labels={})

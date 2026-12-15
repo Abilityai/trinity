@@ -57,6 +57,7 @@ def wait_for_agent_ready(monkeypatch):
             containers_run=None,
             image_get=None,  # added to lifecycle.py import (#1809)
             agent_volume_labels=None,  # added to lifecycle.py import (#3214)
+            container_rename=None,  # added to lifecycle.py import (recreate parks the old container)
         ),
         "services.agent_service.helpers": types.SimpleNamespace(
             validate_base_image=None,

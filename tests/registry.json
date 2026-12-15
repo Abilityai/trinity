@@ -1,6 +1,18 @@
 {
   "test_files": [
     {
+      "file": "unit/test_recreate_keeps_old_container.py",
+      "feature": "recreate keeps the old container until the replacement exists",
+      "added": "2026-12-07",
+      "categories": [
+        "unit",
+        "backend",
+        "agents",
+        "reliability"
+      ],
+      "description": "recreate_container_with_updated_config parks the old container (agent-<name>.recreate-prev-<id12>) instead of removing it before the create. A failed create (disk-full 500, a non-Docker error, a half-created container left by a failed start) removes the half-created replacement, renames the old container back and restores its run state (running started again, stopped left stopped), then re-raises the original error; a failed rename back is logged with the parked name. Success removes the parked container; a 409 adopts the concurrent winner and discards it; an old container already gone proceeds as before; a rename failure aborts before anything is created. Listing readers skip a parked container; the #2215 port scan still counts its port."
+    },
+    {
       "file": "unit/test_ent1384_opencode_turn_scope.py",
       "feature": "abilityai/trinity-enterprise#1384",
       "added": "2026-11-26",

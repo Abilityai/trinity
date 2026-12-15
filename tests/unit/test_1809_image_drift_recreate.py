@@ -187,12 +187,20 @@ class TestLifecycleWiring:
         )
 
     def test_recreate_race_remove_tolerates_not_found(self):
+        # The old container is now parked (renamed) rather than removed before
+        # the create, and removed after it; both steps tolerate NotFound
+        # (behaviour pinned in test_recreate_keeps_old_container.py).
         src = _src("services/agent_service/lifecycle.py")
         assert re.search(
-            r"try:\s*\n\s*await container_remove\(old_container\)\s*\n"
-            r"\s*except docker\.errors\.NotFound",
+            r"await container_rename\(old_container, parked_name\)\s*\n"
+            r"\s*return True\s*\n\s*except docker\.errors\.NotFound",
             src,
         ), "concurrent start already removed the container → proceed, not 500"
+        assert re.search(
+            r"await container_remove\(old_container, force=True\)\s*\n"
+            r"\s*except docker\.errors\.NotFound",
+            src,
+        ), "a parked container a concurrent recreate already removed → proceed"
 
     def test_recreate_race_run_conflict_adopts_winner(self):
         src = _src("services/agent_service/lifecycle.py")

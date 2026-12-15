@@ -8,6 +8,7 @@ import logging
 import re
 import os
 import time
+import uuid
 from typing import Literal, Optional
 
 import docker
@@ -25,7 +26,7 @@ from services.docker_service import (
 from services.docker_utils import (
     container_stop, container_remove, container_start, container_reload,
     volume_get, volume_create, containers_run, image_get, container_stop,
-    agent_volume_labels
+    agent_volume_labels, container_rename,
 )
 from services.agent_service.helpers import validate_base_image
 from services.agent_runtime_state import clear_agent_breakers
@@ -1365,25 +1366,23 @@ async def recreate_container_with_updated_config(
             f"({type(e).__name__}: {e}) — keeping the carried-forward value"
         )
 
-    # Stop and remove old container
+    # Stop the old container and park it aside. #5067: the old
+    # container used to be REMOVED here, before the replacement existed, so a
+    # create that failed (a full disk answers `docker create` with a 500) left
+    # the agent with no container at all. It is now renamed out of the way,
+    # removed only once the replacement exists, and put back if the create
+    # fails (see _park_old_container / _restore_parked_container).
     try:
         await container_stop(old_container)
     except Exception:
         pass
-    # #2215: across the remove->create gap below, this port is invisible to the
-    # allocator (its label is gone) and unreserved — and the most-recreated
-    # agent tends to hold the fleet's MAX port, exactly what a concurrent
-    # allocation computes as max+1. Re-assert the reservation before removal
-    # (SET no-NX: it is this agent's own port; fail-open, never raises).
+    # #2215: re-assert this agent's port reservation before the window opens
+    # (SET no-NX: it is this agent's own port; fail-open, never raises). The
+    # parked container keeps its trinity.ssh-port label, so the allocator's
+    # label scan still sees the port; the reservation stays as the belt for
+    # the case where the old container is already gone (NotFound below).
     reserve_port_for_recreate(ssh_port)
-    try:
-        await container_remove(old_container)
-    except docker.errors.NotFound:
-        # #1809: a concurrent start already removed it. Post-rebuild, EVERY
-        # cold start is a recreate, so two racing starts (UI double-click,
-        # --workers 2, restart_system loop + manual start) is routine — fall
-        # through; the 409 adoption below covers the run-side of the race.
-        pass
+    parked_by_us = await _park_old_container(agent_name, old_container, was_running)
 
     # Build new volume configuration.
     #
@@ -1433,37 +1432,170 @@ async def recreate_container_with_updated_config(
             memory=memory,
             full_capabilities=full_capabilities,
         )
-        # #2092: put the run state back. Here, NOT in the shared provisioning
-        # helper — that one also serves agent creation, where "the original was
-        # stopped" is meaningless and stopping the result would be wrong.
-        await _restore_stopped_state(agent_name, new_container, preserve_run_state, was_running)
-        # trinity-enterprise#752: the replacement has no skill-gate marker (it
-        # lived on the old writable layer). Re-sync it for a gated agent; a
-        # container left stopped just fails the exec, and its next start syncs.
-        try:
-            from services import skill_gate_service
-            skill_gate_service.spawn_gate_marker_sync(agent_name)
-        except Exception as e:
-            logger.warning(
-                "[ent#752] failed to spawn the skill-gate marker sync for %s on "
-                "recreate: %s",
-                agent_name,
-                e,
-            )
-        return new_container
-    except docker.errors.APIError as e:
+    except Exception as e:
         # #1809: 409 name-conflict — a concurrent start won the recreate race
         # and already ran the replacement. Adopt the winner's container instead
         # of failing this caller with a 500 ("start this agent" is idempotent).
-        if getattr(e, "status_code", None) == 409:
+        if isinstance(e, docker.errors.APIError) and getattr(e, "status_code", None) == 409:
             existing = get_agent_container(agent_name)
             if existing is not None:
                 logger.info(
                     f"Recreate race for {agent_name}: adopting the concurrently "
                     f"created container"
                 )
+                await _discard_parked_container(agent_name, old_container)
                 return existing
+        # #5067: no replacement exists, so the old container goes
+        # back under its own name, in its original run state. Only the caller
+        # that parked it restores it; a concurrent recreate that found it
+        # already parked leaves that to its owner.
+        if parked_by_us:
+            await _restore_parked_container(agent_name, old_container, was_running, e)
         raise
+
+    # #5067: the replacement exists, so the parked old container
+    # goes now (by id — the same container whichever caller parked it).
+    await _discard_parked_container(agent_name, old_container)
+    # #2092: put the run state back. Here, NOT in the shared provisioning
+    # helper — that one also serves agent creation, where "the original was
+    # stopped" is meaningless and stopping the result would be wrong.
+    await _restore_stopped_state(agent_name, new_container, preserve_run_state, was_running)
+    # trinity-enterprise#752: the replacement has no skill-gate marker (it
+    # lived on the old writable layer). Re-sync it for a gated agent; a
+    # container left stopped just fails the exec, and its next start syncs.
+    try:
+        from services import skill_gate_service
+        skill_gate_service.spawn_gate_marker_sync(agent_name)
+    except Exception as e:
+        logger.warning(
+            "[ent#752] failed to spawn the skill-gate marker sync for %s on "
+            "recreate: %s",
+            agent_name,
+            e,
+        )
+    return new_container
+
+
+def _parked_container_name(agent_name: str, old_container) -> str:
+    """`agent-<name>.recreate-prev-<id12>`. Derived from the old container's id,
+    so two racing recreates of the same container compute the same name. The
+    shape is what `docker_service.is_recreate_parked_container_name` matches."""
+    # Lazy: many unit tests replace services.docker_service with a stub module
+    # that predates this name.
+    from services.docker_service import RECREATE_PARKED_MARKER
+
+    cid = (getattr(old_container, "id", None) or "").removeprefix("sha256:")
+    short = cid[:12] if len(cid) >= 12 else uuid.uuid4().hex[:12]
+    return f"agent-{agent_name}{RECREATE_PARKED_MARKER}{short}"
+
+
+async def _park_old_container(agent_name: str, old_container, was_running: bool) -> bool:
+    """Rename the (stopped) old container aside so the replacement can take the
+    real name. Returns True when this call parked it.
+
+    False, and the recreate goes on, when it is already out of the way: gone
+    (NotFound — #1809, a concurrent start removed it first) or already parked by
+    a concurrent recreate of the same container. Any other rename failure aborts
+    the recreate BEFORE anything is created: the old container is started again
+    if it was running and the error re-raised, so the agent is left as it was.
+    """
+    parked_name = _parked_container_name(agent_name, old_container)
+    try:
+        await container_rename(old_container, parked_name)
+        return True
+    except docker.errors.NotFound:
+        return False
+    except Exception as e:
+        try:
+            await container_reload(old_container)
+            if getattr(old_container, "name", None) == parked_name:
+                return False
+        except docker.errors.NotFound:
+            return False
+        except Exception:
+            pass
+        logger.error(
+            "Recreate of agent %s aborted: could not park the old container as "
+            "%s (%s). Nothing was created; the old container is unchanged.",
+            agent_name, parked_name, e,
+        )
+        if was_running:
+            try:
+                await container_start(old_container)
+            except Exception as start_err:  # noqa: BLE001
+                logger.error(
+                    "Could not start agent %s's old container again after the "
+                    "aborted recreate: %s", agent_name, start_err,
+                )
+        raise
+
+
+async def _discard_parked_container(agent_name: str, old_container) -> None:
+    """Remove the parked old container once a replacement exists. Best-effort:
+    a failure leaves a stopped, parked container behind (logged with its name),
+    never fails a recreate that already succeeded."""
+    try:
+        await container_remove(old_container, force=True)
+    except docker.errors.NotFound:
+        pass
+    except Exception as e:  # noqa: BLE001
+        logger.warning(
+            "Recreated agent %s but could not remove its old container %s: %s. "
+            "It is stopped; remove it with `docker rm`.",
+            agent_name, _parked_container_name(agent_name, old_container), e,
+        )
+
+
+async def _restore_parked_container(agent_name: str, old_container, was_running: bool, cause) -> None:
+    """Put the parked old container back after a failed create. Never raises:
+    the caller re-raises the create error, which a rollback failure must not
+    mask. Every failure here is logged at ERROR with the parked name, which is
+    what an operator needs to finish the rollback by hand."""
+    parked_name = _parked_container_name(agent_name, old_container)
+    real_name = f"agent-{agent_name}"
+    logger.error(
+        "Recreate of agent %s failed (%s); restoring the previous container "
+        "from %s", agent_name, cause, parked_name,
+    )
+    # containers.run is create + start, so a failed start leaves a "created"
+    # replacement holding the real name. Remove it — but never the old
+    # container (id check) and never a RUNNING one, which can only be a
+    # concurrent recreate's good replacement.
+    try:
+        half = await asyncio.to_thread(get_agent_container, agent_name)
+        if (
+            half is not None
+            and getattr(half, "id", None) != getattr(old_container, "id", None)
+            and getattr(half, "status", None) != "running"
+        ):
+            await container_remove(half, force=True)
+    except Exception as e:  # noqa: BLE001
+        logger.error(
+            "Could not remove the half-created container for agent %s: %s",
+            agent_name, e,
+        )
+    try:
+        await container_rename(old_container, real_name)
+    except Exception as e:  # noqa: BLE001
+        logger.error(
+            "Could not rename agent %s's previous container back: it is still "
+            "parked as %s (%s). Restore it with `docker rename %s %s`.",
+            agent_name, parked_name, e, parked_name, real_name,
+        )
+        return
+    if was_running:
+        try:
+            await container_start(old_container)
+        except Exception as e:  # noqa: BLE001
+            logger.error(
+                "Restored agent %s's previous container but could not start it: %s",
+                agent_name, e,
+            )
+            return
+    logger.warning(
+        "Recreate of agent %s failed; the previous container is back as %s (%s)",
+        agent_name, real_name, "running" if was_running else "stopped",
+    )
 
 
 async def _restore_stopped_state(agent_name, container, preserve_run_state, was_running):

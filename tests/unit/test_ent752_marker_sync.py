@@ -358,6 +358,7 @@ def _recreate(monkeypatch, *, provision_raises=None):
     monkeypatch.setattr(lc, "image_get", AsyncMock(return_value=SimpleNamespace(labels={})))
     monkeypatch.setattr(lc, "container_stop", AsyncMock())
     monkeypatch.setattr(lc, "container_remove", AsyncMock())
+    monkeypatch.setattr(lc, "container_rename", AsyncMock())  # recreate parks the old container
     monkeypatch.setattr(lc, "reserve_port_for_recreate", MagicMock())
     monkeypatch.setattr(pm, "pull_mode_env_vars", lambda agent: {})
     new = _Container("running")
