@@ -1,4 +1,37 @@
-{"version":"1.2.3","date":"2026-12-15","mode":"diff","scope":"diff","counts_as_full_run":false,
- "phases_run":[0,1,2,7,9,12,13,14],"findings":[],"hypotheses":[],
- "coverage_gaps":["no docker pass (rule 8); no image/compose/dependency overlap in diff","phase 3 scanners not run; no dependency change"],
- "totals":{"critical":0,"high":0,"medium":0,"low":0},"issue":"abilityai/trinity#4239"}
+{
+ "version": "1.2.3",
+ "date": "2026-12-15",
+ "mode": "diff",
+ "scope": "diff",
+ "counts_as_full_run": false,
+ "phases_run": [
+  0,
+  1,
+  2,
+  7,
+  9,
+  12,
+  13,
+  14
+ ],
+ "findings": [],
+ "hypotheses": [],
+ "coverage_gaps": [
+  "no docker pass (rule 8); no image/compose/dependency overlap in diff",
+  "phase 3 scanners not run; no dependency change"
+ ],
+ "totals": {
+  "critical": 0,
+  "high": 0,
+  "medium": 0,
+  "low": 0
+ },
+ "issue": "abilityai/trinity#4239",
+ "delta": [
+  {
+   "commit": "af0292c33",
+   "surface": "get_agent_mcp_key_status system branch",
+   "findings": []
+  }
+ ]
+}

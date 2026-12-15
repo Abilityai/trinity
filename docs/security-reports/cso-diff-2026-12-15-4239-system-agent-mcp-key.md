@@ -28,3 +28,9 @@ None.
 ## Coverage gaps
 - No Docker pass (rule 8): image-internal phases not run; no overlap with this diff.
 - Phase 3 scanners not run: diff changes no dependency.
+
+## Delta: status panel (`_system_agent_key_status`)
+- Reached only through `GET /api/agents/{agent_name}/mcp-key`: `OwnedAgentByName` + `reject_non_interactive_principal` (`routers/agent_mcp_key.py:64-73`). No new route or principal.
+- Response carries fixed health strings, `scope="system"` and `exists`; no key id, prefix, hash or plaintext (narrower than the regular-agent branch, which returns id + prefix).
+- Container read is the existing Docker inspect (`_container_env_health`), fail-soft to no verdict; DB read fail-soft to "row exists" so a blind read never claims `missing` (stated in code).
+- Findings: none.
