@@ -6,6 +6,7 @@ import logging
 import errno
 import mimetypes
 import os
+import re
 import secrets
 import shutil
 import stat as stat_mod
@@ -13,6 +14,7 @@ import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import PlainTextResponse, StreamingResponse
@@ -546,6 +548,17 @@ async def delete_file(path: str):
     }
 
 
+def _inline_disposition(name: str) -> str:
+    """An inline Content-Disposition for any file name (#5148).
+
+    A header value is encoded as Latin-1, so the raw name cannot go in it.
+    RFC 6266: an ASCII `filename=` plus the full name in `filename*=`. The same
+    rule as the backend's `_format_disposition`, which cannot be imported here.
+    """
+    ascii_name = re.sub(r"[^ -~]", "?", name).replace('"', "").replace("\\", "")
+    return f"inline; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name, safe='')}"
+
+
 @router.get("/api/files/preview")
 async def preview_file(path: str):
     """
@@ -590,7 +603,7 @@ async def preview_file(path: str):
         _chunks(),
         media_type=mime_type,
         headers={
-            "Content-Disposition": f'inline; filename="{name}"',
+            "Content-Disposition": _inline_disposition(name),
             "Content-Length": str(st.st_size),
             "X-File-Nlink": str(st.st_nlink),
         },
