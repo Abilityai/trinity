@@ -264,8 +264,11 @@ def test_total_failure_keeps_the_create_paths_own_sentence(env, monkeypatch):
     the platform's remediation sentence, and the 500's report keeps it."""
     monkeypatch.delenv("AGENT_AUTH_SECRET", raising=False)
 
+    # #3633: the env is built once in container_env; drive the create site.
+    from services.agent_service.container_env import AgentEnvContext, build_agent_env
+
     async def create(config, current_user, request, **kwargs):
-        crud._apply_mcp_and_auth_env(config, {}, None, "http://mcp-server:8080/mcp")
+        build_agent_env(AgentEnvContext(agent_name=config.name, site="create", use_platform_key=False))
     env.m.create_agent.side_effect = create
 
     resp = _deploy(env, TWO_AGENT_MANIFEST)

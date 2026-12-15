@@ -11,7 +11,7 @@ a different runtime.
 One reader, `utils/template_runtime.py::template_runtime`, now serves the `local:` create, the
 `github:` create (its copy variant too) and recovery. The create tests below run
 the real `_resolve_template` and read the result off the container environment
-`_build_base_env` produces.
+the create site of `container_env.build_agent_env` produces (#3633).
 """
 from __future__ import annotations
 
@@ -57,8 +57,17 @@ def _config(**kw):
 
 def _container_env(crud, monkeypatch, config) -> tuple:
     """What the created container is told: `(AGENT_RUNTIME, AGENT_RUNTIME_MODEL)`."""
-    monkeypatch.setattr(crud, "get_anthropic_api_key", lambda: "")
-    env = crud._build_base_env(config)
+    # #3633: the env is built once in container_env; drive the create site's adapter.
+    from services.agent_service import container_env
+
+    monkeypatch.setattr(container_env, "get_anthropic_api_key", lambda: "")
+    monkeypatch.setattr(container_env, "derive_agent_token", lambda name: "tok")
+    monkeypatch.setattr(container_env, "get_opencode_provider_env", lambda: {})
+    ctx = container_env.context_for_create(
+        config, mcp_key=None, mcp_url="", subscription_id=None, subscription_token=None,
+        git=container_env.GitEnvInputs(),
+    )
+    env = container_env.build_agent_env(ctx)
     return env["AGENT_RUNTIME"], env["AGENT_RUNTIME_MODEL"]
 
 

@@ -52,13 +52,12 @@ from services import metric_registry
 from services import agent_model_seed
 from services import git_service
 from services import github_token_provider
-from services.settings_service import apply_opencode_provider_env, get_anthropic_api_key, resolve_github_pat, resolve_github_pat_candidates, get_agent_full_capabilities, get_agent_quota_for_role, get_agent_default_resources, get_agent_default_require_email, get_ephemeral_agent_quota, get_ephemeral_ttl_ceiling_seconds
+from services.settings_service import resolve_github_pat, resolve_github_pat_candidates, get_agent_full_capabilities, get_agent_quota_for_role, get_agent_default_resources, get_agent_default_require_email, get_ephemeral_agent_quota, get_ephemeral_ttl_ceiling_seconds
 from services.entitlement_service import entitlement_service
 from services import rate_limiter
 from services import template_source_policy
 from . import ephemeral as ephemeral_service
 from services.github_service import GitHubService, GitHubError, github_error_words
-from services.agent_auth import derive_agent_token
 from utils.helpers import parse_iso_timestamp, sanitize_agent_name, to_utc_iso, utc_now_iso
 from utils.safe_yaml import HardenedYamlError, load_template_yaml
 from utils import run_limits as run_limits_policy  # trinity-enterprise#1512
@@ -75,7 +74,6 @@ from utils.template_runtime import template_runtime
 from .lifecycle import RESTRICTED_CAPABILITIES, FULL_CAPABILITIES
 from .capabilities import (
     AGENT_TMPFS_MOUNT,
-    AGENT_DEFAULT_TMPDIR,
     AGENT_LOG_CONFIG,
     AGENT_RESTART_POLICY,
     normalize_cpu,
@@ -2510,237 +2508,63 @@ def _stage_config_files(
     return config_path, credentials_path, template_volume, cred_files_volume
 
 
-def _build_base_env(config: AgentConfig) -> dict:
-    """Base container env (name/type/creds/runtime/#1098 TMPDIR) plus the #1369
-    stall-watchdog ceiling and GUARD-001 guardrails overrides."""
-    env_vars = {
-        'AGENT_NAME': config.name,
-        'CREDENTIALS_FILE': '/config/credentials.json',
-        'ANTHROPIC_API_KEY': get_anthropic_api_key(),
-        # trinity-enterprise#1168: no sshd until an admin asks for one — the
-        # grant endpoint starts it on demand (ssh_service.ensure_sshd_running).
-        'ENABLE_SSH': 'false',
-        'ENABLE_AGENT_UI': 'true',
-        'AGENT_SERVER_PORT': '8000',
-        'TEMPLATE_NAME': config.template if config.template else '',
-        # Multi-runtime support
-        'AGENT_RUNTIME': config.runtime or 'claude-code',
-        'AGENT_RUNTIME_MODEL': config.runtime_model or '',
-        # #1098: redirect scratch (pip/npm/build, ML wheels) off the 100 MB
-        # noexec /tmp tmpfs onto the disk-backed, exec-capable home volume.
-        # The dir is created at container start by startup.sh.
-        'TMPDIR': AGENT_DEFAULT_TMPDIR,
-    }
+def _auto_assign_subscription(config: AgentConfig) -> tuple[Optional[str], Optional[str]]:
+    """#74: pick a Claude subscription for a new agent (Claude runtimes only) —
+    since #2409 the one with the most headroom, load-balance order among
+    unranked. Returns `(subscription_id, token)`, `(None, None)` when skipped
+    or when the token does not decrypt (the platform key then applies).
 
-    # Abilityai/lilu#653: the platform OpenCode provider tier (OpenRouter key,
-    # default Ollama base URL) — `runtime == opencode` only; a no-op otherwise.
-    apply_opencode_provider_env(env_vars, config.runtime)
-
-    # #1369: operator-configurable headless per-tool stall-watchdog ceiling.
-    # Only propagate when the backend env sets it — an unset value leaves the
-    # agent-side default (1800s). Baked at create like AGENT_TMP_SIZE; existing
-    # agents pick up a change on their next recreate (not a plain restart).
-    _stall_limit = (os.getenv('AGENT_TOOL_STALL_LIMIT_S') or '').strip()
-    if _stall_limit:
-        env_vars['AGENT_TOOL_STALL_LIMIT_S'] = _stall_limit
-
-    # #2127: operator-configurable headless early-finalize idle ceiling. Same
-    # propagation idiom as the stall limit above — unset leaves the agent-side
-    # default (300s). This is the documented escape hatch for the known bound
-    # that agents with an execution timeout under the ceiling lose #970's early
-    # finalize, so it has to actually be settable end to end.
-    _idle_finalize = (os.getenv('AGENT_IDLE_FINALIZE_S') or '').strip()
-    if _idle_finalize:
-        env_vars['AGENT_IDLE_FINALIZE_S'] = _idle_finalize
-
-    # GUARD-001: per-agent guardrails overrides (empty by default; baseline
-    # is always applied inside the container).
-    _guardrails = db.get_guardrails_config(config.name)
-    # trinity-enterprise#1512: a new agent has no row yet; its declared run
-    # limits are baked here and stored by `_store_declared_run_limits`, so the
-    # first start already runs with them (and the drift check agrees).
-    if not _guardrails and config.run_limits:
-        _guardrails = dict(config.run_limits)
-    if _guardrails:
-        import json as _json
-        env_vars['AGENT_GUARDRAILS'] = _json.dumps(_guardrails)
-
-    return env_vars
-
-
-def _apply_subscription_env(config: AgentConfig, env_vars: dict) -> Optional[str]:
-    """#74: auto-assign a Claude subscription (Claude runtimes only) — since
-    #2409 the one with the most headroom, load-balance order among unranked.
-    Sets `CLAUDE_CODE_OAUTH_TOKEN` and pops `ANTHROPIC_API_KEY` on success.
-    Returns the assigned subscription id (None when skipped)."""
-    # Auto-assign subscription — #74 (headroom-ranked since #2409).
-    # Subscriptions are Claude-OAuth tokens (CLAUDE_CODE_OAUTH_TOKEN) and apply
-    # ONLY to the Claude Code runtime. Non-Claude runtimes (Gemini, Codex) bring
-    # their own credentials via .env (CRED-002), so skip the assign entirely —
-    # otherwise a Codex agent would get a persisted subscription_id
-    # (has_subscription=True) and a spurious Claude token injected on every
-    # create/recreate (#1187 decision 7).
-    auto_assigned_subscription_id = None
-    if is_claude_runtime(config.runtime):
-        try:
-            # #2409: filter (db) → rank by cached headroom → first decryptable
-            # token, in the subscription service. Lazy import — this module's
-            # creation harnesses stub `services.*` selectively at load.
-            from services.subscription_service import select_subscription_for_new_agent
-            least_used = select_subscription_for_new_agent()
-            if least_used:
-                token = db.get_subscription_token(least_used.id)
-                if token:
-                    env_vars['CLAUDE_CODE_OAUTH_TOKEN'] = token
-                    env_vars.pop('ANTHROPIC_API_KEY', None)
-                    auto_assigned_subscription_id = least_used.id
-                    logger.info(f"Auto-assigned subscription '{least_used.name}' to agent {config.name}")
-                else:
-                    logger.warning(f"Failed to decrypt subscription '{least_used.name}' token, using platform API key")
-        except Exception as e:
-            logger.warning(f"Subscription auto-assign failed for {config.name}: {e}")
-    else:
+    Subscriptions are Claude-OAuth tokens and apply ONLY to the Claude Code
+    runtime. Non-Claude runtimes (Gemini, Codex) bring their own credentials via
+    .env (CRED-002), so the assign is skipped: a Codex agent must not get a
+    persisted subscription_id and a spurious Claude token on every recreate
+    (#1187 decision 7)."""
+    if not is_claude_runtime(config.runtime):
         logger.info(
             f"Skipping subscription auto-assign for agent {config.name} "
             f"(runtime={(config.runtime or 'claude-code')!r} is non-Claude — uses its own .env credentials)"
         )
-    return auto_assigned_subscription_id
+        return None, None
+    try:
+        # #2409: filter (db) → rank by cached headroom → first decryptable
+        # token, in the subscription service. Lazy import — this module's
+        # creation harnesses stub `services.*` selectively at load.
+        from services.subscription_service import select_subscription_for_new_agent
+        least_used = select_subscription_for_new_agent()
+        if least_used:
+            token = db.get_subscription_token(least_used.id)
+            if token:
+                logger.info(f"Auto-assigned subscription '{least_used.name}' to agent {config.name}")
+                return least_used.id, token
+            logger.warning(f"Failed to decrypt subscription '{least_used.name}' token, using platform API key")
+    except Exception as e:
+        logger.warning(f"Subscription auto-assign failed for {config.name}: {e}")
+    return None, None
 
 
-def _apply_gemini_and_otel_env(config: AgentConfig, env_vars: dict) -> None:
-    """Inject GEMINI_API_KEY for Gemini runtimes and the (default-on) Claude Code
-    OpenTelemetry export vars."""
-    # Add Google API key if using Gemini runtime
-    # Gemini CLI expects GEMINI_API_KEY environment variable
-    if config.runtime == 'gemini-cli' or config.runtime == 'gemini':
-        # ent#582: the saved Settings key first, then GEMINI_API_KEY/GOOGLE_API_KEY
-        # env — the resolver every other Gemini reader uses. Lazy: the creation
-        # harnesses stub `services.*` selectively at load.
-        from services.settings_service import get_gemini_api_key
-        google_api_key = get_gemini_api_key()
-        if google_api_key:
-            env_vars['GEMINI_API_KEY'] = google_api_key  # Gemini CLI expects this name
-        else:
-            logger.warning("Gemini runtime selected but no Gemini key configured (Settings or GEMINI_API_KEY/GOOGLE_API_KEY)")
+def _create_git_inputs(config: AgentConfig, tr: _TemplateResolution):
+    """The git block's inputs at creation, from the template resolution. The
+    two sync flags come from the SAME predicates that write the DB flags after
+    the container exists (#3010, ent#703), so env and DB agree at birth."""
+    from services.agent_service.container_env import GitEnvInputs
 
-    # OpenTelemetry Configuration (enabled by default)
-    # Claude Code has built-in OTel support - these vars enable metrics export
-    if os.getenv('OTEL_ENABLED', '1') == '1':
-        env_vars['CLAUDE_CODE_ENABLE_TELEMETRY'] = '1'
-        env_vars['OTEL_METRICS_EXPORTER'] = os.getenv('OTEL_METRICS_EXPORTER', 'otlp')
-        env_vars['OTEL_LOGS_EXPORTER'] = os.getenv('OTEL_LOGS_EXPORTER', 'otlp')
-        env_vars['OTEL_EXPORTER_OTLP_PROTOCOL'] = os.getenv('OTEL_EXPORTER_OTLP_PROTOCOL', 'grpc')
-        env_vars['OTEL_EXPORTER_OTLP_ENDPOINT'] = os.getenv('OTEL_COLLECTOR_ENDPOINT', 'http://trinity-otel-collector:4317')
-        env_vars['OTEL_METRIC_EXPORT_INTERVAL'] = os.getenv('OTEL_METRIC_EXPORT_INTERVAL', '60000')
-        # #3106: the OTEL_* env above is Claude Code's. FastAPI >= 0.142 reads the same
-        # names to auto-configure the agent server itself, refuses grpc, and the server
-        # exits on boot. Claude Code does not read this flag, so its metrics still flow.
-        env_vars['OTEL_SDK_DISABLED'] = 'true'
-
-
-def _apply_mcp_and_auth_env(
-    config: AgentConfig, env_vars: dict, agent_mcp_key, trinity_mcp_url: str
-) -> None:
-    """Inject the Trinity MCP creds + heartbeat backend URL (#307, gated on the
-    MCP key) and the unconditional per-agent in-container auth token (#1159)."""
-    # Phase: Agent-to-Agent Collaboration - Inject Trinity MCP credentials
-    if agent_mcp_key:
-        env_vars['TRINITY_MCP_URL'] = trinity_mcp_url
-        env_vars['TRINITY_MCP_API_KEY'] = agent_mcp_key.api_key
-        # RELIABILITY-004 / #307: backend base URL for the liveness heartbeat
-        # loop. The agent authenticates the beat with the MCP key injected
-        # above (Option B — no master internal secret in agents); the agent
-        # heartbeat is gated on both this URL and the MCP key being present.
-        env_vars['TRINITY_BACKEND_URL'] = os.getenv('TRINITY_BACKEND_URL', 'http://backend:8000')
-
-    # #1159: per-agent in-container auth token. Derived from the stable master
-    # (AGENT_AUTH_SECRET); the agent middleware verifies it on every inbound
-    # call. Unconditional (NOT gated on the MCP key) so even MCP-less agents are
-    # protected; recomputed identically on recreate (lifecycle.py) and checked
-    # by check_agent_auth_token_env_matches so a rename re-derives under the new
-    # name. Raises if AGENT_AUTH_SECRET is unset — fail-closed, never tokenless.
-    env_vars['TRINITY_AGENT_AUTH_TOKEN'] = derive_agent_token(config.name)
-
-
-def _apply_github_env(
-    config: AgentConfig,
-    env_vars: dict,
-    github_repo_for_agent: Optional[str],
-    github_pat_for_agent: Optional[str],
-    fork_upstream_repo: Optional[str],
-    git_working_branch: Optional[str],
-    token_broker: bool = False,
-) -> None:
-    """Bake the GitHub sync env (#1574/#93/#389) for a GitHub-native agent —
-    repo/PAT/gh-CLI tokens, upstream remote, auto-sync heartbeat flag, and
-    source-vs-working-branch mode. ent#123: a tokenless agent (anonymous
-    public-template clone) gets repo + sync flags but NO token vars."""
-    if github_repo_for_agent:
-        env_vars['GITHUB_REPO'] = github_repo_for_agent
-        if token_broker:
-            # trinity-enterprise#1278: no token is baked. The credential
-            # helper fetches a short-lived one per git operation.
-            env_vars[github_token_provider.BROKER_ENV] = '1'
-        elif github_pat_for_agent:
-            env_vars['GITHUB_PAT'] = github_pat_for_agent
-            # #1574: the SAME managed token also authenticates the `gh` CLI
-            # and the REST API (which read GH_TOKEN/GITHUB_TOKEN), not just
-            # git. Gated identically to GITHUB_PAT — never set for a
-            # tokenless agent.
-            env_vars['GH_TOKEN'] = github_pat_for_agent
-            env_vars['GITHUB_TOKEN'] = github_pat_for_agent
-        # Phase 7: Enable git sync for GitHub-native agents (tokenless
-        # included — the .git dir is what makes pull-only updates work)
-        env_vars['GIT_SYNC_ENABLED'] = 'true'
-        # Dev/self-host: propagate optional git base-URL override to agent container
-        _git_base = os.getenv('TRINITY_GIT_BASE_URL')
-        if _git_base:
-            env_vars['TRINITY_GIT_BASE_URL'] = _git_base
-
-        # trinity-enterprise#93: startup.sh adds a credential-less `upstream`
-        # remote so `git pull upstream <branch>` adopts template updates.
-        if fork_upstream_repo:
-            env_vars['GIT_UPSTREAM_REPO'] = fork_upstream_repo
-
-        # #389 S1a: 15-min auto-sync heartbeat. Only legacy (working-branch)
-        # agents get it — source-mode agents track main read-only, and
-        # auto-pushing to main would clobber protected branches. Operators
-        # can toggle per-agent via PUT /api/agents/{name}/git/auto-sync.
-        # Exception (#93): fork-to-own agents own their repo — auto-pushing
-        # captures to their own main is the point.
-        # ent#123: `and github_pat_for_agent` is a belt — tokenless is
-        # provably source-mode+non-fork today, but auto-push must never
-        # engage without credentials if that restriction is ever relaxed.
-        # #2069: this exact condition is the single owner
-        # `git_service._git_auto_sync_baked`, shared with the creation-time
-        # `.gitignore` merge spawn so the merge covers EXACTLY the population
-        # whose in-container auto-sync loop commits (ephemeral ghosts included).
-        if git_service._git_auto_sync_baked(
-            config, github_repo_for_agent, github_pat_for_agent, fork_upstream_repo
-        ):
-            env_vars['GIT_SYNC_AUTO'] = 'true'
-        # trinity-enterprise#703: the pull cycle's fallback env — the DB flag
-        # written below at creation is the one the loop reads live.
-        if not config.ephemeral:
-            env_vars['GIT_SYNC_PULL'] = 'true'
-
-        # Source mode (default): Track source branch directly for pull-only sync
-        # Legacy mode: Create a unique working branch for bidirectional sync
-        if config.source_mode:
-            env_vars['GIT_SOURCE_MODE'] = 'true'
-            env_vars['GIT_SOURCE_BRANCH'] = config.source_branch or 'main'
-            logger.info(
-                f"GitHub template env vars set for {config.name}: "
-                f"repo={github_repo_for_agent}, branch={config.source_branch or 'main'}, "
-                f"source_mode=true, sync=true"
-            )
-        else:
-            env_vars['GIT_WORKING_BRANCH'] = git_working_branch
-            logger.info(
-                f"GitHub template env vars set for {config.name}: "
-                f"repo={github_repo_for_agent}, working_branch={git_working_branch}, "
-                f"source_mode=false, sync=true"
-            )
+    repo = tr.github_repo_for_agent
+    if not repo:
+        return GitEnvInputs()
+    return GitEnvInputs(
+        repo=repo,
+        pat=tr.github_pat_for_agent or None,
+        broker=bool(tr.git_token_broker),
+        source_mode=bool(config.source_mode),
+        source_branch=config.source_branch or "main",
+        working_branch=tr.git_working_branch,
+        upstream=tr.fork_upstream_repo,
+        # #2069: the single owner of "does this agent auto-push".
+        auto_sync=bool(git_service._git_auto_sync_baked(
+            config, repo, tr.github_pat_for_agent, tr.fork_upstream_repo
+        )),
+        pull_sync=not config.ephemeral,
+    )
 
 
 def _build_env_vars(
@@ -2749,28 +2573,20 @@ def _build_env_vars(
     trinity_mcp_url: str,
     tr: _TemplateResolution,
 ) -> tuple[dict, Optional[str]]:
-    """Assemble the full container env in the monolith's exact sequence and
-    return `(env_vars, auto_assigned_subscription_id)`."""
-    env_vars = _build_base_env(config)
-    auto_assigned_subscription_id = _apply_subscription_env(config, env_vars)
-    _apply_gemini_and_otel_env(config, env_vars)
-    _apply_mcp_and_auth_env(config, env_vars, agent_mcp_key, trinity_mcp_url)
-    _apply_github_env(
-        config,
-        env_vars,
-        tr.github_repo_for_agent,
-        tr.github_pat_for_agent,
-        tr.fork_upstream_repo,
-        tr.git_working_branch,
-        token_broker=tr.git_token_broker,
-    )
+    """The create site of the one env builder (#3633). Returns
+    `(env_vars, auto_assigned_subscription_id)`."""
+    from services.agent_service.container_env import build_agent_env, context_for_create
 
-    # #946 / #1081 Phase 2: opt an allowlisted pilot agent into the pull worker
-    # pool. Returns {} (a no-op) for every non-pilot agent, so the default push
-    # behavior is unchanged. See services/agent_service/pull_mode.py.
-    from services.agent_service.pull_mode import apply_pull_mode_env
-    apply_pull_mode_env(config.name, env_vars)
-    return env_vars, auto_assigned_subscription_id
+    sub_id, sub_token = _auto_assign_subscription(config)
+    ctx = context_for_create(
+        config,
+        mcp_key=agent_mcp_key.api_key if agent_mcp_key else None,
+        mcp_url=trinity_mcp_url,
+        subscription_id=sub_id,
+        subscription_token=sub_token,
+        git=_create_git_inputs(config, tr),
+    )
+    return build_agent_env(ctx), sub_id
 
 
 async def _workspace_volume_mount(config: AgentConfig, volumes: dict) -> None:
@@ -3778,7 +3594,7 @@ async def _materialize_agent_files(
     # auto-sync heartbeat by default. Source-mode agents stay opt-in
     # (auto-pushing to main would clobber protected branches) —
     # except fork-to-own agents (#93), which own their repo.
-    # ent#123: tokenless agents never auto-push (belt — see _apply_github_env).
+    # ent#123: tokenless agents never auto-push (belt — see container_env._git).
     # #3010: the DB flag is now the ONLY gate the agent's loop obeys, so it is
     # written from the SAME predicate that bakes GIT_SYNC_AUTO — ghosts
     # included, since the baked env has always auto-pushed them (the old
@@ -3814,6 +3630,15 @@ async def _materialize_agent_files(
             db.set_git_pull_sync_enabled(config.name, True)
         except Exception as e:
             logger.error(f"Failed to enable the pull cycle for {config.name}: {e}")
+
+    # #3633: the template a fork-to-own agent was copied from (ent#93). Baked
+    # into GIT_UPSTREAM_REPO above; persisted so a container rebuilt from
+    # nothing gets its `upstream` remote back.
+    if github_repo_for_agent and fork_upstream_repo:
+        try:
+            db.set_git_upstream_repo(config.name, fork_upstream_repo)
+        except Exception as e:
+            logger.warning(f"Failed to record the upstream repo for {config.name}: {e}")
 
     # #2069: the fleet-wide `.gitignore` merge never ran at creation, so the
     # 15-min in-container auto-sync loop (on from birth for the GIT_SYNC_AUTO

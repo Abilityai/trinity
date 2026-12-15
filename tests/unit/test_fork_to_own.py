@@ -450,7 +450,7 @@ def _load_crud(docker_available=True):
         return_value=("iid-1", "main"))
     git_service.materialize_persistent_state = AsyncMock()
     git_service.materialize_data_paths = AsyncMock()
-    # #2069: `_apply_github_env` / `_materialize_agent_files` now gate on the real
+    # #2069: `_create_git_inputs` / `_materialize_agent_files` now gate on the real
     # `_git_auto_sync_baked` predicate; a bare MagicMock is TRUTHY and would set
     # GIT_SYNC_AUTO for every case. Faithful copy (real matrix guard-tested in
     # test_2069_gitignore_at_creation::TestBakePredicate).
@@ -719,6 +719,10 @@ async def test_fork_deep_slice_env_and_pat_persist(crud_env, monkeypatch):
     # Fork-to-own source-mode agents get the auto-sync heartbeat flag
     ctx["db"].set_git_auto_sync_enabled.assert_called_once_with("f2o-deep", True)
 
+    # #3633: the template is persisted, so a rebuild from nothing restores
+    # GIT_UPSTREAM_REPO (the container env above is not the only copy).
+    ctx["db"].set_git_upstream_repo.assert_called_once_with("f2o-deep", "Abilityai/cornelius")
+
 
 @pytest.mark.asyncio
 async def test_fork_pat_persist_failure_rolls_back(crud_env, monkeypatch):
@@ -760,6 +764,7 @@ async def test_non_fork_github_creation_unchanged(crud_env, monkeypatch):
     env = ctx["docker_utils"].containers_run.call_args.kwargs["environment"]
     assert env["GITHUB_PAT"] == "platform-pat"
     assert "GIT_UPSTREAM_REPO" not in env
+    ctx["db"].set_git_upstream_repo.assert_not_called()
     # a pull-only deployment → no auto-sync for non-fork agents
     assert "GIT_SYNC_AUTO" not in env
     ctx["db"].set_agent_github_pat.assert_not_called()

@@ -166,16 +166,23 @@ def _otel_blocks():
         for node in ast.walk(ast.parse(src)):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 body = ast.get_source_segment(src, node) or ""
-                if re.search(r"\[['\"]OTEL_EXPORTER_OTLP_PROTOCOL['\"]\]\s*=", body):
+                # #3633: the builder writes the key as a dict literal.
+                if re.search(r"(\[['\"]OTEL_EXPORTER_OTLP_PROTOCOL['\"]\]\s*=|['\"]OTEL_EXPORTER_OTLP_PROTOCOL['\"]\s*:)", body):
                     yield path.relative_to(_ROOT), node.name, body
 
 
 def test_every_otel_injection_also_disables_the_sdk_auto_configuration():
-    found = list(_otel_blocks())
-    assert len(found) >= 3, found  # create, recovery, system agent
-    for path, fn, body in found:
-        assert re.search(r"\[['\"]OTEL_SDK_DISABLED['\"]\]\s*=\s*['\"]true['\"]", body), (
+    # #3633: the env is built once in container_env (`_otel`); the create,
+    # recovery and system-agent sites all reach it through build_agent_env.
+    found = [f for f in _otel_blocks() if f[0].name == "container_env.py"]
+    assert found, "container_env.py no longer injects the OTEL env"
+    for path, fn, body in _otel_blocks():
+        assert re.search(r"(\[['\"]OTEL_SDK_DISABLED['\"]\]\s*=|['\"]OTEL_SDK_DISABLED['\"]\s*:)\s*['\"]true['\"]", body), (
             f"{path}::{fn} injects the OTEL env without OTEL_SDK_DISABLED=true (#3106)")
+    svc = _ROOT / "src" / "backend" / "services"
+    for site in (svc / "agent_service" / "crud.py", svc / "agent_service" / "lifecycle.py",
+                 svc / "system_agent_service.py"):
+        assert "build_agent_env(" in site.read_text(), f"{site.name} bypasses the env builder"
 
 
 # ------------------------------------------------- (c) on the recreate path

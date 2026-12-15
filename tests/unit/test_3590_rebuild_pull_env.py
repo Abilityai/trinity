@@ -53,8 +53,9 @@ PILOT = "b9-pull"
 def _drive_rebuild(monkeypatch, agent_name: str, *, mint_key: bool = True) -> dict:
     """Run the real `recreate_missing_container` with Docker, the DB and the
     sibling env helpers patched out; return the env handed to the shared
-    provision tail. `_apply_persisted_auth_env` is stubbed on purpose: the pull
-    call must sit in the rebuild function itself, next to it, not inside it."""
+    provision tail. #3633: the env is built in container_env, which binds its
+    own db; the persisted auth reads there resolve to "no subscription, no
+    platform key"."""
     import services.agent_service.lifecycle as mod
 
     captured: dict = {}
@@ -65,7 +66,6 @@ def _drive_rebuild(monkeypatch, agent_name: str, *, mint_key: bool = True) -> di
 
     monkeypatch.setattr(mod, "_provision_folders_and_run_agent_container", _provision)
     monkeypatch.setattr(mod, "_read_template_yaml_from_volume", AsyncMock(return_value={}))
-    monkeypatch.setattr(mod, "_apply_persisted_auth_env", Mock())
     monkeypatch.setattr(mod, "validate_base_image", Mock())
     monkeypatch.setattr(mod, "get_next_available_port", Mock(return_value=2245))
     monkeypatch.setattr(mod, "get_agent_full_capabilities", Mock(return_value=False))
@@ -78,7 +78,12 @@ def _drive_rebuild(monkeypatch, agent_name: str, *, mint_key: bool = True) -> di
     fake_db.deactivate_agent_mcp_keys.return_value = 0
     fake_db.create_agent_mcp_api_key.return_value = Mock(api_key="trinity_mcp_x") if mint_key else None
     fake_db.get_volume_base_name.side_effect = lambda n: n
+    fake_db.get_agent_subscription_id.return_value = None
+    fake_db.get_use_platform_api_key.return_value = False
+    fake_db.get_guardrails_config.return_value = None
     monkeypatch.setattr(mod, "db", fake_db)
+    import services.agent_service.container_env as cenv
+    monkeypatch.setattr(cenv, "db", fake_db)
 
     asyncio.run(mod.recreate_missing_container(agent_name))
     assert "env_vars" in captured, "the rebuild never reached the provision tail"
@@ -356,7 +361,11 @@ def test_start_leaves_a_matching_pilot_alone(monkeypatch):
 # ---------------------------------------------------------------------------
 # Writer-set guard — source-text pin on top of the behavioural proofs above.
 # Its live consumer is CI: a fourth env-assembling site must opt in.
+# #3633: the env is built once in container_env; each site calls
+# build_agent_env and the `_pull` contributor there calls apply_pull_mode_env.
 # ---------------------------------------------------------------------------
+
+_CONTAINER_ENV = _BACKEND / "services" / "agent_service" / "container_env.py"
 
 _WRITERS = {
     _CRUD: {"_build_env_vars"},
@@ -377,18 +386,28 @@ def _calls_in(fn: ast.AST) -> set[str]:
     return names
 
 
+def _seen(path: Path) -> dict[str, set[str]]:
+    seen: dict[str, set[str]] = {}
+    for fn in ast.walk(ast.parse(path.read_text())):
+        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            seen[fn.name] = _calls_in(fn)
+    return seen
+
+
 def test_every_env_assembler_applies_pull_env_through_the_one_helper():
-    for path, expected in _WRITERS.items():
-        tree = ast.parse(path.read_text())
-        seen: dict[str, set[str]] = {}
-        for fn in ast.walk(tree):
-            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                seen[fn.name] = _calls_in(fn)
-        for name in expected:
+    builder = _seen(_CONTAINER_ENV)
+    assert "apply_pull_mode_env" in builder["_pull"], (
+        "container_env._pull no longer calls apply_pull_mode_env — no site bakes the pull env (#3590)"
+    )
+    from services.agent_service.container_env import _CONTRIBUTORS
+    assert any(c.name == "pull" for c in _CONTRIBUTORS)
+    for path in (*_WRITERS, _CONTAINER_ENV):
+        seen = _seen(path)
+        for name in _WRITERS.get(path, ()):
             assert name in seen, f"{name} not found in {path.name}"
-            assert "apply_pull_mode_env" in seen[name], (
+            assert "build_agent_env" in seen[name], (
                 f"{path.name}::{name} assembles a container env but does not call "
-                "apply_pull_mode_env — a pilot rebuilt here runs no pull worker (#3590)"
+                "build_agent_env — a pilot rebuilt here runs no pull worker (#3590)"
             )
         # The idiom has ONE owner: nobody in these modules reaches past it.
         for name, calls in seen.items():
@@ -414,7 +433,7 @@ _TAIL = "_provision_folders_and_run_agent_container"
 _KNOWN_RUNNERS = {
     "agent_service/crud.py::_create_agent_container": "env from _build_env_vars (pinned in _WRITERS)",
     f"agent_service/lifecycle.py::{_TAIL}": "env from its callers (each must apply the helper, below)",
-    "system_agent_service.py::_create_system_agent": "applies the helper itself (pinned in _WRITERS, #3814)",
+    "system_agent_service.py::_create_system_agent": "env from build_agent_env (pinned in _WRITERS, #3814)",
 }
 
 
@@ -461,8 +480,9 @@ def test_every_caller_of_the_provision_tail_applies_pull_env():
             if _TAIL in calls:
                 callers[f"{rel}::{fn.name}"] = calls
     assert len(callers) >= 2, f"the provision-tail scan found {sorted(callers)} — the scan is broken"
-    missing = sorted(name for name, calls in callers.items() if "apply_pull_mode_env" not in calls)
+    # #3633: build_agent_env applies the pull env (container_env._pull).
+    missing = sorted(name for name, calls in callers.items() if "build_agent_env" not in calls)
     assert not missing, (
-        f"{missing} hand an env to the provision tail without calling apply_pull_mode_env — "
+        f"{missing} hand an env to the provision tail without calling build_agent_env — "
         "a pilot built there runs no pull worker (#3590)"
     )

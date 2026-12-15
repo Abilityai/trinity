@@ -184,7 +184,10 @@ def created_spec(monkeypatch):
     monkeypatch.setattr(sas, "db", fake_db)
     monkeypatch.setattr(sas, "containers_run", _fake_containers_run)
     monkeypatch.setattr(sas, "get_next_available_port", lambda: 2222)
-    monkeypatch.setattr(sas, "get_anthropic_api_key", lambda: "sk-ant-test")
+    # #3633: the env is built in container_env, which binds its own db and key.
+    import services.agent_service.container_env as cenv
+    monkeypatch.setattr(cenv, "db", fake_db)
+    monkeypatch.setattr(cenv, "get_anthropic_api_key", lambda: "sk-ant-test")
     monkeypatch.setattr(sas, "clear_agent_breakers", lambda name: None)
     monkeypatch.setattr(
         sas.SystemAgentService, "_set_system_scope", lambda self, key_id: None
@@ -412,9 +415,14 @@ def _create_system_agent_source() -> str:
 
 
 def test_ast_creation_assigns_the_two_converged_keys():
+    # #3633: the env is built once in container_env; creation hands the system
+    # context to the builder, whose `_agent_token` contributor derives the token
+    # from the context's name on every site.
     src = _create_system_agent_source()
-    assert "'TRINITY_AGENT_AUTH_TOKEN'" in src or '"TRINITY_AGENT_AUTH_TOKEN"' in src
-    assert "derive_agent_token(SYSTEM_AGENT_NAME)" in src
+    assert "build_agent_env(context_for_system(" in src
+    assert "SYSTEM_AGENT_NAME" in src
+    builder = (_BACKEND / "services" / "agent_service" / "container_env.py").read_text()
+    assert '"TRINITY_AGENT_AUTH_TOKEN": derive_agent_token(ctx.agent_name)' in builder
     assert "'trinity.full-capabilities'" in src or '"trinity.full-capabilities"' in src
 
 

@@ -86,8 +86,8 @@ is legal for any `source_mode`).
 ## Why copy agents are safe across the lifecycle (verified seams)
 
 - **Recreate/rebuild**: no `agent_git_config` row ⇒
-  `lifecycle._apply_git_env_from_db`'s no-row branch pops the whole
-  `_GIT_ENV_KEYS` block on BOTH recreate paths — sync can never be re-armed.
+  `container_env._git` clears the whole `_GIT_KEYS` block (no repo from
+  `git_inputs_from_db`) on BOTH recreate paths — sync can never be re-armed.
   The workspace volume + `.trinity-initialized` carry the files.
 - **PAT drift**: no env PAT + no per-agent PAT row ⇒
   `check_github_pat_env_matches` is stably True (no recreate churn); the

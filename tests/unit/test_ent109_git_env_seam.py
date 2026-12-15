@@ -5,9 +5,10 @@ before this change, re-derived only `GITHUB_PAT` — replaying whatever
 `GITHUB_REPO` / `GIT_SYNC_*` each container happened to carry. Its single
 production caller is `start_agent_internal`, which fires on nine config-drift
 predicates **and on base-image drift at cold start**, so a base-image rebuild
-arms that replay for the entire fleet. `_apply_git_env_from_db` is now the sole
-writer, shared with `_apply_persisted_auth_env` (`recreate_missing_container`,
-the rebuild-from-nothing path).
+arms that replay for the entire fleet. The git block is now written once, by
+the `_git` contributor of `container_env.build_agent_env`, with its inputs from
+`container_env.git_inputs_from_db` — reached from both recreate paths through
+`context_for_drift` / `context_for_rebuild` (#3633).
 
 The five load-bearing behaviours, each with a named test:
 
@@ -45,7 +46,7 @@ Harness: purge-and-mock shape copied from
 cross-file (see that module's D6 note on sys.modules leaks).
 
 Issue: abilityai/trinity-enterprise#109 (Epic ent#122)
-Target: src/backend/services/agent_service/lifecycle.py
+Target: src/backend/services/agent_service/container_env.py (#3633)
 """
 from __future__ import annotations
 
@@ -73,47 +74,79 @@ _BACKEND = str(_PROJECT_ROOT / "src" / "backend")
 if _BACKEND not in sys.path:
     sys.path.insert(0, _BACKEND)
 
-_LIFECYCLE_SRC = (
-    _PROJECT_ROOT / "src" / "backend" / "services" / "agent_service" / "lifecycle.py"
+_AGENT_SERVICE = _PROJECT_ROOT / "src" / "backend" / "services" / "agent_service"
+_CONTAINER_ENV_SRC = _AGENT_SERVICE / "container_env.py"
+_SITE_SRCS = (
+    _AGENT_SERVICE / "lifecycle.py",
+    _AGENT_SERVICE / "crud.py",
+    _PROJECT_ROOT / "src" / "backend" / "services" / "system_agent_service.py",
 )
 
-_GATE_FN = "_apply_git_env_from_db"
+_GATE_FN = "git_inputs_from_db"
 
 
-def _gate_call_sites() -> dict:
-    """Every call to `_apply_git_env_from_db` in lifecycle.py, as
-    `{enclosing function name: pat_gate literal}`.
-
-    Walks the AST rather than grepping: the module names the helper in two
-    comments, and a mention is not a call site. Fails LOUD on anything a
-    static gate check cannot reason about — a non-literal `pat_gate`, a missing
-    one, or a duplicate call inside one function — because each of those makes
-    the guard silently vacuous, which is worse than the leak it guards.
-    """
-    tree = ast.parse(_LIFECYCLE_SRC.read_text())
+def _calls_by_function(src: Path, callee: str) -> dict:
+    """`{enclosing function name: [Call]}` for every call to `callee` (bare or
+    attribute) in `src`. AST, not a grep: a mention in a comment is not a call."""
     found: dict = {}
-    for fn in ast.walk(tree):
+    for fn in ast.walk(ast.parse(src.read_text())):
         if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         for node in ast.walk(fn):
-            if not (isinstance(node, ast.Call)
-                    and isinstance(node.func, ast.Name)
-                    and node.func.id == _GATE_FN):
-                continue
-            gate = next(
-                (kw.value for kw in node.keywords if kw.arg == "pat_gate"), None
-            )
-            assert isinstance(gate, ast.Constant) and isinstance(gate.value, str), (
-                f"{fn.name} passes pat_gate as a non-literal (or omits it). The "
-                "gate is a REQUIRED per-call-site parameter precisely so it is "
-                "statically reviewable; a computed value defeats this guard."
-            )
-            assert fn.name not in found, (
-                f"{fn.name} calls {_GATE_FN} more than once; the gate mapping "
-                "is ambiguous and this guard would only see one of them."
-            )
-            found[fn.name] = gate.value
+            if isinstance(node, ast.Call) and (
+                (isinstance(node.func, ast.Name) and node.func.id == callee)
+                or (isinstance(node.func, ast.Attribute) and node.func.attr == callee)
+            ):
+                found.setdefault(fn.name, []).append(node)
     return found
+
+
+def _gate_call_sites() -> dict:
+    """Every call to `git_inputs_from_db` in container_env.py, as
+    `{enclosing function name: pat_gate literal}` (#3633: the env is built once
+    there; the recreate sites reach it through the adapters).
+
+    Fails LOUD on anything a static gate check cannot reason about — a
+    non-literal `pat_gate`, a missing one, or a duplicate call inside one
+    function — because each of those makes the guard silently vacuous, which
+    is worse than the leak it guards.
+    """
+    found: dict = {}
+    for name, calls in _calls_by_function(_CONTAINER_ENV_SRC, _GATE_FN).items():
+        assert len(calls) == 1, (
+            f"{name} calls {_GATE_FN} more than once; the gate mapping "
+            "is ambiguous and this guard would only see one of them."
+        )
+        gate = next((kw.value for kw in calls[0].keywords if kw.arg == "pat_gate"), None)
+        assert isinstance(gate, ast.Constant) and isinstance(gate.value, str), (
+            f"{name} passes pat_gate as a non-literal (or omits it). The "
+            "gate is a REQUIRED per-call-site parameter precisely so it is "
+            "statically reviewable; a computed value defeats this guard."
+        )
+        found[name] = gate.value
+    return found
+
+
+def _apply(ce, agent_name: str, env: dict, *, pat_gate: str, coverage=False) -> None:
+    """Drive the one builder (#3633) and project its result onto the git keys:
+    `env` is the carried-forward dict, the builder runs with it as `prior_env`,
+    and afterwards every `_GIT_KEYS` entry holds the builder's verdict while
+    every other key is left as it was, so each property below is checked
+    against the builder."""
+    git = ce.git_inputs_from_db(agent_name, env, pat_gate=pat_gate, coverage=coverage)
+    ctx = ce.AgentEnvContext(
+        agent_name=agent_name,
+        site="drift" if pat_gate == "per_agent_only" else "rebuild",
+        prior_env=dict(env),
+        use_platform_key=False,
+        git=git,
+    )
+    out = ce.build_agent_env(ctx)
+    for key in ce._GIT_KEYS:
+        if key in out:
+            env[key] = out[key]
+        else:
+            env.pop(key, None)
 
 
 def _purge_real_services(monkeypatch, mocks):
@@ -176,8 +209,12 @@ def _load_lifecycle(monkeypatch):
     patcher = patch.dict("sys.modules", mocks)
     patcher.start()
     _purge_real_services(monkeypatch, mocks)
-    import services.agent_service.lifecycle as lc
-    return lc, patcher, database_mod.db, routers_git
+    import services.agent_service.lifecycle  # noqa: F401 — must still import
+    import services.agent_service.container_env as ce
+    # `capabilities` is a sibling mock above; the builder's base contributor
+    # needs a real string for its TMPDIR default.
+    monkeypatch.setattr(ce, "AGENT_DEFAULT_TMPDIR", "/home/developer/.tmp")
+    return ce, patcher, database_mod.db, routers_git
 
 
 @pytest.fixture()
@@ -185,9 +222,9 @@ def lc_env(monkeypatch):
     # TRINITY_GIT_BASE_URL is read from the live backend env; pin it off so a
     # dev shell exporting the gitea override cannot flip these assertions.
     monkeypatch.delenv("TRINITY_GIT_BASE_URL", raising=False)
-    lc, patcher, db, routers_git = _load_lifecycle(monkeypatch)
+    ce, patcher, db, routers_git = _load_lifecycle(monkeypatch)
     try:
-        yield lc, db, routers_git
+        yield ce, db, routers_git
     finally:
         patcher.stop()
 
@@ -222,24 +259,22 @@ class TestPatGate:
     GLOBAL platform PAT must not come back with GITHUB_PAT baked."""
 
     def test_tokenless_agent_never_gets_global_platform_pat(self, lc_env):
-        lc, db, rg = lc_env
+        ce, db, rg = lc_env
         db.get_git_config.return_value = _row()
         db.get_agent_github_pat.return_value = None       # no per-agent PAT
         rg.get_github_pat_for_agent.return_value = "ghp_GLOBAL_PLATFORM"
 
         env = _carried()                                  # tokenless container
-        lc._apply_git_env_from_db("cornelius", env, pat_gate="per_agent_only")
+        _apply(ce, "cornelius", env, pat_gate="per_agent_only")
 
         assert "GITHUB_PAT" not in env, (
             "ent#162: the global platform PAT was injected into a tokenless "
             "container — configure_push_remote will clear the push blackhole "
             "and the agent can push a private KB to the shared upstream"
         )
-        # NB the #1574 GH_TOKEN/GITHUB_TOKEN mirror lives in the CALLER
-        # (`recreate_container_with_updated_config`), which pops both whenever
-        # no GITHUB_PAT resolved. These two lines therefore only pin that the
-        # helper never grows its own mirror — the caller's gating is what
-        # actually keeps the ent#162 leak's second surface closed.
+        # #1574/#3633: the GH_TOKEN/GITHUB_TOKEN mirror is owned by the same
+        # `_git` contributor and tracks the final GITHUB_PAT, so the ent#162
+        # leak's second surface stays closed too.
         assert "GH_TOKEN" not in env
         assert "GITHUB_TOKEN" not in env
         # ent#123 preserved: the gate is the REPO, so the clone still happens.
@@ -251,45 +286,45 @@ class TestPatGate:
         """Contrast case — proves the assertion above is the GATE doing work,
         not a dead resolver. `recreate_missing_container` rebuilds from nothing
         and has always used the 2-tier resolution."""
-        lc, db, rg = lc_env
+        ce, db, rg = lc_env
         db.get_git_config.return_value = _row()
         db.get_agent_github_pat.return_value = None
         rg.get_github_pat_for_agent.return_value = "ghp_GLOBAL_PLATFORM"
 
         env = {}
-        lc._apply_git_env_from_db("cornelius", env, pat_gate="effective")
+        _apply(ce, "cornelius", env, pat_gate="effective")
 
         assert env["GITHUB_PAT"] == "ghp_GLOBAL_PLATFORM"
 
     def test_per_agent_pat_row_opens_the_gate(self, lc_env):
-        lc, db, rg = lc_env
+        ce, db, rg = lc_env
         db.get_git_config.return_value = _row()
         db.get_agent_github_pat.return_value = "ghp_PER_AGENT"
         rg.get_github_pat_for_agent.return_value = "ghp_PER_AGENT"
 
         env = {}
-        lc._apply_git_env_from_db("a1", env, pat_gate="per_agent_only")
+        _apply(ce, "a1", env, pat_gate="per_agent_only")
 
         assert env["GITHUB_PAT"] == "ghp_PER_AGENT"
 
     def test_already_tokened_container_is_refreshed(self, lc_env):
         """The other arm of #211: a container that ALREADY carries a token has
         opted in, so the effective PAT keeps it current across rotations."""
-        lc, db, rg = lc_env
+        ce, db, rg = lc_env
         db.get_git_config.return_value = _row()
         db.get_agent_github_pat.return_value = None
         rg.get_github_pat_for_agent.return_value = "ghp_ROTATED"
 
         env = {"GITHUB_PAT": "ghp_STALE"}
-        lc._apply_git_env_from_db("a1", env, pat_gate="per_agent_only")
+        _apply(ce, "a1", env, pat_gate="per_agent_only")
 
         assert env["GITHUB_PAT"] == "ghp_ROTATED"
 
     def test_unknown_gate_is_rejected(self, lc_env):
-        lc, db, _rg = lc_env
+        ce, db, _rg = lc_env
         db.get_git_config.return_value = _row()
         with pytest.raises(ValueError):
-            lc._apply_git_env_from_db("a1", {}, pat_gate="whatever")
+            _apply(ce, "a1", {}, pat_gate="whatever")
 
     def test_call_sites_pass_the_gate_they_need(self):
         """Static guard: the writers must keep their own gates, and there must
@@ -297,10 +332,11 @@ class TestPatGate:
         `effective` is the exact ent#162 credential leak, and no behavioural
         test of the helper alone would catch it.
 
-        AST, not a source grep: `lifecycle.py` mentions the helper by name in
-        two comments, so a substring count would read 5 writers where there are
-        2 (the `#1871` guard's own first blind spot), and a `black` reflow that
-        split a call across lines would break a single-line literal assertion.
+        #3633: the git env is built once in container_env, so the gate is
+        pinned on the adapters (`context_for_drift` -> per_agent_only,
+        `context_for_rebuild` -> effective) and each recreate site is pinned to
+        the adapter it must use. AST, not a source grep: a comment naming the
+        helper is not a call site.
         """
         calls = _gate_call_sites()
 
@@ -310,14 +346,28 @@ class TestPatGate:
         # container — re-opens exactly that hole, and pinning only the two
         # known sites would stay green through it.
         assert calls == {
-            "recreate_container_with_updated_config": "per_agent_only",
-            "_apply_persisted_auth_env": "effective",
+            "context_for_drift": "per_agent_only",
+            "context_for_rebuild": "effective",
         }, (
             "the git-env writer set changed. A config-drift-shaped path must "
             "pass 'per_agent_only' (#211 / ent#162: 'effective' resolves the "
             "GLOBAL platform PAT and bakes it into tokenless containers); only "
             f"a rebuild-from-nothing may pass 'effective'. Found: {calls}"
         )
+
+        # ...and the recreate sites reach the gate only through those adapters.
+        lifecycle_src = _SITE_SRCS[0]
+        assert set(_calls_by_function(lifecycle_src, "context_for_drift")) == {
+            "recreate_container_with_updated_config"
+        }
+        assert set(_calls_by_function(lifecycle_src, "context_for_rebuild")) == {
+            "recreate_missing_container"
+        }
+        for src in _SITE_SRCS:
+            assert not _calls_by_function(src, _GATE_FN), (
+                f"{src.name} calls {_GATE_FN} directly; the gate belongs to "
+                "the container_env adapters"
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -328,13 +378,13 @@ class TestGitSyncAuto:
         """#3010: the case the old `DB OR baked env` could never honour.
         Creation baked GIT_SYNC_AUTO=true; the owner's PUT cleared the DB flag;
         the recreate must carry the OFF forward, not re-arm it from the env."""
-        lc, db, _rg = lc_env
+        ce, db, _rg = lc_env
         db.get_git_config.return_value = _row(
             source_mode=False, auto_sync_enabled=False
         )
 
         env = _carried(GIT_SYNC_AUTO="true")
-        lc._apply_git_env_from_db("a1", env, pat_gate="per_agent_only")
+        _apply(ce, "a1", env, pat_gate="per_agent_only")
 
         assert "GIT_SYNC_AUTO" not in env, (
             "the baked env re-armed auto-sync over the owner's OFF"
@@ -344,24 +394,24 @@ class TestGitSyncAuto:
         """Derive-only: the recreate trigger is AuthorizedAgentByName, the
         toggle is OwnedAgentByName — a write here would let a shared non-owner
         flip an owner-only flag."""
-        lc, db, _rg = lc_env
+        ce, db, _rg = lc_env
         db.get_git_config.return_value = _row(
             source_mode=False, auto_sync_enabled=False
         )
 
         env = _carried(GIT_SYNC_AUTO="true")
-        lc._apply_git_env_from_db("a1", env, pat_gate="per_agent_only")
+        _apply(ce, "a1", env, pat_gate="per_agent_only")
 
         db.set_git_auto_sync_enabled.assert_not_called()
 
     def test_db_flag_alone_enables_auto_push(self, lc_env):
-        lc, db, _rg = lc_env
+        ce, db, _rg = lc_env
         db.get_git_config.return_value = _row(
             source_mode=False, auto_sync_enabled=True
         )
 
         env = _carried()
-        lc._apply_git_env_from_db("a1", env, pat_gate="per_agent_only")
+        _apply(ce, "a1", env, pat_gate="per_agent_only")
 
         assert env["GIT_SYNC_AUTO"] == "true"
         db.set_git_auto_sync_enabled.assert_not_called()
@@ -370,21 +420,21 @@ class TestGitSyncAuto:
     def test_the_pull_env_follows_the_db_flag_alone(self, lc_env, flag, expected):
         """trinity-enterprise#703: GIT_SYNC_PULL is derived like GIT_SYNC_AUTO —
         the DB flag alone, never written back."""
-        lc, db, _rg = lc_env
+        ce, db, _rg = lc_env
         db.get_git_config.return_value = _row(source_mode=True, pull_sync_enabled=flag)
 
         env = _carried(GIT_SYNC_PULL="true")
-        lc._apply_git_env_from_db("a1", env, pat_gate="per_agent_only")
+        _apply(ce, "a1", env, pat_gate="per_agent_only")
 
         assert env.get("GIT_SYNC_PULL") == expected
         db.set_git_pull_sync_enabled.assert_not_called()
 
     def test_neither_source_clears_a_stale_flag(self, lc_env):
-        lc, db, _rg = lc_env
+        ce, db, _rg = lc_env
         db.get_git_config.return_value = _row(auto_sync_enabled=False)
 
         env = _carried(GIT_SYNC_AUTO="false")
-        lc._apply_git_env_from_db("a1", env, pat_gate="per_agent_only")
+        _apply(ce, "a1", env, pat_gate="per_agent_only")
 
         assert "GIT_SYNC_AUTO" not in env
         db.set_git_auto_sync_enabled.assert_not_called()
@@ -415,13 +465,13 @@ class TestIntroduceGuard:
         return _row(source_mode=False, github_repo="acme/agent-repo")
 
     def test_never_introduces_the_block_for_an_unbaked_container(self, lc_env):
-        lc, db, rg = lc_env
+        ce, db, rg = lc_env
         db.get_git_config.return_value = self._init_sync_row()
         db.get_agent_github_pat.return_value = None          # global tier used
         rg.get_github_pat_for_agent.return_value = "ghp_GLOBAL_PLATFORM"
 
         env = {"AGENT_NAME": "kb"}                           # no git env baked
-        lc._apply_git_env_from_db("kb", env, pat_gate="per_agent_only")
+        _apply(ce, "kb", env, pat_gate="per_agent_only")
 
         assert "GIT_SYNC_ENABLED" not in env, (
             "startup.sh would rewrite origin to the credential-less URL and "
@@ -434,24 +484,24 @@ class TestIntroduceGuard:
     def test_a_carried_repo_is_still_corrected(self, lc_env):
         """The guard must not blunt the fix: a container that ALREADY carries
         the block gets it re-derived from the DB, stale value and all."""
-        lc, db, _rg = lc_env
+        ce, db, _rg = lc_env
         db.get_git_config.return_value = _row(github_repo="owner/rebound")
 
         env = {"GITHUB_REPO": "owner/stale", "GIT_SYNC_ENABLED": "true"}
-        lc._apply_git_env_from_db("a1", env, pat_gate="per_agent_only")
+        _apply(ce, "a1", env, pat_gate="per_agent_only")
 
         assert env["GITHUB_REPO"] == "owner/rebound"
 
     def test_a_resolvable_pat_also_introduces_the_block(self, lc_env):
         """An agent whose PAT gate opens is writable by construction, so the
         blackhole hazard cannot apply — introduce and converge its env."""
-        lc, db, rg = lc_env
+        ce, db, rg = lc_env
         db.get_git_config.return_value = self._init_sync_row()
         db.get_agent_github_pat.return_value = "ghp_PER_AGENT"
         rg.get_github_pat_for_agent.return_value = "ghp_PER_AGENT"
 
         env = {}
-        lc._apply_git_env_from_db("kb", env, pat_gate="per_agent_only")
+        _apply(ce, "kb", env, pat_gate="per_agent_only")
 
         assert env["GIT_SYNC_ENABLED"] == "true"
         assert env["GITHUB_PAT"] == "ghp_PER_AGENT"
@@ -460,13 +510,13 @@ class TestIntroduceGuard:
         """`effective` MUST introduce the block: there is no old container to
         carry anything, and staying silent is the #843/#1439 silently-empty
         agent (green health, no clone)."""
-        lc, db, rg = lc_env
+        ce, db, rg = lc_env
         db.get_git_config.return_value = self._init_sync_row()
         db.get_agent_github_pat.return_value = None
         rg.get_github_pat_for_agent.return_value = "ghp_GLOBAL_PLATFORM"
 
         env = {}
-        lc._apply_git_env_from_db("kb", env, pat_gate="effective")
+        _apply(ce, "kb", env, pat_gate="effective")
 
         assert env["GITHUB_REPO"] == "acme/agent-repo"
         assert env["GIT_SYNC_ENABLED"] == "true"
@@ -475,11 +525,11 @@ class TestIntroduceGuard:
     def test_a_deleted_row_still_clears_an_unbaked_container(self, lc_env):
         """The guard sits AFTER the no-row clear sweep, so orphan cleanup is
         unaffected."""
-        lc, db, _rg = lc_env
+        ce, db, _rg = lc_env
         db.get_git_config.return_value = None
 
         env = {"GITHUB_PAT": "ghp_ORPHANED"}
-        lc._apply_git_env_from_db("a1", env, pat_gate="per_agent_only")
+        _apply(ce, "a1", env, pat_gate="per_agent_only")
 
         assert env == {}
 
@@ -493,7 +543,7 @@ class TestSetOrClear:
         `routers/git.py` orphan cleanup and `_rollback_failed_creation`. The
         recreate seeds env from the old container, so set-only would strand
         every one of these."""
-        lc, db, _rg = lc_env
+        ce, db, _rg = lc_env
         db.get_git_config.return_value = None
 
         env = {
@@ -506,14 +556,14 @@ class TestSetOrClear:
             "TRINITY_GIT_BASE_URL": "http://trinity-gitea-dev:3000",
             "UNRELATED": "keep-me",
         }
-        lc._apply_git_env_from_db("a1", env, pat_gate="per_agent_only")
+        _apply(ce, "a1", env, pat_gate="per_agent_only")
 
-        for key in lc._GIT_ENV_KEYS:
+        for key in ce._GIT_KEYS:
             assert key not in env, f"{key} survived a deleted git-config row"
         assert env == {"UNRELATED": "keep-me"}
 
     def test_source_mode_flip_clears_the_mode_branch_pair(self, lc_env):
-        lc, db, _rg = lc_env
+        ce, db, _rg = lc_env
         db.get_git_config.return_value = _row(
             source_mode=False, github_repo="o/new"
         )
@@ -523,7 +573,7 @@ class TestSetOrClear:
             "GIT_SOURCE_MODE": "true",
             "GIT_SOURCE_BRANCH": "release",
         }
-        lc._apply_git_env_from_db("a1", env, pat_gate="per_agent_only")
+        _apply(ce, "a1", env, pat_gate="per_agent_only")
 
         assert env["GITHUB_REPO"] == "o/new"
         assert "GIT_SOURCE_MODE" not in env
@@ -532,16 +582,16 @@ class TestSetOrClear:
     def test_git_base_url_refreshes_from_current_backend_env(
         self, lc_env, monkeypatch
     ):
-        lc, db, _rg = lc_env
+        ce, db, _rg = lc_env
         db.get_git_config.return_value = _row()
 
         monkeypatch.setenv("TRINITY_GIT_BASE_URL", "http://gitea:3000")
         env = _carried()
-        lc._apply_git_env_from_db("a1", env, pat_gate="per_agent_only")
+        _apply(ce, "a1", env, pat_gate="per_agent_only")
         assert env["TRINITY_GIT_BASE_URL"] == "http://gitea:3000"
 
         monkeypatch.delenv("TRINITY_GIT_BASE_URL")
-        lc._apply_git_env_from_db("a1", env, pat_gate="per_agent_only")
+        _apply(ce, "a1", env, pat_gate="per_agent_only")
         assert "TRINITY_GIT_BASE_URL" not in env
 
     def test_unbound_container_loses_its_orphaned_token(self, lc_env):
@@ -550,33 +600,51 @@ class TestSetOrClear:
         `agent_git_config`, so no row means no per-agent credential and no repo
         to push to. Previously that container had its token REFRESHED from the
         global platform PAT on every recreate."""
-        lc, db, rg = lc_env
+        ce, db, rg = lc_env
         db.get_git_config.return_value = None
         rg.get_github_pat_for_agent.return_value = "ghp_GLOBAL_PLATFORM"
 
         env = {"GITHUB_PAT": "ghp_ORPHANED"}
-        lc._apply_git_env_from_db("a1", env, pat_gate="per_agent_only")
+        _apply(ce, "a1", env, pat_gate="per_agent_only")
 
         assert "GITHUB_PAT" not in env
 
     def test_owned_key_set_is_complete(self, lc_env, monkeypatch):
-        """`_GIT_ENV_KEYS` drives the clear sweep; a var the helper writes but
-        forgets to list would never be cleared."""
-        lc, db, rg = lc_env
+        """`_GIT_KEYS` drives the clear sweep; a var the contributor writes but
+        forgets to list would never be cleared. #3633: the set also owns the
+        mutually exclusive pairs (GITHUB_PAT vs the broker flag, source mode vs
+        GIT_WORKING_BRANCH), so one pass writes all but one of each pair."""
+        ce, db, rg = lc_env
         # every owned var written: auto-sync and (trinity-enterprise#703) pull on
-        db.get_git_config.return_value = _row(auto_sync_enabled=True, pull_sync_enabled=True)
+        db.get_git_config.return_value = _row(
+            auto_sync_enabled=True, pull_sync_enabled=True, upstream_repo="acme/template"
+        )
         db.get_agent_github_pat.return_value = "ghp_PER_AGENT"
         rg.get_github_pat_for_agent.return_value = "ghp_PER_AGENT"
         monkeypatch.setenv("TRINITY_GIT_BASE_URL", "http://gitea:3000")
 
         env = {}
-        lc._apply_git_env_from_db("a1", env, pat_gate="per_agent_only")
+        _apply(ce, "a1", env, pat_gate="per_agent_only")
 
-        assert set(env) == set(lc._GIT_ENV_KEYS)
+        assert set(env) == set(ce._GIT_KEYS) - {"GIT_WORKING_BRANCH", "TRINITY_GIT_TOKEN_BROKER"}
+
+        # The other half of each pair is written by the other arm.
+        db.get_git_config.return_value = _row(source_mode=False, working_branch="trinity/a1/x")
+        other = {}
+        _apply(ce, "a1", other, pat_gate="effective", coverage=True)
+        db.get_agent_github_pat.return_value = None
+        _apply(ce, "a1", other, pat_gate="effective", coverage=True)
+        assert other["GIT_WORKING_BRANCH"] == "trinity/a1/x"
+        assert other["TRINITY_GIT_TOKEN_BROKER"] == "1"
+        env.update(other)
+        assert set(env) == set(ce._GIT_KEYS)
+        db.get_git_config.return_value = _row(
+            auto_sync_enabled=True, pull_sync_enabled=True, upstream_repo="acme/template"
+        )
         # ...and every one of them is popped again when the row goes away, so
         # the owned set and the clear sweep can never drift apart.
         db.get_git_config.return_value = None
-        lc._apply_git_env_from_db("a1", env, pat_gate="per_agent_only")
+        _apply(ce, "a1", env, pat_gate="per_agent_only")
         assert env == {}
 
 
@@ -589,30 +657,30 @@ class TestIdempotence:
         disagrees with the container. If pass 2 produced different env than
         pass 1, every cold start would recreate forever — the hazard
         lifecycle.py already documents for the guardrails/PAT matchers."""
-        lc, db, rg = lc_env
+        ce, db, rg = lc_env
         row = _row(source_mode=False, auto_sync_enabled=False)
         db.get_git_config.return_value = row
         db.get_agent_github_pat.return_value = "ghp_PER_AGENT"
         rg.get_github_pat_for_agent.return_value = "ghp_PER_AGENT"
 
         env = _carried(GIT_SYNC_AUTO="true", UNRELATED="keep-me")
-        lc._apply_git_env_from_db("a1", env, pat_gate="per_agent_only")
+        _apply(ce, "a1", env, pat_gate="per_agent_only")
         first = dict(env)
 
-        lc._apply_git_env_from_db("a1", env, pat_gate="per_agent_only")
+        _apply(ce, "a1", env, pat_gate="per_agent_only")
 
         assert env == first
         assert row["auto_sync_enabled"] is False   # the DB is never mutated
 
     def test_idempotent_for_the_tokenless_flagship(self, lc_env):
-        lc, db, rg = lc_env
+        ce, db, rg = lc_env
         db.get_git_config.return_value = _row()
         rg.get_github_pat_for_agent.return_value = "ghp_GLOBAL_PLATFORM"
 
         env = _carried()
-        lc._apply_git_env_from_db("cornelius", env, pat_gate="per_agent_only")
+        _apply(ce, "cornelius", env, pat_gate="per_agent_only")
         first = dict(env)
-        lc._apply_git_env_from_db("cornelius", env, pat_gate="per_agent_only")
+        _apply(ce, "cornelius", env, pat_gate="per_agent_only")
 
         assert env == first
         assert "GITHUB_PAT" not in env
@@ -628,68 +696,68 @@ _FLAG = "TRINITY_GIT_TOKEN_BROKER"
 class TestBrokerMode:
     @pytest.fixture
     def bound(self, lc_env):
-        lc, db, rg = lc_env
+        ce, db, rg = lc_env
         db.get_git_config.return_value = _row()
         db.get_agent_github_pat.return_value = None
         rg.get_github_pat_for_agent.return_value = "ghp_GLOBAL_PLATFORM"
-        return lc, db, rg
+        return ce, db, rg
 
     def test_default_coverage_never_enters_broker_mode(self, bound):
-        lc, _, _ = bound
+        ce, _, _ = bound
         env = _carried(GITHUB_PAT="ghp_GLOBAL_PLATFORM")
-        lc._apply_git_env_from_db("a1", env, pat_gate="per_agent_only")
+        _apply(ce, "a1", env, pat_gate="per_agent_only")
         assert _FLAG not in env and env["GITHUB_PAT"] == "ghp_GLOBAL_PLATFORM"
 
     def test_covered_repo_swaps_the_baked_pat_for_the_flag(self, bound):
-        lc, _, _ = bound
+        ce, _, _ = bound
         env = _carried(GITHUB_PAT="ghp_GLOBAL_PLATFORM")
-        lc._apply_git_env_from_db("a1", env, pat_gate="per_agent_only", coverage=True)
+        _apply(ce, "a1", env, pat_gate="per_agent_only", coverage=True)
         assert env[_FLAG] == "1" and "GITHUB_PAT" not in env
 
     def test_tokenless_container_stays_tokenless_on_a_covered_repo(self, bound):
-        lc, _, _ = bound
+        ce, _, _ = bound
         env = _carried()
-        lc._apply_git_env_from_db("a1", env, pat_gate="per_agent_only", coverage=True)
+        _apply(ce, "a1", env, pat_gate="per_agent_only", coverage=True)
         assert _FLAG not in env and "GITHUB_PAT" not in env
 
     def test_unknown_coverage_keeps_the_carried_mode(self, bound):
-        lc, _, _ = bound
+        ce, _, _ = bound
         broker = _carried(**{_FLAG: "1"})
-        lc._apply_git_env_from_db("a1", broker, pat_gate="per_agent_only", coverage=None)
+        _apply(ce, "a1", broker, pat_gate="per_agent_only", coverage=None)
         assert broker[_FLAG] == "1" and "GITHUB_PAT" not in broker
 
         pat = _carried(GITHUB_PAT="ghp_GLOBAL_PLATFORM")
-        lc._apply_git_env_from_db("a1", pat, pat_gate="per_agent_only", coverage=None)
+        _apply(ce, "a1", pat, pat_gate="per_agent_only", coverage=None)
         assert _FLAG not in pat and pat["GITHUB_PAT"] == "ghp_GLOBAL_PLATFORM"
 
     def test_uncovered_repo_gets_its_platform_pat_back(self, bound):
-        lc, _, _ = bound
+        ce, _, _ = bound
         env = _carried(**{_FLAG: "1"})
-        lc._apply_git_env_from_db("a1", env, pat_gate="per_agent_only", coverage=False)
+        _apply(ce, "a1", env, pat_gate="per_agent_only", coverage=False)
         assert _FLAG not in env and env["GITHUB_PAT"] == "ghp_GLOBAL_PLATFORM"
 
     def test_a_per_agent_pat_outranks_the_provider(self, bound):
-        lc, db, rg = bound
+        ce, db, rg = bound
         db.get_agent_github_pat.return_value = "ghp_PER_AGENT"
         rg.get_github_pat_for_agent.return_value = "ghp_PER_AGENT"
         env = _carried(**{_FLAG: "1"})
-        lc._apply_git_env_from_db("a1", env, pat_gate="per_agent_only", coverage=True)
+        _apply(ce, "a1", env, pat_gate="per_agent_only", coverage=True)
         assert _FLAG not in env and env["GITHUB_PAT"] == "ghp_PER_AGENT"
 
     def test_rebuild_from_nothing_uses_the_broker_only_where_a_pat_resolves(self, bound):
-        lc, _, rg = bound
+        ce, _, rg = bound
         env = {}
-        lc._apply_git_env_from_db("a1", env, pat_gate="effective", coverage=True)
+        _apply(ce, "a1", env, pat_gate="effective", coverage=True)
         assert env[_FLAG] == "1" and "GITHUB_PAT" not in env
 
         rg.get_github_pat_for_agent.return_value = None  # no platform PAT at all
         env = {}
-        lc._apply_git_env_from_db("a1", env, pat_gate="effective", coverage=True)
+        _apply(ce, "a1", env, pat_gate="effective", coverage=True)
         assert _FLAG not in env and "GITHUB_PAT" not in env
 
     def test_flag_is_cleared_with_the_binding(self, bound):
-        lc, db, _ = bound
+        ce, db, _ = bound
         db.get_git_config.return_value = None
         env = _carried(**{_FLAG: "1"})
-        lc._apply_git_env_from_db("a1", env, pat_gate="per_agent_only", coverage=True)
+        _apply(ce, "a1", env, pat_gate="per_agent_only", coverage=True)
         assert env == {}

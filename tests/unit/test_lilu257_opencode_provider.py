@@ -990,8 +990,8 @@ def test_get_model_degrades_to_empty_on_an_unbuildable_provider(monkeypatch):
 #   cleartext at the sink, written only through its dedicated route.
 # * The platform OpenRouter key and default Ollama base URL are injected into
 #   the container env of `runtime == opencode` agents ONLY, by ONE writer
-#   (`settings_service.apply_opencode_provider_env`) that create and both
-#   rebuild paths call.
+#   (the `opencode` contributor of `container_env.build_agent_env`, #3633)
+#   that create and both rebuild paths run.
 # * A Claude (or Gemini/Codex) agent's env is BYTE-IDENTICAL with the feature
 #   configured or not.
 # No network, no Docker: the conftest's throwaway SQLite only.
@@ -1032,6 +1032,16 @@ def _platform_clean(monkeypatch):
     purge()
     yield
     purge()
+
+
+def _apply_tier(monkeypatch, env: dict, runtime) -> None:
+    """Run ONLY the builder's `opencode` contributor over `env` as a recreate
+    would (the old container's env is the prior), and write the result back."""
+    ce = _live("services.agent_service.container_env")
+    monkeypatch.setattr(ce, "_CONTRIBUTORS", tuple(c for c in ce._CONTRIBUTORS if c.name == "opencode"))
+    out = ce.build_agent_env(ce.AgentEnvContext(agent_name="a1", site="drift", runtime=runtime, prior_env=dict(env)))
+    env.clear()
+    env.update(out)
 
 
 def _configure_platform_tier():
@@ -1079,36 +1089,36 @@ def test_env_is_the_fallback_tier(monkeypatch):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.usefixtures("_platform_clean")
-def test_opencode_agent_gets_the_platform_tier():
+def test_opencode_agent_gets_the_platform_tier(monkeypatch):
     _configure_platform_tier()
     env = {"AGENT_NAME": "a1", "AGENT_RUNTIME": "opencode"}
-    _live("services.settings_service").apply_opencode_provider_env(env, "opencode")
+    _apply_tier(monkeypatch, env, "opencode")
     assert env["OPENROUTER_API_KEY"] == "placeholder-openrouter-key"
     assert env["OPENCODE_DEFAULT_PROVIDER_BASE_URL"] == "http://ollama-host:11434"
 
 
 @pytest.mark.usefixtures("_platform_clean")
-def test_unset_settings_plant_no_empty_key():
+def test_unset_settings_plant_no_empty_key(monkeypatch):
     env = {"AGENT_RUNTIME": "opencode"}
-    _live("services.settings_service").apply_opencode_provider_env(env, "opencode")
+    _apply_tier(monkeypatch, env, "opencode")
     assert "OPENROUTER_API_KEY" not in env
     assert "OPENCODE_DEFAULT_PROVIDER_BASE_URL" not in env
 
 
 @pytest.mark.usefixtures("_platform_clean")
-def test_a_removed_setting_stops_applying_on_recreate():
+def test_a_removed_setting_stops_applying_on_recreate(monkeypatch):
     """Recreate replays the OLD container env; the tier is re-derived, so a
     deleted platform key does not survive in a rebuilt opencode container."""
     env = {"AGENT_RUNTIME": "opencode", "OPENROUTER_API_KEY": "stale",
            "OPENCODE_DEFAULT_PROVIDER_BASE_URL": "http://stale:11434"}
-    _live("services.settings_service").apply_opencode_provider_env(env, "opencode")
+    _apply_tier(monkeypatch, env, "opencode")
     assert "OPENROUTER_API_KEY" not in env
     assert "OPENCODE_DEFAULT_PROVIDER_BASE_URL" not in env
 
 
 @pytest.mark.usefixtures("_platform_clean")
 @pytest.mark.parametrize("runtime", [None, "", "claude-code", "claude", "gemini-cli", "codex"])
-def test_non_opencode_env_is_byte_identical(runtime):
+def test_non_opencode_env_is_byte_identical(monkeypatch, runtime):
     """The dispatch's assertion: with the platform tier FULLY configured, a
     Claude agent's env (and every other non-OpenCode runtime's) is identical,
     key for key and byte for byte — including a pre-existing value under one
@@ -1122,32 +1132,61 @@ def test_non_opencode_env_is_byte_identical(runtime):
         "OPENROUTER_API_KEY": "agent-own-value",
     }
     before = copy.deepcopy(env)
-    _live("services.settings_service").apply_opencode_provider_env(env, runtime)
+    _apply_tier(monkeypatch, env, runtime)
     assert env == before
     assert repr(sorted(env.items())).encode() == repr(sorted(before.items())).encode()
 
 
+def _create_env(monkeypatch, config):
+    """#3633: the create-site env, from the one builder (container_env)."""
+    ce = _live("services.agent_service.container_env")
+    monkeypatch.setattr(ce, "derive_agent_token", lambda name: "tok")
+    return ce.build_agent_env(ce.AgentEnvContext(
+        agent_name=config.name, site="create", runtime=config.runtime,
+        runtime_model=config.runtime_model or "", template_name=config.template or "",
+    ))
+
+
 @pytest.mark.usefixtures("_platform_clean")
-def test_build_base_env_for_claude_is_unchanged_by_the_feature(monkeypatch):
+def test_create_env_for_claude_is_unchanged_by_the_feature(monkeypatch):
     """Create path, Claude: identical env with the tier configured vs not."""
-    crud = _live("services.agent_service.crud")
     models = _live("models")
     config = models.AgentConfig(name="claude-a", runtime="claude-code")
 
-    without = crud._build_base_env(copy.deepcopy(config))
+    without = _create_env(monkeypatch, copy.deepcopy(config))
     _configure_platform_tier()
-    with_tier = crud._build_base_env(copy.deepcopy(config))
+    with_tier = _create_env(monkeypatch, copy.deepcopy(config))
     assert with_tier == without
     assert "OPENROUTER_API_KEY" not in with_tier
     assert "OPENCODE_DEFAULT_PROVIDER_BASE_URL" not in with_tier
 
 
 @pytest.mark.usefixtures("_platform_clean")
-def test_build_base_env_for_opencode_carries_the_tier():
-    crud = _live("services.agent_service.crud")
+def test_create_env_for_opencode_carries_the_tier(monkeypatch):
     models = _live("models")
     _configure_platform_tier()
-    env = crud._build_base_env(models.AgentConfig(name="oc-a", runtime="opencode"))
+    env = _create_env(monkeypatch, models.AgentConfig(name="oc-a", runtime="opencode"))
+    assert env["OPENROUTER_API_KEY"] == "placeholder-openrouter-key"
+    assert env["OPENCODE_DEFAULT_PROVIDER_BASE_URL"] == "http://ollama-host:11434"
+
+
+@pytest.mark.usefixtures("_platform_clean")
+@pytest.mark.parametrize("site", ["create", "drift", "rebuild"])
+def test_every_container_env_writer_re_derives_the_tier(monkeypatch, site):
+    """Create, recreate and rebuild-recovery all re-derive the tier — the same
+    three seams the platform ANTHROPIC_API_KEY follows. #3633: the env is built
+    once in container_env; drive each site's context through the builder."""
+    ce = _live("services.agent_service.container_env")
+    monkeypatch.setattr(ce, "derive_agent_token", lambda name: "tok")
+    prior = {"AGENT_RUNTIME": "opencode", "OPENROUTER_API_KEY": "stale",
+             "OPENCODE_DEFAULT_PROVIDER_BASE_URL": "http://stale:11434"}
+    ctx = ce.AgentEnvContext(agent_name="oc-a", site=site, runtime="opencode",
+                             prior_env=prior if site == "drift" else {})
+    env = ce.build_agent_env(ctx)
+    assert "OPENROUTER_API_KEY" not in env
+    assert "OPENCODE_DEFAULT_PROVIDER_BASE_URL" not in env
+    _configure_platform_tier()
+    env = ce.build_agent_env(ctx)
     assert env["OPENROUTER_API_KEY"] == "placeholder-openrouter-key"
     assert env["OPENCODE_DEFAULT_PROVIDER_BASE_URL"] == "http://ollama-host:11434"
 
@@ -1163,16 +1202,14 @@ def _calls_in(path: Path, function: str) -> set:
     raise AssertionError(f"{function} not found in {path}")
 
 
-@pytest.mark.usefixtures("_platform_clean")
 @pytest.mark.parametrize("path,function", [
-    ("services/agent_service/crud.py", "_build_base_env"),
+    ("services/agent_service/crud.py", "_build_env_vars"),
     ("services/agent_service/lifecycle.py", "recreate_container_with_updated_config"),
-    ("services/agent_service/lifecycle.py", "_apply_persisted_auth_env"),
+    ("services/agent_service/lifecycle.py", "recreate_missing_container"),
 ])
-def test_every_container_env_writer_re_derives_the_tier(path, function):
-    """Create, recreate and rebuild-recovery all call the one writer — the
-    same three seams the platform ANTHROPIC_API_KEY follows."""
-    assert "apply_opencode_provider_env" in _calls_in(_BACKEND / path, function)
+def test_every_container_env_site_uses_the_builder(path, function):
+    """#3633: every site reaches the tier through build_agent_env."""
+    assert "build_agent_env" in _calls_in(_BACKEND / path, function)
 
 
 # ---------------------------------------------------------------------------

@@ -49,12 +49,10 @@ def _git_auto_sync_baked(
     fork_upstream: Optional[str],
 ) -> bool:
     """Does this agent bake ``GIT_SYNC_AUTO='true'`` at creation? — the single
-    owner of that predicate (the ent#109 `_apply_git_env_from_db` "single owner
-    of the env gate" discipline; used at both `crud.py::_apply_github_env` and
+    owner of that predicate (used by creation's git env inputs, `crud.py::_create_git_inputs`, and
     the #2069 merge spawn).
 
-    Mirrors `_apply_github_env` verbatim: the flag is set inside `if
-    github_repo:` when `(not source_mode or fork_upstream) and github_pat`. The
+    The flag is set for a bound repo when `(not source_mode or fork_upstream) and github_pat`. The
     in-container auto-sync loop gates purely on this env var, so this predicate —
     NOT the `_materialize_agent_files` DB-flag block, which additionally excludes
     ephemeral ghosts (`and not config.ephemeral`) — is exactly the population

@@ -480,17 +480,31 @@ def test_startup_does_not_adopt_a_stale_env_pat_in_broker_mode(tmp_path):
 def test_every_git_env_writer_and_the_matcher_receive_coverage():
     """The mode decision only holds if the awaited coverage reaches all three
     consumers. A call that drops the argument falls back to PAT-only for that
-    path while the others switch, which is a recreate loop."""
+    path while the others switch, which is a recreate loop. The git env is
+    built once in container_env (#3633): each recreate site passes coverage to
+    its adapter, and each adapter hands it to `git_inputs_from_db`."""
     import ast
 
     tree = ast.parse(
         (_ROOT / "src/backend/services/agent_service/lifecycle.py").read_text())
     calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
              and isinstance(n.func, ast.Name)]
-    writers = [c for c in calls if c.func.id == "_apply_git_env_from_db"]
-    assert len(writers) == 2
+    writers = [c for c in calls
+               if c.func.id in ("context_for_drift", "context_for_rebuild")]
+    assert sorted(c.func.id for c in writers) == ["context_for_drift", "context_for_rebuild"]
     assert all(any(kw.arg == "coverage" for kw in c.keywords) for c in writers)
     matchers = [c for c in calls if c.func.id == "check_github_pat_env_matches"]
     assert [len(c.args) for c in matchers] == [3]
-    rebuilds = [c for c in calls if c.func.id == "_apply_persisted_auth_env"]
-    assert [len(c.args) for c in rebuilds] == [4]
+
+    ce_tree = ast.parse(
+        (_ROOT / "src/backend/services/agent_service/container_env.py").read_text())
+    adapters = {}
+    for fn in ast.walk(ce_tree):
+        if isinstance(fn, ast.FunctionDef) and fn.name in ("context_for_drift", "context_for_rebuild"):
+            gi = [n for n in ast.walk(fn) if isinstance(n, ast.Call)
+                  and isinstance(n.func, ast.Name) and n.func.id == "git_inputs_from_db"]
+            adapters[fn.name] = [
+                isinstance(kw.value, ast.Name) and kw.value.id == "coverage"
+                for c in gi for kw in c.keywords if kw.arg == "coverage"
+            ]
+    assert adapters == {"context_for_drift": [True], "context_for_rebuild": [True]}

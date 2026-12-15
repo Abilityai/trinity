@@ -8,7 +8,7 @@ import logging
 import re
 import os
 import time
-from typing import Literal, Optional
+from typing import Optional
 
 import docker
 import httpx
@@ -30,12 +30,12 @@ from services.docker_utils import (
 from services.agent_service.helpers import validate_base_image
 from services.agent_runtime_state import clear_agent_breakers
 from services.agent_ssh_binding import agent_ssh_port_binding, raise_for_ssh_bind_failure
-from services.settings_service import apply_opencode_provider_env, get_anthropic_api_key, get_github_pat, get_agent_full_capabilities, get_agent_default_resources
+from services.settings_service import get_github_pat, get_agent_full_capabilities, get_agent_default_resources
 from services import agent_run_state  # #4891
 from services import skill_packaging
 from services.skill_service import skill_service
-from .helpers import check_shared_folder_mounts_match, check_api_key_env_matches, check_github_pat_env_matches, check_resource_limits_match, check_full_capabilities_match, check_guardrails_env_matches, check_agent_auth_token_env_matches, check_agent_name_env_matches, check_pull_mode_env_matches, check_agent_mcp_key_matches, check_base_image_matches, is_claude_runtime, is_system_agent_name
-from services.agent_auth import derive_agent_token
+from .helpers import check_shared_folder_mounts_match, check_api_key_env_matches, check_github_pat_env_matches, check_resource_limits_match, check_full_capabilities_match, check_guardrails_env_matches, check_agent_auth_token_env_matches, check_agent_name_env_matches, check_pull_mode_env_matches, check_agent_mcp_key_matches, check_base_image_matches, is_system_agent_name
+from .container_env import build_agent_env, context_for_drift, context_for_rebuild
 from utils.helpers import utc_now_iso
 from utils.template_runtime import template_runtime
 from .file_sharing import check_public_folder_mount_matches
@@ -786,32 +786,6 @@ async def restart_agent_internal(agent_name: str, *, stop_timeout: int = 30) -> 
 # GitHub sync env derivation (trinity-enterprise#109)
 # =============================================================================
 
-# Every env var `_apply_git_env_from_db` owns, named once so the set-or-clear
-# sweep, the writers below, and the tests cannot drift apart.
-#
-# Deliberately NOT owned here:
-#   GIT_WORKING_BRANCH  — only read by startup.sh's *clone* branch, which a
-#                         recreate never reaches (the volume, and therefore
-#                         .git, is carried forward); GIT_SOURCE_MODE=true wins
-#                         over it in startup.sh:187 anyway, so a stale value is
-#                         inert. Deriving it is a separate change.
-#   GIT_UPSTREAM_REPO   — has no DB column (ent#93 bakes it at creation only).
-#                         The `upstream` remote lives in .git/config on the
-#                         pinned workspace volume and survives every recreate,
-#                         so re-deriving is a repair mechanism, not a
-#                         correctness requirement.
-_GIT_ENV_KEYS = (
-    "GITHUB_REPO",
-    "GITHUB_PAT",
-    "GIT_SYNC_ENABLED",
-    "GIT_SOURCE_MODE",
-    "GIT_SOURCE_BRANCH",
-    "GIT_SYNC_AUTO",
-    "GIT_SYNC_PULL",  # trinity-enterprise#703
-    "TRINITY_GIT_BASE_URL",
-)
-
-
 async def _git_token_coverage(agent_name: str) -> Optional[bool]:
     """The repo-token provider's coverage answer for this agent's repo
     (trinity-enterprise#1278): True, False, or None for unknown. False with no
@@ -826,238 +800,6 @@ async def _git_token_coverage(agent_name: str) -> Optional[bool]:
     if not repo:
         return False
     return await github_token_provider.coverage(repo)
-
-
-def _apply_git_env_from_db(
-    agent_name: str,
-    env_vars: dict,
-    *,
-    pat_gate: Literal["effective", "per_agent_only"],
-    coverage: Optional[bool] = False,
-) -> None:
-    """Single owner of the GitHub-sync env block across BOTH rebuild paths.
-
-    ``coverage`` (trinity-enterprise#1278): the repo-token provider's answer
-    for this agent's repo, awaited by the async caller (`_git_token_coverage`).
-    When `github_token_provider.wants_broker` says so, the container gets
-    `TRINITY_GIT_TOKEN_BROKER=1` in place of `GITHUB_PAT` and fetches a
-    short-lived token per git operation. The default False is the PAT-only
-    behaviour, so a caller that passes nothing can never enter broker mode.
-
-    Before ent#109 this block existed only in `_apply_persisted_auth_env`
-    (`recreate_missing_container`, the rebuild-from-nothing path).
-    `recreate_container_with_updated_config` — whose production callers are
-    `start_agent_internal`, fired by nine config-drift predicates **and by
-    base-image drift at cold start**, and (ent#109) `repo_binding`'s bind path,
-    which calls it directly and therefore owes the same `clear_agent_breakers`
-    that `start_agent_internal` runs immediately before its own call — seeded
-    env from the OLD container and
-    re-derived only `GITHUB_PAT`. So a fleet-wide base-image rebuild replayed
-    whatever git env each container happened to be carrying.
-
-    **The gate is the REPO, not the PAT** (ent#123). A tokenless agent (an
-    anonymous public-template clone, e.g. Cornelius) must still receive
-    `GITHUB_REPO` + `GIT_SYNC_ENABLED`, or startup.sh never attempts the clone
-    and the rebuild yields a silently empty agent reporting green health — the
-    #843/#1439 class.
-
-    **Correct, never introduce — on the config-drift path only.** Because the
-    repo half is repo-gated and the PAT half keeps #211's narrower per-agent
-    gate, the two disagree for a real row shape (`POST /{agent}/git/initialize`
-    on the global platform PAT), and introducing `GIT_SYNC_ENABLED=true` with
-    no `GITHUB_PAT` makes startup.sh scrub that agent's only credential and
-    blackhole its push remote. So `per_agent_only` writes the block only when
-    the old container already carried a `GITHUB_REPO` (or a PAT resolves) —
-    correcting a stale repo, a flipped `source_mode` or a deleted row, which is
-    every case this fix is about. `effective` is exempt: with no old container,
-    not introducing the block IS the #843/#1439 bug. See the inline note.
-
-    ``pat_gate`` — **never inherited, always stated by the call site.** The two
-    paths gate the PAT differently on purpose and a shared default would be a
-    credential leak:
-
-    ``"per_agent_only"`` (config-drift recreate)
-        `#211`'s opt-in guard, verbatim: resolve the effective PAT only when
-        the container **already carries** one, or a **per-agent** PAT row
-        exists. A global-only platform PAT is therefore never injected into a
-        previously-tokenless container. Without this, `configure_push_remote`
-        (startup.sh) would clear the push blackhole on the next recreate and a
-        tokenless agent could push a private workspace to a shared public
-        upstream (`learnings.md` ent#162).
-
-    ``"effective"`` (rebuild-from-nothing)
-        The 2-tier per-agent → global resolution this path has always used.
-        There is no old container to inherit a token from, so a rebuild needs
-        *something*; the row's own existence is the opt-in.
-
-    Set-or-clear, with one deliberate asymmetry. Both callers write into a dict
-    that may carry values forward (`recreate_container_with_updated_config`
-    seeds from the old container), so every repo-derived var is cleared when it
-    no longer applies — a deleted `agent_git_config` row (reachable from the
-    `routers/git.py` orphan cleanup and `_rollback_failed_creation`) pops the
-    whole set, and a `source_mode` flip clears the mode/branch pair.
-    ``GITHUB_PAT`` alone is **set-only while a repo is bound**: clearing it
-    would revoke a live agent's push on an unrelated recreate, which is not
-    this change's business.
-
-    Named behaviour change (the only divergence from a verbatim lift): a
-    container with a baked `GITHUB_PAT` and **no git binding** previously had
-    that token refreshed *from the global platform PAT* on every recreate; it
-    is now popped instead. The per-agent PAT is a column on `agent_git_config`,
-    so "no row" means "no per-agent credential and nothing to push to" by
-    construction. The population is transient (an aborted create, or an
-    orphan-cleanup window), and popping runs in the same direction as ent#162.
-
-    **Reads DB state; writes none.** `GIT_SYNC_AUTO` is derived from the DB
-    `auto_sync_enabled` flag alone (#3010) — see the inline note.
-    """
-    git_config = db.get_git_config(agent_name)
-
-    def _gc(key: str):
-        if git_config is None:
-            return None
-        if isinstance(git_config, dict):
-            return git_config.get(key)
-        return getattr(git_config, key, None)
-
-    repo = _gc("github_repo")
-
-    from services.github_token_provider import BROKER_ENV, wants_broker
-
-    # Read-and-clear: the flag is re-derived below, never carried forward.
-    carried_flag = env_vars.pop(BROKER_ENV, None) == "1"
-
-    if not repo:
-        # No git binding — clear every var this helper owns rather than
-        # stranding stale ones in a carried-forward dict.
-        for _key in _GIT_ENV_KEYS:
-            env_vars.pop(_key, None)
-        return
-
-    # --- PAT gate, resolved per the call site (see docstring) ---------------
-    # Computed BEFORE the repo block because the introduce-guard below consults
-    # it. Safe to hoist: it reads only the carried-forward env, which the repo
-    # block does not touch.
-    if pat_gate == "effective":
-        _pat_allowed = True
-    elif pat_gate == "per_agent_only":
-        # Verbatim #211 gate. The original also ANDed `bool(db.get_git_config(
-        # agent_name))`, which is unconditionally true here (we have a repo).
-        # Kept inlined via `db` rather than importing
-        # `helpers.needs_per_agent_pat_injection`, so a test stubbing
-        # `services.agent_service.helpers` cannot break this module (#1271 CI).
-        # trinity-enterprise#1278: a broker container stood where a platform
-        # PAT would have been baked, so it keeps the right to one when its
-        # repo stops being covered.
-        _pat_allowed = bool(env_vars.get("GITHUB_PAT")) or carried_flag or bool(
-            db.get_agent_github_pat(agent_name)
-        )
-    else:
-        raise ValueError(f"unknown pat_gate: {pat_gate!r}")
-
-    # --- broker mode (trinity-enterprise#1278) ------------------------------
-    # Decided on the CARRIED env, before the block below rewrites it. On the
-    # rebuild-from-nothing path "would a PAT be baked" is "does one resolve".
-    _broker = False
-    if carried_flag or coverage:
-        if pat_gate == "effective":
-            from routers.git import get_github_pat_for_agent as _effective_pat
-
-            _would_bake = bool(_effective_pat(agent_name))
-        else:
-            _would_bake = bool(env_vars.get("GITHUB_PAT"))
-        _broker = wants_broker(
-            coverage=coverage,
-            carried_flag=carried_flag,
-            would_bake_pat=_would_bake,
-            has_own_pat=bool(db.get_agent_github_pat(agent_name)),
-        )
-
-    # --- Correct what is carried; never INTRODUCE the block -----------------
-    # Config-drift only. The repo half is gated on the REPO (ent#123) while the
-    # PAT half keeps #211's narrower per-agent gate, and for one real row shape
-    # those two disagree: `POST /{agent}/git/initialize` writes an
-    # `agent_git_config` row and pushes with the resolved — often GLOBAL —
-    # platform PAT, but never recreates the container, never bakes any git env,
-    # never persists a per-agent PAT row, and never writes the token into the
-    # workspace `.env` (so startup.sh's #1264 fallback does not cover it). Its
-    # only credential lives in the container's `.git/config` origin URL.
-    #
-    # Introducing `GIT_SYNC_ENABLED=true` with no `GITHUB_PAT` is exactly the
-    # input startup.sh reads as "deliberately tokenless": the restart branch
-    # rewrites origin to the credential-less CLONE_URL — DESTROYING that token —
-    # and `configure_push_remote` blackholes the push remote. Silent, and armed
-    # fleet-wide by the same base-image drift this helper exists to fix.
-    #
-    # So on this path the helper only ever CORRECTS a git env the container
-    # already carries (a stale repo, a flipped source_mode, a deleted row —
-    # every case the fix is actually about; a tokenless ent#123 agent carries
-    # GITHUB_REPO from creation, so the flagship is unaffected). The
-    # rebuild-from-nothing path is deliberately exempt: it has no old container
-    # to carry anything, and NOT introducing the block there is the #843/#1439
-    # silently-empty-agent bug.
-    if pat_gate == "per_agent_only" and not (
-        env_vars.get("GITHUB_REPO") or _pat_allowed
-    ):
-        return
-
-    env_vars["GITHUB_REPO"] = repo
-    env_vars["GIT_SYNC_ENABLED"] = "true"
-
-    if _broker:
-        env_vars[BROKER_ENV] = "1"
-        env_vars.pop("GITHUB_PAT", None)
-    elif _pat_allowed:
-        from routers.git import get_github_pat_for_agent
-
-        _pat = get_github_pat_for_agent(agent_name)
-        if _pat:
-            env_vars["GITHUB_PAT"] = _pat
-
-    # --- source mode / branch: set-or-clear ---------------------------------
-    # Source-mode rows re-derive the mode/branch pair so a volume-loss rebuild
-    # re-clones the right branch instead of a bare default-branch clone with no
-    # tracking; a row that flipped to working-branch mode clears both.
-    if _gc("source_mode"):
-        env_vars["GIT_SOURCE_MODE"] = "true"
-        env_vars["GIT_SOURCE_BRANCH"] = _gc("source_branch") or "main"
-    else:
-        env_vars.pop("GIT_SOURCE_MODE", None)
-        env_vars.pop("GIT_SOURCE_BRANCH", None)
-
-    # --- GIT_SYNC_AUTO: the DB flag, alone (#3010) -------------------------
-    # `agent_git_config.auto_sync_enabled` is the ONE source of truth. The
-    # agent's loop asks it every cycle through `GET .../git/auto-sync` (so a
-    # toggle is live without a recreate); this env is only that loop's fallback
-    # when the backend is unreachable, so it must say what the DB says. The old
-    # `DB OR baked env` kept an owner's OFF from ever sticking: creation sets
-    # both, a PUT clears only the DB, and the OR re-armed it on every recreate.
-    # Derive-only, never written back — the recreate trigger (`POST .../start`,
-    # AuthorizedAgentByName) must not be able to flip the owner-only flag.
-    # The env-true/DB-0 slice this used to paper over is closed at the source
-    # (creation writes the flag from the same predicate that bakes the env) and
-    # backfilled once (migration `auto_sync_enabled_backfill`).
-    if _gc("auto_sync_enabled"):
-        env_vars["GIT_SYNC_AUTO"] = "true"
-    else:
-        env_vars.pop("GIT_SYNC_AUTO", None)
-
-    # trinity-enterprise#703: the pull cycle's fallback env, from the DB flag
-    # alone — same one-writer rule as GIT_SYNC_AUTO; the loop reads the flag
-    # live every cycle and falls back to this only when the platform is down.
-    if _gc("pull_sync_enabled"):
-        env_vars["GIT_SYNC_PULL"] = "true"
-    else:
-        env_vars.pop("GIT_SYNC_PULL", None)
-
-    # --- optional self-hosted git base URL: refresh from the CURRENT backend
-    # env (the AGENT_TOOL_STALL_LIMIT_S idiom), so pointing the platform at or
-    # away from a gitea/GHES harness takes effect on recreate.
-    _git_base = (os.getenv("TRINITY_GIT_BASE_URL") or "").strip()
-    if _git_base:
-        env_vars["TRINITY_GIT_BASE_URL"] = _git_base
-    else:
-        env_vars.pop("TRINITY_GIT_BASE_URL", None)
 
 
 @agent_run_state.marks_starting  # #4891: never read as stopped mid-start
@@ -1106,20 +848,15 @@ async def recreate_container_with_updated_config(
             visible in the container's log, and is the honest cost of not
             duplicating the (heavily conditioned) creation call.
 
-        env_overrides: #1854 — env vars to force onto the replacement,
-            applied LAST (immediately before the container handoff), so they win
-            over every derived rule in between. The caller owns the value; this
-            function neither mints nor validates it.
+        env_overrides: #1854 — `TRINITY_MCP_*` env to force onto the
+            replacement. `build_agent_env` applies it after every contributor,
+            so it wins over every derived rule; any other key raises. The
+            caller owns the value; this function neither mints nor validates it.
 
             Used by MCP-key rotation and by the start-time drift self-heal, both
             of which must bake a freshly minted `TRINITY_MCP_API_KEY` that
             cannot be reconstructed from persisted state (only the hash is
-            stored). NOT applied at the `Config.Env` copy point: roughly twenty
-            derived mutations sit between there and the handoff (subscription
-            token/API-key juggling, GitHub PAT, guardrails, stall limit,
-            TRINITY_AGENT_AUTH_TOKEN, the pull-mode pop+update), and an override
-            landing before them would be silently clobbered by any that happened
-            to collide.
+            stored).
         full_capabilities: #1816 override for the fleet-wide capabilities
             setting. ``None`` (every existing caller) resolves it the same way
             the matching predicate does — the fleet default for a regular
@@ -1155,163 +892,30 @@ async def recreate_container_with_updated_config(
     image = old_config.get("Image", "trinity-agent-base:latest")
     # SEC-172: Validate image on container recreation (defense in depth)
     validate_base_image(image)
-    env_vars = {e.split("=", 1)[0]: e.split("=", 1)[1] for e in old_config.get("Env", []) if "=" in e}
+    prior_env = {e.split("=", 1)[0]: e.split("=", 1)[1] for e in old_config.get("Env", []) if "=" in e}
     labels = old_config.get("Labels", {})
 
-    # #1098: redirect scratch (pip/npm/build) off the 100 MB noexec /tmp tmpfs
-    # onto the disk-backed home volume. setdefault so a template/user-set TMPDIR
-    # carried on the existing container wins; old-image containers (no TMPDIR)
-    # pick up the default on this recreate.
-    env_vars.setdefault('TMPDIR', AGENT_DEFAULT_TMPDIR)
-
-    # Update auth env vars based on current setting (SUB-002).
-    # Claude Code prioritizes ANTHROPIC_API_KEY over CLAUDE_CODE_OAUTH_TOKEN,
-    # so when a subscription is assigned we must remove the API key and set
-    # the token env var instead.
-    #
-    # This whole juggle is Claude-only: subscriptions are Claude-OAuth tokens.
-    # Non-Claude runtimes (Gemini, Codex) authenticate from their own .env
-    # (CRED-002) and must NEVER receive a Claude subscription token on recreate,
-    # even if a subscription row somehow exists for them (#1187 decision 7).
+    # #3633: the env comes from the one builder, seeded with the OLD container's
+    # env so what this path cannot re-derive (the MCP key's plaintext, image
+    # ENV, keys an operator added) is carried, and everything it can re-derive
+    # follows current DB state and backend env. Subscriptions are Claude-only
+    # (#1187 decision 7); the runtime comes from the env, else the label.
     _runtime = (
-        env_vars.get('AGENT_RUNTIME')
+        prior_env.get('AGENT_RUNTIME')
         or labels.get('trinity.agent-runtime')
         or 'claude-code'
     )
-    _is_claude_runtime = is_claude_runtime(_runtime)
-    subscription_id = db.get_agent_subscription_id(agent_name)
-    has_subscription = subscription_id is not None
-    use_platform_key = db.get_use_platform_api_key(agent_name)
-
-    if not _is_claude_runtime:
-        # Non-Claude: leave the agent's own credentials in place; never inject a
-        # Claude token.
-        env_vars.pop('CLAUDE_CODE_OAUTH_TOKEN', None)
-    elif has_subscription:
-        # Subscription assigned — inject token, remove API key
-        token = db.get_subscription_token(subscription_id)
-        if token:
-            env_vars['CLAUDE_CODE_OAUTH_TOKEN'] = token
-        env_vars.pop('ANTHROPIC_API_KEY', None)
-    elif use_platform_key:
-        # No subscription, use platform API key
-        env_vars['ANTHROPIC_API_KEY'] = get_anthropic_api_key()
-        env_vars.pop('CLAUDE_CODE_OAUTH_TOKEN', None)
-    else:
-        # No subscription, no platform key — user will auth in terminal
-        env_vars.pop('ANTHROPIC_API_KEY', None)
-        env_vars.pop('CLAUDE_CODE_OAUTH_TOKEN', None)
-
-    # Abilityai/lilu#653: OpenCode's platform provider tier follows the current
-    # settings on every recreate, exactly as the platform Anthropic key does.
-    apply_opencode_provider_env(env_vars, _runtime)
-
-    # ent#109: the whole GitHub-sync env block is derived from persisted DB
-    # state by the single shared owner. Before this, THIS path re-derived only
-    # GITHUB_PAT and replayed whatever GITHUB_REPO / GIT_SYNC_* the old
-    # container happened to carry — and a base-image rebuild makes every cold
-    # start a recreate, so that replay was fleet-wide.
-    #
-    # `per_agent_only` preserves #211's opt-in guard verbatim: a global-only
-    # platform PAT is never injected into a previously-tokenless container,
-    # and it stays in sync with the recreate matcher
-    # (`helpers.needs_per_agent_pat_injection`) so the two converge in one pass
-    # instead of looping.
-    _apply_git_env_from_db(
-        agent_name, env_vars, pat_gate="per_agent_only",
-        coverage=await _git_token_coverage(agent_name),
+    env_vars = build_agent_env(
+        context_for_drift(
+            agent_name, prior_env, runtime=_runtime,
+            coverage=await _git_token_coverage(agent_name),
+        ),
+        # #1854: caller-forced MCP env, applied after every contributor so it
+        # wins over every derived rule (see the docstring).
+        overrides=env_overrides,
     )
-    # #1574: mirror the resolved PAT onto GH_TOKEN/GITHUB_TOKEN so the `gh` CLI +
-    # REST API authenticate too — always tracking the final GITHUB_PAT, and never
-    # set when no token resolved (identical gating, no empty/broken credential).
-    _resolved_pat = env_vars.get('GITHUB_PAT')
-    if _resolved_pat:
-        env_vars['GH_TOKEN'] = _resolved_pat
-        env_vars['GITHUB_TOKEN'] = _resolved_pat
-    else:
-        env_vars.pop('GH_TOKEN', None)
-        env_vars.pop('GITHUB_TOKEN', None)
-
-    # GUARD-001: re-serialise guardrails overrides into env so startup.sh
-    # can render the runtime config with the latest values.
-    guardrails_override = db.get_guardrails_config(agent_name)
-    if guardrails_override:
-        import json as _json
-        env_vars['AGENT_GUARDRAILS'] = _json.dumps(guardrails_override)
-    else:
-        env_vars.pop('AGENT_GUARDRAILS', None)
-
-    # #1369: refresh the operator-configurable headless stall-watchdog ceiling
-    # from the CURRENT backend env on every recreate (set or clear, mirroring the
-    # guardrails idiom above), so changing/unsetting AGENT_TOOL_STALL_LIMIT_S
-    # takes effect on recreate rather than persisting a stale baked value.
-    _stall_limit = (os.getenv('AGENT_TOOL_STALL_LIMIT_S') or '').strip()
-    if _stall_limit:
-        env_vars['AGENT_TOOL_STALL_LIMIT_S'] = _stall_limit
-    else:
-        env_vars.pop('AGENT_TOOL_STALL_LIMIT_S', None)
-
-    # #2127: same set-or-clear treatment for the early-finalize idle ceiling —
-    # this dict is seeded from the OLD container, so an unset backend env must
-    # POP the stale baked value rather than leave it (the #1809/ent#109 rule).
-    _idle_finalize = (os.getenv('AGENT_IDLE_FINALIZE_S') or '').strip()
-    if _idle_finalize:
-        env_vars['AGENT_IDLE_FINALIZE_S'] = _idle_finalize
-    else:
-        env_vars.pop('AGENT_IDLE_FINALIZE_S', None)
-
-    # #1159: refresh the per-agent auth token. Deterministic from agent_name, so
-    # this re-derives under the CURRENT name — the load-bearing part of the
-    # rename fix (a renamed container otherwise keeps derive(old_name) and 401s
-    # once enforcement is on). check_agent_auth_token_env_matches forces this
-    # recreate whenever the running token is missing or stale.
-    env_vars['TRINITY_AGENT_AUTH_TOKEN'] = derive_agent_token(agent_name)
-    # trinity-enterprise#1168: this dict is seeded from the OLD container, which
-    # may carry a baked ENABLE_SSH=true from before the change. Set, never
-    # setdefault — no listener until a grant starts one on demand.
-    env_vars['ENABLE_SSH'] = 'false'
-    # #3813: the agent's own identity follows the same rule. Replaying the old
-    # AGENT_NAME left a renamed agent's /health, heartbeat, pull workers and
-    # result callback calling in under the dead name (403).
-    # check_agent_name_env_matches repairs agents recreated before this.
-    env_vars['AGENT_NAME'] = agent_name
+    # #3813: the label follows the live name, like AGENT_NAME.
     labels['trinity.agent-name'] = agent_name
-
-    # #3106: this path replays the OLD Config.Env, so an agent created before
-    # OTEL_SDK_DISABLED was injected at create would never gain it on restart,
-    # drift self-heal or a rebuild pass. Same rule as create: where Claude
-    # Code's OTEL env is present, opt FastAPI's auto-telemetry out. setdefault,
-    # so a value an operator set on purpose is kept.
-    if 'OTEL_EXPORTER_OTLP_PROTOCOL' in env_vars:
-        env_vars.setdefault('OTEL_SDK_DISABLED', 'true')
-
-    # #1081 G2 / #307 / #1083: re-ensure the agent→backend callback URL on
-    # recreate. crud.py sets TRINITY_BACKEND_URL only at FRESH create (~#595);
-    # recreate seeds env from the OLD container and would otherwise DROP it for a
-    # legacy agent that predates it — leaving the heartbeat, the #1083 result
-    # callback, AND the #1081 pull worker with no backend URL (the worker logs
-    # "TRINITY_BACKEND_URL / TRINITY_MCP_API_KEY missing" and never starts).
-    # setdefault preserves any value already baked on the container (matching the
-    # #1098 TMPDIR idiom above).
-    #
-    # #1816: EXCEPT for the system agent. This env var is the agent-side
-    # heartbeat loop's gate, and #1816 makes this recreate a ROUTINE path for
-    # the system agent (boot with the container stopped → base-image
-    # adoption). Whether the orchestrator SHOULD be visible to fleet health is
-    # a separate design question (#1816 §10). A piloted system agent is the
-    # exception: its pull worker needs the URL, so apply_pull_mode_env below
-    # sets it then and removes it otherwise (#3814).
-    if not is_system_agent_name(agent_name):
-        env_vars.setdefault(
-            'TRINITY_BACKEND_URL',
-            os.getenv('TRINITY_BACKEND_URL', 'http://backend:8000'),
-        )
-
-    # #946 / #1081 Phase 2: re-apply the pull worker opt-in on recreate —
-    # set-or-clear, so DE-piloting an agent actually stops its worker (#1081
-    # B1). One owner for the idiom since #3590; no-op for every non-pilot.
-    from services.agent_service.pull_mode import apply_pull_mode_env
-    apply_pull_mode_env(agent_name, env_vars)
 
     # Get port from labels
     ssh_port = int(labels.get("trinity.ssh-port", 2222))
@@ -1414,12 +1018,6 @@ async def recreate_container_with_updated_config(
             vol_name = m.get("Name")
             if vol_name:
                 volumes[vol_name] = {"bind": dest, "mode": "rw" if m.get("RW", True) else "ro"}
-
-    # #1854: caller-forced env, applied LAST so it wins over every derived rule
-    # above (see the `env_overrides` note in this function's docstring). Keys are
-    # coerced to str because they go straight into the Docker `environment` dict.
-    if env_overrides:
-        env_vars.update({str(k): str(v) for k, v in env_overrides.items() if k})
 
     try:
         new_container = await _provision_folders_and_run_agent_container(
@@ -1831,44 +1429,11 @@ async def recreate_missing_container(agent_name: str):
     full_capabilities = get_agent_full_capabilities()
     ssh_port = get_next_available_port()
 
-    # --- Base env (mirrors crud.create_agent_internal's baked set) ---
-    env_vars = {
-        "AGENT_NAME": agent_name,
-        "CREDENTIALS_FILE": "/config/credentials.json",
-        # trinity-enterprise#1168: no sshd until a grant starts it on demand.
-        "ENABLE_SSH": "false",
-        "ENABLE_AGENT_UI": "true",
-        "AGENT_SERVER_PORT": "8000",
-        "AGENT_RUNTIME": runtime,
-        "AGENT_RUNTIME_MODEL": runtime_model,
-        "TMPDIR": AGENT_DEFAULT_TMPDIR,
-        # #1811: creation sets this (crud.py) and two consumers read it —
-        # startup.sh gates local-template init on it, and the agent-server
-        # /info route reports it. Recovery read the value off template.yaml but
-        # used it only for the `trinity.template` LABEL, so a recovered agent
-        # reported an empty template_name and skipped the local-template
-        # branch. Same empty-string-when-absent shape as creation.
-        "TEMPLATE_NAME": template_name,
-    }
-
-    # OpenTelemetry (default on) — same wiring as create.
-    if os.getenv("OTEL_ENABLED", "1") == "1":
-        env_vars["CLAUDE_CODE_ENABLE_TELEMETRY"] = "1"
-        env_vars["OTEL_METRICS_EXPORTER"] = os.getenv("OTEL_METRICS_EXPORTER", "otlp")
-        env_vars["OTEL_LOGS_EXPORTER"] = os.getenv("OTEL_LOGS_EXPORTER", "otlp")
-        env_vars["OTEL_EXPORTER_OTLP_PROTOCOL"] = os.getenv("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")
-        env_vars["OTEL_EXPORTER_OTLP_ENDPOINT"] = os.getenv("OTEL_COLLECTOR_ENDPOINT", "http://trinity-otel-collector:4317")
-        env_vars["OTEL_METRIC_EXPORT_INTERVAL"] = os.getenv("OTEL_METRIC_EXPORT_INTERVAL", "60000")
-        # #3106: the OTEL_* env above is Claude Code's. FastAPI >= 0.142 reads the same
-        # names to auto-configure the agent server itself, refuses grpc, and the server
-        # exits on boot. Claude Code does not read this flag, so its metrics still flow.
-        env_vars["OTEL_SDK_DISABLED"] = "true"
-
     # Mint a fresh agent-scoped MCP key (the old key's plaintext is unrecoverable
-    # — only the hash is stored). Same wiring as create: enables collab +
-    # heartbeat. Owner resolved from the ownership row.
+    # — only the hash is stored). Owner resolved from the ownership row.
     owner = db.get_agent_owner(agent_name) or {}
     owner_username = owner.get("owner_username") or owner.get("username")
+    agent_mcp_key = None
     try:
         if owner_username:
             # #1811: recovery is not idempotent — every call mints a key, and a
@@ -1889,29 +1454,25 @@ async def recreate_missing_container(agent_name: str):
             agent_mcp_key = db.create_agent_mcp_api_key(
                 agent_name, owner_username, description="recovery-recreate"
             )
-            if agent_mcp_key:
-                env_vars["TRINITY_MCP_URL"] = os.getenv("TRINITY_MCP_URL", "http://mcp-server:8080/mcp")
-                env_vars["TRINITY_MCP_API_KEY"] = agent_mcp_key.api_key
-                env_vars["TRINITY_BACKEND_URL"] = os.getenv("TRINITY_BACKEND_URL", "http://backend:8000")
     except Exception as e:  # noqa: BLE001 — non-fatal; agent still boots
         logger.warning("Could not mint MCP key on recovery recreate for %s: %s", agent_name, e)
 
-    # Auth env (subscription token / platform key), GitHub PAT, guardrails,
-    # stall-limit, per-agent auth token — reuse the exact create/recreate rules.
-    _apply_persisted_auth_env(
-        agent_name, env_vars, runtime, await _git_token_coverage(agent_name)
-    )
-
-    # #3590: the pull worker opt-in. This path re-derives the env from nothing
-    # and was the one assembler that forgot it — a pilot rebuilt here ran no
-    # worker while the backend kept routing its work to the durable queue.
-    from services.agent_service.pull_mode import apply_pull_mode_env
-    apply_pull_mode_env(agent_name, env_vars)
+    # #3633: the one env builder, from DB rows plus the volume's template.yaml.
+    # #1811: TEMPLATE_NAME is the reconstructed id (startup.sh gates
+    # local-template init on it; /info reports it).
+    env_vars = build_agent_env(context_for_rebuild(
+        agent_name,
+        runtime=runtime,
+        runtime_model=runtime_model,
+        template_name=template_name,
+        mcp_key=agent_mcp_key.api_key if agent_mcp_key else None,
+        coverage=await _git_token_coverage(agent_name),
+    ))
     if env_vars.get("TRINITY_PULL_MODE") == "true" and "TRINITY_MCP_API_KEY" not in env_vars:
-        # The worker authenticates with the agent's own key (#307/#1159), minted
-        # above; a swallowed mint leaves a pilot with the pull env and no
-        # credential to poll with — the #3590 stall with a different cause. The
-        # env is final here (no overrides follow), so this is never a false alarm.
+        # #3590: the worker authenticates with the agent's own key (#307/#1159),
+        # minted above; a swallowed mint leaves a pilot with the pull env and no
+        # credential to poll with. The env is final here (no overrides follow),
+        # so this is never a false alarm.
         logger.warning(
             "[#3590] pull pilot %r rebuilt without TRINITY_MCP_API_KEY (key mint "
             "failed) — its pull worker cannot authenticate and queued work will "
@@ -1961,56 +1522,3 @@ async def recreate_missing_container(agent_name: str):
         memory=memory,
         full_capabilities=full_capabilities,
     )
-
-
-def _apply_persisted_auth_env(
-    agent_name: str, env_vars: dict, runtime: str, git_coverage: Optional[bool] = False
-) -> None:
-    """Set auth-related env from persisted DB state, mirroring the refresh block
-    in `recreate_container_with_updated_config` (subscription token vs platform
-    key, per-agent GitHub PAT, guardrails, stall-limit, derived agent token)."""
-    if not is_claude_runtime(runtime):
-        env_vars.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
-        env_vars.pop("ANTHROPIC_API_KEY", None)
-    else:
-        subscription_id = db.get_agent_subscription_id(agent_name)
-        if subscription_id:
-            token = db.get_subscription_token(subscription_id)
-            if token:
-                env_vars["CLAUDE_CODE_OAUTH_TOKEN"] = token
-            env_vars.pop("ANTHROPIC_API_KEY", None)
-        elif db.get_use_platform_api_key(agent_name):
-            env_vars["ANTHROPIC_API_KEY"] = get_anthropic_api_key()
-            env_vars.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
-        else:
-            env_vars.pop("ANTHROPIC_API_KEY", None)
-            env_vars.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
-    apply_opencode_provider_env(env_vars, runtime)  # Abilityai/lilu#653
-
-    # Per-agent GitHub PAT (opt-in), plus GITHUB_REPO / GIT_SYNC from git config.
-    # ent#123: gate on the REPO, not the PAT (see `_apply_git_env_from_db`).
-    # `effective` = the 2-tier per-agent -> global PAT resolution this path has
-    # always used: there is no old container to inherit a token from, so a
-    # rebuild-from-nothing needs *something*, and the git-config row's own
-    # existence is the opt-in.
-    _apply_git_env_from_db(
-        agent_name, env_vars, pat_gate="effective", coverage=git_coverage
-    )
-
-    guardrails_override = db.get_guardrails_config(agent_name)
-    if guardrails_override:
-        import json as _json
-        env_vars["AGENT_GUARDRAILS"] = _json.dumps(guardrails_override)
-
-    _stall_limit = (os.getenv("AGENT_TOOL_STALL_LIMIT_S") or "").strip()
-    if _stall_limit:
-        env_vars["AGENT_TOOL_STALL_LIMIT_S"] = _stall_limit
-
-    # #2127: early-finalize idle ceiling (rebuild-from-nothing path — no old
-    # container to inherit a stale value from, so set-only mirrors the sibling).
-    _idle_finalize = (os.getenv("AGENT_IDLE_FINALIZE_S") or "").strip()
-    if _idle_finalize:
-        env_vars["AGENT_IDLE_FINALIZE_S"] = _idle_finalize
-
-    # #1159: per-agent in-container auth token (fail-closed: raises if secret unset).
-    env_vars["TRINITY_AGENT_AUTH_TOKEN"] = derive_agent_token(agent_name)

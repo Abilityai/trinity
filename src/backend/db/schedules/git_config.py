@@ -49,6 +49,7 @@ class ScheduleGitConfigMixin:
                 if "freeze_schedules_if_sync_failing" in row_keys else False,
             pull_sync_enabled=bool(row["pull_sync_enabled"])  # trinity-enterprise#703
                 if "pull_sync_enabled" in row_keys and row["pull_sync_enabled"] is not None else False,
+            upstream_repo=row["upstream_repo"] if "upstream_repo" in row_keys else None,  # #3633
         )
 
     # =========================================================================
@@ -188,6 +189,17 @@ class ScheduleGitConfigMixin:
                 update(agent_git_config)
                 .where(agent_git_config.c.agent_name == agent_name)
                 .values(pull_sync_enabled=1 if enabled else 0)
+            )
+            return result.rowcount > 0
+
+    def set_git_upstream_repo(self, agent_name: str, upstream_repo: Optional[str]) -> bool:
+        """#3633: record the template a fork-to-own agent was copied from, so a
+        container rebuilt from nothing gets its `GIT_UPSTREAM_REPO` back."""
+        with get_engine().begin() as conn:
+            result = conn.execute(
+                update(agent_git_config)
+                .where(agent_git_config.c.agent_name == agent_name)
+                .values(upstream_repo=upstream_repo)
             )
             return result.rowcount > 0
 

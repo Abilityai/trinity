@@ -1138,25 +1138,9 @@ def get_opencode_provider_env() -> dict:
     return env
 
 
-#: Every env key `get_opencode_provider_env` may emit — the set a recreate
-#: clears before re-deriving, so a removed setting stops applying.
+#: Every env key `get_opencode_provider_env` may emit — the set the builder's
+#: `opencode` contributor owns, so a removed setting stops applying (#3633).
 OPENCODE_PROVIDER_ENV_KEYS = ('OPENROUTER_API_KEY', 'OPENCODE_DEFAULT_PROVIDER_BASE_URL')
-
-
-def apply_opencode_provider_env(env_vars: dict, runtime) -> None:
-    """Re-derive the platform provider tier into ``env_vars`` — OpenCode only.
-
-    The single writer for create (``crud._build_base_env``) and both rebuild
-    paths in ``lifecycle``, mirroring how ``ANTHROPIC_API_KEY`` follows the
-    platform setting. Any other runtime returns WITHOUT touching
-    ``env_vars``: a Claude agent's container env is byte-identical with or
-    without this feature, and must not grow a second provider's key.
-    """
-    if (runtime or '').strip().lower() != 'opencode':
-        return
-    for key in OPENCODE_PROVIDER_ENV_KEYS:
-        env_vars.pop(key, None)
-    env_vars.update(get_opencode_provider_env())
 
 
 def get_github_pat() -> str:

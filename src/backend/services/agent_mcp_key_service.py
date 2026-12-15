@@ -199,8 +199,8 @@ def _mint_and_build_env(agent_name: str, description: str):
     the naive version of this feature fail on exactly the population it exists
     to repair: the agent server's ``inject_trinity_mcp_if_configured``
     early-returns unless ``TRINITY_MCP_URL`` **and** ``TRINITY_MCP_API_KEY`` are
-    both present, and ``crud._apply_mcp_and_auth_env`` sets URL + key + backend
-    URL together inside one ``if agent_mcp_key:`` — so a swallowed mint at
+    both present, and the builder's ``container_env._mcp`` sets URL + key + backend
+    URL together only when a key exists — so a swallowed mint at
     creation drops all three. Baking only the key leaves the injection still
     short-circuiting and ``.mcp.json`` untouched, while the heartbeat starts
     working: a partial success that reads as a fix. The in-repo precedent

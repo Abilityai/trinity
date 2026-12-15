@@ -180,7 +180,7 @@ async def test_gemini_key(
 # ---------------------------------------------------------------------------
 #
 # Platform defaults injected into `runtime == opencode` agents at
-# create/recreate (`settings_service.apply_opencode_provider_env`). A per-agent
+# create/recreate (the `opencode` contributor in `agent_service/container_env.py`). A per-agent
 # value in the agent's `.env` or `template.yaml runtime.env` always wins.
 # Takes effect on the agent's next recreate, like the platform Anthropic key.
 

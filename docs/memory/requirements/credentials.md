@@ -306,7 +306,7 @@ The ladder, resolved in the container by `/usr/local/bin/git-credential-trinity`
 | Rung | Where | Written by |
 |---|---|---|
 | 1 | `/home/developer/.env` → `GITHUB_PAT` | `github_pat_propagation_service` over HTTP (primary, also runs `sync_process_env()`), and `git_service.write_container_github_pat` over `docker exec` (the belt — `docker exec` works while the agent server is wedged, restarting or OOM) |
-| 2 | Container `Config.Env` → `GITHUB_PAT` | `lifecycle._apply_git_env_from_db` at create/recreate |
+| 2 | Container `Config.Env` → `GITHUB_PAT` | `container_env` git contributor at create/recreate (#3633) |
 | 3 | `/home/developer/.trinity/git-credential` (0600) | The ent#615 sweep — a credential rescued from a legacy URL, or seeded by a caller that already holds one |
 
 `.env` is **first**, not last: it is the rung a no-restart change reaches
@@ -317,7 +317,7 @@ exactly the orphan case it exists for.
 Rung 3 is deliberately NOT `.env` and NOT the per-agent DB row. `.env`'s
 `GITHUB_PAT` is exported as `GH_TOKEN`/`GITHUB_TOKEN` and gates the ent#123
 push blackhole, so writing that name would be a privilege **grant**; the DB
-row arrives at the same grant one recreate later, via `_apply_git_env_from_db`.
+row arrives at the same grant one recreate later, via `container_env.git_inputs_from_db`.
 `.trinity/*` is ignored contents-only (#2070), so the file is never committed.
 
 Under **Invariant #12** nothing here changes where a credential is *stored* —

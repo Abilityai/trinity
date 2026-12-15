@@ -142,7 +142,6 @@ def test_rebuild_from_nothing_carries_no_kind_label(monkeypatch):
         return SimpleNamespace(name=f"agent-{name}", status="created")
     monkeypatch.setattr(mod, "_provision_folders_and_run_agent_container", _provision)
     monkeypatch.setattr(mod, "_read_template_yaml_from_volume", AsyncMock(return_value={}))
-    monkeypatch.setattr(mod, "_apply_persisted_auth_env", Mock())
     monkeypatch.setattr(mod, "validate_base_image", Mock())
     monkeypatch.setattr(mod, "get_next_available_port", Mock(return_value=2245))
     monkeypatch.setattr(mod, "get_agent_full_capabilities", Mock(return_value=False))
@@ -154,7 +153,14 @@ def test_rebuild_from_nothing_carries_no_kind_label(monkeypatch):
     fake_db.deactivate_agent_mcp_keys.return_value = 0
     fake_db.create_agent_mcp_api_key.return_value = Mock(api_key="trinity_mcp_x")
     fake_db.get_volume_base_name.side_effect = lambda n: n
+    fake_db.get_agent_subscription_id.return_value = None
+    fake_db.get_use_platform_api_key.return_value = False
+    fake_db.get_guardrails_config.return_value = None
     monkeypatch.setattr(mod, "db", fake_db)
+    # #3633: the env is built in container_env, which binds its own db.
+    import services.agent_service.container_env as cenv
+    monkeypatch.setattr(cenv, "db", fake_db)
+    monkeypatch.setattr(cenv, "derive_agent_token", Mock(return_value="tok"))
 
     asyncio.run(mod.recreate_missing_container("a1"))
     labels = captured["labels"]

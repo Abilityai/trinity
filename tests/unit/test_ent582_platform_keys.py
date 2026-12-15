@@ -621,21 +621,20 @@ def test_the_rerun_uses_the_platform_key_when_there_is_no_subscription(seed_conn
 # ---------------------------------------------------------------------------
 
 def test_gemini_runtime_agent_gets_the_saved_key_then_the_env(monkeypatch):
-    from services.agent_service import crud
+    # #3633: the create env is built once in container_env (`_gemini`).
+    ce = _live("services.agent_service.container_env")
+    monkeypatch.setattr(ce, "derive_agent_token", lambda name: "tok")
     monkeypatch.setenv("OTEL_ENABLED", "0")
-    cfg = types.SimpleNamespace(runtime="gemini-cli")
+    ctx = ce.AgentEnvContext(agent_name="g1", site="create", runtime="gemini-cli", use_platform_key=False)
 
-    env = {}
-    crud._apply_gemini_and_otel_env(cfg, env)
+    env = ce.build_agent_env(ctx)
     assert "GEMINI_API_KEY" not in env
 
     monkeypatch.setenv("GOOGLE_API_KEY", "AIza-env-only")
     monkeypatch.setattr(_live("config"), "GEMINI_API_KEY", "AIza-env-only")  # config coalesces at import
-    env = {}
-    crud._apply_gemini_and_otel_env(cfg, env)
+    env = ce.build_agent_env(ctx)
     assert env["GEMINI_API_KEY"] == "AIza-env-only"
 
     assert _client().put("/api/settings/api-keys/gemini", json={"api_key": "AIza-saved"}).status_code == 200
-    env = {}
-    crud._apply_gemini_and_otel_env(cfg, env)
+    env = ce.build_agent_env(ctx)
     assert env["GEMINI_API_KEY"] == "AIza-saved"

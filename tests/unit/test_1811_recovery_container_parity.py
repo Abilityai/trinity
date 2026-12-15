@@ -17,6 +17,11 @@ end-to-end needs the full docker/db mock harness, and the failure mode here is
 "someone adds an env var to one path and not the other" — which is visible in
 the source and cheap to check on every run. It is a drift guard, not a
 substitute for the create-path characterization suite (#1484).
+
+#3633: the env is now built once in `container_env`; the create-vs-recovery env
+parity is driven at runtime by `test_3633_container_env_parity.py`. This file
+keeps the mount/key-order guards and pins that recovery hands TEMPLATE_NAME to
+the builder.
 """
 
 from __future__ import annotations
@@ -30,78 +35,27 @@ _BACKEND = Path(__file__).resolve().parents[2] / "src" / "backend"
 _CRUD = _BACKEND / "services" / "agent_service" / "crud.py"
 _LIFECYCLE = _BACKEND / "services" / "agent_service" / "lifecycle.py"
 
-# Keys creation sets inline that recovery supplies through helpers instead of a
-# literal — parity holds at runtime, not in the source text.
-# Verified against `_apply_persisted_auth_env` (lifecycle.py), which the
-# recovery path calls — these reach a recovered container at runtime even
-# though they are not literals inside `recreate_missing_container`.
-_SUPPLIED_BY_HELPERS = {
-    "ANTHROPIC_API_KEY",          # auth env, resolved from the persisted mode
-    "AGENT_GUARDRAILS",           # lifecycle.py:491 (GUARD-001)
-    "AGENT_TOOL_STALL_LIMIT_S",   # lifecycle.py:501
-    "AGENT_IDLE_FINALIZE_S",      # #2127, same propagation idiom as the stall limit
-}
-
-
-def _env_keys_assigned_in(path: Path, func_name: str) -> set[str]:
-    """Every string-literal key assigned into a dict inside `func_name`.
-
-    Catches both `env_vars["X"] = ...` and `{"X": ...}` literal forms, which is
-    how the two builders express their env sets.
-    """
+def _call_in(path: Path, func_name: str, callee: str) -> ast.Call:
     tree = ast.parse(path.read_text())
-    target = None
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == func_name:
-            target = node
-            break
-    assert target is not None, f"{func_name} not found in {path.name}"
-
-    keys: set[str] = set()
-    for node in ast.walk(target):
-        # {"KEY": value}
-        if isinstance(node, ast.Dict):
-            for k in node.keys:
-                if isinstance(k, ast.Constant) and isinstance(k.value, str):
-                    keys.add(k.value)
-        # env_vars["KEY"] = value
-        elif isinstance(node, ast.Assign):
-            for tgt in node.targets:
-                if (
-                    isinstance(tgt, ast.Subscript)
-                    and isinstance(tgt.slice, ast.Constant)
-                    and isinstance(tgt.slice.value, str)
-                ):
-                    keys.add(tgt.slice.value)
-    return keys
-
-
-def _looks_like_env_var(key: str) -> bool:
-    """Env vars are SHOUTY_SNAKE; dict literals in these functions also carry
-    label keys ('trinity.platform'), mount specs ('bind') and JSON fields."""
-    return key.isupper() and key.replace("_", "").isalnum()
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Call) and getattr(sub.func, "id", getattr(sub.func, "attr", None)) == callee:
+                    return sub
+            raise AssertionError(f"{func_name} does not call {callee}")
+    raise AssertionError(f"{func_name} not found in {path.name}")
 
 
 def test_template_name_is_restored_on_recovery():
-    """The concrete #1811 regression: recovery must set TEMPLATE_NAME."""
-    recovery = _env_keys_assigned_in(_LIFECYCLE, "recreate_missing_container")
-    assert "TEMPLATE_NAME" in recovery, (
-        "recreate_missing_container must set TEMPLATE_NAME — startup.sh:341 gates "
-        "local-template init on it and agent-server /info reports it (#1811)."
-    )
+    """The concrete #1811 regression: recovery must set TEMPLATE_NAME.
 
-
-def test_recovery_env_covers_creation_env():
-    """Drift guard: an env var added to creation must reach recovery too."""
-    created = {k for k in _env_keys_assigned_in(_CRUD, "_build_base_env") if _looks_like_env_var(k)}
-    recovered = {k for k in _env_keys_assigned_in(_LIFECYCLE, "recreate_missing_container") if _looks_like_env_var(k)}
-
-    missing = created - recovered - _SUPPLIED_BY_HELPERS
-    assert not missing, (
-        "These env vars are set when an agent is CREATED but not when one is "
-        f"RECOVERED, so a recovered agent comes back different: {sorted(missing)}. "
-        "Add them to recreate_missing_container, or to _SUPPLIED_BY_HELPERS if a "
-        "helper provides them at runtime (#1811)."
+    #3633: `_base` in container_env writes it from the context, so recovery must
+    pass `template_name=` to `context_for_rebuild`."""
+    call = _call_in(_LIFECYCLE, "recreate_missing_container", "context_for_rebuild")
+    assert "template_name" in {kw.arg for kw in call.keywords}, (
+        "recreate_missing_container must pass template_name= to context_for_rebuild — "
+        "startup.sh gates local-template init on TEMPLATE_NAME and agent-server /info "
+        "reports it (#1811)."
     )
 
 

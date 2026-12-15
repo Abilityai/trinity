@@ -203,8 +203,8 @@ Each step earns its place:
 ```
 
 Non-negotiable: the agent-server injection early-returns unless URL **and** key
-are both set, and `crud._apply_mcp_and_auth_env` sets all three together inside
-one `if agent_mcp_key:`, so a swallowed mint drops all three. Baking only the key
+are both set, and the `container_env._mcp` contributor sets all three together from one
+`ctx.mcp_key`, so a swallowed mint drops all three. Baking only the key
 leaves injection still short-circuiting and `.mcp.json` untouched *while the
 heartbeat starts working* — a partial success that reads as a fix, failing on
 exactly the population the feature exists to repair.

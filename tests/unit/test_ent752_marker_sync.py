@@ -351,8 +351,11 @@ def _recreate(monkeypatch, *, provision_raises=None):
     db_mock.get_public_mount_path.return_value = "/home/developer/public"
     monkeypatch.setattr(lc, "db", db_mock)
     monkeypatch.setattr(lc, "validate_base_image", MagicMock())
-    monkeypatch.setattr(lc, "_apply_git_env_from_db", MagicMock())
-    monkeypatch.setattr(lc, "derive_agent_token", MagicMock(return_value="tok"))
+    # #3633: the env is built in container_env, which binds its own db.
+    import services.agent_service.container_env as cenv
+    db_mock.get_git_config.return_value = None
+    monkeypatch.setattr(cenv, "db", db_mock)
+    monkeypatch.setattr(cenv, "derive_agent_token", MagicMock(return_value="tok"))
     monkeypatch.setattr(lc, "get_agent_default_resources", MagicMock(return_value={"cpu": "2", "memory": "4g"}))
     monkeypatch.setattr(lc, "get_agent_full_capabilities", MagicMock(return_value=False))
     monkeypatch.setattr(lc, "image_get", AsyncMock(return_value=SimpleNamespace(labels={})))

@@ -517,7 +517,7 @@ and permissions and creates nothing.
 
 Source-mode (pull-only) agents are not probed: they never push.
 
-### Env baking — `crud.py::_apply_github_env`
+### Env baking — `crud.py::_create_git_inputs` → `container_env._git`
 
 Gate is **repo-only**: a tokenless agent gets `GITHUB_REPO`,
 `GIT_SYNC_ENABLED=true`, and `GIT_SOURCE_MODE`/`GIT_SOURCE_BRANCH` — but NO
@@ -528,7 +528,9 @@ The post-create `db.set_git_auto_sync_enabled` opt-in in
 `crud.py::_materialize_agent_files` carries the same PAT requirement (new
 `github_pat_for_agent` param threaded from the orchestrator).
 
-### Container-rebuild env — `lifecycle.py::_apply_git_env_from_db` (#1559, ent#109)
+### Container-rebuild env — `container_env.py::git_inputs_from_db` (#1559, ent#109)
+
+Env assembly per site: [Container Environment — one builder](../architecture/agent-lifecycle.md#container-environment--one-builder-3633).
 
 Gate flipped from `if pat and repo:` to `if repo:` — a tokenless agent rebuilt
 after container loss still gets `GITHUB_REPO` + `GIT_SYNC_ENABLED`
@@ -538,17 +540,18 @@ source-mode rows also re-derive `GIT_SOURCE_MODE`/`GIT_SOURCE_BRANCH` so a
 volume-loss rebuild re-clones the right branch.
 
 **ent#109 — one owner, two rebuild paths.** That block used to live *only* in
-`_apply_persisted_auth_env` (`recreate_missing_container`, the
+`context_for_rebuild` (`recreate_missing_container`, the
 rebuild-from-nothing path). The other rebuild path,
 `recreate_container_with_updated_config`, seeds `env_vars` from the **old
 container** and re-derived only `GITHUB_PAT` — so it replayed whatever
 `GITHUB_REPO` / `GIT_SYNC_*` that container happened to be carrying. Its one
 production caller is `start_agent_internal`, fired by nine config-drift
 predicates **and by base-image drift at cold start**, so a base-image rebuild
-arms the replay for the whole fleet. `_apply_git_env_from_db` is now the sole
-writer for both, over the `_GIT_ENV_KEYS` set (`GITHUB_REPO`, `GITHUB_PAT`,
-`GIT_SYNC_ENABLED`, `GIT_SOURCE_MODE`, `GIT_SOURCE_BRANCH`, `GIT_SYNC_AUTO`,
-`TRINITY_GIT_BASE_URL`).
+arms the replay for the whole fleet. `git_inputs_from_db` feeds the `container_env._git` contributor for both, over the
+`_GIT_KEYS` set (`GITHUB_REPO`, `GITHUB_PAT`, `GH_TOKEN`, `GITHUB_TOKEN`,
+`GIT_SYNC_ENABLED`, `GIT_SOURCE_MODE`, `GIT_SOURCE_BRANCH`, `GIT_WORKING_BRANCH`,
+`GIT_UPSTREAM_REPO`, `GIT_SYNC_AUTO`, `GIT_SYNC_PULL`, `TRINITY_GIT_BASE_URL`,
+`TRINITY_GIT_TOKEN_BROKER`).
 
 | Property | Behaviour |
 |---|---|
@@ -556,7 +559,7 @@ writer for both, over the `_GIT_ENV_KEYS` set (`GITHUB_REPO`, `GITHUB_PAT`,
 | **Correct, never introduce** | Config-drift path only. The block is repo-gated (ent#123) while the PAT is per-agent-gated (#211), and those two disagree for one real row shape: an agent bound post-creation via `POST /{agent}/git/initialize` on the **global** platform PAT. That path writes an `agent_git_config` row and pushes, but never recreates the container, never bakes any git env, never persists a per-agent PAT row, and never writes the token into the workspace `.env` — so its only credential is the one embedded in `.git/config`'s origin URL, and startup.sh's #1264 `.env` fallback does not cover it. Handing startup.sh `GIT_SYNC_ENABLED=true` with **no** `GITHUB_PAT` is exactly what it reads as "deliberately tokenless": the restart branch rewrites origin to the credential-less `CLONE_URL` (destroying that token) and `configure_push_remote` blackholes the push remote — silently, fleet-wide, on the same base-image drift this helper exists to fix. So `per_agent_only` writes the block only when the old container already carried `GITHUB_REPO` **or** a PAT resolves; it corrects a stale repo, a flipped `source_mode` or a deleted row (every case the fix is about — a tokenless ent#123 agent carries `GITHUB_REPO` from creation, so the flagship is unaffected). `effective` is exempt: with no old container, *not* introducing the block is the #843/#1439 silently-empty-agent bug. |
 | **Set-or-clear** | Every repo-derived var is cleared when it stops applying, because the config-drift path writes into a carried-forward dict. No `agent_git_config` row (reachable from the `routers/git.py` orphan cleanup and `_rollback_failed_creation`) ⇒ the whole set pops, including an orphaned `GITHUB_PAT` — the per-agent token is a column *on* that row, so no row means no per-agent credential and no repo to push to. A `source_mode` flip clears the mode/branch pair. While a repo **is** bound, `GITHUB_PAT` stays set-only. |
 | **`GIT_SYNC_AUTO`** | `DB auto_sync_enabled` alone (#3010) — derive-only, **never written back** (the recreate runs through Start, `AuthorizedAgentByName`; the flag's writer is `OwnedAgentByName`). Only the agent loop's fallback: the loop reads the flag live each cycle. See [git-sync-health.md](git-sync-health.md). |
-| **Not owned** | `GIT_WORKING_BRANCH` (only read by startup.sh's *clone* branch, which a recreate never reaches — the volume and its `.git` are carried forward; `GIT_SOURCE_MODE=true` outranks it there anyway) and `GIT_UPSTREAM_REPO` (no DB column — the `upstream` remote lives in `.git/config` on the pinned workspace volume and survives every recreate). |
+| **Working branch / upstream** | `GIT_WORKING_BRANCH` comes from the row's `working_branch` outside source mode (cleared in source mode). `GIT_UPSTREAM_REPO` comes from `agent_git_config.upstream_repo`, written at creation for fork-to-own via `db.set_git_upstream_repo`; an empty column keeps the carried value. |
 
 ### Container start — `docker/base-image/startup.sh`
 
@@ -1578,7 +1581,7 @@ agent with nothing else. Deliberately **not** `.env` as `GITHUB_PAT`, which
 `startup.sh` exports as `GH_TOKEN`/`GITHUB_TOKEN` (authenticating the whole
 `gh` CLI and REST API) and which gates the ent#123 push blackhole — writing
 that name would be the ent#162 class applied fleet-wide. And not the per-agent
-DB row either, which `_apply_git_env_from_db` would bake into `GITHUB_PAT` on
+DB row either, which `git_inputs_from_db` would bake into `GITHUB_PAT` on
 the next recreate, arriving at the same grant one step later.
 
 **Reaching the fleet** — three reachers, no new recurring service (after this
@@ -1642,7 +1645,7 @@ Working - credential-free remotes + git credential helper (trinity-enterprise#61
 | 2026-09-22 | #2957: git status reads porcelain -z; first unstaged path no longer loses its first character; rename path = new path + additive orig_path; quoted paths returned raw; decoded with `errors="backslashreplace"` so a non-UTF-8 filename (raw under `-z`) cannot 500 the status. |
 | 2026-09-13 | ent#615: remote URLs carry no credential; the `trinity` git credential helper resolves it per operation; conditional restart rewrite + fleet remediation sweep. |
 | 2026-09-13 | **The status read stops taking the index lock** (#2742): `git --no-optional-locks status --porcelain` on the `/api/git/status` read path only — the auto-sync commit path and the `sync`/`pull` bodies keep the plain, index-refreshing form because they are lock-serialized and proceed to stage/commit. The three shared helpers `_compute_ahead_behind` / `_get_pull_branch` / `_persist_last_remote_sha` move to `run_registered`, which also sweep-registers their children on the **locked** `sync_to_github` / `pull_from_github` / 409 paths (intended, and pinned by a test). `remote_url` is now unconditionally redacted — the old shape special-cased `@github.com` and returned any other remote's URL verbatim, tokens included. Full reasoning: [git-sync-health.md](git-sync-health.md). |
-| 2026-07-23 | **PAT-free clone of public `github:` templates** (trinity-enterprise#123): a tokenless create is admitted in source mode (`crud.py::_gate_tokenless_request` normalizes `resolve_github_pat`'s `("", "none")` to None; working-branch mode → named 400) and validated via a credential-less `git ls-remote` probe (`git_service.probe_anonymous_repo_access`; unavailable → combined 400, transient → FAIL-CLOSED 502; source branch checked anonymously). `_parse_github_ref` gains the `_GITHUB_REPO_PATH_RE` owner/repo charset guard (400). Env baking (`_apply_github_env`) and the #1559 rebuild recovery (`lifecycle.py::_apply_persisted_auth_env`) gate on repo only — token vars/`GIT_SYNC_AUTO`/auto-sync opt-in still require a PAT. startup.sh (base-image rebuild): repo-only clone gate, conditional CLONE_URL, `GIT_TERMINAL_PROMPT=0`, `configure_push_remote()` push-URL blackhole for tokenless agents, workspace-`.env` PAT fallback for the #1264 live-injection window, unconditional restart-path origin rewrite. Push paths refuse honestly: `git_service._agent_has_write_credentials` (fail-open; baked env OR per-agent PAT, never global) → `sync_to_github` 409 `no_write_credentials`/`AUTH_FAILURE`; `reset_to_main_preserve_state` → 409 `X-Conflict-Type: no_write_credentials`. Tests: `tests/unit/test_ent123_tokenless_clone.py` (50). Requirements §11.11. |
+| 2026-07-23 | **PAT-free clone of public `github:` templates** (trinity-enterprise#123): a tokenless create is admitted in source mode (`crud.py::_gate_tokenless_request` normalizes `resolve_github_pat`'s `("", "none")` to None; working-branch mode → named 400) and validated via a credential-less `git ls-remote` probe (`git_service.probe_anonymous_repo_access`; unavailable → combined 400, transient → FAIL-CLOSED 502; source branch checked anonymously). `_parse_github_ref` gains the `_GITHUB_REPO_PATH_RE` owner/repo charset guard (400). Env baking (`crud.py::_create_git_inputs`) and the #1559 rebuild recovery (`container_env.py::context_for_rebuild`) gate on repo only — token vars/`GIT_SYNC_AUTO`/auto-sync opt-in still require a PAT. startup.sh (base-image rebuild): repo-only clone gate, conditional CLONE_URL, `GIT_TERMINAL_PROMPT=0`, `configure_push_remote()` push-URL blackhole for tokenless agents, workspace-`.env` PAT fallback for the #1264 live-injection window, unconditional restart-path origin rewrite. Push paths refuse honestly: `git_service._agent_has_write_credentials` (fail-open; baked env OR per-agent PAT, never global) → `sync_to_github` 409 `no_write_credentials`/`AUTH_FAILURE`; `reset_to_main_preserve_state` → 409 `X-Conflict-Type: no_write_credentials`. Tests: `tests/unit/test_ent123_tokenless_clone.py` (50). Requirements §11.11. |
 | 2026-04-19 | **S7 Layer 3 push-time guard** (#382, PR #396): `sync_to_github()` `force_push` strategy now uses `git push --force-with-lease=<branch>:<expected-sha>` instead of plain `--force` (`docker/base-image/agent_server/routers/git.py`). The expected-sha is the remote value last observed at fetch, persisted to `~/.trinity/last-remote-sha/<branch>` via `_persist_last_remote_sha()` after every successful fetch. Stale-lease rejection returns HTTP 409 with header `X-Conflict-Type: branch_ownership_collision` and appends a structured alert to `~/.trinity/operator-queue.json` (`_record_push_collision()`), which the backend's `OperatorQueueSyncService` surfaces in the Operating Room on its next 5s poll. Persistence/append failures are logged, never raised. Response to the 2026-04-17 alpaca-vybe-live silent clobber; Tier-1 regression at `tests/git_sync/test_p5_branch_ownership.sh`. Layers 0 and 2 (reservation helper + partial UNIQUE index) are documented in `github-repo-initialization.md`. |
 | 2026-04-19 | **S5 — operator-readable conflict diagnosis** (#386, PR #397): Added `ConflictClass` enum + pure `classify_conflict()` in `src/backend/services/git_service.py`, mirrored in new `docker/base-image/agent_server/utils/git_conflict.py`. New `conflict_class` field on `GitSyncResult` and `X-Conflict-Class` response header on 409s. Agent-server collapsed 5 `HTTPException` sites behind a shared `_conflict_response()` helper. `GitConflictModal.vue` picks per-class title/body/recommendation from a `COPY` lookup; raw stderr in an expandable `<details>`; pre-S5 fallback preserves old strings. Composable `useGitSync.js` reads the header into the existing `gitConflict` ref. Regression coverage in `tests/git_sync/test_s5_conflict_classifier.py` (11 pytest cases) and `tests/git_sync/test_s5_modal.spec.js` (5 Vitest snapshots). |
 | 2026-04-19 | **S2 — Parallel-history detection at modal open** (#385, PR #395): `get_git_status()` in `docker/base-image/agent_server/routers/git.py` now also returns `pull_branch`, `common_ancestor_sha`, and `common_ancestor_age_days`, computed via `git merge-base HEAD origin/<pull_branch>` and `git log -1 --format=%cI`. Existing `ahead`/`behind` are unchanged. Frontend `useGitSync.js` adds `pullBranch`, `isParallelHistory` predicate (threshold 30 days), and an `adoptUpstreamPreserveState()` resolver that POSTs to `/api/agents/{name}/git/reset-to-main-preserve-state` (S3 / #384, not yet live — surfaces a clear "blocked on #384" notification on 404 / missing store method). `GitConflictModal.vue` adds a sibling `<div v-if="show && isParallelHistory">` variant titled "Your agent cannot sync" with primary "Adopt latest upstream (preserve my state)" and secondary "Force push anyway"; the existing variant's outer `v-if` is narrowed to `show && !isParallelHistory` so the new branch takes priority. All copy uses `{{ pullBranchLabel }}` — no hardcoded "main". `AgentDetail.vue` forwards the two new reactives into the modal mount. Regression tests: `tests/git_sync/test_p2_parallel_history_detection.sh` and `tests/git_sync/test_s2_usegitsync.test.js`. |
