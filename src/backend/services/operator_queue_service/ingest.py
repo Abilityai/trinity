@@ -208,6 +208,7 @@ class IngestMixin:
         #    and a per-agent + fleet RATE cap (burst smoothing, fail-open), plus
         #    per-field hygiene inside the create try/except.
         new_items = []
+        notify_items = []  # GCHAT-WEBHOOK: keyed by the ROW id the deep link needs
         acknowledged_items = []
 
         # DEPTH cap baseline — one DB count per cycle; `admitted` tracks this
@@ -513,6 +514,7 @@ class IngestMixin:
                     continue
                 admitted += 1
                 new_items.append(clamped)
+                notify_items.append({**clamped, "id": new_id, "agent_name": agent_name, "status": "pending"})
                 self._notice_file_channel(agent_name)
             except Exception as e:
                 attempts = self._create_failures.get(fail_key, 0) + 1
@@ -599,6 +601,15 @@ class IngestMixin:
                     }))
                 except Exception as e:
                     logger.error(f"Failed to broadcast queue event: {e}")
+
+        # GCHAT-WEBHOOK: opt-in Google Chat notice per new item, fire-and-forget
+        if notify_items:
+            try:
+                from services import google_chat_webhook_notify
+                for item in notify_items:
+                    google_chat_webhook_notify.notify_raised(item)
+            except Exception as e:  # noqa: BLE001 — the items are stored
+                logger.warning(f"Could not schedule Google Chat notices: {type(e).__name__}")
 
         if acknowledged_items and _oq._websocket_manager:
             for ack_id in acknowledged_items:

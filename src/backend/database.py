@@ -159,6 +159,7 @@ from db.operator_queue import OperatorQueueOperations
 from db.queue_mentions import QueueMentionOperations
 from db.event_subscriptions import EventSubscriptionOperations
 from db.telegram_channels import TelegramChannelOperations
+from db.google_chat_webhooks import GoogleChatWebhookOperations
 from db.whatsapp_channels import WhatsAppChannelOperations
 from db.voip import VoipOperations
 from db.access_requests import AccessRequestOperations
@@ -1093,6 +1094,7 @@ class DatabaseManager:
         self._queue_mention_ops = QueueMentionOperations()  # trinity-enterprise#631
         self._event_subscription_ops = EventSubscriptionOperations()
         self._telegram_channel_ops = TelegramChannelOperations()
+        self._google_chat_webhook_ops = GoogleChatWebhookOperations()
         self._whatsapp_channel_ops = WhatsAppChannelOperations()
         self._voip_ops = VoipOperations()
         self._access_request_ops = AccessRequestOperations()
@@ -3991,6 +3993,37 @@ class DatabaseManager:
     # =========================================================================
     # Telegram Bot Integration (delegated to db/telegram_channels.py) - TELEGRAM-001
     # =========================================================================
+
+    def create_google_chat_webhook(self, agent_name, name, *, webhook_url, space, token_hint=None,
+                                   message_prefix="", notify_min_priority=None):
+        """GCHAT-WEBHOOK (db/google_chat_webhooks.py) — URL envelope-encrypted."""
+        return self._google_chat_webhook_ops.create(
+            agent_name, name, webhook_url=webhook_url, space=space, token_hint=token_hint,
+            message_prefix=message_prefix, notify_min_priority=notify_min_priority)
+
+    def get_google_chat_webhook(self, agent_name, name):
+        return self._google_chat_webhook_ops.get(agent_name, name)
+
+    def get_google_chat_webhook_url(self, agent_name, name):
+        return self._google_chat_webhook_ops.get_decrypted_url(agent_name, name)
+
+    def list_google_chat_webhooks(self, agent_name):
+        return self._google_chat_webhook_ops.list_for_agent(agent_name)
+
+    def update_google_chat_webhook(self, agent_name, name, *, message_prefix=None, enabled=None,
+                                   notify_min_priority=None):
+        return self._google_chat_webhook_ops.update_settings(
+            agent_name, name, message_prefix=message_prefix, enabled=enabled,
+            notify_min_priority=notify_min_priority)
+
+    def record_google_chat_webhook_error(self, agent_name, name, error):
+        return self._google_chat_webhook_ops.record_error(agent_name, name, error)
+
+    def record_google_chat_webhook_posted(self, agent_name, name):
+        return self._google_chat_webhook_ops.record_posted(agent_name, name)
+
+    def delete_google_chat_webhook(self, agent_name, name):
+        return self._google_chat_webhook_ops.delete(agent_name, name)
 
     def create_telegram_binding(self, agent_name, bot_token, bot_username=None, bot_id=None):
         return self._telegram_channel_ops.create_binding(agent_name, bot_token, bot_username, bot_id)
