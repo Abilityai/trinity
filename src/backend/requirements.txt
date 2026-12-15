@@ -41,8 +41,8 @@ python-jose[cryptography]==3.5.0
 # 50.0.2 + grpcio 1.85.4). grpcio is now pinned so the pair is reproducible.
 # 50.0.2 clears GHSA-537c-gmf6-5ccf, GHSA-r6ph-v2qm-q3c2, GHSA-jwv3-5hgf-82ww
 # and GHSA-g6cj-pr64-35w5.
-cryptography==50.0.2
-grpcio==1.85.4
+cryptography==51.0.1
+grpcio==1.86.0
 passlib[bcrypt]==1.7.4
 bcrypt==4.2.1
 # 0.0.34 clears GHSA-wp53-j4wj-2cfg, GHSA-pp6c-gr5w-3c5g and
