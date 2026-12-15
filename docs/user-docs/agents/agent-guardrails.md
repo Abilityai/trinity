@@ -171,6 +171,52 @@ The **The agent works in full for its primary person** switch, below the visitor
 
 **On means you trust this person with what the agent can reach.** The shell reaches everything the agent can: its own files, which it can also edit (its instructions and playbooks, which later turns follow, and its `.env`), and the agent's own key. That key reaches this agent, the agents it may call or created, and what its permissions to change itself allow; it does not reach admin functions, and sharing and key management always take a person. A user's own Trinity key kept in the agent's `.env` would give them that user's access, so do not keep one there. Turn the switch off for an agent whose secrets this person should not see. Turning the switch off later, or removing the seat, takes nothing back: a key or a secret a turn already read stays read, so in that case replace the agent's secrets.
 
+## Commands for Everyone
+
+People you share an agent with, Workspace clients and, with the visitor switch off, visitors get answers without commands. Some agents are built around one script, for example a search over their own knowledge, and answer poorly without it. Where the owner can allow commands, **Settings › Guardrails › Commands for everyone** lists the commands this agent may run in every conversation, also for those people. Every other command stays refused for them as before.
+
+### Allowing a Command
+
+**Allow a command** asks for three things:
+
+- **Program or interpreter**: a path inside the agent, for example `resources/search/run.sh` or `venv/bin/python`. Always a path, never a bare name such as `python3`.
+- **Script**: only when the first field is a shell or an interpreter, for example `tools/search.py`. An interpreter alone would run any code, so it is refused without a script.
+- **Fixed options**: optional words that must always follow, for example `--json`.
+
+Up to 20 commands. A program that starts other programs (`env`, `sudo`, `xargs`, `git`, `npm` and the like) cannot be allowed; allow the script itself. A script directly in the agent's home or in the home's own `bin`, in a shared folder, in a folder people's uploads land in (`uploads/`, `inbox/`) or in a temp folder is refused too: put it in a folder of its own. Only the agent's owner or an admin changes the list, from a signed-in session: a key cannot. Each change is recorded in the audit log. If the list was changed in another tab or by another admin since you opened it, your save is refused and the list is loaded again.
+
+On a running agent a change applies to the next command, with no restart. On a stopped agent it applies when the agent starts. If a removal could not reach the running agent, the command is refused from then on anyway and Settings asks for a restart. Each row shows the command's state: **Active**, **Applies when the agent starts**, **File not found in the agent**, or **Cannot be used** with the reason.
+
+### What the Agent May Type
+
+In a conversation that cannot run commands, the agent runs an allowed command only as one plain line:
+
+- the allowed program by its path, alone: no second command (`;`, `&&`, `||`, `|`, `&`), no `cd` first, no redirection, no variable set before it;
+- for an interpreter, nothing between it and the script (`-c`, `-m` and every other option are refused);
+- arguments in quotes, with no `$`, backtick, backslash, line break or tab anywhere in the line. An amount is written without the sign: `2,000,000 USD`;
+- not in the background.
+
+The agent is told the fix when a line is refused, and usually succeeds on the second try. A question that holds a quote or a semicolon passes: inside quotes they are plain text.
+
+### Whose Folder It Is
+
+While an agent has allowed commands, the folders they run from are yours alone to change: each script's folder with everything under it, the interpreter's environment, `node_modules` above them, the home's `bin`, and the hidden files and folders at the top of the home (the temp folder `.tmp` stays open). People you share the agent with and keys can still read these, and cannot write, create or delete there, in a conversation or through the Files tab. Each row names its folders. **Changes to existing behaviour:** before you allow a first command, a person you shared the agent with could change those files.
+
+### Before You Allow a Command
+
+**An allowed command runs for anyone who can talk to the agent.** Trinity makes the command line safe; it cannot see what your script does with its arguments. Read the script first:
+
+- **An argument must never become code, a shell command, a URL or a file path without a check.** A question pasted into `python3 -c "..."` runs any Python; a raw option pasted into a URL adds parameters; a free path option can read `.env`. Pass arguments as arguments, and check numbers and fixed choices.
+- **No free file path or output path as an option**, and nothing that starts a shell or runs other programs.
+- **The script changes to its own folder first.** A program loads code from the folder the command is started in: `python3 -c` and `python3 -m` import modules from there, and Node looks for `node_modules` from there upward. That folder is the agent's home, where any conversation can write a file. Start the script with a change to its own folder (which only you can change), or run Python with `-P`.
+- **Programs it calls by name come from system folders.** If you added a folder inside the home to `PATH`, a conversation can change a program that is already there. A file written by a file tool is not executable, so it cannot add a new one.
+- **Config and data it reads live in its own folder**, not elsewhere in the home.
+- **The command runs as the agent's user**, which can use `sudo`, and reads what the agent can read: keep secrets out of the agent's environment where you can.
+- **Whoever can push to the agent's repository changes the script.**
+- An argument that starts with `-` reaches the program as an option.
+
+The list has no effect on a Gemini CLI, Codex or OpenCode agent, or [while Claude Code is not running the hooks](#when-claude-code-is-not-running-the-hooks): there a conversation that cannot run commands is refused before it starts. An agent on an older image needs the image updated and a restart; Settings says so.
+
 ## Per-Agent Configuration
 
 Owners can tighten guardrails for specific agents. Overrides are additive -- you can add more restrictions but cannot remove baseline protections.
@@ -311,6 +357,7 @@ See [Backend API Docs](http://localhost:8000/docs) for full request/response sch
 - **Built-in commands keep their shell lines** -- Claude Code's built-in commands and bundled skills still run their own fixed commands as they load, with no hook. Shell lines in your own and installed skills are off (see above).
 - **Claude Code only** -- The hooks apply to Claude Code. Codex honours read-only mode through its sandbox and OpenCode through its permissions; Gemini CLI turns are not covered. The turn limit applies to Claude Code, and on OpenCode to tasks only.
 - **Partial UI coverage** -- Settings › Guardrails manages tool access, turn limits and the visitor switch, and Settings › General the execution timeout; the extra deny lists are configured via the API.
+- **Allowed commands are checked on the command line only** -- What an allowed script does with its arguments, and what it loads from the folder it is started in, is yours to review (see [Before You Allow a Command](#before-you-allow-a-command)).
 
 ## See Also
 

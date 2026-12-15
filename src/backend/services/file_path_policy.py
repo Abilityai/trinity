@@ -8,6 +8,7 @@ path's class.
 VENDORED, BYTE-IDENTICAL (architecture.md Invariant #5):
   src/backend/services/file_path_policy.py
   docker/base-image/agent_server/file_path_policy.py
+  docker/base-image/hooks/file_path_policy.py
 The agent server ships as its own image and cannot import the backend. Edit
 one, copy it to the other; tests/unit/test_ent820_path_policy_parity.py fails
 when they differ. Pure stdlib, no imports from either tree.
@@ -156,8 +157,12 @@ RUNS_CODE_FILES = (
 # working directory (the home) above its own settings, and that file can
 # declare MCP servers it starts as commands. Trinity keeps Codex's own state in
 # CODEX_HOME (`.tmp/codex`, runtime config above), so `.codex` has no platform use.
+# trinity-enterprise#1637: Claude Code sources `.claude/shell-snapshots/snapshot-bash-<id>.sh`
+# and the scripts under `.claude/session-env/` before every `Bash` command, so
+# a function or alias written there runs in every later command, an allowed
+# command in a limited turn included.
 RUNS_CODE_DIRS = (".config/git", ".local/bin", ".local/lib", ".gemini/extensions", ".gemini/commands",
-                  ".codex")
+                  ".codex", ".claude/shell-snapshots", ".claude/session-env")
 # The agent server's own code, agent-owned outside the home (ent#926): `/app` is
 # on PYTHONPATH, so a `sitecustomize.py` there runs in every python process, and
 # `startup.sh` runs at boot.
@@ -290,16 +295,51 @@ def _is_git_metadata(normalized: str) -> bool:
     return False
 
 
-def classes(path: str, home: str = HOME, *, include_ancestors: bool = False) -> frozenset:
+# Hidden names at the top of the home that `lock_hidden` leaves as they are:
+# the temp folder (`TMPDIR`; the platform tells every agent to put scratch
+# files there) and `.claude`, which has its own classes above (instructions,
+# skills, the shell snapshots) and its own grants for an agent's key.
+HIDDEN_LOCK_EXEMPT = (".tmp", ".claude")
+
+
+def _locked(normalized: str, home: str, owner_dirs, lock_hidden: bool, include_ancestors: bool) -> bool:
+    """Is `normalized` kept at owner tier by the agent's allowed commands
+    (trinity-enterprise#1637)? Under a folder an allowed command runs or loads
+    from (`owner_dirs`, absolute), above one for a DELETE, or, with
+    `lock_hidden`, under a hidden name at the top of the home (rc files, package
+    caches and tool-managed interpreters live there)."""
+    head = normalized.rstrip("/")
+    for folder in owner_dirs or ():
+        folder = folder.rstrip("/")
+        if head == folder or head.startswith(folder + "/"):
+            return True
+        if include_ancestors and folder.startswith(head + "/"):
+            return True
+    if lock_hidden:
+        rel = _rel_to_home(normalized, home)
+        top = rel.split("/", 1)[0] if rel else ""
+        if top.startswith(".") and top not in HIDDEN_LOCK_EXEMPT:
+            return True
+    return False
+
+
+def classes(path: str, home: str = HOME, *, include_ancestors: bool = False,
+            owner_dirs=(), lock_hidden: bool = False) -> frozenset:
     """Every class `path` falls in. With `include_ancestors` (DELETE), a
     directory ABOVE an instruction, skills or runs-code location counts as that
-    class too: deleting `.claude` removes the instructions as surely."""
+    class too: deleting `.claude` removes the instructions as surely.
+
+    `owner_dirs` and `lock_hidden` are the agent's own locks (`_locked`): a
+    path they cover is code the agent runs for whoever talks to it, RUNS_CODE.
+    With neither, every answer is what it was before they existed."""
     normalized = normalize(path, home)
     if not normalized:
         return frozenset()
     found = {name for name, patterns in _CLASS_PATTERNS if matches_any(normalized, patterns, home)}
     if _is_git_metadata(normalized):
         found.add(GIT_METADATA)
+    if (owner_dirs or lock_hidden) and _locked(normalized, home, owner_dirs, lock_hidden, include_ancestors):
+        found.add(RUNS_CODE)
     rel = _rel_to_home(normalized, home)
     if rel is None:
         # A directory above the home (`/`, `/home`) holds all of it.
@@ -400,7 +440,8 @@ class Verdict(NamedTuple):
 ALLOW = Verdict(True)
 
 
-def decide(tier: str, verb: str, path: str, home: str = HOME) -> Verdict:
+def decide(tier: str, verb: str, path: str, home: str = HOME, *,
+           owner_dirs=(), lock_hidden: bool = False) -> Verdict:
     """May `tier` use `verb` on `path`? The one table the Files routes follow.
 
     Capabilities are not decided here: an agent key that clears this still
@@ -410,8 +451,10 @@ def decide(tier: str, verb: str, path: str, home: str = HOME) -> Verdict:
     if tier not in TIERS or verb not in VERBS:
         raise ValueError(f"unknown tier/verb: {tier!r}/{verb!r}")
     normalized = normalize(path, home)
-    found = classes(normalized, home) if normalized else frozenset()
-    above = classes(normalized, home, include_ancestors=True) if (normalized and verb == DELETE) else found
+    locks = {"owner_dirs": owner_dirs, "lock_hidden": lock_hidden}
+    found = classes(normalized, home, **locks) if normalized else frozenset()
+    above = (classes(normalized, home, include_ancestors=True, **locks)
+             if (normalized and verb == DELETE) else found)
     return _decide(tier, verb, normalized, found, above, home)
 
 
@@ -445,12 +488,15 @@ def _published(normalized: str, home: str) -> bool:
     return rel is not None and any(_under(rel, d) for d in PUBLISHED_LIST_DIRS)
 
 
-def restricted_verbs(tier: str, path: str, home: str = HOME, *, is_dir: bool = False) -> list:
+def restricted_verbs(tier: str, path: str, home: str = HOME, *, is_dir: bool = False,
+                     owner_dirs=(), lock_hidden: bool = False) -> list:
     """The verbs `tier` may NOT use on a listed node, for the Files tab.
     Classifies the path once (a listing can hold thousands of nodes)."""
     normalized = normalize(path, home)
-    found = classes(normalized, home) if normalized else frozenset()
-    above = classes(normalized, home, include_ancestors=True) if (normalized and is_dir) else found
+    locks = {"owner_dirs": owner_dirs, "lock_hidden": lock_hidden}
+    found = classes(normalized, home, **locks) if normalized else frozenset()
+    above = (classes(normalized, home, include_ancestors=True, **locks)
+             if (normalized and is_dir) else found)
     verbs = (WRITE, DELETE) if is_dir else (READ, WRITE, DELETE)
     return [v for v in verbs if not _decide(tier, v, normalized, found, above, home).allowed]
 

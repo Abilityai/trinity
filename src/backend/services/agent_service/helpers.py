@@ -795,14 +795,23 @@ def check_guardrails_env_matches(container, agent_name: str) -> bool:
     # manifest wrote; the limits themselves are the keys beside it.
     # trinity-enterprise#1318: `primary_reach` is read live per turn too.
     live = {"visitor_shell", "tool_access", "run_limits_declared", "primary_reach"}
-    desired = {k: v for k, v in (db.get_guardrails_config(agent_name) or {}).items() if k not in live}
+    stored_config = db.get_guardrails_config(agent_name) or {}
+    desired = {k: v for k, v in stored_config.items() if k not in live}
 
     if not desired and not current:
         return True
     try:
         running = _json.loads(current or "{}")
+        # trinity-enterprise#1637: the allowed commands are compared on their
+        # own. A save writes them into the running container, so a list the
+        # container was not created with is drift only when that write did not
+        # happen in THIS container (a save while stopped, a write that failed).
+        from services import command_allow_list_service as allow_list
+        if not allow_list.container_holds(stored_config, running, container):
+            return False
+        desired.pop(allow_list.acl.CONFIG_KEY, None)
         if isinstance(running, dict):
-            running = {k: v for k, v in running.items() if k not in live}
+            running = {k: v for k, v in running.items() if k not in live and k != allow_list.acl.CONFIG_KEY}
         return running == desired
     except (_json.JSONDecodeError, ValueError):
         return False
