@@ -633,8 +633,8 @@ async def _maybe_emit_alert_budget_episode(
         f"requests."
     )
     try:
-        filling = deps.db.list_operator_queue_items(
-            agent_name=agent_name, status="pending", type=item_type, limit=1000)
+        filling = await deps.off_loop(lambda: deps.db.list_operator_queue_items(
+            agent_name=agent_name, status="pending", type=item_type, limit=1000))
         filled_by = hashlib.sha256(
             "\n".join(sorted(str(r["id"]) for r in filling)).encode("utf-8")
         ).hexdigest()[:16]

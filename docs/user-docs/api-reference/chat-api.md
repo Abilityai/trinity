@@ -22,7 +22,7 @@ API endpoints for agent chat, voice, streaming, and public chat access.
 | `/api/agents/{name}/activity` | GET / DELETE | Session activity summary; clear it |
 | `/api/agents/{name}/activity/{tool_id}` | GET | Full detail of one tool call |
 
-`POST /chat` runs one turn at a time per agent. While the agent is busy, further requests queue (up to 3 waiting); beyond that the route answers **429** with `retry_after: 30`. A stopped agent answers **503**.
+`POST /chat` runs one turn at a time per agent. While the agent is busy, further requests queue (up to 3 waiting); beyond that the route answers **429** with `retry_after: 30`. A stopped agent answers **503** with `Agent is not running: '<name>' is stopped; start it with start_agent, then send the work again.` An agent that is being started or recreated answers **503** with `Agent is not running yet: '<name>' is being started; retry shortly.` and a `Retry-After: 10` header. `POST /task`, a manual schedule trigger, fan-out and a loop start refuse a stopped agent the same way; webhook triggers, reminders and event subscriptions are not gated like this.
 
 #### Failed turns
 
@@ -56,7 +56,7 @@ The per-agent voice prompt, voice name and canvas panel routes are listed in [Vo
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/api/public/chat/{token}` | POST | Public chat |
-| `/api/public/history/{token}` | GET | Public history |
+| `/api/public/history/{token}` | GET | Public history. An anonymous visitor's `session_id` query parameter must be 1 to 128 characters of `A-Z a-z 0-9 _ -`; any other value names no session and the history is empty |
 | `/api/public/executions/{token}/{execution_id}/status` | GET | Status of a turn started from this link. It answers only for turns this public link started; any other execution id is `404`. A link with email verification requires the `session_token` of the visitor who started the turn, as a query parameter (`401` without a valid one, `404` for another visitor's turn). |
 | `/api/public/executions/{token}/{execution_id}/stream` | GET | Live activity for that turn (SSE). Same requirements as `status`. |
 | `/api/public/executions/{token}/{execution_id}/terminate` | POST | Stop a turn started from this link. Scoped per link **and** per trigger: it stops only turns this public link started — never a scheduled run, an operator chat, or a Workspace turn on the same agent. A link with email verification requires the same `session_token` that started the turn. |

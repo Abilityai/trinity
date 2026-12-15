@@ -681,7 +681,7 @@ async def get_agent_logs_endpoint(agent_name: AuthorizedAgentByName, request: Re
 | Endpoint | Line | Description |
 |----------|------|-------------|
 | `GET /api/agents/context-stats` | :157-160 | Context window stats and activity state for all accessible agents |
-| `GET /api/agents/execution-stats` | :163-229 | Task counts, success rates, costs, schedule counts. Params: `hours` (default 24), `include_7d` (boolean for 7-day dual stats) |
+| `GET /api/agents/execution-stats` | :163-229 | Task counts, success rates, costs, schedule counts. Params: `hours` (default 24), `include_7d` (boolean for 7-day dual stats). `success_rate` / `success_rate_7d` are percentages over FINISHED runs, `success / (success + failed)`, and `null` when no run in the window has finished: running, queued, skipped and cancelled runs are in neither part (#5127, one rule in `db/schedules/_common.finished_success_rate`) |
 | `GET /api/agents/autonomy-status` | :232-237 | Autonomy status for all accessible agents |
 | `GET /api/agents/{name}/token-stats` | — | Per-agent cost/token stats from `schedule_executions`: lifetime, 24h, 7d, daily breakdown (7 items), trend % vs avg (#250) |
 | `GET /api/agents/slots` | :240-265 | Slot state (`max`/`active`) for all agents. Returns `BulkSlotState` model with timestamp |

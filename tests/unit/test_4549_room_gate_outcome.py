@@ -663,15 +663,14 @@ def test_a_self_mention_wakes_nothing(env):
 
 
 def test_the_rooms_wake_cap_holds_for_the_reply(env, monkeypatch):
-    """The reply path runs the room's wake cap. The limiter is stubbed to a
-    bool, as in the ask-return test: `_apply_wake_cap` reads the real
-    `RateLimitResult` as truthy, a defect of its own."""
+    """The reply path runs the room's wake cap. The limiter answers with its
+    real result type (#4980): the cap reads `.allowed`."""
     from services import rate_limiter as rl
 
     env.ending = (TaskExecutionStatus.SUCCESS, MENTION, None)
     record = _hold(env)
     _decide(record["request_id"])
-    monkeypatch.setattr(rl, "check", lambda key, *a, **k: not key.startswith("room_wake:"))
+    monkeypatch.setattr(rl, "check", lambda key, *a, **k: rl.RateLimitResult(not key.startswith("room_wake:"), 0, 0, 0))
     env.turns.clear()
     before = _top(env)
     _terminal(_eid(record["request_id"]))
