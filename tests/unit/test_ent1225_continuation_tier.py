@@ -659,6 +659,121 @@ def test_a_resume_reported_to_the_workspace_keeps_the_workspace_rule(world, resu
     assert T.shell_allowed(db, A, tier, kind) is False
 
 
+# ---------------------------------------------------------------------------
+# a person seated on the agent answers a colleague's ask: today's answer
+# ---------------------------------------------------------------------------
+# An optional module may seat people on an agent; while the owner's switch is on their
+# turns are rated `(owner, seat, P)`. The rule above is not changed for them: a seated
+# person's answer continues their own turn and nobody else's. These pin that, on the
+# real path, so that changing it is a decision (abilityai/trinity-enterprise#1622).
+
+STRANGER_EMAIL = "zq1225-stranger@example.com"
+
+
+@pytest.fixture
+def seats(world):
+    """The module's answer: a set of (user id, agent) a test fills. The slot is
+    module state, cleared before and after."""
+    seated = set()
+    T.clear_person_tier_providers()
+    T.register_seat_reach_provider(lambda _db, user_id, agent: (user_id, agent) in seated)
+    yield seated
+    T.clear_person_tier_providers()
+
+
+def _seated_ask(world, seats, *, asker=MATE, answerer=STRANGER) -> str:
+    """A turn of a seated `asker` on A, with `answerer` seated beside them.
+    STRANGER gets the agent shared: a seat counts only with access."""
+    db.share_agent(A, OWNER, STRANGER_EMAIL)
+    seats.update({(world.ids[asker], A), (world.ids[answerer], A)})
+    origin = _row(A, "chat", source_user_id=world.ids[asker])
+    assert T.turn_actor(db, A, origin) == (T.OWNER, T.SEAT, world.ids[asker])
+    assert T._person_tier(db, world.ids[answerer], A) == (T.OWNER, T.SEAT, world.ids[answerer])
+    return origin
+
+
+def test_a_seated_persons_answer_to_a_seated_colleagues_ask_wakes_a_turn_with_no_commands(
+        world, resume, seats):
+    origin = _seated_ask(world, seats)
+    woken = asyncio.run(resume.svc.maybe_dispatch_resume(
+        _item(origin), response="yes", responded_by_email=STRANGER_EMAIL))
+    assert resume.sent[-1]["continues_execution_id"] == T.NO_SINGLE_ORIGIN
+    tier, kind, person = T.turn_actor(db, A, woken)
+    assert (tier, kind, person) == (T.SHARE, T.PERSON, None)            # nobody's turn: no reads
+    assert T.shell_allowed(db, A, tier, kind) is False
+
+
+def test_a_seated_person_cancelling_a_seated_colleagues_ask_wakes_one_with_no_commands_too(
+        world, resume, seats):
+    """One rule serves the answerer and the canceller (`_continuation_of`)."""
+    origin = _seated_ask(world, seats)
+    woken = asyncio.run(resume.svc.maybe_dispatch_ending(
+        [_item(origin, item_id="c1")], disposition="cancelled",
+        disposed_by_email=STRANGER_EMAIL, disposed_by_id=str(world.ids[STRANGER])))
+    assert T.turn_actor(db, A, woken) == (T.SHARE, T.PERSON, None)
+
+
+def test_a_seated_person_answering_their_own_ask_continues_their_own_turn(world, resume, seats):
+    """The control for the two pins above: in this world a seat is rated, and
+    the asking turn's own person stands as it, as before."""
+    origin = _seated_ask(world, seats)
+    woken = asyncio.run(resume.svc.maybe_dispatch_resume(
+        _item(origin), response="yes", responded_by_email=MATE_EMAIL))
+    assert resume.sent[-1]["continues_execution_id"] == origin
+    tier, kind, person = T.turn_actor(db, A, woken)
+    assert (tier, kind, person) == (T.OWNER, T.SEAT, world.ids[MATE])
+    assert T.shell_allowed(db, A, tier, kind) is True
+    assert T.restricts_standing_work(db, A, tier, kind) is True         # the fence stays closed
+
+
+@pytest.mark.parametrize("standing", ["owner", "delegated", "visitor"])
+def test_a_seated_answer_does_not_continue_a_turn_that_is_not_a_seated_persons(
+        world, resume, seats, standing):
+    """Nor an owner-tier asking turn, nor a visitor's. MATE is the seated
+    answerer; the delegated turn is for STRANGER, who cannot open A."""
+    seats.add((world.ids[MATE], A))
+    assert T._person_tier(db, world.ids[MATE], A) == (T.OWNER, T.SEAT, world.ids[MATE])
+    origin = _origins(world)[standing]
+    assert T.turn_actor(db, A, origin) == EXPECTED[standing](world)
+    woken = asyncio.run(resume.svc.maybe_dispatch_resume(
+        _item(origin), response="yes", responded_by_email=MATE_EMAIL))
+    assert resume.sent[-1]["continues_execution_id"] == T.NO_SINGLE_ORIGIN
+    assert T.turn_actor(db, A, woken) == (T.SHARE, T.PERSON, None)
+
+
+def test_a_seated_answer_from_the_workspace_discussion_still_has_no_commands(
+        world, resume, seats, monkeypatch):
+    """Through the Workspace discussion door too: when the answerer opened a
+    discussion about the ask and answered there, the resume is reported into
+    that chat, records no link and names nobody, so it has no commands."""
+    from config import PORTAL_SOURCE_CHANNEL
+    origin = _seated_ask(world, seats)
+    monkeypatch.setattr(resume.svc, "_workspace_destination", lambda item, email: {
+        "source_channel": PORTAL_SOURCE_CHANNEL, "source_channel_chat_id": "chat-1622",
+        "source_channel_client": STRANGER_EMAIL})
+    sent = {}
+
+    async def _adapter(**kwargs):
+        sent.update(kwargs)
+        row = db.create_task_execution(
+            agent_name=kwargs["agent_name"], message=kwargs["message"],
+            triggered_by=kwargs["triggered_by"],
+            fields=TaskExecutionFields(**{k: kwargs[k] for k in (
+                *_ROW_KWARGS, "source_channel", "source_channel_chat_id", "source_channel_client")
+                if k in kwargs}),
+        )
+        return SimpleNamespace(execution_id=row.id, status="running", error=None)
+
+    import services.task_execution_service as tes
+    monkeypatch.setattr(tes, "dispatch_and_await_terminal", _adapter)
+    woken = asyncio.run(resume.svc.maybe_dispatch_resume(
+        _item(origin), response="yes", responded_by_email=STRANGER_EMAIL))
+    assert "continues_execution_id" not in sent
+    tier, kind, person = T.turn_actor(db, A, woken)
+    assert (tier, kind, person) == (T.SHARE, T.PERSON, None)
+    assert T.shell_allowed(db, A, tier, kind) is False
+
+
 @pytest.mark.parametrize("standing,keeps", [("owner", True), ("shared", False),
                                             ("visitor", False), ("delegated", False)])
 def test_auto_memory_follows_the_continued_turn(world, standing, keeps):
