@@ -282,7 +282,14 @@ def test_the_refusal_says_the_folder_holds_an_allowed_command(world, monkeypatch
     assert "This folder holds a command the owner allows for everyone" in said
     assert last_deny(world)["code"] == "owner_only_command_folder"
     _, said, _ = call(world, monkeypatch, capsys, "Write", {"file_path": f"{world.home}/.curlrc"})
-    assert "that path is owner-only" in said and last_deny(world)["code"] == "owner_only_path"
+    assert ("While the owner allows commands for everyone, only the owner changes hidden files at the top "
+            "of the home. Ask the agent's owner.") in said
+    assert "This folder holds a command" not in said
+    assert last_deny(world)["code"] == "owner_only_hidden_path"
+    assert last_deny(world)["rule"] == "allowed_command_hidden_path"
+    # a path the table refuses on its own keeps the sentence it always had
+    _, said, _ = call(world, monkeypatch, capsys, "Write", {"file_path": f"{world.home}/.claude/settings.json"})
+    assert "While the owner allows commands" not in said and last_deny(world)["code"] == "owner_only_path"
 
 
 @pytest.mark.parametrize("rel", ["notes/answer.md", ".tmp/scratch.txt", "resources/readme.md"])
@@ -452,3 +459,32 @@ def test_an_ordinary_relative_path_still_asks_nobody(world, monkeypatch, capsys)
     (Path(world.home) / "work").mkdir()
     code, _, asked = call(world, monkeypatch, capsys, "Write", {"file_path": " notes/a.md"}, cwd=f"{world.home}/work")
     assert code == 0 and not asked
+
+
+def test_in_a_git_worktree_the_same_relative_path_is_another_file(world, monkeypatch, capsys):
+    """An agent whose home is a git repository: a session that works in a
+    worktree has the worktree as its folder, and there the same relative path
+    names the worktree's checkout of the script. That is not the entry's file,
+    so it does not run; the entry's own path does. A real `git worktree`."""
+    import shutil
+    import subprocess
+    if not shutil.which("git"):
+        pytest.skip("git not available")
+    home = Path(world.home)
+    git = ["git", "-C", str(home), "-c", "user.name=t", "-c", "user.email=t@example.com",
+           "-c", "commit.gpgsign=false"]
+    subprocess.run(git + ["init", "-q"], check=True)
+    subprocess.run(git + ["add", "resources/search/run.sh"], check=True)
+    subprocess.run(git + ["commit", "-q", "-m", "script"], check=True)
+    tree = home / ".claude" / "worktrees" / "w1"
+    subprocess.run(git + ["worktree", "add", "-q", str(tree)], check=True, capture_output=True)
+    assert (tree / "resources/search/run.sh").is_file()                      # the checkout's own copy
+
+    code, said, _ = bash(world, monkeypatch, capsys, "resources/search/run.sh q", cwd=str(tree))
+    assert code == 2 and f"`{world.home}/resources/search/run.sh`" in said
+    assert last_deny(world)["code"] == "allowed_command_wrong_path"
+    assert bash(world, monkeypatch, capsys, f"{world.home}/resources/search/run.sh q", cwd=str(tree))[0] == 0
+    # and a limited turn does not change the checkout's copy: it lies under `.claude`
+    assert call(world, monkeypatch, capsys, "Write", {"file_path": str(tree / "resources/search/run.sh")},
+                cwd=str(tree))[0] == 2
+    assert call(world, monkeypatch, capsys, "Write", {"file_path": "resources/search/run.sh"}, cwd=str(tree))[0] == 2

@@ -370,11 +370,19 @@ _SHARE_TIER_MESSAGE = (
 
 # trinity-enterprise#1637: the same refusal for a folder that takes the owner
 # tier only because a command the owner allows for every turn runs from it.
-_COMMAND_FOLDER_RULE = "allowed_command_folder"
+_COMMAND_FOLDER_RULE = _policy.COMMAND_FOLDER_LOCK
 _COMMAND_FOLDER_MESSAGE = (
     "This folder holds a command the owner allows for everyone, so only the owner or an admin "
     "changes it."
 )
+# The other lock of the same list: a hidden name at the top of the home holds
+# no command, so it is told in its own words.
+_HIDDEN_PATH_RULE = _policy.HIDDEN_PATH_LOCK
+_HIDDEN_PATH_MESSAGE = (
+    "While the owner allows commands for everyone, only the owner or an admin changes hidden "
+    "files at the top of the agent's home."
+)
+_LOCK_MESSAGES = {_COMMAND_FOLDER_RULE: _COMMAND_FOLDER_MESSAGE, _HIDDEN_PATH_RULE: _HIDDEN_PATH_MESSAGE}
 
 
 def _command_locks(agent_name: str, tier: str) -> dict:
@@ -389,8 +397,8 @@ def _command_locks(agent_name: str, tier: str) -> dict:
 
 
 def _tier_refusal_detail(code: str, path: str, rule: str = "") -> dict:
-    if rule == _COMMAND_FOLDER_RULE:
-        return {"code": code, "message": _COMMAND_FOLDER_MESSAGE, "path": _normalize_user_path(path)}
+    if rule in _LOCK_MESSAGES:
+        return {"code": code, "message": _LOCK_MESSAGES[rule], "path": _normalize_user_path(path)}
     if code == _policy.OWNER_TIER:
         return {"code": code, "message": _SHARE_TIER_MESSAGE, "path": _normalize_user_path(path)}
     return {"code": code, "message": f"Cannot change protected path: {path}",
@@ -399,7 +407,7 @@ def _tier_refusal_detail(code: str, path: str, rule: str = "") -> dict:
 
 # trinity-enterprise#1637: refusals only the agent server can make, because
 # only it sees where a link leads and how many names a file has.
-_AGENT_SIDE_REFUSALS = ("allowed_command_folder", "hard_linked_file")
+_AGENT_SIDE_REFUSALS = (_COMMAND_FOLDER_RULE, _HIDDEN_PATH_RULE, "hard_linked_file")
 
 
 async def _audit_agent_refusal(action, response, request, current_user, agent_name, path, tier) -> None:
@@ -414,7 +422,7 @@ async def _audit_agent_refusal(action, response, request, current_user, agent_na
     code = detail.get("code") if isinstance(detail, dict) else None
     if code in _AGENT_SIDE_REFUSALS:
         await _audit_mutation(f"{action}_refused", request, current_user, agent_name, path, 403,
-                              tier, code=code, rule=_COMMAND_FOLDER_RULE)
+                              tier, code=code, rule=code if code in _LOCK_MESSAGES else _COMMAND_FOLDER_RULE)
 
 
 async def _audit_mutation(event_action, request, current_user, agent_name, path, status, tier,
@@ -460,7 +468,7 @@ async def _enforce_tier(verb, path, current_user, request, agent_name, action) -
         if locks:
             verdict = _policy.decide(tier, verb, path, **locks)
             if not verdict.allowed:
-                extra["rule"] = _COMMAND_FOLDER_RULE
+                extra["rule"] = _policy.lock_rule(verb, path, **locks) or _COMMAND_FOLDER_RULE
     if not verdict.allowed:
         logger.warning(
             "File %s refused by tier: agent=%s path=%r user=%s tier=%s code=%s",
@@ -512,6 +520,13 @@ def _project_tree(nodes: list, tier: str, locks: dict = None) -> None:
             verbs = ["read", "write"] + [v for v in verbs if v == "delete"]
         if verbs:
             node["restricted"] = verbs
+            if locks and set(verbs) - set(_policy.restricted_verbs(tier, node.get("path") or "", is_dir=is_dir)):
+                # Held by the allowed commands, not by the table: say which
+                # lock, so the Files tab can word the reason.
+                rule = (_policy.lock_rule(_policy.WRITE, node.get("path") or "", **locks)
+                        or _policy.lock_rule(_policy.DELETE, node.get("path") or "", **locks))
+                if rule:
+                    node["restricted_rule"] = rule
         if is_dir:
             _project_tree(node.get("children") or [], tier, locks)
 

@@ -11157,7 +11157,7 @@
         "base-image",
         "guardrails"
       ],
-      "description": "abilityai/trinity-enterprise#1637: the agent image's PYTHONPATH holds no entry that means the folder a program is started in. A real interpreter is started with the Dockerfile's value and runs a script from another folder without importing anything from the start folder; with the old value it does import from there; the image build's own check refuses an empty or relative entry, and the build runs that check."
+      "description": "abilityai/trinity-enterprise#1637: the agent image's PYTHONPATH holds no entry that means the folder a program is started in. A real interpreter is started with the Dockerfile's value and runs a script from another folder without importing anything from the start folder; with the old value it does import from there; the image build's own check refuses an empty or relative entry, and the build runs that check. startup.sh's own block, run under bash with the value an older image left on a recreated container, drops only the empty entries, exports the result before anything is started, and a real interpreter started after it imports nothing from the start folder."
     }
   ]
 }

@@ -75,6 +75,11 @@ _COMMAND_FOLDER_REFUSAL = {
     "message": "This folder holds a command the owner allows for everyone, so only the owner or "
                "an admin changes it.",
 }
+_HIDDEN_PATH_REFUSAL = {
+    "code": "allowed_command_hidden_path",
+    "message": "While the owner allows commands for everyone, only the owner or an admin changes "
+               "hidden files at the top of the agent's home.",
+}
 _HARD_LINK_REFUSAL = {
     "code": "hard_linked_file",
     "message": "This file has a second name, which may be inside a folder only the owner changes, "
@@ -102,7 +107,9 @@ def _refuse_command_folder(target: Path, verb: str, tier: Optional[str]) -> None
     rated = tier if tier in (_policy.SHARE, _policy.KEY) else _policy.KEY
     folders = _allow_list.lock_dirs(entries, home, resolve=True)
     if not _policy.decide(rated, verb, str(target), home, owner_dirs=folders, lock_hidden=True).allowed:
-        raise HTTPException(status_code=403, detail=dict(_COMMAND_FOLDER_REFUSAL))
+        hidden = _policy.lock_rule(verb, str(target), home, owner_dirs=folders,
+                                   lock_hidden=True) == _policy.HIDDEN_PATH_LOCK
+        raise HTTPException(status_code=403, detail=dict(_HIDDEN_PATH_REFUSAL if hidden else _COMMAND_FOLDER_REFUSAL))
     if verb == _policy.WRITE:
         try:
             found = os.lstat(target)

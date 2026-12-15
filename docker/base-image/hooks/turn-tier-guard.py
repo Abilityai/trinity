@@ -139,10 +139,15 @@ REV_SHAPE = re.compile(r"[0-9a-f]{16}")
 LISTED_MAX = 5
 LISTED_ENTRY_MAX = 160
 COMMAND_LOCK = "allowed_command_folder"
+HIDDEN_LOCK = "allowed_command_hidden_path"
 HARD_LINKED = "hard_linked_file"
 COMMAND_FOLDER_OWNER_ONLY = (
     "This folder holds a command the owner allows for everyone, so only the owner changes it. "
     "Ask the agent's owner."
+)
+HIDDEN_PATH_OWNER_ONLY = (
+    "While the owner allows commands for everyone, only the owner changes hidden files at the top "
+    "of the home. Ask the agent's owner."
 )
 ALLOWED_COMMANDS_FOLLOW = (
     " The owner allows these commands in every turn: {listed}. Run one of them alone, by its "
@@ -659,9 +664,11 @@ def main() -> None:
     for verb, path in [(verb, path) for verb, raw in pairs for path in spellings(raw, data.get("cwd"))]:
         decision = policy.decide(policy.SHARE, verb, path, HOME, **locks)
         if not decision.allowed:
-            in_command_folder = locks and policy.decide(policy.SHARE, verb, path, HOME).allowed and any(
-                path == d or path.startswith(d + "/") for d in lock_dirs)
-            refused.append((verb, path, COMMAND_LOCK if in_command_folder else decision.code))
+            rule = decision.code
+            if locks and policy.decide(policy.SHARE, verb, path, HOME).allowed:
+                # Held by the allowed commands alone: name which of their locks.
+                rule = policy.lock_rule(verb, path, HOME, **locks) or COMMAND_LOCK
+            refused.append((verb, path, rule))
         elif locks and hard_linked(path):
             # A second name for a file in a locked folder (package caches link
             # into environments): writing it here would change it there.
@@ -690,6 +697,9 @@ def main() -> None:
     if code == COMMAND_LOCK:
         deny(COMMAND_FOLDER_OWNER_ONLY, tool=tool, verb=verb, path=path, tier=tier, rule=code,
              code="owner_only_command_folder")
+    if code == HIDDEN_LOCK:
+        deny(HIDDEN_PATH_OWNER_ONLY, tool=tool, verb=verb, path=path, tier=tier, rule=code,
+             code="owner_only_hidden_path")
     deny(SEARCH_OWNER_ONLY if search else OWNER_ONLY,
          tool=tool, verb=verb, path=path, tier=tier, rule=code,
          code="owner_only_search" if search else "owner_only_path")

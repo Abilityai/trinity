@@ -139,6 +139,38 @@ def test_the_refusal_says_why_this_folder(backend):
     assert other["message"] == files._SHARE_TIER_MESSAGE
 
 
+@pytest.mark.parametrize("call, path", [(_write, ".curlrc"), (_mkdir, ".cache/uv"), (_delete, ".npm")])
+def test_a_hidden_file_at_the_top_of_the_home_gets_its_own_sentence(backend, call, path):
+    """It is not in a command's folder, so the folder sentence would not fit."""
+    detail = _refused(call, path)
+    assert detail["message"] == ("While the owner allows commands for everyone, only the owner or an admin "
+                                 "changes hidden files at the top of the agent's home.")
+    assert backend.audit[-1][4] == {"code": policy.OWNER_TIER, "rule": "allowed_command_hidden_path"}
+
+
+def test_the_listing_says_which_lock_holds_a_node(backend):
+    """The Files tab words the reason from this, not from a list of its own."""
+    backend.tree = [{"path": "resources", "type": "directory", "children": [
+        {"path": "resources/search", "type": "directory", "children": [
+            {"path": "resources/search/run.sh", "type": "file"}]}]},
+        {"path": ".curlrc", "type": "file"}, {"path": "CLAUDE.md", "type": "file"}, {"path": "notes/a.md", "type": "file"}]
+    nodes = json.loads(json.dumps(backend.tree))               # rated as a key: a share holder is not shown hidden names
+    files._project_tree(nodes, policy.KEY, files._command_locks(A, policy.KEY))
+    parent, hidden, instructions, note = nodes
+    assert parent["restricted"] == ["delete"] and parent["restricted_rule"] == "allowed_command_folder"
+    assert parent["children"][0]["restricted_rule"] == "allowed_command_folder"
+    assert parent["children"][0]["children"][0]["restricted_rule"] == "allowed_command_folder"
+    assert hidden["restricted_rule"] == "allowed_command_hidden_path"
+    assert "restricted_rule" not in instructions and "restricted_rule" not in note
+    plain = json.loads(json.dumps(backend.tree))
+    files._project_tree(plain, policy.KEY, {})                 # no list: no rule on any node
+    assert all("restricted_rule" not in node for node in plain)
+    # A file the table holds by itself keeps the table's reason, also inside a listed folder.
+    secret = [{"path": "resources/search/.env", "type": "file"}]
+    files._project_tree(secret, policy.KEY, files._command_locks(A, policy.KEY))
+    assert secret[0]["restricted"] and "restricted_rule" not in secret[0]
+
+
 @pytest.mark.parametrize("call, path", [(_write, "resources/search/run.sh"), (_mkdir, "resources/search/lib"),
                                         (_delete, "resources/search/run.sh"), (_write, ".curlrc")])
 def test_the_owner_changes_them_as_before(backend, call, path):
@@ -160,15 +192,17 @@ def test_with_no_list_the_same_folders_are_ordinary(backend, cfg):
 
 
 @pytest.mark.parametrize("call, action", [(_write, "file_write"), (_mkdir, "file_mkdir"), (_delete, "file_delete")])
-@pytest.mark.parametrize("code", ["allowed_command_folder", "hard_linked_file"])
-def test_a_change_the_agent_server_refused_for_a_listed_command_is_audited(backend, call, action, code):
+@pytest.mark.parametrize("code, rule", [("allowed_command_folder", "allowed_command_folder"),
+                                        ("allowed_command_hidden_path", "allowed_command_hidden_path"),
+                                        ("hard_linked_file", "allowed_command_folder")])
+def test_a_change_the_agent_server_refused_for_a_listed_command_is_audited(backend, call, action, code, rule):
     """Only the agent server sees where a link leads: its refusal is the same
     event as the backend's own, and leaves the same row."""
     backend.agent_answer = _Response({"detail": {"code": code, "message": "no"}}, status_code=403)
     detail = _refused(call, "work/link/run.sh")
     assert detail == {"code": code, "message": "no"}
     assert backend.audit == [(f"{action}_refused", "work/link/run.sh", 403, policy.SHARE,
-                              {"code": code, "rule": "allowed_command_folder"})]
+                              {"code": code, "rule": rule})]
 
 
 @pytest.mark.parametrize("answer", [
@@ -196,7 +230,7 @@ def test_the_callers_tier_goes_to_the_agent_with_every_change(backend, tier):
 def test_the_files_tab_marks_what_the_caller_cannot_change(backend):
     tree = asyncio.run(files.list_agent_files_logic(A, "/home/developer", _USER, _REQ))["tree"]
     folder, note = tree
-    assert folder["restricted"] == ["write", "delete"]
+    assert folder["restricted"] == ["write", "delete"] and folder["restricted_rule"] == "allowed_command_folder"
     assert folder["children"][0]["restricted"] == ["write", "delete"]
     assert "restricted" not in note
     backend.tier = policy.OWNER
@@ -259,11 +293,23 @@ def _is_lock_refusal(r):
 @pytest.mark.parametrize("path", ["resources/search/run.sh", "resources/search/new.py",
                                   "work/l/run.sh",                     # a link into the folder
                                   "runtime/sitecustomize.py",          # where the linked interpreter really is
-                                  "venv/pyvenv.cfg", "tools/search.py", ".curlrc"])
+                                  "venv/pyvenv.cfg", "tools/search.py"])
 def test_the_agent_server_refuses_a_write_into_a_locked_folder_below_the_owner(agent, tier, path):
     r = _put(agent, path, tier)
     assert _is_lock_refusal(r), r.text
     assert (agent.base / "resources/search/run.sh").read_text() == "old"
+
+
+@pytest.mark.parametrize("tier", ["share", "key", "something-new"])
+def test_the_agent_server_gives_a_hidden_file_its_own_sentence(agent, tier):
+    hidden = {"code": "allowed_command_hidden_path",
+              "message": ("While the owner allows commands for everyone, only the owner or an admin changes "
+                          "hidden files at the top of the agent's home.")}
+    r = _put(agent, ".curlrc", tier)
+    assert r.status_code == 403 and r.json()["detail"] == hidden, r.text
+    assert not (agent.base / ".curlrc").exists()
+    r = agent.client.post("/api/files/mkdir", params={"path": ".cache/uv", "tier": tier})
+    assert r.status_code == 403 and r.json()["detail"] == hidden, r.text
 
 
 @pytest.mark.parametrize("tier", [None, "owner"])

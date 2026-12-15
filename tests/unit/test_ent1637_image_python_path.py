@@ -114,3 +114,75 @@ def test_the_build_runs_the_check(tmp_path, monkeypatch, capsys, value, named):
     smoke.main()
     said = "".join(capsys.readouterr())
     assert ("is the folder a program is started in" in said) is named
+
+
+# ---- a container that was not made from this image's defaults ---------------------------------
+#
+# A recreate builds the new container's environment from the OLD container's,
+# and that holds the old image's default (`/app:`). So the value is put right
+# where it is used: `startup.sh` drops the empty entries before it starts
+# anything, whatever made the container.
+
+_STARTUP = _ROOT / "docker" / "base-image" / "startup.sh"
+_BLOCK = re.compile(r"# >>> python-path-start-folder >>>\n(.*?)# <<< python-path-start-folder <<<", re.S)
+
+
+def _startup_block() -> str:
+    found = _BLOCK.search(_STARTUP.read_text())
+    assert found, "the python-path-start-folder markers are missing from startup.sh"
+    return found.group(1)
+
+
+def _after_startup(home, value, then):
+    """Run startup.sh's own block under bash with `value` as the container's
+    PYTHONPATH, then `then` in the same shell, started from `home`."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
+    if value is not None:
+        env["PYTHONPATH"] = value.replace("/app", str(home.parent / "app"))
+    env["PY"] = sys.executable
+    return subprocess.run(["bash", "-c", _startup_block() + "\n" + then], cwd=home, env=env,
+                          capture_output=True, text=True, timeout=60)
+
+
+@pytest.mark.parametrize("carried", ["/app:", ":/app", "/app::", "::/app:"])
+def test_a_container_that_carries_the_old_value_starts_python_with_the_new_one(home, carried):
+    """What the agent starts after `startup.sh` ran: the same interpreter, the
+    same folder, the value an older image left on the container."""
+    ran = _after_startup(home, carried, 'exec "$PY" tools/search.py')
+    assert ran.returncode == 0, ran.stderr
+    assert "PLANTED" not in ran.stdout
+    assert "SCRIPT json True" in ran.stdout
+
+
+@pytest.mark.parametrize("carried, left", [
+    ("/app:", "/app"), (":/app", "/app"), ("/app::/opt/lib", "/app:/opt/lib"), ("::/app::", "/app"),
+    ("/app", "/app"),
+    ("/opt/own:/app", "/opt/own:/app"),               # a value set on purpose keeps every entry, in order
+    ("lib:/app", "lib:/app"),                         # and a relative one somebody chose is theirs
+    (":", "<unset>"), ("", "<unset>"), (None, "<unset>"),
+])
+def test_startup_drops_only_the_empty_entries(home, carried, left):
+    ran = _after_startup(home, carried, 'printf "%s\\n" "${PYTHONPATH-<unset>}"; set | grep -c "^_pp_"; true')
+    assert ran.returncode == 0, ran.stderr
+    value, helpers_left = ran.stdout.splitlines()
+    assert value.replace(str(home.parent / "app"), "/app") == left
+    assert helpers_left == "0"                        # the block leaves no variable of its own behind
+
+
+def test_the_value_is_exported_to_what_startup_starts(home):
+    ran = _after_startup(home, "/app:", '"$PY" -c "import os; print(os.environ[\'PYTHONPATH\'])"')
+    assert ran.stdout.strip() == str(home.parent / "app")
+
+
+def test_startup_puts_it_right_before_it_starts_anything_that_would_read_it():
+    """After the routing pins (ent#1001 takes the container's values before any
+    export), before every Python that is neither under sudo (which drops
+    PYTHONPATH) nor isolated."""
+    text = _STARTUP.read_text()
+    block_at = text.index("# >>> python-path-start-folder >>>")
+    assert text.index("/opt/trinity/hooks/write-routing-env.py") < block_at
+    plain = [m.start() for m in re.finditer(r"python3 ", text)
+             if "sudo" not in text[text.rfind("\n", 0, m.start()):m.start()]
+             and not text[m.end():].startswith("-I")]
+    assert plain and block_at < min(plain), text[min(plain) - 60:min(plain) + 60]
+    assert block_at < text.index("python3 /app/agent-server.py")

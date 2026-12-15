@@ -323,6 +323,27 @@ def _locked(normalized: str, home: str, owner_dirs, lock_hidden: bool, include_a
     return False
 
 
+# Which of the two locks covers a path. `decide` has already said no; only the
+# words of the refusal depend on this.
+COMMAND_FOLDER_LOCK = "allowed_command_folder"
+HIDDEN_PATH_LOCK = "allowed_command_hidden_path"
+
+
+def lock_rule(verb: str, path: str, home: str = HOME, *, owner_dirs=(), lock_hidden: bool = False) -> Optional[str]:
+    """The lock of the agent's allowed commands that keeps `path` at owner
+    tier: a folder a command runs from (for a DELETE, also a folder above
+    one), a hidden name at the top of the home, or none. A listed folder that
+    is itself hidden is a listed folder."""
+    normalized = normalize(path, home)
+    if not normalized:
+        return None
+    if owner_dirs and _locked(normalized, home, owner_dirs, False, verb == DELETE):
+        return COMMAND_FOLDER_LOCK
+    if lock_hidden and _locked(normalized, home, (), True, False):
+        return HIDDEN_PATH_LOCK
+    return None
+
+
 def classes(path: str, home: str = HOME, *, include_ancestors: bool = False,
             owner_dirs=(), lock_hidden: bool = False) -> frozenset:
     """Every class `path` falls in. With `include_ancestors` (DELETE), a

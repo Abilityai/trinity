@@ -139,3 +139,34 @@ def test_the_lock_leaves_the_claude_folders_own_grants_alone():
     for path in (".claude/skills/report/SKILL.md", ".claude/agents/retriever.md"):
         for tier in (OWNER, SHARE, KEY):
             assert policy.decide(tier, policy.WRITE, path, **LOCKS) == policy.decide(tier, policy.WRITE, path)
+
+
+# ---- which lock (only the words of a refusal depend on it) -------------------------------------
+
+@pytest.mark.parametrize("verb, rel, rule", [
+    (policy.WRITE, "resources/search/run.sh", "allowed_command_folder"),
+    (policy.WRITE, "resources/search", "allowed_command_folder"),
+    (policy.DELETE, "resources", "allowed_command_folder"),          # a folder above one, for a delete
+    (policy.WRITE, "resources", None),                               # and only for a delete
+    (policy.WRITE, "bin/jq", "allowed_command_folder"),
+    (policy.WRITE, ".curlrc", "allowed_command_hidden_path"),
+    (policy.DELETE, ".cache/uv", "allowed_command_hidden_path"),
+    (policy.WRITE, ".tmp/x", None), (policy.WRITE, ".claude/settings.json", None),
+    (policy.WRITE, "notes/a.md", None), (policy.WRITE, "notes/.hidden", None),
+])
+def test_the_lock_that_covers_a_path_is_named(verb, rel, rule):
+    assert policy.lock_rule(verb, f"{HOME}/{rel}", **LOCKS) == rule
+    assert policy.lock_rule(verb, rel, **LOCKS) == rule              # as the Files routes name it
+
+
+def test_with_no_locks_no_lock_is_named():
+    assert policy.lock_rule(policy.WRITE, f"{HOME}/.curlrc") is None
+    assert policy.lock_rule(policy.WRITE, f"{HOME}/.curlrc", owner_dirs=LOCKS["owner_dirs"]) is None
+    assert policy.lock_rule(policy.WRITE, f"{HOME}/resources/search/x", lock_hidden=True) is None
+
+
+def test_a_listed_folder_that_is_hidden_is_a_listed_folder():
+    """A command the owner put under a hidden name: the folder sentence is the truer one."""
+    locks = {"owner_dirs": (f"{HOME}/.tools/search",), "lock_hidden": True}
+    assert policy.lock_rule(policy.WRITE, f"{HOME}/.tools/search/run.sh", **locks) == "allowed_command_folder"
+    assert policy.lock_rule(policy.WRITE, f"{HOME}/.tools/other", **locks) == "allowed_command_hidden_path"
