@@ -2750,6 +2750,19 @@ class ConnectorRunReceipt(BaseModel):
     execution_id: Optional[str] = None
 
 
+class ConnectorChatAnswer(BaseModel):
+    """What the chat route answers a connector key (trinity-enterprise#1681):
+    the reply and the run's identity. Built from these named fields, so a field
+    a turn's answer gains later stays out until it is named here."""
+    run_id: Optional[str] = None
+    agent: str
+    status: str                       # finished
+    response: Optional[str] = None    # the agent's reply
+    started_at: Optional[str] = None
+    completed_at: Optional[str] = None
+    message: str
+
+
 # ---------------------------------------------------------------------------
 # Agent MCP key — detection, self-heal & rotation (#1854)
 # ---------------------------------------------------------------------------
