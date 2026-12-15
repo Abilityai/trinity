@@ -12,7 +12,7 @@ Unified access control across all channels (web, Telegram, Slack). Verified emai
 
 ## How It Works
 
-![Agent **Settings › Channels** showing Identity Proof (require verified email, open access) and Team Sharing allow-list controls](../../screenshots/agent-sharing-access.png)
+![Agent **Settings › Channels**: the Who can chat block with the Restricted / Open access policy switch, the heads-up shown while no one is approved, and Pending requests](../../screenshots/agent-sharing-access.png)
 
 ### Email Verification
 

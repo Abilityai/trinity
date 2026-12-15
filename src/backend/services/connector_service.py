@@ -11,6 +11,11 @@ connector route and the #848 inline-auth route need it, and a second copy would
 be a place for the two surfaces to drift. No DB access either way: the caller
 owns persistence and the MCP-URL lookup. Relocated from the private
 ``enterprise/backend/mcp_connector/service.py`` (#118).
+
+(d) — ``claim_receipt`` (trinity-enterprise#1412) — reads which run a connector
+call's idempotency claim names, for the same two routes and the same reason. It
+is the one function here that reads the database, through
+``idempotency_service.peek``.
 """
 from __future__ import annotations
 
@@ -20,7 +25,8 @@ from typing import List, Optional
 
 from fastapi import HTTPException
 
-from models import ConnectorClientSnippet, ConnectorPlaybook
+from models import ConnectorClientSnippet, ConnectorPlaybook, ConnectorRunReceipt
+from services import idempotency_service
 from services.skill_packaging import clean_description
 
 
@@ -163,3 +169,29 @@ def resolve_exposed_playbooks(
             )
         )
     return out
+
+
+def claim_receipt(scope: str, key: str) -> ConnectorRunReceipt:
+    """What the idempotency claim for ``(scope, key)`` says about its run
+    (trinity-enterprise#1412).
+
+    A connector call that outlasts the MCP server's wait is answered with a
+    receipt naming its run. The MCP server learns that run HERE, from the claim
+    its own key holds, never by sending the call again: a second send is a
+    dispatch (it re-runs a run that failed in between, and ``begin`` fails open
+    on a claim error). ``peek`` takes no claim and starts nothing.
+
+    ``scope`` is the caller's own and is built by the route from what
+    authentication established — ``make_caller_scope`` for a connector key,
+    ``make_inline_auth_scope`` for a gated, verified email — never from the key
+    or any other caller-typed value, so one caller's key reads ``none`` in
+    another's name. A read error propagates (``peek`` does not fail open): the
+    MCP server then says the run has no id yet, which is true of what it knows.
+    """
+    claim = idempotency_service.peek(scope, key)
+    if claim is None:
+        return ConnectorRunReceipt(state="none")
+    return ConnectorRunReceipt(
+        state="in_flight" if claim.in_flight else "completed",
+        execution_id=claim.execution_id,
+    )

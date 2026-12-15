@@ -16,6 +16,11 @@ const setGuardrails = vi.fn()
 vi.mock('../../src/stores/agents', () => ({
   useAgentsStore: () => ({ getGuardrails, setGuardrails }),
 }))
+// trinity-enterprise#1318: the panel asks whether people can be seated on
+// agents; this suite is about visitors, on an instance where they cannot.
+vi.mock('../../src/stores/enterprise', () => ({
+  useEnterpriseStore: () => ({ isEntitled: () => false, loadFeatureFlags: async () => {} }),
+}))
 
 // eslint-disable-next-line import/first
 import GuardrailsPanel from '../../src/components/GuardrailsPanel.vue'
