@@ -1,0 +1,30 @@
+{
+  "type": "MESSAGE",
+  "eventTime": "2026-12-01T16:00:00Z",
+  "space": {
+    "name": "spaces/DDDDdirect",
+    "type": "DM",
+    "spaceType": "DIRECT_MESSAGE",
+    "singleUserBotDm": true
+  },
+  "message": {
+    "name": "spaces/DDDDdirect/messages/msg-0100.msg-0100",
+    "sender": {
+      "name": "users/222222222222222222222",
+      "displayName": "Lee Example",
+      "email": "lee@example.com",
+      "type": "HUMAN"
+    },
+    "createTime": "2026-12-01T16:00:00Z",
+    "text": "status of the nightly jobs?",
+    "thread": {
+      "name": "spaces/DDDDdirect/threads/thread-0100"
+    }
+  },
+  "user": {
+    "name": "users/222222222222222222222",
+    "displayName": "Lee Example",
+    "email": "lee@example.com",
+    "type": "HUMAN"
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "commonEventObject": {
+    "hostApp": "CHAT"
+  },
+  "chat": {
+    "user": {
+      "name": "users/111111111111111111111",
+      "displayName": "Dana Example",
+      "email": "dana@example.com",
+      "type": "HUMAN"
+    },
+    "eventTime": "2026-12-01T15:10:00Z",
+    "messagePayload": {
+      "space": {
+        "name": "spaces/AAAAalerts",
+        "type": "ROOM",
+        "spaceType": "SPACE",
+        "displayName": "Alerts"
+      },
+      "message": {
+        "name": "spaces/AAAAalerts/messages/msg-0003.msg-0003",
+        "sender": {
+          "name": "users/111111111111111111111",
+          "displayName": "Dana Example",
+          "email": "dana@example.com",
+          "type": "HUMAN"
+        },
+        "text": "@Ops Agent rerun the check",
+        "argumentText": " rerun the check",
+        "thread": {
+          "name": "spaces/AAAAalerts/threads/thread-0001"
+        }
+      }
+    }
+  }
+}

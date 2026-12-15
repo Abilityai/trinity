@@ -1025,6 +1025,26 @@ AGENT_CALLABLE_ANY: Dict[str, Tuple[str, str, str]] = {
         "POST /api/agents/{agent_name}/telegram/groups/{chat_id}/messages",
         "MCP send_group_message: a send on a group a person bound to the agent, rate-capped per group and agent (#349)",
         _SIB_MANAGE),
+    # GCHAT-WEBHOOK: uses of a webhook binding a person set up (PUT is require_interactive).
+    "routers/google_chat_webhooks.py::list_google_chat_webhook_targets": (
+        "GET /api/agents/{agent_name}/google-chat-webhooks/targets",
+        "MCP list_channel_groups (google_chat_webhook): binding names and spaces; never the URL",
+        _SIB_READ),
+    "routers/google_chat_webhooks.py::send_google_chat_webhook_message": (
+        "POST /api/agents/{agent_name}/google-chat-webhooks/{webhook_name}/messages",
+        "MCP send_group_message (google_chat_webhook): a post through a binding a person set up, "
+        "capped per agent and per binding, paced 1/s per space",
+        _SIB_MANAGE),
+    # GCHAT-001: the Google Chat twins of the Telegram/Slack group routes above.
+    "routers/google_chat.py::list_google_chat_spaces": (
+        "GET /api/agents/{agent_name}/google-chat/spaces",
+        "MCP list_channel_groups: the space ids the agent's Chat app may post to; no secret",
+        _SIB_READ),
+    "routers/google_chat.py::send_google_chat_message": (
+        "POST /api/agents/{agent_name}/google-chat/messages",
+        "MCP send_group_message: a post into a space a person bound to the agent, behind the binding's "
+        "proactive consent and capped per space and agent",
+        _SIB_MANAGE),
     "routers/slack.py::list_agent_slack_channels": (
         "GET /api/agents/{name}/slack/channels",
         "MCP list_channel_groups: the channels the agent is bound to (ids and names)",

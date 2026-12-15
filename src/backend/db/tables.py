@@ -1882,6 +1882,48 @@ guardrail_events = Table(
     Index("idx_guardrail_events_received", "received_at"),
 )
 
+# GCHAT-WEBHOOK — per-agent named Google Chat incoming-webhook bindings. The
+# URL is the credential, so it exists only inside the AES-256-GCM envelope in
+# `webhook_url_encrypted` (Invariant #12); `space` and `token_hint` are the
+# non-secret parts shown in the UI.
+google_chat_webhooks = Table(
+    "google_chat_webhooks",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("agent_name", Text, nullable=False),
+    Column("name", Text, nullable=False),
+    Column("space", Text, nullable=False),
+    Column("webhook_url_encrypted", Text, nullable=False),
+    Column("token_hint", Text),
+    Column("message_prefix", Text),
+    Column("notify_min_priority", Text),
+    Column("enabled", Integer, nullable=False, server_default="1"),
+    Column("last_error", Text),
+    Column("last_posted_at", Text),
+    Column("created_at", Text, nullable=False),
+    Column("updated_at", Text, nullable=False),
+    UniqueConstraint("agent_name", "name"),
+)
+
+# GCHAT-001 — one Google Chat app binding per agent. The service-account key,
+# project id and Pub/Sub subscription live only inside the AES-256-GCM envelope
+# in `credentials_encrypted` (Invariant #12). Allow-lists are JSON text lists.
+google_chat_bindings = Table(
+    "google_chat_bindings",
+    metadata,
+    Column("agent_name", Text, primary_key=True),
+    Column("credentials_encrypted", Text, nullable=False),
+    Column("allowed_spaces", Text),
+    Column("allowed_emails", Text),
+    Column("allow_direct_messages", Integer),
+    Column("allow_proactive", Integer),
+    Column("enabled", Integer),
+    Column("last_error", Text),
+    Column("last_event_at", Text),
+    Column("created_at", Text, nullable=False),
+    Column("updated_at", Text),
+)
+
 audit_log = Table(
     "audit_log",
     metadata,

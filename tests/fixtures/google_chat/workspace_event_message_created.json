@@ -1,0 +1,17 @@
+{
+  "message": {
+    "name": "spaces/AAAAalerts/messages/msg-0004.msg-0004",
+    "sender": {
+      "name": "users/111111111111111111111",
+      "type": "HUMAN"
+    },
+    "createTime": "2026-12-01T15:20:00Z",
+    "text": "thanks, can you check the coordinator too?",
+    "thread": {
+      "name": "spaces/AAAAalerts/threads/thread-0001"
+    },
+    "space": {
+      "name": "spaces/AAAAalerts"
+    }
+  }
+}

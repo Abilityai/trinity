@@ -1,0 +1,49 @@
+{
+  "type": "MESSAGE",
+  "eventTime": "2026-12-01T15:04:05.123456Z",
+  "space": {
+    "name": "spaces/AAAAalerts",
+    "type": "ROOM",
+    "spaceType": "SPACE",
+    "displayName": "Alerts"
+  },
+  "message": {
+    "name": "spaces/AAAAalerts/messages/msg-0001.msg-0001",
+    "sender": {
+      "name": "users/111111111111111111111",
+      "displayName": "Dana Example",
+      "email": "dana@example.com",
+      "type": "HUMAN"
+    },
+    "createTime": "2026-12-01T15:04:05.123456Z",
+    "text": "@Ops Agent why did the reflection refresh fail?",
+    "argumentText": " why did the reflection refresh fail?",
+    "annotations": [
+      {
+        "type": "USER_MENTION",
+        "startIndex": 0,
+        "length": 10,
+        "userMention": {
+          "user": {
+            "name": "users/app-0001",
+            "displayName": "Ops Agent",
+            "type": "BOT"
+          },
+          "type": "MENTION"
+        }
+      }
+    ],
+    "thread": {
+      "name": "spaces/AAAAalerts/threads/thread-0001"
+    },
+    "space": {
+      "name": "spaces/AAAAalerts"
+    }
+  },
+  "user": {
+    "name": "users/111111111111111111111",
+    "displayName": "Dana Example",
+    "email": "dana@example.com",
+    "type": "HUMAN"
+  }
+}
