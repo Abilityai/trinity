@@ -335,7 +335,9 @@ async def run_paid_turn(
             )
         # Still unsettled — record what this attempt left behind, so a retry
         # after an `unknown` (or a v3 refusal) stops re-driving.
-        snapshot = _record_redrive_outcome(
+        # Off the event loop: it writes the payment log and the claim (#4674).
+        snapshot = await asyncio.to_thread(
+            _record_redrive_outcome,
             snapshot=snapshot, resettle=resettle, access_token=access_token,
             agent_name=agent_name, config=config, verify_result=verify_result,
             scope=scope, key=key, idem=idem, db=db,
