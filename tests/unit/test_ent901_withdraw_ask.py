@@ -46,7 +46,8 @@ RECEIPT_KEYS = {"status", "id", "request_id", "raised_by", "channel", "type", "t
                 "wake_state",  # abilityai/trinity-enterprise#1108 AC #4 — pending (agent not yet woken) | woken | None
                 "credential_destination",  # trinity-enterprise#1109 — {agent_name, host} | None
                 # trinity-enterprise#1437 — approver | limited | None, and why limited
-                "approval_run", "approval_run_reason"}
+                "approval_run", "approval_run_reason",
+                "web_url"}  # OPS-001-LINK — the one-item page, or None without FRONTEND_URL
 # Never on an agent's receipt or readback (the ent#611 redaction).
 PERSON_FIELDS = {"disposed_by_email", "resolved_to", "addressed_to_email",
                  "responded_by_email", "responded_by_id"}

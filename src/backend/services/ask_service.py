@@ -48,6 +48,7 @@ from database import db
 from db.operator_queue import OUTCOME_UNKNOWN
 from services import approver_run_service
 from services import operator_resume_service
+from services import trinity_links
 from services import wake_policy
 from services.operator_queue_choices import (
     SOMETHING_ELSE,
@@ -1811,6 +1812,11 @@ def raise_ask(
         operator_resume_service.spawn_on_loop(lambda: _announce(audit, trigger))
     except Exception:  # noqa: BLE001 — the ask is stored; it must stand
         logger.warning("[AskService] could not schedule the raised announcement", exc_info=True)
+    try:  # GCHAT-WEBHOOK: opt-in Google Chat notice, fire-and-forget
+        from services import google_chat_webhook_notify
+        google_chat_webhook_notify.notify_raised({**row, "agent_name": agent_name})
+    except Exception:  # noqa: BLE001 — the ask is stored; it must stand
+        logger.warning("[AskService] could not schedule the Google Chat notice", exc_info=True)
     if replaced:
         # #3247: the predecessor's ending — through the one sink every ending
         # takes (audit, thin trigger, observers), with the row AS THE CAS LEFT
@@ -2747,6 +2753,9 @@ def _receipt(
         # answer wake can run it itself (None) — so the agent never promises a
         # run that cannot happen.
         **approver_run_service.receipt_fields(row),
+        # OPS-001-LINK: the page that shows this one ask and answers it, so the
+        # agent links the ask itself in any message to a person.
+        "web_url": trinity_links.operator_item_url(row),
     }
     if differs is not None:
         receipt["differs"] = differs

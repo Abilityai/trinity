@@ -673,6 +673,7 @@ export interface OperatorQueueAskReadback {
   replaces?: string | null;      // #3247: the ask this one replaced (request_id on get_my_ask)
   replaced_by?: string | null;   // #3247: the ask that replaced this one
   agent_ending?: "replaced" | "withdrawn" | null;  // trinity-enterprise#901: which ending the agent authored
+  web_url?: string | null;  // OPS-001-LINK: the page that shows this one ask and answers it
 }
 
 /**
@@ -735,6 +736,7 @@ export interface OperatorAskReceipt {
   // trinity-enterprise#1109: where a credential lands when that is not the
   // asking agent — the agent and the host, never the key's variable name.
   credential_destination?: { agent_name: string; host: string } | null;
+  web_url?: string | null;  // OPS-001-LINK: the page that shows this one ask and answers it
   differs?: string[];
 }
 

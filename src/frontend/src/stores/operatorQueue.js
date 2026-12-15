@@ -25,6 +25,7 @@ import {
   queueEndingSortTime,
   queueWaitingSince,
   bulkCancelBatches,
+  isQueueItemId,
 } from '../utils/operatorQueue'
 import { readQueueSnapshot, pendingCountOf } from '../utils/operatorQueueRead'
 
@@ -96,6 +97,14 @@ export const useOperatorQueueStore = defineStore('operatorQueue', () => {
   // clear): a read that left before it carries the old state and is dropped.
   let writeGen = 0
   let _pollTimer = null
+  // OPS-001-LINK: the one item an item link opened, read by id so an item the
+  // list does not hold (past the Resolved window, past a partial walk) still
+  // opens and can be answered. The list's own row wins while it holds one.
+  const focusedItem = ref(null)
+  // 'idle' | 'loading' | 'loaded' | 'missing' (404/403/malformed) | 'failed'
+  const focusState = ref('idle')
+  const focusError = ref(null)
+  let focusSeq = 0
 
   // Getters
   const openItems = computed(() => {
@@ -255,8 +264,56 @@ export const useOperatorQueueStore = defineStore('operatorQueue', () => {
     return listLive.value ? fetchItems() : fetchCounts()
   }
 
+  // OPS-001-LINK: read one item for its own page. Never touches `items`
+  // (the list read owns it); a superseded read changes nothing.
+  async function loadItem(id) {
+    const seq = ++focusSeq
+    focusError.value = null
+    if (!isQueueItemId(id)) {
+      focusedItem.value = null
+      focusState.value = 'missing'
+      return 'missing'
+    }
+    if (focusedItem.value?.id !== id) focusedItem.value = null
+    focusState.value = 'loading'
+    try {
+      const res = await http.get(`/api/operator-queue/${encodeURIComponent(id)}`, { headers: authStore.authHeader })
+      if (seq !== focusSeq) return 'stale'
+      focusedItem.value = res.data && res.data.id === id ? res.data : null
+      focusState.value = focusedItem.value ? 'loaded' : 'missing'
+    } catch (err) {
+      if (seq !== focusSeq) return 'stale'
+      const status = err?.response?.status
+      if (status === 404 || status === 403) {
+        focusedItem.value = null
+        focusState.value = 'missing'
+      } else {
+        focusState.value = 'failed'
+        focusError.value = apiErrorMessage(err, 'Request failed')
+      }
+    }
+    return focusState.value
+  }
+
+  // Re-read the item a link opened, when it is the one just acted on.
+  async function refreshFocus(id) {
+    if (focusedItem.value?.id === id) await loadItem(id)
+  }
+
+  function clearFocus() {
+    focusSeq += 1
+    focusedItem.value = null
+    focusState.value = 'idle'
+    focusError.value = null
+  }
+
+  function rowById(id) {
+    return items.value.find(i => i.id === id)
+      || (focusedItem.value?.id === id ? focusedItem.value : null)
+  }
+
   async function respondToItem(id, response, responseText = '', { acknowledgeDivergence = false } = {}) {
-    const item = items.value.find(i => i.id === id)
+    const item = rowById(id)
     if (!item) return false
     // A decision is required — never let an empty/undefined one be stringified
     // into the body (the callers guard this today; this is the belt).
@@ -280,7 +337,7 @@ export const useOperatorQueueStore = defineStore('operatorQueue', () => {
       writeGen += 1
       // A read that landed while the POST was out replaced the row objects:
       // update the row on screen, and count it only if it is still pending there.
-      const row = items.value.find(i => i.id === id) || item
+      const row = rowById(id) || item
       if (row.status === 'pending') {
         pendingTotal.value = Math.max(0, pendingTotal.value - 1)
         if (row.priority === 'critical') criticalTotal.value = Math.max(0, criticalTotal.value - 1)
@@ -314,6 +371,7 @@ export const useOperatorQueueStore = defineStore('operatorQueue', () => {
         // the next send carry the acknowledgement. Verb outcome, so it lives on
         // the card (InlineError), not in the fetch-error banner.
         await fetchItems()
+        await refreshFocus(id)
         divergedItemId.value = id
         expandedItemId.value = id
         return false
@@ -338,6 +396,10 @@ export const useOperatorQueueStore = defineStore('operatorQueue', () => {
         // need to know the list is stale.
         await fetchItems()
         error.value = QUEUE_RESPONSE_NOT_RECORDED
+        // OPS-001-LINK: an item held only by id is not in that list — re-read it
+        // so its page shows the item as it is now, not stale Send controls
+        // (loadItem never touches `error`, so the notice survives).
+        await refreshFocus(id)
       } else {
         error.value = apiErrorMessage(err, 'Request failed')
       }
@@ -501,6 +563,11 @@ export const useOperatorQueueStore = defineStore('operatorQueue', () => {
     refresh,
     listLive,
     toggleExpand,
+    focusedItem,
+    focusState,
+    focusError,
+    loadItem,
+    clearFocus,
     maybeAutoExpand,
     respondToItem,
     acknowledgeItem,
