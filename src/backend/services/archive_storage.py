@@ -3,6 +3,7 @@ Abstract storage interface for log archives.
 
 Supports pluggable backends with local-only default for sovereign deployments.
 """
+import asyncio
 import os
 import shutil
 import logging
@@ -234,6 +235,13 @@ class LocalArchiveStorage(ArchiveStorage):
         Raises:
             Exception if move fails
         """
+        # #5234: off the event loop. Across filesystems the move is a copy of the
+        # whole archive.
+        return await asyncio.to_thread(self._store_blocking, source_path, metadata)
+
+    def _store_blocking(
+        self, source_path: Path, metadata: Optional[Dict[str, str]]
+    ) -> Dict[str, Any]:
         if not source_path.exists():
             raise FileNotFoundError(f"Archive file not found: {source_path}")
 
