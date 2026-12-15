@@ -46,6 +46,13 @@ _pg_target_spec = importlib.util.spec_from_file_location(
 _pg_target = importlib.util.module_from_spec(_pg_target_spec)
 _pg_target_spec.loader.exec_module(_pg_target)
 _pg_target.check_session_environment()
+# #4175: the unit tier runs on PostgreSQL only. This process gets its own boot
+# database (DATABASE_URL, used by the `import database` preload below) and its
+# own harness database (TEST_POSTGRES_URL), both dropped at exit.
+try:
+    _pg_target.setup_process_databases()
+except RuntimeError as _missing:
+    pytest.exit(str(_missing), returncode=4)
 
 # Issue #589 + #645: backend/config.py raises at import if REDIS_URL lacks
 # credentials. Unit tests don't share the parent conftest (the unit/pytest.ini

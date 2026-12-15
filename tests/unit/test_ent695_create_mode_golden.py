@@ -43,7 +43,7 @@ resolution against the real `db`, the dry-run preflight through the create
 path's own `_resolve_local_template` over the in-repo template catalog,
 `configure_folders` / `configure_permissions` / `create_schedules` /
 `configure_tags` / `create_system_view` / `start_all_agents`), the seeder, and
-the database (`sqlite_only_backend`: the full production schema on a fresh
+the database (`db_backend`: the full production schema on a fresh
 SQLite file per test). Seams: the authenticated principal (a dependency
 override), and the two `routers.agents` facade functions create mode resolves
 at call time, `create_agent_internal` (records the call, raises where a case
@@ -129,7 +129,7 @@ pytestmark = pytest.mark.unit
 
 # The full production schema on a fresh SQLite file per test. Bound by
 # assignment, not by a bare import, so no unused-import autofix can drop it.
-sqlite_only_backend = db_harness.sqlite_only_backend
+db_backend = db_harness.db_backend
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GOLDEN_PATH = (
@@ -455,7 +455,7 @@ class _Seams:
 
 
 @pytest.fixture
-def install(sqlite_only_backend, monkeypatch):
+def install(db_backend, monkeypatch):
     """A set-up install: the full schema, one admin account, nothing else."""
     # Own the lazily imported modules, so a sibling's sys.modules stub can never
     # reach the call-time `from routers.agents import ...` / `from

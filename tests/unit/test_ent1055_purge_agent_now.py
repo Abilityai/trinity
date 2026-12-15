@@ -43,7 +43,7 @@ while _BACKEND in sys.path:
     sys.path.remove(_BACKEND)
 sys.path.insert(0, _BACKEND)
 
-from db_harness import run as _hrun, scalar as _hscalar, sqlite_only_backend  # noqa: E402,F401
+from db_harness import run as _hrun, scalar as _hscalar, db_backend  # noqa: E402,F401
 
 from fastapi import HTTPException  # noqa: E402
 
@@ -115,7 +115,7 @@ ADMIN = User(id=1, username="admin", email="admin@example.com", role="admin")
 
 
 @pytest.fixture
-def world(sqlite_only_backend, monkeypatch):
+def world(db_backend, monkeypatch):
     """Stub every Docker / Redis collaborator the purge reaches lazily."""
     import services
 

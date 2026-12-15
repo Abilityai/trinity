@@ -51,7 +51,7 @@ from unittest.mock import patch
 import pytest
 
 # tests/unit/conftest.py puts src/backend on sys.path before collection.
-from db_harness import sqlite_only_backend  # noqa: F401 — a fixture, used by name
+from db_harness import db_backend  # noqa: F401 — a fixture, used by name
 from services import platform_alerts as pa
 
 pytestmark = pytest.mark.unit
@@ -124,7 +124,7 @@ def clock(monkeypatch):
 @pytest.fixture
 def db(request, monkeypatch):
     """The real database facade, on a fresh SQLite file for this test alone."""
-    request.getfixturevalue("sqlite_only_backend")
+    request.getfixturevalue("db_backend")
     from database import db
     from services import operator_resume_service
     monkeypatch.setattr(operator_resume_service, "spawn_on_loop", lambda factory: None)
