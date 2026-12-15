@@ -3636,7 +3636,9 @@ async def _materialize_agent_files(
     # nothing gets its `upstream` remote back.
     if github_repo_for_agent and fork_upstream_repo:
         try:
-            db.set_git_upstream_repo(config.name, fork_upstream_repo)
+            await asyncio.to_thread(
+                db.set_git_upstream_repo, config.name, fork_upstream_repo
+            )
         except Exception as e:
             logger.warning(f"Failed to record the upstream repo for {config.name}: {e}")
 
