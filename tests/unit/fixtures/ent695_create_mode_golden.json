@@ -19,7 +19,8 @@
       "abilityai/trinity-enterprise#1202",
       "abilityai/trinity-enterprise#1391",
       "abilityai/trinity-enterprise#1416",
-      "abilityai/trinity-enterprise#1512"
+      "abilityai/trinity-enterprise#1512",
+      "abilityai/trinity#4129"
     ]
   },
   "cases": {
@@ -478,6 +479,17 @@
           ],
           "removed": []
         },
+        "system_registry": {
+          "added": [
+            {
+              "name": "gold",
+              "naming": "prefixed",
+              "recorded_at": "<timestamp>",
+              "recorded_by": "admin"
+            }
+          ],
+          "removed": []
+        },
         "system_settings": {
           "added": [
             {
@@ -808,6 +820,17 @@
               "agent_name": "part-worker-b",
               "created_at": "<timestamp>",
               "tag": "part"
+            }
+          ],
+          "removed": []
+        },
+        "system_registry": {
+          "added": [
+            {
+              "name": "part",
+              "naming": "prefixed",
+              "recorded_at": "<timestamp>",
+              "recorded_by": "admin"
             }
           ],
           "removed": []
@@ -1513,6 +1536,17 @@
           ],
           "removed": []
         },
+        "system_registry": {
+          "added": [
+            {
+              "name": "gold",
+              "naming": "prefixed",
+              "recorded_at": "<timestamp>",
+              "recorded_by": "maker"
+            }
+          ],
+          "removed": []
+        },
         "system_views": {
           "added": [
             {
@@ -2212,6 +2246,17 @@
               "agent_name": "acme-scribe",
               "created_at": "<timestamp>",
               "tag": "acme"
+            }
+          ],
+          "removed": []
+        },
+        "system_registry": {
+          "added": [
+            {
+              "name": "acme",
+              "naming": "prefixed",
+              "recorded_at": "<timestamp>",
+              "recorded_by": "admin"
             }
           ],
           "removed": []

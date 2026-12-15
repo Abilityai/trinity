@@ -1297,6 +1297,17 @@ system_views = Table(
     Column("updated_at", Text),
 )
 
+# One row per system a deploy or apply wrote: the evidence that a tag is a
+# system rather than a plain tag that happens to equal a name prefix.
+system_registry = Table(
+    "system_registry",
+    metadata,
+    Column("name", Text, primary_key=True),
+    Column("naming", Text, nullable=False),
+    Column("recorded_by", Text),
+    Column("recorded_at", Text, nullable=False),
+)
+
 agent_health_checks = Table(
     "agent_health_checks",
     metadata,

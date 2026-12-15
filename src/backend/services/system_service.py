@@ -1266,6 +1266,28 @@ def configure_tags(
     return tags_count
 
 
+def record_system(system_name: str, naming: str, recorded_by: Optional[str]) -> Optional[str]:
+    """Record that a deploy or apply wrote `system_name` (`system_registry`).
+
+    The system tag is the membership record, but a stored tag looks like any
+    other tag; this row is what tells `GET /api/systems` the tag is a system.
+    The first record is kept. Best-effort like the steps around it: the agents
+    are already written, so a failed write is returned as a warning line for
+    the caller to report, never raised.
+    """
+    from utils.helpers import utc_now_iso
+    try:
+        # Read first: an apply that changes nothing must write nothing (ent#695 AC1).
+        if db.get_system_record(system_name) is None:
+            db.record_system(system_name, naming=naming, recorded_by=recorded_by,
+                             recorded_at=utc_now_iso())
+        return None
+    except Exception as e:  # noqa: BLE001 — the members already exist
+        logger.warning("system registry write failed for '%s': %s", system_name, e)
+        return (f"System '{system_name}' could not be recorded, so the systems list may "
+                "not show it until a later deploy or apply records it.")
+
+
 # The description `create_system_view` stamps on the view it auto-creates for a
 # deploy. It is load-bearing as an IDENTIFIER, not just as prose: nothing
 # persists a system↔view link, so the only way to find that view again — to
@@ -2831,6 +2853,15 @@ async def deploy_manifest(
             reason, _ = _failure_reason(e)
             logger.exception(f"Tag configuration failed for system '{manifest.name}'")
             all_warnings.append(f"Failed to configure tags: {reason}")
+
+        # 10b. Record the system: the evidence GET /api/systems lists it by. A
+        # tag alone cannot say it is a system (a role tag equal to an agent-name
+        # prefix looks the same), and a bare system has no other trace.
+        if created_map:
+            record_warning = await asyncio.to_thread(
+                record_system, manifest.name, manifest.naming, current_user.username)
+            if record_warning:
+                all_warnings.append(record_warning)
 
         # The two phases below judge skills.manage themselves, with no fence to
         # record it: one `capability_used` per member the grant decides for
@@ -5299,6 +5330,12 @@ async def apply_manifest(
             status = "failed"
         else:
             status = "partial"
+        if status in ("applied", "partial"):
+            # The evidence GET /api/systems lists the system by (see deploy's 10b).
+            record_warning = await asyncio.to_thread(
+                record_system, manifest.name, manifest.naming, current_user.username)
+            if record_warning:
+                warnings = [*warnings, record_warning]
         return _apply_report(plan, warnings, dry_run=False, status=status, outcome=outcome)
 
     except HTTPException:

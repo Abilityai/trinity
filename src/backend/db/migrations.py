@@ -6326,6 +6326,27 @@ def _migrate_channel_client_blocks(cursor, conn):
     """)
 
 
+def _migrate_system_registry_table(cursor, conn):
+    """The systems a deploy or apply wrote, recorded rather than inferred.
+
+    `GET /api/systems` listed a tag as a system when some carrier was named
+    `<tag>-*`, so a role tag equal to an agent-name prefix listed a phantom
+    system. Deploy and apply now write one row per system name here, and the
+    list reads it. Schema is also in db/schema.py for fresh installs; mirrored
+    by Alembic revision 0128_system_registry. Additive: a new table, no backfill
+    (systems recorded before it keep their view / audit / legacy evidence).
+    """
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS system_registry (
+            name TEXT PRIMARY KEY,
+            naming TEXT NOT NULL,
+            recorded_by TEXT,
+            recorded_at TEXT NOT NULL
+        )
+    """)
+    conn.commit()
+
+
 def _migrate_guardrail_events_table(cursor, conn):
     """trinity-enterprise#165 (GUARD-005) — the guardrail event store: one row
     per refusal / redaction / hook error an agent's own key reported. Schema is
@@ -6613,4 +6634,5 @@ MIGRATIONS = [
     ("guardrail_events_table", _migrate_guardrail_events_table),
     ("schedule_email_results", _migrate_schedule_email_results),
     ("operator_queue_raise_history", _migrate_operator_queue_raise_history),
+    ("system_registry_table", _migrate_system_registry_table),
 ]

@@ -21,6 +21,7 @@ Tables are organized by feature area:
 - Skills: agent_skills
 - Tags: agent_tags
 - System Views: system_views
+- System Registry: system_registry
 - Subscriptions: subscription_credentials
 - Dashboard History: agent_dashboard_values
 """
@@ -1534,6 +1535,16 @@ TABLES = {
             created_at TEXT DEFAULT CURRENT_TIMESTAMP,
             updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY (owner_id) REFERENCES users(id)
+        )
+    """,
+
+    # One row per system a deploy or apply wrote (GET /api/systems evidence).
+    "system_registry": """
+        CREATE TABLE IF NOT EXISTS system_registry (
+            name TEXT PRIMARY KEY,
+            naming TEXT NOT NULL,
+            recorded_by TEXT,
+            recorded_at TEXT NOT NULL
         )
     """,
 
