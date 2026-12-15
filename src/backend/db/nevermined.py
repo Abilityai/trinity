@@ -204,7 +204,7 @@ class NeverminedOperations:
         remaining_balance: Optional[int] = None,
         error: Optional[str] = None,
     ) -> NeverminedPaymentLog:
-        """Log a payment action (verify, settle, settle_failed, reject)."""
+        """Log a payment action (verify, settle, settle_failed, settle_unknown, reject)."""
         log_id = str(uuid.uuid4())
         now = utc_now_iso()
 

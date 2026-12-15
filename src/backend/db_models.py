@@ -1620,7 +1620,7 @@ class NeverminedPaymentLog(BaseModel):
     id: str
     agent_name: str
     execution_id: Optional[str] = None
-    action: str  # verify, settle, settle_failed, reject
+    action: str  # verify, settle, settle_failed, settle_unknown, reject
     subscriber_address: Optional[str] = None
     credits_amount: Optional[int] = None
     tx_hash: Optional[str] = None

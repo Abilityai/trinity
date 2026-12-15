@@ -297,7 +297,9 @@ header copies (`vite.config.js`, `security-headers.conf`) are pinned equal by
 | Missing payment-signature | 402 | `/api/paid/{name}/chat` |
 | Invalid payment token | 403 | `/api/paid/{name}/chat` (before the idempotency gate — a 403 never consumes a key) |
 | In-flight duplicate paid request | 409 | `/api/paid/{name}/chat` idempotency gate (#1018) |
-| Settle failed after retries | 200 `success_unsettled` | `/api/paid/{name}/chat` — honest status, work delivered (#1018) |
+| Settle not completed, retry may settle | 200 `success_unsettled` + `settle_retry_needed: true`, `settle_outcome` | `/api/paid/{name}/chat` — honest status, work delivered (#1018, #1408) |
+| Settle outcome unknown | 200 `success_unsettled` + `settle_outcome: unknown`, `settle_retry_needed: false`; A2A code `settle_unknown`; `settle_unknown` log row + operator item | never retried or re-driven (#1408) |
+| Settle refused, final (v3 refused, token spent) | 200 `success_unsettled` + `settle_retry_needed: false`; A2A code `settle_refused` | unpaid turn (#1408) |
 | Concurrent settle in progress | 200 `success_unsettled` + `settle_in_progress` | effect guard (#1084/#1018) |
 | Server-side settlement retry | 501 | `/api/nevermined/retry-settlement/{log_id}` — token not stored (#1018) |
 | SDK not installed | 501 | `_check_sdk()` |
