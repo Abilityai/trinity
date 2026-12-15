@@ -483,12 +483,9 @@ services:
       # Database backend (#3159, HOST-022). Hosted installs default to the
       # bundled `postgres` service below. `-` with no colon is load-bearing:
       # UNSET resolves to the bundled PostgreSQL. Set-but-EMPTY (`DATABASE_URL=`)
-      # selects SQLite, which the image refuses unless TRINITY_ALLOW_SQLITE=1
-      # (#4175). Any other postgresql:// URL points at an operator-managed server
+      # selects SQLite, which the image refuses (#4175). Any other postgresql:// URL points at an operator-managed server
       # (docs/POSTGRESQL_SETUP.md).
       - DATABASE_URL=${DATABASE_URL-postgresql://trinity:${POSTGRES_PASSWORD}@postgres:5432/trinity}
-      # #4175: time-boxed. With DATABASE_URL= (empty), keeps this release on SQLite.
-      - TRINITY_ALLOW_SQLITE=${TRINITY_ALLOW_SQLITE:-}
       - DB_POOL_SIZE=${DB_POOL_SIZE:-10}
       - DB_MAX_OVERFLOW=${DB_MAX_OVERFLOW:-20}
       # #4671 / #4674: the event-loop probe (services/loop_health.py). A loop
@@ -852,8 +849,6 @@ services:
       # #300/#3159: the same database the backend uses — see the backend's
       # DATABASE_URL comment for why the default uses `-` with no colon.
       - DATABASE_URL=${DATABASE_URL-postgresql://trinity:${POSTGRES_PASSWORD}@postgres:5432/trinity}
-      # #4175: time-boxed. With DATABASE_URL= (empty), keeps this release on SQLite.
-      - TRINITY_ALLOW_SQLITE=${TRINITY_ALLOW_SQLITE:-}
       # Scheduler uses the same `backend` ACL user (identical access patterns).
       - "REDIS_URL=redis://backend:${REDIS_BACKEND_PASSWORD:?REDIS_BACKEND_PASSWORD must be set in .env}@redis:6379"
       - HEALTH_PORT=8001
