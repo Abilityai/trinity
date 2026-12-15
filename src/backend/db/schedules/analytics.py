@@ -17,7 +17,7 @@ from ..tables import (
 )
 from models import TaskExecutionStatus
 from utils.helpers import iso_cutoff
-from ._common import _norm_ts
+from ._common import FAILED_STATUSES, _norm_ts, finished_success_rate
 
 logger = logging.getLogger("db.schedules")
 
@@ -191,11 +191,11 @@ class ScheduleAnalyticsMixin:
 
         total_executions = sum(counts.values())
         success_count = counts.get(TaskExecutionStatus.SUCCESS, 0)
-        failed_count = counts.get(TaskExecutionStatus.FAILED, 0)
+        failed_count = sum(counts.get(s, 0) for s in FAILED_STATUSES)
         cancelled_count = counts.get(TaskExecutionStatus.CANCELLED, 0)
-        success_rate = (
-            round(success_count / total_executions, 4) if total_executions else 0.0
-        )
+        # #5127: over finished runs, None when none has finished. It was over
+        # every row, so a running or skipped run read as a failure.
+        success_rate = finished_success_rate(success_count, failed_count)
         cost_total = round(sum(cost_by_status.values()), 4)
 
         sampled = len(detail_rows) > cap
@@ -265,7 +265,7 @@ class ScheduleAnalyticsMixin:
             timeline_by_day[day]["cost"] += cost_sum
             if row["status"] == TaskExecutionStatus.SUCCESS:
                 timeline_by_day[day]["success"] += n
-            elif row["status"] == TaskExecutionStatus.FAILED:
+            elif row["status"] in FAILED_STATUSES:
                 timeline_by_day[day]["failed"] += n
 
         # Gap-fill so the chart x-axis stays continuous for zero-days.
@@ -320,7 +320,7 @@ class ScheduleAnalyticsMixin:
         """
         cutoff = iso_cutoff(hours)
         cap = _PERCENTILE_ROWSET_CAP
-        FAILED_STATES = (TaskExecutionStatus.FAILED, "error")
+        FAILED_STATES = FAILED_STATUSES
 
         # #300/#1115: ported to SQLAlchemy Core so the summary works on both
         # SQLite and PostgreSQL (the earlier raw-sqlite path NameError'd on the
@@ -431,8 +431,7 @@ class ScheduleAnalyticsMixin:
                 cost_total = 0.0
                 avg_duration_ms = context_avg = None
 
-            terminal = success_count + failed_count
-            success_rate = round(success_count / terminal, 4) if terminal else None
+            success_rate = finished_success_rate(success_count, failed_count)
 
             schedules.append({
                 "schedule_id": sid,
@@ -498,7 +497,7 @@ class ScheduleAnalyticsMixin:
         """
         cutoff = iso_cutoff(hours)
         cap = _PERCENTILE_ROWSET_CAP
-        FAILED_STATES = (TaskExecutionStatus.FAILED, "error")
+        FAILED_STATES = FAILED_STATUSES
 
         # #300 rebase: ported to SQLAlchemy Core (this #852 analytics method
         # landed on dev after the Step-C bulk conversion). substr/AVG/CASE/
@@ -601,10 +600,9 @@ class ScheduleAnalyticsMixin:
             elif row_status in FAILED_STATES:
                 failed_count += n
 
-        terminal_total = success_count + failed_count
-        success_rate = (
-            round(success_count / terminal_total, 4) if terminal_total else 0.0
-        )
+        # The shared rule (#5127). This headline's contract is a number, so a
+        # window with no finished run stays 0.0 here; the per-day series is None.
+        success_rate = finished_success_rate(success_count, failed_count) or 0.0
 
         # --- headline p95 (capped pool) ---
         sampled = len(dur_rows) > cap
@@ -657,11 +655,7 @@ class ScheduleAnalyticsMixin:
             c = day_counts.get(iso)
             m = daily_metrics.get(iso, {})
             if c:
-                day_terminal = c["success"] + c["failed"]
-                day_sr = (
-                    round(c["success"] / day_terminal, 4)
-                    if day_terminal else None
-                )
+                day_sr = finished_success_rate(c["success"], c["failed"])
                 by_type = {
                     b: c["by_type"][b]
                     for b in _BUCKET_ORDER if c["by_type"].get(b)

@@ -22,31 +22,31 @@ A create request can also name the runtime (`runtime` and `runtime_model` on `PO
 
 An OpenCode agent chosen this way is refused when the instance has no key for the provider of the model it would run; the answer names what is missing and where an admin adds it. It is never created on Claude Code instead. A template that declares OpenCode itself is created as before, since it carries its own credentials.
 
-This applies to a template from GitHub (`github:owner/repo`) and to a bundled one alike. The runtime is fixed when the agent is created. To change it, recreate the agent from a template that declares a different runtime — there is no post-creation switch.
+This applies to a template from GitHub (`github:owner/repo`) and to a bundled one alike. An unknown runtime is refused with a 400. The Create Agent dialog shows the runtime as a read-only row and offers no choice. The runtime is fixed when the agent is created. To change it, recreate the agent from a template that declares a different runtime — there is no post-creation switch.
 
-On the Agent Detail page, a runtime badge shows which runtime the agent is using. Chat works on all three runtimes, and each continues its **own** chat session from turn to turn. Only Claude Code resumes a session in the [Workspace](../sharing-and-access/workspace.md): a Codex agent's Workspace turns replay the visible history as text instead, and Gemini's headless turns never resume (see Limitations).
+On the Agent Detail page, a runtime badge shows which runtime the agent is using. Chat works on every runtime, and each continues its **own** chat session from turn to turn. Claude Code and OpenCode resume a session in the [Workspace](../sharing-and-access/workspace.md): a Codex agent's Workspace turns replay the visible history as text instead, and Gemini's headless turns never resume (see Limitations).
 
 ### Runtime Comparison
 
-| | Claude Code (default) | Gemini CLI | OpenAI Codex |
-|---|---|---|---|
-| Auth model | Claude subscription / OAuth, or platform API key | The platform Gemini key (Settings, or `GEMINI_API_KEY` / `GOOGLE_API_KEY` on the backend) | `OPENAI_API_KEY` in `.env` (or a ChatGPT-plan login; Codex skips Claude-subscription auto-assign) |
-| System-prompt file | `CLAUDE.md` | `CLAUDE.md` | `AGENTS.md` |
-| Chat continuity (own session) | Yes | Yes | Yes |
-| Workspace session resume | Yes | No (headless turns never resume) | No (history replayed as text) |
-| MCP support | Yes | Yes | Yes |
-| Cost reporting | Reported by the CLI | Estimated from tokens | Estimated from tokens |
-| CLI version | Pinned in the base image | Pinned in the base image | Pinned in the base image |
+| | Claude Code (default) | Gemini CLI | OpenAI Codex | OpenCode |
+|---|---|---|---|---|
+| Auth model | Claude subscription / OAuth, or platform API key | The platform Gemini key (Settings, or `GEMINI_API_KEY` / `GOOGLE_API_KEY` on the backend) | `OPENAI_API_KEY` in `.env` (or a ChatGPT-plan login; Codex skips Claude-subscription auto-assign) | The key of the model's provider: `OPENROUTER_API_KEY` or `OPENCODE_PROVIDER_<ID>_*` in `.env`, or the platform OpenRouter key (no Claude-subscription auto-assign) |
+| System-prompt file | `CLAUDE.md` | `CLAUDE.md` | `AGENTS.md` | `AGENTS.md` |
+| Chat continuity (own session) | Yes | Yes | Yes | Yes |
+| Workspace session resume | Yes | No (headless turns never resume) | No (history replayed as text) | Yes |
+| MCP support | Yes | Yes | Yes | Yes (tools named `trinity_<tool>`) |
+| Cost reporting | Reported by the CLI | Estimated from tokens | Estimated from tokens | Reported by the CLI |
+| CLI version | Pinned in the base image | Pinned in the base image | Pinned in the base image | Pinned in the base image |
 
-Safety controls are not the same on every runtime. Platform controls (which credentials the agent holds, which agents and platform calls its key may reach) apply to all three, and so does credential redaction of stored results: the backend scrubs execution output whichever CLI produced it. The in-container controls differ:
+Safety controls are not the same on every runtime. Platform controls (which credentials the agent holds, which agents and platform calls its key may reach) apply to every runtime, and so does credential redaction of stored results: the backend scrubs execution output whichever CLI produced it. The in-container controls differ:
 
-| In-container control | Claude Code | OpenAI Codex | Gemini CLI |
-|---|---|---|---|
-| [Guardrail](agent-guardrails.md) hooks (Bash deny-list, credential-file protection, leak scan) | Yes | No | No |
-| Read-only mode | Yes, through a hook | Yes, through Codex's own read-only sandbox (`--sandbox read-only`) | No |
-| Credential redaction of output | Yes, inside the container | Yes, inside the container | No; only the platform's pattern-based scrub when results are stored |
-| Turn limit | Yes | No; the execution timeout bounds the run | No; the execution timeout bounds the run |
-| Per-agent disallowed tools | Yes | No | No |
+| In-container control | Claude Code | OpenAI Codex | Gemini CLI | OpenCode |
+|---|---|---|---|---|
+| [Guardrail](agent-guardrails.md) hooks (Bash deny-list, credential-file protection, leak scan) | Yes | No | No | No |
+| Read-only mode | Yes, through a hook | Yes, through Codex's own read-only sandbox (`--sandbox read-only`) | No | Yes, through OpenCode's own permissions (the edit and shell tools are denied) |
+| Credential redaction of output | Yes, inside the container | Yes, inside the container | No; only the platform's pattern-based scrub when results are stored | Yes, inside the container |
+| Turn limit | Yes | No; the execution timeout bounds the run | No; the execution timeout bounds the run | Tasks only; a chat turn is bounded by the execution timeout |
+| Per-agent disallowed tools | Yes | No | No | Yes, for tool names OpenCode has an equivalent for; any other name is logged and not enforced |
 
 See [How Trinity Keeps Agents in Bounds](../guides/keeping-agents-in-bounds.md#coverage-by-runtime) for where the boundary sits.
 
@@ -104,7 +104,7 @@ A model without a provider prefix is refused with a 400 that says what a valid i
 **OpenRouter.** Give the agent an OpenRouter key in one of two ways:
 
 - set `OPENROUTER_API_KEY` in the agent's `.env`, or
-- have an admin save a platform key with `PUT /api/settings/api-keys/openrouter`. Trinity stores it encrypted as the `openrouter_api_key` setting and passes it to OpenCode agents only, as `OPENROUTER_API_KEY`, when the container is created or recreated.
+- have an admin save a platform key with `PUT /api/settings/api-keys/openrouter` (body `{"api_key": "..."}`; `DELETE` on the same path removes it). Trinity stores it encrypted as the `openrouter_api_key` setting and passes it to OpenCode agents only, as `OPENROUTER_API_KEY`, when the container is created or recreated. `OPENROUTER_API_KEY` in the platform's own `.env` is the fallback when no key is saved; a saved key wins.
 
 With no key anywhere, an `openrouter/…` turn is refused before OpenCode starts. The turn fails with a 400 and this message:
 
@@ -121,7 +121,7 @@ OpenCode model 'openrouter/<model>' is on provider 'openrouter' but no key is co
 | `OPENCODE_PROVIDER_<ID>_MODELS` | Extra models a turn may switch to, comma-separated (the agent's own model is always included) |
 | `OPENCODE_PROVIDER_<ID>_IMAGES` | `true` or `false`: whether the provider's models accept images (see below) |
 
-For example, `OPENCODE_PROVIDER_LMSTUDIO_BASE_URL=http://your-host:1234/v1` makes `lmstudio/<model>` usable. For Ollama, the base URL is taken from `OPENCODE_PROVIDER_OLLAMA_BASE_URL` in `.env`, then from the platform's default (`PUT /api/settings/opencode-provider/base-url`), then from the container's network gateway. `.env` changes apply on the next turn, without a restart.
+For example, `OPENCODE_PROVIDER_LMSTUDIO_BASE_URL=http://your-host:1234/v1` makes `lmstudio/<model>` usable. For Ollama, the base URL is taken from `OPENCODE_PROVIDER_OLLAMA_BASE_URL` in `.env`, then from the platform's default (`PUT /api/settings/opencode-provider/base-url` with `{"base_url": "..."}`, or `OPENCODE_DEFAULT_PROVIDER_BASE_URL` in the platform's `.env` when nothing is saved; an empty value clears a saved one), then from the container's network gateway. The platform default reaches an agent on its next recreate. `GET /api/settings/opencode-provider` (admin) shows whether an OpenRouter key is configured, masked, and where it comes from, plus the default base URL. `.env` changes apply on the next turn, without a restart.
 
 **Default model.** A turn that names no model runs on the platform's OpenCode default, the `platform_default_model_opencode` setting (a `provider/model` id). It never falls back to the fleet's Claude default. With the setting unset, the agent's own `runtime.model` applies.
 
@@ -148,9 +148,9 @@ Set the runtime in the template's `template.yaml`:
 
 A Codex agent reads its identity and instructions from `AGENTS.md`. At startup Trinity copies the template's `CLAUDE.md` to `AGENTS.md` when the workspace has none, so a single instruction file works across runtimes; an `AGENTS.md` you ship yourself is left as it is.
 
-Trinity's MCP tools are available to Codex agents. Codex references tools by their bare name (no `mcp__trinity__` prefix); Trinity adjusts the platform prompt automatically so the agent calls them correctly. The prompt's protected-paths sentence is adjusted per runtime too: only Claude Code runs the file guardrail hook on its Write and Edit tools, so a Codex or Gemini agent is told plainly that nothing in its runtime blocks writes to credential and platform paths and that the rule is its own to keep (see [Recommended Trinity Prompt](recommended-fleet-prompt.md#what-the-trinity-prompt-is)).
+Trinity's MCP tools are available to Codex agents. Codex references tools by their bare name (no `mcp__trinity__` prefix); Trinity adjusts the platform prompt automatically so the agent calls them correctly. The prompt's protected-paths sentence is adjusted per runtime too: only Claude Code runs the file guardrail hook on its Write and Edit tools, so a Codex, Gemini or OpenCode agent is told plainly that nothing in its runtime blocks writes to credential and platform paths and that the rule is its own to keep (see [Recommended Trinity Prompt](recommended-fleet-prompt.md#what-the-trinity-prompt-is)).
 
-The platform prompt also tells every agent not to run a coding-agent CLI (`claude`, `codex`, `gemini` or similar) as a subprocess, because a nested run escapes Trinity's execution ledger (see [Recommended Trinity Prompt](recommended-fleet-prompt.md#what-the-trinity-prompt-is)). That sentence is adjusted per runtime as well. A Claude Code agent is pointed to its `Agent` subagent tool (also named `Task`) for work inside the turn, when the agent has that tool. A Codex or Gemini agent has no such tool and is pointed to its own tools. Every runtime is pointed to `chat_with_agent` with `parallel=true` (which can target the agent itself and take a `model`) or `fan_out` for delegated, batch or second-model work.
+The platform prompt also tells every agent not to run a coding-agent CLI (`claude`, `codex`, `gemini` or similar) as a subprocess, because a nested run escapes Trinity's execution ledger (see [Recommended Trinity Prompt](recommended-fleet-prompt.md#what-the-trinity-prompt-is)). That sentence is adjusted per runtime as well. A Claude Code agent is pointed to its `Agent` subagent tool (also named `Task`) for work inside the turn, when the agent has that tool. A Codex, Gemini or OpenCode agent has no such tool and is pointed to its own tools. Every runtime is pointed to `chat_with_agent` with `parallel=true` (which can target the agent itself and take a `model`) or `fan_out` for delegated, batch or second-model work.
 
 There is no API or MCP endpoint to switch an agent's runtime after creation. See the full API reference at `http://localhost:8000/docs`.
 
@@ -158,14 +158,16 @@ There is no API or MCP endpoint to switch an agent's runtime after creation. See
 
 - **Codex cannot resume a session.** In the Workspace, a Codex agent's turns replay the visible history as text instead of carrying its working memory forward — the conversation stays coherent, but tool results and mid-task state do not survive between turns.
 - **Gemini headless turns never resume a session.** Tasks, schedules and Workspace turns on a Gemini agent run without the previous turn's working memory. Only the Chat path resumes the agent's own Gemini session.
-- **No turn cap on Gemini or Codex.** Neither CLI has a per-run turn limit, so the guardrail `max_turns` settings are logged but not enforced there. The execution timeout bounds the run.
+- **No turn cap on Gemini or Codex.** Neither CLI has a per-run turn limit, so the guardrail `max_turns` settings are logged but not enforced there. The execution timeout bounds the run. On OpenCode the task limit (`max_turns_task`) is enforced and the chat limit is not.
 - **Gemini runs are cut off by the clock.** A Gemini chat turn stops at the agent's `execution_timeout_sec` guardrail (default 1,800 seconds, the same cap as a Claude Code chat) and answers `504` *Chat execution timed out after N seconds*; a Gemini task stops at its timeout with `504` *Task exceeded Ns timeout*. A timer ends the run even when the CLI has gone silent, so a hung Gemini turn no longer holds a slot forever.
 - **The headless tool denial reaches an agent on its next container recreate** after the base image is rebuilt; the prompt guidance reaches every agent as soon as the platform is updated.
 - **No runtime switch after creation.** Recreate the agent from a different template to change runtimes — a post-creation runtime-switch endpoint is planned.
 - **Codex cost is estimated**, not metered exactly.
 - **Each CLI is pinned in the base image.** A model newer than the pinned Claude Code version is refused, and the run fails with `model_unsupported` rather than an auth error (see [Model Selection](agent-configuration.md#model-selection)). Rebuild the base image after upgrading Trinity so agents pick up the newer CLIs.
 - **Codex vision/image input and SSE streaming are out of scope** for the current release (planned).
-- **OpenCode needs the rebuilt base image.** The pinned OpenCode CLI ships in the agent base image; rebuild it and recreate the agent. Its settings (OpenRouter key, Ollama base URL, default model) are API-only for now.
+- **OpenCode needs the rebuilt base image.** The pinned OpenCode CLI ships in the agent base image; rebuild it and recreate the agent. Its settings (OpenRouter key, Ollama base URL, default model) are API-only for now, and the web UI has no OpenCode-specific surface: the runtime badge shows the plain text `opencode`.
+- **No guardrail hooks on OpenCode.** Its safety rests on the platform controls and on the read-only and disallowed-tools denials in the table above.
+- **Known issues in this release.** An agent recovered after deletion comes back on Claude Code when its runtime was set at creation and not by a template. OpenCode turns do not read the prompt cache, so every turn pays the cache-write price. A Gemini CLI turn fails with "not available in this container" when `gemini --version` takes more than 5 seconds to answer.
 
 ## See Also
 

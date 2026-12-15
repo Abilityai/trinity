@@ -3310,12 +3310,15 @@ def _register_agent(
     # #4442: seed the agent's own model, the one its wakes and other
     # platform-started turns run on, from the request's runtime model or the
     # template's declared one. Fill-blank only, so another writer's value stays.
-    _own_model = config.runtime_model or declared_model
-    if _own_model:
-        try:
+    # #4922: a new Claude Code agent that names neither starts on
+    # `NEW_AGENT_DEFAULT_MODEL` (None where it must follow the platform default).
+    try:
+        _own_model = (config.runtime_model or declared_model
+                      or agent_model_seed.new_agent_model(config.name, config.runtime))
+        if _own_model:
             agent_model_seed.seed_default_model(config.name, _own_model, config.runtime, db_ops=db)
-        except Exception as e:
-            logger.warning(f"Could not seed the model of {config.name}: {type(e).__name__}")
+    except Exception as e:
+        logger.warning(f"Could not seed the model of {config.name}: {type(e).__name__}")
 
     # trinity-enterprise#69 Part 2: auto-grant the parent→child
     # permission edge so the spawning agent can immediately

@@ -20,6 +20,8 @@ Organize agents with tags and saved system views; tags also drive the Grid view'
 
 System Views are saved filters that combine tags with other criteria. Create, update, and delete views to build custom agent groupings that persist across sessions.
 
+You pick a view from the **Systems** dropdown at the left of the Dashboard toolbar (labelled **All agents** until you choose one). **New system view** at the bottom of its panel opens **Create System View**, with a name, an optional description, icon and color, the filter tags, and **Share with all users**. To change or delete a view, hover its row, click the pencil, and use **Update** or **Delete** in **Edit System View**; only the view's owner or an admin can do that. The dropdown replaces the Systems sidebar of earlier versions.
+
 ## For Agents
 
 ### MCP Tools
@@ -41,7 +43,7 @@ System Views are saved filters that combine tags with other criteria. Create, up
 | `/api/agents/{name}/tags/{tag}` | POST | Add a tag to an agent |
 | `/api/agents/{name}/tags/{tag}` | DELETE | Remove a tag from an agent |
 | `/api/agents/{name}/tags` | PUT | Replace all tags on an agent |
-| `/api/system-views` | GET | List saved system views |
+| `/api/system-views` | GET | List saved system views. Every system-view route is for a person: an agent's key is refused, and they are not exposed over MCP |
 | `/api/system-views` | POST | Create a system view |
 | `/api/system-views/{id}` | PUT | Update a system view |
 | `/api/system-views/{id}` | DELETE | Delete a system view |

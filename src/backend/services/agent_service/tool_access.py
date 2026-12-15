@@ -242,11 +242,17 @@ async def set_read_only_shortcut_logic(agent_name: str, enabled: bool, config, c
                          request=request, via="read_only_toggle", read_only_config=ro_config)
 
 
-def apply_guardrails_put(agent_name: str, cleaned: dict) -> dict:
+def apply_guardrails_put(agent_name: str, cleaned: dict, before_write=None) -> dict:
     """`PUT /guardrails` — write the validated overrides, keeping the stored
-    profile (and its tool list). Returns what was stored."""
+    profile (and its tool list). Returns what was stored.
+
+    `before_write(stored)` is shown the row this save replaces and may refuse
+    the save (trinity-enterprise#1318): the write below is a compare-and-set
+    on that same row, so what it judged is what gets replaced."""
     from utils import run_limits
     row = _row_or_404(agent_name)
+    if before_write is not None:
+        before_write(row["guardrails"])
     try:
         merged = tap.merge_guardrails_put(row["guardrails"], cleaned)
     except tap.ToolAccessError as e:
