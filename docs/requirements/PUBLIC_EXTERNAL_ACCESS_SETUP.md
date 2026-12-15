@@ -47,8 +47,7 @@ Configure these paths in Cloudflare dashboard ingress rules:
 | `^/api/paid/[^/]+/info$` | `http://backend:8000` | Payment info (public) |
 | `^/api/files/.*` | `http://backend:8000` | Links to files an agent shared (each link carries its own signature) |
 | `^/assets/.*` | `http://frontend:80` | Static assets (JS, CSS) |
-| `^/favicon\.ico$` | `http://frontend:80` | Icon |
-| `^/vite\.svg$` | `http://frontend:80` | Icon |
+| `^/icons/.*` | `http://frontend:80` | Page icons |
 
 A route's path is a regular expression, and it matches when the request path contains a match, so every route is anchored: enter it exactly as written. An unanchored `/chat/*`, for example, also matches `/api/agents/{name}/chat`, which the frontend forwards with the rest of `/api/`.
 

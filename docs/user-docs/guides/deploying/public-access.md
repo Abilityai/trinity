@@ -65,6 +65,7 @@ In the Cloudflare dashboard, add a public hostname for your tunnel under the **P
 | `^/mcp$` | `http://trinity-frontend:8080` | MCP server, proxied by the frontend |
 | `^/chat/.*` | `http://trinity-frontend:8080` | Public chat UI |
 | `^/assets/.*` | `http://trinity-frontend:8080` | Static assets |
+| `^/icons/.*` | `http://trinity-frontend:8080` | Page icons |
 
 These rules publish the webhook surface and not the web interface. To publish the interface as well, add a `/` catch-all routing to `http://trinity-frontend:8080`. To keep it private, leave that out and reach it over a private network — [Hardening → Step 2c](hardening.md#step-2c-both--the-tunnel-carries-the-callbacks-the-tailnet-carries-you).
 
