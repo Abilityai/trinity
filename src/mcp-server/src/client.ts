@@ -122,6 +122,44 @@ export class ApiError extends Error {
 }
 
 /**
+ * trinity-enterprise#1412: a chat this server stopped waiting for, with nothing
+ * decided about its run. Thrown only where the caller asked to recover the run
+ * itself (`chat(…, {recovery: "claim"})`, the keyless connector chat): it then
+ * reads which run its own idempotency claim names and answers a receipt.
+ * `waitedMs` is the wait that ended.
+ */
+export class ChatWaitEnded extends Error {
+  readonly waitedMs: number;
+
+  constructor(waitedMs: number) {
+    super(`No answer within ${waitedMs}ms; the run may still be going.`);
+    this.name = "ChatWaitEnded";
+    this.waitedMs = waitedMs;
+  }
+}
+
+/** What an idempotency claim says about its run (trinity-enterprise#1412). */
+export interface ConnectorClaim {
+  state: "none" | "in_flight" | "completed";
+  execution_id?: string;
+}
+
+/**
+ * One read of a connector run's result (trinity-enterprise#1412). `unavailable`
+ * is "this instance serves no result read"; `not_found` is the route's own
+ * answer for a run the caller did not start. A gate answer keeps its shape
+ * (trinity#3274).
+ */
+export type ConnectorResultRead =
+  | { kind: "result"; body: Record<string, unknown> }
+  | { kind: "gate"; gate: GateResult }
+  | { kind: "not_found" }
+  | { kind: "unavailable" };
+
+/** The code the result-read route answers for a run that is not the caller's. */
+export const RUN_NOT_FOUND_CODE = "run_not_found";
+
+/**
  * The operator floor's refusal (trinity-enterprise#837): a Workspace-only
  * account is refused on operator routes with `403 {detail: {code:
  * "workspace_only"}}`. A read that degrades to "none" on failure must pass this
@@ -369,6 +407,29 @@ export function pickRecentFanOut(
  * because this runs on an error path — a parser throwing here would replace a
  * recoverable 409 with an unrecoverable crash.
  */
+/** Is this 409 body the idempotency layer's "the same request is in flight"? */
+function isRequestInProgress(body: string): boolean {
+  try {
+    const parsed = JSON.parse(body) as unknown;
+    const root = (parsed as { detail?: unknown })?.detail ?? parsed;
+    return (root as { error?: unknown })?.error === "request_in_progress";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * trinity-enterprise#1412: the same connector call is in flight and its run
+ * has no id yet (the moment between the claim and the run's row). Nothing to
+ * point at, so say what to do, in the words the tool uses when its own wait ends.
+ */
+function stillStartingError(agent: string): Error {
+  return new Error(
+    `The same request to "${agent}" is still starting. ` +
+      "Call this tool again with the same arguments: that reads this request and starts no second run."
+  );
+}
+
 export function extractIdempotencyExecutionId(body: string): string | undefined {
   try {
     const parsed = JSON.parse(body) as unknown;
@@ -606,6 +667,18 @@ export interface GateResult {
 }
 
 /**
+ * What a held request tells a caller the backend sends no outcome to. One
+ * function, because the connector tools replace exactly this sentence: their
+ * caller has no `list_recent_executions` (trinity-enterprise#1412).
+ */
+export function noDeliveryHint(agent: string): string {
+  return (
+    "Do not retry or route it through another agent. To learn the outcome, look for a " +
+    `new run with list_recent_executions(agent_name="${agent}") later.`
+  );
+}
+
+/**
  * Parse a gate answer from a backend response: a 202 whose body says
  * `pending_approval`, or a non-2xx whose `detail.status` is `refused` with the
  * same code on `X-Trinity-Error-Code`. Anything else — including the depth
@@ -638,8 +711,7 @@ export function parseGateResult(
           `${typeof parsed.message === "string" ? parsed.message : "Not run: this needs approval."} ` +
           (delivered
             ? "Do not retry or route it through another agent — the outcome will be sent to you."
-            : "Do not retry or route it through another agent. To learn the outcome, look for a " +
-              `new run with list_recent_executions(agent_name="${agent}") later.`),
+            : noDeliveryHint(agent)),
       };
     }
     const d = ((parsed?.detail ?? parsed) as Record<string, unknown>) || {};
@@ -672,6 +744,69 @@ async function readGateResult(response: Response, agent: string): Promise<GateRe
 
 /** Bound for #848 inline-auth control-plane calls (not chat). */
 const INLINE_AUTH_TIMEOUT_MS = Number(process.env.MCP_INLINE_AUTH_TIMEOUT_MS || 15000);
+
+/** An inline-auth call this server stopped waiting for (#848). */
+class InternalFetchTimeout extends Error {
+  constructor(readonly timeoutMs: number) {
+    super(`Trinity did not respond within ${timeoutMs}ms.`);
+  }
+}
+
+/**
+ * Bounds for the two connector reads (trinity-enterprise#1412), read per call
+ * like `MCP_CHAT_TIMEOUT_MS`. The receipt read spends what is left of the
+ * client's tool-call window after the chat wait, so it shares the recovery
+ * bound (#2661); the result read is a call of its own.
+ */
+const receiptReadTimeoutMs = (): number => Number(process.env.MCP_RECOVERY_TIMEOUT_MS || 5000);
+const resultReadTimeoutMs = (): number => Number(process.env.MCP_INLINE_AUTH_TIMEOUT_MS || 15000);
+
+/** A well-formed claim answer, or undefined. */
+function parseConnectorClaim(body: unknown): ConnectorClaim | undefined {
+  const state = (body as { state?: unknown })?.state;
+  if (state !== "none" && state !== "in_flight" && state !== "completed") return undefined;
+  const id = (body as { execution_id?: unknown })?.execution_id;
+  return { state, ...(typeof id === "string" && id ? { execution_id: id } : {}) };
+}
+
+/**
+ * Read one answer of a result-read route (trinity-enterprise#1412).
+ *
+ * The route may not be served on this instance, so its absence has to be told
+ * from its refusal. A serving route authors every refusal with a code
+ * (`detail.code`); what is left is not the route speaking: a 404 or 403 whose
+ * `detail` is a plain string. That means "not served here". Anything else is
+ * an error, never guessed into one of the two.
+ */
+export async function readConnectorResult(response: Response, agent: string): Promise<ConnectorResultRead> {
+  const gate = await readGateResult(response, agent);
+  if (gate) return { kind: "gate", gate };
+  if (response.ok) {
+    return { kind: "result", body: (await response.json()) as Record<string, unknown> };
+  }
+  const text = await response.text();
+  if (response.status === 404 || response.status === 403) {
+    let detail: unknown;
+    try {
+      detail = (JSON.parse(text) as { detail?: unknown })?.detail;
+    } catch {
+      detail = undefined;
+    }
+    const code = (detail as { code?: unknown } | undefined)?.code;
+    if (response.status === 404 && code === RUN_NOT_FOUND_CODE) return { kind: "not_found" };
+    if (typeof detail === "string") {
+      // Usually an instance that serves no result read. A wrong internal
+      // secret on the keyless path answers the same way and is a
+      // misconfiguration: the caller is told the same thing, the log says which.
+      debugLog(
+        `[connector] result read for '${agent}' answered ${response.status} with no code ` +
+          `("${detail.slice(0, 120)}"); read as not served on this instance`
+      );
+      return { kind: "unavailable" };
+    }
+  }
+  throw new Error(`Result read failed (${response.status}).`);
+}
 
 /** One agent's git sync health on fleet health (trinity-enterprise#707). */
 export interface FleetAgentSync {
@@ -1385,8 +1520,11 @@ export class TrinityClient {
     turn?: string,
     /** ent#1105: the project to attribute the execution to; sent only when set. */
     projectId?: string,
-    /** #4538: `wake: false` declines the caller's wake for this run; sent only then. */
-    options?: { wake?: boolean }
+    /** #4538: `wake: false` declines the caller's wake for this run; sent only then.
+     * trinity-enterprise#1412: `recovery: "claim"` ends a wait with `ChatWaitEnded`
+     * in place of the executions lookup, for a caller that reads its own claim
+     * (a connector key is refused the executions list by its route fence). */
+    options?: { wake?: boolean; recovery?: "claim" }
   ): Promise<
     | Replayable<ChatResponse>
     | { error: string; queue_status: "busy" | "queue_full"; retry_after: number; agent: string; details?: Record<string, unknown> }
@@ -1476,6 +1614,10 @@ export class TrinityClient {
       const isNetwork = (err as Error)?.name === "TypeError";
       if (isAbort || isNetwork) {
         const reason = isAbort ? "client abort" : "network error";
+        if (options?.recovery === "claim") {
+          debugLog(`[chat] ${reason} after ${Date.now() - startTime}ms on '${name}'; the caller reads its claim`);
+          throw new ChatWaitEnded(isAbort ? timeoutMs : Date.now() - startTime);
+        }
         debugLog(`[chat] ${reason} after ${Date.now() - startTime}ms on '${name}'; attempting execution-id lookup (#914)`);
         // #2661: the window is DERIVED from the abort deadline, not a fixed 30s.
         // A fixed window is a silent kill-switch on the documented operator knob
@@ -1556,6 +1698,9 @@ export class TrinityClient {
           debugLog(`[chat] 409 in-flight replay on '${name}' -> execution_id=${executionId} (#2661)`);
           return this.inFlightReplayReceipt(name, executionId);
         }
+        // trinity-enterprise#1412: for a connector caller, the same call in
+        // flight with no run id yet is not an error to read out.
+        if (options?.recovery === "claim" && isRequestInProgress(error)) throw stillStartingError(name);
       }
       // #3295: the backend's OWN wait ran out (a pull pilot's `/chat`, #3127)
       // while the turn keeps running. That is the same situation as our abort
@@ -1564,6 +1709,7 @@ export class TrinityClient {
       // when MCP_CHAT_TIMEOUT_MS outlasts the backend's wait; the window is
       // derived from how long THIS call waited, as the abort path's is.
       if (response.status === 504) {
+        if (options?.recovery === "claim") throw new ChatWaitEnded(Date.now() - startTime);
         debugLog(`[chat] backend 504 after ${Date.now() - startTime}ms on '${name}'; attempting execution-id lookup (#3295)`);
         const receipt = await this.findRecentMcpExecution(name, mcpKeyInfo?.keyId, {
           triggers: CHAT_RECOVERY_TRIGGERS,
@@ -3436,7 +3582,7 @@ export class TrinityClient {
       });
     } catch (err) {
       if (err instanceof Error && err.name === "AbortError") {
-        throw new Error(`Trinity did not respond within ${timeoutMs}ms.`);
+        throw new InternalFetchTimeout(timeoutMs);
       }
       throw err;
     } finally {
@@ -3526,19 +3672,35 @@ export class TrinityClient {
     return (await response.json()) as Array<{ name: string; description?: string }>;
   }
 
-  /** Chat with `agent` acting as a verified email. Same backend gate as above. */
+  /**
+   * Chat with `agent` acting as a verified email. Same backend gate as above.
+   *
+   * trinity-enterprise#1412: `idempotencyKey` rides in the body (Invariant #18),
+   * so a repeat of the call starts no second run. A wait that ends — this
+   * server's own, or the backend's (504) — throws `ChatWaitEnded`, and the
+   * caller reads the run from the claim (`getInlineConnectorReceipt`). A 409
+   * for a run in flight is that run's receipt.
+   */
   async inlineConnectorChat(
     email: string,
     agent: string,
-    message: string
+    message: string,
+    idempotencyKey?: string
   ): Promise<unknown> {
     // Chat gets the same ceiling as the key-based path so the two caller tiers
     // time out identically for the same agent.
-    const response = await this.internalFetch(
-      "/api/internal/mcp-auth/chat",
-      { email, agent, message },
-      Number(process.env.MCP_CHAT_TIMEOUT_MS || 25000)
-    );
+    const timeoutMs = Number(process.env.MCP_CHAT_TIMEOUT_MS || 25000);
+    let response: Response;
+    try {
+      response = await this.internalFetch(
+        "/api/internal/mcp-auth/chat",
+        { email, agent, message, ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}) },
+        timeoutMs
+      );
+    } catch (err) {
+      if (err instanceof InternalFetchTimeout) throw new ChatWaitEnded(timeoutMs);
+      throw err;
+    }
     // trinity#3274: a gated skill answers like it does on the other tiers —
     // checked first, so a named refusal (even a 403) keeps its code.
     const gate = await readGateResult(response, agent);
@@ -3546,10 +3708,103 @@ export class TrinityClient {
     if (response.status === 403) {
       throw new Error(`You do not have access to "${agent}".`);
     }
+    if (response.status === 504) throw new ChatWaitEnded(timeoutMs);
+    if (response.status === 409) {
+      const executionId = extractIdempotencyExecutionId(await response.text());
+      if (executionId) {
+        return { status: "queued_timeout", agent, execution_id: executionId, idempotent_replay: true };
+      }
+      throw stillStartingError(agent);
+    }
     if (!response.ok) {
       throw new Error(`Chat with "${agent}" failed: ${response.status}`);
     }
-    return await response.json();
+    return markIdempotentReplay(response, await response.json());
+  }
+
+  // ----------------------------------------------------------------------
+  // Connector long runs (trinity-enterprise#1412): which run a call started,
+  // and what that run answered. Two paths, like every connector call: the
+  // connector key's own bearer, or the verified email over the internal
+  // surface. All four are reads.
+  // ----------------------------------------------------------------------
+
+  /**
+   * Which run the connector key's claim for `idempotencyKey` names. Best
+   * effort on a short deadline (what is left of the client's tool-call
+   * window): any failure is `undefined`, and the caller then says the run has
+   * no id yet rather than failing the tool call.
+   */
+  async getConnectorReceipt(agent: string, idempotencyKey: string): Promise<ConnectorClaim | undefined> {
+    if (!this.token) return undefined;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), receiptReadTimeoutMs());
+    try {
+      const response = await turnFetch(
+        `${this.baseUrl}/api/agents/${encodeURIComponent(agent)}/connector/receipt?key=${encodeURIComponent(idempotencyKey)}`,
+        { method: "GET", headers: { Authorization: `Bearer ${this.token}` }, signal: controller.signal },
+      );
+      if (!response.ok) return undefined;
+      return parseConnectorClaim(await response.json());
+    } catch (err) {
+      debugLog(`[connector] receipt read failed for '${agent}': ${(err as Error)?.message}`);
+      return undefined;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** The keyless twin of `getConnectorReceipt`, as a verified email. */
+  async getInlineConnectorReceipt(
+    email: string,
+    agent: string,
+    idempotencyKey: string
+  ): Promise<ConnectorClaim | undefined> {
+    try {
+      const response = await this.internalFetch(
+        "/api/internal/mcp-auth/receipt",
+        { email, agent, idempotency_key: idempotencyKey },
+        receiptReadTimeoutMs()
+      );
+      if (!response.ok) return undefined;
+      return parseConnectorClaim(await response.json());
+    } catch (err) {
+      debugLog(`[connector] keyless receipt read failed for '${agent}': ${(err as Error)?.message}`);
+      return undefined;
+    }
+  }
+
+  /** Read a run's result with the connector key that started it. */
+  async getConnectorResult(agent: string, runId: string): Promise<ConnectorResultRead> {
+    if (!this.token) throw new Error("Not authenticated.");
+    const timeoutMs = resultReadTimeoutMs();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let response: Response;
+    try {
+      response = await turnFetch(
+        `${this.baseUrl}/api/agents/${encodeURIComponent(agent)}/connector/result?run_id=${encodeURIComponent(runId)}`,
+        { method: "GET", headers: { Authorization: `Bearer ${this.token}` }, signal: controller.signal },
+      );
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") {
+        throw new Error(`Trinity did not respond within ${timeoutMs}ms.`);
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+    return readConnectorResult(response, agent);
+  }
+
+  /** Read a run's result as the verified email that started it. */
+  async getInlineConnectorResult(email: string, agent: string, runId: string): Promise<ConnectorResultRead> {
+    const response = await this.internalFetch(
+      "/api/internal/mcp-auth/result",
+      { email, agent, run_id: runId },
+      resultReadTimeoutMs()
+    );
+    return readConnectorResult(response, agent);
   }
 
   // ============================================================================

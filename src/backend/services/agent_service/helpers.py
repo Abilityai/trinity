@@ -793,7 +793,8 @@ def check_guardrails_env_matches(container, agent_name: str) -> bool:
     # (live), so a change to the record alone must not recreate the container.
     # trinity-enterprise#1512: `run_limits_declared` records what a template or
     # manifest wrote; the limits themselves are the keys beside it.
-    live = {"visitor_shell", "tool_access", "run_limits_declared"}
+    # trinity-enterprise#1318: `primary_reach` is read live per turn too.
+    live = {"visitor_shell", "tool_access", "run_limits_declared", "primary_reach"}
     desired = {k: v for k, v in (db.get_guardrails_config(agent_name) or {}).items() if k not in live}
 
     if not desired and not current:

@@ -27,7 +27,7 @@ This release is **outbound only** — agents place calls; they do not answer inc
 
 The agent **owner** configures the binding — either in the UI or via the API.
 
-**UI:** open the agent's **Settings › Channels** → **Channels** → **Voice calls** row → **Configure** (the row appears only when VoIP is enabled platform-wide). The dialog ("Voice Calls (Twilio / VoIP)") takes the Twilio Account SID, Auth Token, From Number, and an optional daily call cap. Once connected, an **Enable/Disable** control flips calling on and off without re-entering credentials, and an **Agent voice** picker selects the Gemini voice used on calls (see below).
+**UI:** open the agent's **Settings › Channels** → **Messaging** → **Voice calls** row → **Configure** (the row appears only when VoIP is enabled platform-wide). The dialog ("Voice Calls (Twilio / VoIP)") takes the Twilio Account SID, Auth Token, From Number, and an optional daily call cap. Once connected, an **Enable/Disable** control flips calling on and off without re-entering credentials, and an **Agent voice** picker selects the Gemini voice used on calls (see below).
 
 **API:**
 

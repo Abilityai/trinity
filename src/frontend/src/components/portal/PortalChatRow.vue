@@ -18,7 +18,7 @@
       <PortalAvatar
         v-for="n in avatars.shown"
         :key="n"
-        :name="n"
+        :name="labelFor(n)"
         :avatar-url="avatarFor(n)"
         :size="22"
         class="ring-2 ring-gray-50 dark:ring-gray-950 rounded-full"
@@ -93,6 +93,8 @@ const props = defineProps({
   thread: { type: Object, required: true },
   active: { type: Boolean, default: false },
   avatarFor: { type: Function, default: () => null },
+  // #5069: slug → display label, so the tile matches the agent row's (#4518).
+  labelFor: { type: Function, default: (name) => name },
   // ent#473: async (thread, title) => void, or null for a read-only row.
   rename: { type: Function, default: null },
 })

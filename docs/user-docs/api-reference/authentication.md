@@ -30,7 +30,7 @@ curl -s -X POST http://localhost:8000/api/token \
 
 Both steps take a JSON object. A body that is not valid JSON, or not an object, answers `422` with `Request body must be a JSON object`; a missing or malformed field answers `422` in FastAPI's validation shape. On `/verify` a malformed body also counts as a failed attempt for the per-address rate limit, so it is not a free probe. `POST /api/access/request` parses its body the same way.
 
-Code requests share one budget per address: 3 in 10 minutes, counted together across the web sign-in, the MCP email sign-in and the Telegram, WhatsApp and Slack `/login` steps. A request over the budget gets the same answer as any other, and no email is sent.
+Code requests share one budget per address: 3 in 10 minutes, counted together across the web sign-in, the MCP email sign-in and the Telegram, WhatsApp and Slack `/login` steps. On the web sign-in, a request over the budget answers `429` with `Too many sign-in code requests. Try again in 10 minutes.`, and no email is sent; the login page then holds the button and says when you can ask again. This answer depends only on how often the address was asked for, never on whether it is allow-listed.
 
 The verify step re-checks the email allow-list before redeeming a code. An address that is not allow-listed gets the same 401 as a wrong code, whatever channel minted the code.
 

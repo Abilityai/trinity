@@ -733,9 +733,12 @@ provision_proxy_port() {
 # Does the RUNNING web container publish its PROXY-protocol listener on this
 # loopback port, and does that listener answer? Both, live: an older web image
 # has no such listener, and pointing Caddy at it would take the site down.
+provision_proxy_listener_published() {
+    docker port trinity-frontend 8082/tcp 2>/dev/null | grep -qx "127.0.0.1:${1}"
+}
 provision_proxy_listener_ready() {
     local port="$1"
-    docker port trinity-frontend 8082/tcp 2>/dev/null | grep -qx "127.0.0.1:${port}" || return 1
+    provision_proxy_listener_published "$port" || return 1
     ./scripts/deploy/probe-proxy-listener.sh "$port" >/dev/null 2>&1
 }
 
@@ -756,12 +759,21 @@ provision_wait_for_proxy_listener() {
 # protocol to the protected listener, else "8081 plain" — the ordinary listener,
 # exactly as every install before trinity-enterprise#873 rendered it.
 provision_caddy_target() {
-    local port
+    local port tries=3
     port="$(provision_proxy_port)"
-    if [ -n "$port" ] && provision_proxy_listener_ready "$port"; then
-        printf '%s proxy' "$port"
-        return 0
-    fi
+    # One failed probe does not decide the listener for the life of the install
+    # (#5150): a published listener is asked up to three times, a second apart.
+    # A web container that does not publish it is never asked again — an older
+    # image has no such listener, and no retry makes one.
+    while [ -n "$port" ]; do
+        if provision_proxy_listener_ready "$port"; then
+            printf '%s proxy' "$port"
+            return 0
+        fi
+        tries=$((tries - 1))
+        [ "$tries" -gt 0 ] && provision_proxy_listener_published "$port" || break
+        sleep 1
+    done
     {
         echo "⚠️  Caddy: the web container's PROXY-protocol listener (127.0.0.1:${port:-<invalid CADDY_PROXY_PORT>}) is not"
         echo "    answering, so Caddy uses the ordinary listener (127.0.0.1:8081). Trinity is served"

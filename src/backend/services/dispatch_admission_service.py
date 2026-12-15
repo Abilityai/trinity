@@ -677,6 +677,22 @@ def _reclaim_ended_receipt(idem, *, name: str):
     return decision
 
 
+def reclaim_dead_claim(idem, *, name: str):
+    """The decision to act on after ``begin``, once a dead claim has been taken
+    back: a claim left ``in_flight`` by a process that died (#3298), then a
+    receipt whose run ended without success (#3245).
+
+    The public entry point for a trigger boundary outside this module that
+    keeps its own claim (the MCP inline-auth chat door,
+    trinity-enterprise#1412). It runs the same two steps, in the same order,
+    as the two seams here, which keep their own call: ``name`` is the agent,
+    and ``idem`` the decision ``begin`` returned for the caller's own scope.
+    The caller must settle the claim with the decision this RETURNS, since a
+    reclaim takes the claim again under a new owner token.
+    """
+    return _reclaim_ended_receipt(_reclaim_stale_claim(idem, name=name), name=name)
+
+
 def begin_task_idempotency(
     *,
     name: str,

@@ -1184,6 +1184,14 @@ AGENT_CALLABLE_ANY: Dict[str, Tuple[str, str, str]] = {
         "itself either",
         "owner tier (OwnedAgentByName): a sibling reaches it only for an agent it spawned (the ent#629 "
         "manage reach), never through an edge, and only for trigger mode and welcome"),
+    # trinity-enterprise#1412: which run the caller's own chat started. Built for a connector key (its
+    # allowlist in get_current_user admits this path); any other principal reads the same thing.
+    "routers/connector.py::get_connector_receipt": (
+        "GET /api/agents/{agent_name}/connector/receipt",
+        "a read of the caller's OWN idempotency claim: the scope is make_caller_scope, so an agent key "
+        "looks up a key only among the chats it sent itself; it returns a state and a run id, never a "
+        "result, and takes no claim",
+        _SIB_READ),
 }
 
 # Authenticates itself, or unauthenticated by design. key -> ("METHOD /full/path", reason)
@@ -1211,6 +1219,7 @@ OWN_AUTH: Dict[str, Tuple[str, str]] = {
     "routers/paid.py::get_paid_agent_info": ("GET /api/paid/{agent_name}/info", "public paid-agent listing (x402)"),
     "routers/paid.py::paid_chat": ("POST /api/paid/{agent_name}/chat", "x402 payment is the credential"),
     "routers/mcp_auth.py::inline_chat": ("POST /api/internal/mcp-auth/chat", _INLINE),
+    "routers/mcp_auth.py::inline_chat_receipt": ("POST /api/internal/mcp-auth/receipt", _INLINE),
     "routers/mcp_auth.py::inline_playbooks": ("POST /api/internal/mcp-auth/playbooks", _INLINE),
     "routers/mcp_auth.py::request_inline_login": ("POST /api/internal/mcp-auth/request", _INLINE),
     "routers/mcp_auth.py::verify_inline_login": ("POST /api/internal/mcp-auth/verify", _INLINE),

@@ -1,0 +1,138 @@
+// @vitest-environment jsdom
+/**
+ * trinity-enterprise#1318: the owner's switch for a person seated on the agent.
+ *
+ * A person seated as primary has the agent work in full for them (commands,
+ * its own playbooks and tools, a Gemini or Codex turn). The owner can turn that
+ * off per agent, below the visitor switch; default on. People are seated by an
+ * optional module, so without it the switch is not shown. `primary_reach` lives
+ * in the same guardrails object the save replaces, so the toggle saves exactly
+ * what is stored plus its own key, and every other save in the panel carries it
+ * along. Mounted, not grepped (#2918): the switch gates a security-relevant write.
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mount, flushPromises } from '@vue/test-utils'
+
+const getGuardrails = vi.fn()
+const setGuardrails = vi.fn()
+const loadFeatureFlags = vi.fn().mockResolvedValue(undefined)
+const entitled = { value: true }
+
+vi.mock('../../src/stores/agents', () => ({
+  useAgentsStore: () => ({ getGuardrails, setGuardrails }),
+}))
+vi.mock('../../src/stores/enterprise', () => ({
+  useEnterpriseStore: () => ({
+    isEntitled: (feature) => entitled.value && feature === 'assignments',
+    loadFeatureFlags,
+  }),
+}))
+
+// eslint-disable-next-line import/first
+import GuardrailsPanel from '../../src/components/GuardrailsPanel.vue'
+// eslint-disable-next-line import/first
+import BaseToggle from '../../src/components/base/BaseToggle.vue'
+
+async function open(guardrails) {
+  getGuardrails.mockResolvedValue({ guardrails })
+  const notify = vi.fn()
+  const w = mount(GuardrailsPanel, { props: { agentName: 'finance', notify } })
+  await flushPromises()
+  const section = () => w.find('[data-testid="guardrails-seat-reach"]')
+  const toggle = () => section().findComponent(BaseToggle)
+  const visitor = () => w.find('[data-testid="guardrails-visitor-shell"]').findComponent(BaseToggle)
+  return { w, notify, section, toggle, visitor }
+}
+
+beforeEach(() => {
+  getGuardrails.mockReset()
+  setGuardrails.mockReset()
+  loadFeatureFlags.mockClear()
+  entitled.value = true
+})
+
+describe('the seat reach switch (ent#1318)', () => {
+  it('is not shown where people cannot be seated on agents', async () => {
+    entitled.value = false
+    const { section, w } = await open({})
+    expect(section().exists()).toBe(false)
+    expect(w.text()).not.toContain('primary person')
+  })
+
+  it('asks which modules the instance has', async () => {
+    await open({})
+    expect(loadFeatureFlags).toHaveBeenCalled()
+  })
+
+  it('reads absent as on, and says what on does and does not give', async () => {
+    const { toggle, section } = await open({})
+    expect(toggle().props('modelValue')).toBe(true)
+    const text = section().text()
+    expect(text).toContain('run commands')
+    expect(text).toContain('still cannot use Trinity to change its settings')
+    expect(text).toContain('its own files, which it can also edit')
+    expect(text).toContain('set up schedules')
+    expect(text).toContain('you trust this person with what the agent can reach')
+  })
+
+  it('reads a stored false as off', async () => {
+    const { toggle } = await open({ primary_reach: false })
+    expect(toggle().props('modelValue')).toBe(false)
+  })
+
+  it('saves what is stored plus its key, never an unsaved field edit', async () => {
+    setGuardrails.mockResolvedValue({})
+    const { w, toggle, notify } = await open({ max_turns_chat: 10, visitor_shell: false })
+    await w.find('#gr-max-turns-chat').setValue(99)
+    toggle().vm.$emit('update:modelValue', false)
+    await flushPromises()
+    expect(setGuardrails).toHaveBeenCalledWith('finance', {
+      max_turns_chat: 10, visitor_shell: false, primary_reach: false,
+    })
+    expect(toggle().props('modelValue')).toBe(false)
+    expect(notify).toHaveBeenCalledWith('The primary person can no longer have the agent run commands', 'success')
+  })
+
+  // Only the switch itself sends the key. Every other save leaves it out and
+  // the backend keeps what is stored, so a tab opened before the owner turned
+  // it off elsewhere cannot write the older value back.
+  it('the visitor switch leaves it out', async () => {
+    setGuardrails.mockResolvedValue({})
+    const { toggle, visitor } = await open({ primary_reach: true })
+    toggle().vm.$emit('update:modelValue', false)
+    await flushPromises()
+    visitor().vm.$emit('update:modelValue', false)
+    await flushPromises()
+    expect(setGuardrails).toHaveBeenLastCalledWith('finance', { visitor_shell: false })
+  })
+
+  it.each([true, false])('a save of the turn limits leaves a stored %s out', async (stored) => {
+    setGuardrails.mockResolvedValue({})
+    const { w } = await open({ primary_reach: stored, max_turns_chat: 10 })
+    await w.find('#gr-max-turns-chat').setValue(20)
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    expect(setGuardrails).toHaveBeenCalledWith('finance', { max_turns_chat: 20 })
+  })
+
+  it('a save of the turn limits right after switching it off leaves it out too', async () => {
+    setGuardrails.mockResolvedValue({})
+    const { w, toggle } = await open({})
+    toggle().vm.$emit('update:modelValue', false)
+    await flushPromises()
+    await w.find('#gr-max-turns-chat').setValue(20)
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    expect(setGuardrails).toHaveBeenLastCalledWith('finance', { max_turns_chat: 20 })
+  })
+
+  it('a failed save puts the switch back and says why', async () => {
+    setGuardrails.mockRejectedValue({ response: { data: { detail: 'primary_reach must be true or false' } } })
+    const { w, toggle, notify } = await open({})
+    toggle().vm.$emit('update:modelValue', false)
+    await flushPromises()
+    expect(toggle().props('modelValue')).toBe(true)
+    expect(w.text()).toContain('primary_reach must be true or false')
+    expect(notify).toHaveBeenCalledWith('primary_reach must be true or false', 'error')
+  })
+})
