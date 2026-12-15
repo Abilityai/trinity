@@ -144,7 +144,7 @@ from db.skill_gates import SkillGateOperations
 from db.seat_decisions import SeatDecisionOperations
 from db.seat_ask_class_state import SeatAskClassStateOperations
 from db.skill_sources import SkillSourcesOperations
-from db.public_chat import PublicChatOperations
+from db.public_chat import PublicChatOperations, SessionIdentifierInUseError
 from db.tags import TagOperations
 from db.system_views import SystemViewOperations
 from db.notifications import NotificationOperations
@@ -3309,11 +3309,16 @@ class DatabaseManager:
     # Public Chat Sessions (delegated to db/public_chat.py) - Phase 12.2.5
     # =========================================================================
 
-    def get_or_create_public_chat_session(self, link_id: str, session_identifier: str, identifier_type: str):
-        return self._public_chat_ops.get_or_create_session(link_id, session_identifier, identifier_type)
+    def get_or_create_public_chat_session(
+        self, link_id: str, session_identifier: str, identifier_type: str,
+        reclaim_identifier: bool = False,
+    ):
+        return self._public_chat_ops.get_or_create_session(
+            link_id, session_identifier, identifier_type, reclaim_identifier=reclaim_identifier
+        )
 
-    def get_public_chat_session_by_identifier(self, link_id: str, session_identifier: str):
-        return self._public_chat_ops.get_session_by_identifier(link_id, session_identifier)
+    def get_public_chat_session_by_identifier(self, link_id: str, session_identifier: str, identifier_type: str):
+        return self._public_chat_ops.get_session_by_identifier(link_id, session_identifier, identifier_type)
 
     def get_public_chat_session(self, session_id: str):
         return self._public_chat_ops.get_session(session_id)
@@ -4232,6 +4237,9 @@ class DatabaseManager:
 
     def list_agent_delegation_history(self, agent_name, limit=10):
         return self._nevermined_delegation_ops.list_delegation_history(agent_name, limit)
+
+    def agent_delegation_bound_elsewhere(self, delegation_id, agent_name):
+        return self._nevermined_delegation_ops.delegation_bound_elsewhere(delegation_id, agent_name)
 
     def insert_agent_delegation(self, agent_name, delegation_id, payment_method_id, provider,
                                 environment, api_key_injected, created_by):

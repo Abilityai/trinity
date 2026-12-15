@@ -22,7 +22,7 @@ from database import (
     PublicChatResponse,
     PublicChatMessage
 )
-from dependencies import get_current_user, get_optional_user, assert_owns, workspace_route
+from dependencies import get_current_user, get_optional_user, workspace_route
 from models import ClearSessionResponse, PublicChatHistoryResponse, User
 from routers.auth import check_login_rate_limit, record_login_attempt, get_redis_client
 from services import agent_skills_listing, canvas_share_service, login_policy_gate, rate_limiter
@@ -689,11 +689,13 @@ async def get_public_chat_history(
             )
         session_identifier = session_id
 
-    # Look up session
-    chat_session = db.get_public_chat_session_by_identifier(
-        link_id=link["id"],
-        session_identifier=session_identifier
-    )
+    # Look up session, by identifier and kind. An anonymous id of another
+    # shape names no session and is not looked up.
+    chat_session = None
+    if require_email or public_chat_service.anonymous_session_identifier(session_identifier):
+        chat_session = db.get_public_chat_session_by_identifier(
+            link["id"], session_identifier, "email" if require_email else "anonymous"
+        )
 
     if not chat_session:
         return PublicChatHistoryResponse(
@@ -765,11 +767,13 @@ async def clear_public_session(
             )
         session_identifier = session_id
 
-    # Look up and delete session
-    chat_session = db.get_public_chat_session_by_identifier(
-        link_id=link["id"],
-        session_identifier=session_identifier
-    )
+    # Look up and delete session, by identifier and kind. An anonymous id of
+    # another shape names no session and is not looked up.
+    chat_session = None
+    if require_email or public_chat_service.anonymous_session_identifier(session_identifier):
+        chat_session = db.get_public_chat_session_by_identifier(
+            link["id"], session_identifier, "email" if require_email else "anonymous"
+        )
 
     if chat_session:
         db.clear_public_chat_session(chat_session.id)
@@ -790,32 +794,89 @@ async def clear_public_session(
 # ============================================================================
 
 
+def _visitor_execution(link: dict, execution_id: str, session_token: str = None):
+    """The execution a public link's visitor may read or stop, or the refusal.
+
+    `status`, `stream` and `terminate` answer for a turn this agent's public
+    link started, and for no other execution on the agent. Such a turn is
+    recorded with `triggered_by == "public"` and no `source_channel`: the
+    Workspace records its turns with the same origin and stamps its channel,
+    so a row that carries one is not a public link's. On a link whose agent
+    requires an email the routes also take the visitor's session and answer
+    only for that visitor's own turn.
+
+    The order is part of the contract (Invariant #8):
+
+    1. The session, where the agent requires an email: 401 when it is missing
+       or not valid. Decided before the execution is read, so the answer is the
+       same for every execution id.
+    2. The execution: one 404 for an id that does not exist, an execution on
+       another agent, one that a public link did not start, and one that is
+       another visitor's.
+
+    An open link has no visitor identity, so there the scope is the link: the
+    link token plus the id of a public turn on its agent.
+    """
+    agent_name = link["agent_name"]
+    requires_email = public_chat_service.agent_requires_email(agent_name)
+    email = None
+    if requires_email:
+        if not session_token:
+            raise HTTPException(
+                status_code=401, detail="Session token required for this link"
+            )
+        session_valid, email = db.validate_session(link["id"], session_token)
+        if not session_valid:
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid or expired session. Please verify your email again.",
+            )
+
+    execution = db.get_execution(execution_id)
+    if (
+        not execution
+        or execution.agent_name != agent_name
+        or getattr(execution, "triggered_by", None) != "public"
+        # Read directly, not with a default: a row that cannot say which
+        # surface it belongs to is an error, never a public link's turn.
+        or execution.source_channel
+    ):
+        raise HTTPException(status_code=404, detail="Execution not found")
+
+    if requires_email:
+        owner = (getattr(execution, "source_user_email", None) or "").strip().lower()
+        if not owner or owner != (email or "").strip().lower():
+            raise HTTPException(status_code=404, detail="Execution not found")
+
+    return execution
+
 
 @router.get("/executions/{token}/{execution_id}/stream")
 async def public_stream_execution(
     token: str,
     execution_id: str,
     request: Request,
+    session_token: str = None,
 ):
     """
     Stream execution log entries via SSE for a public chat execution.
 
-    Validates the public link token instead of JWT authentication.
+    Validates the public link token instead of JWT authentication, and the
+    visitor's session where the agent requires an email (`session_token` query
+    parameter); see `_visitor_execution` for which executions it answers for.
     Proxies the SSE stream from the agent container to the frontend.
     """
     client_ip = _get_client_ip(request)
     check_public_link_rate_limit(client_ip)
     link = _validate_public_link(token)
 
+    # Before the container is looked up: a refused request reads nothing else.
+    _visitor_execution(link, execution_id, session_token)
+
     agent_name = link["agent_name"]
     container = get_agent_container(agent_name)
     if not container or container.status != "running":
         raise HTTPException(status_code=503, detail="Agent is not running")
-
-    # Verify the execution belongs to this agent
-    execution = db.get_execution(execution_id)
-    if not execution or execution.agent_name != agent_name:
-        raise HTTPException(status_code=404, detail="Execution not found")
 
     async def proxy_stream():
         """Proxy SSE stream from agent container."""
@@ -889,23 +950,21 @@ async def public_execution_status(
     token: str,
     execution_id: str,
     request: Request,
+    session_token: str = None,
 ):
     """
     Get the status of a public chat execution.
 
     Used by the frontend to poll for completion after async submission.
-    Validates the public link token instead of JWT authentication.
+    Validates the public link token instead of JWT authentication, and the
+    visitor's session where the agent requires an email (`session_token` query
+    parameter); see `_visitor_execution` for which executions it answers for.
     """
     client_ip = _get_client_ip(request)
     check_public_link_rate_limit(client_ip)
     link = _validate_public_link(token)
 
-    agent_name = link["agent_name"]
-
-    # Verify the execution belongs to this agent
-    execution = db.get_execution(execution_id)
-    if not execution or execution.agent_name != agent_name:
-        raise HTTPException(status_code=404, detail="Execution not found")
+    execution = _visitor_execution(link, execution_id, session_token)
 
     gate = _gate_state(execution)
     return {
@@ -953,22 +1012,17 @@ async def public_terminate_execution(
 ):
     """Cancel a public-chat turn the visitor started (ent#155).
 
-    Same access scoping as every other public execution route: rate limit,
-    token validation, and the execution must belong to the agent behind THIS
-    link. There is no JWT and no `users` row — the token is the credential, and
-    it is the same one that was required to start the turn.
+    The same requirements as the turn's `status` and `stream`, through the
+    same function (`_visitor_execution`): rate limit, token validation, and
+    the execution must be a turn a public link started on the agent behind
+    THIS link. There is no JWT and no `users` row — the token is the
+    credential, and it is the same one that was required to start the turn.
 
     Scoping is per-link on an OPEN link, where there genuinely is no
     per-visitor identity to check. On a `require_email` link there IS one —
     `source_user_email` is populated for a verified visitor, and `POST /chat`
-    already demands a `session_token` there — so this route demands the same and
-    additionally requires the turn to be the CALLER'S OWN.
-
-    That asymmetry was the review finding: without it, terminate was weaker than
-    the route that creates the thing it destroys, and one visitor on a
-    verified-email link could stop another's turn with the link token alone.
-    The earlier docstring claimed the identity did not exist; on exactly these
-    links it does.
+    already demands a `session_token` there — so this route demands the same
+    and requires the turn to be the CALLER'S OWN.
 
     Cancellation semantics are the platform's existing ones — CANCELLED, not
     FAILED (#679/#1332), and CAS-guarded, so a cancel that arrives after the
@@ -980,43 +1034,12 @@ async def public_terminate_execution(
 
     agent_name = link["agent_name"]
 
-    execution = db.get_execution(execution_id)
-    if not execution or execution.agent_name != agent_name:
-        raise HTTPException(status_code=404, detail="Execution not found")
-
-    # Review finding: the link + agent pair is the right scope for a READ, and
-    # the wrong one for a destructive write. `status` and `stream` only let a
-    # link holder observe; this route lets them KILL — and every execution on
-    # that agent shares the agent name: the owner's own Agent Detail turn, a
-    # scheduled run, a loop iteration. Ids are 128-bit so this is not
-    # blind-guessable, but one leaked id (a screenshot, a log, a shared browser)
-    # would let a visitor stop the owner's scheduled work.
-    #
-    # A public link can therefore only cancel what a public link produced. The
-    # symmetry-with-reading argument is sound for a read and does not carry.
-    if getattr(execution, "triggered_by", None) != "public":
-        raise HTTPException(status_code=404, detail="Execution not found")
-
-    # Per-VISITOR gate, on the links that have a visitor identity (review).
-    # Mirrors `status`/`stream`'s session handling, and then goes one step
-    # further than they do — they only let a holder OBSERVE, this one kills —
-    # by requiring the turn to be this visitor's own.
-    if public_chat_service.agent_requires_email(agent_name):
-        if not session_token:
-            raise HTTPException(
-                status_code=401, detail="Session token required for this link"
-            )
-        session_valid, email = db.validate_session(link["id"], session_token)
-        if not session_valid:
-            raise HTTPException(
-                status_code=401,
-                detail="Invalid or expired session. Please verify your email again.",
-            )
-        owner = (getattr(execution, "source_user_email", None) or "").strip().lower()
-        # Uniform 404, not 403: a distinguishable refusal would confirm that
-        # this execution id exists on this link (Invariant #8).
-        if not owner or owner != (email or "").strip().lower():
-            raise HTTPException(status_code=404, detail="Execution not found")
+    # Every execution on the agent shares the agent name: the owner's own Agent
+    # Detail turn, a scheduled run, a loop iteration. A public link acts only
+    # on a turn a public link started, and on an email link only on the
+    # visitor's own: the same checks, in the same order, as `status` and
+    # `stream`.
+    execution = _visitor_execution(link, execution_id, session_token)
 
     # Already finished: a no-op success, never a 4xx. The client races its own
     # poll, and a cancel that lost that race is not an error the visitor did
@@ -1090,14 +1113,16 @@ async def get_public_link_session_detail(
     link = _validate_public_link(token)
     agent_name = link["agent_name"]
 
+    # One answer for a session that does not exist, a session on another agent
+    # and a session that is another person's (Invariant #8). Strict-self: the
+    # admin role opens nobody else's session here.
     session = db.get_chat_session(session_id)
-    if not session:
+    if (
+        not session
+        or session.agent_name != agent_name
+        or session.user_id != current_user.id
+    ):
         raise HTTPException(status_code=404, detail="Session not found")
-
-    if session.agent_name != agent_name:
-        raise HTTPException(status_code=403, detail="Session does not belong to this agent")
-
-    assert_owns(current_user, session.user_id, detail="You don't have access to this session")
 
     messages = db.get_chat_messages(session_id, limit=limit)
 

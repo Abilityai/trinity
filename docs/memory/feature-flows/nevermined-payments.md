@@ -106,12 +106,21 @@ Owner (ent#967 panel)
     POST /api/nevermined/agents/{agent_name}/widget-session      require_person + owner
     ├─ 409 nevermined_not_configured · 422 email_required · rate limit nvm-session
     └─ delegation_slot() → Nevermined POST /api/v1/widgets/session {orgId, email, rawSecret}
+       → record_enrollment(agent, person) in Redis, 1 h TTL — cannot be written → 503
+         enrollment_unavailable and the session is not handed out
        → 200 {session, environment, org_id}  + Cache-Control: no-store
     (the Nevermined widget enrols the card and creates the delegation in the browser)
 
     POST /api/nevermined/agents/{agent_name}/delegation  {delegationId, paymentMethodId?, provider?}
     ├─ 409 nevermined_not_configured → rate limit nvm-bind 10/min (before anything upstream)
     ├─ active row exists → 409 delegation_active (no upstream call, no env read/write)
+    ├─ no enrollment record for THIS person and THIS agent → 409 enrollment_required
+    │     (store unreadable → 503 enrollment_unavailable; never a guess)
+    ├─ the id is on record for ANY other agent (active, revoked, deleted agent) → 422
+    │     delegation_not_found — the same body as an id Nevermined does not know
+    │     (Nevermined's delegation record names no owner, so "exists and is active" says
+    │     nothing about whose mandate it is; these two local checks are the authority, and
+    │     both run before Nevermined is asked)
     ├─ agent stopped → 409 agent_not_running
     ├─ delegation_slot() → ONE Nevermined GET /api/v1/delegation/{id}/transactions
     │     404 → 422 delegation_not_found · non-active status → 422 delegation_inactive
@@ -123,15 +132,24 @@ Owner (ent#967 panel)
     │     overwrites a key it did not write; its own left-behind key passes)
     ├─ insert row (api_key_injected = always true since R9; the column stays as the record of
     │     older or synthetic rows) — partial unique index race → 409 bind_in_progress
+    ├─ the id is on record for another agent NOW (two binds of one id racing to two agents
+    │     each see the other's row) → delete the inserted row → 422 delegation_not_found
     ├─ re-read .env → agent_env_patch.set_keys(NVM_DELEGATION_ID, NVM_API_KEY, NVM_ENVIRONMENT)
     │     → agent POST /api/credentials/inject (disallowed_paths policy checked)
     │     inject fails → delete ONLY the inserted row by id → 503 agent_unreachable
+    ├─ the enrollment record is spent (a failed bind keeps it, so Retry bind works)
     └─ audit nevermined_delegation_bind → 201 {…GET shape, effective: "next_execution", api_key_injected}
+       a refusal for want of standing (no enrollment / id held elsewhere) is audited as
+       nevermined_delegation_bind_refused {reason, delegation_id}; the response carries no reason
 
 Owner, shared user, or the agent itself (self only)
     GET /api/nevermined/agents/{agent_name}/delegation   uniform 404; agent key: own agent only
     ├─ rate limit nvm-read 30/min; no cache, per-delegation-id single-flight
-    └─ 200 {agent_name, configured, funded, delegation, live, history}
+    ├─ below owner tier (a person the agent is shared with) → 200 {agent_name, configured,
+    │     funded, restricted: true, delegation: null, live: null, history: []} — no upstream call.
+    │     Owner / admin (assert_agent_owner) and the agent's own key get the full body.
+    │     `read_delegation(..., full=)` has no default: a new caller must state the tier.
+    └─ 200 {agent_name, configured, funded, restricted: false, delegation, live, history}
           live: every number copied from Nevermined (null when absent — never limit − spent);
           Nevermined down/busy → source "unavailable", status "unknown", numbers null
 
@@ -251,8 +269,8 @@ header copies (`vite.config.js`, `security-headers.conf`) are pinned equal by
 | `GET` | `/api/nevermined/settlement-failures` | Admin | Failed settlements |
 | `GET`/`PUT`/`DELETE` | `/api/nevermined/organization` | Admin | The instance's Nevermined organization (ent#966); secrets write-only; 409 `delegations_active` guards environment change, key rotation and delete |
 | `POST` | `/api/nevermined/agents/{agent_name}/widget-session` | Person + owner | Mint a Nevermined widget session for the signed-in person; `Cache-Control: no-store` |
-| `POST` | `/api/nevermined/agents/{agent_name}/delegation` | Person + owner | Bind the Nevermined delegation (201); 409 `delegation_active` / `bind_in_progress` / `agent_not_running` |
-| `GET` | `/api/nevermined/agents/{agent_name}/delegation` | JWT (shared+), agent key self only | Binding + live budget from Nevermined; `agent_name` in every shape; uniform 404 |
+| `POST` | `/api/nevermined/agents/{agent_name}/delegation` | Person + owner | Bind the Nevermined delegation (201); 409 `delegation_active` / `bind_in_progress` / `agent_not_running` / `enrollment_required`; needs this person's card step for this agent, and an id no other agent has held |
+| `GET` | `/api/nevermined/agents/{agent_name}/delegation` | JWT (shared+), agent key self only | Binding + live budget from Nevermined for the owner, an admin and the agent's own key; `funded` only (`restricted: true`) for anyone else with access; `agent_name` in every shape; uniform 404 |
 | `DELETE` | `/api/nevermined/agents/{agent_name}/delegation` | Person + owner | Revoke the mandate at Nevermined, then the row and the agent's `NVM_*` keys |
 | `POST` | `/api/nevermined/retry-settlement/{log_id}` | Admin | Honest **501** (#1018) — server-side retry unsupported (token not stored); client re-presents `payment-signature`. Durable retry = Tier 2 follow-up |
 

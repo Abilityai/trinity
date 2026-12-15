@@ -1,6 +1,6 @@
 # Creating Agents
 
-Agents are created from templates or from scratch. Each agent runs as an isolated Docker container with its own filesystem, credentials, and MCP server configuration, on the runtime its template chooses: Claude Code, Gemini CLI, or OpenAI Codex.
+Agents are created from templates or from scratch. Each agent runs as an isolated Docker container with its own filesystem, credentials, and MCP server configuration, on the runtime its template chooses: Claude Code, Gemini CLI, OpenAI Codex, or OpenCode.
 
 > 📺 **Watch:** [Build an AI Recruiter Agent](https://youtu.be/K7hFWyFIf-Y) *(Jun 2026)* · [Build and Deploy Agents in Cursor](https://youtu.be/amqiysdlEWY) *(Apr 2026)* · [From Zero to Deployed](https://youtu.be/-TSZyekDS6o) *(Apr 2026)* · [all videos](../videos.md)
 
@@ -25,20 +25,23 @@ A default install therefore shows starter templates plus whatever the registry o
 
 | File | Purpose |
 |------|---------|
-| `template.yaml` | Agent metadata: `display_name`, `description`, `resources`, `credentials`, `credential_setup`, `schedules`, `library_skills`, `runtime` |
+| `template.yaml` | Agent metadata: `display_name`, `description`, `resources`, `credentials`, `credential_setup`, `schedules`, `library_skills`, `run_limits`, `runtime` |
 | `CLAUDE.md` | Agent instructions and system prompt |
 | `.mcp.json.template` | MCP config template with `${VAR}` placeholders for credential injection |
 | `.env.example` | Example credentials file listing required environment variables |
 | `.trinity/setup.sh` | Optional. Installs packages and system dependencies on every container start. It runs after the agent server is up and is protected from the orphan-process sweep for as long as it runs, so a long install (large wheels, CUDA) is not killed mid-way; do not `exec` its last step, which drops that protection. Its exit code and times are written to `~/.trinity/setup-status.json`, and the compatibility report's soft check F-014 fails when the last run exited non-zero. The default temp directory (`~/.tmp`, except the Codex home inside it) is emptied at each boot |
-| `avatar.webp` / `avatar.png` | Optional. Installed as the agent's default avatar at creation (see [Agent Avatars](../advanced/agent-avatars.md)) |
+| `avatar.webp` / `avatar.png` | Optional. Installed as the agent's avatar at creation and kept as its own (see [Agent Avatars](../advanced/agent-avatars.md)) |
 
 All bundled templates ship the canonical `.gitignore`, so an agent created from one never auto-commits caches, virtualenvs, or local databases into its repository. An agent created from any GitHub repository with auto-sync on gets the same rules merged into its `.gitignore` right after creation, before the first sync cycle can commit runtime state or credential files. `.claude/settings.json` is not on that list, so a template's project settings are committed; Trinity keeps a copy out of a commit only when its content would break other clones or carries a credential — see [GitHub Sync](../integrations/github-sync.md#what-happens-to-claudesettingsjson).
 
-**Runtime options** control which CLI the agent uses. An agent's runtime — Claude Code, OpenAI Codex, or Gemini CLI — is chosen via `runtime.type` in `template.yaml` (see [Agent Runtimes](agent-runtimes.md)):
+**Runtime options** control which CLI the agent uses. An agent's runtime — Claude Code, OpenAI Codex, Gemini CLI, or OpenCode — is chosen via `runtime.type` in `template.yaml` (see [Agent Runtimes](agent-runtimes.md)):
 
 - `claude-code` (default)
 - `codex`
 - `gemini-cli`
+- `opencode` (its `runtime.model` is always `provider/model`)
+
+The Create Agent dialog shows the runtime as a read-only row; it does not let you pick one.
 
 **Display label vs. slug** distinguishes an agent's two names:
 
@@ -150,6 +153,18 @@ Rules worth knowing:
 
 See [Skills and Playbooks](../automation/skills-and-playbooks.md).
 
+### Declared Run Limits
+
+A template can declare the agent's turn and time limits in a `run_limits:` map in `template.yaml`:
+
+```yaml
+run_limits:
+  max_turns_task: 300
+  execution_timeout_sec: 3600
+```
+
+The keys are `max_turns_task`, `max_turns_chat` (1 to 500) and `execution_timeout_sec` (60 to 7200). A value out of range or an unknown key refuses the create (`400` from a template or a manifest, `422` from the request body); a turn limit below the platform default of 200 is raised to 200 and the create answer says so. The same map is accepted on an agent entry in a system manifest and in the `POST /api/agents` body, where it wins over the template's value field by field. See [Agent Guardrails](agent-guardrails.md#available-overrides).
+
 ### Deploy a bare repository, then onboard it in place
 
 A `github:owner/repo` template does not need a `template.yaml` — Trinity creates the agent from the repository as it is. Because the `trinity@abilityai` plugin is pre-installed in the agent image and re-ensured on every boot, that agent can then make itself Trinity-compatible from inside its own container: run `/trinity:onboard` in its chat and choose **Onboard in place**. It writes `template.yaml`, `.env.example`, `.gitignore`, and `.mcp.json.template` and pushes them back to the repository (an agent with no push token prints the patch and says the result is container-local — in source mode, files written inside the container do not survive a reset unless pushed). The walkthrough lives in [Abilities Marketplace](../automation/abilities-marketplace.md) under the `trinity` plugin. Whether the pre-installed plugin was present, withheld (with the reason), or switched off is reported by the compatibility check on the Overview tab.
@@ -207,6 +222,12 @@ Idempotency-Key: <optional-unique-key>
 `import_intent` accepts `fork`, `copy`, or `clone`, and applies only to `github:` templates. `kind` accepts `agent` (the default) or `deployment` and decides whether a `github:` agent gets a working branch; the response's `git_mode` carries the decision and its `reason`. Omit it for the legacy behaviour. Supplying an `Idempotency-Key` makes a retried create safe: the same key within 24 hours replays the original response instead of creating a second agent, and a duplicate still in flight returns 409.
 
 A copy-intent response carries an `import_snapshot` block recording the source repo, branch, commit SHA, and file count.
+
+**Instructions at creation.** `custom_instructions` (a string, also a parameter of the MCP tool `create_agent`) gives the new agent its instructions in the same call. There is no field for it in the Create Agent dialog. Once the agent answers, the text is written into its `CLAUDE.md`: on its own when the agent has none, or added to a template's `CLAUDE.md` under the heading `## Instructions given at creation`. Blank text counts as none.
+
+- An agent that stays git-synced with a repository (a `github:` template created as a clone or a fork) is refused with a `422` and the code `CUSTOM_INSTRUCTIONS_NOT_APPLICABLE` before anything is created, because its `CLAUDE.md` belongs to the repository. Put the instructions in the repository, or create with `import_intent: "copy"`.
+- Otherwise the create answer carries `custom_instructions_delivery` with `written` (true or false), a `reason` and a `detail`. When `written` is false the agent **was still created**, without the instructions: check the field, do not assume. The reasons are `agent_not_ready` (it did not answer within two minutes), `claude_md_is_link`, `claude_md_changed`, `agent_refused` and `agent_unreachable`.
+- When an agent's key creates a durable agent with instructions, that agent needs the `instructions.manage` permission on top of `agents.manage`.
 
 ### MCP
 

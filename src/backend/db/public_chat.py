@@ -14,6 +14,7 @@ resolved from ``DATABASE_URL`` via ``db/engine.py``. The public API of
 ``PublicChatOperations`` is unchanged.
 """
 
+import logging
 import secrets
 from datetime import datetime
 from typing import Optional, List
@@ -26,12 +27,32 @@ from .tables import public_chat_sessions, public_chat_messages
 from db_models import PublicChatSession, PublicChatMessage
 from utils.helpers import utc_now_iso
 
+logger = logging.getLogger(__name__)
+
 # Header injected into every public chat request so agents know they're serving a public user
 PUBLIC_LINK_MODE_HEADER = "### Trinity: Public Link Access Mode"
 
 # trinity#3402: the `gate_hold` of a row written naming a gated skill, before the
 # gate decided — the one value a verdict may overwrite (`mark_messages_held`).
 GATE_HOLD_NAMED = "named"
+
+# The `identifier_type` of a session set aside when the `email` session for the
+# same key was created (`get_or_create_session(reclaim_identifier=True)`). It is
+# re-keyed `retired:<its row id>` and keeps its messages. No lookup asks for
+# this kind, and the key is neither an address nor an anonymous session id (the
+# colon), so no create can collide with it.
+RETIRED_KIND = "retired"
+
+# Insert attempts in `get_or_create_session`: the first, one after a holder is
+# retired, and one more for a holder that went away in between.
+_CREATE_ATTEMPTS = 3
+
+
+class SessionIdentifierInUseError(Exception):
+    """The identifier is held, under this link, by a session of another kind.
+
+    The message names no identifier: an `email` session's identifier is an address.
+    """
 
 
 class PublicChatOperations:
@@ -68,36 +89,61 @@ class PublicChatOperations:
             gate_hold=row.get("gate_hold"),
         )
 
+    @staticmethod
+    def _normalize_identifier(session_identifier: str, identifier_type: str) -> str:
+        """An `email` identifier is stored stripped and lowercased; any other
+        kind is stored verbatim (#3443: an anonymous token keeps its case)."""
+        if identifier_type == 'email':
+            return session_identifier.strip().lower()
+        return session_identifier
+
     def get_or_create_session(
         self,
         link_id: str,
         session_identifier: str,
-        identifier_type: str
+        identifier_type: str,
+        *,
+        reclaim_identifier: bool = False,
     ) -> PublicChatSession:
         """
-        Get existing session or create a new one for the given link and identifier.
+        Get the session of this kind for the link and identifier, or create it.
+
+        A session is addressed by its identifier AND its kind: a row of another
+        kind under the same identifier is never returned. The table is unique on
+        ``(link_id, session_identifier)``, so such a row makes the insert fail,
+        and then:
+
+        - by default the create is refused with ``SessionIdentifierInUseError``;
+        - with ``reclaim_identifier`` (the verified-email path), an ``anonymous``
+          holder is retired — kind ``RETIRED_KIND``, re-keyed
+          ``retired:<its row id>``, messages kept — and the session is created. A holder of any other kind
+          still refuses.
+
+        Fails closed: when the key is held by a kind that was not asked for, the
+        caller gets an error, never that row.
 
         Args:
-            link_id: The public link ID
-            session_identifier: Email (lowercase) or anonymous token
-            identifier_type: 'email' or 'anonymous'
+            link_id: The public link ID (the agent name for a channel session)
+            session_identifier: Email or anonymous token (or a channel key)
+            identifier_type: 'email' or 'anonymous' (or a channel name)
+            reclaim_identifier: retire an ``anonymous`` holder of the key
 
         Returns:
             PublicChatSession model
         """
-        # Normalize email identifiers
-        normalized_identifier = session_identifier.lower() if identifier_type == 'email' else session_identifier
-
-        select_existing = select(public_chat_sessions).where(
-            and_(
-                public_chat_sessions.c.link_id == link_id,
-                public_chat_sessions.c.session_identifier == normalized_identifier,
-            )
+        normalized_identifier = self._normalize_identifier(session_identifier, identifier_type)
+        key = and_(
+            public_chat_sessions.c.link_id == link_id,
+            public_chat_sessions.c.session_identifier == normalized_identifier,
         )
 
         with get_engine().begin() as conn:
             # Try to find existing session
-            row = conn.execute(select_existing).mappings().first()
+            row = conn.execute(
+                select(public_chat_sessions).where(
+                    and_(key, public_chat_sessions.c.identifier_type == identifier_type)
+                )
+            ).mappings().first()
             if row:
                 return self._row_to_session(row)
 
@@ -108,28 +154,63 @@ class PublicChatOperations:
             # F-RACE (#903): thread-scoping drops sender_id from the channel key,
             # so two *different* users can now race select-then-insert on a
             # brand-new thread. The UNIQUE(link_id, session_identifier) constraint
-            # makes the loser's INSERT raise; catch it, re-SELECT the winner's row
-            # and return that (the idempotency_service.claim() pattern).
+            # makes the loser's INSERT raise; catch it, look up who holds the key
+            # and return that row when it is of this kind (the
+            # idempotency_service.claim() pattern).
             # Dialect-safe: SQLite + PostgreSQL both surface IntegrityError.
-            try:
-                with conn.begin_nested():
-                    conn.execute(
-                        insert(public_chat_sessions).values(
-                            id=session_id,
-                            link_id=link_id,
-                            session_identifier=normalized_identifier,
-                            identifier_type=identifier_type,
-                            created_at=now,
-                            last_message_at=now,
-                            message_count=0,
-                            total_cost=0.0,
+            for _ in range(_CREATE_ATTEMPTS):
+                try:
+                    with conn.begin_nested():
+                        conn.execute(
+                            insert(public_chat_sessions).values(
+                                id=session_id,
+                                link_id=link_id,
+                                session_identifier=normalized_identifier,
+                                identifier_type=identifier_type,
+                                created_at=now,
+                                last_message_at=now,
+                                message_count=0,
+                                total_cost=0.0,
+                            )
+                        )
+                    break
+                except IntegrityError as exc:
+                    failed_insert = exc
+
+                # One lookup, then branch on the holder's kind: two reads would
+                # leave a window in which a concurrent creator's row of THIS
+                # kind is taken for a holder of another.
+                holder = conn.execute(select(public_chat_sessions).where(key)).mappings().first()
+                if holder is None:
+                    continue  # the holder went away, or this was no key collision
+                if holder["identifier_type"] == identifier_type:
+                    return self._row_to_session(holder)
+                if not (reclaim_identifier and holder["identifier_type"] == 'anonymous'):
+                    raise SessionIdentifierInUseError(
+                        "the identifier is held by a session of another kind"
+                    )
+                # Kind and identifier are in the predicate, so a second creator
+                # retiring the same holder matches no row.
+                conn.execute(
+                    update(public_chat_sessions)
+                    .where(
+                        and_(
+                            public_chat_sessions.c.id == holder["id"],
+                            public_chat_sessions.c.session_identifier == normalized_identifier,
+                            public_chat_sessions.c.identifier_type == 'anonymous',
                         )
                     )
-            except IntegrityError:
-                row = conn.execute(select_existing).mappings().first()
-                if row:
-                    return self._row_to_session(row)
-                raise
+                    .values(
+                        session_identifier=f"{RETIRED_KIND}:{holder['id']}",
+                        identifier_type=RETIRED_KIND,
+                    )
+                )
+                logger.info(
+                    "public chat session %s retired: a session of kind %s was created under its identifier",
+                    holder["id"], identifier_type,
+                )
+            else:
+                raise failed_insert
 
             # Return the new session
             row = conn.execute(
@@ -140,36 +221,27 @@ class PublicChatOperations:
     def get_session_by_identifier(
         self,
         link_id: str,
-        session_identifier: str
+        session_identifier: str,
+        identifier_type: str,
     ) -> Optional[PublicChatSession]:
-        """Look up a session by link ID and identifier.
+        """Look up the session of one kind for a link and identifier.
 
-        Mirrors the normalisation in ``get_or_create_session`` (#3443): an
-        identifier is stored verbatim unless it is an email, so the exact
-        string is matched first and only an ``email`` row is reachable through
-        its lowercased form. Lowercasing unconditionally made a mixed-case
-        anonymous token miss the row it had just created.
+        The kind is part of the address. An ``email`` session is reached only as
+        ``email``, by the address in any case; a session of any other kind only
+        by the exact identifier it was stored under (#3443: a mixed-case
+        anonymous token finds the row it created, and no other).
         """
         with get_engine().connect() as conn:
             row = conn.execute(
                 select(public_chat_sessions).where(
                     and_(
                         public_chat_sessions.c.link_id == link_id,
-                        public_chat_sessions.c.session_identifier == session_identifier,
+                        public_chat_sessions.c.session_identifier
+                        == self._normalize_identifier(session_identifier, identifier_type),
+                        public_chat_sessions.c.identifier_type == identifier_type,
                     )
                 )
             ).mappings().first()
-            lowered = session_identifier.lower()
-            if row is None and lowered != session_identifier:
-                row = conn.execute(
-                    select(public_chat_sessions).where(
-                        and_(
-                            public_chat_sessions.c.link_id == link_id,
-                            public_chat_sessions.c.session_identifier == lowered,
-                            public_chat_sessions.c.identifier_type == 'email',
-                        )
-                    )
-                ).mappings().first()
             return self._row_to_session(row) if row else None
 
     def get_session(self, session_id: str) -> Optional[PublicChatSession]:
