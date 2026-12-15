@@ -694,7 +694,7 @@ CREATE TABLE IF NOT EXISTS system_settings (
 | Error Case | HTTP Status | Message |
 |------------|-------------|---------|
 | URL not configured | 400 | "Skills library URL not configured" |
-| Invalid URL (SSRF) | 400 | "Skills library URL must point to github.com" |
+| Invalid URL (SSRF) | 400 | "Skills library URL must point to github.com or gitlab.com" |
 | Non-HTTPS URL | 400 | "Skills library URL must use HTTPS" |
 | URL resolves to internal IP | 400 | "Skills library URL resolved to internal address" |
 | Clone failed | 400 | "Clone failed: {error}" |
@@ -716,7 +716,8 @@ CREATE TABLE IF NOT EXISTS system_settings (
 6. **SSRF Prevention (SEC-179)**: URL validated at two layers to prevent Server-Side Request Forgery:
    - **Write-time** (`routers/settings.py`): When `skills_library_url` is saved via `PUT /api/settings/skills_library_url`, `validate_skills_library_url()` rejects non-github.com URLs with HTTP 400
    - **Sync-time** (`services/skill_service.py`): Before git operations, URL is validated again as defense-in-depth
-   - **Validation rules** (`utils/url_validation.py`): HTTPS required, hostname must be exactly `github.com` or `www.github.com`, DNS resolution checked against private/loopback/reserved IP ranges, non-http schemes rejected
+   - **Validation rules** (`utils/url_validation.py`): HTTPS required, hostname must be exactly `github.com`, `www.github.com` or `gitlab.com`, DNS resolution checked against private/loopback/reserved IP ranges, non-http schemes rejected. A gitlab.com URL must also name a project path (nested groups allowed), carry no credentials/port/query/fragment, and sit under `TRINITY_SKILLS_GITLAB_GROUPS` when that is set (requirements/skills.md §21.1.6)
+7. **Per-host credentials**: `SkillService._auth_pat_for` hands the GitHub PAT only to github.com and the GitLab token (`gitlab_pat`, encrypted setting) only to gitlab.com, with basic-auth user `oauth2` (`_git_username_for`); both travel via `git_auth_env` in the git child's environment
 
 ---
 

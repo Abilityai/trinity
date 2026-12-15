@@ -13,10 +13,13 @@ because it is the boundary.
 """
 from __future__ import annotations
 
+import logging
 import re
 from typing import Optional
 
 import httpx
+
+logger = logging.getLogger(__name__)
 
 CHECK_TIMEOUT_SECONDS = 10.0
 
@@ -53,6 +56,45 @@ _ADDR_PART_RE = re.compile(r"[^@\s<>]+")
 
 # Resend's shared test domain: sends only to the account owner's own address.
 RESEND_TEST_DOMAIN = "resend.dev"
+
+
+def gitlab_token_error(key: str) -> Optional[str]:
+    """Why ``key`` cannot be the platform GitLab token, or None.
+
+    Shape only — no network call. GitLab issues several token families
+    (personal ``glpat-``, and project/group access tokens that share that
+    prefix; older installs have unprefixed tokens), so the check refuses only
+    what can never work in an HTTP basic-auth password: blank, whitespace or
+    control characters, or an implausible length. The refusal names the fix.
+    """
+    key = key or ""
+    if not key:
+        return "Enter a GitLab access token (it usually starts with 'glpat-')."
+    if len(key) < 8 or len(key) > 512:
+        return (
+            "That does not look like a GitLab access token (expected 8–512 "
+            "characters, usually starting with 'glpat-')."
+        )
+    if any(ch.isspace() or ord(ch) < 0x21 or ord(ch) > 0x7E for ch in key):
+        return (
+            "A GitLab access token has no spaces or special characters — copy "
+            "it again from GitLab → Edit profile → Access tokens."
+        )
+    return None
+
+
+async def propagate_gitlab_token(key: str) -> dict:
+    """Push a saved GitLab token to the running agents whose repository is on
+    the GitLab platform host (requirements/github.md §11.22). Never raises: a
+    failure is reported in the payload, because the token is already stored."""
+    from services.github_pat_propagation_service import propagate_github_pat
+
+    try:
+        result = await propagate_github_pat(key, token_kind="gitlab")
+        return result.model_dump()
+    except Exception as e:  # noqa: BLE001 — the save already succeeded
+        logger.warning("GitLab token propagation failed: %s", e.__class__.__name__)
+        return {"error": f"Propagation failed ({e.__class__.__name__} — details in backend logs)"}
 
 
 def resend_key_error(key: str) -> Optional[str]:

@@ -314,6 +314,7 @@ class MetadataMixin:
                 ao.avatar_updated_at,
                 gc.github_repo,
                 gc.working_branch as github_branch,
+                gc.git_base_url,
                 CASE
                     WHEN s.id IS NOT NULL THEN 1
                     ELSE 0
@@ -347,6 +348,7 @@ class MetadataMixin:
                     "cpu_limit": row["cpu_limit"],
                     "github_repo": row["github_repo"],
                     "github_branch": row["github_branch"],
+                    "git_base_url": row["git_base_url"],
                     "is_shared_with_user": bool(row["is_shared_with_user"]),
                     "avatar_updated_at": row["avatar_updated_at"],
                 }

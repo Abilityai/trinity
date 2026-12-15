@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from typing import Optional, Tuple
 from enum import Enum
 
+from utils import git_host_settings
+
 logger = logging.getLogger(__name__)
 
 
@@ -91,7 +93,9 @@ class GitHubService:
     Centralizes all GitHub REST API calls.
     """
 
-    API_BASE = os.getenv("TRINITY_GIT_API_BASE", "https://api.github.com")
+    # TRINITY_GIT_API_BASE on a GitHub platform; api.github.com on a GitLab one,
+    # where templates, fork-to-own and issue reads are still GitHub (§11.22).
+    API_BASE = git_host_settings.github_api_base()
     API_VERSION = "2022-11-28"
 
     def __init__(self, pat: str):

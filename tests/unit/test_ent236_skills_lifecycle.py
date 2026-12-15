@@ -208,6 +208,9 @@ _STUBS = {
         "get_skills_library_url": lambda: "https://github.com/owner/repo",
         "get_skills_library_branch": lambda: "main",
         "get_github_pat": lambda: None,
+        # Skills-library gitlab.com sources clone with their own token; the
+        # sync loop reads it beside the GitHub PAT.
+        "get_gitlab_pat": lambda: None,
         "settings_service": MagicMock(),
         "is_skills_auto_sync_enabled": lambda: False,
         "is_skills_auto_reinject_enabled": lambda: False,
@@ -233,6 +236,10 @@ _STUBS = {
     "utils.url_validation": {
         "validate_skills_library_url": lambda url: url,
         "ALLOWED_SKILLS_LIBRARY_HOSTS": {"github.com", "www.github.com"},
+        # gitlab.com skills sources: the host constant and the one "which host
+        # is this" answer that routes each token to its own host.
+        "GITLAB_SKILLS_LIBRARY_HOST": "gitlab.com",
+        "skills_library_host_kind": lambda url: None,
         "EmbeddedCredentialError": type("EmbeddedCredentialError", (ValueError,), {}),
         "reject_embedded_credentials": lambda url: url,
         # `skill_source_clone` (imported by skill_service) takes these two, so
@@ -673,6 +680,9 @@ class TestSyncStatusPersistence:
             skill_service_module, "get_github_pat", lambda: None, raising=False,
         )
         monkeypatch.setattr(
+            skill_service_module, "get_gitlab_pat", lambda: None, raising=False,
+        )
+        monkeypatch.setattr(
             skill_service_module, "validate_skills_library_url",
             lambda url: url, raising=False,
         )
@@ -728,7 +738,7 @@ class TestSyncStatusPersistence:
         class _FakeClone:
             def __init__(self, *a, **kw):
                 self.path = service.library_root / src.id
-            def sync(self, url, expected_sha=None, github_pat=""):
+            def sync(self, url, expected_sha=None, github_pat="", git_username="x-access-token"):
                 # ent#615: the URL handed to a clone is credential-less and the
                 # PAT is a separate argument, carried into the git child's
                 # environment rather than spliced into the URL.

@@ -350,6 +350,8 @@ class AgentGitConfig(BaseModel):
     auto_sync_enabled: bool = False
     freeze_schedules_if_sync_failing: bool = False
     pull_sync_enabled: bool = False  # trinity-enterprise#703: the container's pull cycle
+    # requirements/github.md §11.22: the host the repo lives on; None = template host
+    git_base_url: Optional[str] = None
 
 
 class GitSyncResult(BaseModel):

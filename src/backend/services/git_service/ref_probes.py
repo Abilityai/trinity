@@ -25,6 +25,8 @@ import os
 import re
 from typing import Optional, Tuple
 
+from utils import git_host_settings
+
 from . import provisioning
 
 logger = logging.getLogger(__name__)
@@ -67,8 +69,9 @@ def _pick_ref(listing: dict, wanted: Tuple[str, ...]) -> Optional[str]:
 async def _ls_remote_ref(
     github_repo: str, ref: Optional[str], env: dict, caller: str
 ) -> Tuple[str, str]:
-    base = os.getenv("TRINITY_GIT_BASE_URL", "https://github.com").rstrip("/")
-    remote_url = f"{base}/{github_repo}.git"
+    # Template reads: the template host (§11.22) — the platform base on a
+    # GitHub install, github.com on a GitLab one.
+    remote_url = git_host_settings.repo_url(github_repo, git_host_settings.template_base_url())
     wanted = _ref_args(ref)
 
     try:

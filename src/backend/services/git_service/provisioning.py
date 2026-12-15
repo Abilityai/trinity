@@ -24,7 +24,7 @@ from sqlalchemy.exc import IntegrityError
 from database import db, AgentGitConfig, GitSyncResult
 from services.agent_auth import agent_httpx_client
 from services.docker_service import get_agent_container, execute_command_in_container
-from utils.credential_sanitizer import scrub_secret_and_urls
+from utils import git_host_settings
 from utils.safe_yaml import (  # ent#314
     AliasPolicy as _AliasPolicy,
     HardenedYamlError as _HardenedYamlError,
@@ -39,7 +39,7 @@ logger = logging.getLogger(__name__)
 # ----------------------------------------------------------------------------
 
 
-from . import gitignore, remotes, token_scrub
+from . import gitignore, initial_push, remotes, token_scrub
 
 
 MAX_INSTANCE_ID_RETRIES = 5
@@ -50,35 +50,6 @@ _ANON_PROBE_DEFINITIVE_PATTERNS = (
     "repository not found",
     "could not read password",
 )
-
-# #2107: what a push that was REFUSED looks like, as opposed to one that never
-# reached GitHub. Matched lower-cased against git's stderr (and against an
-# agent's recorded `last_error_summary`, whose first line is git's). The first
-# is GitHub's own text for a token without Contents: write — it arrives as
-# `remote: Write access to repository not granted.`, which is why the old
-# probes (`ls-remote`, REST `permissions.push`) all passed: they never ask.
-_PUSH_DENIED_PATTERNS = (
-    "write access to repository not granted",
-    "the requested url returned error: 403",
-    "authentication failed",
-    "could not read username",       # credential refused, GIT_TERMINAL_PROMPT=0
-    "could not read password",
-    "repository not found",          # the token cannot see the repo at all
-)
-
-# The ref the probe names. `--dry-run` never creates it; the name only has to
-# be one no repository plausibly carries.
-_WRITE_PROBE_REF = "refs/heads/__trinity_write_probe"
-
-
-def is_push_denied(text: Optional[str]) -> bool:
-    """True when git output (or a recorded sync error) says the push was
-    refused for lack of write access (#2107)."""
-    lowered = (text or "").lower()
-    if "permission to" in lowered and "denied" in lowered:
-        return True  # "Permission to o/r.git denied to <user>." (classic PAT / SSH)
-    return any(p in lowered for p in _PUSH_DENIED_PATTERNS)
-
 
 def generate_instance_id() -> str:
     """Generate a unique instance ID for an agent.
@@ -96,7 +67,7 @@ def generate_working_branch(agent_name: str, instance_id: str) -> str:
     return f"trinity/{agent_name}/{instance_id}"
 
 
-async def check_remote_branch_exists(github_repo: str, branch: str) -> bool:
+async def check_remote_branch_exists(github_repo: str, branch: str, base_url: Optional[str] = None) -> bool:
     """Return True if ``refs/heads/<branch>`` or ``refs/tags/<branch>`` exists
     on the remote — the ``@ref`` of a template may be a release tag, which
     ``git clone -b`` takes as readily as a branch (trinity#4165); both forms are
@@ -109,12 +80,12 @@ async def check_remote_branch_exists(github_repo: str, branch: str) -> bool:
     us an extra DB-insert collision which Layer 2 catches.
 
     S7 Layer 0 — part of the pre-flight for ``reserve_and_generate_instance_id``.
+    ``base_url``: the repo's host (§11.22), default the template host.
     """
-    # Prefer https://github.com/<repo>.git so the command works whether or
-    # not the backend has a PAT configured. Public repos answer ls-remote
-    # unauthenticated; private repos fall through to False and Layer 2
-    # catches any duplicate insert.
-    remote_url = f"https://github.com/{github_repo}.git"
+    # Credential-less, so the command works whether or not the backend has a
+    # PAT configured. Public repos answer ls-remote unauthenticated; private
+    # repos fall through to False and Layer 2 catches any duplicate insert.
+    remote_url = git_host_settings.template_repo_url(github_repo, base_url)
     refs = (f"refs/heads/{branch}", f"refs/tags/{branch}")
 
     try:
@@ -165,7 +136,7 @@ async def check_remote_branch_exists(github_repo: str, branch: str) -> bool:
     return False
 
 
-async def probe_anonymous_repo_access(github_repo: str) -> str:
+async def probe_anonymous_repo_access(github_repo: str, base_url: Optional[str] = None) -> str:
     """Probe whether ``github_repo`` is clonable WITHOUT credentials (ent#123).
 
     Runs a credential-less ``git ls-remote <url> HEAD`` — the same transport
@@ -180,9 +151,9 @@ async def probe_anonymous_repo_access(github_repo: str) -> str:
                             nonexistent, so this is one combined outcome
       - ``"transient"``   — GitHub itself unreachable (timeout/DNS/no git);
                             says nothing about the repo
+    ``base_url`` defaults to the template host (§11.22).
     """
-    base = os.getenv("TRINITY_GIT_BASE_URL", "https://github.com").rstrip("/")
-    remote_url = f"{base}/{github_repo}.git"
+    remote_url = git_host_settings.template_repo_url(github_repo, base_url)
 
     try:
         proc = await asyncio.create_subprocess_exec(
@@ -234,99 +205,6 @@ async def probe_anonymous_repo_access(github_repo: str) -> str:
     return "transient"
 
 
-async def probe_push_access(github_repo: str, github_pat: str) -> Tuple[str, str]:
-    """Can this token PUSH to ``github_repo``? (#2107)
-
-    Every earlier check answers a different question: ``ls-remote`` proves READ
-    (the upload-pack side), and the REST ``permissions.push`` field reports the
-    *user's role on the repo*, not what a fine-grained token was granted — so a
-    Contents: read-only PAT passed both and then failed every auto-sync, forever.
-    This asks the receive-pack side, where GitHub enforces write: a
-    ``git push --dry-run`` of a throwaway ref from an empty scratch repo. It
-    performs the full auth + permission negotiation and creates nothing.
-
-    The token rides ``git_auth_env`` (an ``http.extraHeader`` in the child's
-    env), never argv. Returns ``(outcome, detail)``:
-      - ``("ok", "")``            — the push would be accepted
-      - ``("denied", <line>)``    — GitHub refused it; ``<line>`` is git's own
-                                    one-line reason, for the error message
-      - ``("transient", <line>)`` — GitHub unreachable or an unrecognised
-                                    failure; says nothing about the token
-    """
-    import tempfile
-    from services.git_credential_helper import git_auth_env
-
-    base = os.getenv("TRINITY_GIT_BASE_URL", "https://github.com").rstrip("/")
-    remote_url = f"{base}/{github_repo}.git"
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", **git_auth_env(github_pat)}
-
-    async def _git(*args: str, cwd: str, timeout: float):
-        proc = await asyncio.create_subprocess_exec(
-            "git", *args, cwd=cwd, env=env,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-        )
-        try:
-            _out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-        except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
-            raise
-        return proc.returncode, (err or b"").decode("utf-8", errors="replace")
-
-    try:
-        with tempfile.TemporaryDirectory(prefix="trinity-write-probe-") as scratch:
-            rc, err = await _git("init", "-q", cwd=scratch, timeout=10.0)
-            if rc != 0:
-                return "transient", _first_line(err, github_pat)
-            rc, err = await _git(
-                "-c", "user.name=trinity", "-c", "user.email=probe@trinity.invalid",
-                "-c", "commit.gpgsign=false",
-                "commit", "-q", "--allow-empty", "-m", "trinity write probe",
-                cwd=scratch, timeout=10.0,
-            )
-            if rc != 0:
-                return "transient", _first_line(err, github_pat)
-            rc, err = await _git(
-                "push", "--dry-run", "--porcelain", remote_url,
-                f"HEAD:{_WRITE_PROBE_REF}",
-                cwd=scratch, timeout=20.0,
-            )
-    except asyncio.TimeoutError:
-        logger.warning("probe_push_access: push --dry-run timed out for %s", github_repo)
-        return "transient", "timed out"
-    except FileNotFoundError:
-        logger.warning("probe_push_access: git not installed on backend host")
-        return "transient", "git unavailable"
-    except Exception as exc:  # noqa: BLE001 — defensive
-        logger.warning("probe_push_access: failed for %s: %s", github_repo, exc)
-        return "transient", type(exc).__name__
-
-    if rc == 0:
-        return "ok", ""
-    detail = _first_line(err, github_pat)
-    if is_push_denied(err):
-        return "denied", detail
-    # The stderr line is NOT logged: it was produced in a child that held the
-    # token, so it stays out of the platform log (it is returned, scrubbed, to
-    # the caller that asked).
-    logger.warning(
-        "probe_push_access: push --dry-run for %s exited %s with an "
-        "unrecognised error — treating as transient",
-        github_repo, rc,
-    )
-    return "transient", detail
-
-
-def _first_line(stderr: str, secret: str) -> str:
-    """The most informative stderr line: GitHub's own `remote:` reason when
-    present, else the first line. Scrubbed and capped — it is echoed to the
-    caller in a 400."""
-    lines = [ln.strip() for ln in (stderr or "").splitlines() if ln.strip()]
-    remote = [ln for ln in lines if ln.lower().startswith("remote:")]
-    line = (remote or lines or [""])[0]
-    return scrub_secret_and_urls(line, secret)[:240]
-
-
 class GitInstanceReservationError(RuntimeError):
     """No branch was reserved; a collision's driver error is the cause, not the message."""
 
@@ -337,6 +215,7 @@ async def reserve_and_generate_instance_id(
     source_branch: str = "main",
     source_mode: bool = False,
     sync_paths: Optional[List[str]] = None,
+    git_base_url: Optional[str] = None,
 ) -> Tuple[str, str]:
     """Atomically reserve a fresh working branch for an agent.
 
@@ -353,12 +232,16 @@ async def reserve_and_generate_instance_id(
     For ``source_mode=True`` the branch is the source branch (e.g. ``main``),
     the remote probe is skipped (intentional shared-branch mode), and the DB
     insert bypasses the partial UNIQUE index by design.
+    ``git_base_url`` (§11.22): the repo's host, probed and recorded (NULL when
+    it is the template host).
 
     Returns:
         A ``(instance_id, working_branch)`` tuple. The DB row is already
         persisted when this function returns.
     """
     last_error: Optional[BaseException] = None
+    stored_base = git_host_settings.stored_git_base_url(git_base_url)
+    base_kwargs = {"git_base_url": stored_base} if stored_base else {}  # GitHub: unchanged call
 
     for attempt in range(1, MAX_INSTANCE_ID_RETRIES + 1):
         if source_mode:
@@ -369,7 +252,7 @@ async def reserve_and_generate_instance_id(
             instance_id = generate_instance_id()
             working_branch = generate_working_branch(agent_name, instance_id)
 
-            if await check_remote_branch_exists(github_repo, working_branch):
+            if await check_remote_branch_exists(github_repo, working_branch, **({"base_url": git_base_url} if git_base_url else {})):
                 logger.warning(
                     "reserve_and_generate_instance_id: remote collision for %s "
                     "(attempt %d/%d)",
@@ -388,6 +271,7 @@ async def reserve_and_generate_instance_id(
                 sync_paths=sync_paths,
                 source_branch=source_branch,
                 source_mode=source_mode,
+                **base_kwargs,
             )
         except IntegrityError as exc:
             last_error = exc
@@ -474,6 +358,9 @@ async def initialize_git_in_container(
     github_pat: str,
     create_working_branch: bool = True,
     working_branch: Optional[str] = None,
+    base_url: Optional[str] = None,
+    default_branch: Optional[str] = None,
+    never_push_default_branch: Optional[bool] = None,
 ) -> GitInitResult:
     """
     Initialize git in an agent container.
@@ -501,6 +388,8 @@ async def initialize_git_in_container(
             ``create_working_branch=False``. Mutually exclusive with
             internal generation — when set, this function just checks out /
             pushes that branch.
+        base_url, default_branch, never_push_default_branch: §11.22, see
+            ``initial_push`` (repo host, remote default, never-push mode).
 
     Returns:
         GitInitResult with status and branch info
@@ -544,6 +433,9 @@ async def initialize_git_in_container(
     # resolves nothing — that is a read-only clone, not a failure. A PAT that
     # was supplied and could NOT be placed IS a failure, and saying so here
     # beats a cryptic auth error three commands later.
+    target_base, pin_error = await initial_push.pin_target_host(agent_name, base_url)  # §11.22
+    if pin_error:
+        return GitInitResult(success=False, git_dir=git_dir, error=pin_error)
     seed_report = await token_scrub.scrub_git_remote_tokens(
         agent_name, git_dir=git_dir, seed_pat=github_pat
     )
@@ -579,7 +471,8 @@ async def initialize_git_in_container(
         # helper, which the caller installs and PROVES before this runs. Order
         # matters: a token-free origin registered before a working helper is a
         # repo nothing can fetch.
-        (remotes._remote_seturl_subcommand(remotes._credentialless_remote_url(github_repo)), True),
+        (remotes._remote_seturl_subcommand(
+            remotes._credentialless_remote_url(github_repo, target_base)), True),
         ('git fetch origin', False),  # Optional — remote may be empty
     ]
 
@@ -602,6 +495,13 @@ async def initialize_git_in_container(
                 error=f"Git command failed: {cmd}\nOutput: {output}"
             )
 
+    commit_cmd = initial_push.initial_commit_command()  # §11.22 quoting
+    if initial_push.never_push_enabled(never_push_default_branch):
+        return await initial_push.initialize_without_default_branch_push(
+            agent_name=agent_name, container_name=container_name, git_dir=git_dir,
+            commit_cmd=commit_cmd, default_branch=default_branch or "main",
+            working_branch=working_branch, create_working_branch=create_working_branch)
+
     # Check if remote has commits on main (to preserve history)
     check_main = await execute_command_in_container(
         container_name=container_name,
@@ -617,7 +517,7 @@ async def initialize_git_in_container(
             'git reset origin/main',
             'git add .',
             gitignore.CONTAINER_ONLY_SETTINGS_GUARD,  # ent#708
-            'git commit -m "Initial commit from Trinity Agent" || echo "Nothing to commit"',
+            commit_cmd,
             # Always set upstream; no-op when there is nothing new to push.
             'git push -u origin main',
         ]
@@ -626,7 +526,7 @@ async def initialize_git_in_container(
         commit_commands = [
             'git add .',
             gitignore.CONTAINER_ONLY_SETTINGS_GUARD,  # ent#708
-            'git commit -m "Initial commit from Trinity Agent" || echo "Nothing to commit"',
+            commit_cmd,
             'git push -u origin main --force',
         ]
 

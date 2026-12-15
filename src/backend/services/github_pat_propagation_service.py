@@ -363,11 +363,22 @@ async def _propagate_to_agent(
         )
 
 
-async def propagate_github_pat(new_pat: str) -> GithubPatPropagationResult:
+async def propagate_github_pat(new_pat: str, *, token_kind: str = "github") -> GithubPatPropagationResult:
     """Propagate a new global GitHub PAT to all eligible running agents.
 
     Per-agent failures are captured in the result; they do not raise.
+
+    ``token_kind`` (requirements/github.md §11.22) names which platform token
+    ``new_pat`` is. An agent whose repository is on the GitLab platform host
+    authenticates with the GitLab token (``gitlab_pat``) and every other
+    agent with the GitHub PAT, so each rotation reaches only its own agents
+    and the rest are reported ``skipped_other_git_host``. On a GitHub install
+    no agent uses the GitLab token, so a GitHub rotation reaches the same
+    agents it always did.
     """
+    from services import settings_service as _settings
+
+    wants_gitlab = token_kind == "gitlab"
     running_agents = [a for a in list_all_agents_fast() if a.status == "running"]
 
     targets: List[str] = []
@@ -380,6 +391,11 @@ async def propagate_github_pat(new_pat: str) -> GithubPatPropagationResult:
                 AgentPropagationStatus(
                     agent_name=agent.name, status="skipped_per_agent_pat"
                 )
+            )
+            continue
+        if _settings.agent_uses_gitlab_token(agent.name) != wants_gitlab:
+            pre_skipped.append(
+                AgentPropagationStatus(agent_name=agent.name, status="skipped_other_git_host")
             )
             continue
         # trinity-enterprise#1278: a broker container fetches a repo-scoped

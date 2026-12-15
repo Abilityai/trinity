@@ -1138,6 +1138,7 @@ agent_git_config = Table(
     Column("auto_sync_enabled", Integer),
     Column("freeze_schedules_if_sync_failing", Integer),
     Column("pull_sync_enabled", Integer),  # trinity-enterprise#703
+    Column("git_base_url", Text),  # requirements/github.md §11.22
 )
 
 agent_sync_state = Table(

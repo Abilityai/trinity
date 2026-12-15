@@ -30,6 +30,7 @@ from services.agent_auth import derive_agent_token, merge_auth_headers
 from services.settings_service import get_anthropic_api_key, get_github_pat, get_agent_full_capabilities, settings_service
 from utils.helpers import sanitize_agent_name
 from services import tool_access_profiles
+from utils import git_host_settings
 
 logger = logging.getLogger(__name__)
 
@@ -345,6 +346,7 @@ def get_accessible_agents(current_user: User) -> list:
             agent_dict["read_only_enabled"] = False
             agent_dict["tool_access_profile"] = tool_access_profiles.FULL
             agent_dict["github_repo"] = None
+            agent_dict["git_provider"] = None
             agent_dict["memory_limit"] = None
             agent_dict["cpu_limit"] = None
             accessible_agents.append(agent_dict)
@@ -371,6 +373,11 @@ def get_accessible_agents(current_user: User) -> list:
         agent_dict["tool_access_profile"] = tool_access_profiles.resolve(
             metadata.get("guardrails_config"), metadata.get("read_only_enabled", False))["profile"]
         agent_dict["github_repo"] = metadata.get("github_repo")
+        # Which host the repository is on (github | gitlab), for the tile's mark.
+        agent_dict["git_provider"] = (
+            git_host_settings.agent_provider(metadata.get("git_base_url"))
+            if metadata.get("github_repo") else None
+        )
         agent_dict["memory_limit"] = metadata.get("memory_limit")
         agent_dict["cpu_limit"] = metadata.get("cpu_limit")
         agent_dict["mcp_exposed"] = metadata.get("mcp_exposed", False)  # #846

@@ -92,6 +92,16 @@ done
 # case git does NOT mediate: a foreign remote an agent adds by hand, and the
 # agent invoking this script directly with hand-written stdin.
 base="${TRINITY_GIT_BASE_URL:-https://github.com}"
+# The host pinned in THIS container by the backend (requirements/github.md
+# §11.22), root-written, read before the env: Initialize can bind a repo on a
+# host other than the one baked into Config.Env, which cannot change without a
+# recreate. A recreate discards the file and the fresh env takes over.
+if [ -r /etc/trinity/git-base-url ]; then
+    _pinned=$(head -n 1 /etc/trinity/git-base-url 2>/dev/null | tr -d ' \t\r\n')
+    if [ -n "${_pinned}" ]; then
+        base="${_pinned}"
+    fi
+fi
 base="${base%/}"
 want_protocol="${base%%://*}"
 want_host="${base#*://}"

@@ -14,17 +14,16 @@ from enum import Enum
 
 from utils.helpers import parse_iso_timestamp, to_utc_iso
 from utils.addressee import normalize_addressee_email
+from utils import git_host_settings
 from db_models import WebFileUpload  # noqa: F401 — re-exported for router imports
 from db_models import SubscriptionCredential
 from db_models import AgentShare
 
 
-# Fork-to-own destination: "owner/name". Owner per GitHub rules (alphanumeric +
-# inner hyphens); repo name word chars, dots, hyphens. Anchored so the value can
-# be safely embedded in GitHub API paths and git URLs (trinity-enterprise#93).
-_FORK_DESTINATION_RE = re.compile(
-    r"^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?/[A-Za-z0-9._-]+$"
-)
+# Fork-to-own destination: GitHub "owner/name" (trinity-enterprise#93). The
+# pattern lives in utils/git_host_settings.py beside the GitLab one, which the
+# bind form also reads (§11.22).
+_FORK_DESTINATION_RE = git_host_settings.GITHUB_REPO_RE
 
 
 # A GitHub PAT is sent as an `Authorization: Bearer <pat>` header
@@ -137,11 +136,15 @@ class BindAgentRepoRequest(BaseModel):
     @classmethod
     def _validate_destination(cls, v: str) -> str:
         v = v.strip()
-        if ".." in v or not _FORK_DESTINATION_RE.match(v):
-            raise ValueError(
-                "destination_repo must be 'owner/name' (GitHub owner and repo "
-                "name characters only)"
-            )
+        # requirements/github.md §11.22: on a GitLab platform the destination
+        # is a project under (possibly nested) groups, `group/sub/project`.
+        # The message is the one the bind form shows (destination_shape()).
+        if git_host_settings.is_gitlab():
+            ok = git_host_settings.is_valid_repo_path(v)
+        else:
+            ok = git_host_settings.is_github_repo(v)
+        if not ok:
+            raise ValueError(git_host_settings.destination_shape()["message"])
         return v
 
     @field_validator("github_pat")
@@ -170,6 +173,9 @@ class BindAgentRepoResponse(BaseModel):
     recreated: bool
     repo_url: str
     message: str
+    # Which host ``repo_url`` is on (``github`` | ``gitlab``), for the UI's
+    # host mark and "Open on ..." wording.
+    provider: str = "github"
 
 
 class EphemeralConfig(BaseModel):
@@ -1921,7 +1927,8 @@ class AgentPropagationStatus(BaseModel):
     agent_name: str
     # "updated", "skipped_per_agent_pat", "skipped_no_pat", "failed",
     # "skipped_env_unreadable" (trinity-enterprise#1073: .env not readable as text, left untouched),
-    # "skipped_token_broker" (trinity-enterprise#1278: fetches its own token per git operation)
+    # "skipped_token_broker" (trinity-enterprise#1278: fetches its own token per git operation),
+    # "skipped_other_git_host" (requirements/github.md §11.22: the agent's repo is on the other platform token's host)
     status: str
     error: Optional[str] = None
     # #1967: whether the LIVE git remote was re-templated. The `.env` write only

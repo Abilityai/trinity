@@ -162,10 +162,14 @@ export function createSkillSourceTools(client: TrinityClient, requireApiKey: boo
         "created (`action: \"created\"`); one source → the fields you name are updated in place (`updated`, or " +
         "`unchanged` when nothing differs) and fields you omit are kept; two sources for the repository on different " +
         "refs → refused with `ambiguous_source` naming their ids (use update_skill_source). Never creates a duplicate. " +
-        "The url must not carry a token or password — a private repository resolves through the instance's own " +
-        "GitHub PAT. Registering does not sync: call sync_skill_source next. Admin only.",
+        "The url must be a github.com repository (https URL or owner/repo) or a gitlab.com project " +
+        "(https://gitlab.com/group[/subgroup]/project); it must not carry a token or password — a private repository " +
+        "resolves through the instance's own GitHub PAT (github.com) or GitLab token (gitlab.com). Registering does not " +
+        "sync: call sync_skill_source next. Admin only.",
       parameters: z.object({
-        url: z.string().min(1).max(500).describe("Repository URL, e.g. https://github.com/owner/repo"),
+        url: z.string().min(1).max(500).describe(
+          "Repository URL, e.g. https://github.com/owner/repo or https://gitlab.com/group/subgroup/project",
+        ),
         ref: z.string().min(1).max(200).optional().describe("Branch or tag (default on create: main)"),
         ref_type: z.enum(["branch", "tag"]).optional().describe("`tag` pins and refuses a moved tag; `branch` tracks the head"),
         priority: z.number().int().min(1).max(10000).optional().describe("Lower wins a name clash (custom default 100, bundled 1000)"),

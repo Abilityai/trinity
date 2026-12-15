@@ -763,6 +763,17 @@ export const useAgentsStore = defineStore('agents', {
       return response.data
     },
 
+    // The destination shape a bind on this platform accepts (§11.22), for the
+    // bind form's pre-validation; the API enforces the same pattern.
+    async getBindDestinationShape(name) {
+      const authStore = useAuthStore()
+      const response = await axios.get(
+        `/api/agents/${name}/git/bind-to-own-repo/destination-shape`,
+        { headers: authStore.authHeader }
+      )
+      return response.data
+    },
+
     async getBindToOwnRepoStatus(name) {
       const authStore = useAuthStore()
       const response = await axios.get(

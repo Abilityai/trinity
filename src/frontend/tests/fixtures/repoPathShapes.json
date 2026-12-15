@@ -1,0 +1,43 @@
+{
+  "_comment": "Shared by tests/unit/test_bind_destination_shape.py (backend) and src/frontend/tests/unit/bindRepoDestinationShape.mount.spec.js. The backend asserts its utils/git_host_settings.py patterns equal these strings and that Python agrees with every vector; the frontend asserts JavaScript's RegExp agrees with the same vectors. So the shape the API sends is checked by both engines.",
+  "github": {
+    "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?/[A-Za-z0-9._-]+$",
+    "accept": [
+      "owner/name",
+      "my-org/agent.brain",
+      "a/b",
+      "Owner-1/repo_name"
+    ],
+    "reject": [
+      "group/sub/project",
+      "owner_with_underscore/name",
+      "-owner/name",
+      "owner-/name",
+      "name-only",
+      "owner/../name",
+      "owner/name with space",
+      "/lead/slash",
+      ""
+    ]
+  },
+  "gitlab": {
+    "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*){1,19}$",
+    "accept": [
+      "group/project",
+      "group/sub/team/project",
+      "group_1/sub.grp/my-project",
+      "owner/name"
+    ],
+    "reject": [
+      "name-only",
+      "group/../project",
+      "-group/project",
+      "group/.hidden",
+      "group/sub/",
+      "/group/project",
+      "group//project",
+      "a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q/r/s/t/u",
+      ""
+    ]
+  }
+}

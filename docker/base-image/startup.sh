@@ -249,6 +249,16 @@ if [ -n "${GITHUB_REPO}" ]; then
     # TRINITY_GIT_BASE_URL defaults to https://github.com; overridable for
     # self-hosted gitea / GHES / dev harnesses.
     GIT_BASE_URL="${TRINITY_GIT_BASE_URL:-https://github.com}"
+    # requirements/github.md §11.22: a host the backend pinned in this
+    # container (Initialize on a host other than the baked one) wins over the
+    # env — the same order the credential helper reads them in, so origin and
+    # the helper always name one host.
+    if [ -r /etc/trinity/git-base-url ]; then
+        _pinned_base=$(head -n 1 /etc/trinity/git-base-url 2>/dev/null | tr -d ' \t\r\n')
+        if [ -n "${_pinned_base}" ]; then
+            GIT_BASE_URL="${_pinned_base}"
+        fi
+    fi
     GIT_BASE_URL="${GIT_BASE_URL%/}"
     GIT_HOST_PATH="${GIT_BASE_URL#*://}"
     GIT_SCHEME="${GIT_BASE_URL%%://*}"

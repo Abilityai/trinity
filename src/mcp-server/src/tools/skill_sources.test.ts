@@ -144,6 +144,19 @@ describe("ent#692 proxying — the exact route, the exact body, the body back un
     assert.deepEqual(JSON.parse(out), body);
   });
 
+  it("register_skill_source passes a nested gitlab.com project URL through verbatim (the backend validates)", async () => {
+    const { tools, calls } = makeTools({ action: "created", source: {} });
+    const url = "https://gitlab.com/example-group/skills/team-skills";
+    await tools.registerSkillSource.execute({ url, ref: "main" }, session("user"));
+    assert.deepEqual(calls[0].body, { url, ref: "main" });
+  });
+
+  it("register_skill_source advertises gitlab.com sources and the GitLab token", () => {
+    const { tools } = makeTools({});
+    assert.match(tools.registerSkillSource.description, /gitlab\.com/);
+    assert.match(tools.registerSkillSource.description, /GitLab token/);
+  });
+
   it("register_skill_source omits unnamed fields (a re-apply never resets them)", async () => {
     const { tools, calls } = makeTools({ action: "unchanged", source: {} });
     await tools.registerSkillSource.execute({ url: "https://github.com/acme/skills" }, session("system"));
