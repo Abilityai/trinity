@@ -274,10 +274,8 @@ services:
       - SYNC_HEALTH_POLL_INTERVAL_SECONDS=${SYNC_HEALTH_POLL_INTERVAL_SECONDS:-60}  # seconds between fleet sync-health polls
       - TRINITY_DB_PATH=/data/trinity.db
       # #4175: unset resolves to the postgres service below. Set-but-empty selects
-      # SQLite, which the image refuses unless TRINITY_ALLOW_SQLITE=1.
+      # SQLite, which the image refuses.
       - DATABASE_URL=${DATABASE_URL-postgresql://${POSTGRES_USER:-trinity}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-trinity}}
-      # #4175: time-boxed. With DATABASE_URL= (empty), keeps this release on SQLite.
-      - TRINITY_ALLOW_SQLITE=${TRINITY_ALLOW_SQLITE:-}
       - DB_POOL_SIZE=${DB_POOL_SIZE:-10}
       - DB_MAX_OVERFLOW=${DB_MAX_OVERFLOW:-20}
       # #4671 / #4674: the event-loop probe (services/loop_health.py). A loop
@@ -723,8 +721,6 @@ services:
       - DATABASE_PATH=/data/trinity.db
       # #300/#4175: the same database the backend uses.
       - DATABASE_URL=${DATABASE_URL-postgresql://${POSTGRES_USER:-trinity}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-trinity}}
-      # #4175: time-boxed. With DATABASE_URL= (empty), keeps this release on SQLite.
-      - TRINITY_ALLOW_SQLITE=${TRINITY_ALLOW_SQLITE:-}
       # Scheduler uses the same `backend` ACL user (identical access patterns).
       - "REDIS_URL=redis://backend:${REDIS_BACKEND_PASSWORD:?REDIS_BACKEND_PASSWORD must be set in .env}@redis:6379"
       - HEALTH_PORT=8001

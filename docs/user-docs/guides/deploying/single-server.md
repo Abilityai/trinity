@@ -191,7 +191,7 @@ Both server files run the bundled PostgreSQL service. `start.sh --hosted` genera
 |---|---|
 | No `DATABASE_URL` line | The bundled PostgreSQL |
 | `DATABASE_URL=postgresql://…` | That server — bundled or one you operate |
-| `DATABASE_URL=` (present, empty) | SQLite, refused unless `TRINITY_ALLOW_SQLITE=1` is also set (this release only) |
+| `DATABASE_URL=` (present, empty) | SQLite, refused |
 
 An existing install with data in `trinity.db` refuses to boot rather than come up on an empty database. Move it with the copy command in `docs/migrations/SQLITE_TO_POSTGRES.md`. A PostgreSQL container you started by hand must adopt the bundled service: the same guide covers it, and no data is copied.
 
@@ -587,11 +587,10 @@ Every key in `.env.example`, with the compose files that forward it. **A key a c
 
 | Key | Forwarded by | What it does |
 |---|---|---|
-| `DATABASE_URL` (commented) | dev · prod · hosted | Unset = the bundled PostgreSQL. `postgresql://…` = that server. Empty = SQLite, refused unless `TRINITY_ALLOW_SQLITE=1` (see [Database backend](#database-backend)). Keep the line commented: `start.sh` reads an uncommented one, even empty, as a choice already made. |
+| `DATABASE_URL` (commented) | dev · prod · hosted | Unset = the bundled PostgreSQL. `postgresql://…` = that server. Empty = SQLite, refused (see [Database backend](#database-backend)). Keep the line commented: `start.sh` reads an uncommented one, even empty, as a choice already made. |
 | `DB_POOL_SIZE` / `DB_MAX_OVERFLOW` (commented) | dev · prod · hosted | PostgreSQL connection pool (defaults 10 / 20). |
 | `POSTGRES_PASSWORD` | dev · prod · hosted | Required; the files do not render without it. `start.sh` generates it. `POSTGRES_DB` and `POSTGRES_USER` are dev only; prod and hosted fix both at `trinity`. |
 | `TRINITY_POSTGRES_VOLUME` (commented) | prod · hosted | Reuses an existing data volume with no copy. |
-| `TRINITY_ALLOW_SQLITE` (commented) | dev · prod · hosted | With `DATABASE_URL=` (empty), keeps this release on SQLite. Removed in a later release. |
 
 ### Logs, backups, retention
 
