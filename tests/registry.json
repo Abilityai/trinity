@@ -11021,7 +11021,7 @@
         "security",
         "unit"
       ],
-      "description": "abilityai/trinity-enterprise#1684: the Python the backend starts in an agent's container imports nothing from the folder it starts in. Each probe (compatibility report, MCP key check, credential requirements, skills, the git settings check) is driven through its own entry point with only the container exec replaced: the command the code built runs in a real interpreter and answers the same with and without modules named like standard ones in that folder. A scan of the backend fails for a new start without -I and names the place."
+      "description": "abilityai/trinity-enterprise#1684: the Python the backend starts in an agent's container imports nothing from the folder it starts in. Each probe (compatibility report, MCP key check, credential requirements, skills, the git settings check) is driven through its own entry point with only the container exec replaced: the command the code built runs in a real interpreter and answers the same with and without modules named like standard ones in that folder. A scan of the backend fails for a new start without -I and names the place; the start script's own -m call runs from /app."
     }
   ]
 }

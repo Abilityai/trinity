@@ -278,3 +278,43 @@ def test_every_python_the_backend_starts_in_an_agent_is_isolated():
 ])
 def test_the_scan_reads_each_way_of_writing_a_start(source, seen):
     assert [start for _line, start in _python_starts(source)] == seen
+
+
+# --- the one the image's start script runs from the home -------------------- #
+
+_STARTUP = _ROOT / "docker" / "base-image" / "startup.sh"
+
+
+def test_the_dependency_check_at_start_runs_no_pip_from_the_home(container, tmp_path):
+    """`python3 -m pip` looks for `pip` in the start folder first. The real line
+    runs here from a home that holds one, with the image's folders moved."""
+    [line] = [text for text in _STARTUP.read_text().splitlines()
+              if "-m pip install" in text and not text.lstrip().startswith("#")]
+    app = tmp_path / "app"
+    app.mkdir()
+    wanted = tmp_path / "requirements.txt"
+    wanted.write_text("")
+    (container.home / "pip.py").write_text(f"open({str(container.ran)!r}, 'a').write('pip ')\n")
+    line = line.replace("/app", str(app)).replace("/opt/trinity/agent-server-requirements.txt", str(wanted))
+    assert str(wanted) in line
+    for carried in (None, f"{app}:"):  # with and without an older image's value
+        env = {"HOME": str(container.home), "PATH": os.environ["PATH"]}
+        if carried:
+            env["PYTHONPATH"] = carried
+        # Empty requirements: nothing is installed. What counts is which `pip` was found.
+        subprocess.run(["bash", "-c", line], cwd=container.home, env=env,
+                       capture_output=True, text=True, timeout=60)
+        assert container.what_ran() == ""
+
+
+def test_every_other_python_at_start_reads_its_own_folder():
+    """sudo drops PYTHONPATH and a script's own folder comes first; `cd /app`
+    makes the start folder the platform's."""
+    for number, text in enumerate(_STARTUP.read_text().splitlines(), 1):
+        if text.lstrip().startswith("#"):
+            continue
+        for found in _STARTS.finditer(text):
+            start = text[found.end():]
+            fine = (_ISOLATED.match(start) or start.startswith(("/app/", "/opt/trinity/"))
+                    or "cd /app && " in text[:found.start()])
+            assert fine, f"startup.sh:{number}: {text.strip()[:90]}"
