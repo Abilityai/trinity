@@ -8,6 +8,7 @@ Related: SEC-179 (pentest finding 3.2.2)
 """
 
 import ipaddress
+import os
 import re
 import socket
 from dataclasses import dataclass
@@ -16,6 +17,23 @@ from urllib.parse import urlparse
 
 # Allowed hostnames for skills library URLs
 ALLOWED_SKILLS_LIBRARY_HOSTS = {"github.com", "www.github.com"}
+
+# The one GitLab host a skills library source may name. Exactly this host: no
+# subdomains, no `www.`, no port, no self-managed instance. A self-managed
+# GitLab usually resolves to a private address, which the SSRF check below
+# refuses, so admitting one would mean an explicit exemption — a separate
+# decision, not a side effect of this allowlist.
+GITLAB_SKILLS_LIBRARY_HOST = "gitlab.com"
+
+# Optional narrowing for GitLab sources: a comma-separated list of group path
+# prefixes (`example-group`, `example-group/skills`). Unset or blank admits any
+# gitlab.com project. Read from the backend environment at call time, so an
+# operator sets it at deploy time and an API caller can never widen it.
+SKILLS_GITLAB_GROUPS_ENV = "TRINITY_SKILLS_GITLAB_GROUPS"
+
+# Path segments that are GitLab UI routes or traversal, never part of a
+# project path: `/-/tree/main`, `/./`, `/../`.
+_GITLAB_RESERVED_SEGMENTS = frozenset({"-", ".", ".."})
 
 # Scheme assumed when the caller's URL has none (`owner/repo`,
 # `tok@github.com/o/r`). Only ever used to make `urlparse` see an authority —
@@ -280,14 +298,108 @@ def scrub_url_credentials_in_text(text: str) -> str:
         return ""
 
 
+def skills_library_host_kind(url: str) -> Optional[str]:
+    """Which allowed host an ABSOLUTE skills-library URL names, or None.
+
+    `"github"` for github.com / www.github.com, `"gitlab"` for gitlab.com.
+    https only, host matched exactly on the PARSED hostname (never a substring
+    or prefix test — `https://evil.example/?x=gitlab.com` and
+    `https://gitlab.com.evil.example/` are both None). A GitLab URL carrying a
+    port is None: gitlab.com is reached on 443 only.
+
+    The single answer to "which host is this" for both the credential routing
+    in `skill_service` and anything else that needs it, so the allowlist and
+    the token choice cannot drift apart. Never raises.
+    """
+    try:
+        parsed = urlparse(url or "")
+        hostname = (parsed.hostname or "").lower()
+        port = parsed.port
+    except ValueError:
+        return None
+    if parsed.scheme != "https" or not hostname:
+        return None
+    if hostname in ALLOWED_SKILLS_LIBRARY_HOSTS:
+        return "github"
+    if hostname == GITLAB_SKILLS_LIBRARY_HOST and port is None:
+        return "gitlab"
+    return None
+
+
+def skills_gitlab_allowed_groups() -> List[str]:
+    """The configured GitLab group prefixes, normalised; empty = any project.
+
+    Each entry is lower-cased (GitLab paths are case-insensitive) and stripped
+    of surrounding slashes and whitespace; blank entries are dropped.
+    """
+    raw = os.environ.get(SKILLS_GITLAB_GROUPS_ENV, "") or ""
+    groups = []
+    for part in raw.split(","):
+        prefix = part.strip().strip("/").lower()
+        if prefix:
+            groups.append(prefix)
+    return groups
+
+
+def _validate_gitlab_skills_url(parsed) -> None:
+    """The GitLab-only rules on top of the shared host + https checks.
+
+    Raises ValueError with a message that names the fix. Kept separate from
+    the GitHub branch so GitHub behaviour is byte-for-byte unchanged.
+    """
+    netloc = parsed.netloc or ""
+    if "@" in netloc:
+        raise ValueError(
+            "Skills library URL must not carry credentials. Remove the "
+            "user:token@ part — a private GitLab repository is cloned with the "
+            "platform GitLab token (Settings → GitLab token)."
+        )
+    if parsed.port is not None:
+        raise ValueError(
+            "GitLab skills library URLs must not name a port. "
+            "Example: https://gitlab.com/example-group/skills"
+        )
+    if parsed.query or parsed.fragment:
+        raise ValueError(
+            "GitLab skills library URL must be a plain project URL, without "
+            "?query or #fragment. Example: https://gitlab.com/example-group/skills"
+        )
+    path = (parsed.path or "").strip("/")
+    if path.lower().endswith(".git"):
+        path = path[: -len(".git")]
+    segments = path.split("/") if path else []
+    if len(segments) < 2 or any(
+        not seg or seg in _GITLAB_RESERVED_SEGMENTS for seg in segments
+    ):
+        raise ValueError(
+            "GitLab skills library URL must name a project: "
+            "https://gitlab.com/<group>[/<subgroup>...]/<project>. "
+            "Example: https://gitlab.com/example-group/skills"
+        )
+    groups = skills_gitlab_allowed_groups()
+    if groups:
+        project = "/".join(segments).lower()
+        if not any(project.startswith(prefix + "/") for prefix in groups):
+            raise ValueError(
+                f"GitLab project '{'/'.join(segments)}' is outside the groups this "
+                f"platform allows for skills sources ({SKILLS_GITLAB_GROUPS_ENV}: "
+                f"{', '.join(groups)})."
+            )
+
+
 def validate_skills_library_url(url: str) -> str:
     """
-    Validate that a skills library URL points to github.com.
+    Validate that a skills library URL points to github.com or gitlab.com.
 
     Prevents SSRF by ensuring the URL:
     1. Uses https:// scheme
-    2. Hostname is exactly github.com (no subdomains, no lookalikes)
+    2. Hostname is exactly github.com or gitlab.com (no subdomains, no lookalikes)
     3. Does not resolve to internal/private IP ranges
+
+    GitLab URLs additionally must name a project path (nested groups allowed),
+    carry no credentials, port, query or fragment, and — when
+    `TRINITY_SKILLS_GITLAB_GROUPS` is set — sit under one of its group prefixes.
+    A scheme-less `gitlab.com/group/project` is read as https.
 
     Args:
         url: The URL to validate
@@ -310,7 +422,9 @@ def validate_skills_library_url(url: str) -> str:
     # Handle shorthand format: "owner/repo" or "github.com/owner/repo"
     if not url.startswith("https://") and not url.startswith("http://"):
         # Could be "github.com/owner/repo" or "owner/repo"
-        if url.startswith("github.com/"):
+        if url.startswith("github.com/") or url.lower().startswith(
+            GITLAB_SKILLS_LIBRARY_HOST + "/"
+        ):
             url = f"https://{url}"
         elif "/" in url and not url.startswith(".") and not url.startswith("localhost"):
             # An unbalanced bracket (`x[/y`) is not a repository; refuse it here
@@ -339,11 +453,13 @@ def validate_skills_library_url(url: str) -> str:
     if not hostname:
         raise ValueError("Skills library URL must have a valid hostname")
 
-    # Strict hostname check — must be exactly github.com
-    if hostname.lower() not in ALLOWED_SKILLS_LIBRARY_HOSTS:
+    # Strict hostname check — must be exactly github.com or gitlab.com
+    if hostname.lower() == GITLAB_SKILLS_LIBRARY_HOST:
+        _validate_gitlab_skills_url(parsed)
+    elif hostname.lower() not in ALLOWED_SKILLS_LIBRARY_HOSTS:
         raise ValueError(
-            f"Skills library URL must point to github.com (got: {hostname}). "
-            "Only GitHub repositories are supported."
+            f"Skills library URL must point to github.com or gitlab.com (got: {hostname}). "
+            "Only GitHub and GitLab.com repositories are supported."
         )
 
     # Defense-in-depth: resolve hostname and reject private/internal IPs

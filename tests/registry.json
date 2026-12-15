@@ -1,6 +1,16 @@
 {
   "test_files": [
     {
+      "file": "unit/test_skills_gitlab_sources.py",
+      "feature": "skills library: gitlab.com sources",
+      "added": "2026-12-05",
+      "categories": [
+        "skills",
+        "security"
+      ],
+      "description": "Skills-library sources on gitlab.com. validate_skills_library_url admits exactly https://gitlab.com/<group>[/<subgroup>...]/<project>(.git) (scheme-less gitlab.com/... reads as https) and refuses lookalikes, subdomains, www., http, ports, embedded credentials (without echoing them), UI routes (/-/), traversal, empty segments, query/fragment and private resolution; TRINITY_SKILLS_GITLAB_GROUPS narrows by whole-segment, case-insensitive group prefix and never narrows GitHub. skills_library_host_kind classifies github/gitlab/None. SkillService._auth_pat_for sends the GitHub PAT only to github.com and the GitLab token only to gitlab.com, nothing to other hosts; _git_username_for gives oauth2 for GitLab; _clone_target strips stored userinfo when sending the GitLab token. git_auth_env keeps its default username and carries oauth2 for GitLab. SkillSourceClone.sync keeps the token out of argv and the URL, carries it only as http.extraHeader in the child env, masks it in returned errors, and clears auth after. gitlab_token_error refuses blank/short/long/whitespace/non-ASCII without echo. gitlab_pat is a SECRET_SETTING_KEYS member: the sink refuses a cleartext write, set_secret_setting stores an envelope under gitlab_pat_encrypted, a legacy row migrates on read, GITLAB_PAT is the env fallback, clear removes it, and rotate-credential-key.py covers gitlab_pat_encrypted."
+    },
+    {
       "file": "unit/test_ent1384_opencode_turn_scope.py",
       "feature": "abilityai/trinity-enterprise#1384",
       "added": "2026-11-26",

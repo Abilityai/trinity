@@ -313,6 +313,8 @@ services:
       - OPERATOR_PLATFORM_ALERT_LIFETIME_DAYS=${OPERATOR_PLATFORM_ALERT_LIFETIME_DAYS:-14}   # #3246: platform alert expires N days after its last reading
       - OPERATOR_PLATFORM_ALERT_SNOOZE_DAYS=${OPERATOR_PLATFORM_ALERT_SNOOZE_DAYS:-7}        # #3246: a person's ending holds N days unless priority rises
       - GITHUB_PAT=${GITHUB_PAT}
+      - GITLAB_PAT=${GITLAB_PAT:-}                                          # skills library: private gitlab.com sources (Settings value wins)
+      - TRINITY_SKILLS_GITLAB_GROUPS=${TRINITY_SKILLS_GITLAB_GROUPS:-}      # optional: comma-separated gitlab.com group prefixes skills sources must sit under
       # Log Retention & Archival Configuration (#1039)
       # These were MISSING from prod — prod launches standalone (no base-compose
       # merge), so an operator-set LOG_RETENTION_DAYS never reached the

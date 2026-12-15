@@ -41,6 +41,7 @@ def world(monkeypatch):
         get_resend_api_key=lambda: cfg["resend_key"],
         get_email_provider=lambda: cfg["provider"],
         get_email_from_address=lambda: "noreply@example.com",
+        get_gitlab_pat=lambda: "",
     ))
     monkeypatch.setattr(es.email_service, "_runtime_config",
                         lambda: (cfg["provider"], cfg["resend_key"], "noreply@example.com"))
