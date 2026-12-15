@@ -217,7 +217,9 @@ class SharedFolderOperations:
         """
         Get the Docker volume name for an agent's shared folder.
 
-        Format: agent-{name}-shared
+        Format: agent-{name}-shared. Named after the CURRENT name, which is not
+        where a renamed agent's files are: use `agent_service.folder_volumes`
+        (#1669).
         """
         return f"agent-{agent_name}-shared"
 

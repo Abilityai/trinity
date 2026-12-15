@@ -222,11 +222,10 @@ class AgentOperations(
 
         - ``agent_name``: NULL ``volume_base_name`` means "same as agent_name"
           (every agent that was never renamed, so no backfill is needed), AND
-          a renamed agent still creates *new* volumes under its CURRENT name —
-          `get_public_volume_name` / `get_shared_volume_name` are called with
-          the live name, so enabling file-sharing after a rename produces
-          `agent-{new}-public`. A renamed agent therefore legitimately owns
-          volumes under two bases, and the public volume is unmounted whenever
+          an agent renamed before #1669 was given *new* public and shared
+          volumes under its CURRENT name (`agent-{new}-public`), and keeps
+          using them. A renamed agent may therefore legitimately own volumes
+          under two bases, and the public volume is unmounted whenever
           file-sharing is off — matching only the pin would mark that live
           agent's shared files an orphan and delete them.
         - ``volume_base_name``: the pre-rename base its workspace kept.
@@ -383,6 +382,16 @@ class AgentOperations(
             if row is None:
                 return None
             return row.volume_base_name or row.agent_name
+
+    def get_volume_base_pin(self, agent_name: str) -> Optional[str]:
+        """The stored pin alone: None for an agent that was never renamed. Set,
+        and equal to the name, for one renamed and renamed back (#1669), which
+        ``get_volume_base_name`` cannot tell apart."""
+        with get_engine().connect() as conn:
+            return conn.execute(
+                select(agent_ownership.c.volume_base_name)
+                .where(agent_ownership.c.agent_name == agent_name)
+            ).scalar() or None
 
     def set_volume_base_name(self, agent_name: str, volume_base: str) -> bool:
         """Pin ``agent_name``'s volume identity, but only if not already pinned
