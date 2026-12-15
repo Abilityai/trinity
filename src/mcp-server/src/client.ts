@@ -2435,6 +2435,13 @@ export class TrinityClient {
   // ============================================================================
 
   /**
+   * The runtimes a new agent can be created on (trinity-enterprise#1383)
+   */
+  async listRuntimes(): Promise<unknown> {
+    return this.request<unknown>("GET", "/api/agents/runtimes");
+  }
+
+  /**
    * List available agent templates
    */
   async listTemplates(): Promise<Template[]> {

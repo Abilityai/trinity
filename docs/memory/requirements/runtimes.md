@@ -22,6 +22,16 @@
 - **Description**: Runtime selection via `template.yaml` `runtime:` field
 - **Schema**: `runtime: {type: claude-code|gemini-cli|codex|opencode, model: string}` — an `opencode` model is `provider/model`, shape-checked at create and at dispatch (400 with a named reason)
 
+### 14.3a Choosing a Runtime for a New Agent (abilityai/trinity-enterprise#1383)
+- **Status**: 🚧 Backend and MCP implemented; the Settings panel and the create-dialog picker follow in a second change
+- **Description**: A runtime can be chosen without a template that declares one, and an admin can set the runtime new agents get by default.
+- **Precedence**: the template's own `runtime:` block → the runtime the create request names (`runtime`, `runtime_model` on `POST /api/agents`, MCP `create_agent`, a system manifest member) → the instance default (`default_agent_runtime`, admin-set) → `claude-code`. A request that names none carries none, so the server can tell "nobody chose" from "chose Claude Code".
+- **Instance default**: `GET`/`PUT /api/settings/agent-defaults/runtime` (admin, audited). Out of the box it is `claude-code`, so an existing instance does not change behaviour. A stored value the build does not know reads as `claude-code`. A template that declares no runtime gets the instance default.
+- **What each runtime needs**: `GET /api/agents/runtimes` (any signed-in caller; MCP `list_runtimes`) lists every runtime with what it needs, whether this instance has it, the reason and where to fix it when it does not, and which one is the default. It returns no key.
+- **Refusal instead of a silent fallback**: an OpenCode agent chosen by the request or by the instance default is refused at create with `400` `{code: "runtime_not_configured", runtime, message, fix}` when the platform holds no key for the provider of the model it would run (`openrouter/…` → the OpenRouter key; `anthropic/…` → the Anthropic API key). The model is the one requested, else `platform_default_model_opencode`, else the image default. Nothing is created, and the agent is never created on another runtime. Not refused: `ollama/…` (there is always an address to try), any other provider (its key lives in the agent's own credentials), and a template that declares OpenCode itself (it brings its own credentials). The other runtimes are created as before and name what is missing on their first turn.
+- **OpenCode provider settings**: `GET /api/settings/opencode-provider` adds `default_model`, `effective_model`, `ready`, `reason`, `fix`; `PUT /api/settings/opencode-provider/default-model` sets or clears the model (shape-checked as `provider/model`); `POST /api/settings/api-keys/openrouter/test` checks a pasted key, or the stored one when none is pasted, against the provider's key endpoint. All admin-only. A key is never returned.
+- **Tests**: `tests/unit/test_ent1383_choose_runtime.py`
+
 ### 14.4 OpenCode Runtime (#2981)
 - **Status**: ✅ Implemented (base image with the pinned CLI not yet published)
 - **Description**: `opencode run --format json --auto`, CLI pinned to v1.18.32; one runtime reaches OpenRouter, a local Ollama, or any OpenAI-compatible endpoint by the `provider/` prefix of the model id. Detail: [RT-OPENCODE](#rt-opencode--opencode-as-a-fourth-runtime-abilityaililu257-steps-01) below, flow [opencode-runtime.md](../feature-flows/opencode-runtime.md)
