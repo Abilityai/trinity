@@ -5980,6 +5980,24 @@ def _migrate_agent_ownership_default_model(cursor, conn):
     conn.commit()
 
 
+def _migrate_agent_ownership_runtime(cursor, conn):
+    """#5118 — the runtime an agent runs on, where a lost container cannot take it.
+
+    Adds ``runtime`` and ``runtime_model`` to ``agent_ownership``, nullable with
+    no default: NULL runtime means "not on record". No backfill here: only the
+    agent's container knows the value, so ``services/agent_runtime_record.py``
+    fills it at boot. Mirrored by Alembic revision 0128_agent_ownership_runtime.
+    """
+    for column in ("runtime", "runtime_model"):
+        _safe_add_column(
+            cursor,
+            "agent_ownership",
+            column,
+            f"ALTER TABLE agent_ownership ADD COLUMN {column} TEXT",
+        )
+    conn.commit()
+
+
 def _migrate_agent_memory_facts(cursor, conn):
     """trinity-enterprise#1022 (MEM-002) — retrieval memory facts.
 
@@ -6613,4 +6631,5 @@ MIGRATIONS = [
     ("guardrail_events_table", _migrate_guardrail_events_table),
     ("schedule_email_results", _migrate_schedule_email_results),
     ("operator_queue_raise_history", _migrate_operator_queue_raise_history),
+    ("agent_ownership_runtime", _migrate_agent_ownership_runtime),
 ]

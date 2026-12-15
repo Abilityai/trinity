@@ -10989,6 +10989,19 @@
         "unit"
       ],
       "description": "abilityai/trinity-enterprise#1412: the real TrinityClient over a stubbed fetch. chat() with recovery claim ends its wait with ChatWaitEnded on its own abort and on the backend's 504 and makes no operator execution lookup; the keyless chat sends the idempotency key in the body, ends its wait the same way, turns a 409 with a run id into a receipt and a 409 without one into a call-again message; the two receipt reads are bounded and answer undefined on any failure; the two result reads map a result, a coded 404 (run_not_found), a plain-string 404 or 403 (no result read served) and a skill-gate answer."
+    },
+    {
+      "file": "unit/test_5118_recovered_runtime.py",
+      "feature": "#5118",
+      "added": "2026-12-15",
+      "categories": [
+        "backend",
+        "unit",
+        "agents",
+        "lifecycle",
+        "database"
+      ],
+      "description": "#5118: a recovered agent comes back on the runtime it had. On a real database, through the real registration, delete, rebuild and start code: a runtime and model named on the create request survive delete and recover with no template, with a template that names none and with one edited since; with nothing on record the template says; with nothing to go on the container is marked and the start route's answer says the runtime was assumed; delete records the runtime before the container is removed; the boot fill writes only blank rows and never an assumed runtime; both migration tracks."
     }
   ]
 }

@@ -50,6 +50,7 @@ from services.template_plugins import normalize_declared_plugins
 from services.template_skills import normalize_declared_library_skills
 from services import metric_registry
 from services import agent_model_seed
+from services import agent_runtime_record
 from services import git_service
 from services import github_token_provider
 from services.settings_service import apply_opencode_provider_env, get_anthropic_api_key, resolve_github_pat, resolve_github_pat_candidates, get_agent_full_capabilities, get_agent_quota_for_role, get_agent_default_resources, get_agent_default_require_email, get_ephemeral_agent_quota, get_ephemeral_ttl_ceiling_seconds
@@ -3305,6 +3306,14 @@ def _register_agent(
             agent_model_seed.seed_default_model(config.name, _own_model, config.runtime, db_ops=db)
     except Exception as e:
         logger.warning(f"Could not seed the model of {config.name}: {type(e).__name__}")
+
+    # #5118: the runtime its container was just given, so a rebuild after the
+    # container is lost does not have to guess. The boot fill retries a miss.
+    try:
+        agent_runtime_record.record_created(
+            config.name, config.runtime, config.runtime_model, db_ops=db)
+    except Exception as e:
+        logger.warning(f"Could not record the runtime of {config.name}: {type(e).__name__}")
 
     # trinity-enterprise#69 Part 2: auto-grant the parent→child
     # permission edge so the spawning agent can immediately

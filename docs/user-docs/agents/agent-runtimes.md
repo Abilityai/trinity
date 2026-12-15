@@ -163,7 +163,7 @@ There is no API or MCP endpoint to switch an agent's runtime after creation. See
 - **Codex vision/image input and SSE streaming are out of scope** for the current release (planned).
 - **OpenCode needs the rebuilt base image.** The pinned OpenCode CLI ships in the agent base image; rebuild it and recreate the agent. Its settings (OpenRouter key, Ollama base URL, default model) are API-only for now, and the web UI has no OpenCode-specific surface: the runtime badge shows the plain text `opencode`.
 - **No guardrail hooks on OpenCode.** Its safety rests on the platform controls and on the read-only and disallowed-tools denials in the table above.
-- **Known issues in this release.** An agent recovered after deletion comes back on Claude Code when its runtime was set at creation and not by a template. OpenCode turns do not read the prompt cache, so every turn pays the cache-write price. A Gemini CLI turn fails with "not available in this container" when `gemini --version` takes more than 5 seconds to answer.
+- **Known issues in this release.** OpenCode turns do not read the prompt cache, so every turn pays the cache-write price. A Gemini CLI turn fails with "not available in this container" when `gemini --version` takes more than 5 seconds to answer.
 
 ## See Also
 
