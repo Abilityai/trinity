@@ -379,3 +379,42 @@ def test_rebake_prune_failure_does_not_fail_the_start(keys_db, monkeypatch):
                         MagicMock(side_effect=RuntimeError("db blip")))
     done, calls = _rebake(monkeypatch)
     assert done is True and len(calls) == 1
+
+
+# --------------------------------------------------------------------------- #
+# 7. Status panel — reports the system agent's real key state
+# --------------------------------------------------------------------------- #
+def _status(monkeypatch, env):
+    import services.agent_mcp_key_service as svc
+    container = None if env is None else _container(env, status="running")
+    monkeypatch.setattr(svc, "get_agent_container", MagicMock(return_value=container))
+    return svc.get_agent_mcp_key_status(SYS)
+
+
+def test_status_good_system_key_is_managed(keys_db, monkeypatch):
+    _mk_key("k1", "trinity_mcp_live_system_key")
+    st = _status(monkeypatch, {"TRINITY_MCP_API_KEY": "trinity_mcp_live_system_key",
+                               "TRINITY_MCP_URL": MCP_URL})
+    assert (st.health, st.exists, st.rotatable) == ("exempt", True, False)
+
+
+def test_status_empty_system_key_is_env_absent(keys_db, monkeypatch):
+    _mk_key("k1", "trinity_mcp_live_system_key")
+    st = _status(monkeypatch, {"TRINITY_MCP_API_KEY": "", "TRINITY_MCP_URL": MCP_URL})
+    assert st.health == "env_absent"
+    assert "/api/system-agent/restart" in st.health_detail
+    assert st.rotatable is False
+
+
+def test_status_unrecognised_system_key_is_env_mismatch(keys_db, monkeypatch):
+    _mk_key("k1", "trinity_mcp_live_system_key")
+    st = _status(monkeypatch, {"TRINITY_MCP_API_KEY": "trinity_mcp_someone_else",
+                               "TRINITY_MCP_URL": MCP_URL})
+    assert st.health == "env_mismatch"
+    assert "/api/system-agent/restart" in st.health_detail
+
+
+def test_status_no_system_row_is_missing(keys_db, monkeypatch):
+    st = _status(monkeypatch, None)
+    assert (st.health, st.exists) == ("missing", False)
+    assert "/api/system-agent/restart" in st.health_detail

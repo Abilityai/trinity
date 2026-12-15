@@ -268,7 +268,12 @@ raw exception.
 | `never_used` | `last_used_at IS NULL` | Neutral, escalates on a non-`ok` probe verdict |
 | `stale` | `last_used_at` older than the agent's most recent execution by > 7d | Warning |
 | `active` | recently used | Info |
-| `exempt` | `trinity-system` | Info |
+| `exempt` | `trinity-system` with an active `scope='system'` row and a matching env key | Info |
+
+`trinity-system` (#4239) gets the same `env_absent` / `env_mismatch` verdict,
+checked against its own `scope='system'` row, and `missing` when it has no active
+system row. Its details name the remedy, `POST /api/system-agent/restart` (the
+re-bake), and `rotatable` stays `false` (regenerate refuses it).
 
 The two `env_*` states **outrank** every usage-derived state. A key row that
 exists and was used last week says nothing about what the container is running

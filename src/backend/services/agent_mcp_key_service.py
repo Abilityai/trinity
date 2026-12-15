@@ -430,19 +430,10 @@ def get_agent_mcp_key_status(agent_name: str) -> AgentMcpKeyStatus:
     """Owner-facing read surface. Never returns the secret."""
     if _is_system_agent(agent_name):
         # `get_agent_mcp_api_key` filters scope=='agent' and the orchestrator's
-        # key is scope='system', so every other branch below would report a
-        # permanent false `missing` — the fastest way to train operators to
-        # ignore the signal.
-        return AgentMcpKeyStatus(
-            agent_name=agent_name,
-            exists=True,
-            health="exempt",
-            health_detail=(
-                "The platform orchestrator authenticates with a system-scoped "
-                "key, which is managed by the system-agent bootstrap."
-            ),
-            rotatable=False,
-        )
+        # key is scope='system', so the branches below would report a permanent
+        # false `missing`. #4239: it still gets the container env verdict, with
+        # its own remedy (the restart re-bakes; rotation refuses it).
+        return _system_agent_key_status(agent_name)
 
     key = db.get_agent_mcp_api_key(agent_name)
     if not key:
@@ -506,6 +497,50 @@ _ENV_HEALTH_DETAIL = {
         "then restart the agent (or regenerate) to repair it."
     ),
 }
+
+
+_SYSTEM_REMEDY = (
+    " Restart the system agent (POST /api/system-agent/restart) to issue and "
+    "bake a new system-scoped key."
+)
+_SYSTEM_HEALTH_DETAIL = {
+    "env_absent": (
+        "The system agent's container carries no usable Trinity MCP credential, "
+        "so its pull worker and heartbeat cannot authenticate." + _SYSTEM_REMEDY
+    ),
+    "env_mismatch": (
+        "The system agent's container runs with a key that is not an active "
+        "system-scoped key for it." + _SYSTEM_REMEDY
+    ),
+    "missing": "The system agent has no active system-scoped key." + _SYSTEM_REMEDY,
+}
+
+
+def _system_agent_key_status(agent_name: str) -> AgentMcpKeyStatus:
+    """#4239: the system agent's key state. Not rotatable here; the restart
+    re-bakes it (`rebake_system_agent_key`)."""
+    try:
+        has_row = bool(db.list_active_agent_key_ids(agent_name, scope="system"))
+    except Exception as e:  # noqa: BLE001 — health must never 500
+        logger.debug("system key lookup failed for %s: %s", agent_name, e)
+        has_row = True  # unobserved — never claim `missing` on a blind read
+    health = _container_env_health(agent_name) or (None if has_row else "missing")
+    if health:
+        detail = _SYSTEM_HEALTH_DETAIL[health]
+    else:
+        health = "exempt"
+        detail = (
+            "The platform orchestrator authenticates with a system-scoped "
+            "key, which is managed by the system-agent bootstrap."
+        )
+    return AgentMcpKeyStatus(
+        agent_name=agent_name,
+        exists=has_row,
+        scope="system",
+        health=health,
+        health_detail=detail,
+        rotatable=False,
+    )
 
 
 def _container_env_health(agent_name: str) -> Optional[str]:

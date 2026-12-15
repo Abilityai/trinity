@@ -821,13 +821,15 @@ def test_19f_stale_survives_a_naive_legacy_timestamp(keys_db):
     assert svc.get_agent_mcp_key_status("scout").health == "stale"
 
 
-def test_19c_system_agent_is_not_a_false_missing(keys_db):
+def test_19c_system_agent_is_not_a_false_missing(keys_db, monkeypatch):
     """`get_agent_mcp_api_key` filters scope=='agent'; the orchestrator's key is
     scope='system'. A permanent false warning on the platform orchestrator is the
-    fastest way to train operators to ignore the signal."""
+    fastest way to train operators to ignore the signal. (#4239: the container
+    env verdict now applies too; no container here, so the row decides.)"""
     from db.agents import SYSTEM_AGENT_NAME
     from services import agent_mcp_key_service as svc
 
+    monkeypatch.setattr(svc, "get_agent_container", lambda name: None)
     _mk_agent(SYSTEM_AGENT_NAME, is_system=1)
     _mk_key("k-sys", SYSTEM_AGENT_NAME, scope="system")
 
