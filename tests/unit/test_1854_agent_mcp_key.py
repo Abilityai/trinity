@@ -325,19 +325,15 @@ def test_17_drift_predicate(keys_db):
     ) is False, "hash matches no active scope='agent' row"
 
 
-def test_17b_drift_predicate_exempts_system_and_ephemeral(keys_db):
+def test_17b_drift_predicate_exempts_ephemeral(keys_db):
+    """The system agent is no longer exempt (#4239): it is checked against its
+    own scope='system' row — see test_4239_system_agent_mcp_key.py."""
     from database import db
-    from db.agents import SYSTEM_AGENT_NAME
     from services.agent_service.helpers import check_agent_mcp_key_matches
 
-    _mk_agent(SYSTEM_AGENT_NAME, is_system=1)
     _mk_agent("ghost", is_ephemeral=1)
 
     empty = _container({})
-    assert check_agent_mcp_key_matches(empty, SYSTEM_AGENT_NAME) is True, (
-        "the system key is scope='system' — minting an agent-scoped replacement "
-        "is an irreversible privilege downgrade"
-    )
     assert check_agent_mcp_key_matches(empty, "ghost") is True, (
         "ghosts are volume-less; a recreate destroys the workspace mid-budget"
     )

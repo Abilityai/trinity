@@ -119,11 +119,22 @@ On drift, `start_agent_internal` calls `heal_agent_mcp_key_env` (mint + reconcil
   (metadata only, actor `system`) — an INFO log is not an audit trail for a
   feature whose whole premise is that the platform could not say what its
   agents authenticate with.
-- **Exemptions**: `trinity-system` (its key is `scope='system'`, so the predicate
-  could never be satisfied and the recreate would mint an agent-scoped
-  replacement — an irreversible privilege downgrade of the orchestrator, #1816)
-  and ephemeral ghosts (volume-less by design, so a recreate destroys the
-  workspace mid-budget, including `~/.trinity/pending-results/`).
+- **System agent (#4239)**: `trinity-system` is checked against its own
+  active `scope='system'` row bound to its name; an empty or missing
+  `TRINITY_MCP_API_KEY` / `TRINITY_MCP_URL` is drift. The generic heal still
+  refuses it (an agent-scoped replacement is an irreversible privilege
+  downgrade, #1816). On a COLD start (`POST /api/system-agent/restart`, boot
+  with the container stopped, or a start of the stopped container)
+  `rebake_system_agent_key` takes the regen lock, captures the active system
+  rows, mints a key with `scope='system'` in the insert, recreates with
+  `TRINITY_MCP_API_KEY` + `TRINITY_MCP_URL` (never `TRINITY_BACKEND_URL`,
+  which the pull env owns), and prunes the captured rows only when the
+  container that won carries the new key; otherwise it drops the new row and
+  keeps the old ones. Audit action `system_agent_key_rebake`. A running system
+  agent is never recreated: when it is a pull pilot with a bad key,
+  `_report_pull_mode` files `system_agent_pull_drift` at boot.
+- **Exemption**: ephemeral ghosts (volume-less by design, so a recreate
+  destroys the workspace mid-budget, including `~/.trinity/pending-results/`).
 - **Loop safety**: a successful mint satisfies the predicate on the next
   evaluation, so it converges in one pass — the same contract as the
   guardrails/PAT/auth-token matchers. A *failed* mint leaves it unsatisfied, but
