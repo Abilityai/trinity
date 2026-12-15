@@ -41,7 +41,7 @@ All bundled templates ship the canonical `.gitignore`, so an agent created from 
 - `gemini-cli`
 - `opencode` (its `runtime.model` is always `provider/model`)
 
-The Create Agent dialog shows the runtime as a read-only row; it does not let you pick one.
+The **Runtime** field in the New agent dialog lets you pick one and says what it needs. Left alone, the agent gets the instance default. A runtime the template declares wins over your choice.
 
 **Display label vs. slug** distinguishes an agent's two names:
 

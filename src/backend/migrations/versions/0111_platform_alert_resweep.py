@@ -27,7 +27,7 @@ depends_on = None
 
 
 def upgrade() -> None:
-    from db.migrations import run_platform_alert_sweep
+    from db.migration_helpers import run_platform_alert_sweep
 
     bind = op.get_bind()
 
