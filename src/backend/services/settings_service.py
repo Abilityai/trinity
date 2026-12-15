@@ -324,6 +324,11 @@ class SettingsService:
         """Get GitHub PAT: encrypted setting → legacy → env → ''."""
         return self._resolve_secret_setting('github_pat', 'GITHUB_PAT')
 
+    def get_gitlab_pat(self) -> str:
+        """Get the GitLab token for skills-library sources on gitlab.com:
+        encrypted setting → legacy → env (``GITLAB_PAT``) → ''."""
+        return self._resolve_secret_setting('gitlab_pat', 'GITLAB_PAT')
+
     def get_google_api_key(self) -> str:
         """Get Google API key: encrypted setting → legacy → env → ''."""
         return self._resolve_secret_setting('google_api_key', 'GOOGLE_API_KEY')
@@ -1162,6 +1167,12 @@ def apply_opencode_provider_env(env_vars: dict, runtime) -> None:
 def get_github_pat() -> str:
     """Get GitHub PAT from settings, fallback to env var."""
     return settings_service.get_github_pat()
+
+
+def get_gitlab_pat() -> str:
+    """Get the GitLab token (skills-library gitlab.com sources) from settings,
+    fallback to env var."""
+    return settings_service.get_gitlab_pat()
 
 
 def get_github_pat_for_agent(agent_name: str) -> str:

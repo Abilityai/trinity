@@ -144,6 +144,19 @@ describe("ent#692 proxying — the exact route, the exact body, the body back un
     assert.deepEqual(JSON.parse(out), body);
   });
 
+  it("register_skill_source passes a nested gitlab.com project URL through verbatim (the backend validates)", async () => {
+    const { tools, calls } = makeTools({ action: "created", source: {} });
+    const url = "https://gitlab.com/example-group/skills/team-skills";
+    await tools.registerSkillSource.execute({ url, ref: "main" }, session("user"));
+    assert.deepEqual(calls[0].body, { url, ref: "main" });
+  });
+
+  it("register_skill_source advertises gitlab.com sources and the GitLab token", () => {
+    const { tools } = makeTools({});
+    assert.match(tools.registerSkillSource.description, /gitlab\.com/);
+    assert.match(tools.registerSkillSource.description, /GitLab token/);
+  });
+
   it("register_skill_source omits unnamed fields (a re-apply never resets them)", async () => {
     const { tools, calls } = makeTools({ action: "unchanged", source: {} });
     await tools.registerSkillSource.execute({ url: "https://github.com/acme/skills" }, session("system"));
@@ -156,6 +169,40 @@ describe("ent#692 proxying — the exact route, the exact body, the body back un
     assert.equal(calls[0].method, "PUT");
     assert.equal(calls[0].path, "/api/skills/sources/src%2F1");
     assert.deepEqual(calls[0].body, { ref: "v2", enabled: false });
+  });
+
+  it("register_skill_source passes a per-source credential through, and only when named (§21.1.7)", async () => {
+    const { tools, calls } = makeTools({ action: "created", source: { id: "src_1", has_credential: true } });
+    const url = "https://gitlab.com/example-group/skills";
+    await tools.registerSkillSource.execute(
+      { url, credential_token: "glpat-placeholder-0000", credential_username: "gitlab+deploy-token-1" },
+      session("user"),
+    );
+    assert.deepEqual(calls[0].body, {
+      url, credential_token: "glpat-placeholder-0000", credential_username: "gitlab+deploy-token-1",
+    });
+    assert.match(tools.registerSkillSource.description, /write-only/);
+    assert.match(tools.registerSkillSource.description, /has_credential/);
+  });
+
+  it("update_skill_source sets or clears the credential with the patch only", async () => {
+    const { tools, calls } = makeTools({ id: "src_1", has_credential: false });
+    await tools.updateSkillSource.execute({ source_id: "src_1", clear_credential: true }, session("user"));
+    assert.deepEqual(calls[0].body, { clear_credential: true });
+    await tools.updateSkillSource.execute({ source_id: "src_1", credential_token: "glpat-placeholder-0000" }, session("user"));
+    assert.deepEqual(calls[1].body, { credential_token: "glpat-placeholder-0000" });
+    assert.match(tools.updateSkillSource.description, /another host also clears its credential/);
+  });
+
+  it("both write tools declare the credential parameters in their schema", () => {
+    const { tools } = makeTools({});
+    for (const t of [tools.registerSkillSource, tools.updateSkillSource]) {
+      const shape = t.parameters.shape;
+      for (const key of ["credential_token", "credential_username", "clear_credential"]) {
+        assert.ok(key in shape, `${t.name} declares ${key}`);
+      }
+    }
+    assert.equal(tools.registerSkillSource.parameters.safeParse({ url: "x", credential_token: "a".repeat(513) }).success, false);
   });
 
   it("delete_skill_source → DELETE /api/skills/sources/{id}, verbatim", async () => {

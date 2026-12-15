@@ -858,6 +858,10 @@ class SkillSource(BaseModel):
     follows_bundled_pin: bool = False
     followed_from_ref: Optional[str] = None
     followed_at: Optional[datetime] = None
+    # §21.1.7: whether the source carries its own clone credential. The
+    # credential itself is write-only and never part of this model (it is read
+    # only by the sync path, through `get_source_credential`).
+    has_credential: bool = False
 
 
 class SkillInfo(BaseModel):

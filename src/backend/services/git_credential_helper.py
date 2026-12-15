@@ -560,7 +560,7 @@ def _b64(text: str) -> str:
     return base64.b64encode(text.encode("utf-8")).decode("ascii")
 
 
-def git_auth_env(pat: str) -> Dict[str, str]:
+def git_auth_env(pat: str, username: str = "x-access-token") -> Dict[str, str]:
     """Git auth as config-via-env: the header never appears on the argv.
 
     THE authority for the env form (ent#615). It predates this issue —
@@ -580,10 +580,14 @@ def git_auth_env(pat: str) -> Dict[str, str]:
     host that is nobody (``_run_git`` is a backend child); inside an agent
     container it is the agent, so an exec carrying a credential the agent must
     not hold runs as ``root``.
+
+    ``username`` is the basic-auth user paired with the token. The default
+    keeps every existing caller byte-identical; GitLab HTTPS token auth uses
+    ``oauth2`` (the skills-library clone of a gitlab.com source).
     """
     if not pat:
         return {}
-    b64 = base64.b64encode(f"x-access-token:{pat}".encode()).decode()
+    b64 = base64.b64encode(f"{username}:{pat}".encode()).decode()
     return {
         "GIT_CONFIG_COUNT": "1",
         "GIT_CONFIG_KEY_0": "http.extraHeader",

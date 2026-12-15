@@ -1481,6 +1481,11 @@ TABLES = {
     # change to url/ref/ref_type clears it), and the boot follow moves such a
     # row to a newer `DEFAULT_SKILL_SOURCE_REF`. `followed_from_ref` /
     # `followed_at` record the latest follow for the Settings line.
+    #
+    # §21.1.7: `credential_encrypted` is the source's own clone credential
+    # (token + optional basic-auth username + the host it is bound to) as an
+    # AES-256-GCM envelope (Invariant #12). NULL = use the platform token for
+    # the host, else clone anonymously. Write-only: no route returns it.
     "skill_sources": """
         CREATE TABLE IF NOT EXISTS skill_sources (
             id TEXT PRIMARY KEY,
@@ -1501,6 +1506,7 @@ TABLES = {
             follows_bundled_pin INTEGER NOT NULL DEFAULT 0,
             followed_from_ref TEXT,
             followed_at TEXT,
+            credential_encrypted TEXT,
             UNIQUE(url, ref)
         )
     """,

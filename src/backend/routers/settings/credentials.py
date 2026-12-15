@@ -198,6 +198,7 @@ async def get_api_keys_status(
                 "relay_withheld": email_service.relay_withheld(),
             },
             "gemini": _status(get_gemini_api_key(), 'google_api_key'),
+            "gitlab": _status(settings_service.get_gitlab_pat(), 'gitlab_pat'),  # skills sources
         }
     except Exception as e:
         raise _server_error("Failed to get API keys status", e)
