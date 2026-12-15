@@ -1,0 +1,100 @@
+{
+  "cardsV2": [
+    {
+      "cardId": "trinity-digest-7252044f847d",
+      "card": {
+        "header": {
+          "title": "Fleet Monitor digest · 2026-12-07",
+          "subtitle": "fleet-monitor · dev"
+        },
+        "sections": [
+          {
+            "header": "At a glance",
+            "widgets": [
+              {
+                "decoratedText": {
+                  "startIcon": {
+                    "materialIcon": {
+                      "name": "error"
+                    }
+                  },
+                  "topLabel": "Needs you",
+                  "text": "<b>2</b>",
+                  "wrapText": true
+                }
+              },
+              {
+                "decoratedText": {
+                  "startIcon": {
+                    "materialIcon": {
+                      "name": "check_circle"
+                    }
+                  },
+                  "topLabel": "Done by Fleet Monitor",
+                  "text": "<b>1</b>",
+                  "wrapText": true
+                }
+              },
+              {
+                "decoratedText": {
+                  "startIcon": {
+                    "materialIcon": {
+                      "name": "info"
+                    }
+                  },
+                  "topLabel": "Noise (recorded only)",
+                  "text": "<b>14</b>",
+                  "wrapText": true
+                }
+              }
+            ]
+          },
+          {
+            "header": "Top items",
+            "widgets": [
+              {
+                "decoratedText": {
+                  "text": "<font color=\"#CC2936\"><b>P1</b></font> db-ops: staging coordinator not answering",
+                  "bottomLabel": "open 15 min",
+                  "wrapText": true
+                }
+              },
+              {
+                "decoratedText": {
+                  "text": "<font color=\"#A15C00\"><b>P2</b></font> catalog-ops: sync failed twice",
+                  "bottomLabel": "open 3 h",
+                  "wrapText": true
+                }
+              }
+            ]
+          },
+          {
+            "widgets": [
+              {
+                "buttonList": {
+                  "buttons": [
+                    {
+                      "text": "Open digest",
+                      "onClick": {
+                        "openLink": {
+                          "url": "https://trinity.example.com/agents/fleet-monitor?tab=reports"
+                        }
+                      },
+                      "type": "FILLED",
+                      "color": {
+                        "red": 0.2157,
+                        "green": 0.2549,
+                        "blue": 0.3176,
+                        "alpha": 1
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

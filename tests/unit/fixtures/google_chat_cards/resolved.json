@@ -1,0 +1,65 @@
+{
+  "cardsV2": [
+    {
+      "cardId": "trinity-resolved-ba44855217e4",
+      "card": {
+        "header": {
+          "title": "Resolved · Staging coordinator not answering for 15 min",
+          "subtitle": "db-ops · staging"
+        },
+        "sections": [
+          {
+            "widgets": [
+              {
+                "decoratedText": {
+                  "startIcon": {
+                    "materialIcon": {
+                      "name": "check_circle"
+                    }
+                  },
+                  "text": "<font color=\"#1E7B34\"><b>Resolved</b></font> · No action needed",
+                  "wrapText": true
+                }
+              }
+            ]
+          },
+          {
+            "header": "What changed",
+            "widgets": [
+              {
+                "textParagraph": {
+                  "text": "Cleared at 19:58 UTC after the approved restart."
+                }
+              }
+            ]
+          },
+          {
+            "widgets": [
+              {
+                "buttonList": {
+                  "buttons": [
+                    {
+                      "text": "Open in Trinity",
+                      "onClick": {
+                        "openLink": {
+                          "url": "https://trinity.example.com/operations?tab=resolved"
+                        }
+                      },
+                      "type": "FILLED",
+                      "color": {
+                        "red": 0.2157,
+                        "green": 0.2549,
+                        "blue": 0.3176,
+                        "alpha": 1
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

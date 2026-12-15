@@ -1,0 +1,111 @@
+{
+  "cardsV2": [
+    {
+      "cardId": "trinity-approval-08654ed2d4e3",
+      "card": {
+        "header": {
+          "title": "Approval needed · post to Users",
+          "subtitle": "TEST — please ignore · ops-agent"
+        },
+        "sections": [
+          {
+            "widgets": [
+              {
+                "decoratedText": {
+                  "startIcon": {
+                    "materialIcon": {
+                      "name": "notifications"
+                    }
+                  },
+                  "text": "<font color=\"#A15C00\"><b>Waiting for approval</b></font> · Nothing is posted until a person approves",
+                  "wrapText": true
+                }
+              }
+            ]
+          },
+          {
+            "header": "Preview",
+            "widgets": [
+              {
+                "textParagraph": {
+                  "text": "Planned maintenance: upgrade tonight<br>About 15 minutes."
+                }
+              }
+            ]
+          },
+          {
+            "header": "Details",
+            "widgets": [
+              {
+                "decoratedText": {
+                  "startIcon": {
+                    "materialIcon": {
+                      "name": "smart_toy"
+                    }
+                  },
+                  "topLabel": "Asked by",
+                  "text": "ops-agent",
+                  "wrapText": true
+                }
+              },
+              {
+                "decoratedText": {
+                  "startIcon": {
+                    "materialIcon": {
+                      "name": "group"
+                    }
+                  },
+                  "topLabel": "Posts to",
+                  "text": "Users",
+                  "wrapText": true
+                }
+              },
+              {
+                "decoratedText": {
+                  "startIcon": {
+                    "materialIcon": {
+                      "name": "schedule"
+                    }
+                  },
+                  "topLabel": "Expires",
+                  "text": "2026-01-02 21:00 UTC",
+                  "wrapText": true
+                }
+              }
+            ]
+          },
+          {
+            "widgets": [
+              {
+                "textParagraph": {
+                  "text": "<font color=\"#6B7280\"><i>Test message from Trinity. No action needed.</i></font>"
+                }
+              },
+              {
+                "buttonList": {
+                  "buttons": [
+                    {
+                      "text": "Review in Trinity",
+                      "onClick": {
+                        "openLink": {
+                          "url": "https://trinity.example.com/operations?tab=needs-response&item=oq-1"
+                        }
+                      },
+                      "type": "FILLED",
+                      "color": {
+                        "red": 0.2157,
+                        "green": 0.2549,
+                        "blue": 0.3176,
+                        "alpha": 1
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

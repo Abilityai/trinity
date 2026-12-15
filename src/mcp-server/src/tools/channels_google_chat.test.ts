@@ -1,0 +1,116 @@
+/**
+ * GCHAT-WEBHOOK — the channel tools reach Google Chat webhook bindings:
+ * list_channel_groups lists binding names (never a URL), send_group_message
+ * forwards the thread key and the deep-link ids, and keeps intent fields.
+ *
+ * Runner: built-in node:test → `node --import tsx --test src/tools/*.test.ts`.
+ */
+import { describe, it } from "node:test";
+import { strict as assert } from "node:assert";
+
+import { createChannelTools } from "./channels.js";
+import type { TrinityClient } from "../client.js";
+import type { McpAuthContext } from "../types.js";
+
+const session = { session: { agentName: "ops-agent", scope: "agent", executionId: "exec-b" } as unknown as McpAuthContext };
+
+describe("GCHAT-WEBHOOK list_channel_groups", () => {
+  it("lists binding names and spaces as one-way groups", async () => {
+    const fake: Partial<TrinityClient> = {
+      getBaseUrl: () => "http://localhost:8000",
+      listGoogleChatWebhookTargets: async () => ({
+        count: 1, webhooks: [{ name: "alerts", space: "spaces/AAAA", message_prefix: "[test]", requires_approval: true }],
+      }),
+    };
+    const tool = createChannelTools(fake as unknown as TrinityClient, false).listChannelGroups;
+    const out = JSON.parse(await tool.execute({ channel_type: "google_chat_webhook" }, session));
+    assert.equal(out.success, true);
+    assert.deepEqual(out.groups, [{
+      channel_type: "google_chat_webhook", chat_id: "alerts", chat_title: "spaces/AAAA",
+      message_prefix: "[test]", requires_approval: true, one_way: true,
+    }]);
+    assert.equal(JSON.stringify(out).includes("chat.googleapis.com"), false);
+  });
+});
+
+describe("GCHAT-WEBHOOK send_group_message", () => {
+  it("forwards the thread key, deep-link ids and the idempotency key", async () => {
+    const calls: any[] = [];
+    const fake: Partial<TrinityClient> = {
+      getBaseUrl: () => "http://localhost:8000",
+      sendGoogleChatWebhookMessage: async (agent: string, name: string, message: string, extras: any, intent?: any) => {
+        calls.push({ agent, name, message, extras, intent });
+        return { sent: true, webhook: name, space: "spaces/AAAA", thread_key: extras.thread_key } as any;
+      },
+    };
+    const tool = createChannelTools(fake as unknown as TrinityClient, false).sendGroupMessage;
+    const out = JSON.parse(await tool.execute({
+      channel_type: "google_chat_webhook", chat_id: "alerts", message: " Restart db1? ",
+      thread_ts: "restart-db1", answer_item_id: "oq-1", idempotency_key: "k",
+    }, session));
+    assert.equal(out.success, true);
+    assert.equal(out.thread_ts, "restart-db1");
+    assert.equal(calls[0].agent, "ops-agent");
+    assert.equal(calls[0].name, "alerts");
+    assert.equal(calls[0].message, "Restart db1?");
+    assert.deepEqual(calls[0].extras, {
+      thread_key: "restart-db1", answer_item_id: "oq-1", run_execution_id: undefined, card: undefined,
+    });
+    assert.equal(calls[0].intent.idempotency_key, "k");
+  });
+
+  it("forwards a structured card unchanged and accepts only a well-formed one", async () => {
+    const calls: any[] = [];
+    const fake: Partial<TrinityClient> = {
+      getBaseUrl: () => "http://localhost:8000",
+      sendGoogleChatWebhookMessage: async (agent: string, name: string, message: string, extras: any) => {
+        calls.push({ extras });
+        return { sent: true, webhook: name, space: "spaces/AAAA", thread_key: extras.thread_key } as any;
+      },
+    };
+    const tool = createChannelTools(fake as unknown as TrinityClient, false).sendGroupMessage;
+    const card = {
+      kind: "alert", severity: "P1", title: "Coordinator down", agent: "ops-agent", test: true,
+      fields: [{ label: "Open since", value: "19:31 UTC", icon: "schedule" }],
+      links: [{ label: "Open in Trinity", url: "https://trinity.example.com/operations" }],
+    };
+    const params = { channel_type: "google_chat_webhook", chat_id: "alerts", message: "P1 ops-agent: Coordinator down", card };
+    assert.ok(tool.parameters.safeParse(params).success);
+    await tool.execute(params as any, session);
+    assert.deepEqual(calls[0].extras.card, card);
+    for (const bad of [{ ...card, kind: "banner" }, { ...card, links: [card.links[0], card.links[0], card.links[0]] }]) {
+      assert.equal(tool.parameters.safeParse({ ...params, card: bad }).success, false);
+    }
+  });
+
+  it("accepts an announcement card (tone, signature, test note)", () => {
+    const tool = createChannelTools({ getBaseUrl: () => "" } as unknown as TrinityClient, false).sendGroupMessage;
+    const card = { kind: "announcement", tone: "scheduled", title: "Upgrade on Tuesday", signature: "— The team",
+                   test: true, test_note: "Preview" };
+    assert.ok(tool.parameters.safeParse({ channel_type: "google_chat_webhook", chat_id: "a", message: "x", card }).success);
+    assert.equal(tool.parameters.safeParse({ channel_type: "google_chat_webhook", chat_id: "a", message: "x",
+      card: { ...card, tone: "maybe" } }).success, false);
+  });
+
+  it("a post held for approval is a success that says it waits for a person", async () => {
+    const fake: Partial<TrinityClient> = {
+      getBaseUrl: () => "http://localhost:8000",
+      sendGoogleChatWebhookMessage: async () =>
+        ({ sent: false, held: true, status: "pending_approval", ask_id: "oq-9", webhook: "users", space: "spaces/B" }) as any,
+    };
+    const tool = createChannelTools(fake as unknown as TrinityClient, false).sendGroupMessage;
+    const out = JSON.parse(await tool.execute({ channel_type: "google_chat_webhook", chat_id: "users", message: "x" }, session));
+    assert.equal(out.success, true);
+    assert.equal(out.held, true);
+    assert.equal(out.ask_id, "oq-9");
+    assert.match(out.note, /approves it in Trinity/);
+  });
+
+  it("the schema accepts the new channel type and rejects an over-long thread key", () => {
+    const tool = createChannelTools({ getBaseUrl: () => "" } as unknown as TrinityClient, false).sendGroupMessage;
+    assert.ok(tool.parameters.safeParse({ channel_type: "google_chat_webhook", chat_id: "a", message: "x" }).success);
+    assert.equal(tool.parameters.safeParse({
+      channel_type: "google_chat_webhook", chat_id: "a", message: "x", thread_ts: "t".repeat(129),
+    }).success, false);
+  });
+});
