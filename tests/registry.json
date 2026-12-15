@@ -11341,6 +11341,17 @@
         "unit"
       ],
       "description": "abilityai/trinity-enterprise#1412: the real TrinityClient over a stubbed fetch. chat() with recovery claim ends its wait with ChatWaitEnded on its own abort and on the backend's 504 and makes no operator execution lookup; the keyless chat sends the idempotency key in the body, ends its wait the same way, turns a 409 with a run id into a receipt and a 409 without one into a call-again message; the two receipt reads are bounded and answer undefined on any failure; the two result reads map a result, a coded 404 (run_not_found), a plain-string 404 or 403 (no result read served) and a skill-gate answer."
+    },
+    {
+      "file": "unit/test_ent1549_script_pool_env_wiring.py",
+      "feature": "abilityai/trinity-enterprise#1549",
+      "added": "2026-12-15",
+      "categories": [
+        "config",
+        "compose",
+        "settings"
+      ],
+      "description": "abilityai/trinity-enterprise#1549: SCRIPT_RUNNER_POOL_SIZE is forwarded by every backend compose file with an empty default and named commented-out in .env.example; _pool_size() reads an empty forward as unset (8), an env value as the size, and a Settings row over the env."
     }
   ]
 }
