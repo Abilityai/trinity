@@ -449,7 +449,7 @@ describe('the shell: the canvas takes the right column, and navigation waits', (
     expect(SHELL_CODE).toMatch(
       /const voiceCanvasHasColumn = computed\(\(\) => Boolean\(\s*voiceCall\.value\.active && voiceCall\.value\.voiceSessionId && activeAgent\.value/
     )
-    expect(CODE).toMatch(/watch\(\[anyCallActive, voiceCallActive, \(\) => voice\.voiceSessionId\.value\]/)
+    expect(CODE).toMatch(/watch\(\[anyCallActive, voiceCallActive, \(\) => voice\.voiceSessionId\.value, directCallActive\]/)
     expect(CANVAS_COLUMN).toContain('if (inFlight || !props.voiceSessionId) return')
     // ent#547: there is no details SIBLING to swap out any more — it is the
     // rail's Info tab, so the voice canvas now displaces the rail itself and the
@@ -813,6 +813,14 @@ describe('leaving the stage mid-call asks first', () => {
     expect(leaveCallCopy().message).toBe("You're on a voice call. Leaving here ends it. What was said stays in the chat.")
   })
 
+  it('on a Direct call the copy says words not sent yet are dropped, and promises no send (#5089)', () => {
+    const c = leaveCallCopy('acme-scout', { direct: true })
+    expect(c.message).toBe("You're on a voice call with acme-scout. Leaving here ends it. The chat keeps what was already sent; words not sent yet are dropped.")
+    expect(c.message).not.toContain('What was said stays')
+    expect(c.confirmText).toBe('End call and leave')
+    expect(leaveCallCopy('', { direct: true }).message).toBe("You're on a voice call. Leaving here ends it. The chat keeps what was already sent; words not sent yet are dropped.")
+  })
+
   it('every exit from the stage routes through the one guard, and the guard ends the call through the conversation', () => {
     for (const fn of ['function newChatWithAgent(name)', 'function openThread(t, ', 'function newChat()', 'function openRoom(roomId)', 'function openAgentPage(name)']) {
       const at = SHELL.indexOf(fn)
@@ -824,7 +832,8 @@ describe('leaving the stage mid-call asks first', () => {
     expect(kd.slice(0, 600)).toContain('guardLeaveCall(() => nextTick(() => onGlobalKeydown(e, { resumed: true })))')
     // The guard holds the action and asks; confirm ends the call via the
     // conversation's own exposed action, then runs it.
-    expect(SHELL).toContain("await conversationRef.value?.endVoiceCall?.()")
+    // #5089: and it ends it without sending words still collected.
+    expect(SHELL).toContain("await conversationRef.value?.endVoiceCall?.({ flush: false })")
     expect(SHELL).toMatch(/<ConfirmDialog[\s\S]{0,400}v-model:visible="leaveCall\.open"[\s\S]{0,400}@confirm="onLeaveCallConfirm"/)
     // ent#621 re-pin: `cycleChat` joined the exposed surface (the chat keys walk
     // the strip from here). Still the EXACT string, and still identifiers only —

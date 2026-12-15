@@ -928,6 +928,12 @@
   "path": "/api/agents/{agent_name}/connector",
   "tier": "owner"
  },
+ "connector.py::get_connector_receipt": {
+  "method": "GET",
+  "path": "/api/agents/{agent_name}/connector/receipt",
+  "reason": "trinity-enterprise#1412: a read of the caller's own idempotency claim (which run its chat started); it returns a state and a run id, never a result",
+  "tier": "accessor"
+ },
  "connector.py::list_connector_playbooks": {
   "method": "GET",
   "path": "/api/agents/{agent_name}/connector/playbooks",
