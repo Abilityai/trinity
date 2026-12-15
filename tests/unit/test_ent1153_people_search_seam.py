@@ -16,16 +16,17 @@ picker can drift into a fleet-wide account dump:
      429;
   5. the guard: a route that returns people without reaching the seam fails CI.
 
-Real SQLite built by the platform's own `init_schema`; the rows are the point.
+The harness database carries the platform's own schema; the rows are the point.
 """
 from __future__ import annotations
 
 import ast
 import asyncio
-import sqlite3
 from pathlib import Path
 
 import pytest
+
+from db_harness import db_backend  # noqa: F401
 
 pytestmark = pytest.mark.unit
 
@@ -41,18 +42,7 @@ AGENT = "scout"
 
 
 @pytest.fixture()
-def people_db(tmp_path, monkeypatch):
-    db_file = tmp_path / "trinity-ent1153.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-    from db.schema import init_schema
-
-    raw = sqlite3.connect(db_file)
-    init_schema(raw.cursor(), raw)
-    raw.commit()
-    raw.close()
-
+def people_db(db_backend, monkeypatch):
     from db.engine import get_engine
     from sqlalchemy import text
     from services import rate_limiter

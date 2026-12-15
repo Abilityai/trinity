@@ -10,8 +10,8 @@ below are organised around the two properties the feature must not lose:
     call re-gates on the asserted email's own access, and nothing ever returns a
     credential.
 
-True unit tests: no Docker, no running backend, no real Redis. The DB is a
-throwaway sqlite seeded with just the tables these paths touch.
+True unit tests: no Docker, no running backend, no real Redis. The DB is the
+harness PostgreSQL database with a fresh schema per test.
 """
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ import json
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 
 
 # ---------------------------------------------------------------------------
@@ -34,38 +35,11 @@ _UNKNOWN = "nobody@example.com"
 
 
 @pytest.fixture()
-def inline_db(tmp_path, monkeypatch):
-    """Fresh sqlite with the tables inline auth reads/writes."""
-    db_file = tmp_path / "trinity-848.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-
+def inline_db(db_backend):
+    """Fresh harness database, seeded with the owner, two shared agents and
+    their connectors."""
     from db.engine import get_engine
-    from db.tables import (
-        metadata as oss_metadata,
-        users,
-        agent_ownership,
-        agent_sharing,
-        email_login_codes,
-        email_whitelist,
-        enterprise_connectors,
-        mcp_api_keys,
-        idempotency_keys,
-        schedule_executions,
-        system_settings,
-    )
-    oss_metadata.create_all(
-        get_engine(),
-        tables=[
-            users, agent_ownership, agent_sharing, email_login_codes,
-            email_whitelist, enterprise_connectors, mcp_api_keys, idempotency_keys,
-            # trinity-enterprise#1412: the chat creates its row before dispatch
-            # (and resolves the model it stamps on it from the settings).
-            schedule_executions, system_settings,
-        ],
-    )
+    from db.tables import agent_ownership, agent_sharing, enterprise_connectors, users
 
     from sqlalchemy import insert
     with get_engine().begin() as conn:
@@ -98,7 +72,7 @@ def inline_db(tmp_path, monkeypatch):
             agent_name="agent-b", enabled=0, created_at="2026-01-01T00:00:00Z",
             updated_at="2026-01-01T00:00:00Z",
         ))
-    yield str(db_file)
+    yield
 
 
 @pytest.fixture()

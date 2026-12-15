@@ -31,26 +31,14 @@ from __future__ import annotations
 
 import pytest
 
+from db_harness import db_backend  # noqa: F401
+
 
 @pytest.fixture()
-def portal_db(tmp_path, monkeypatch):
-    """Two clients with shares (bob, carol), one without (dave), + portal schema."""
-    db_file = tmp_path / "trinity-281.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-
+def portal_db(db_backend):  # noqa: F811
+    """Two clients with shares (bob, carol), one without (dave), on the test database."""
     from db.engine import get_engine
-    from db.tables import (
-        metadata as m, agent_sharing, agent_ownership, users, email_login_codes,
-        mcp_api_keys,
-    )
-    m.create_all(get_engine(), tables=[
-        agent_sharing, agent_ownership, users, email_login_codes, mcp_api_keys,
-    ])
-    from conftest import ensure_schema_tables
-    ensure_schema_tables("enterprise_portal_sessions", "enterprise_portal_messages", "enterprise_client_blocks")
+    from db.tables import agent_sharing, agent_ownership, users
 
     from sqlalchemy import insert
     with get_engine().begin() as conn:
@@ -66,7 +54,7 @@ def portal_db(tmp_path, monkeypatch):
         conn.execute(insert(agent_sharing).values(
             agent_name="borealis", shared_with_email="carol@example.com",
             shared_by_id=1, created_at="2026-07-02T00:00:00Z"))
-    yield str(db_file)
+    yield db_backend
 
 
 @pytest.fixture()
@@ -425,8 +413,7 @@ class _Req:
 
 @pytest.fixture()
 def quiet_audit(monkeypatch):
-    """The audit sink writes to the OSS audit_log table, which this fixture's DB
-    does not create. Record calls instead — the assertions are about *whether* an
+    """Record audit calls instead of writing the OSS audit_log table — the assertions are about *whether* an
     action is audited, not about the platform sink's own storage.
 
     Patch the ROUTER's binding, not `services.platform_audit_service`'s singleton.
@@ -435,8 +422,8 @@ def quiet_audit(monkeypatch):
     imported. That key is on conftest's #762 invariant-restore list, so the module
     object in `sys.modules` is swapped back to the baseline between tests — and
     once the two diverge, patching the singleton patches an object the router
-    never calls. The real sink then runs against this fixture's DB, which has no
-    `audit_log` table, and the assertion fails on an empty list — which reads like
+    never calls. The real sink then writes its own rows, and the assertion
+    fails on an empty list — which reads like
     "the code forgot to audit" rather than "the patch missed".
 
     The router module object the test holds is the one the test calls into, so

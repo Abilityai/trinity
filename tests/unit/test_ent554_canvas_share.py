@@ -28,34 +28,19 @@ difference.
 from __future__ import annotations
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 
 from models import User
 
 
 @pytest.fixture()
-def share_db(tmp_path, monkeypatch):
-    db_file = tmp_path / "trinity-share-554.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-
-    from db.engine import get_engine
-    from db.tables import (
-        metadata as m, agent_canvases, agent_ownership, agent_sharing, users,
-        schedule_executions,
-    )
-    m.create_all(get_engine(), tables=[
-        agent_canvases, agent_ownership, agent_sharing, users, schedule_executions,
-    ])
-
-    # From the REAL DDL, not the metadata: `db/tables.py` is a shape
-    # declaration and carries no server defaults (`pinned` and `scope` are both
-    # bare `Column(...)` there), so a metadata-created table would not have the
+def share_db(db_backend):
+    # The full schema from the real DDL: `db/tables.py` is a shape declaration
+    # and carries no server defaults (`pinned` and `scope` are both bare
+    # `Column(...)` there), so a metadata-created table would not have the
     # `DEFAULT 'authorized'` this suite is partly here to prove ships.
-    from conftest import ensure_schema_tables
-    ensure_schema_tables("agent_canvas_shares", "agent_public_links",
-                         "access_requests")
+    from db.engine import get_engine
+    from db.tables import agent_ownership, users
 
     from sqlalchemy import insert
     with get_engine().begin() as conn:
@@ -67,7 +52,7 @@ def share_db(tmp_path, monkeypatch):
                                           created_at="t", updated_at="t"))
         conn.execute(insert(agent_ownership).values(
             agent_name="agent-a", owner_id=1, created_at="t"))
-    yield str(db_file)
+    yield
 
 
 def _canvas(canvas_id="main"):
@@ -340,12 +325,9 @@ def test_the_share_list_route_is_declared_above_the_canvas_id_routes():
     assert src.index('"/{name}/canvas/shares"') < src.index('"/{name}/canvas/{canvas_id}"')
 
 
-def test_the_share_table_ships_on_both_migration_tracks():
-    """Invariant #9."""
+def test_the_share_table_ships_as_an_alembic_revision():
     import pathlib
     backend = pathlib.Path(__file__).resolve().parents[2] / "src" / "backend"
-    sqlite_src = (backend / "db" / "migrations.py").read_text()
-    assert "agent_canvas_shares_table" in sqlite_src
     alembic = backend / "migrations" / "versions" / "0060_agent_canvas_shares.py"
     assert alembic.exists()
     assert "agent_canvas_shares" in alembic.read_text()

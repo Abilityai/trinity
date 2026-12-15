@@ -35,7 +35,7 @@ _REPO = Path(__file__).resolve().parents[2]
 if str(_REPO) not in sys.path:
     sys.path.append(str(_REPO))
 
-from db_harness import count as _count, db_backend, run as _hrun  # noqa: E402,F401
+from db_harness import count as _count, db_backend, run as _hrun, scalar as _scalar  # noqa: E402,F401
 
 import routers.chat as _CHAT  # noqa: E402
 import routers.event_subscriptions as _EVENTS  # noqa: E402
@@ -513,37 +513,17 @@ def test_2973_scheduler_accepts_only_a_positive_int_depth(raw, expected):
     assert origin.chain_depth == expected
 
 
-def test_2973_scheduler_manual_trigger_stamps_the_depth(tmp_path):
-    import sqlite3
-
+def test_2973_scheduler_manual_trigger_stamps_the_depth(db_backend):
     import src.scheduler.database as sdb
 
-    path = tmp_path / "s.db"
-    conn = sqlite3.connect(path)
-    conn.execute(
-        "CREATE TABLE schedule_executions (id TEXT PRIMARY KEY, schedule_id TEXT, agent_name TEXT, "
-        "status TEXT, started_at TEXT, message TEXT, triggered_by TEXT, model_used TEXT, "
-        "attempt_number INTEGER, retry_of_execution_id TEXT, source_user_id INTEGER, "
-        "source_user_email TEXT, source_agent_name TEXT, source_mcp_key_id TEXT, "
-        "source_mcp_key_name TEXT, chain_depth INTEGER, subscription_id TEXT)"
-    )
-    # #4085: create_execution snapshots the agent's subscription from here.
-    conn.execute(
-        "CREATE TABLE agent_ownership (agent_name TEXT PRIMARY KEY, "
-        "subscription_id TEXT, deleted_at TEXT)"
-    )
-    conn.commit()
-    conn.close()
-    database = sdb.SchedulerDatabase(str(path))
+    database = sdb.SchedulerDatabase()
     execution = database.create_execution(
         schedule_id="s1", agent_name=A, message="m", triggered_by="manual", chain_depth=4
     )
     assert execution.chain_depth == 4
-    conn = sqlite3.connect(path)
-    stored = conn.execute(
-        "SELECT chain_depth FROM schedule_executions WHERE id = ?", (execution.id,)
-    ).fetchone()[0]
-    conn.close()
+    stored = _scalar(
+        "SELECT chain_depth FROM schedule_executions WHERE id = :id", id=execution.id
+    )
     assert stored == 4
 
 

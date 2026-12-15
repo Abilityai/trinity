@@ -3,7 +3,7 @@
 `send_message(channel="web")` used to be a stub that always refused, and `auto`
 discarded every channel's reason, so a member who works only in the Workspace
 was unreachable and the agent was told nothing about why. These tests drive the
-real proactive service over the unit island's tmp database:
+real proactive service over a fresh harness database (`db_backend`):
 
 * `web` lands one assistant row, marked ``source="proactive"``, in the person's
   Main conversation with the agent — through the same reachability gate a
@@ -21,6 +21,9 @@ import asyncio
 import uuid
 
 import pytest
+from sqlalchemy import text
+
+from db_harness import db_backend  # noqa: F401
 
 pytestmark = pytest.mark.unit
 
@@ -35,12 +38,12 @@ def _rows(agent: str):
     from db.engine import get_engine
 
     with get_engine().connect() as conn:
-        return [dict(r._mapping) for r in conn.exec_driver_sql(
-            "SELECT * FROM enterprise_portal_messages WHERE agent_name = ?", (agent,))]
+        return [dict(r._mapping) for r in conn.execute(
+            text("SELECT * FROM enterprise_portal_messages WHERE agent_name = :a"), {"a": agent})]
 
 
 @pytest.fixture
-def svc(monkeypatch):
+def svc(db_backend, monkeypatch):
     """The real service, its non-Workspace collaborators stubbed: consent
     granted, no Telegram link, no Slack workspace, no WhatsApp binding. The
     Workspace roster is stubbed per test (shares live in tables this island
@@ -352,9 +355,9 @@ class TestReachability:
         from db.engine import get_engine
 
         with get_engine().connect() as conn:
-            n = conn.exec_driver_sql(
-                "SELECT COUNT(*) FROM enterprise_portal_sessions WHERE agent_name = ?",
-                (agent,)).scalar()
+            n = conn.execute(
+                text("SELECT COUNT(*) FROM enterprise_portal_sessions WHERE agent_name = :a"),
+                {"a": agent}).scalar()
         assert n == 0
 
 

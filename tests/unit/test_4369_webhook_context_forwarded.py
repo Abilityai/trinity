@@ -17,16 +17,12 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
-import tempfile
 from pathlib import Path
 
 import pytest
 
 os.environ.setdefault("REDIS_URL", "redis://u:p@localhost:6379")
 os.environ.setdefault("SECRET_KEY", "test-secret")
-os.environ.setdefault(
-    "TRINITY_DB_PATH", os.path.join(tempfile.gettempdir(), "trinity_4369_test.db")
-)
 
 _REPO = Path(__file__).resolve().parents[2]
 # Same sys.path note as test_1968_trigger_execution_id: CI's rootdir is tests/.
@@ -37,6 +33,7 @@ pytest.importorskip("fastapi")
 from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
+from db_harness import db_backend  # noqa: E402,F401
 from routers import webhooks  # noqa: E402
 
 from unit.test_1968_trigger_execution_id import (  # noqa: E402
@@ -135,15 +132,14 @@ def _framed(context: str) -> str:
     )
 
 
-def test_scheduler_records_the_framed_message_for_a_webhook(tmp_path):
-    db_path = tmp_path / "t.db"
-    _seed_db(db_path)
+def test_scheduler_records_the_framed_message_for_a_webhook(db_backend):  # noqa: F811
+    _seed_db()
     ran: list = []
-    app = _app(db_path, ran=ran)
+    app = _app(ran=ran)
 
     asyncio.run(_trigger(app, body={"triggered_by": "webhook", "context": "build 42 passed"}))
 
-    rows = _executions(db_path)
+    rows = _executions()
     assert len(rows) == 1
     assert rows[0]["message"] == _framed("build 42 passed"), (
         "the execution row does not record the context the agent was given"
@@ -153,34 +149,31 @@ def test_scheduler_records_the_framed_message_for_a_webhook(tmp_path):
     )
 
 
-def test_scheduler_ignores_context_on_a_non_webhook_trigger(tmp_path):
-    db_path = tmp_path / "t.db"
-    _seed_db(db_path)
+def test_scheduler_ignores_context_on_a_non_webhook_trigger(db_backend):  # noqa: F811
+    _seed_db()
     ran: list = []
-    app = _app(db_path, ran=ran)
+    app = _app(ran=ran)
 
     asyncio.run(_trigger(app, body={"triggered_by": "manual", "context": "sneaky"}))
 
-    rows = _executions(db_path)
+    rows = _executions()
     assert rows[0]["message"] == "do the thing"
     assert ran and not ran[0].get("context")
 
 
-def test_scheduler_caps_the_context(tmp_path):
-    db_path = tmp_path / "t.db"
-    _seed_db(db_path)
-    app = _app(db_path)
+def test_scheduler_caps_the_context(db_backend):  # noqa: F811
+    _seed_db()
+    app = _app()
 
     asyncio.run(_trigger(app, body={"triggered_by": "webhook", "context": "x" * 9000}))
 
-    message = _executions(db_path)[0]["message"]
+    message = _executions()[0]["message"]
     assert "x" * 4000 in message and "x" * 4001 not in message
 
 
-def test_service_dispatches_the_framed_message(tmp_path):
-    db_path = tmp_path / "t.db"
-    _seed_db(db_path)
-    db = _database_module().SchedulerDatabase(str(db_path))
+def test_service_dispatches_the_framed_message(db_backend):  # noqa: F811
+    _seed_db()
+    db = _database_module().SchedulerDatabase()
     service = _service_module().SchedulerService(
         database=db,
         lock_manager=_FakeLockManager(grant=True),

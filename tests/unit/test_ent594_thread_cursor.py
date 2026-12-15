@@ -13,8 +13,8 @@ on screen — and pages the same window shape strictly older than it. It reports
 strings in SQL, exactly the ORDER BY the window uses, so pages never overlap
 and never skip a row that shares a stamp with the boundary.
 
-Runs on a throwaway sqlite with the real portal tables and the real writers
-(the #2694 harness).
+Runs on the harness PostgreSQL database with the real portal tables and the
+real writers (the #2694 harness).
 """
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ import uuid
 from pathlib import Path
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 
 pytestmark = pytest.mark.unit
 
@@ -37,19 +38,9 @@ THREAD = "thread-ent594"
 
 
 @pytest.fixture()
-def portal_db(tmp_path, monkeypatch):
-    db_file = tmp_path / "trinity-ent594.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
+def portal_db(db_backend):
     from db.engine import get_engine
-    from db.tables import (
-        metadata as oss_metadata,
-        enterprise_portal_messages,
-        enterprise_portal_sessions,
-    )
     engine = get_engine()
-    oss_metadata.create_all(engine, tables=[enterprise_portal_messages, enterprise_portal_sessions])
     from client_portal import db as pdb
     from utils.helpers import utc_now_iso
     pdb.create_portal_session(THREAD, AGENT, ALICE, utc_now_iso())

@@ -37,10 +37,10 @@ import asyncio
 import json
 import os
 import re
-import sqlite3
 import sys
 from pathlib import Path
 
+import psycopg2
 import pytest
 
 _REPO = Path(__file__).resolve().parents[2]
@@ -51,6 +51,8 @@ _REPO = Path(__file__).resolve().parents[2]
 # conftest-managed `src/backend` entries. Mirrors test_1808.
 if str(_REPO) not in sys.path:
     sys.path.append(str(_REPO))
+
+from db_harness import db_backend, run, seed_user  # noqa: E402,F401
 
 os.environ.setdefault("REDIS_URL", "redis://test:test@redis:6379")
 os.environ.setdefault("REDIS_PASSWORD", "test")
@@ -109,66 +111,33 @@ class _FakeLockManager:
         return self.lock
 
 
-def _seed_db(db_path: Path) -> None:
-    conn = sqlite3.connect(db_path)
-    conn.execute(
-        """
-        CREATE TABLE agent_schedules (
-            id TEXT PRIMARY KEY, agent_name TEXT, name TEXT, cron_expression TEXT,
-            message TEXT, enabled INTEGER, timezone TEXT, description TEXT,
-            owner_id INTEGER, created_at TEXT, updated_at TEXT,
-            last_run_at TEXT, next_run_at TEXT, model TEXT, deleted_at TEXT
-        )
-        """
+def _seed_db() -> None:
+    """One live schedule `sch-1` for agent `a1` in the real schema. No
+    `agent_ownership` row, so `create_execution` snapshots a NULL
+    subscription (#4085)."""
+    seed_user(1, "owner")
+    run(
+        "INSERT INTO agent_schedules (id, agent_name, name, cron_expression, message, "
+        "enabled, timezone, owner_id, created_at, updated_at) VALUES ('sch-1', 'a1', "
+        "'nightly', '0 3 * * *', 'do the thing', 1, 'UTC', 1, "
+        "'2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
     )
-    conn.execute(
-        """
-        CREATE TABLE schedule_executions (
-            id TEXT PRIMARY KEY, schedule_id TEXT, agent_name TEXT, status TEXT,
-            started_at TEXT, completed_at TEXT, duration_ms INTEGER, message TEXT,
-            response TEXT, error TEXT, triggered_by TEXT, model_used TEXT,
-            attempt_number INTEGER DEFAULT 1, retry_of_execution_id TEXT,
-            source_user_id INTEGER, source_user_email TEXT, source_agent_name TEXT,
-            source_mcp_key_id TEXT, source_mcp_key_name TEXT, chain_depth INTEGER,
-            subscription_id TEXT,  -- #4085: snapshotted on every insert
-            -- Written by update_execution_status. Omitting them made the
-            -- abandon path raise OperationalError, which its fail-safe
-            -- swallowed, so the row stayed `running` and the test "found" a bug
-            -- that was the fixture's. Keep this column set in step with the
-            -- UPDATE in db.update_execution_status.
-            context_used INTEGER, context_max INTEGER, cost REAL,
-            tool_calls TEXT, execution_log TEXT, claude_session_id TEXT
-        )
-        """
-    )
-    conn.execute(
-        # #4085: create_execution snapshots the agent's subscription from here.
-        "CREATE TABLE agent_ownership (agent_name TEXT PRIMARY KEY, "
-        "subscription_id TEXT, deleted_at TEXT)"
-    )
-    conn.execute(
-        "INSERT INTO agent_schedules VALUES ('sch-1','a1','nightly','0 3 * * *',"
-        "'do the thing',1,'UTC',NULL,1,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z',"
-        "NULL,NULL,NULL,NULL)"
-    )
-    conn.commit()
-    conn.close()
 
 
-def _executions(db_path: Path) -> list[dict]:
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
-    rows = [dict(r) for r in conn.execute("SELECT * FROM schedule_executions")]
-    conn.close()
-    return rows
+def _executions() -> list[dict]:
+    from db.engine import get_engine
+    from sqlalchemy import text
+
+    with get_engine().connect() as conn:
+        return [dict(r._mapping) for r in conn.execute(text("SELECT * FROM schedule_executions"))]
 
 
-def _app(db_path: Path, *, grant_lock: bool = True, ran: list | None = None):
+def _app(*, grant_lock: bool = True, ran: list | None = None):
     """A SchedulerApp whose service is real but whose lock manager is a fake,
     with `_execute_schedule_with_lock` stubbed so no agent is contacted."""
     app = _main_module().SchedulerApp()
     service = _service_module().SchedulerService(
-        database=_database_module().SchedulerDatabase(str(db_path)),
+        database=_database_module().SchedulerDatabase(),
         lock_manager=_FakeLockManager(grant=grant_lock),
         redis_url="redis://test:test@redis:6379",
     )
@@ -211,12 +180,11 @@ def _payload(response) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def test_trigger_returns_a_real_execution_id(tmp_path):
+def test_trigger_returns_a_real_execution_id(db_backend):  # noqa: F811
     """The bug, directly: the response had no id because it was sent before the
     row existed."""
-    db_path = tmp_path / "t.db"
-    _seed_db(db_path)
-    app = _app(db_path)
+    _seed_db()
+    app = _app()
 
     response = asyncio.run(_trigger(app))
     body = _payload(response)
@@ -225,28 +193,27 @@ def test_trigger_returns_a_real_execution_id(tmp_path):
     assert body["status"] == "triggered"
     assert body.get("execution_id"), "the response still carries no execution_id"
 
-    rows = _executions(db_path)
+    rows = _executions()
     assert len(rows) == 1
     assert body["execution_id"] == rows[0]["id"], (
         "the returned id does not name the row that was created"
     )
 
 
-def test_the_returned_id_is_usable_before_the_run_finishes(tmp_path):
+def test_the_returned_id_is_usable_before_the_run_finishes(db_backend):  # noqa: F811
     """The id must be valid at RESPONSE time, not eventually.
 
     The whole point is that a caller can poll it. If the row only appeared once
     the background task got around to it, the id would name nothing for a
     while, and a fast poller would 404 — a subtler version of the same bug.
     """
-    db_path = tmp_path / "t.db"
-    _seed_db(db_path)
-    app = _app(db_path)
+    _seed_db()
+    app = _app()
 
     async def _drive():
         # Deliberately NOT awaiting the background task before looking.
         response = await app._trigger_handler(_FakeRequest("sch-1"))
-        return _payload(response), _executions(db_path)
+        return _payload(response), _executions()
 
     body, rows = asyncio.run(_drive())
 
@@ -256,26 +223,24 @@ def test_the_returned_id_is_usable_before_the_run_finishes(tmp_path):
     assert rows[0]["triggered_by"] == "manual"
 
 
-def test_exactly_one_execution_row_per_trigger(tmp_path):
+def test_exactly_one_execution_row_per_trigger(db_backend):  # noqa: F811
     """Handler-creates + service-creates would be two rows for one trigger, and
     the caller's id would name the one that never runs."""
-    db_path = tmp_path / "t.db"
-    _seed_db(db_path)
+    _seed_db()
     ran = []
-    app = _app(db_path, ran=ran)
+    app = _app(ran=ran)
 
     asyncio.run(_trigger(app))
 
-    assert len(_executions(db_path)) == 1, "one trigger produced more than one row"
+    assert len(_executions()) == 1, "one trigger produced more than one row"
     # And the run was handed the row rather than left to make its own.
     assert ran and ran[0]["execution"] is not None
 
 
-def test_service_does_not_recreate_a_passed_execution(tmp_path):
+def test_service_does_not_recreate_a_passed_execution(db_backend):  # noqa: F811
     """The other half of the same invariant, at the service boundary."""
-    db_path = tmp_path / "t.db"
-    _seed_db(db_path)
-    db = _database_module().SchedulerDatabase(str(db_path))
+    _seed_db()
+    db = _database_module().SchedulerDatabase()
     service = _service_module().SchedulerService(
         database=db,
         lock_manager=_FakeLockManager(grant=True),
@@ -299,7 +264,7 @@ def test_service_does_not_recreate_a_passed_execution(tmp_path):
         )
     )
 
-    rows = _executions(db_path)
+    rows = _executions()
     assert len(rows) == 1, "the service created a second row for a pre-created run"
     assert dispatched == [pre.id], "the pre-created row was not the one dispatched"
 
@@ -309,11 +274,10 @@ def test_service_does_not_recreate_a_passed_execution(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_lock_denied_returns_409_not_a_false_triggered(tmp_path):
+def test_lock_denied_returns_409_not_a_false_triggered(db_backend):  # noqa: F811
     """A suppressed trigger used to be byte-identical to a real one."""
-    db_path = tmp_path / "t.db"
-    _seed_db(db_path)
-    app = _app(db_path, grant_lock=False)
+    _seed_db()
+    app = _app(grant_lock=False)
 
     response = asyncio.run(_trigger(app))
     body = _payload(response)
@@ -325,24 +289,22 @@ def test_lock_denied_returns_409_not_a_false_triggered(tmp_path):
     )
 
 
-def test_lock_denied_creates_no_execution_row(tmp_path):
+def test_lock_denied_creates_no_execution_row(db_backend):  # noqa: F811
     """Nothing ran, so nothing may be recorded as running. (Auditing the
     *cron*-side suppression is #1969's job and uses a `skipped` row; this path
     simply must not invent a `running` one.)"""
-    db_path = tmp_path / "t.db"
-    _seed_db(db_path)
-    app = _app(db_path, grant_lock=False)
+    _seed_db()
+    app = _app(grant_lock=False)
 
     asyncio.run(_trigger(app))
 
-    assert _executions(db_path) == []
+    assert _executions() == []
 
 
-def test_lock_denied_does_not_run_the_schedule(tmp_path):
-    db_path = tmp_path / "t.db"
-    _seed_db(db_path)
+def test_lock_denied_does_not_run_the_schedule(db_backend):  # noqa: F811
+    _seed_db()
     ran = []
-    app = _app(db_path, grant_lock=False, ran=ran)
+    app = _app(grant_lock=False, ran=ran)
 
     asyncio.run(_trigger(app))
 
@@ -354,23 +316,21 @@ def test_lock_denied_does_not_run_the_schedule(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_lock_released_exactly_once_on_success(tmp_path):
+def test_lock_released_exactly_once_on_success(db_backend):  # noqa: F811
     """Released twice, a lock re-acquired by the next run in between would be
     freed out from under it."""
-    db_path = tmp_path / "t.db"
-    _seed_db(db_path)
-    app = _app(db_path)
+    _seed_db()
+    app = _app()
 
     asyncio.run(_trigger(app))
 
     assert app.scheduler_service.lock_manager.lock.release_count == 1
 
 
-def test_lock_released_when_the_run_raises(tmp_path):
+def test_lock_released_when_the_run_raises(db_backend):  # noqa: F811
     """A failing run must not strand the lock until its Redis TTL."""
-    db_path = tmp_path / "t.db"
-    _seed_db(db_path)
-    app = _app(db_path)
+    _seed_db()
+    app = _app()
 
     async def _boom(*args, **kwargs):
         raise RuntimeError("agent exploded")
@@ -382,16 +342,15 @@ def test_lock_released_when_the_run_raises(tmp_path):
     assert app.scheduler_service.lock_manager.lock.release_count == 1
 
 
-def test_lock_released_when_the_row_cannot_be_created(tmp_path):
+def test_lock_released_when_the_row_cannot_be_created(db_backend):  # noqa: F811
     """The new failure window: the lock is held across `create_execution`. If
     that write fails we must release before returning, or the schedule is
     wedged until the TTL for a run that never started."""
-    db_path = tmp_path / "t.db"
-    _seed_db(db_path)
-    app = _app(db_path)
+    _seed_db()
+    app = _app()
 
     def _fail(*args, **kwargs):
-        raise sqlite3.OperationalError("disk I/O error")
+        raise psycopg2.OperationalError("disk I/O error")
 
     app.scheduler_service.db.create_execution = _fail
 
@@ -401,11 +360,10 @@ def test_lock_released_when_the_row_cannot_be_created(tmp_path):
     assert app.scheduler_service.lock_manager.lock.release_count == 1
 
 
-def test_lock_released_when_row_creation_returns_none(tmp_path):
+def test_lock_released_when_row_creation_returns_none(db_backend):  # noqa: F811
     """Same window, non-raising variant."""
-    db_path = tmp_path / "t.db"
-    _seed_db(db_path)
-    app = _app(db_path)
+    _seed_db()
+    app = _app()
     app.scheduler_service.db.create_execution = lambda *a, **k: None
 
     response = asyncio.run(_trigger(app))
@@ -414,7 +372,7 @@ def test_lock_released_when_row_creation_returns_none(tmp_path):
     assert app.scheduler_service.lock_manager.lock.release_count == 1
 
 
-def test_the_spawned_task_is_strongly_referenced(tmp_path):
+def test_the_spawned_task_is_strongly_referenced(db_backend):  # noqa: F811
     """The event loop keeps only a WEAK reference to a task, so a bare
     `create_task(...)` nobody holds can be collected mid-flight (asyncio says
     so outright).
@@ -427,9 +385,8 @@ def test_the_spawned_task_is_strongly_referenced(tmp_path):
     """
     import asyncio
 
-    db_path = tmp_path / "t.db"
-    _seed_db(db_path)
-    app = _app(db_path)
+    _seed_db()
+    app = _app()
 
     seen = {}
 
@@ -451,12 +408,11 @@ def test_the_spawned_task_is_strongly_referenced(tmp_path):
     )
 
 
-def test_no_lock_acquired_for_an_unknown_schedule(tmp_path):
+def test_no_lock_acquired_for_an_unknown_schedule(db_backend):  # noqa: F811
     """The 404 gate must stay ahead of the lock — locking a schedule that does
     not exist would block nothing and leak a key."""
-    db_path = tmp_path / "t.db"
-    _seed_db(db_path)
-    app = _app(db_path)
+    _seed_db()
+    app = _app()
 
     response = asyncio.run(_trigger(app, schedule_id="nope"))
 
@@ -469,16 +425,15 @@ def test_no_lock_acquired_for_an_unknown_schedule(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_gate_abort_fails_the_precreated_row(tmp_path):
+def test_gate_abort_fails_the_precreated_row(db_backend):  # noqa: F811
     """The schedule is deleted between the response and the task starting.
 
     The row already exists and its id is already in the caller's hands. Left
     `running` it never terminates — canary E-01's exact signature, and a task
     the UI shows forever.
     """
-    db_path = tmp_path / "t.db"
-    _seed_db(db_path)
-    db = _database_module().SchedulerDatabase(str(db_path))
+    _seed_db()
+    db = _database_module().SchedulerDatabase()
     service = _service_module().SchedulerService(
         database=db,
         lock_manager=_FakeLockManager(grant=True),
@@ -489,10 +444,9 @@ def test_gate_abort_fails_the_precreated_row(tmp_path):
         schedule_id="sch-1", agent_name="a1", message="m", triggered_by="manual"
     )
 
-    conn = sqlite3.connect(db_path)
-    conn.execute("DELETE FROM agent_schedules WHERE id = 'sch-1'")
-    conn.commit()
-    conn.close()
+    # Soft delete: the pre-created row references the schedule, and that is
+    # how a schedule is deleted (#834).
+    run("UPDATE agent_schedules SET deleted_at = '2026-01-02T00:00:00Z' WHERE id = 'sch-1'")
 
     asyncio.run(
         service._execute_schedule_with_lock(
@@ -500,7 +454,7 @@ def test_gate_abort_fails_the_precreated_row(tmp_path):
         )
     )
 
-    rows = _executions(db_path)
+    rows = _executions()
     assert len(rows) == 1
     assert rows[0]["status"] == "failed", (
         "a pre-created row was left running after the run was abandoned (#1968)"
@@ -508,19 +462,18 @@ def test_gate_abort_fails_the_precreated_row(tmp_path):
     assert rows[0]["error"]
 
 
-def test_abandon_helper_never_raises(tmp_path):
+def test_abandon_helper_never_raises(db_backend):  # noqa: F811
     """It runs on abort paths. A raise there would replace a clean abandon with
     an exception in a background task nobody awaits."""
-    db_path = tmp_path / "t.db"
-    _seed_db(db_path)
+    _seed_db()
     service = _service_module().SchedulerService(
-        database=_database_module().SchedulerDatabase(str(db_path)),
+        database=_database_module().SchedulerDatabase(),
         lock_manager=_FakeLockManager(grant=True),
         redis_url="redis://test:test@redis:6379",
     )
 
     def _fail(*args, **kwargs):
-        raise sqlite3.OperationalError("gone")
+        raise psycopg2.OperationalError("gone")
 
     service.db.update_execution_status = _fail
 
@@ -536,12 +489,11 @@ def test_abandon_helper_never_raises(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_precreated_row_still_carries_the_caller_identity(tmp_path):
+def test_precreated_row_still_carries_the_caller_identity(db_backend):  # noqa: F811
     """`create_execution` moved from the service into the handler. The origin
     columns must move with it, or #1970 silently regresses to all-NULL."""
-    db_path = tmp_path / "t.db"
-    _seed_db(db_path)
-    app = _app(db_path)
+    _seed_db()
+    app = _app()
 
     asyncio.run(
         _trigger(
@@ -556,22 +508,21 @@ def test_precreated_row_still_carries_the_caller_identity(tmp_path):
         )
     )
 
-    row = _executions(db_path)[0]
+    row = _executions()[0]
     assert row["source_user_id"] == 7
     assert row["source_user_email"] == "operator@example.com"
     assert row["source_mcp_key_id"] == "key-abc"
     assert row["source_mcp_key_name"] == "ops laptop"
 
 
-def test_webhook_trigger_still_records_its_trigger_type(tmp_path):
-    db_path = tmp_path / "t.db"
-    _seed_db(db_path)
-    app = _app(db_path)
+def test_webhook_trigger_still_records_its_trigger_type(db_backend):  # noqa: F811
+    _seed_db()
+    app = _app()
 
     response = asyncio.run(_trigger(app, body={"triggered_by": "webhook"}))
 
     assert _payload(response)["triggered_by"] == "webhook"
-    assert _executions(db_path)[0]["triggered_by"] == "webhook"
+    assert _executions()[0]["triggered_by"] == "webhook"
 
 
 # ---------------------------------------------------------------------------

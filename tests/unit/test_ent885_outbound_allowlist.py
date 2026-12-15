@@ -9,7 +9,7 @@ list; a host off the list gets the v0.9.5 SSRF refusal. Both sides are proven
 here through the two production readers of the list — the register-time check
 in ``a2a_outbound.upsert_endpoint`` and the per-call re-validation in
 ``a2a_client.validate_endpoint`` — with the list written through the real
-``set_entries`` into the real unit SQLite, exactly as the admin route does.
+``set_entries`` into the harness database, exactly as the admin route does.
 Neither reader is handed ``trusted_entries=``: the point is that the STORED
 list is what admits the host.
 
@@ -26,6 +26,8 @@ import pytest
 from services import a2a_client, a2a_outbound
 from services import a2a_trusted_networks as tn
 from utils import url_validation
+
+from db_harness import db_backend  # noqa: F401
 
 pytestmark = pytest.mark.unit
 
@@ -45,7 +47,7 @@ def tailnet_dns(monkeypatch):
 
 
 @pytest.fixture()
-def admin_list(monkeypatch):
+def admin_list(db_backend, monkeypatch):
     """Write the list the way the admin route does; empty it again afterwards."""
     monkeypatch.setattr(tn, "_local_gateways", lambda: frozenset())
 

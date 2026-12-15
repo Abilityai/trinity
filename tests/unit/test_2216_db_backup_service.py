@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -24,7 +23,6 @@ _BACKEND_STR = str(_BACKEND)
 if _BACKEND_STR not in sys.path:
     sys.path.insert(0, _BACKEND_STR)
 
-import db.connection as db_connection  # noqa: E402
 import redis_breaker_util  # noqa: E402
 import database  # noqa: E402
 import services.db_backup_service as svc_mod  # noqa: E402
@@ -97,25 +95,31 @@ class FakeRedis:
         self.store.pop(key, None)
 
 
+async def _ok_dump(self, conninfo, password, tmp):
+    """Stands in for the pg_dump subprocess: writes a file with the PGDMP magic."""
+    Path(tmp).write_bytes(b"PGDMP" + b"\0" * 64)
+    return {"duration_seconds": 0.0, "size_bytes": os.path.getsize(tmp)}
+
+
+async def _failing_dump(self, conninfo, password, tmp):
+    raise RuntimeError("boom")
+
+
+async def _fixed_estimate(self, sqlite_backend):
+    return 4096
+
+
 @pytest.fixture
 def env(tmp_path, monkeypatch):
-    """Scratch DB + fake db facade + no Redis (fail-open default)."""
-    db_path = tmp_path / "trinity.db"
-    conn = sqlite3.connect(str(db_path))
-    conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)")
-    conn.executemany("INSERT INTO t (v) VALUES (?)", [(f"r{i}",) for i in range(30)])
-    conn.commit()
-    conn.close()
-
+    """PostgreSQL arm with pg_dump faked + fake db facade + no Redis (fail-open default)."""
     fake = FakeDB()
-    monkeypatch.setattr(db_connection, "DB_PATH", str(db_path))
     monkeypatch.setattr(database, "db", fake)
     monkeypatch.setattr(redis_breaker_util, "get_breaker_redis", lambda: None)
     monkeypatch.setattr(svc_mod, "DB_BACKUP_ENABLED", True)
-    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setattr(DBBackupService, "_pg_dump_to", _ok_dump)
+    monkeypatch.setattr(DBBackupService, "_estimate_source_bytes", _fixed_estimate)
 
     return SimpleNamespace(
-        db_path=db_path,
         backup_dir=tmp_path / "backups",
         fake=fake,
         svc=DBBackupService(),
@@ -145,9 +149,8 @@ class TestRunAndDayKey:
     def test_success_writes_artifact_and_status(self, env):
         res = _run(env)
         assert res["status"] == "ok"
-        artifact = env.backup_dir / bp.sqlite_artifact_name(bp.utc_day_key())
-        assert artifact.exists()
-        bp.verify_sqlite_backup(str(artifact))
+        artifact = env.backup_dir / bp.pg_artifact_name(bp.utc_day_key())
+        assert artifact.read_bytes().startswith(b"PGDMP")
         s = env.fake.settings
         assert s["db_backup_last_status"] == "ok"
         assert s["db_backup_last_trigger"] == "scheduled"
@@ -161,7 +164,7 @@ class TestRunAndDayKey:
         assert _run(env)["status"] == "ok"
         res = _run(env)
         assert res["status"] == "skipped_exists"
-        artifacts = list(env.backup_dir.glob("trinity-backup-*.db"))
+        artifacts = list(env.backup_dir.glob("trinity-backup-*.dump"))
         assert len(artifacts) == 1
         # The skip must not clobber the durable status of the real run.
         assert env.fake.settings["db_backup_last_status"] == "ok"
@@ -260,10 +263,7 @@ class TestPreflightAndFailure:
         }
 
     def test_failed_backup_writes_status_and_alarm(self, env, monkeypatch):
-        monkeypatch.setattr(
-            DBBackupService, "_sqlite_backup_and_verify",
-            staticmethod(lambda *a: (_ for _ in ()).throw(RuntimeError("boom"))),
-        )
+        monkeypatch.setattr(DBBackupService, "_pg_dump_to", _failing_dump)
         res = _run(env)
         assert res["status"] == "failed"
         assert "boom" in env.fake.settings["db_backup_last_error"]
@@ -281,10 +281,7 @@ class TestPreflightAndFailure:
         old = _plant(
             env.backup_dir, "trinity-backup-20260101.db", age_days=40
         )
-        monkeypatch.setattr(
-            DBBackupService, "_sqlite_backup_and_verify",
-            staticmethod(lambda *a: (_ for _ in ()).throw(RuntimeError("boom"))),
-        )
+        monkeypatch.setattr(DBBackupService, "_pg_dump_to", _failing_dump)
         res = _run(env)
         assert res["status"] == "failed"
         assert not old.exists(), (
@@ -320,10 +317,7 @@ class TestPreflightAndFailure:
 class TestEdgeAlarm:
 
     def _fail(self, monkeypatch):
-        monkeypatch.setattr(
-            DBBackupService, "_sqlite_backup_and_verify",
-            staticmethod(lambda *a: (_ for _ in ()).throw(RuntimeError("boom"))),
-        )
+        monkeypatch.setattr(DBBackupService, "_pg_dump_to", _failing_dump)
 
     def test_fires_once_per_episode_rearmed_by_success(self, env, monkeypatch):
         self._fail(monkeypatch)
@@ -334,11 +328,7 @@ class TestEdgeAlarm:
             "continued failure must NOT re-alarm (the staleness re-alarm owns "
             "duration; 288 identical alerts a day is how an alert gets muted)"
         )
-        monkeypatch.undo()
-        monkeypatch.setattr(svc_mod, "DB_BACKUP_ENABLED", True)
-        monkeypatch.setattr(database, "db", env.fake)
-        monkeypatch.setattr(db_connection, "DB_PATH", str(env.db_path))
-        monkeypatch.setattr(redis_breaker_util, "get_breaker_redis", lambda: None)
+        monkeypatch.setattr(DBBackupService, "_pg_dump_to", _ok_dump)
         assert _run(env)["status"] == "ok"
         assert len(env.fake.queue_items) == 1, "success alarms nothing"
         # New episode: delete today's artifact so the day-key gate re-opens.
@@ -366,10 +356,7 @@ class TestStaleness:
     def _stale_env(self, env, monkeypatch, *, success_age_days):
         env.fake.settings["db_backup_last_success_at"] = self._age(success_age_days)
         env.fake.settings["db_backup_last_status"] = "failed"  # mid-episode
-        monkeypatch.setattr(
-            DBBackupService, "_sqlite_backup_and_verify",
-            staticmethod(lambda *a: (_ for _ in ()).throw(RuntimeError("boom"))),
-        )
+        monkeypatch.setattr(DBBackupService, "_pg_dump_to", _failing_dump)
 
     def _staleness_alarms(self, env):
         return [
@@ -401,10 +388,7 @@ class TestStaleness:
         must not be forever silent after its single edge alarm."""
         env.fake.settings["db_backup_first_attempt_at"] = self._age(4)
         env.fake.settings["db_backup_last_status"] = "failed"
-        monkeypatch.setattr(
-            DBBackupService, "_sqlite_backup_and_verify",
-            staticmethod(lambda *a: (_ for _ in ()).throw(RuntimeError("boom"))),
-        )
+        monkeypatch.setattr(DBBackupService, "_pg_dump_to", _failing_dump)
         _run(env)
         assert len(self._staleness_alarms(env)) == 1
 
@@ -579,8 +563,8 @@ class TestPgDump:
         assert argv[argv.index("-d") + 1] == "postgresql://u@h:5432/db?sslmode=require"
         assert all("sekret" not in a for a in argv), "argv is world-readable /proc"
         assert captured["env"]["PGPASSWORD"] == "sekret"
-        # Owner-only, like the SQLite arm: pg_dump -f creates 0644 & ~umask
-        # and the verify step tightens it before the atomic rename.
+        # Owner-only: pg_dump -f creates 0644 & ~umask and the verify step
+        # tightens it before the atomic rename.
         assert (os.stat(tmp).st_mode & 0o777) == 0o600
 
     def test_no_password_leaves_pgpassword_unset(self, env, monkeypatch, tmp_path):
@@ -634,7 +618,6 @@ class TestPgDump:
         self, env, monkeypatch
     ):
         import db.engine as db_engine
-        monkeypatch.setattr(db_engine, "is_sqlite", lambda url=None: False)
         monkeypatch.setattr(
             db_engine, "resolve_database_url",
             lambda: "postgresql://u:pw@h:5432/db",

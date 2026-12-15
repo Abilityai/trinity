@@ -45,10 +45,6 @@ def portal(tmp_path, monkeypatch):
     which resolves `sys.modules["services.x"]` — so the patch target is the
     module object, obtained here the same way that file obtains it.
     """
-    monkeypatch.setenv("TRINITY_DB_PATH", str(tmp_path / "t.db"))
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(tmp_path / "t.db"))
-
     import importlib
     import sys
 

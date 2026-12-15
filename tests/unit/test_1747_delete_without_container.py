@@ -26,6 +26,8 @@ from pathlib import Path
 
 import pytest
 
+from db_harness import db_backend, seed_user  # noqa: F401
+
 AGENTS_ROUTER = Path(__file__).resolve().parents[2] / "src" / "backend" / "routers" / "agents.py"
 
 
@@ -84,22 +86,9 @@ def test_ephemeral_branch_still_precedes_the_container_lookup():
 # --- the primitive the guard relies on ---------------------------------------
 
 @pytest.fixture()
-def live_db(tmp_path, monkeypatch):
-    db_file = tmp_path / "trinity-1747.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-    from db.engine import get_engine
-    # mcp_api_keys is not needed by this branch's delete_agent_ownership, but
-    # #1745 makes it deactivate the agent's keys in the same transaction — create
-    # it so this fixture holds before and after that lands.
-    from db.tables import metadata as m, agent_ownership, users, mcp_api_keys
-    m.create_all(get_engine(), tables=[agent_ownership, users, mcp_api_keys])
-    from sqlalchemy import insert
-    with get_engine().begin() as conn:
-        conn.execute(insert(users).values(id=1, username="alice", role="admin",
-                                          created_at="t", updated_at="t"))
-    yield str(db_file)
+def live_db(db_backend):
+    seed_user(1, "alice", "admin")
+    yield db_backend
 
 
 def test_is_agent_live_distinguishes_the_three_states(live_db):

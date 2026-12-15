@@ -1,5 +1,5 @@
 """#3254: the database-backup and log-archive alarms report through the
-platform alert seam (#3246), against the unit island's real SQLite.
+platform alert seam (#3246), against the unit tier's real database.
 
 Pinned here, for `db_backup_failure`, `db_backup_stale` and
 `log_archive_unwritable`:
@@ -29,7 +29,7 @@ Pinned here, for `db_backup_failure`, `db_backup_stale` and
   day 30; the one-off failure reading has expired; a person's ending of the
   stale row silences one weekly re-alarm, not more.
 
-Every test runs on its own fresh SQLite database (`db_harness`), so the
+Every test runs on its own fresh database (`db_harness`), so the
 queue's fleet-wide expiry sweep the 30-day tests run reaches only that test's
 rows.
 
@@ -122,9 +122,8 @@ def clock(monkeypatch):
 
 
 @pytest.fixture
-def db(request, monkeypatch):
-    """The real database facade, on a fresh SQLite file for this test alone."""
-    request.getfixturevalue("db_backend")
+def db(db_backend, monkeypatch):
+    """The real database facade, on a fresh database for this test alone."""
     from database import db
     from services import operator_resume_service
     monkeypatch.setattr(operator_resume_service, "spawn_on_loop", lambda factory: None)

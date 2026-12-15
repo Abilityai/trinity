@@ -19,24 +19,19 @@ from __future__ import annotations
 
 import pytest
 
+from db_harness import db_backend  # noqa: F401
+
 
 @pytest.fixture()
-def keys_db(tmp_path, monkeypatch):
-    db_file = tmp_path / "trinity-keys.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-
-    from db.engine import get_engine
-    from db.tables import metadata as m, agent_ownership, users, mcp_api_keys
-    m.create_all(get_engine(), tables=[agent_ownership, users, mcp_api_keys])
-
+def keys_db(db_backend):
     from sqlalchemy import insert
+    from db.engine import get_engine
+    from db.tables import users
+
     with get_engine().begin() as conn:
         conn.execute(insert(users).values(id=1, username="alice", role="admin",
                                           created_at="t", updated_at="t"))
-    yield str(db_file)
+    yield db_backend
 
 
 def _mk_agent(name: str):

@@ -8,7 +8,7 @@ never reached the Operating Room. `create_item` now defaults those fields
 (mirroring the existing type/status/priority defaults), so the item is created
 once and the loop stops.
 
-DB-level unit test against a throwaway SQLite DB — no live backend.
+DB-level unit test against the harness PostgreSQL database — no live backend.
 """
 
 from __future__ import annotations
@@ -21,22 +21,24 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
-# Backend config raises without these; keep all DB writes in a temp file.
+# Backend config raises without these.
 os.environ.setdefault("REDIS_URL", "redis://u:p@localhost:6379")
 os.environ.setdefault("SECRET_KEY", "test-secret")
-# NB: do NOT override TRINITY_DB_PATH here. The unit conftest pins a per-process
-# temp DB and `init_database()` (run once at first `database` import) creates the
-# full schema — incl. the operator_queue table — on it. Overriding the path after
-# that first import points get_engine() at an uninitialized file, so writes fail
-# with "no such table: operator_queue" (#1426 CI regression).
 
 _BACKEND = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src", "backend"))
 if _BACKEND not in sys.path:
     sys.path.insert(0, _BACKEND)
 
 from database import db  # noqa: E402
+from db_harness import db_backend  # noqa: E402,F401
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def _fresh_db(db_backend):
+    """Each test writes to a fresh full schema on the harness database."""
+    yield
 
 
 def _make_item(**overrides) -> dict:

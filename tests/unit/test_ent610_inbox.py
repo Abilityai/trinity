@@ -2,8 +2,8 @@
 
 The Inbox owns no table, no router and no store. Everything here is a change to a
 rule that already existed, so every test pins the rule at the seam it lives in,
-against a real SQLite file built by the platform's own `init_schema` (the
-partial unique index on Main and the report indexes are part of what is tested).
+against a fresh PostgreSQL schema built by the platform's own DDL (the partial
+unique index on Main and the report indexes are part of what is tested).
 
 1. **The deliverable arm (D3).** `count_unread_by_session` is still the ONLY
    unread function. It gains a second arm: a report addressed to me, stamped to a
@@ -12,10 +12,10 @@ partial unique index on Main and the report indexes are part of what is tested).
 """
 from __future__ import annotations
 
-import sqlite3
 import uuid
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 
 pytestmark = pytest.mark.unit
 
@@ -25,20 +25,7 @@ AGENT = "scribe"
 
 
 @pytest.fixture()
-def inbox_db(tmp_path, monkeypatch):
-    db_file = tmp_path / "trinity-ent610.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-
-    from db.schema import init_schema
-
-    raw = sqlite3.connect(db_file)
-    init_schema(raw.cursor(), raw)
-    raw.commit()
-    raw.close()
-
+def inbox_db(db_backend):
     from db.engine import get_engine
     yield get_engine()
 
@@ -407,7 +394,7 @@ def test_a_main_that_cannot_be_opened_fails_soft_with_a_warning(inbox_db, inflig
 
 def test_concurrent_publishes_make_one_main(inbox_db, inflight):
     """Race-safe by the partial unique index (`idx_portal_sessions_main`), which
-    this fixture carries because it is built by `init_schema`."""
+    this fixture carries because it is built from the full schema DDL."""
     from concurrent.futures import ThreadPoolExecutor
 
     from services import report_service

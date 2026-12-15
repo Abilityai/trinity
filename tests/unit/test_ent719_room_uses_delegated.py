@@ -26,13 +26,11 @@ fleet has an admin owner (the worst case): A, the calling agent; B, which A
 holds an edge to; C, a sibling with no edge (also used as a non-member agent
 key); D, an agent A spawned with its current key; P, an agent A spawned under a
 key it no longer holds; F, another user's agent. Every check reads the real
-production schema, built once per module with `db_harness.bootstrap_schema` and
-copied fresh for each test (SQLite).
+production schema, fresh for each test (`db_harness.db_backend`).
 """
 from __future__ import annotations
 
 import importlib
-import shutil
 import sys
 import time
 from pathlib import Path
@@ -45,7 +43,7 @@ import _route_census as rc  # noqa: E402
 _TESTS = str(Path(__file__).resolve().parents[1])
 if _TESTS not in sys.path:
     sys.path.insert(0, _TESTS)
-from db_harness import bootstrap_schema, run, scalar, seed_agent, seed_user  # noqa: E402
+from db_harness import db_backend, run, scalar, seed_agent, seed_user  # noqa: E402,F401
 
 pytestmark = pytest.mark.unit
 
@@ -76,43 +74,10 @@ def _not_accessible(agent: str) -> dict:
 # Harness
 # --------------------------------------------------------------------------- #
 
-@pytest.fixture(scope="module")
-def _schema_template(tmp_path_factory):
-    """The production schema, built ONCE per module with `db_harness`'s own
-    builder, so a test starts from a byte copy instead of re-running every DDL
-    statement (about ten seconds a test on a loaded laptop)."""
-    from db.engine import dispose_engines
-
-    template = tmp_path_factory.mktemp("ent719-rooms-schema") / "trinity.db"
-    patch = pytest.MonkeyPatch()
-    try:
-        patch.setenv("TRINITY_DB_PATH", str(template))
-        patch.delenv("DATABASE_URL", raising=False)
-        dispose_engines()
-        bootstrap_schema()
-    finally:
-        dispose_engines()
-        patch.undo()
-    return template
-
-
 @pytest.fixture
-def fresh_db(_schema_template, tmp_path, monkeypatch):
-    """A fresh database per test: a copy of this module's template."""
-    from db.engine import dispose_engines
-
-    path = tmp_path / "trinity.db"
-    for suffix in ("", "-wal", "-shm"):
-        source = Path(str(_schema_template) + suffix)
-        if source.exists():
-            shutil.copyfile(source, str(path) + suffix)
-    monkeypatch.setenv("TRINITY_DB_PATH", str(path))
-    monkeypatch.delenv("DATABASE_URL", raising=False)
-    dispose_engines()
-    try:
-        yield path
-    finally:
-        dispose_engines()
+def fresh_db(db_backend):
+    """A fresh copy of the production schema per test (`db_harness.db_backend`)."""
+    yield
 
 
 @pytest.fixture

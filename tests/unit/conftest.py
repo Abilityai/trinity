@@ -365,6 +365,23 @@ def _restore_invariant_sys_modules() -> None:
 import config as _real_config  # noqa: E402,F401
 import database as _real_database  # noqa: E402,F401
 
+# #4175: tests seed explicit small ids (`users.id = 1`) on the boot database too.
+# A PostgreSQL sequence does not see explicit ids, so start every sequence high
+# (the same rule `db_harness` applies to its template).
+def _raise_boot_sequences() -> None:
+    from sqlalchemy import text as _text
+
+    from db.engine import get_engine as _get_engine
+
+    with _get_engine().begin() as _conn:
+        for (_seq,) in _conn.execute(_text(
+                "SELECT quote_ident(sequence_schema) || '.' || quote_ident(sequence_name) "
+                "FROM information_schema.sequences WHERE sequence_schema = 'public'")):
+            _conn.execute(_text("SELECT setval(:s, 100000, false)"), {"s": _seq})
+
+
+_raise_boot_sequences()
+
 _SYS_MODULES_BASELINE_KEYS = frozenset(sys.modules)
 _SYS_MODULES_BASELINE_VALUES = {
     k: sys.modules[k]

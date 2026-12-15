@@ -24,7 +24,7 @@ subtly wrong:
     title is a 400 carrying `invalid_title` and a sentence with an example —
     the same rule for a thread and a room, from one leaf.
 
-Runs the db-layer tests against a throwaway sqlite carrying the real tables, so
+Runs the db-layer tests against the harness PostgreSQL database with the real schema, so
 the guard's WHERE clause is the code under test rather than a mock of it.
 """
 from __future__ import annotations
@@ -32,6 +32,7 @@ from __future__ import annotations
 import logging
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 
 pytestmark = pytest.mark.unit
 
@@ -127,23 +128,9 @@ def test_title_plan(row, history, expected):
 # ---------------------------------------------------------------------------
 
 @pytest.fixture()
-def portal_db(tmp_path, monkeypatch):
-    db_file = tmp_path / "trinity-titles.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-
+def portal_db(db_backend):
     from db.engine import get_engine
-    from db.tables import (
-        metadata as oss_metadata,
-        enterprise_portal_messages,
-        enterprise_portal_sessions,
-    )
-    oss_metadata.create_all(get_engine(), tables=[
-        enterprise_portal_messages,
-        enterprise_portal_sessions,
-    ])
+
     yield get_engine()
 
 
@@ -399,17 +386,16 @@ def test_the_settings_read_carries_the_health(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Both migration tracks carry the column
+# The Alembic track and the DDL carry the column
 # ---------------------------------------------------------------------------
 
-def test_title_source_is_on_both_tracks_and_the_ddl():
+def test_title_source_is_on_the_alembic_track_and_the_ddl():
     from pathlib import Path
-    from db import migrations, schema, tables
+    from db import schema, tables
     assert "title_source" in tables.enterprise_portal_sessions.c
     assert "title_source TEXT" in schema.SCHEMA_SQL["enterprise_portal_sessions"] if hasattr(schema, "SCHEMA_SQL") \
         else "title_source TEXT" in Path(schema.__file__).read_text()
-    assert any(name == "portal_session_title_source" for name, _fn in migrations.MIGRATIONS)
-    rev = Path(migrations.__file__).resolve().parents[1] / "migrations" / "versions" / "0052_portal_session_title_source.py"
+    rev = Path(schema.__file__).resolve().parents[1] / "migrations" / "versions" / "0052_portal_session_title_source.py"
     text = rev.read_text()
     assert 'down_revision = "0051_agent_loops_terminal_driven"' in text
     assert "ADD COLUMN IF NOT EXISTS title_source" in text

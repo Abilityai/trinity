@@ -1,8 +1,8 @@
 """
 #3246 C3 — the locked platform-alert accessors and the platform ending.
 
-Against the unit island's real SQLite (`init_database()` schema, the #3130
-`real_db` shape). What is proved here, each at the layer it lives in:
+Against a fresh PostgreSQL schema (`db_backend`, the #3130 `real_db`
+shape). What is proved here, each at the layer it lives in:
 
 * `create_platform_item` is find → touch → count → insert in ONE locked
   transaction: two readings of a subject are one pending row, the second
@@ -28,6 +28,8 @@ _BACKEND = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "
 if _BACKEND not in sys.path:
     sys.path.insert(0, _BACKEND)
 
+from db_harness import db_backend  # noqa: E402,F401
+
 pytestmark = pytest.mark.unit
 
 
@@ -42,7 +44,7 @@ def _item(rid, *, title="t", question="q", priority="high", context=None, expire
 
 
 @pytest.fixture
-def real_db():
+def real_db(db_backend):
     from database import db
     return db
 

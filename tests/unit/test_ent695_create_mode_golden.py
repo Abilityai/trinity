@@ -44,7 +44,7 @@ path's own `_resolve_local_template` over the in-repo template catalog,
 `configure_folders` / `configure_permissions` / `create_schedules` /
 `configure_tags` / `create_system_view` / `start_all_agents`), the seeder, and
 the database (`db_backend`: the full production schema on a fresh
-SQLite file per test). Seams: the authenticated principal (a dependency
+PostgreSQL schema per test). Seams: the authenticated principal (a dependency
 override), and the two `routers.agents` facade functions create mode resolves
 at call time, `create_agent_internal` (records the call, raises where a case
 says so, otherwise registers the ownership row the real create leaves behind)
@@ -62,8 +62,8 @@ Stability rules the fixture follows
   - a column named `*_at` holds a clock reading and is recorded as
     `<timestamp>` when set, `None` when not, so setting or clearing one is
     still a change;
-  - a lone INTEGER PRIMARY KEY is a rowid, decided by insertion order rather
-    than by create mode, and is left out; the row's content is still compared,
+  - a lone INTEGER PRIMARY KEY is a generated key, decided by insertion order
+    rather than by create mode, and is left out; the row's content is still compared,
     as a multiset.
 * The clock the seeder stamps into `default_system_seed_info.seeded_at` is
   frozen at its binding in `system_seed_service` (`utc_now_iso`), so the
@@ -127,7 +127,7 @@ from models import User
 
 pytestmark = pytest.mark.unit
 
-# The full production schema on a fresh SQLite file per test. Bound by
+# The full production schema, fresh per test. Bound by
 # assignment, not by a bare import, so no unused-import autofix can drop it.
 db_backend = db_harness.db_backend
 
@@ -316,24 +316,18 @@ TIMESTAMP = "<timestamp>"
 
 def _fleet_snapshot() -> dict:
     """{table: [row, ...]} for EVERY table, all columns, clock columns as
-    `<timestamp>` (or None) and a lone INTEGER PRIMARY KEY (a rowid) left out."""
+    `<timestamp>` (or None) and a lone INTEGER PRIMARY KEY (a generated key) left out."""
+    from sqlalchemy import inspect as sa_inspect
+
     with get_engine().connect() as conn:
-        tables = [
-            row[0]
-            for row in conn.execute(
-                text(
-                    "SELECT name FROM sqlite_master WHERE type = 'table' "
-                    "AND name NOT LIKE 'sqlite_%' ORDER BY name"
-                )
-            )
-        ]
+        inspector = sa_inspect(conn)
         snapshot = {}
-        for table in tables:
-            info = conn.execute(text(f'PRAGMA table_info("{table}")')).mappings().all()
-            keys = [c for c in info if c["pk"]]
+        for table in sorted(inspector.get_table_names()):
+            keys = inspector.get_pk_constraint(table)["constrained_columns"]
+            types = {c["name"]: str(c["type"]).upper() for c in inspector.get_columns(table)}
             rowid = (
-                {keys[0]["name"]}
-                if len(keys) == 1 and (keys[0]["type"] or "").upper() == "INTEGER"
+                {keys[0]}
+                if len(keys) == 1 and types.get(keys[0]) == "INTEGER"
                 else set()
             )
             snapshot[table] = [

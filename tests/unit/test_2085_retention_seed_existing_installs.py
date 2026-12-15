@@ -24,13 +24,12 @@ These tests pin the properties that make that safe:
 """
 from __future__ import annotations
 
-import re
-import sqlite3
 from pathlib import Path
 
 import pytest
 
 import database as _database
+from db_harness import db_backend, run, seed_user  # noqa: F401
 from services.settings_service import (
     COMMUNITY_FRESH_INSTALL_SEED,
     OPS_SETTINGS_DEFAULTS,
@@ -42,36 +41,26 @@ pytestmark = pytest.mark.unit
 _BACKEND = Path(__file__).resolve().parents[2] / "src" / "backend"
 
 
-def _bare_db() -> sqlite3.Connection:
-    """The moment the seed runs: after `init_schema`, before `_ensure_admin_user`."""
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(
-        """
-        CREATE TABLE users (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            username TEXT UNIQUE NOT NULL,
-            created_at TEXT
-        );
-        CREATE TABLE system_settings (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL,
-            updated_at TEXT
-        );
-        """
-    )
-    return conn
+@pytest.fixture
+def bare_db(db_backend):
+    """The moment the seed runs: schema built, `users` still empty."""
+    yield
 
 
-def _existing_install() -> sqlite3.Connection:
+@pytest.fixture
+def existing_install(db_backend):
     """A DB that predates this boot — the population #2085 exists for."""
-    conn = _bare_db()
-    conn.execute("INSERT INTO users (username) VALUES ('admin')")
-    conn.commit()
-    return conn
+    seed_user(1, "admin")
+    yield
 
 
-def _settings(conn) -> dict[str, str]:
-    return dict(conn.execute("SELECT key, value FROM system_settings").fetchall())
+def _settings() -> dict[str, str]:
+    from sqlalchemy import text
+
+    from db.engine import get_engine
+
+    with get_engine().connect() as conn:
+        return dict(conn.execute(text("SELECT key, value FROM system_settings")).all())
 
 
 # ---------------------------------------------------------------------------
@@ -79,42 +68,36 @@ def _settings(conn) -> dict[str, str]:
 # ---------------------------------------------------------------------------
 
 
-def test_existing_install_gets_a_row_for_every_retention_window():
+def test_existing_install_gets_a_row_for_every_retention_window(existing_install):
     """THE point of #2085. An upgraded install has no rows, so its policy lives
     in the image. After the seed it lives in its own database."""
-    conn = _existing_install()
+    _database._seed_retention_windows_engine()
 
-    _database._seed_retention_windows(conn.cursor(), conn)
-
-    stored = _settings(conn)
+    stored = _settings()
     assert set(stored) == set(RETENTION_OPS_KEYS), (
         "every retention window must get a row — any key left out still "
         "resolves from OPS_SETTINGS_DEFAULTS at prune time"
     )
 
 
-def test_the_seed_is_behaviourally_inert():
+def test_the_seed_is_behaviourally_inert(existing_install):
     """It writes the number already in force, so nothing prunes differently the
     day it runs. This is what makes it safe to ship without a migration note."""
-    conn = _existing_install()
+    _database._seed_retention_windows_engine()
 
-    _database._seed_retention_windows(conn.cursor(), conn)
-
-    for key, value in _settings(conn).items():
+    for key, value in _settings().items():
         assert value == OPS_SETTINGS_DEFAULTS[key], (
             f"{key} seeded {value!r} but the prune-time fallback was "
             f"{OPS_SETTINGS_DEFAULTS[key]!r} — that is a behaviour change"
         )
 
 
-def test_seed_runs_on_a_fresh_install_too():
+def test_seed_runs_on_a_fresh_install_too(bare_db):
     """#2085 is not conditional on install age. A fresh install gets the four
     community-floor rows from the #1638 seed and the remaining windows here."""
-    conn = _bare_db()
+    _database._seed_retention_windows_engine()
 
-    _database._seed_retention_windows(conn.cursor(), conn)
-
-    assert set(_settings(conn)) == set(RETENTION_OPS_KEYS)
+    assert set(_settings()) == set(RETENTION_OPS_KEYS)
 
 
 # ---------------------------------------------------------------------------
@@ -122,20 +105,17 @@ def test_seed_runs_on_a_fresh_install_too():
 # ---------------------------------------------------------------------------
 
 
-def test_community_floor_survives_when_both_seeds_run_in_order():
-    """Both writers use INSERT OR IGNORE, so the FIRST one to reach a key wins.
+def test_community_floor_survives_when_both_seeds_run_in_order(bare_db):
+    """Both writers insert-or-ignore, so the FIRST one to reach a key wins.
 
     Run in the real order the #1039 floor (5) survives on the four overlapping
     keys. Run backwards, a fresh install would silently get 30/90/7/30 instead
     — the community floor deleted by the change meant to protect retention.
     """
-    conn = _bare_db()
-    cur = conn.cursor()
+    _database._seed_fresh_install_retention_engine()
+    _database._seed_retention_windows_engine()
 
-    _database._seed_fresh_install_retention(cur, conn)
-    _database._seed_retention_windows(cur, conn)
-
-    stored = _settings(conn)
+    stored = _settings()
     for key, floor in COMMUNITY_FRESH_INSTALL_SEED.items():
         assert stored[key] == floor, (
             f"{key} is {stored[key]!r}, expected the #1039 floor {floor!r} — "
@@ -146,21 +126,16 @@ def test_community_floor_survives_when_both_seeds_run_in_order():
         assert stored[key] == OPS_SETTINGS_DEFAULTS[key]
 
 
-@pytest.mark.parametrize(
-    "fresh_call,all_call",
-    [
-        ("_seed_fresh_install_retention(cursor, conn)", "_seed_retention_windows(cursor, conn)"),
-        ("_seed_fresh_install_retention_engine()", "_seed_retention_windows_engine()"),
-    ],
-)
-def test_init_database_calls_the_fresh_seed_first(fresh_call, all_call):
-    """Source-order guard, on BOTH backends.
+def test_init_database_calls_the_fresh_seed_first():
+    """Source-order guard.
 
     The failure this prevents is silent: a fresh install would come up with the
     wide defaults instead of the community floor, no error anywhere, and the
     only evidence would be four `system_settings` rows holding the wrong number
     forever. Cheap to assert, expensive to notice.
     """
+    fresh_call = "_seed_fresh_install_retention_engine()"
+    all_call = "_seed_retention_windows_engine()"
     source = (_BACKEND / "database.py").read_text()
     fresh_at = source.find(fresh_call)
     all_at = source.find(all_call)
@@ -168,7 +143,7 @@ def test_init_database_calls_the_fresh_seed_first(fresh_call, all_call):
     assert fresh_at != -1, f"{fresh_call} not found in init_database"
     assert all_at != -1, f"{all_call} not found in init_database"
     assert fresh_at < all_at, (
-        f"{all_call} must run AFTER {fresh_call} — INSERT OR IGNORE means the "
+        f"{all_call} must run AFTER {fresh_call} — insert-or-ignore means the "
         "first writer wins, so the reverse order overwrites the #1039 floor"
     )
 
@@ -178,38 +153,33 @@ def test_init_database_calls_the_fresh_seed_first(fresh_call, all_call):
 # ---------------------------------------------------------------------------
 
 
-def test_seed_never_clobbers_an_operator_value():
-    conn = _existing_install()
-    conn.execute(
+def test_seed_never_clobbers_an_operator_value(existing_install):
+    run(
         "INSERT INTO system_settings (key, value, updated_at) "
         "VALUES ('execution_row_retention_days', '365', 'x')"
     )
-    conn.commit()
 
-    _database._seed_retention_windows(conn.cursor(), conn)
+    _database._seed_retention_windows_engine()
 
-    assert _settings(conn)["execution_row_retention_days"] == "365"
+    assert _settings()["execution_row_retention_days"] == "365"
 
 
-def test_seed_is_idempotent():
+def test_seed_is_idempotent(existing_install):
     """Both migration locks fail open, so two workers can race this."""
-    conn = _existing_install()
-    cur = conn.cursor()
+    _database._seed_retention_windows_engine()
+    first = _settings()
+    _database._seed_retention_windows_engine()
 
-    _database._seed_retention_windows(cur, conn)
-    first = _settings(conn)
-    _database._seed_retention_windows(cur, conn)
-
-    assert _settings(conn) == first
+    assert _settings() == first
 
 
-def test_seed_never_raises_on_a_broken_db():
+def test_seed_never_raises_on_a_broken_db(bare_db):
     """`init_database` runs at import, so raising here is a permanent boot
     crash-loop, not a failed request. A failed seed must degrade to 'this
     install keeps resolving from the code defaults' — i.e. today's behaviour."""
-    conn = sqlite3.connect(":memory:")  # no tables at all
+    run("DROP TABLE system_settings")
 
-    _database._seed_retention_windows(conn.cursor(), conn)  # must not raise
+    _database._seed_retention_windows_engine()  # must not raise
 
 
 # ---------------------------------------------------------------------------
@@ -254,7 +224,28 @@ def test_prune_still_falls_back_to_the_code_defaults():
 # ---------------------------------------------------------------------------
 
 
-def test_seed_runs_at_real_import_time(tmp_path):
+def _empty_database() -> None:
+    """Leave the harness database with no tables, so a real `import database`
+    builds it from scratch the way a fresh install does."""
+    from db.engine import dispose_engines
+
+    run("DROP SCHEMA public CASCADE")
+    run("CREATE SCHEMA public")
+    dispose_engines()
+
+
+def _import_database_env() -> dict:
+    import os
+
+    return {
+        **os.environ,
+        "DATABASE_URL": os.environ["TEST_POSTGRES_URL"],
+        "REDIS_URL": "redis://u:p@localhost:6379",
+        "SECRET_KEY": "x" * 32,
+    }
+
+
+def test_seed_runs_at_real_import_time(db_backend):
     """The regression test for the bug this feature shipped with first.
 
     `init_database()` is called from `DatabaseManager.__init__`, i.e. while
@@ -270,19 +261,14 @@ def test_seed_runs_at_real_import_time(tmp_path):
     lines from where the #2085 seed was written, and it was still walked into.
     The only test that can catch it is one that pays for a real import.
     """
-    import os
     import subprocess
     import sys
 
-    env = {
-        **os.environ,
-        "TRINITY_DB_PATH": str(tmp_path / "probe.db"),
-        "REDIS_URL": "redis://u:p@localhost:6379",
-        "SECRET_KEY": "x" * 32,
-    }
+    _empty_database()
     proc = subprocess.run(
         [sys.executable, "-c", "import database"],
-        cwd=str(_BACKEND), env=env, capture_output=True, text=True, timeout=180,
+        cwd=str(_BACKEND), env=_import_database_env(),
+        capture_output=True, text=True, timeout=180,
     )
     out = proc.stdout + proc.stderr
 
@@ -295,33 +281,21 @@ def test_seed_runs_at_real_import_time(tmp_path):
     )
 
 
-def test_seed_writes_every_window_at_real_import_time(tmp_path):
+def test_seed_writes_every_window_at_real_import_time(db_backend):
     """The other half: prove the rows land, and that the #1638 floor won the
     four keys the two seeds share (ordering, observed end-to-end rather than
     by reading the source)."""
-    import os
     import subprocess
     import sys
 
-    db_file = tmp_path / "probe.db"
-    env = {
-        **os.environ,
-        "TRINITY_DB_PATH": str(db_file),
-        "REDIS_URL": "redis://u:p@localhost:6379",
-        "SECRET_KEY": "x" * 32,
-    }
+    _empty_database()
     subprocess.run(
         [sys.executable, "-c", "import database"],
-        cwd=str(_BACKEND), env=env, capture_output=True, text=True, timeout=180,
+        cwd=str(_BACKEND), env=_import_database_env(),
+        capture_output=True, text=True, timeout=180,
     )
 
-    conn = sqlite3.connect(db_file)
-    try:
-        stored = dict(
-            conn.execute("SELECT key, value FROM system_settings").fetchall()
-        )
-    finally:
-        conn.close()
+    stored = _settings()
 
     for key in RETENTION_OPS_KEYS:
         assert key in stored, f"{key} still resolves from the image after boot"
