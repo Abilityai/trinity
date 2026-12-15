@@ -18,11 +18,11 @@ runtime:
   model: gpt-5.6-sol   # optional model override
 ```
 
-A create request can also name the runtime (`runtime` and `runtime_model` on `POST /api/agents`, the MCP `create_agent` tool, or a system manifest member), and an admin can set the runtime new agents get when nothing names one (`PUT /api/settings/agent-defaults/runtime`). The order is: the template's own block, then the request, then the instance default, then Claude Code. `GET /api/agents/runtimes` (MCP `list_runtimes`) lists each runtime, what it needs, and whether this instance has it.
+You can also pick the runtime when you create an agent: the **Runtime** field in the New agent dialog lists each runtime and says what it needs. The same choice is available as `runtime` and `runtime_model` on `POST /api/agents`, on the MCP `create_agent` tool, and on a system manifest member. An admin sets the runtime new agents get when nothing names one under **Settings → Agents → Default runtime for new agents**, and sets the OpenCode provider (OpenRouter key, default model, Ollama address) under **Settings → Integrations → OpenCode provider**. A saved key is never shown again. The order is: the template's own block, then the request, then the instance default, then Claude Code. `GET /api/agents/runtimes` (MCP `list_runtimes`) lists each runtime, what it needs, and whether this instance has it.
 
 An OpenCode agent chosen this way is refused when the instance has no key for the provider of the model it would run; the answer names what is missing and where an admin adds it. It is never created on Claude Code instead. A template that declares OpenCode itself is created as before, since it carries its own credentials.
 
-This applies to a template from GitHub (`github:owner/repo`) and to a bundled one alike. An unknown runtime is refused with a 400. The Create Agent dialog shows the runtime as a read-only row and offers no choice. The runtime is fixed when the agent is created. To change it, recreate the agent from a template that declares a different runtime — there is no post-creation switch.
+This applies to a template from GitHub (`github:owner/repo`) and to a bundled one alike. An unknown runtime is refused with a 400. The runtime is fixed when the agent is created. To change it, recreate the agent from a template that declares a different runtime — there is no post-creation switch.
 
 On the Agent Detail page, a runtime badge shows which runtime the agent is using. Chat works on every runtime, and each continues its **own** chat session from turn to turn. Claude Code and OpenCode resume a session in the [Workspace](../sharing-and-access/workspace.md): a Codex agent's Workspace turns replay the visible history as text instead, and Gemini's headless turns never resume (see Limitations).
 
@@ -165,7 +165,7 @@ There is no API or MCP endpoint to switch an agent's runtime after creation. See
 - **Codex cost is estimated**, not metered exactly.
 - **Each CLI is pinned in the base image.** A model newer than the pinned Claude Code version is refused, and the run fails with `model_unsupported` rather than an auth error (see [Model Selection](agent-configuration.md#model-selection)). Rebuild the base image after upgrading Trinity so agents pick up the newer CLIs.
 - **Codex vision/image input and SSE streaming are out of scope** for the current release (planned).
-- **OpenCode needs the rebuilt base image.** The pinned OpenCode CLI ships in the agent base image; rebuild it and recreate the agent. Its settings (OpenRouter key, Ollama base URL, default model) are API-only for now, and the web UI has no OpenCode-specific surface: the runtime badge shows the plain text `opencode`.
+- **OpenCode needs the rebuilt base image.** The pinned OpenCode CLI ships in the agent base image; rebuild it and recreate the agent. On the Agent Detail page, the runtime badge shows the plain text `opencode`.
 - **No guardrail hooks on OpenCode.** Its safety rests on the platform controls and on the read-only and disallowed-tools denials in the table above.
 - **Known issues in this release.** An agent recovered after deletion comes back on Claude Code when its runtime was set at creation and not by a template. OpenCode turns do not read the prompt cache, so every turn pays the cache-write price. A Gemini CLI turn fails with "not available in this container" when `gemini --version` takes more than 5 seconds to answer.
 
