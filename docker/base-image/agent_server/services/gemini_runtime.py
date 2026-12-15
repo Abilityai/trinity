@@ -234,6 +234,11 @@ class GeminiRuntime(AgentRuntime):
                 timeout=5
             )
             return result.returncode == 0
+        except subprocess.TimeoutExpired:
+            # #5155: the CLI started but `--version` is slow (6-11 s on a loaded
+            # host). That is not a missing CLI, so let the turn run.
+            logger.warning("gemini --version took longer than 5 s; assuming Gemini CLI is installed")
+            return True
         except Exception:
             return False
 

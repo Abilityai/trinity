@@ -377,6 +377,7 @@ export const TOOL_ACCESS_POLICY: Readonly<Record<string, ToolAccessPolicy>> = {
   start_agent: { kind: "enforce", param: "name" },
   stop_agent: { kind: "enforce", param: "name" },
   list_templates: { kind: "none", why: "no agent target" },
+  list_runtimes: { kind: "none", why: "no agent target" },
   get_credential_status: { kind: "enforce", param: "name" },
   inject_credentials: { kind: "baselined", owner: PERSON_ONLY },
   export_credentials: { kind: "baselined", owner: PERSON_ONLY },
@@ -659,6 +660,7 @@ export const TOOL_ACCESS_POLICY: Readonly<Record<string, ToolAccessPolicy>> = {
   list_playbooks: { kind: "baselined", owner: CONNECTOR_SCOPE },
   run_playbook: { kind: "baselined", owner: CONNECTOR_SCOPE },
   ask: { kind: "baselined", owner: CONNECTOR_SCOPE },
+  get_result: { kind: "baselined", owner: CONNECTOR_SCOPE },
   // --- auth.ts (#848 inline auth, anonymous tier) ---
   request_login: { kind: "none", why: "no agent target" },
   verify_login: { kind: "none", why: "no agent target" },

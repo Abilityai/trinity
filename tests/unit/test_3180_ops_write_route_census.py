@@ -372,6 +372,7 @@ NO_TRINITY_CREDENTIAL = {
     "routers/mcp_auth.py::verify_inline_login": OTHER_CREDENTIAL + " (X-Internal-Secret)",
     "routers/mcp_auth.py::inline_playbooks": OTHER_CREDENTIAL + " (X-Internal-Secret)",
     "routers/mcp_auth.py::inline_chat": OTHER_CREDENTIAL + " (X-Internal-Secret)",
+    "routers/mcp_auth.py::inline_chat_receipt": OTHER_CREDENTIAL + " (X-Internal-Secret)",
     "routers/slack.py::handle_slack_event": OTHER_CREDENTIAL + " (Slack request signature)",
     "routers/slack.py::slack_oauth_callback": OTHER_CREDENTIAL + " (OAuth state)",
     "routers/telegram.py::handle_telegram_webhook": OTHER_CREDENTIAL + " (webhook secret)",

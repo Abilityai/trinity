@@ -114,7 +114,7 @@ class SchedulerDatabase:
         else:
             # #4175: mirrors db/engine.py::refuse_sqlite_backend. Connecting would
             # create an empty file that later reads as an existing install.
-            if os.getenv("TRINITY_REQUIRE_POSTGRES") == "1" and os.getenv("TRINITY_ALLOW_SQLITE") != "1":
+            if os.getenv("TRINITY_REQUIRE_POSTGRES") == "1":
                 raise RuntimeError(
                     "Refusing to start: no PostgreSQL DATABASE_URL, and SQLite reached end-of-support "
                     "on 2026-09-01. See docs/migrations/SQLITE_TO_POSTGRES.md."

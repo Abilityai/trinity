@@ -2010,8 +2010,10 @@ def _apply_wake_cap(room_id: str, sender_kind: str, sender_identity: str,
     for target in targets:
         key = f"room_wake:{room_id}:{sender_kind}:{sender_identity}"
         try:
+            # `.allowed`, not the result itself: a `RateLimitResult` is an
+            # object, truthy whatever it says, so the cap refused nothing (#4980).
             ok = rate_limiter.check(key, ROOM_WAKE_LIMIT_PER_PARTICIPANT,
-                                    ROOM_WAKE_LIMIT_WINDOW_SECONDS)
+                                    ROOM_WAKE_LIMIT_WINDOW_SECONDS).allowed
         except Exception as e:  # noqa: BLE001
             logger.warning("room %s: wake-cap check failed (%s) — allowing", room_id, e)
             ok = True

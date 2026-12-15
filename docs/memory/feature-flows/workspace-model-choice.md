@@ -276,6 +276,10 @@ queue drop). Routes: `GET/PUT/DELETE /api/users/me/preferences[/{key}]`, gated
 `get_current_user` + `reject_non_interactive_principal` — exactly and only this control's
 audience.
 
+The write is debounced, so the composer reads `userPreferences.latest(key)`: the value this
+tab saved until the server answers for it, then the server record. A send made right after a
+change carries the model the control shows (#5086).
+
 It is per **(user, agent)** by construction: the server knows who is asking, so "never
 leaks between agents or between clients" is a property of the storage rather than of a key
 we have to get right.
@@ -452,6 +456,7 @@ forwards `model` through `**execute_kwargs` on the initial call and on the cold 
 | `tests/unit/test_ent403_workspace_model.py` | the ladder (incl. that it cannot see the principal); the four blank forms; the 403 and the string-detail 422; argv-shaped strings against the closed set; `model_used` at **both** creation sites; the cold-retry row; `triggered_by` unchanged; the card's fail-closed cases; the off-catalog label; `AUTH`/`BILLING`/`CAPACITY`/`TIMEOUT` copy unchanged; the idempotency scope |
 | `tests/unit/test_2086_model_catalog_parity.py` | the emitted key set; `WORKSPACE_MODELS ⊆ PUBLIC_CHANNEL_MODELS`; every workspace entry has a distinct tier |
 | `src/frontend/tests/unit/portalModelChoice.spec.js` | the pure rules; the curated set against the generated catalog; source-structure assertions for the wiring |
+| `src/frontend/tests/unit/portalModelChoiceSend.mount.spec.js` | #5086, mounted: a send before the write leaves, while it is in flight, after a late older answer and after a failed write carries the shown model; an unsaved choice does not survive an identity change |
 | `src/frontend/e2e/workspace-model-choice.spec.js` | **rendered geometry against a live stack** (#2662): the picker inside the composer shell, below the field, right of every icon button and left of Send, vertically centred with it; no border or fill of its own; the field ≥ 90% of the form; every action box 44px — **the picker's own box included**, measured rather than inferred from its class; and a click on the shell's padding band putting the caret in the field. Run at 375 / 768 / 1280. **Every box comes from ONE `page.evaluate` (#2705)** — the locators choose the elements, the page returns the geometry in one frame — under `page.emulateMedia({ reducedMotion: 'reduce' })`, and the shell click is `locator.click({ position })`: reading the boxes one round-trip at a time let the rail column's 300 ms entry (#2676) land between two reads, the stale `send.x` made the Send-skip miss Send itself, and the spec failed 3 of 3 attempts at 768 and 1280 in some CI stacks while 375 passed only because the column is hidden below `sm` |
 | `src/frontend/tests/unit/portalComposerAlignment.spec.js` | the one-shell structure across **both** composers (`PortalConversation.vue`, `PortalRoom.vue`): the shell carries the chrome, the textarea is transparent and borderless, the focus ring is scoped `has-[textarea:focus]` and never `focus-within`, and `items-end` does not return; plus the ghost recipe's **cascade shape** — `h-11`, no `w-full`, the border colour on the valid/invalid arms rather than in the base string, and every dark hover tint paired with a dark disabled reset |
 | `src/frontend/tests/unit/portalVoiceMode.spec.js` | the composer's call state (#2662): the shell sheds its border and fill for the call's duration rather than dimming — it is the parent of both inert regions and holds the live toggle — and **both** arms are bound, with no chrome colour in the static class |
