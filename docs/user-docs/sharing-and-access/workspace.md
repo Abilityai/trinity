@@ -86,7 +86,7 @@ Click a row to open it in the reading pane beside the list (on a narrow screen t
 
 A room row opens the room's new messages in the reading pane, then marks the room read; **Open in chat** opens the room itself. Only agents' messages count toward a room's unread, and a room you have open is read as messages arrive, so it never badges itself.
 
-Rows keep their place while you stay on a tab: a chat you read stays listed, drawn as read, and a poll never re-sorts the list under you — changing the sort re-sorts the rows once, then they hold again. A tab shows 50 rows, then **Show more**. The Inbox reads at most 200 asks, the longest-waiting pending ones first; a note under the list says so when the cap is reached. Marking something read covers exactly what you were shown, so a message that arrives a moment later stays unread.
+Rows keep their place while you stay on a tab: a chat you read stays listed, drawn as read, and a poll never re-sorts the list under you — changing the sort re-sorts the rows once, then they hold again. The one exception is your own answer on the **Action** tab: once the answer is confirmed, the ask leaves the list and the next waiting ask opens (the first one below it, else the nearest above). After the last one the pane reads **All caught up**. On **All** the answered ask stays where it was. A tab shows 50 rows, then **Show more**. The Inbox reads at most 200 asks, the longest-waiting pending ones first; a note under the list says so when the cap is reached. Marking something read covers exactly what you were shown, so a message that arrives a moment later stays unread.
 
 **Discuss and Dismiss.** A question or approval card also offers **Discuss** — a chat with the asking agent about that ask, where for a question **Send as answer** answers it from the message field — and **Dismiss**, which ends the ask without answering after a 5-second **Undo**. Alerts offer neither, and neither does an ask that went to several people because they fill the same role: the first answer ends it for everyone, and the others see **Answered · *name***. Who asks reach, the controls, and how long ended asks stay are all in [Approvals](../automation/approvals.md).
 
@@ -390,7 +390,7 @@ Asks (`/asks`, with `/asks/{id}/answer`, `/discuss`, `/dismiss` and `/context`) 
 - **Room settings are not editable here** beyond the name and, where people can be seated, who is in it. Topic, budget and scribe are set through the API.
 - **`/` skills are not offered in a room.** `@` is.
 - **Codex agents replay history** instead of resuming, so their continuity is text-only.
-- **A very long chat is windowed.** The thread shows the newest turns and says *Earlier messages in this chat aren't shown* when older ones were cut.
+- **A very long chat is windowed.** The thread opens on the newest turns. When there are older ones, **Show earlier** at the top of the thread loads the next older part and keeps your reading position; once you reach the beginning it reads *Start of this chat*. The button waits while a turn is being sent or a call is on.
 - **No cost or model information** is shown on the agent's band or Info tab, and the chat history and chat reply routes return no turn cost to any caller.
 - **Suggestions are for platform users.** An external client sees no **Suggested for you** list. Suggestions are not offered in a room.
 - **Drafts stay in one browser.** Unsent text does not follow you to another device.

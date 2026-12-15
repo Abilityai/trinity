@@ -121,7 +121,7 @@ The first three checks run in your browser. The rest run on the Droplet: open a 
 | Check | How | Expected |
 |---|---|---|
 | The site serves Trinity | Open `https://<droplet-ip>` | The **Create your admin account** form (the sign-in page once the admin exists), valid padlock, no warning |
-| You can sign in | Your email and password | The Dashboard with the starter fleet, and first-run setup open over it |
+| You can sign in | Your email and password | The Dashboard, with first-run setup open over it; the two seeded agents appear shortly after setup |
 | Claude is connected | **Settings → Integrations**, after **Connect Claude** | A subscription named `primary` under **Subscriptions**, or the API key field filled in |
 | The install finished | `tail -20 /var/log/trinity-install.log` | The last line is `=== Trinity is ready at https://<droplet-ip> ===`. The first-boot script stops at the first failing command, so this line is written only after the install succeeded |
 | The certificate was issued | `cat /etc/trinity/tls-status` | `ok` |

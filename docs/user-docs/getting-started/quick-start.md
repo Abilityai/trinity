@@ -6,15 +6,15 @@ Create and interact with a Trinity agent using the Web UI, API, or MCP tools.
 
 ## Guided Onboarding (First Run)
 
-The fastest path: let Trinity guide you. A fresh install already runs a seeded starter fleet
-(see [First-Time Setup → Your Starter Fleet](setup.md#your-starter-fleet)), and the Dashboard
+The fastest path: let Trinity guide you. A fresh install creates two seeded agents right after setup, the
+Company Brain and a Chief of Staff (see [First-Time Setup → Your Starter Fleet](setup.md#your-starter-fleet)), and the Dashboard
 opens with **first-run setup** — one guided sequence over the Dashboard (the full step list is
 in [First-Time Setup → Your First Dashboard](setup.md#your-first-dashboard)). Its
 **Connect Claude** step is the one you cannot skip: paste a Claude subscription
 token or an Anthropic API key, and Trinity checks it with Anthropic before saving it, so your
 agent can actually think. Then the **Your first agent** step offers two doors:
 
-- **Show me** — **Watch Cornelius work** opens a seeded agent's chat, before you build anything.
+- **Show me** — **Watch cornelius work** opens a seeded agent's chat, before you build anything.
 - **Make me one** — *pick what it should do*, with four purpose cards (**Research a market or
   topic**, **Advise on strategy**, **Write content & reports**, **Start from scratch**). Your pick
   opens the real **Create Agent** form with the matching starter template pre-selected; once the
@@ -27,7 +27,7 @@ Click **Continue**, and **Done** at the end of the sequence opens your new agent
 The agent step is optional: **Skip — later in the dashboard** moves on, and **Finish later**
 closes the whole sequence. Neither nags you again.
 
-On an install with no agents at all (first-run seeding disabled), the Dashboard's empty state
+On an install with no agents at all (for example after deleting the seeded ones), the Dashboard's empty state
 shows a **Get started** button that opens the **Create Agent** form directly.
 
 **Re-run first-run setup any time** (e.g. to spin up another agent, or if you skipped it):
@@ -108,5 +108,5 @@ create_agent(name="my-agent", template="github:Org/repo")
 
 ## See Also
 
-- [Setup](setup.md) -- Initial platform installation, first login, the starter fleet.
+- [Setup](setup.md) -- Initial platform installation, first login, the agents a fresh install comes with.
 - [Creating Agents](../agents/creating-agents.md) -- Every template type and what creation does.

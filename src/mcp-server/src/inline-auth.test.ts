@@ -17,6 +17,7 @@ import { strict as assert } from "node:assert";
 import { createAuthTools } from "./tools/auth.js";
 import { createConnectorTools } from "./tools/connector.js";
 import type { TrinityClient } from "./client.js";
+import { ChatWaitEnded } from "./client.js";
 import type { McpAuthContext } from "./types.js";
 
 // --------------------------------------------------------------------------
@@ -464,5 +465,135 @@ describe("#848 review regressions", () => {
       { session: anonSession({ sessionId: "final" }) }
     );
     assert.ok(out.includes("6-digit code"), "still functional after eviction churn");
+  });
+});
+
+// --------------------------------------------------------------------------
+// trinity-enterprise#1412 — long runs on the keyless path
+// --------------------------------------------------------------------------
+
+describe("#1412 a keyless run longer than the tool-call window", () => {
+  const RUN = "0f8fad5b-d9cb-469f-a165-70867728950e";
+
+  function keylessClient(answers: Array<unknown | (() => unknown)>) {
+    const sent: Array<{ email: string; agent: string; message: string; key?: string }> = [];
+    const receipts: Array<{ email: string; agent: string; key: string }> = [];
+    const reads: Array<{ email: string; agent: string; runId: string }> = [];
+    const state: { claim?: unknown; result?: unknown } = {};
+    const fake: Partial<TrinityClient> = {
+      getBaseUrl: () => "http://localhost:8000",
+      getInlineConnectorPlaybooks: async () => [{ name: "cso" }],
+      inlineConnectorChat: async (email: string, agent: string, message: string, key?: string) => {
+        sent.push({ email, agent, message, key });
+        const next = answers.shift();
+        return ((typeof next === "function" ? (next as () => unknown)() : next) ?? { response: "ok" }) as any;
+      },
+      getInlineConnectorReceipt: async (email: string, agent: string, key: string) => {
+        receipts.push({ email, agent, key });
+        return state.claim as any;
+      },
+      getInlineConnectorResult: async (email: string, agent: string, runId: string) => {
+        reads.push({ email, agent, runId });
+        return state.result as any;
+      },
+      // A keyless caller must never reach the key-authenticated methods.
+      chat: async () => { throw new Error("keyless call took the key path"); },
+      getConnectorReceipt: async () => { throw new Error("keyless call took the key path"); },
+      getConnectorResult: async () => { throw new Error("keyless call took the key path"); },
+    };
+    return { client: fake as unknown as TrinityClient, sent, receipts, reads, state };
+  }
+
+  const waitEnded = () => { throw new ChatWaitEnded(25000); };
+  const signedIn = (email: string, agents = ["agent-1"]) => anonSession({ verifiedEmail: email, agents });
+
+  it("sends a retry key, reads the claim as that email, and answers the receipt", async () => {
+    const { client, sent, receipts, state } = keylessClient([waitEnded]);
+    state.claim = { state: "in_flight", execution_id: RUN };
+    const tools = createConnectorTools(client, true);
+    const out = parse(await tools.runPlaybook.execute({ name: "cso" }, { session: signedIn("a@example.com") }));
+    assert.match(sent[0].key ?? "", /^mcp:conn:/);
+    assert.deepEqual(receipts, [{ email: "a@example.com", agent: "agent-1", key: sent[0].key }]);
+    assert.equal(out.status, "queued_timeout");
+    assert.equal(out.run_id, RUN);
+    assert.ok(out.message.includes(`get_result(run_id="${RUN}")`), out.message);
+  });
+
+  it("names the agent in the receipt when the caller has several", async () => {
+    const { client, state } = keylessClient([waitEnded]);
+    state.claim = { state: "in_flight", execution_id: RUN };
+    const tools = createConnectorTools(client, true);
+    const session = signedIn("a@example.com", ["agent-1", "agent-2"]);
+    const out = parse(await tools.ask.execute({ message: "hi", agent: "agent-2" }, { session }));
+    assert.ok(out.message.includes(`get_result(run_id="${RUN}", agent="agent-2")`), out.message);
+  });
+
+  it("two people asking the same agent the same thing never share a key", async () => {
+    const { client, sent, state } = keylessClient([waitEnded, waitEnded]);
+    state.claim = { state: "in_flight", execution_id: RUN };
+    const tools = createConnectorTools(client, true);
+    await tools.ask.execute({ message: "same" }, { session: signedIn("a@example.com") });
+    await tools.ask.execute({ message: "same" }, { session: signedIn("b@example.com") });
+    assert.notEqual(sent[0].key, sent[1].key);
+  });
+
+  it("a repeat after the run finished is that run's reply, marked as a replay; the call after it is a new run", async () => {
+    // What the backend's door answers a repeat with once the run a receipt
+    // names has finished: the reply, with the replay header (marked by the client).
+    const finished = { agent: "agent-1", response: "the long answer", execution_id: RUN, idempotent_replay: true };
+    const { client, sent, state } = keylessClient([waitEnded, finished, { response: "fresh" }]);
+    state.claim = { state: "in_flight", execution_id: RUN };
+    const tools = createConnectorTools(client, true);
+    const session = signedIn("a@example.com");
+
+    const first = parse(await tools.ask.execute({ message: "long one" }, { session }));
+    const second = parse(await tools.ask.execute({ message: "long one" }, { session }));
+    const third = parse(await tools.ask.execute({ message: "long one" }, { session }));
+
+    assert.equal(first.status, "queued_timeout");
+    assert.equal(sent[0].key, sent[1].key, "the repeat must re-send the key or it starts a second run");
+    assert.equal(second.response, "the long answer");
+    assert.equal(second.idempotent_replay, true, "the answer of an earlier run must say it is one");
+    assert.notEqual(sent[2].key, sent[1].key, "the occurrence ended with the reply: the next call is a new run");
+    assert.equal(third.response, "fresh");
+    assert.equal(third.idempotent_replay, undefined);
+  });
+
+  it("a replayed receipt is marked too, and keeps the occurrence", async () => {
+    const stored = { status: "queued_timeout", agent: "agent-1", execution_id: RUN, async_mode: true, idempotent_replay: true };
+    const { client, sent } = keylessClient([stored, stored]);
+    const tools = createConnectorTools(client, true);
+    const session = signedIn("a@example.com");
+    const out = parse(await tools.ask.execute({ message: "long one" }, { session }));
+    await tools.ask.execute({ message: "long one" }, { session });
+    assert.equal(out.idempotent_replay, true);
+    assert.equal(out.run_id, RUN);
+    assert.equal(sent[0].key, sent[1].key);
+  });
+
+  it("get_result reads as the verified email, and refuses before sign-in", async () => {
+    const { client, reads, state } = keylessClient([]);
+    state.result = { kind: "result", body: { run_id: RUN, agent: "agent-1", status: "finished", response: "42" } };
+    const tools = createConnectorTools(client, true);
+
+    const before = parse(await tools.getResult.execute({ run_id: RUN }, { session: anonSession() }));
+    assert.equal(before.error, "login_required");
+    assert.equal(reads.length, 0);
+
+    const out = parse(await tools.getResult.execute({ run_id: RUN }, { session: signedIn("a@example.com") }));
+    assert.equal(out.response, "42");
+    assert.deepEqual(reads, [{ email: "a@example.com", agent: "agent-1", runId: RUN }]);
+  });
+
+  it("get_result needs the agent when several are available, and refuses one that is not shared", async () => {
+    const { client, reads } = keylessClient([]);
+    const tools = createConnectorTools(client, true);
+    const session = signedIn("a@example.com", ["agent-1", "agent-2"]);
+    assert.equal(parse(await tools.getResult.execute({ run_id: RUN }, { session })).error, "agent_required");
+    assert.equal(
+      parse(await tools.getResult.execute({ run_id: RUN, agent: "agent-9" }, { session })).error,
+      "agent_not_available",
+    );
+    assert.equal(reads.length, 0);
   });
 });

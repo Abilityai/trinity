@@ -458,13 +458,31 @@ RUN chown -R root:root /etc/claude-code && \
 # everything still in shell form.
 RUN mkdir -p /etc/claude-code/managed-settings.d
 COPY ./hooks/managed-settings.d/50-skill-gate.json /etc/claude-code/managed-settings.d/50-skill-gate.json
+COPY ./hooks/managed-settings.d/55-skill-shell.json /etc/claude-code/managed-settings.d/55-skill-shell.json
 COPY ./hooks/managed-settings.d/60-turn-tier-guard.json /etc/claude-code/managed-settings.d/60-turn-tier-guard.json
 COPY ./hooks/managed-settings.d/70-vendor-telemetry.json /etc/claude-code/managed-settings.d/70-vendor-telemetry.json
 RUN chown -R root:root /etc/claude-code/managed-settings.d && \
     chmod 0755 /etc/claude-code/managed-settings.d && \
     chmod 0444 /etc/claude-code/managed-settings.d/50-skill-gate.json \
+                /etc/claude-code/managed-settings.d/55-skill-shell.json \
                 /etc/claude-code/managed-settings.d/60-turn-tier-guard.json \
                 /etc/claude-code/managed-settings.d/70-vendor-telemetry.json
+
+# trinity-enterprise#1492 — skill and command shell lines are off. Claude Code
+# runs a `!`cmd`` line or a ```! block in a skill or custom command while it
+# loads it, before the model sees the text, and no PreToolUse or PostToolUse
+# hook fires for it: the Bash deny-list, the turn-tier rule and the output
+# scanner never see the command, and the agent can write its own
+# `.claude/skills/`. `disableSkillShellExecution` (Claude Code 2.1.91+) puts
+# `[shell command execution disabled by policy]` in each line's place for user,
+# project, plugin and synced skills and commands. Bundled skills and built-in
+# commands are exempt. Its own drop-in, so a key a later CLI rejects voids only
+# this file and never the hooks. The CLI reads the policy value first and only
+# `true` counts, so `false` in an agent-writable settings file cannot turn it
+# back on (checked on 2.1.322 with no network: tests/unit/test_ent1492_skill_shell_off.py).
+# When Claude Code holds a server-managed settings payload the managed files are
+# skipped (trinity-enterprise#1176), so the agent server also passes the same
+# key with `--settings` on every turn (SKILL_SHELL_OFF_ARGS).
 
 # trinity-enterprise#1093 — Claude Code's usage telemetry (including an event
 # that carries a SHA-256 of each small file the agent reads), error reports and

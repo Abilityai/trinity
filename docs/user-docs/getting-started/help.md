@@ -56,7 +56,7 @@ curl -X POST \
 }
 ```
 
-No authentication required. The bot uses Vertex AI Search with Gemini to generate answers from the onboarding documentation.
+No authentication required. The bot uses Vertex AI Search with Gemini to generate answers from the onboarding documentation. When a relevant page exists, the answer ends with a **Read more:** line linking up to two pages on the docs site, and, when a relevant video exists, a **Watch:** line with up to two videos. A link that the docs site's own catalogue does not list is removed from the answer rather than shown.
 
 ## Report a Bug, Request a Feature, or Send Feedback
 
