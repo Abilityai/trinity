@@ -1067,6 +1067,10 @@ _ROW_READERS = {
         "ruled", "consumes a gate ask's ending; a denial's `response_text` reason is quoted to the "
                  "requester (trinity-enterprise#755); never who decided (#715)"),
     (_GATE, "sweep"): ("internal", "the gate's reconcile pass"),
+    ("services/google_chat_webhook_binding_service.py", "_answer_item"): (
+        "agent", "GCHAT-WEBHOOK: the row an agent's Google Chat post deep-links — the agent's own "
+                 "pending row; another agent's row or a row about a person (`is_about_a_person`) is "
+                 "the uniform 404, so only the agent's own ask's id and title reach the card"),
     ("services/skill_service.py", "skills_alarm_last_read_before"): (
         "internal", "the skills alarm's own pending row on `_skills-sync`: its `last_seen_at`, "
                     "compared with a pass's start (#3254); a boolean, nothing leaves"),
@@ -1100,6 +1104,10 @@ _ENDING_OBSERVERS = {
         "operator_resume_service._wakes_on_ending",
     ("services/skill_gate_service.py", "on_ending"):
         "the gate consumes its own asks' endings (`resolve`, ruled above)",
+    ("services/google_chat_webhook_notify.py", "on_ending"):
+        "GCHAT-WEBHOOK: a follow-up in the Google Chat thread of an item posted when raised — "
+        "the item id (thread key) and a fixed outcome word only; never who ended it, the answer, "
+        "the notes or a reason, and a row about a person (`is_about_a_person`) gets nothing",
     ("shared_sessions/service.py", "on_ask_ending"):
         "abilityai/trinity-enterprise#1135: one system line in the room the ask was raised in; "
         "who ended it renders as the actor's seated room identity, else a role word, never a "

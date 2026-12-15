@@ -106,6 +106,7 @@ from routers.subscriptions import router as subscriptions_router
 from routers.monitoring import router as monitoring_router, set_websocket_manager as set_monitoring_ws_manager, set_filtered_websocket_manager as set_monitoring_filtered_ws_manager
 from routers.slack import public_router as slack_public_router, auth_router as slack_auth_router
 from routers.telegram import public_router as telegram_public_router, auth_router as telegram_auth_router
+from routers.google_chat_webhooks import router as google_chat_webhooks_router
 from routers.whatsapp import public_router as whatsapp_public_router, auth_router as whatsapp_auth_router
 from routers.paid import router as paid_router
 from routers.nevermined import router as nevermined_router
@@ -663,6 +664,18 @@ async def _start_maintenance_services() -> None:
         skill_gate_service.register_ending_observer()
     except Exception as e:
         logger.error(f"Error registering the skill gate ending observer: {e}")
+
+    # GCHAT-WEBHOOK: follow-ups for operator-queue items posted to Google Chat.
+    try:
+        from services import google_chat_webhook_notify
+        google_chat_webhook_notify.register()
+        # GCHAT-APPROVAL: deliver approved held posts; settle any that ended while down.
+        from services import google_chat_webhook_approval
+        google_chat_webhook_approval.register()
+        from services import operator_resume_service
+        operator_resume_service.spawn_on_loop(lambda: google_chat_webhook_approval.reconcile())
+    except Exception as e:
+        logger.error(f"Error registering the Google Chat webhook ending observer: {e}")
 
     # abilityai/trinity-enterprise#1135: an ask raised in a room shows in that
     # room how it ended — every worker, for the same reason as the gate's.
@@ -1565,6 +1578,7 @@ app.include_router(slack_public_router)  # Slack Integration Public (SLACK-001)
 app.include_router(slack_auth_router)  # Slack Integration Auth (SLACK-001)
 app.include_router(telegram_public_router)  # Telegram Integration Public (TELEGRAM-001)
 app.include_router(telegram_auth_router)  # Telegram Integration Auth (TELEGRAM-001)
+app.include_router(google_chat_webhooks_router)  # Google Chat incoming webhooks (GCHAT-WEBHOOK)
 app.include_router(whatsapp_public_router)  # WhatsApp via Twilio Public (WHATSAPP-001)
 app.include_router(whatsapp_auth_router)  # WhatsApp via Twilio Auth (WHATSAPP-001)
 app.include_router(paid_router)  # Nevermined Paid Chat (NVM-001)

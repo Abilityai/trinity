@@ -1811,6 +1811,11 @@ def raise_ask(
         operator_resume_service.spawn_on_loop(lambda: _announce(audit, trigger))
     except Exception:  # noqa: BLE001 — the ask is stored; it must stand
         logger.warning("[AskService] could not schedule the raised announcement", exc_info=True)
+    try:  # GCHAT-WEBHOOK: opt-in Google Chat notice, fire-and-forget
+        from services import google_chat_webhook_notify
+        google_chat_webhook_notify.notify_raised({**row, "agent_name": agent_name})
+    except Exception:  # noqa: BLE001 — the ask is stored; it must stand
+        logger.warning("[AskService] could not schedule the Google Chat notice", exc_info=True)
     if replaced:
         # #3247: the predecessor's ending — through the one sink every ending
         # takes (audit, thin trigger, observers), with the row AS THE CAS LEFT

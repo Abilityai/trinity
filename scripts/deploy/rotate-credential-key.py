@@ -60,6 +60,7 @@ ENCRYPTED_COLUMNS = [
     ("telegram_bindings", "id", "bot_token_encrypted"),
     ("whatsapp_bindings", "id", "auth_token_encrypted"),
     ("voip_bindings", "id", "auth_token_encrypted"),
+    ("google_chat_webhooks", "id", "webhook_url_encrypted"),  # GCHAT-WEBHOOK
 ]
 
 # ent#435: envelope-bearing ``system_settings`` rows. Keyed by row, not column —
