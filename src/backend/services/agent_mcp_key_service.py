@@ -664,7 +664,8 @@ async def verify_agent_mcp_key(agent_name: str) -> AgentMcpKeyVerifyResult:
         script = _build_probe_script([_trinity_mcp_url(), DEFAULT_TRINITY_MCP_URL])
         b64 = base64.b64encode(script.encode("utf-8")).decode("ascii")
         # b64 charset is [A-Za-z0-9+/=] — shell-safe inside the double quotes.
-        command = f'bash -c "echo {b64} | base64 -d | python3 - 2>/dev/null"'
+        # -I: import nothing from the agent's home (trinity-enterprise#1684).
+        command = f'bash -c "echo {b64} | base64 -d | python3 -I - 2>/dev/null"'
         result = await execute_command_in_container(
             container_name=f"agent-{agent_name}", command=command, timeout=_PROBE_TIMEOUT_S
         )
