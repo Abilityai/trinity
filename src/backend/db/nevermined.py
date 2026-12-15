@@ -283,11 +283,15 @@ class NeverminedOperations:
         return row is not None
 
     def get_settlement_failures(self, limit: int = 50) -> List[NeverminedPaymentLog]:
-        """Get all failed settlements across all agents (admin view)."""
+        """Settlements that did not charge, or may have, across all agents (admin view).
+
+        ``settle_unknown`` rows (#1408) are settles whose outcome Trinity could
+        not confirm; a person reconciles them against the Nevermined dashboard.
+        """
         with get_engine().connect() as conn:
             rows = conn.execute(
                 select(nevermined_payment_log)
-                .where(nevermined_payment_log.c.action == "settle_failed")
+                .where(nevermined_payment_log.c.action.in_(("settle_failed", "settle_unknown")))
                 .order_by(nevermined_payment_log.c.created_at.desc())
                 .limit(limit)
             ).mappings().all()

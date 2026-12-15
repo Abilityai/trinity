@@ -32,6 +32,7 @@ from typing import Any, Awaitable, Callable, Optional, Union
 
 # A leaf module of exception types — not a collaborator (decision 20 is about
 # what a test must be able to patch; nothing patches an exception class).
+from services import settle_outcome
 from services.skill_gate_errors import SkillApprovalRequired, SkillGateError
 
 from utils.log_masking import masked_traceback
@@ -281,17 +282,28 @@ async def run_paid_turn(
                 replayed=True,
             )
 
-        # Completed but UNSETTLED — re-drive settle WITHOUT re-running the LLM (the
-        # trigger key already deduped the execution), then converge the snapshot. This
-        # is why the unsettled branch stores the claim with complete() (not fail()):
-        # fail() would re-execute here. NOTE: the re-settle is NOT provider-idempotent —
-        # Nevermined's agent_request_id is an observability id (fresh per verify) and the
-        # facilitator burns on every successful settle_permissions call. Re-driving is
-        # safe here only because the prior settle genuinely did NOT complete; a settle
-        # that burned on-chain but reported failure would re-burn (at-least-once residual,
-        # tracked by #1408). The payment:{agent_request_id} effect guard only dedups a
-        # concurrent settle that reuses the SAME id.
-        resettle = await payment_service.settle_payment_once(
+        # Completed but UNSETTLED — the work is never re-run (the trigger key
+        # deduped the execution; this is why the unsettled branch stores the claim
+        # with complete(), not fail()). Whether the settle is re-driven depends on
+        # what the earlier attempt left behind (#1408): a settle that may have
+        # landed, or a v3 token whose nonce a refusal consumed, is never
+        # re-driven, so the payer cannot be charged twice.
+        prior = payment_snap.get("settle_outcome")
+        if not settle_outcome.redrive_allowed(prior, access_token):
+            return PaidTurnOutcome(
+                kind=REPLAY_UNSETTLED,
+                payload=snapshot,
+                verify=verify_result,
+                execution_id=snapshot.get("execution_id"),
+                replayed=True,
+            )
+        # `redrive_key` guards the re-drive on the trigger key: each replay
+        # re-verifies and gets a fresh agent_request_id, so without it two
+        # concurrent replays of this turn would both settle a v2 token.
+        # Shielded like the first settle (C1): a payer who hangs up mid-settle
+        # must not abort it, or the guard would release the claim while the
+        # request lands and the next retry would settle a v2 token again.
+        resettle = await asyncio.shield(asyncio.ensure_future(payment_service.settle_payment_once(
             config=config,
             nvm_api_key=nvm_api_key,
             nvm_environment=config.nvm_environment,
@@ -300,7 +312,8 @@ async def run_paid_turn(
             execution_id=snapshot.get("execution_id"),
             base_url=base_url,
             endpoint=endpoint,
-        )
+            redrive_key=key,
+        )))
         if resettle.success:
             return PaidTurnOutcome(
                 kind=SETTLED,
@@ -320,8 +333,13 @@ async def run_paid_turn(
                 execution_id=snapshot.get("execution_id"),
                 replayed=True,
             )
-        # Still unsettled — replay the stored unsettled snapshot; the claim stays
-        # 'completed unsettled' so a later retry re-drives settle again.
+        # Still unsettled — record what this attempt left behind, so a retry
+        # after an `unknown` (or a v3 refusal) stops re-driving.
+        snapshot = _record_redrive_outcome(
+            snapshot=snapshot, resettle=resettle, access_token=access_token,
+            agent_name=agent_name, config=config, verify_result=verify_result,
+            scope=scope, key=key, idem=idem, db=db,
+        )
         return PaidTurnOutcome(
             kind=REPLAY_UNSETTLED,
             payload=snapshot,
@@ -467,6 +485,7 @@ async def run_paid_turn(
             settle_result=settle_result,
             verify_result=verify_result,
             db=db,
+            access_token=access_token,
         )
         idem.complete(decision, exec_result.execution_id, payload)
         return payload
@@ -566,28 +585,34 @@ async def run_paid_turn(
 
 
 def _unsettled_payload(*, agent_name: str, config, exec_result, settle_result,
-                       verify_result, db) -> dict:
+                       verify_result, db, access_token: str) -> dict:
     """The honest body for a delivered turn whose settle did not complete (#1018).
 
     The work WAS delivered, so deliver-then-reconcile: the caller keeps the
     response, but the status says `success_unsettled` (the filed #1018 bug: this
-    used to lie with status "success"). Two sub-cases:
+    used to lie with status "success"). The `payment` block carries the settle's
+    `settle_outcome` (#1408, `services/settle_outcome.py`):
 
     * concurrent settle in-flight (effect guard) → `settle_in_progress`, NO log
       row — the concurrently-running settle logs its own outcome, once;
-    * genuine failure after retries → `settle_retry_needed` + a `settle_failed`
-      log row.
+    * otherwise a log row: `settle_unknown` when the payer may have been
+      charged (a person reconciles it, see the operator alert), else
+      `settle_failed`. `settle_retry_needed` is true only when a retry will
+      re-drive the settle.
     """
     error = getattr(settle_result, "error", "Settlement did not complete")
-    settle_in_progress = error == "settlement already in progress"
-    payment_block = {"settled": False, "error": error}
+    outcome = settle_outcome.outcome_of(settle_result)
+    settle_in_progress = error == settle_outcome.IN_PROGRESS_ERROR
+    payment_block = {"settled": False, "error": error, "settle_outcome": outcome}
     if settle_in_progress:
         payment_block["settle_in_progress"] = True
     else:
-        payment_block["settle_retry_needed"] = True
+        payment_block["settle_retry_needed"] = settle_outcome.redrive_allowed(
+            outcome, access_token)
         db.log_nevermined_payment(
             agent_name=agent_name,
-            action="settle_failed",
+            action=("settle_unknown" if outcome == settle_outcome.UNKNOWN
+                    else "settle_failed"),
             success=False,
             execution_id=exec_result.execution_id,
             subscriber_address=verify_result.payer,
@@ -601,3 +626,38 @@ def _unsettled_payload(*, agent_name: str, config, exec_result, settle_result,
         "status": "success_unsettled",
         "payment": payment_block,
     }
+
+
+def _record_redrive_outcome(*, snapshot: dict, resettle, access_token: str,
+                            agent_name: str, config, verify_result, scope, key,
+                            idem, db) -> dict:
+    """Store what an unsuccessful re-drive left behind (#1408).
+
+    The claim keeps its 'completed unsettled' snapshot, with `settle_outcome`
+    and `settle_retry_needed` replaced, so the next retry reads the newest
+    outcome. A concurrent re-drive holding the claim changes nothing. An
+    `unknown` writes its `settle_unknown` row, the reconcile trail.
+    """
+    if getattr(resettle, "error", None) == settle_outcome.IN_PROGRESS_ERROR:
+        return snapshot
+    outcome = settle_outcome.outcome_of(resettle)
+    payment = dict(snapshot.get("payment") or {})
+    payment.update({
+        "settled": False,
+        "error": getattr(resettle, "error", None),
+        "settle_outcome": outcome,
+        "settle_retry_needed": settle_outcome.redrive_allowed(outcome, access_token),
+    })
+    updated = {**snapshot, "payment": payment}
+    if outcome == settle_outcome.UNKNOWN:
+        db.log_nevermined_payment(
+            agent_name=agent_name,
+            action="settle_unknown",
+            success=False,
+            execution_id=snapshot.get("execution_id"),
+            subscriber_address=verify_result.payer,
+            credits_amount=config.credits_per_request,
+            error=payment["error"],
+        )
+    idem.upgrade_snapshot(scope, key, updated)
+    return updated

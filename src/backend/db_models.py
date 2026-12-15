@@ -1608,6 +1608,11 @@ class NeverminedPaymentResult(BaseModel):
     #: (`NeverminedPaymentResult(**snapshot)`), and deliberately NOT part of
     #: `_settle_snapshot` — it is about one attempt, not about the receipt.
     retryable: bool = False
+    #: What a settle attempt left behind (#1408): settled / failed / not_charged
+    #: / unknown / token_spent (`services/settle_outcome.py`). None on a verify
+    #: result and on a snapshot stored before #1408, where `outcome_of` derives
+    #: it from `success`.
+    outcome: Optional[str] = None
 
 
 class NeverminedPaymentLog(BaseModel):

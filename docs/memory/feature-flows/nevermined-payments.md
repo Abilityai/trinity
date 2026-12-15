@@ -49,10 +49,11 @@ External Caller
 > honest `success_unsettled` while still delivering the completed work (deliver-then-reconcile).
 > Because `verify_payment` doesn't burn credits, a client that re-presents the same
 > `payment-signature` replays the completed work (via the `(token+body)` trigger key, so **no double
-> LLM run**) and re-attempts settle. The re-settle is **not** provider-idempotent — Nevermined's
-> `agent_request_id` is an observability id and the facilitator burns on every successful settle — so
-> a re-drive is safe only because the prior settle did not complete; a false-negative burn (settled
-> on-chain but reported failed) can still double-charge (at-least-once residual, tracked by #1408).
+> LLM run**) and may re-drive the settle. Nevermined's `agent_request_id` is an observability id and the
+> facilitator burns on every successful settle, so the re-drive follows the earlier attempt's recorded
+> `settle_outcome` (#1408): a settle that may have landed (`unknown`) or a v3 token a refusal consumed is
+> never re-driven, and an `unknown` files a `settle_unknown` operator alert. Outcome table and re-drive
+> rules: `docs/memory/architecture/execution.md` → "Paid-turn settle outcomes"; rail registry and reconcile runbook: `requirements/security.md` §20.12.
 > Durable server-side (stored-credential) retry is a Tier 2 follow-up.
 
 ## Flow: Admin Configuration
