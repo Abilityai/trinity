@@ -10922,6 +10922,17 @@
       "description": "abilityai/trinity-enterprise#1436: PublicChat.vue, mounted, with axios stubbed by URL and fetch stubbed for the stream. On an email link the status poll and the stream fetch carry the visitor's session as a URL-encoded session_token query parameter; an open link sends none. A 401 on the poll, or on the stream, mid-turn shows the verify card with the #3406 notice, clears the stored session, stops the poll (no status request is sent without a session) and leaves the sent words out of the input; the same on a link whose policy changed after the page loaded. Any other failed poll is retried and the reply still arrives; a stream refused for another reason leaves the turn on the poll."
     },
     {
+      "file": "unit/test_ent1549_admitter_test_leak.py",
+      "feature": "abilityai/trinity-enterprise#1549",
+      "added": "2026-12-15",
+      "categories": [
+        "backend",
+        "execution",
+        "unit"
+      ],
+      "description": "abilityai/trinity-enterprise#1549: a run-context admitter registered by one test file (as `import main` does at collection) no longer refuses another file's agent-to-agent dispatch. A child pytest session over the unit conftest runs a registering sample and a dispatching sample in both file orders; every dispatch is admitted. Control: inside a test a registered admitter still refuses."
+    },
+    {
       "file": "unit/test_ent1550_run_seams.py",
       "feature": "abilityai/trinity-enterprise#1550",
       "added": "2026-12-08",
