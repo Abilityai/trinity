@@ -61,7 +61,7 @@ SHIFT_DAYS = 7
 def _pg_base_url() -> str:
     import os
 
-    return os.environ.get("TRINITY_TEST_PG_BASE_URL") or os.environ.get("TEST_POSTGRES_URL", "")
+    return os.environ.get("TRINITY_TEST_PG_BASE_URL") or os.environ["TEST_POSTGRES_URL"]
 
 
 def _run_shifted(target: str, days: int) -> subprocess.CompletedProcess:

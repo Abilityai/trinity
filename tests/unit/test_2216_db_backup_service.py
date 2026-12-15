@@ -23,6 +23,7 @@ _BACKEND_STR = str(_BACKEND)
 if _BACKEND_STR not in sys.path:
     sys.path.insert(0, _BACKEND_STR)
 
+import db.connection as db_connection  # noqa: E402
 import redis_breaker_util  # noqa: E402
 import database  # noqa: E402
 import services.db_backup_service as svc_mod  # noqa: E402
@@ -95,6 +96,9 @@ class FakeRedis:
         self.store.pop(key, None)
 
 
+_REAL_PG_DUMP_TO = DBBackupService._pg_dump_to
+
+
 async def _ok_dump(self, conninfo, password, tmp):
     """Stands in for the pg_dump subprocess: writes a file with the PGDMP magic."""
     Path(tmp).write_bytes(b"PGDMP" + b"\0" * 64)
@@ -113,6 +117,9 @@ async def _fixed_estimate(self, sqlite_backend):
 def env(tmp_path, monkeypatch):
     """PostgreSQL arm with pg_dump faked + fake db facade + no Redis (fail-open default)."""
     fake = FakeDB()
+    # Backups land beside DB_PATH (`/data` in production); anchor them in this
+    # test's tmp dir so one test's artifact is not the next one's "exists".
+    monkeypatch.setattr(db_connection, "DB_PATH", str(tmp_path / "trinity.db"))
     monkeypatch.setattr(database, "db", fake)
     monkeypatch.setattr(redis_breaker_util, "get_breaker_redis", lambda: None)
     monkeypatch.setattr(svc_mod, "DB_BACKUP_ENABLED", True)
@@ -533,6 +540,11 @@ class _FakeProc:
 
 
 class TestPgDump:
+
+    @pytest.fixture(autouse=True)
+    def _real_pg_dump(self, env, monkeypatch):
+        """`env` fakes `_pg_dump_to`; these tests are about the real one."""
+        monkeypatch.setattr(DBBackupService, "_pg_dump_to", _REAL_PG_DUMP_TO)
 
     def _capture_exec(self, monkeypatch, proc, tmp_path, *, write_magic=True):
         captured = {}

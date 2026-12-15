@@ -33,6 +33,7 @@ so the SQL is the code under test rather than a mock of it.
 from __future__ import annotations
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 
 pytestmark = pytest.mark.unit
 
@@ -41,29 +42,9 @@ BOB = "bob@example.com"
 
 
 @pytest.fixture()
-def chat_db(tmp_path, monkeypatch):
-    db_file = tmp_path / "trinity-ent557.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-
+def chat_db(db_backend):
     from db.engine import get_engine
-    from db.tables import (
-        metadata as oss_metadata,
-        agent_reports,
-        enterprise_portal_chat_state,
-        enterprise_portal_messages,
-        enterprise_portal_sessions,
-    )
-    # ent#610: the unread count reads `agent_reports` too (addressed
-    # deliverables are arrivals), so the fixture carries it.
-    oss_metadata.create_all(get_engine(), tables=[
-        agent_reports,
-        enterprise_portal_chat_state,
-        enterprise_portal_messages,
-        enterprise_portal_sessions,
-    ])
+
     yield get_engine()
 
 

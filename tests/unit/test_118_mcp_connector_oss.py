@@ -5,26 +5,19 @@ connector config CRUD, and the connector-key minting — including the contract
 that a key minted here validates through ``validate_mcp_api_key`` as
 ``scope='connector'``.
 
-Runs against a throwaway sqlite seeded with the OSS ``users`` + ``mcp_api_keys``
-+ ``enterprise_connectors`` tables. No entitlement wiring — the feature is OSS-core.
+Runs against the PostgreSQL test harness, seeded with one ``users`` row. No entitlement wiring — the feature is OSS-core.
 """
 from __future__ import annotations
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 
 
 @pytest.fixture()
-def conn_db(tmp_path, monkeypatch):
-    """Fresh sqlite: OSS users + mcp_api_keys + enterprise_connectors tables."""
-    db_file = tmp_path / "trinity-connector.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-
+def conn_db(db_backend):
+    """A fresh full schema on the harness database, with one owner."""
     from db.engine import get_engine
-    from db.tables import metadata as oss_metadata, users, mcp_api_keys, enterprise_connectors
-    oss_metadata.create_all(get_engine(), tables=[users, mcp_api_keys, enterprise_connectors])
+    from db.tables import users
 
     from sqlalchemy import insert
     with get_engine().begin() as conn:
@@ -32,7 +25,7 @@ def conn_db(tmp_path, monkeypatch):
             id=1, username="owner", role="creator", email="owner@example.com",
             created_at="2026-01-01T00:00:00Z", updated_at="2026-01-01T00:00:00Z",
         ))
-    yield str(db_file)
+    yield
 
 
 def _ops():

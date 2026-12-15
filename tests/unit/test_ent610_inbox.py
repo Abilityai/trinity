@@ -195,18 +195,25 @@ def test_the_audience_is_matched_on_a_lowercased_bind_not_lower_of_the_column(in
 
 
 def test_the_deliverable_arm_uses_the_audience_index_not_a_scan(inbox_db):
-    """EXPLAIN QUERY PLAN for arm (ii): `agent_reports` is reached through an
-    index. `lower(addressed_to_email)` would scan the fleet's reports every poll."""
+    """EXPLAIN for arm (ii): `agent_reports` is reached through an index.
+    `lower(addressed_to_email)` would scan the fleet's reports every poll.
+
+    Sequential and bitmap scans are switched off for the EXPLAIN so the plan on
+    near-empty test tables names an index whenever one serves the predicate;
+    with no usable index PostgreSQL still answers with a Seq Scan."""
     from sqlalchemy import text
 
     from client_portal import db as pdb
     with inbox_db.connect() as conn:
-        plan = conn.execute(text("EXPLAIN QUERY PLAN SELECT * FROM (" + pdb._UNREAD_ARRIVALS + ") AS a"),
+        conn.execute(text("SET enable_seqscan = off"))
+        conn.execute(text("SET enable_bitmapscan = off"))
+        plan = conn.execute(text("EXPLAIN SELECT * FROM (" + pdb._UNREAD_ARRIVALS + ") AS a"),
                             {"email": ALICE, "bkind": pdb.BASELINE_KIND, "bid": pdb.BASELINE_ID}).fetchall()
-    details = [str(row[-1]) for row in plan]
-    report_steps = [d for d in details if "agent_reports" in d]
+        conn.rollback()
+    details = [str(row[0]) for row in plan]
+    report_steps = [d for d in details if " on agent_reports" in d]
     assert report_steps, details
-    assert all("USING" in d and "INDEX" in d for d in report_steps), details
+    assert not any("Seq Scan" in d for d in report_steps), details
     assert any("idx_agent_reports_audience" in d for d in report_steps), details
 
 

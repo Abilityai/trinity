@@ -23,6 +23,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 
 pytestmark = pytest.mark.unit
 
@@ -36,14 +37,7 @@ THREAD = "thread-3063"
 
 
 @pytest.fixture()
-def client_for(tmp_path, monkeypatch):
-    db_file = tmp_path / "trinity-3063.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-    from db.engine import get_engine
-    from db.tables import metadata, enterprise_portal_messages, enterprise_portal_sessions
-    metadata.create_all(get_engine(), tables=[enterprise_portal_messages, enterprise_portal_sessions])
+def client_for(db_backend, monkeypatch):
 
     from client_portal import db as pdb, service as svc
     from utils.helpers import utc_now_iso

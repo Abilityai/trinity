@@ -13,6 +13,7 @@ an addressee living there would be an agent choosing its own audience.
 from __future__ import annotations
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 
 pytestmark = pytest.mark.unit
 
@@ -105,21 +106,8 @@ def test_the_addressee_is_never_read_from_context(roster):
 # --- persistence ------------------------------------------------------------
 
 @pytest.fixture()
-def queue_db(tmp_path, monkeypatch):
-    import sqlite3
-
-    db_file = tmp_path / "trinity-asks-oss.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-
-    from db.schema import init_schema
-    raw = sqlite3.connect(db_file)
-    init_schema(raw.cursor(), raw)
-    raw.commit()
-    raw.close()
-    yield str(db_file)
+def queue_db(db_backend):
+    yield
 
 
 def test_the_column_round_trips(queue_db, roster):

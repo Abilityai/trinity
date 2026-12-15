@@ -519,7 +519,12 @@ _URL_ASSIGNMENT = re.compile(
 _CI_SOURCES = [
     (".github/workflows/schema-parity.yml", {"TEST_POSTGRES_URL"}),
     (".github/workflows/pg-migrations.yml", {"DATABASE_URL"}),
-    ("tests/run-full.sh", {"TEST_POSTGRES_URL", "DATABASE_URL"}),
+    # #4175: the unit tier's server; conftest derives each process's
+    # DATABASE_URL from it, so these name TEST_POSTGRES_URL only.
+    (".github/workflows/backend-unit-test.yml", {"TEST_POSTGRES_URL"}),
+    (".github/workflows/backend-unit-nightly.yml", {"TEST_POSTGRES_URL"}),
+    (".github/workflows/dev-nightly.yml", {"TEST_POSTGRES_URL"}),
+    ("tests/run-full.sh", {"TEST_POSTGRES_URL"}),
 ]
 
 

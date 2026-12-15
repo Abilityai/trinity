@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from db_harness import db_backend  # noqa: F401
 
 
 def _run(coro):
@@ -36,21 +37,10 @@ AGENT = "agent-a"
 
 
 @pytest.fixture()
-def rooms_db(tmp_path, monkeypatch):
-    """Fresh sqlite carrying the OSS tables the module reads + the room tables."""
-    db_file = tmp_path / "trinity-rooms-2610.db"
-    monkeypatch.setenv("TRINITY_DB_PATH", str(db_file))
-
-    import db.connection as conn_mod
-    monkeypatch.setattr(conn_mod, "DB_PATH", str(db_file))
-
+def rooms_db(db_backend):
+    """A fresh full schema on the harness database, with one admin and two agents."""
     from db.engine import get_engine
-    from db.tables import metadata as m, agent_ownership, users, schedule_executions
-    m.create_all(get_engine(), tables=[agent_ownership, users, schedule_executions])
-
-    from conftest import ensure_schema_tables
-    ensure_schema_tables("enterprise_rooms", "enterprise_room_participants",
-                         "enterprise_room_messages")
+    from db.tables import agent_ownership, users
 
     from sqlalchemy import insert
     with get_engine().begin() as conn:
@@ -60,7 +50,7 @@ def rooms_db(tmp_path, monkeypatch):
         for name in ("agent-a", "agent-b"):
             conn.execute(insert(agent_ownership).values(
                 agent_name=name, owner_id=1, created_at="t"))
-    yield str(db_file)
+    yield
 
 
 def _room(room_id: str, status: str = "open") -> None:
