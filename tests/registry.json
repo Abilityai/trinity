@@ -1,6 +1,26 @@
 {
   "test_files": [
     {
+      "file": "unit/test_update_local_agent.py",
+      "feature": "update-local",
+      "added": "2026-12-06",
+      "categories": [
+        "agent",
+        "deploy"
+      ],
+      "description": "POST /api/agents/{name}/update-local updates an agent deployed from a local archive in place: the name is kept (no -N version), the archive is verified by deploy-local's own band before the agent is touched (a manifest drift stops nothing), files the archive carries are written into the agent's own workspace volume and files the previous deploy carried that it no longer does are removed, files the template never shipped are never listed for removal, credential files in the archive are not applied and request credentials are refused, the deploy-store copy is swapped, a running agent is stopped, written, recreated (require_running=False, preserve_run_state=True) and started through the full start path, a stopped agent stays stopped, a failed volume write restarts the original container and keeps the store, system agents and agents not deployed from a local archive are refused."
+    },
+    {
+      "file": "unit/test_cli_deploy_update.py",
+      "feature": "update-local",
+      "added": "2026-12-06",
+      "categories": [
+        "cli",
+        "deploy"
+      ],
+      "description": "trinity deploy --update posts the archive (manifest required) to /api/agents/{name}/update-local and writes no tracking file; a plain deploy still calls deploy-local; --update with --repo is refused."
+    },
+    {
       "file": "unit/test_ent1384_opencode_turn_scope.py",
       "feature": "abilityai/trinity-enterprise#1384",
       "added": "2026-11-26",

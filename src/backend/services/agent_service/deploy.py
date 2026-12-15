@@ -1110,6 +1110,155 @@ async def _free_or_refuse_version_name(version_name: str, current_user: User) ->
         await name_claims.free_deleted_name(claim, current_user)
 
 
+@dataclass
+class UnpackedArchive:
+    """An uploaded agent archive, extracted and verified, before any side effect."""
+    extract_root: Path
+    template_data: dict
+    manifest_entries: Optional[List[DeployManifestEntry]]
+    warnings: List[str]
+
+
+def _unpack_verified_archive(body, temp_dir: Path) -> UnpackedArchive:
+    """Decode, size-check, safely extract and verify an uploaded agent archive
+    into `temp_dir` (steps 1-5 of deploy-local, shared with update-local).
+
+    Raises HTTPException(400) for a bad archive, a manifest drift or a
+    non-Trinity-compatible agent. Writes nothing outside `temp_dir`; the caller
+    owns removing it.
+    """
+    # 1. Validate archive size
+    try:
+        archive_bytes = base64.b64decode(body.archive)
+    except Exception as e:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": f"Invalid base64 encoding: {e}",
+                "code": "INVALID_ARCHIVE"
+            }
+        )
+
+    if len(archive_bytes) > MAX_ARCHIVE_SIZE:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": (
+                    f"Archive exceeds maximum size of "
+                    f"{MAX_ARCHIVE_SIZE // (1024*1024)}MB "
+                    f"({len(archive_bytes)} bytes received)"
+                ),
+                "code": "ARCHIVE_TOO_LARGE",
+                "observed": len(archive_bytes),
+                "limit": MAX_ARCHIVE_SIZE,
+            }
+        )
+
+    # 1b. Validate credential count limit
+    if body.credentials and len(body.credentials) > MAX_DEPLOY_CREDENTIALS:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": f"Too many credentials: {len(body.credentials)} exceeds limit of {MAX_DEPLOY_CREDENTIALS}",
+                "code": "TOO_MANY_CREDENTIALS"
+            }
+        )
+
+    # 2. Extract archive to temp directory
+    try:
+        with tarfile.open(fileobj=BytesIO(archive_bytes), mode='r:gz') as tar:
+            # Security: Safe extraction with full validation
+            # - Validates paths stay within temp_dir
+            # - Blocks symlinks pointing outside, and every hard-link member
+            # - Rejects device files and FIFOs
+            appledouble_skipped = _safe_extract_tar(tar, temp_dir, MAX_FILES)
+    except tarfile.TarError as e:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": f"Invalid tar.gz archive: {e}",
+                "code": "INVALID_ARCHIVE"
+            }
+        )
+
+    # 4. Find the root directory (handle nested extraction)
+    contents = list(temp_dir.iterdir())
+    if len(contents) == 1 and contents[0].is_dir():
+        extract_root = contents[0]
+    else:
+        extract_root = temp_dir
+
+    # 4-pre. Link containment on the MATERIALIZED tree (trinity-enterprise#1328).
+    # First thing after extraction, before the manifest, template.yaml or
+    # `.mcp.json` is read: every later step may open a path in this tree.
+    # This is in addition to the pre-extraction member checks, never
+    # instead of them (see `_escaping_symlinks`).
+    _refuse_escaping_symlinks(extract_root, "post-extract")
+
+    # 4a. Integrity manifest (#2060) — parse + POST-EXTRACT verification,
+    # strictly before any side effect (no version computed, no previous
+    # agent stopped, nothing persisted — the #2006 gate-ordering rule).
+    # This is the drift layer; the SECURITY layer already ran inside
+    # `_safe_extract_tar`, pre-extraction (layering rule).
+    deploy_warnings: list = []
+    if appledouble_skipped:
+        deploy_warnings.append(
+            f"Skipped {appledouble_skipped} macOS AppleDouble member(s) "
+            f"('._*') from the archive — package with COPYFILE_DISABLE=1 "
+            f"to avoid them."
+        )
+
+    manifest_entries = _load_manifest(extract_root)
+    # Strict attribute access: DeployLocalRequest owns the field (default
+    # False) and the router is the only production caller — a duck-typed
+    # body missing it should fail loudly, not silently un-require.
+    if bool(body.require_manifest) and manifest_entries is None:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": (
+                    f"require_manifest is set but the archive carries no "
+                    f"{MANIFEST_FILE_NAME}. Generate it from the FULL agent "
+                    f"directory and rebuild the archive."
+                ),
+                "code": "MANIFEST_REQUIRED",
+                "generate_with": MANIFEST_GENERATION_SNIPPET,
+            },
+        )
+    if manifest_entries is not None:
+        drift = _verify_manifest(extract_root, manifest_entries, check_extras=True)
+        if drift.any():
+            _raise_manifest_drift(drift, "post-extract")
+    else:
+        deploy_warnings.append(
+            f"No {MANIFEST_FILE_NAME} in the archive — deployed content "
+            f"was NOT integrity-verified (verified: false). Embed a "
+            f"manifest to enable verification."
+        )
+    for rel, link_target in _collect_dangling_symlinks(extract_root):
+        deploy_warnings.append(
+            f"dangling symlink preserved: {rel} -> {link_target}"
+        )
+
+    # 5. Validate Trinity-compatible
+    is_compatible, error_msg, template_data = is_trinity_compatible(extract_root)
+    if not is_compatible:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": f"Agent is not Trinity-compatible: {error_msg}",
+                "code": "NOT_TRINITY_COMPATIBLE"
+            }
+        )
+
+    return UnpackedArchive(
+        extract_root=extract_root,
+        template_data=template_data,
+        manifest_entries=manifest_entries,
+        warnings=deploy_warnings,
+    )
+
+
 async def deploy_local_agent_logic(
     body: DeployLocalRequest,
     current_user: User,
@@ -1153,130 +1302,13 @@ async def deploy_local_agent_logic(
     deploy_lock = None
 
     try:
-        # 1. Validate archive size
-        try:
-            archive_bytes = base64.b64decode(body.archive)
-        except Exception as e:
-            raise HTTPException(
-                status_code=400,
-                detail={
-                    "error": f"Invalid base64 encoding: {e}",
-                    "code": "INVALID_ARCHIVE"
-                }
-            )
-
-        if len(archive_bytes) > MAX_ARCHIVE_SIZE:
-            raise HTTPException(
-                status_code=400,
-                detail={
-                    "error": (
-                        f"Archive exceeds maximum size of "
-                        f"{MAX_ARCHIVE_SIZE // (1024*1024)}MB "
-                        f"({len(archive_bytes)} bytes received)"
-                    ),
-                    "code": "ARCHIVE_TOO_LARGE",
-                    "observed": len(archive_bytes),
-                    "limit": MAX_ARCHIVE_SIZE,
-                }
-            )
-
-        # 1b. Validate credential count limit
-        if body.credentials and len(body.credentials) > MAX_DEPLOY_CREDENTIALS:
-            raise HTTPException(
-                status_code=400,
-                detail={
-                    "error": f"Too many credentials: {len(body.credentials)} exceeds limit of {MAX_DEPLOY_CREDENTIALS}",
-                    "code": "TOO_MANY_CREDENTIALS"
-                }
-            )
-
-        # 2. Extract archive to temp directory
+        # 1-5. Decode, extract and verify the archive (shared with update-local).
         temp_dir = Path(tempfile.mkdtemp(prefix="trinity-deploy-"))
-        try:
-            with tarfile.open(fileobj=BytesIO(archive_bytes), mode='r:gz') as tar:
-                # Security: Safe extraction with full validation
-                # - Validates paths stay within temp_dir
-                # - Blocks symlinks pointing outside, and every hard-link member
-                # - Rejects device files and FIFOs
-                appledouble_skipped = _safe_extract_tar(tar, temp_dir, MAX_FILES)
-        except tarfile.TarError as e:
-            raise HTTPException(
-                status_code=400,
-                detail={
-                    "error": f"Invalid tar.gz archive: {e}",
-                    "code": "INVALID_ARCHIVE"
-                }
-            )
-
-        # 4. Find the root directory (handle nested extraction)
-        contents = list(temp_dir.iterdir())
-        if len(contents) == 1 and contents[0].is_dir():
-            extract_root = contents[0]
-        else:
-            extract_root = temp_dir
-
-        # 4-pre. Link containment on the MATERIALIZED tree (trinity-enterprise#1328).
-        # First thing after extraction, before the manifest, template.yaml or
-        # `.mcp.json` is read: every later step may open a path in this tree.
-        # This is in addition to the pre-extraction member checks, never
-        # instead of them (see `_escaping_symlinks`).
-        _refuse_escaping_symlinks(extract_root, "post-extract")
-
-        # 4a. Integrity manifest (#2060) — parse + POST-EXTRACT verification,
-        # strictly before any side effect (no version computed, no previous
-        # agent stopped, nothing persisted — the #2006 gate-ordering rule).
-        # This is the drift layer; the SECURITY layer already ran inside
-        # `_safe_extract_tar`, pre-extraction (layering rule).
-        deploy_warnings: list = []
-        if appledouble_skipped:
-            deploy_warnings.append(
-                f"Skipped {appledouble_skipped} macOS AppleDouble member(s) "
-                f"('._*') from the archive — package with COPYFILE_DISABLE=1 "
-                f"to avoid them."
-            )
-
-        manifest_entries = _load_manifest(extract_root)
-        # Strict attribute access: DeployLocalRequest owns the field (default
-        # False) and the router is the only production caller — a duck-typed
-        # body missing it should fail loudly, not silently un-require.
-        if bool(body.require_manifest) and manifest_entries is None:
-            raise HTTPException(
-                status_code=400,
-                detail={
-                    "error": (
-                        f"require_manifest is set but the archive carries no "
-                        f"{MANIFEST_FILE_NAME}. Generate it from the FULL agent "
-                        f"directory and rebuild the archive."
-                    ),
-                    "code": "MANIFEST_REQUIRED",
-                    "generate_with": MANIFEST_GENERATION_SNIPPET,
-                },
-            )
-        if manifest_entries is not None:
-            drift = _verify_manifest(extract_root, manifest_entries, check_extras=True)
-            if drift.any():
-                _raise_manifest_drift(drift, "post-extract")
-        else:
-            deploy_warnings.append(
-                f"No {MANIFEST_FILE_NAME} in the archive — deployed content "
-                f"was NOT integrity-verified (verified: false). Embed a "
-                f"manifest to enable verification."
-            )
-        for rel, link_target in _collect_dangling_symlinks(extract_root):
-            deploy_warnings.append(
-                f"dangling symlink preserved: {rel} -> {link_target}"
-            )
-
-        # 5. Validate Trinity-compatible
-        is_compatible, error_msg, template_data = is_trinity_compatible(extract_root)
-        if not is_compatible:
-            raise HTTPException(
-                status_code=400,
-                detail={
-                    "error": f"Agent is not Trinity-compatible: {error_msg}",
-                    "code": "NOT_TRINITY_COMPATIBLE"
-                }
-            )
+        unpacked = _unpack_verified_archive(body, temp_dir)
+        extract_root = unpacked.extract_root
+        template_data = unpacked.template_data
+        manifest_entries = unpacked.manifest_entries
+        deploy_warnings = unpacked.warnings
 
         # 6. Determine agent name
         base_name = body.name or template_data.get("name")

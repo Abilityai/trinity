@@ -60,6 +60,11 @@ _TRANSIENT_CREATE_ALLOWLIST = {
     # deploy.py: an alpine:3.20 workspace pre-pop helper that runs one chown and
     # is torn down in `finally: transient.remove(force=True)`.
     "services/agent_service/deploy.py",
+    # update_local.py: a helper on the update image that clears removed template
+    # files and receives put_archive into the workspace volume (network disabled);
+    # it must outlive its exit for put_archive, so remove=True cannot be used, and
+    # it is torn down in `finally: helper.remove(force=True)`.
+    "services/agent_service/update_local.py",
 }
 
 # The scheduler tree ships its own client and creates no containers.
