@@ -158,10 +158,44 @@ export function driftNote(row) {
   return { tone: 'muted', text: why ? `Role file unknown: ${why}` : 'Role file not checked yet' }
 }
 
-/** The backend's own words for a failed write, never a generic line first. */
+/**
+ * The backend's own words for a failed write, never a generic line first. A
+ * coded refusal (`{ code, message }`, trinity-enterprise#1626) is read by its
+ * message.
+ */
 export function writeError(err, fallback) {
   const detail = err?.response?.data?.detail
   if (typeof detail === 'string' && detail.trim()) return detail.trim()
   if (Array.isArray(detail) && detail[0]?.msg) return detail[0].msg
+  if (detail && typeof detail.message === 'string' && detail.message.trim()) return detail.message.trim()
   return fallback
+}
+
+/** The kinds that make the agent work in full for the person (ent#1622). */
+export const REACH_KINDS = ['primary', 'approver', 'collaborator']
+
+/**
+ * What removing a seat does, for the confirm (trinity-enterprise#1626). The
+ * line about commands is said only when it is true for that person:
+ * `keepsReach` is set for the owner, an admin, or someone who holds another
+ * such seat here.
+ *
+ * @returns {{ title: string, message: string }}
+ */
+export function removeConfirm(row, { keepsReach = false } = {}) {
+  const kind = row?.kind
+  const lines = []
+  if (kind === 'primary') {
+    lines.push("Until someone else is primary, this agent's asks go to its owner, and skills that need the primary's approval can't run.")
+  }
+  if (kind === 'approver') lines.push('Approvals already waiting for them stay with them.')
+  if (REACH_KINDS.includes(kind) && !keepsReach) {
+    lines.push('From their next message the agent stops running commands for them.')
+  }
+  if (kind === 'viewer') lines.push('They no longer get what this agent sends to its viewers.')
+  lines.push('The agent stays shared with them.')
+  return {
+    title: `Remove ${row?.display_name} as ${(KIND_LABELS[kind] || kind || '').toLowerCase()}?`,
+    message: lines.join(' '),
+  }
 }

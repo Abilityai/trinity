@@ -27,7 +27,8 @@
     </div>
 
     <!-- first load: the loaded section's own shape — the admin's seat bar, a
-         primary and one stakeholder, the add form — so arrival moves little. -->
+         primary and one stakeholder, the add form for whoever may seat — so
+         arrival moves little. -->
     <div v-if="view.state === 'loading'" class="space-y-3" aria-busy="true" data-testid="assignments-skeleton">
       <span class="sr-only">Loading who this agent serves…</span>
       <div v-if="isAdmin" class="h-8 w-44 rounded-md bg-gray-100 dark:bg-gray-750 animate-pulse motion-reduce:animate-none"></div>
@@ -37,7 +38,7 @@
           <div class="h-3 w-1/2 rounded bg-gray-100 dark:bg-gray-750 animate-pulse motion-reduce:animate-none"></div>
         </div>
       </div>
-      <div v-if="isAdmin" class="space-y-1">
+      <div v-if="canSeat" class="space-y-1">
         <div class="h-4 w-24 rounded bg-gray-100 dark:bg-gray-750 animate-pulse motion-reduce:animate-none"></div>
         <div class="h-10 rounded-md bg-gray-100 dark:bg-gray-750 animate-pulse motion-reduce:animate-none"></div>
       </div>
@@ -89,7 +90,7 @@
           class="rounded-md px-3 py-2 text-sm bg-status-warning-50 dark:bg-status-warning-900/30 text-status-warning-800 dark:text-status-warning-300"
           data-testid="assignments-no-primary"
         >
-          This agent has no primary human, so briefs and approvals addressed to its primary have nowhere to go.
+          This agent has no primary. Its asks go to the owner, and skills that need the primary's approval can't run.
         </p>
 
         <p
@@ -97,7 +98,7 @@
           class="rounded-md border border-dashed border-gray-300 dark:border-gray-700 px-3 py-4 text-sm text-gray-600 dark:text-gray-300"
           data-testid="assignments-empty"
         >
-          Nobody is assigned yet. {{ isAdmin ? 'Add the person this agent coaches first.' : '' }}
+          Nobody is assigned yet. {{ canSeat ? 'Add the person this agent coaches first.' : '' }}
         </p>
 
         <ul v-else class="divide-y divide-gray-200 dark:divide-gray-750 rounded-lg border border-gray-200 dark:border-gray-750 overflow-hidden">
@@ -111,7 +112,7 @@
               <div class="min-w-0 space-y-1">
                 <div class="flex flex-wrap items-center gap-2">
                   <span class="text-sm font-medium text-gray-900 dark:text-gray-100 truncate">{{ row.display_name }}</span>
-                  <BaseBadge v-if="row.kind === 'primary' || !isAdmin" :variant="row.kind === 'primary' ? 'primary' : 'neutral'">
+                  <BaseBadge v-if="row.kind === 'primary' || !canSeat" :variant="row.kind === 'primary' ? 'primary' : 'neutral'">
                     {{ kindLabel(row.kind) }}
                   </BaseBadge>
                   <!-- ent#837: the person's platform role — it applies on every agent;
@@ -121,7 +122,7 @@
                   <span v-if="row.role_id" class="text-xs text-gray-600 dark:text-gray-300" :title="row.role_id"
                         data-testid="assignment-seat">{{ seatName(row.role_id) }}</span>
                   <BaseButton
-                    v-if="isAdmin && roleEdit.id !== row.id"
+                    v-if="canSeat && roleEdit.id !== row.id"
                     variant="ghost"
                     size="sm"
                     data-testid="assignment-edit-role"
@@ -148,7 +149,7 @@
                    way from 9.5rem to a floor still wider than "Collaborator", and
                    only then does Remove go under it, never off the card's edge.
                    sm and up: today's row. -->
-              <div v-if="isAdmin && row.kind !== 'primary'" class="flex flex-wrap items-center gap-2 shrink-0 sm:flex-nowrap sm:self-start">
+              <div v-if="canSeat && row.kind !== 'primary'" class="flex flex-wrap items-center gap-2 shrink-0 sm:flex-nowrap sm:self-start">
                 <BaseSelect
                   :model-value="row.kind"
                   size="sm"
@@ -166,17 +167,26 @@
                   :loading="busyId === row.id && busyVerb === 'remove'"
                   loading-label="Removing…"
                   data-testid="assignment-remove"
-                  @click="removeRow(row)"
+                  @click="askRemove(row)"
                 >Remove</BaseButton>
               </div>
-              <BaseButton
-                v-else-if="isAdmin && row.kind === 'primary' && !replacing"
-                class="self-start shrink-0"
-                variant="secondary"
-                size="sm"
-                data-testid="assignment-replace"
-                @click="startReplace"
-              >Replace primary</BaseButton>
+              <!-- ent#1626: the primary can be removed without naming a new one. -->
+              <div v-else-if="canSeat && row.kind === 'primary' && !replacing" class="flex flex-wrap items-center gap-2 self-start shrink-0">
+                <BaseButton
+                  variant="secondary"
+                  size="sm"
+                  data-testid="assignment-replace"
+                  @click="startReplace"
+                >Replace primary</BaseButton>
+                <BaseButton
+                  variant="ghost"
+                  size="sm"
+                  :loading="busyId === row.id && busyVerb === 'remove'"
+                  loading-label="Removing…"
+                  data-testid="assignment-remove"
+                  @click="askRemove(row)"
+                >Remove</BaseButton>
+              </div>
             </div>
             <!-- ent#811: the seat this person holds — optional, and clearable. -->
             <form
@@ -204,7 +214,7 @@
 
         <!-- Replace the primary: one flow, the old row leaves before the new one lands. -->
         <form
-          v-if="isAdmin && replacing"
+          v-if="canSeat && replacing"
           class="rounded-lg border border-gray-200 dark:border-gray-750 bg-gray-50 dark:bg-gray-900 p-4 space-y-3"
           data-testid="assignment-replace-form"
           @submit.prevent="confirmReplace"
@@ -225,10 +235,13 @@
               data-testid="replace-user"
               @unavailable="pickerDown = true"
             />
-            <BaseSelect v-else v-model="replaceForm.userId" label="New primary" data-testid="replace-user-select">
+            <BaseSelect v-else-if="isAdmin" v-model="replaceForm.userId" label="New primary" data-testid="replace-user-select">
               <option value="" disabled>Pick a person</option>
               <option v-for="u in replaceCandidates" :key="u.id" :value="String(u.id)">{{ userLabel(u) }}</option>
             </BaseSelect>
+            <!-- ent#1626: the account list is an admin's; an owner gets a retry. -->
+            <InlineError v-else :message="LOOKUP_DOWN" retryable data-testid="replace-lookup-down"
+                         @retry="pickerDown = false" @dismiss="pickerDown = false" />
             <BaseSelect v-model="replaceForm.oldBecomes" :label="`${primary.display_name} becomes`" data-testid="replace-old-becomes">
               <option v-for="k in STAKEHOLDER_KINDS" :key="k" :value="k">{{ kindLabel(k) }}</option>
               <option value="remove">Removed from this agent</option>
@@ -243,11 +256,12 @@
           </div>
         </form>
 
-        <!-- Add a person: an instance user picked by name, never a typed email. -->
+        <!-- Add a person: an instance user picked by name, never a typed email.
+             ent#1626: the agent's owner too, when the server says they may. -->
         <!-- Top-aligned (ent#1154): the person field may carry a line under it — who
              was chosen, or why the text is nobody — and the row must not jump. -->
         <form
-          v-if="isAdmin"
+          v-if="canSeat"
           class="grid gap-3 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1.5fr)_auto] sm:items-start"
           data-testid="assignment-add-form"
           @submit.prevent="addPerson"
@@ -264,10 +278,12 @@
             data-testid="add-user"
             @unavailable="pickerDown = true"
           />
-          <BaseSelect v-else v-model="addForm.userId" label="Person" data-testid="add-user-select">
+          <BaseSelect v-else-if="isAdmin" v-model="addForm.userId" label="Person" data-testid="add-user-select">
             <option value="" disabled>{{ assignments.usersLoaded ? 'Pick a person' : 'Loading people…' }}</option>
             <option v-for="u in assignments.users" :key="u.id" :value="String(u.id)">{{ userLabel(u) }}</option>
           </BaseSelect>
+          <InlineError v-else :message="LOOKUP_DOWN" retryable data-testid="assignments-lookup-down"
+                       @retry="pickerDown = false" @dismiss="pickerDown = false" />
           <BaseSelect v-model="addForm.kind" label="Kind" data-testid="add-kind">
             <option v-for="k in addKinds" :key="k" :value="k">{{ kindLabel(k) }}</option>
           </BaseSelect>
@@ -280,24 +296,40 @@
                         :loading="savingAdd" loading-label="Adding…" data-testid="add-submit">Add</BaseButton>
           </div>
         </form>
-        <InlineError v-if="isAdmin && (addError || assignments.usersError)" :message="addError || assignments.usersError" @dismiss="addError = ''" />
-        <p v-if="isAdmin && shareNote" class="text-xs text-gray-600 dark:text-gray-300" role="status" data-testid="assignments-share-note">{{ shareNote.text }}</p>
-        <p v-if="isAdmin" class="text-xs text-gray-600 dark:text-gray-300" data-testid="assignments-share-hint">
+        <InlineError v-if="canSeat && (addError || (isAdmin && assignments.usersError))" :message="addError || assignments.usersError" @dismiss="addError = ''" />
+        <p v-if="canSeat && shareNote" class="text-xs text-gray-600 dark:text-gray-300" role="status" data-testid="assignments-share-note">{{ shareNote.text }}</p>
+        <!-- ent#1626: what a seat gives, said where a seat is given. -->
+        <p v-if="canSeat" class="text-xs text-gray-600 dark:text-gray-300" data-testid="assignments-seat-gives">
+          Primary, approver and collaborator get this agent in full: it can run commands for them. A viewer gets nothing extra. Settings › Guardrails turns this off.
+        </p>
+        <p v-if="canSeat" class="text-xs text-gray-600 dark:text-gray-300" data-testid="assignments-share-hint">
           Adding someone this agent isn't shared with also shares it with them, so they can use it in the
           Workspace (operators and above, in the operator UI too).
         </p>
-        <p v-if="isAdmin && notOffered" class="text-xs text-gray-600 dark:text-gray-300" data-testid="assignments-not-offered">
+        <p v-if="canSeat && notOffered" class="text-xs text-gray-600 dark:text-gray-300" data-testid="assignments-not-offered">
           Not offered: {{ notOffered }} (no platform account yet).
         </p>
-        <p v-if="isAdmin && canonNote" class="text-xs text-gray-600 dark:text-gray-300" data-testid="assignments-canon-note">
+        <p v-if="canSeat && canonNote" class="text-xs text-gray-600 dark:text-gray-300" data-testid="assignments-canon-note">
           No seats to suggest: {{ canonNote }}. A typed role id still works.
         </p>
 
-        <p v-if="!isAdmin" class="text-xs text-gray-600 dark:text-gray-300" data-testid="assignments-readonly-note">
-          Only an instance admin can change who this agent serves.
+        <p v-if="!canSeat" class="text-xs text-gray-600 dark:text-gray-300" data-testid="assignments-readonly-note">
+          Only the agent's owner or an instance admin can change who this agent serves.
         </p>
       </template>
     </template>
+
+    <!-- ent#1626: every Remove asks first, and says what it does to that person. -->
+    <ConfirmDialog
+      :visible="!!pendingRemove"
+      :title="pendingRemove ? pendingRemove.title : ''"
+      :message="pendingRemove ? pendingRemove.message : ''"
+      confirm-text="Remove"
+      cancel-text="Cancel"
+      variant="warning"
+      @confirm="confirmRemove"
+      @cancel="pendingRemove = null"
+    />
   </section>
 </template>
 
@@ -309,6 +341,7 @@ import BaseInput from './base/BaseInput.vue'
 import BasePeopleInput from './base/BasePeopleInput.vue'
 import { LABEL_CLASS } from './base/fieldClasses'
 import BaseSelect from './base/BaseSelect.vue'
+import ConfirmDialog from './ConfirmDialog.vue'
 import InlineError from './InlineError.vue'
 import LoadFailed from './LoadFailed.vue'
 import { useAssignmentsStore } from '../stores/assignments'
@@ -318,8 +351,8 @@ import { viewState } from '../utils/loadingState'
 import { platformRoleLabel, platformRoleShort } from '../utils/workspaceOnly'
 import { useAgentsStore } from '../stores/agents'
 import {
-  KIND_LABELS, STAKEHOLDER_KINDS, primaryOf, stakeholdersOf, seatLine,
-  consentLabel, driftNote, writeError, withRole, seatTitle, seatUpdated,
+  KIND_LABELS, STAKEHOLDER_KINDS, REACH_KINDS, primaryOf, stakeholdersOf, seatLine,
+  consentLabel, driftNote, writeError, withRole, seatTitle, seatUpdated, removeConfirm,
 } from '../utils/assignments'
 
 const FEATURE_ID = 'assignments'
@@ -345,6 +378,11 @@ const isAdmin = computed(() => auth.profileVerified && auth.role === 'admin')
 
 const current = computed(() => assignments.peek(props.agentName))
 const roster = computed(() => current.value.roster || {})
+// ent#1626: who may change people's seats here — an admin, or whoever the
+// server says may (the agent's owner, signed in). Read from the roster, so a
+// page newer than the module never offers a control the module refuses. The
+// seat the agent itself holds, and the account list, stay an admin's.
+const canSeat = computed(() => isAdmin.value || roster.value.can_seat === true)
 const limited = computed(() => current.value.hasLoaded && !Array.isArray(roster.value.assignments))
 const list = computed(() => roster.value.assignments || [])
 const primary = computed(() => primaryOf(list.value))
@@ -391,8 +429,11 @@ const addForm = ref({ text: '', person: null, userId: '', kind: 'approver', role
 const pickerDown = ref(false)
 const addUserId = computed(() => (pickerDown.value ? Number(addForm.value.userId) : addForm.value.person?.user_id) || 0)
 function inviteHint(text) {
+  if (!isAdmin.value) return `No account on this instance matches “${text}”. Ask an admin to give them one, then add them here.`
   return `No one on this instance matches “${text}”. Invite them with Add person on this tab; you can assign them once they have signed in.`
 }
+// ent#1626: an owner has no account list to fall back on when the lookup is down.
+const LOOKUP_DOWN = "Couldn't look people up. Try again."
 /** The person a write is about, for the share after it: the users list first, else the picked row. */
 function personFor(id, picked) {
   return usersById.value.get(id)
@@ -422,6 +463,14 @@ async function addPerson() {
   addError.value = ''
   shareNote.value = null
   savingAdd.value = true
+  if (!isAdmin.value) {
+    try {
+      await ownerAdd(agent, userId, person)
+    } finally {
+      savingAdd.value = false
+    }
+    return
+  }
   try {
     await assignments.add(agent, withRole({
       user_id: userId,
@@ -436,6 +485,37 @@ async function addPerson() {
   } finally {
     savingAdd.value = false
   }
+}
+
+/**
+ * ent#1626: an owner who is not an admin seats only a person the agent is
+ * shared with, so the page shares FIRST, then seats — one click, as for an
+ * admin. A failed share seats nobody; a seat refused after the share says both.
+ */
+async function ownerAdd(agent, userId, person) {
+  const name = person?.name || person?.username || person?.email || 'them'
+  let shared
+  try {
+    shared = await shareWith(agent, person)
+  } catch (err) {
+    addError.value = writeError(err, "Couldn't share this agent with them.")
+    return
+  }
+  try {
+    await assignments.add(agent, withRole({
+      user_id: userId,
+      kind: addForm.value.kind,
+    }, addForm.value.roleId))
+  } catch (err) {
+    const reason = writeError(err, "Couldn't add that person.")
+    addError.value = shared === 'shared' ? `Shared with ${name}, but not added: ${reason}` : reason
+    if (shared === 'shared' && props.reloadPeople) await props.reloadPeople()
+    return
+  }
+  addForm.value = { ...addForm.value, text: '', person: null, userId: '', roleId: '' }
+  if (shared !== 'shared' || agent !== props.agentName) return
+  noteShare(person.id, person.email, name)
+  if (props.reloadPeople) await props.reloadPeople()
 }
 
 // ---- row actions -------------------------------------------------------------
@@ -456,6 +536,35 @@ async function changeKind(row, kind) {
     busyId.value = null
     busyVerb.value = ''
   }
+}
+
+// ent#1626: every Remove asks first. The line about commands is said only when
+// it is true for that person: not for the owner, an admin, or someone who holds
+// another such seat here.
+const pendingRemove = ref(null)
+
+function isOwnerRow(row) {
+  if (!props.agentOwner) return false
+  const u = usersById.value.get(row.user_id)
+  if (u) return u.username === props.agentOwner
+  // The owner, looking at their own agent, without the account list.
+  return auth.principalId === props.agentOwner && !!lower(row.user_email)
+    && lower(row.user_email) === lower(auth.userEmail)
+}
+
+function keepsReach(row) {
+  return isOwnerRow(row) || roleOf(row) === 'admin'
+    || list.value.some((r) => r.user_id === row.user_id && r.id !== row.id && REACH_KINDS.includes(r.kind))
+}
+
+function askRemove(row) {
+  pendingRemove.value = { row, ...removeConfirm(row, { keepsReach: keepsReach(row) }) }
+}
+
+function confirmRemove() {
+  const pending = pendingRemove.value
+  pendingRemove.value = null
+  if (pending) removeRow(pending.row)
 }
 
 async function removeRow(row) {
@@ -558,6 +667,18 @@ async function confirmReplace() {
   replaceError.value = ''
   shareNote.value = null
   savingReplace.value = true
+  // ent#1626: an owner shares first, as on Add — the new primary must be able
+  // to open the agent before the server seats them.
+  let sharedFirst = null
+  if (!isAdmin.value) {
+    try {
+      sharedFirst = await shareWith(agent, person)
+    } catch (err) {
+      replaceError.value = writeError(err, "Couldn't share this agent with them.")
+      savingReplace.value = false
+      return
+    }
+  }
   try {
     await assignments.replacePrimary(agent, {
       newUserId,
@@ -565,7 +686,12 @@ async function confirmReplace() {
       roleId: replaceForm.value.roleId.trim(),
     })
     replacing.value = false
-    await shareAfterAssign(agent, person)
+    if (isAdmin.value) {
+      await shareAfterAssign(agent, person)
+    } else if (sharedFirst === 'shared' && agent === props.agentName) {
+      noteShare(person.id, person.email, person.name || person.username || person.email)
+      if (props.reloadPeople) await props.reloadPeople()
+    }
   } catch (err) {
     // The store has rolled back and re-read the roster: say where that left
     // the agent, from the fresh read, not from what we hoped happened.
@@ -660,18 +786,29 @@ async function shareAfterAssign(agent, person) {
   }
 }
 
-/** A row's person can't see the agent: shown to admins once the people list has loaded. */
+/**
+ * A row's person can't see the agent. ent#1626: the server says so per row
+ * (`shared`, the owner counting as shared), for whoever may seat; the people
+ * list, re-read after a share, overrides a roster read before it. A module
+ * that predates the flag: the admin's own check against the people list.
+ */
 function notShared(row) {
-  if (!isAdmin.value || !props.people) return false
+  if (!canSeat.value) return false
   const u = usersById.value.get(row.user_id)
-  if (!u || reachesWithoutShare(u)) return false   // unknown yet, the owner, or yourself
-  const email = lower(row.user_email || u.email)
+  if (u && reachesWithoutShare(u)) return false   // the owner, or yourself
+  const email = lower(row.user_email || u?.email)
+  if (typeof row.shared === 'boolean') {
+    return !row.shared && !(email && props.people && peopleByEmail.value.has(email))
+  }
+  if (!isAdmin.value || !props.people || !u) return false   // unknown yet
   return !!email && !peopleByEmail.value.has(email)
 }
 
 async function shareRow(row) {
   const agent = props.agentName
+  // The account list is an admin's; an owner shares with the row's own address.
   const person = usersById.value.get(row.user_id)
+    || (row.user_email ? { id: row.user_id, username: null, email: row.user_email, name: row.display_name } : null)
   if (!person) return
   sharingId.value = row.user_id
   try {
