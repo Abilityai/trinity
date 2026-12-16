@@ -789,7 +789,7 @@
   `tests/unit/test_1880_canary_alert_parity.py`, bidirectionally (a stale or
   typo'd id fails too). Source the name from the invariant module's own
   docstring title, **not** the catalog: a catalog title can over-claim what
-  shipped (G-03/G-04 carry an "implemented predicate deviates" note), so a
+  shipped, so a
   catalog-sourced name can confidently mislabel a live alert. The ids
   themselves agree since #2337: the catalog's `E-06` had named the
   unimplemented #129 orphan check while the registry's `E-06` was "no overdue
