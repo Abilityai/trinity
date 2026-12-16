@@ -32,7 +32,7 @@ As an agent owner, I want a nightly health check or a data export that always ru
 
 ## Data Layer
 
-`schedule_executions.script_run` — nullable JSON TEXT (SQLite migration `execution_script_run`, Alembic `0128_execution_script_run`). NULL is a model run. Written by `set_execution_script_run` (start record; full record with `terminal` as the claim), read by `get_execution_script_run`. The scheduler skips `max_retries` for a row with `script_run` set.
+`schedule_executions.script_run` — nullable JSON TEXT (SQLite migration `execution_script_run`, Alembic `0130_execution_script_run`). NULL is a model run. Written by `set_execution_script_run` (start record; full record with `terminal` as the claim), read by `get_execution_script_run`. The scheduler skips `max_retries` for a row with `script_run` set.
 
 ## Agent Server
 

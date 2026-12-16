@@ -119,11 +119,15 @@ def client(world):
 
 
 def _running_row(agent: str, depth) -> str:
+    # The owner's own in-flight turn. A row with no user here would be rated a
+    # visitor's, and a visitor's running turn fences standing work on the agent
+    # (abilityai/trinity-enterprise#1624), which is not what these tests are about.
     return db.create_task_execution(
         agent_name=agent,
         message="in-flight turn",
         triggered_by="agent",
-        fields=TaskExecutionFields(chain_depth=depth),
+        fields=TaskExecutionFields(chain_depth=depth,
+                                   source_user_id=db.get_user_by_username(OWNER)["id"]),
     ).id
 
 

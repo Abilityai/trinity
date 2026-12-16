@@ -679,6 +679,13 @@ async def _start_maintenance_services() -> None:
     from services.agent_service import deploy as _deploy_boot
     _deploy_boot.schedule_store_link_scan()
 
+    # abilityai/trinity-enterprise#1624: one alert per agent that kept
+    # `visitor_shell` on when its default changed, from the record the
+    # migration wrote. Every worker runs it; it files each alert once and
+    # never raises (rationale in the module).
+    from services import visitor_shell_alerts
+    visitor_shell_alerts.file_pending()
+
 
 async def _skills_library_boot_catch_up() -> None:
     """Bring the skills library to its pin before the auto-sync loop starts.

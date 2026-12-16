@@ -133,6 +133,9 @@ class ScheduleExecutionsMixin:
                 if "continues_execution_id" in row_keys else None,
             # The record of a script playbook run (#1512); NULL = a model run.
             script_run=row["script_run"] if "script_run" in row_keys else None,
+            # The account a door verified and matched at dispatch (abilityai/trinity-enterprise#1625).
+            source_matched_user_id=row["source_matched_user_id"]
+                if "source_matched_user_id" in row_keys else None,
         )
 
     # =========================================================================
@@ -308,6 +311,7 @@ class ScheduleExecutionsMixin:
                 schedule_executions.c.source_agent_name,
                 schedule_executions.c.continues_execution_id,
                 schedule_executions.c.source_mcp_key_id,
+                schedule_executions.c.source_matched_user_id,
             )
             .where(and_(
                 schedule_executions.c.agent_name == agent_name,
@@ -978,7 +982,7 @@ class ScheduleExecutionsMixin:
         stmt = select(
             c.id, c.agent_name, c.source_user_id, c.schedule_id, c.triggered_by,
             c.source_channel, c.source_user_email, c.source_agent_name,
-            c.continues_execution_id, c.source_mcp_key_id, c.status,
+            c.continues_execution_id, c.source_mcp_key_id, c.source_matched_user_id, c.status,
         ).where(c.id == execution_id)
         with get_engine().connect() as conn:
             row = conn.execute(stmt).mappings().first()

@@ -31,8 +31,8 @@ pytestmark = pytest.mark.unit
 
 COLUMN = "script_run"
 SQLITE_MIGRATION = "execution_script_run"
-ALEMBIC_REVISION = "0128_execution_script_run"
-ALEMBIC_PARENT = "0127_operator_queue_raise_history"
+ALEMBIC_REVISION = "0130_execution_script_run"
+ALEMBIC_PARENT = "0129_visitor_shell_default_off"
 AGENT = "agent-1512-script-run"
 
 
