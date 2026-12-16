@@ -383,8 +383,7 @@ export function createOperatorQueueTools(
         "completeness is not verified: do not conclude nothing is pending. To check " +
         "whether an ask is already open, pass status=pending. A person's read also " +
         "carries approval_run on a pending ask: approver (answering with its option " +
-        "runs the proposed action once, with owner-level access, or for the primary or approver " +
-        "it went to with the access the agent has when they chat with it), limited (no answer " +
+        "runs the proposed action once as the answerer's own turn), limited (no answer " +
         "does) or no_wake.",
       parameters: z.object({
         agent_name: z

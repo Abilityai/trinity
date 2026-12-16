@@ -585,7 +585,8 @@ describe("trinity-enterprise#1367 a re-raised alert's history", () => {
     // A person's key answers with no card: the tool text IS the card there.
     for (const t of [tools.listOperatorQueue, tools.getOperatorQueueItem, tools.respondToOperatorQueue]) {
       assert.ok(t.description.includes("approval_run"), t.name);
-      assert.ok(t.description.includes("owner-level access"), t.name);
+      // The list says it in short, held to 1800 (ent#815): "as the answerer's own turn".
+      if (t !== tools.listOperatorQueue) assert.ok(t.description.includes("owner-level access"), t.name);
       assert.ok(t.description.length <= 2048, `${t.name} description is ${t.description.length} characters`);
     }
     // The agent learns it from its receipt; the tool description stays at its cap.
@@ -605,10 +606,12 @@ describe("trinity-enterprise#1367 a re-raised alert's history", () => {
       assert.ok(requestId.includes(phrase), phrase);
     }
     // A seated person's key answers with no card: the tool text IS the card there.
-    for (const t of [tools.listOperatorQueue, tools.getOperatorQueueItem, tools.respondToOperatorQueue]) {
+    for (const t of [tools.getOperatorQueueItem, tools.respondToOperatorQueue]) {
       assert.ok(t.description.includes("the primary or approver"), t.name);
       assert.ok(t.description.length <= 2048, `${t.name} description is ${t.description.length} characters`);
     }
+    // The list's text is held to 1800 (ent#815): it points at the item, in short.
+    assert.ok(tools.listOperatorQueue.description.includes("as the answerer's own turn"));
     assert.ok(tools.askOperator.description.length <= 1800);
   });
 
