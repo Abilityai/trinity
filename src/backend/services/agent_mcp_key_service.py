@@ -34,6 +34,7 @@ Revoking first 401s all four at once.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import contextlib
 import json
@@ -332,6 +333,107 @@ async def heal_agent_mcp_key_env(agent_name: str) -> Optional[Dict[str, str]]:
             return None
 
 
+async def rebake_system_agent_key(container) -> bool:
+    """Re-bake ``trinity-system``'s system-scoped key into a new container (#4239).
+
+    Called from ``start_agent_internal`` on a COLD start whose MCP-key predicate
+    drifted (empty, missing or unrecognised ``TRINITY_MCP_API_KEY``). A running
+    system agent never reaches here (#1816 AC2 defers it first).
+
+    Capture → mint → recreate → liveness → prune run as one unit under the same
+    lock as a rotation, because ``ensure_deployed`` runs in every uvicorn worker
+    and two cold starts can race. The old key is pruned only when the container
+    that won actually carries the new one: until then the old key is the one
+    ``.mcp.json`` authenticates with. Otherwise the new row is dropped and the
+    old rows stay. Env carries the key and the MCP URL only; ``TRINITY_BACKEND_URL``
+    belongs to the pull env (#3814), so a non-pilot's heartbeat stays off.
+
+    Returns ``True`` when it ran the recreate, ``False`` when it did nothing (lock
+    not held, Redis down, mint failed) and the caller should recreate as usual.
+    A recreate error drops the new row and propagates.
+    """
+    from services.agent_service.lifecycle import recreate_container_with_updated_config
+    from utils.admin_identity import admin_username
+
+    name = SYSTEM_AGENT_NAME
+    with _try_regen_lock(name) as held:
+        if not held:
+            logger.warning(
+                "System agent key re-bake skipped: another rotation/re-bake holds the "
+                "lock (or Redis is unreachable). Nothing was minted; the next cold "
+                "start retries. (#4239)"
+            )
+            return False
+        try:
+            captured = list(await asyncio.to_thread(
+                db.list_active_agent_key_ids, name, scope="system",
+            ))
+            new_key = await asyncio.to_thread(
+                db.create_agent_mcp_api_key,
+                name, admin_username(), "System agent key re-bake (#4239)", scope="system",
+            )
+            if not new_key or not getattr(new_key, "api_key", None):
+                raise RuntimeError("mint returned nothing")
+        except Exception as e:  # noqa: BLE001 — never block a start
+            logger.warning("System agent key re-bake: mint failed (%s: %s)", type(e).__name__, e)
+            return False
+
+        env = {"TRINITY_MCP_API_KEY": new_key.api_key, "TRINITY_MCP_URL": _trinity_mcp_url()}
+        try:
+            await recreate_container_with_updated_config(
+                name, container, "system", env_overrides=env, require_running=False,
+            )
+        except Exception:
+            with contextlib.suppress(Exception):  # keep the recreate's error
+                await asyncio.to_thread(
+                    db.delete_superseded_agent_keys, name, "", [new_key.id], scope="system",
+                )
+            raise
+
+        # The recreate succeeded, so the bookkeeping below must not fail the start.
+        deleted, outcome = 0, "bookkeeping_failed"
+        try:
+            live = await asyncio.to_thread(get_agent_container, name)
+            if await _new_key_is_live(live, new_key.api_key):
+                outcome = "baked"
+                deleted = await asyncio.to_thread(
+                    db.delete_superseded_agent_keys, name, new_key.id, captured, scope="system",
+                )
+            else:
+                # A concurrent worker's container won the name conflict and was
+                # adopted. It holds some other key; removing that key would 401 it.
+                outcome = "not_live"
+                await asyncio.to_thread(
+                    db.delete_superseded_agent_keys, name, "", [new_key.id], scope="system",
+                )
+                logger.warning(
+                    "System agent key re-bake: the running container does not carry the "
+                    "new key (concurrent recreate). The new key was dropped and no keys "
+                    "were removed; the next cold start retries. (#4239)"
+                )
+        except Exception as e:  # noqa: BLE001
+            logger.warning(
+                "System agent key re-bake: prune after recreate failed (%s: %s)",
+                type(e).__name__, e,
+            )
+        await platform_audit_service.log(
+            event_type=AuditEventType.MCP_OPERATION,
+            event_action="system_agent_key_rebake",
+            source="system",
+            target_type="mcp_key",
+            target_id=new_key.id,
+            details={
+                "agent_name": name,
+                "outcome": outcome,
+                "new_key_id": new_key.id,
+                "new_key_prefix": new_key.key_prefix,
+                "superseded_key_ids": captured,
+                "superseded_deleted": deleted,
+            },
+        )
+        return True
+
+
 # --------------------------------------------------------------------------- #
 # Status / health
 # --------------------------------------------------------------------------- #
@@ -339,19 +441,10 @@ def get_agent_mcp_key_status(agent_name: str) -> AgentMcpKeyStatus:
     """Owner-facing read surface. Never returns the secret."""
     if _is_system_agent(agent_name):
         # `get_agent_mcp_api_key` filters scope=='agent' and the orchestrator's
-        # key is scope='system', so every other branch below would report a
-        # permanent false `missing` — the fastest way to train operators to
-        # ignore the signal.
-        return AgentMcpKeyStatus(
-            agent_name=agent_name,
-            exists=True,
-            health="exempt",
-            health_detail=(
-                "The platform orchestrator authenticates with a system-scoped "
-                "key, which is managed by the system-agent bootstrap."
-            ),
-            rotatable=False,
-        )
+        # key is scope='system', so the branches below would report a permanent
+        # false `missing`. #4239: it still gets the container env verdict, with
+        # its own remedy (the restart re-bakes; rotation refuses it).
+        return _system_agent_key_status(agent_name)
 
     key = db.get_agent_mcp_api_key(agent_name)
     if not key:
@@ -415,6 +508,50 @@ _ENV_HEALTH_DETAIL = {
         "then restart the agent (or regenerate) to repair it."
     ),
 }
+
+
+_SYSTEM_REMEDY = (
+    " Restart the system agent (POST /api/system-agent/restart) to issue and "
+    "bake a new system-scoped key."
+)
+_SYSTEM_HEALTH_DETAIL = {
+    "env_absent": (
+        "The system agent's container carries no usable Trinity MCP credential, "
+        "so its pull worker and heartbeat cannot authenticate." + _SYSTEM_REMEDY
+    ),
+    "env_mismatch": (
+        "The system agent's container runs with a key that is not an active "
+        "system-scoped key for it." + _SYSTEM_REMEDY
+    ),
+    "missing": "The system agent has no active system-scoped key." + _SYSTEM_REMEDY,
+}
+
+
+def _system_agent_key_status(agent_name: str) -> AgentMcpKeyStatus:
+    """#4239: the system agent's key state. Not rotatable here; the restart
+    re-bakes it (`rebake_system_agent_key`)."""
+    try:
+        has_row = bool(db.list_active_agent_key_ids(agent_name, scope="system"))
+    except Exception as e:  # noqa: BLE001 — health must never 500
+        logger.debug("system key lookup failed for %s: %s", agent_name, e)
+        has_row = True  # unobserved — never claim `missing` on a blind read
+    health = _container_env_health(agent_name) or (None if has_row else "missing")
+    if health:
+        detail = _SYSTEM_HEALTH_DETAIL[health]
+    else:
+        health = "exempt"
+        detail = (
+            "The platform orchestrator authenticates with a system-scoped "
+            "key, which is managed by the system-agent bootstrap."
+        )
+    return AgentMcpKeyStatus(
+        agent_name=agent_name,
+        exists=has_row,
+        scope="system",
+        health=health,
+        health_detail=detail,
+        rotatable=False,
+    )
 
 
 def _container_env_health(agent_name: str) -> Optional[str]:
@@ -847,7 +984,8 @@ async def regenerate_agent_mcp_key(
             status_code=409,
             detail=(
                 "The platform orchestrator's key is system-scoped and is managed "
-                "by the system-agent bootstrap, not by this endpoint."
+                "by the system-agent bootstrap, not by this endpoint. To re-bake a "
+                "missing or unrecognised key, restart it (POST /api/system-agent/restart)."
             ),
         )
     if _is_ephemeral(agent_name):
