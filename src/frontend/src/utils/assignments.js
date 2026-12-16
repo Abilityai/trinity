@@ -178,22 +178,23 @@ export const REACH_KINDS = ['primary', 'approver', 'collaborator']
  * What removing a seat does, for the confirm (trinity-enterprise#1626). The
  * line about commands is said only when it is true for that person:
  * `keepsReach` is set for the owner, an admin, or someone who holds another
- * such seat here.
+ * such seat here. `notShared`: a seat without a share gives nothing and there
+ * is no share to stay, so neither the commands line nor "stays shared" is said.
  *
  * @returns {{ title: string, message: string }}
  */
-export function removeConfirm(row, { keepsReach = false } = {}) {
+export function removeConfirm(row, { keepsReach = false, notShared = false } = {}) {
   const kind = row?.kind
   const lines = []
   if (kind === 'primary') {
     lines.push("Until someone else is primary, this agent's asks go to its owner, and skills that need the primary's approval can't run.")
   }
   if (kind === 'approver') lines.push('Approvals already waiting for them stay with them, and they can still answer them.')
-  if (REACH_KINDS.includes(kind) && !keepsReach) {
+  if (REACH_KINDS.includes(kind) && !keepsReach && !notShared) {
     lines.push('From their next message the agent stops running commands for them.')
   }
   if (kind === 'viewer') lines.push('They no longer get what this agent sends to its viewers.')
-  lines.push('The agent stays shared with them.')
+  if (!notShared) lines.push('The agent stays shared with them.')
   return {
     title: `Remove ${row?.display_name} as ${(KIND_LABELS[kind] || kind || '').toLowerCase()}?`,
     message: lines.join(' '),

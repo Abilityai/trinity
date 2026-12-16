@@ -558,7 +558,8 @@ function keepsReach(row) {
 }
 
 function askRemove(row) {
-  pendingRemove.value = { row, ...removeConfirm(row, { keepsReach: keepsReach(row) }) }
+  // The row's own "Not shared with …" decides it, so the dialog and the row agree.
+  pendingRemove.value = { row, ...removeConfirm(row, { keepsReach: keepsReach(row), notShared: notShared(row) }) }
 }
 
 function confirmRemove() {

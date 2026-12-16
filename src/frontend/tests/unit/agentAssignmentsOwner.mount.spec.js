@@ -275,11 +275,50 @@ describe('every Remove asks first', () => {
   })
 
   it('a viewer: what they stop getting', async () => {
+    roster = { ...roster, assignments: [OLGA, BOB, { ...CAT, shared: true }] }
     const { w } = render()
     await flushPromises()
     await rowFor(w, 'Cat Moe').find('[data-testid="assignment-remove"]').trigger('click')
     await flushPromises()
     expect(dialogText()).toBe(`They no longer get what this agent sends to its viewers. ${STAYS_SHARED}`)
+  })
+
+  // A seat without a share gives nothing, and there is no share to stay: a
+  // row the agent is not shared with keeps only the title and its kind's line.
+  it('a row the agent is not shared with: neither the commands line nor "stays shared"', async () => {
+    const BOB_UNSHARED = { ...BOB, shared: false }
+    const PRIMARY_UNSHARED = { ...OLGA, id: 'r7', user_id: 3, display_name: 'Cat Moe', user_email: 'cat@example.com', shared: false }
+    roster = { ...roster, assignments: [PRIMARY_UNSHARED, BOB_UNSHARED, { ...CAT, id: 'r8', user_id: 9, display_name: 'Vic Ory', user_email: 'vic@example.com' }] }
+    const { w } = render({ people: [] })
+    await flushPromises()
+    const expected = [
+      [q(w, 'assignment-primary'), 'Remove Cat Moe as primary?',
+        "Until someone else is primary, this agent's asks go to its owner, and skills that need the primary's approval can't run."],
+      [rowFor(w, 'Bob Ray'), 'Remove Bob Ray as approver?',
+        'Approvals already waiting for them stay with them, and they can still answer them.'],
+      [rowFor(w, 'Vic Ory'), 'Remove Vic Ory as viewer?',
+        'They no longer get what this agent sends to its viewers.'],
+    ]
+    for (const [row, title, text] of expected) {
+      await row.find('[data-testid="assignment-remove"]').trigger('click')
+      await flushPromises()
+      expect(dialogTitle()).toBe(title)
+      expect(dialogText()).toBe(text)
+      await clickInDialog('confirm-dialog-cancel')
+    }
+  })
+
+  it('the same for an admin', async () => {
+    api.get.mockImplementation(async (url) => {
+      if (url === '/api/users') return { data: PEOPLE_ROWS }
+      if (url.endsWith('/canon/roles')) return { data: { roles: [], reason: 'no_canon', message: 'none' } }
+      return { data: roster }
+    })
+    const { w } = render({ admin: true })
+    await flushPromises()
+    await rowFor(w, 'Cat Moe').find('[data-testid="assignment-remove"]').trigger('click')
+    await flushPromises()
+    expect(dialogText()).toBe('They no longer get what this agent sends to its viewers.')
   })
 
   it('never says commands stop for the owner, an admin, or a person with another such seat', async () => {
