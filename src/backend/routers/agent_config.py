@@ -767,6 +767,11 @@ def _validate_guardrails_payload(body: dict) -> dict:
         return {}
     if not isinstance(body, dict):
         raise HTTPException(status_code=400, detail="Body must be a JSON object")
+    # trinity-enterprise#1637: the allowed commands have their own writer, with
+    # its own rules. A body that names them here is refused, not ignored, so a
+    # caller is never left believing it changed them.
+    if "allowed_commands" in body:
+        raise HTTPException(status_code=400, detail="allowed_commands cannot be changed through this route")
 
     cleaned: dict = {}
     for field, (lo, hi) in _GUARDRAILS_NUMBER_BOUNDS.items():
@@ -890,7 +895,7 @@ async def set_agent_guardrails(
     return {
         "message": "Guardrails updated (restart agent to apply)",
         "agent_name": agent_name,
-        "guardrails": stored,
+        "guardrails": {k: v for k, v in stored.items() if k != "allowed_commands"},
     }
 
 
