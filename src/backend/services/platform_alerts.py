@@ -241,6 +241,11 @@ _BUILTIN_KINDS = (
          budgeted_type="gitignore_untracked", material_keys=("push_id",)),
     Kind("workspace_problem_report", "workspace-problem-", None, CLEARS_PERSON,
          budgeted_type="workspace_problem_report"),
+    # abilityai/trinity-enterprise#1624: one row per agent that kept
+    # `visitor_shell` on through the change of its default, filed once at boot
+    # from the migration's record. A person's ending is final.
+    Kind("visitor_shell_default_changed", "visitor-shell-default-", None, CLEARS_PERSON,
+         person_ending_is_final=True),
 )
 
 KINDS: Dict[str, Kind] = {k.name: k for k in _BUILTIN_KINDS}
