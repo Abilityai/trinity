@@ -1673,6 +1673,14 @@ class TestInvariantS02:
         from canary.invariants import s02_no_overbooking as s02
         assert s02.check(self._snap(["task", "task", "chat"])) == []
 
+    def test_untagged_runtime_gets_the_chat_allowance(self, reload_canary):
+        """Codex/OpenCode tag chat and task alike with the runtime name, so a
+        full task load plus one overflow chat must not fire."""
+        from canary.invariants import s02_no_overbooking as s02
+        assert s02.check(self._snap(["codex", "codex", "codex"])) == []
+        violations = s02.check(self._snap(["codex", "codex", "codex", "codex"]))
+        assert [v.observed_state["overbooked_by"] for v in violations] == [1]
+
     def test_push_allowance_is_one_turn(self, reload_canary):
         from canary.invariants import s02_no_overbooking as s02
         violations = s02.check(self._snap(["task", "task", "task", "chat"]))

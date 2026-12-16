@@ -14,6 +14,9 @@ One allowance on push agents: a `/chat` turn admitted as `queued_in_memory`
 dispatches without a slot and runs beside the agent's full `/api/task` load;
 the agent's chat lock serializes those turns to one at a time (#3999). So a
 non-pilot may run `cap + 1` when at least one live process is a chat turn.
+Codex and OpenCode tag every process with the runtime name ("codex" /
+"opencode") for chat and task alike, so any process not tagged "task" counts
+as a possible chat turn for the allowance.
 Pull pilots get no allowance: their `/chat` is pulled (#3127).
 
 The cap is the STORED `max_parallel_tasks` (#506: the ceiling clamp only lowers
@@ -41,7 +44,9 @@ def check(snapshot: Snapshot) -> List[ViolationReport]:
         if types is None:
             continue
         cap = agent.max_parallel
-        chat_allowance = 0 if agent.is_pull_pilot or "chat" not in types else 1
+        chat_allowance = (
+            0 if agent.is_pull_pilot or all(t == "task" for t in types) else 1
+        )
         live = len(types)
         if live <= cap + chat_allowance:
             continue
