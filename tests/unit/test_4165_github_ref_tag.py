@@ -87,7 +87,7 @@ def _load_crud(monkeypatch):
     git_service.check_remote_branch_exists = AsyncMock(return_value=True)
     git_service.reserve_and_generate_instance_id = AsyncMock(
         return_value=("iid-1", "main"))
-    # #2069: `_apply_github_env` now gates GIT_SYNC_AUTO on the real
+    # #2069: `_create_git_inputs` now gates GIT_SYNC_AUTO on the real
     # `_git_auto_sync_baked` predicate (the single owner). A bare MagicMock is
     # TRUTHY, which would set GIT_SYNC_AUTO for every case; give the mock a
     # faithful copy so these tests exercise the real gating. The REAL predicate's

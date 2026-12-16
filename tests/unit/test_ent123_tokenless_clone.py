@@ -11,9 +11,11 @@ Covers the tokenless-create seams end to end at the unit level:
   * `_validate_github_access` — tokenless ls-remote probe outcomes (ok /
     unavailable→400 / transient→502 fail-closed), anonymous branch check,
     and the PAT-ful regression (REST path unchanged, GitHubError → 502).
-  * `_apply_github_env` — tokenless env has repo+sync flags but NO token
-    vars and never GIT_SYNC_AUTO; PAT env byte-compatible with before.
-  * `lifecycle._apply_persisted_auth_env` — the rebuild-recovery seam gates
+  * create git env (`crud._create_git_inputs` → `container_env._git`, #3633) —
+    tokenless env has repo+sync flags but NO token vars and never
+    GIT_SYNC_AUTO; PAT env byte-compatible with before.
+  * rebuild git env (`container_env.context_for_rebuild`, #3633) — the
+    rebuild-recovery seam gates
     on REPO, not PAT (a tokenless rebuild must still clone, #843/#1439
     silent-empty class), and re-derives source-mode/branch.
   * `git_service.probe_anonymous_repo_access` — stderr classification.
@@ -151,7 +153,7 @@ def _load_crud(monkeypatch):
     git_service.check_remote_branch_exists = AsyncMock(return_value=True)
     git_service.reserve_and_generate_instance_id = AsyncMock(
         return_value=("iid-1", "main"))
-    # #2069: `_apply_github_env` now gates GIT_SYNC_AUTO on the real
+    # #2069: `_create_git_inputs` gates GIT_SYNC_AUTO on the real
     # `_git_auto_sync_baked` predicate (the single owner). A bare MagicMock is
     # TRUTHY, which would set GIT_SYNC_AUTO for every case; give the mock a
     # faithful copy so these tests exercise the real gating. The REAL predicate's
@@ -351,25 +353,46 @@ class TestValidateGithubAccessTokenless:
 
 
 # ---------------------------------------------------------------------------
-# _apply_github_env
+# create git env — `crud._create_git_inputs` + the builder's `_git` contributor
+# (#3633: the env is built once in container_env)
 # ---------------------------------------------------------------------------
+def _git_only_env(monkeypatch, ctx):
+    """`build_agent_env` restricted to the git contributor, so the assertions
+    see exactly the git block (#3633)."""
+    from services.agent_service import container_env as ce
+
+    monkeypatch.setattr(ce, "_CONTRIBUTORS", tuple(c for c in ce._CONTRIBUTORS if c.name == "git"))
+    return ce.build_agent_env(ctx)
+
+
+def _create_git_env(crud, monkeypatch, cfg, repo, pat, upstream, working_branch, token_broker=False):
+    from types import SimpleNamespace
+
+    from services.agent_service.container_env import AgentEnvContext
+
+    tr = SimpleNamespace(
+        github_repo_for_agent=repo, github_pat_for_agent=pat, fork_upstream_repo=upstream,
+        git_working_branch=working_branch, git_token_broker=token_broker,
+    )
+    ctx = AgentEnvContext(agent_name=cfg.name, site="create", git=crud._create_git_inputs(cfg, tr))
+    return _git_only_env(monkeypatch, ctx)
+
+
 class TestApplyGithubEnv:
-    def test_broker_env_carries_the_flag_and_no_token(self, crud_env):
+    def test_broker_env_carries_the_flag_and_no_token(self, crud_env, monkeypatch):
         """trinity-enterprise#1278: the flag stands where the PAT would be baked."""
         crud, _ = crud_env
         cfg = AgentConfig(name="a1", template="github:o/r", source_mode=False)
-        env = {}
-        crud._apply_github_env(cfg, env, "o/r", "ghp_platform", None, "trinity/a1/x", token_broker=True)
+        env = _create_git_env(crud, monkeypatch, cfg, "o/r", "ghp_platform", None, "trinity/a1/x", token_broker=True)
         assert env[crud.github_token_provider.BROKER_ENV] == "1"
         assert env["GIT_SYNC_AUTO"] == "true"  # auto-sync still armed
         for var in ("GITHUB_PAT", "GH_TOKEN", "GITHUB_TOKEN"):
             assert var not in env
 
-    def test_tokenless_env_has_no_token_vars(self, crud_env):
+    def test_tokenless_env_has_no_token_vars(self, crud_env, monkeypatch):
         crud, _ = crud_env
         cfg = AgentConfig(name="a1", template="github:o/r", source_mode=True)
-        env = {}
-        crud._apply_github_env(cfg, env, "o/r", None, None, None)
+        env = _create_git_env(crud, monkeypatch, cfg, "o/r", None, None, None)
         assert env["GITHUB_REPO"] == "o/r"
         assert env["GIT_SYNC_ENABLED"] == "true"
         assert env["GIT_SOURCE_MODE"] == "true"
@@ -377,11 +400,10 @@ class TestApplyGithubEnv:
         for var in ("GITHUB_PAT", "GH_TOKEN", "GITHUB_TOKEN", "GIT_SYNC_AUTO"):
             assert var not in env
 
-    def test_patful_source_mode_env_unchanged(self, crud_env):
+    def test_patful_source_mode_env_unchanged(self, crud_env, monkeypatch):
         crud, _ = crud_env
         cfg = AgentConfig(name="a1", template="github:o/r", source_mode=True)
-        env = {}
-        crud._apply_github_env(cfg, env, "o/r", "ghp_x", None, None)
+        env = _create_git_env(crud, monkeypatch, cfg, "o/r", "ghp_x", None, None)
         assert env["GITHUB_PAT"] == "ghp_x"
         assert env["GH_TOKEN"] == "ghp_x"
         assert env["GITHUB_TOKEN"] == "ghp_x"
@@ -389,33 +411,30 @@ class TestApplyGithubEnv:
         assert env["GIT_SOURCE_MODE"] == "true"
         assert "GIT_SYNC_AUTO" not in env  # source-mode: no auto-push
 
-    def test_patful_working_branch_gets_auto_sync(self, crud_env):
+    def test_patful_working_branch_gets_auto_sync(self, crud_env, monkeypatch):
         crud, _ = crud_env
         cfg = AgentConfig(name="a1", template="github:o/r", source_mode=False)
-        env = {}
-        crud._apply_github_env(cfg, env, "o/r", "ghp_x", None, "trinity/a1/i1")
+        env = _create_git_env(crud, monkeypatch, cfg, "o/r", "ghp_x", None, "trinity/a1/i1")
         assert env["GIT_SYNC_AUTO"] == "true"
         assert env["GIT_WORKING_BRANCH"] == "trinity/a1/i1"
 
-    def test_tokenless_never_auto_sync_even_non_source_mode(self, crud_env):
+    def test_tokenless_never_auto_sync_even_non_source_mode(self, crud_env, monkeypatch):
         # Belt (F7): unreachable combination today (the 400 gate blocks it),
         # but auto-push must never engage without credentials.
         crud, _ = crud_env
         cfg = AgentConfig(name="a1", template="github:o/r", source_mode=False)
-        env = {}
-        crud._apply_github_env(cfg, env, "o/r", None, None, "wb")
+        env = _create_git_env(crud, monkeypatch, cfg, "o/r", None, None, "wb")
         assert "GIT_SYNC_AUTO" not in env
 
-    def test_no_repo_is_noop(self, crud_env):
+    def test_no_repo_is_noop(self, crud_env, monkeypatch):
         crud, _ = crud_env
         cfg = AgentConfig(name="a1", template="local:x")
-        env = {}
-        crud._apply_github_env(cfg, env, None, None, None, None)
+        env = _create_git_env(crud, monkeypatch, cfg, None, None, None, None)
         assert env == {}
 
 
 # ---------------------------------------------------------------------------
-# lifecycle._apply_persisted_auth_env — the rebuild seam (eng F2)
+# rebuild git env — `container_env.context_for_rebuild` (eng F2, #3633)
 # ---------------------------------------------------------------------------
 def _load_lifecycle(monkeypatch, pat=None):
     helpers = MagicMock()
@@ -476,38 +495,44 @@ def lifecycle_env(monkeypatch):
         patcher.stop()
 
 
+def _rebuild_git_env(monkeypatch):
+    from services.agent_service import container_env as ce
+
+    ctx = ce.context_for_rebuild(
+        "a1", runtime="codex", runtime_model="", template_name="", mcp_key=None,
+    )
+    return _git_only_env(monkeypatch, ctx)
+
+
 class TestApplyPersistedAuthEnvRebuildSeam:
-    def test_tokenless_rebuild_still_gets_repo_and_sync(self, lifecycle_env):
+    def test_tokenless_rebuild_still_gets_repo_and_sync(self, lifecycle_env, monkeypatch):
         lc, db, _rg = lifecycle_env
         db.get_git_config.return_value = {
             "github_repo": "o/r", "source_mode": True, "source_branch": "main",
         }
-        env = {}
-        lc._apply_persisted_auth_env("a1", env, "codex")
+        env = _rebuild_git_env(monkeypatch)
         assert env["GITHUB_REPO"] == "o/r"
         assert env["GIT_SYNC_ENABLED"] == "true"
         assert env["GIT_SOURCE_MODE"] == "true"
         assert env["GIT_SOURCE_BRANCH"] == "main"
         assert "GITHUB_PAT" not in env
 
-    def test_patful_rebuild_unchanged(self, lifecycle_env):
+    def test_patful_rebuild_unchanged(self, lifecycle_env, monkeypatch):
         lc, db, rg = lifecycle_env
         rg.get_github_pat_for_agent.return_value = "ghp_x"
         db.get_git_config.return_value = {
             "github_repo": "o/r", "source_mode": False, "source_branch": "main",
         }
-        env = {}
-        lc._apply_persisted_auth_env("a1", env, "codex")
+        env = _rebuild_git_env(monkeypatch)
         assert env["GITHUB_REPO"] == "o/r"
         assert env["GITHUB_PAT"] == "ghp_x"
         assert env["GIT_SYNC_ENABLED"] == "true"
         assert "GIT_SOURCE_MODE" not in env
 
-    def test_no_git_config_is_noop(self, lifecycle_env):
+    def test_no_git_config_is_noop(self, lifecycle_env, monkeypatch):
         lc, db, _rg = lifecycle_env
         db.get_git_config.return_value = None
-        env = {}
-        lc._apply_persisted_auth_env("a1", env, "codex")
+        env = _rebuild_git_env(monkeypatch)
         assert "GITHUB_REPO" not in env
 
 

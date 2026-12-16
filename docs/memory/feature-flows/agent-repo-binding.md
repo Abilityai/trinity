@@ -179,7 +179,7 @@ was, and the retry is clean.
 
 It is written **before** the recreate for a symmetric reason: the config-drift
 recreate resolves the PAT with `pat_gate="per_agent_only"`
-(`lifecycle._apply_git_env_from_db`), so with no row it would bake a repo-bound
+(`container_env.git_inputs_from_db`, via `context_for_drift`), so with no row it would bake a repo-bound
 container carrying no token — and `startup.sh`'s `configure_push_remote` would
 then blackhole its push remote.
 
@@ -193,7 +193,7 @@ therefore silently reverted by the next plain restart, which is precisely the
 silent origin mismatch AC #5 forbids.
 
 `recreate_container_with_updated_config` re-bakes the git env from the DB via
-`_apply_git_env_from_db` (PR 1). It reuses the same volumes through the
+`container_env.git_inputs_from_db` (PR 1). It reuses the same volumes through the
 `volume_base_name` pin (#1664) and touches neither `agent_ownership` nor the
 180-day name reservation, so **AC #7 holds and AC #2's S4 persistent-state
 allowlist is satisfied by construction** — the workspace volume is never detached,
@@ -278,9 +278,9 @@ capacity accounting for an in-flight execution.
 > **Why there is no drift predicate.** Decision #17 recommended adding
 > `check_github_repo_env_matches` to `needs_recreation`'s eager predicates so a
 > failed step 7 converged on the next start. It was cut. The only drift-proof
-> implementation calls `_apply_git_env_from_db` against a throwaway dict — and
+> implementation calls `container_env.git_inputs_from_db` against a throwaway dict — and
 > PR 1's AST guard (`tests/unit/test_ent109_git_env_seam.py`) asserts that
-> helper has **exactly two** callers, because "git env had two writers and one
+> helper has **exactly two** callers (`context_for_drift`, `context_for_rebuild`), because "git env had two writers and one
 > was wrong" is the bug PR 1 fixed. Re-implementing the derivation independently
 > is the writer/matcher feedback loop `lifecycle.py` warns about (infinite
 > recreate). The resumption branch above supplies the convergence instead — as an

@@ -185,8 +185,8 @@
 - **FR-3 — Container env carries no token vars**: `GITHUB_PAT`/`GH_TOKEN`/
   `GITHUB_TOKEN` are set only when a PAT exists; `GITHUB_REPO` +
   `GIT_SYNC_ENABLED` + `GIT_SOURCE_MODE` are set for every github-template
-  agent. Applies to creation (`_apply_github_env`) AND the rebuild-recovery
-  seam (`lifecycle._apply_persisted_auth_env`) so a tokenless agent rebuilt
+  agent. Applies to creation AND the rebuild-recovery
+  seam (both through `container_env.build_agent_env`, #3633) so a tokenless agent rebuilt
   after container loss still clones (silent-empty-agent class, #843/#1439).
 - **FR-4 — startup.sh clones anonymously**: clone gate is `GITHUB_REPO`-only;
   `CLONE_URL` is the **credential-less** form for every agent (ent#615 — see
@@ -246,8 +246,8 @@
   ordering requirement when upgrading.
 - **Source of truth**: `services/agent_service/crud.py`
   (`_resolve_github_repo_and_pat`, `_validate_github_access`,
-  `_apply_github_env`), `services/agent_service/lifecycle.py`
-  (`_apply_persisted_auth_env`), `services/git_service.py`
+  `_create_git_inputs`), `services/agent_service/container_env.py`
+  (`git_inputs_from_db`, the `_git` contributor), `services/git_service.py`
   (`probe_anonymous_repo_access`, write-credential guard),
   `docker/base-image/startup.sh`.
 - **GitHub Issue**: trinity-enterprise#123 (Epic ent#122)
@@ -366,7 +366,7 @@
   `GITHUB_REPO`, and the workspace-`.env` fallback covers `GITHUB_PAT` only —
   there is no `GITHUB_REPO` fallback. So the operation ends in
   `recreate_container_with_updated_config()`, which re-bakes the git env from
-  the DB via `_apply_git_env_from_db` (`pat_gate="per_agent_only"`; this is why
+  the DB via `container_env.git_inputs_from_db` (`pat_gate="per_agent_only"`; this is why
   FR-4's PAT write must precede the recreate — the gate reads the per-agent PAT
   row). **A recreate is not a re-provision**: the same volumes are reused via the
   `volume_base_name` pin (#1664), and `agent_ownership` plus the 180-day name
@@ -562,7 +562,7 @@
   - **Gated on the ENV `GIT_SYNC_AUTO`-baking predicate** via the shared
     `_git_auto_sync_baked(config, github_repo, github_pat, fork_upstream)` helper (the
     single owner of "does this agent bake `GIT_SYNC_AUTO`", used at both
-    `crud.py::_apply_github_env` and the merge spawn), so the merge covers exactly the
+    `crud.py::_create_git_inputs` and the merge spawn), so the merge covers exactly the
     population whose loop auto-commits — **ephemeral non-source `github:`+PAT ghosts
     included** (the DB-flag block excludes them via `and not config.ephemeral`, but the
     baked env does not, and a ghost is never operator-Pushed). Source-mode stays
@@ -581,7 +581,7 @@
 - **Source of truth**: `services/git_service.py`
   (`merge_gitignore_after_clone` / `spawn_gitignore_merge_after_clone` /
   `_git_auto_sync_baked`), `services/agent_service/crud.py`
-  (`_apply_github_env` predicate unification + `_materialize_agent_files` spawn),
+  (creation git-env predicate unification + `_materialize_agent_files` spawn),
   `services/agent_service/lifecycle.py` (`start_agent_internal` T1 spawn).
 - **Flow**: `docs/memory/feature-flows/git-sync-health.md`
 - **GitHub Issue**: #2069 (sub-issue of Epic #1045)
@@ -1020,7 +1020,7 @@
 - **Description**: When a registered repo-token provider (11.20) covers an agent's repo, the agent's container holds no long-lived GitHub token. It fetches a short-lived, repo-scoped token from the backend for each git or `gh` operation. With no provider registered nothing changes.
 - **Requirements**:
   - **FR-1 — Broker flag**: a container in this mode carries `TRINITY_GIT_TOKEN_BROKER=1` and no `GITHUB_PAT`, `GH_TOKEN` or `GITHUB_TOKEN`. Repo and sync variables are baked as before.
-  - **FR-2 — One mode decision**: `github_token_provider.wants_broker` decides the mode for agent creation, the recreate matcher (`check_github_pat_env_matches`) and the recreate env writer (`_apply_git_env_from_db`). The flag stands only where the platform PAT would have been baked. A per-agent PAT outranks the provider. A container that was deliberately given no credential stays without one.
+  - **FR-2 — One mode decision**: `github_token_provider.wants_broker` decides the mode for agent creation, the recreate matcher (`check_github_pat_env_matches`) and the recreate git inputs (`container_env.git_inputs_from_db`). The flag stands only where the platform PAT would have been baked. A per-agent PAT outranks the provider. A container that was deliberately given no credential stays without one.
   - **FR-3 — Unknown coverage**: `github_token_provider.coverage(repo)` answers True, False, or None when the provider cannot answer within 5 seconds. On None a container keeps the mode it has; a new agent gets the PAT and converts at its next start.
   - **FR-4 — Leaving the mode**: when the repo stops being covered, the next start recreates the container with the platform PAT.
   - **FR-5 — Token route**: `GET /api/agents/{name}/git/token`. Only the agent's own key may call it; a person or another agent's key gets 403. It answers 200 `{token, expires_at}` with `Cache-Control: no-store` for a broker-mode container whose repo resolves to the provider tier, 204 otherwise, and 503 when the provider covers the repo and cannot produce a token or the container cannot be read. It never returns a PAT. The route is on the own-runtime allowlists (`_EPHEMERAL_ALLOWED_ROUTES`), so an ephemeral agent's key and an agent owned by a Workspace-only person can reach it.

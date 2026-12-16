@@ -32,16 +32,13 @@ from services.docker_utils import (
     network_get,
 )
 from services.agent_runtime_state import clear_agent_breakers
-from services.agent_auth import derive_agent_token
 from services.agent_ssh_binding import agent_ssh_port_binding, raise_for_ssh_bind_failure
-from services.settings_service import get_anthropic_api_key
 from services.agent_service.helpers import check_base_image_state, check_pull_mode_env_matches
-from services.agent_service.pull_mode import apply_pull_mode_env
+from services.agent_service.container_env import build_agent_env, context_for_system
 from services.pull_pilot import is_pull_pilot_agent
 from services.agent_service.lifecycle import (
     FULL_CAPABILITIES,
     AGENT_TMPFS_MOUNT,
-    AGENT_DEFAULT_TMPDIR,
     AGENT_LOG_CONFIG,
     AGENT_RESTART_POLICY,
     start_agent_internal,
@@ -379,70 +376,29 @@ class SystemAgentService:
         except Exception as e:
             logger.warning(f"Failed to create MCP API key for system agent: {e}")
 
-        # Build environment variables
-        env_vars = {
-            'AGENT_NAME': SYSTEM_AGENT_NAME,
-            'ANTHROPIC_API_KEY': get_anthropic_api_key(),
-            # trinity-enterprise#1168: no sshd until a grant starts it on demand;
-            # the grant path resolves `trinity-system` to this container by the
-            # same `agent-{name}` lookup as any agent.
-            'ENABLE_SSH': 'false',
-            'ENABLE_AGENT_UI': 'true',
-            'AGENT_SERVER_PORT': '8000',
-            'TEMPLATE_NAME': SYSTEM_AGENT_TEMPLATE,
-            # #1098: redirect scratch off the 100 MB noexec /tmp tmpfs onto the
-            # disk-backed home volume (dir created at start by startup.sh).
-            'TMPDIR': AGENT_DEFAULT_TMPDIR,
-            # #1816 convergence: creation must satisfy every predicate the
-            # shared recreate path checks, or the system agent is born with a
-            # PERMANENT mismatch. This one (#1159's
-            # check_agent_auth_token_env_matches) was silently false since
-            # #1159 — the token's only three writers were crud.py and the two
-            # lifecycle recreates, never here. That matters far beyond a stray
-            # recreate: `recreate_container_with_updated_config` resolves the
-            # image from the container's own Config.Image *tag*, so a config
-            # recreate is ALSO an image adoption — a permanently-false predicate
-            # means the first `POST /api/agents/trinity-system/start` after any
-            # fresh provision replaces a RUNNING orchestrator and swaps its
-            # image mid-operation (AC2).
-            #
-            # Fail-closed, deliberately: derive_agent_token raises when
-            # AGENT_AUTH_SECRET is unset, so such an install now fails to CREATE
-            # the system agent instead of creating one the backend can never
-            # talk to (every backend→agent call already raises today, and
-            # check_agent_auth_token_env_matches already raises for every
-            # agent). ensure_deployed catches → `create_failed`, and
-            # main.py's lifespan catch keeps boot alive either way.
-            'TRINITY_AGENT_AUTH_TOKEN': derive_agent_token(SYSTEM_AGENT_NAME),
-        }
-
-        # NB: no `TRINITY_BACKEND_URL` here. That env var is the agent-side
-        # heartbeat loop's gate, and whether the orchestrator SHOULD be visible
-        # to fleet health is a separate design question (#1816 §10). The one
-        # exception is a pull pilot, whose worker needs it: apply_pull_mode_env
-        # below adds it then, and the system agent's own system-scoped key is
-        # accepted by the pull seams and the heartbeat for its own name (#3814).
-
-        # OpenTelemetry Configuration (enabled by default)
-        if os.getenv('OTEL_ENABLED', '1') == '1':
-            env_vars['CLAUDE_CODE_ENABLE_TELEMETRY'] = '1'
-            env_vars['OTEL_METRICS_EXPORTER'] = os.getenv('OTEL_METRICS_EXPORTER', 'otlp')
-            env_vars['OTEL_LOGS_EXPORTER'] = os.getenv('OTEL_LOGS_EXPORTER', 'otlp')
-            env_vars['OTEL_EXPORTER_OTLP_PROTOCOL'] = os.getenv('OTEL_EXPORTER_OTLP_PROTOCOL', 'grpc')
-            env_vars['OTEL_EXPORTER_OTLP_ENDPOINT'] = os.getenv('OTEL_COLLECTOR_ENDPOINT', 'http://trinity-otel-collector:4317')
-            env_vars['OTEL_METRIC_EXPORT_INTERVAL'] = os.getenv('OTEL_METRIC_EXPORT_INTERVAL', '60000')
-            # #3106: the OTEL_* env above is Claude Code's. FastAPI >= 0.142 reads the same
-            # names to auto-configure the agent server itself, refuses grpc, and the server
-            # exits on boot. Claude Code does not read this flag, so its metrics still flow.
-            env_vars['OTEL_SDK_DISABLED'] = 'true'
-
-        # Inject Trinity MCP credentials
-        if agent_mcp_key:
-            env_vars['TRINITY_MCP_URL'] = trinity_mcp_url
-            env_vars['TRINITY_MCP_API_KEY'] = agent_mcp_key.api_key
-
-        # #3814: a piloted system agent claims queued work like any pilot.
-        apply_pull_mode_env(SYSTEM_AGENT_NAME, env_vars)
+        # #3633: the one env builder. The orchestrator's differences are its
+        # context (`site="system"`): no CREDENTIALS_FILE, no runtime keys, no
+        # git binding, and no TRINITY_BACKEND_URL unless it is a pull pilot —
+        # that env var is the heartbeat gate, and whether the orchestrator
+        # should be visible to fleet health is a separate question (#1816 §10);
+        # a piloted one gets it for its worker (#3814).
+        #
+        # #1816 convergence: creation must satisfy every predicate the shared
+        # recreate path checks, or the system agent is born with a PERMANENT
+        # mismatch, and a config recreate is also an image adoption — the first
+        # `POST /api/agents/trinity-system/start` after a fresh provision would
+        # replace a RUNNING orchestrator mid-operation (AC2). Hence the derived
+        # TRINITY_AGENT_AUTH_TOKEN (fail-closed: `derive_agent_token` raises when
+        # AGENT_AUTH_SECRET is unset, so `ensure_deployed` reports
+        # `create_failed` instead of creating an agent the backend can never
+        # talk to), and auth, guardrails and run limits from the same rules the
+        # drift recreate applies.
+        env_vars = build_agent_env(context_for_system(
+            SYSTEM_AGENT_NAME,
+            template_name=SYSTEM_AGENT_TEMPLATE,
+            mcp_key=agent_mcp_key.api_key if agent_mcp_key else None,
+            mcp_url=trinity_mcp_url,
+        ))
 
         # Set up volumes
         # Note: Volume name contains "workspace" but it mounts to /home/developer (consistent with all agents)

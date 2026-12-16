@@ -222,7 +222,8 @@ class TestCallsiteStaticCheck:
         assert "get_github_pat_for_agent" in src
 
     def test_lifecycle_pat_update_calls_for_agent(self):
-        src = self._read("services/agent_service/lifecycle.py")
+        # #3633: the recreate paths' env is built once in container_env.
+        src = self._read("services/agent_service/container_env.py")
         assert "get_github_pat_for_agent" in src
 
     def test_helpers_no_longer_calls_bare_get_github_pat_in_match_fn(self):
@@ -238,19 +239,16 @@ class TestCallsiteStaticCheck:
         """The lifecycle block that derives GITHUB_PAT resolves the effective
         per-agent PAT, never the platform-only `get_github_pat()`.
 
-        ent#109 moved that derivation out of an inline block in
-        `recreate_container_with_updated_config` (anchored on the comment
-        "Update GITHUB_PAT") and into the shared `_apply_git_env_from_db`,
-        which now owns it for BOTH rebuild paths. Re-anchored on the function
-        rather than the old comment, and the anchor is asserted first: a
-        `str.find` miss returns -1, which silently sliced from the END of the
-        file and made this guard assert against an empty string.
+        #3633: the env is built once in container_env; `git_inputs_from_db`
+        owns the derivation for BOTH rebuild paths. The anchor is asserted
+        first: a `str.find` miss returns -1, which silently slices from the END
+        of the file and makes this guard assert against an empty string.
         """
-        src = self._read("services/agent_service/lifecycle.py")
-        anchor = "def _apply_git_env_from_db("
+        src = self._read("services/agent_service/container_env.py")
+        anchor = "def git_inputs_from_db("
         start = src.find(anchor)
         assert start != -1, (
-            f"guard anchor {anchor!r} not found in lifecycle.py — the PAT "
+            f"guard anchor {anchor!r} not found in container_env.py — the PAT "
             "derivation moved again; re-point this guard, do not delete it"
         )
         rest = src[start + len(anchor):]

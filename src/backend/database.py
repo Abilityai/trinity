@@ -2298,6 +2298,9 @@ class DatabaseManager:
     def get_git_pull_sync_enabled(self, agent_name: str):
         return self._schedule_ops.get_git_pull_sync_enabled(agent_name)
 
+    def set_git_upstream_repo(self, agent_name: str, upstream_repo):
+        return self._schedule_ops.set_git_upstream_repo(agent_name, upstream_repo)
+
     def get_all_git_auto_sync_enabled(self, agent_names=None):
         return self._schedule_ops.get_all_git_auto_sync_enabled(agent_names)
 

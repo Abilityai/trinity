@@ -154,7 +154,7 @@ merge_gitignore_after_clone(name)   monotonic deadline _MERGE_READY_TIMEOUT_SECO
   that *committed* a credential file (unusual subclass) stays tracked → Push migration
   remediates → #1703 retires the layer.
 - **ENV-predicate gate** (`_git_auto_sync_baked`, the single owner shared with
-  `_apply_github_env`): covers exactly the auto-committing population, **ephemeral
+  `crud._create_git_inputs`): covers exactly the auto-committing population, **ephemeral
   non-source `github:`+PAT ghosts included** (the DB-flag block excludes them, but they
   still bake `GIT_SYNC_AUTO` and are never Pushed). Source-mode excluded (the uncommitted
   `.gitignore` would block a pull-only agent's next `git pull`).
@@ -226,7 +226,7 @@ merge_gitignore_after_clone(name)   monotonic deadline _MERGE_READY_TIMEOUT_SECO
   (`crud.py::_materialize_agent_files`) sets it from the same
   `_git_auto_sync_baked` predicate that bakes `GIT_SYNC_AUTO` — ghosts
   included — and on every container rebuild (ent#109)
-  `lifecycle.py::_apply_git_env_from_db` derives `GIT_SYNC_AUTO` from the
+  `container_env.py::git_inputs_from_db` derives `GIT_SYNC_AUTO` from the
   flag **alone**. The old `DB flag OR baked env` meant an owner's OFF never
   stuck (creation set both; the PUT cleared only the DB; the OR re-armed it
   on every recreate). Still derive-only, never written back, so the recreate
@@ -831,8 +831,8 @@ the data-loss setup.
 | `database.py` | Delegation to `SyncStateOperations` + the two new flags + duplicate query |
 | `services/sync_health_service.py` | Background poller + operator-queue emitter. #2742: `synchealth:leader` lease (fail-open, compare-and-delete release), the `SYNC_HEALTH_POLL_INTERVAL_SECONDS` knob, and `_coerce_lock_recovery` / `_coerce_lock_stuck` + the one-shot recovery WARNING |
 | `services/fleet_audit_service.py` | `build_fleet_sync_audit()` aggregation |
-| `services/agent_service/crud.py` | Sets `GIT_SYNC_AUTO` env + `auto_sync_enabled=1` for non-source-mode agents; `_apply_github_env` gates on `git_service._git_auto_sync_baked` (#2069, single owner of the bake predicate); `_materialize_agent_files` fires `spawn_gitignore_merge_after_clone` on the same predicate (#2069 creation seed) |
-| `services/agent_service/lifecycle.py` | `_apply_git_env_from_db` re-derives `GIT_SYNC_AUTO` on every container rebuild from `auto_sync_enabled` alone (#3010) — derive-only, never writing the column back (ent#109); `start_agent_internal` fires `spawn_gitignore_merge_after_clone` on the DB `auto_sync_enabled` flag (#2069 T1 fleet remediation) |
+| `services/agent_service/crud.py` | Sets `GIT_SYNC_AUTO` env + `auto_sync_enabled=1` for non-source-mode agents; `_create_git_inputs` gates on `git_service._git_auto_sync_baked` (#2069, single owner of the bake predicate); `_materialize_agent_files` fires `spawn_gitignore_merge_after_clone` on the same predicate (#2069 creation seed) |
+| `services/agent_service/lifecycle.py` | `container_env.git_inputs_from_db` (via `context_for_drift` / `context_for_rebuild`) re-derives `GIT_SYNC_AUTO` on every container rebuild from `auto_sync_enabled` alone (#3010) — derive-only, never writing the column back (ent#109); `start_agent_internal` fires `spawn_gitignore_merge_after_clone` on the DB `auto_sync_enabled` flag (#2069 T1 fleet remediation) |
 | `services/git_service.py` | `merge_gitignore_after_clone` (readiness-gated poll-then-merge, reusing `_build_gitignore_merge_command`), `spawn_gitignore_merge_after_clone` (fire-and-forget, Semaphore-capped), `_git_auto_sync_baked` (the `GIT_SYNC_AUTO`-bake predicate) — #2069 creation-time seed |
 | `services/git_service.py` | `_GITIGNORE_PROTECTED` + the four `_GITIGNORE_BLOCK_*`/`_GITIGNORE_FLOOR_*` markers, the rebuilt `_build_gitignore_merge_command`, the reporting probes on `_build_rm_cached_ignored_command`, `GitignoreSweep`/`_parse_gitignore_sweep`/`_shadowed_negations`/`_coerce_sweep`/`_with_sweep`, `_emit_gitignore_untracked_alert`, `_augment_commit_message` — #2529 precedence + honest sweep reporting |
 | `db_models.py`, `routers/git.py`, `src/mcp-server/src/tools/git.ts`, `src/frontend/src/composables/useGitSync.js` | the three sweep fields on `GitSyncResult` and their five surfaces (#2529) |

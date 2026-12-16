@@ -11,7 +11,7 @@ agent-controlled, so the floor lives at the WRITE, not at either claim path.
 
 The floor is a fourth rule inside `terminal_completed_at` ("Three rules, in ONE
 place" — now four), as a REQUIRED keyword-only `floor:` parameter: a future
-third writer must decide, never silently skip (the `_apply_git_env_from_db`
+third writer must decide, never silently skip (the `git_inputs_from_db`
 per-call-site-gate pattern). `started_at` is server-written at admission in both
 tables, so the floor floors at a trusted value. Pinned here:
 

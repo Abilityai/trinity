@@ -408,12 +408,27 @@ class TestNoListenerByDefault:
             assert not hits, f"{path.relative_to(_BACKEND)} still bakes ENABLE_SSH=true"
 
     def test_every_create_site_sets_enable_ssh_false(self):
+        # #3633: the env is built once in container_env (`_base`); every site
+        # reaches it through build_agent_env.
         pattern = re.compile(r"""ENABLE_SSH['"]\]?\s*[:=]\s*['"]false['"]""")
+        builder = "services/agent_service/container_env.py"
+        assert pattern.search((_BACKEND / builder).read_text(encoding="utf-8")), (
+            f"{builder} does not set ENABLE_SSH=false — the recreate path seeds env from the "
+            "OLD container, so an unset key would carry a baked `true` forward."
+        )
         for rel in self._SITES:
-            assert pattern.search((_BACKEND / rel).read_text(encoding="utf-8")), (
-                f"{rel} does not set ENABLE_SSH=false — the recreate path seeds env from the "
-                "OLD container, so an unset key would carry a baked `true` forward."
+            assert "build_agent_env(" in (_BACKEND / rel).read_text(encoding="utf-8"), (
+                f"{rel} no longer builds its env through container_env.build_agent_env"
             )
+
+    def test_drift_recreate_overwrites_a_baked_enable_ssh_true(self):
+        from unittest.mock import patch
+        from services.agent_service.container_env import AgentEnvContext, build_agent_env
+        ctx = AgentEnvContext(agent_name="a", site="drift", prior_env={"ENABLE_SSH": "true"})
+        with patch("services.agent_service.container_env.derive_agent_token", return_value="t"), \
+             patch("services.agent_service.container_env.get_anthropic_api_key", return_value=""):
+            env = build_agent_env(ctx)
+        assert env["ENABLE_SSH"] == "false"
 
     def test_startup_sh_still_honours_the_switch(self):
         """Old images and the new one agree: sshd starts only on ENABLE_SSH=true,

@@ -131,6 +131,18 @@ def _load_lifecycle():
 
 
 _mod, _helpers = _load_lifecycle()
+# #3633: the env is built by container_env (loaded under the same stub package),
+# which binds its own db and derive_agent_token.
+_cenv = sys.modules[_mod.build_agent_env.__module__]
+
+
+def _cenv_db():
+    db = MagicMock()
+    db.get_agent_subscription_id.return_value = None
+    db.get_use_platform_api_key.return_value = False
+    db.get_guardrails_config.return_value = None
+    db.get_git_config.return_value = None
+    return db
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────
@@ -287,7 +299,8 @@ class TestRecoverRecreate1559:
 
         with patch.object(_mod, "_provision_folders_and_run_agent_container", provision), \
              patch.object(_mod, "_read_template_yaml_from_volume", tmpl), \
-             patch.object(_mod, "_apply_persisted_auth_env", Mock()), \
+             patch.object(_cenv, "db", _cenv_db()), \
+             patch.object(_cenv, "derive_agent_token", Mock(return_value="tok")), \
              patch.object(_mod, "get_next_available_port", Mock(return_value=2245)), \
              patch.object(_mod, "get_agent_full_capabilities", Mock(return_value=False)), \
              patch.object(_mod, "get_agent_default_resources",
@@ -325,7 +338,8 @@ class TestRecoverRecreate1559:
         provision = AsyncMock(return_value=_make_container("created"))
         with patch.object(_mod, "_provision_folders_and_run_agent_container", provision), \
              patch.object(_mod, "_read_template_yaml_from_volume", AsyncMock(return_value={})), \
-             patch.object(_mod, "_apply_persisted_auth_env", Mock()), \
+             patch.object(_cenv, "db", _cenv_db()), \
+             patch.object(_cenv, "derive_agent_token", Mock(return_value="tok")), \
              patch.object(_mod, "get_next_available_port", Mock(return_value=2245)), \
              patch.object(_mod, "get_agent_full_capabilities", Mock(return_value=False)), \
              patch.object(_mod, "get_agent_default_resources",

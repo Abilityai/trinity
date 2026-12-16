@@ -350,6 +350,7 @@ class AgentGitConfig(BaseModel):
     auto_sync_enabled: bool = False
     freeze_schedules_if_sync_failing: bool = False
     pull_sync_enabled: bool = False  # trinity-enterprise#703: the container's pull cycle
+    upstream_repo: Optional[str] = None  # #3633: fork-to-own template (GIT_UPSTREAM_REPO)
 
 
 class GitSyncResult(BaseModel):

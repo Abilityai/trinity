@@ -64,14 +64,30 @@ class TestEnvPropagationPatcher:
 class TestWiringSites:
     """Every GITHUB_PAT injection point also sets the gh vars (static guard)."""
 
+    # #3633: the env is built once in container_env; the gh vars are written
+    # there (the `_git` contributor) and every site reaches it via build_agent_env.
     def test_create_path_sets_gh_vars(self):
-        src = (_BACKEND / "services" / "agent_service" / "crud.py").read_text()
-        assert "env_vars['GH_TOKEN']" in src
-        assert "env_vars['GITHUB_TOKEN']" in src
+        src = (_BACKEND / "services" / "agent_service" / "container_env.py").read_text()
+        assert 'out["GH_TOKEN"]' in src
+        assert 'out["GITHUB_TOKEN"]' in src
+        crud = (_BACKEND / "services" / "agent_service" / "crud.py").read_text()
+        assert "build_agent_env(" in crud
 
     def test_recreate_path_sets_gh_vars(self):
         src = (_BACKEND / "services" / "agent_service" / "lifecycle.py").read_text()
-        assert "GH_TOKEN" in src and "GITHUB_TOKEN" in src
+        assert src.count("build_agent_env(") >= 2  # drift + rebuild
+
+    def test_builder_mirrors_pat_onto_gh_vars(self):
+        from services.agent_service.container_env import (
+            AgentEnvContext, GitEnvInputs, build_agent_env,
+        )
+        from unittest.mock import patch
+        ctx = AgentEnvContext(agent_name="a", site="rebuild", use_platform_key=False,
+                              git=GitEnvInputs(repo="o/r", pat="ghp_x"))
+        with patch("services.agent_service.container_env.derive_agent_token", return_value="t"), \
+             patch("services.agent_service.container_env.db"):
+            env = build_agent_env(ctx)
+        assert env["GITHUB_PAT"] == env["GH_TOKEN"] == env["GITHUB_TOKEN"] == "ghp_x"
 
     def test_startup_exports_gh_vars_from_pat(self):
         sh = (_ROOT / "docker" / "base-image" / "startup.sh").read_text()

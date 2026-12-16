@@ -25,7 +25,9 @@ import pytest
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _STARTUP_SH = _PROJECT_ROOT / "docker" / "base-image" / "startup.sh"
-_CRUD_PY = _PROJECT_ROOT / "src" / "backend" / "services" / "agent_service" / "crud.py"
+_CONTAINER_ENV_PY = (
+    _PROJECT_ROOT / "src" / "backend" / "services" / "agent_service" / "container_env.py"
+)
 
 
 # Modules the reload helpers below swap in sys.modules — restored after each test
@@ -186,7 +188,7 @@ def test_github_service_api_base_override(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# crud.py env propagation — source-level assertion
+# Agent env propagation (container_env.py) — source-level assertion
 # ---------------------------------------------------------------------------
 #
 # Rationale: create_agent_internal pulls in half the backend (DB, Docker,
@@ -196,15 +198,15 @@ def test_github_service_api_base_override(monkeypatch):
 
 
 def test_crud_propagates_base_url_env():
-    text = _CRUD_PY.read_text()
-    assert (
-        "os.getenv('TRINITY_GIT_BASE_URL')" in text
-        or 'os.getenv("TRINITY_GIT_BASE_URL")' in text
-    ), "crud.py no longer reads TRINITY_GIT_BASE_URL"
-    assert (
-        "env_vars['TRINITY_GIT_BASE_URL']" in text
-        or 'env_vars["TRINITY_GIT_BASE_URL"]' in text
-    ), "crud.py no longer writes TRINITY_GIT_BASE_URL into agent env_vars"
+    # #3633: every create site builds its env through container_env, so the
+    # propagation lives there now.
+    text = _CONTAINER_ENV_PY.read_text()
+    assert 'os.getenv("TRINITY_GIT_BASE_URL")' in text, (
+        "container_env.py no longer reads TRINITY_GIT_BASE_URL"
+    )
+    assert 'out["TRINITY_GIT_BASE_URL"]' in text, (
+        "container_env.py no longer writes TRINITY_GIT_BASE_URL into the agent env"
+    )
 
 
 # ---------------------------------------------------------------------------

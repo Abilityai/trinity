@@ -4647,6 +4647,25 @@ def _migrate_operator_queue_raise_history(cursor, conn):
     conn.commit()
 
 
+def _migrate_agent_git_config_upstream_repo(cursor, conn):
+    """#3633 — `agent_git_config.upstream_repo`, the template a fork-to-own
+    agent was copied from (trinity-enterprise#93).
+
+    It was baked only into the creating container's `GIT_UPSTREAM_REPO` env,
+    so a container rebuilt from nothing (#1559) came back without it.
+    Nullable, no backfill: the value survives in a running container's env,
+    and a recreate keeps that value while the column is empty.
+
+    PostgreSQL twin: Alembic `0128_agent_git_config_upstream_repo`.
+    """
+    _safe_add_column(
+        cursor, "agent_git_config", "upstream_repo",
+        "ALTER TABLE agent_git_config ADD COLUMN upstream_repo TEXT",
+        log_msg="Adding upstream_repo to agent_git_config (#3633)...",
+    )
+    conn.commit()
+
+
 def _migrate_agent_skills_delivery_status(cursor, conn):
     """#2914 — the durable per-assignment injection verdict.
 
@@ -6297,4 +6316,5 @@ MIGRATIONS = [
     ("guardrail_events_table", _migrate_guardrail_events_table),
     ("schedule_email_results", _migrate_schedule_email_results),
     ("operator_queue_raise_history", _migrate_operator_queue_raise_history),
+    ("agent_git_config_upstream_repo", _migrate_agent_git_config_upstream_repo),
 ]

@@ -1042,22 +1042,37 @@ class TestTriggerA2KeyDeletion:
 
 class TestTriggerBAgentCreation:
 
+    @staticmethod
+    def _create_env(config):
+        """#3633: the create site is `crud._auto_assign_subscription` feeding
+        the one env builder (container_env)."""
+        from unittest.mock import patch
+        from services.agent_service.crud import _auto_assign_subscription
+        from services.agent_service.container_env import (
+            GitEnvInputs, build_agent_env, context_for_create,
+        )
+
+        sub_id, token = _auto_assign_subscription(config)
+        with patch("services.agent_service.container_env.derive_agent_token", return_value="t"):
+            env_vars = build_agent_env(context_for_create(
+                config, mcp_key=None, mcp_url="http://mcp-server:8080/mcp",
+                subscription_id=sub_id, subscription_token=token, git=GitEnvInputs(),
+            ))
+        return sub_id, env_vars
+
     async def test_creation_on_a_keyless_instance_still_auto_assigns(self, env):
         """T13 — the "create" half of the operator's decision needs no new code:
-        `crud._apply_subscription_env` gates ONLY on `is_claude_runtime` and has
-        no instance-key check anywhere in it, so an agent created after a
+        `crud._auto_assign_subscription` gates ONLY on `is_claude_runtime` and
+        has no instance-key check anywhere in it, so an agent created after a
         subscription exists adopts one even on a keyless instance.
 
         Pinned by behaviour so the decision survives a future "optimization"
         that adds an instance-key guard there.
         """
-        from services.agent_service.crud import _apply_subscription_env
-
         sub = _make_subscription(env, "eugene-max")
-        config = types.SimpleNamespace(name="fresh-agent", runtime=None)
-        env_vars = {"ANTHROPIC_API_KEY": ""}
+        config = types.SimpleNamespace(name="fresh-agent", runtime=None, runtime_model="", template="")
 
-        assigned = _apply_subscription_env(config, env_vars)
+        assigned, env_vars = self._create_env(config)
 
         assert assigned == sub.id
         assert env_vars["CLAUDE_CODE_OAUTH_TOKEN"] == "sk-ant-oat01-eugene-max"
@@ -1065,13 +1080,10 @@ class TestTriggerBAgentCreation:
 
     async def test_a_non_claude_runtime_is_still_skipped_at_creation(self, env):
         """The other half of #1187 decision 7, at the create path."""
-        from services.agent_service.crud import _apply_subscription_env
-
         _make_subscription(env, "eugene-max")
-        config = types.SimpleNamespace(name="coder", runtime="codex")
-        env_vars = {"ANTHROPIC_API_KEY": "sk-ant-x"}
+        config = types.SimpleNamespace(name="coder", runtime="codex", runtime_model="", template="")
 
-        assigned = _apply_subscription_env(config, env_vars)
+        assigned, env_vars = self._create_env(config)
 
         assert assigned is None
         assert "CLAUDE_CODE_OAUTH_TOKEN" not in env_vars

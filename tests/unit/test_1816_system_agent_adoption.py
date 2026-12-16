@@ -474,8 +474,18 @@ def test_creation_without_agent_auth_secret_fails_closed_without_blocking_boot(
     """
     monkeypatch.chdir(_REPO_ROOT)
     monkeypatch.setattr(sas, "get_agent_container", lambda name: None)
+    # #3633: the env is built in container_env, which binds its own db and
+    # derive_agent_token.
+    import services.agent_service.container_env as cenv
+    cenv_db = MagicMock()
+    cenv_db.get_agent_subscription_id.return_value = None
+    cenv_db.get_use_platform_api_key.return_value = False
+    cenv_db.get_guardrails_config.return_value = None
+    monkeypatch.setattr(cenv, "db", cenv_db)
+    # The builder type-checks every value; a MagicMock key is not a string.
+    sas.db.create_agent_mcp_api_key.return_value.api_key = "trinity_mcp_x"
     monkeypatch.setattr(
-        sas,
+        cenv,
         "derive_agent_token",
         MagicMock(side_effect=RuntimeError("AGENT_AUTH_SECRET")),
     )
@@ -744,12 +754,15 @@ def _stub_recreate_dependencies(mod, monkeypatch):
     monkeypatch.setattr(mod, "container_remove", AsyncMock())
     monkeypatch.setattr(mod, "validate_base_image", MagicMock())
     monkeypatch.setattr(mod, "image_get", AsyncMock(return_value=MagicMock(labels={})))
-    monkeypatch.setattr(mod, "get_anthropic_api_key", lambda: "sk-test")
     monkeypatch.setattr(mod, "get_agent_full_capabilities", lambda: False)
     monkeypatch.setattr(
         mod, "get_agent_default_resources", lambda: {"cpu": "2", "memory": "4g"}
     )
-    monkeypatch.setattr(mod, "derive_agent_token", lambda name: f"tok-{name}")
+    # #3633: the env is built in container_env, which binds its own db, key
+    # resolver and token derivation.
+    import services.agent_service.container_env as cenv
+    monkeypatch.setattr(cenv, "get_anthropic_api_key", lambda: "sk-test")
+    monkeypatch.setattr(cenv, "derive_agent_token", lambda name: f"tok-{name}")
 
     fake_db = MagicMock()
     fake_db.get_agent_subscription_id.return_value = None
@@ -763,6 +776,7 @@ def _stub_recreate_dependencies(mod, monkeypatch):
     fake_db.get_shared_folder_config.return_value = None
     fake_db.get_file_sharing_enabled.return_value = False
     monkeypatch.setattr(mod, "db", fake_db)
+    monkeypatch.setattr(cenv, "db", fake_db)
     return fake_db
 
 

@@ -247,7 +247,7 @@ async def _restart_connected_agents(agent_names: list) -> None:
 # 2026-09-12):
 #   A1  ``POST /api/subscriptions``                     — routers/subscriptions.py
 #   A2  the two Anthropic-key clear paths               — routers/settings.py
-#   B   agent creation — ALREADY shipped by #74 (``crud._apply_subscription_env``),
+#   B   agent creation — ALREADY shipped by #74 (``crud._auto_assign_subscription``),
 #       which gates only on ``is_claude_runtime`` and so already covers a keyless
 #       instance. Pinned by test, not re-implemented here.
 #

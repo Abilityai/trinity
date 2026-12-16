@@ -19,7 +19,7 @@ Architecture: [agent-runtime.md](../architecture/agent-runtime.md#agent-runtimes
 
 1. **Create.** Template `runtime.type: opencode` → `crud.py` sets
    `AGENT_RUNTIME=opencode` + the `trinity.agent-runtime` label, and
-   `settings_service.apply_opencode_provider_env` injects the platform provider
+   the `container_env._opencode` contributor (from `settings_service.get_opencode_provider_env`) injects the platform provider
    tier **into `runtime == opencode` agents only**: `OPENROUTER_API_KEY` from the
    `openrouter_api_key` setting and `OPENCODE_DEFAULT_PROVIDER_BASE_URL` from
    `opencode_default_provider_base_url`. OpenCode agents skip Claude-subscription
