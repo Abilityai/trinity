@@ -11205,6 +11205,17 @@
         "guardrails"
       ],
       "description": "abilityai/trinity-enterprise#1637: the agent image's PYTHONPATH holds no entry that means the folder a program is started in. A real interpreter is started with the Dockerfile's value and runs a script from another folder without importing anything from the start folder; with the old value it does import from there; the image build's own check refuses an empty or relative entry, and the build runs that check. startup.sh's own block, run under bash with the value an older image left on a recreated container, drops only the empty entries, exports the result before anything is started, and a real interpreter started after it imports nothing from the start folder."
+    },
+    {
+      "file": "unit/test_5111_owner_stop_alerts.py",
+      "feature": "abilityai/trinity#5111",
+      "added": "2026-12-16",
+      "categories": [
+        "backend",
+        "monitoring",
+        "unit"
+      ],
+      "description": "abilityai/trinity#5111: an agent stopped through the stop route's own helper writes no health alert row, from the health check or the heartbeat watch, and the start after it writes none either. A crash, an OOM kill, a failed start, a crash loop, a silent running agent, a crash right after a start and an unreadable Docker still alert. Real SQLite or PostgreSQL rows; only Docker, Redis and the HTTP health layers are doubles."
     }
   ]
 }
