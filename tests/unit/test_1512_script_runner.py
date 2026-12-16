@@ -286,7 +286,7 @@ class TestArgv:
                           schedule_env={"TRINITY_SCHEDULE_ID": "s1", "OTHER": "x"})
         assert env == {"TRINITY_EXECUTION_ID": EID, "TRINITY_PLAYBOOK": "nightly",
                        "TRINITY_TRIGGERED_BY": "schedule", "TRINITY_ARGS_JSON": '["a b", "c"]',
-                       "TRINITY_SCHEDULE_ID": "s1"}
+                       "TRINITY_SCHEDULE_ID": "s1", "PYTHONPATH": "/app"}
 
 
 # ---------------------------------------------------------------------------

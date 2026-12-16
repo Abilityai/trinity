@@ -563,6 +563,11 @@ def run_env(call: ScriptCall, *, execution_id: str, triggered_by: Optional[str],
         "TRINITY_PLAYBOOK": call.name,
         "TRINITY_TRIGGERED_BY": str(triggered_by or ""),
         "TRINITY_ARGS_JSON": json.dumps(list(call.argv[1:])),
+        # The exec's env wins over the container's. An image built before
+        # #5257 carries `PYTHONPATH=/app:`, whose empty entry imports from
+        # the start folder ahead of the standard library, and a container
+        # recreated from it keeps that for every `docker exec` process.
+        "PYTHONPATH": "/app",
     }
     for key in _SCHEDULE_ENV_KEYS:
         value = (schedule_env or {}).get(key)
