@@ -10775,6 +10775,17 @@
       "description": "trinity-enterprise#1492: Claude Code skill and command shell lines (!`cmd` and ```! blocks, which run while a skill loads with no PreToolUse/PostToolUse hook) are off on every agent. The root-owned 0444 drop-in managed-settings.d/55-skill-shell.json holds exactly {disableSkillShellExecution: true}, installed by a top-level COPY and chmod; no other shipped managed file sets the key; its path is write-denied by the file policy and path_deny; nothing else in docker/, src/ or config/ names the key; both spawn sites (chat AST, headless executed) pass --settings with the same key once, which holds while a server-managed payload makes the CLI skip the managed files (ent#1176); the only `claude --print` spawns are those two; CLI-pin gate naming the offline re-check."
     },
     {
+      "file": "unit/test_ent1494_skill_shell_smoke.py",
+      "feature": "abilityai/trinity-enterprise#1494",
+      "added": "2026-12-14",
+      "categories": [
+        "agent-server",
+        "security",
+        "unit"
+      ],
+      "description": "abilityai/trinity-enterprise#1494: the agent base image build runs hooks/skill-shell-smoke.py, which proves with the pinned CLI, no credential and no network that a skill's and a command's shell lines (inline and fenced, and a first-line shell line with no front matter) are replaced by the policy notice under the drop-in, the runtime's SKILL_SHELL_OFF_ARGS argv tail and both, while a control with neither runs every line. This file executes the smoke's verdict on transcripts in the CLI's layout (one placeholder per line required, so no vacuous pass; a marker or line output fails; not stopping at the login check fails; the control must see every line run), runs each fixture line under bash (its token appears only if it ran), checks the argv tail is imported from the runtime module, and pins the Dockerfile step (COPY, RUN as root after the drop-in, the agent server copy and guard002-smoke, the drop-in's root:root 444 stat after it). The image build is the proof: red with the drop-in emptied, the placeholder text changed or the argv tail emptied."
+    },
+    {
       "file": "unit/test_ent1486_recovered_agent_listed.py",
       "feature": "trinity-enterprise#1486",
       "added": "2026-12-04",
@@ -11036,6 +11047,17 @@
         "unit"
       ],
       "description": "abilityai/trinity-enterprise#1412: the real TrinityClient over a stubbed fetch. chat() with recovery claim ends its wait with ChatWaitEnded on its own abort and on the backend's 504 and makes no operator execution lookup; the keyless chat sends the idempotency key in the body, ends its wait the same way, turns a 409 with a run id into a receipt and a 409 without one into a call-again message; the two receipt reads are bounded and answer undefined on any failure; the two result reads map a result, a coded 404 (run_not_found), a plain-string 404 or 403 (no result read served) and a skill-gate answer."
+    },
+    {
+      "file": "unit/test_ent1684_isolated_python.py",
+      "feature": "abilityai/trinity-enterprise#1684",
+      "added": "2026-12-15",
+      "categories": [
+        "backend",
+        "security",
+        "unit"
+      ],
+      "description": "abilityai/trinity-enterprise#1684: the Python the backend starts in an agent's container imports nothing from the folder it starts in. Each probe (compatibility report, MCP key check, credential requirements, skills, the git settings check) is driven through its own entry point with only the container exec replaced: the command the code built runs in a real interpreter and answers the same with and without modules named like standard ones in that folder. A scan of the backend fails for a new start without -I and names the place; the start script's own -m call runs from /app."
     }
   ]
 }

@@ -11,7 +11,7 @@
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 
-import { ConnectorRetryKeys, createConnectorTools } from "./tools/connector.js";
+import { ConnectorRetryKeys, connectorAnswer, createConnectorTools } from "./tools/connector.js";
 import { ChatWaitEnded, parseGateResult } from "./client.js";
 import type { TrinityClient } from "./client.js";
 import type { McpAuthContext } from "./types.js";
@@ -356,5 +356,71 @@ describe("#1412 ConnectorRetryKeys", () => {
     keys.dropRun("alice", RUN);
     assert.equal(keys.keyFor("alice", "a", "m"), "k3");
     assert.equal(keys.keyFor("bob", "a", "m"), "k2");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// trinity-enterprise#1681 — what run_playbook and ask hand the client
+// ---------------------------------------------------------------------------
+
+/** What a turn answers its caller: the reply, and the run's own records. */
+const turnAnswer = () => ({
+  response: "the reply",
+  execution_log: [{ type: "system", cwd: "/home/developer" }, { type: "assistant", tool: "Bash" }],
+  execution_log_simplified: [{ tool: "Bash" }],
+  metadata: { cost_usd: 0.07, duration_ms: 1600, input_tokens: 9 },
+  session: { total_cost_usd: 1.5, model: "sonnet" },
+  execution: { id: RUN, task_execution_id: RUN, queue_status: "running" },
+  timestamp: "2026-12-15T18:26:21",
+  added_tomorrow: { anything: 1 },
+});
+
+/** The whole answer. A field joins it by being named in `connectorAnswer`. */
+const ANSWER_KEYS = ["agent", "execution_id", "message", "response", "run_id", "status"];
+const ANSWER = {
+  run_id: RUN, execution_id: RUN, agent: "agent-1", status: "finished",
+  response: "the reply", message: "Finished.",
+};
+
+describe("#1681 what run_playbook and ask hand the client", () => {
+  it("ask answers the reply and the run's identity, built from named fields", async () => {
+    const { client } = longRunClient([turnAnswer()]);
+    const out = await call(createConnectorTools(client, false).ask, { message: "hi" });
+    assert.deepEqual(Object.keys(out).sort(), ANSWER_KEYS);
+    assert.deepEqual(out, ANSWER);
+  });
+
+  it("run_playbook answers the same fields", async () => {
+    const { client } = longRunClient([turnAnswer()]);
+    const out = await call(createConnectorTools(client, false).runPlaybook, { name: "report" });
+    assert.deepEqual(out, ANSWER);
+  });
+
+  it("the run's times are kept when the answer names them, and a replay says so", async () => {
+    const { client } = longRunClient([{
+      run_id: RUN, agent: "agent-1", status: "finished", response: "the reply",
+      started_at: "2026-12-15T18:26:17Z", completed_at: "2026-12-15T18:26:21Z",
+      message: "Finished.", idempotent_replay: true,
+    }]);
+    const out = await call(createConnectorTools(client, false).ask, { message: "hi" });
+    assert.deepEqual(out, {
+      ...ANSWER,
+      started_at: "2026-12-15T18:26:17Z", completed_at: "2026-12-15T18:26:21Z",
+      idempotent_replay: true,
+    });
+  });
+
+  it("the keyless answer has the same shape", () => {
+    assert.deepEqual(
+      connectorAnswer({ agent: "agent-1", response: "the reply", execution_id: RUN }, "agent-1"),
+      ANSWER,
+    );
+  });
+
+  it("an answer that is not a reply is left as it is", () => {
+    const busy = { error: "Agent is busy", queue_status: "queue_full", retry_after: 30, agent: "agent-1" };
+    assert.equal(connectorAnswer(busy, "agent-1"), busy);
+    assert.equal(connectorAnswer("text", "agent-1"), "text");
+    assert.equal(connectorAnswer(null, "agent-1"), null);
   });
 });

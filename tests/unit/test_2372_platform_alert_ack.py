@@ -244,9 +244,11 @@ class TestHealMigration:
         # migration ran, so there is nothing for the frozen list to fix.
         # #4281: `schedule-restricted-` likewise, for the same reason.
         # trinity-enterprise#1176: `managed-hooks-skipped-` likewise.
+        # #1408: `settle-unknown-` likewise.
         # abilityai/trinity-enterprise#1624: `visitor-shell-default-` likewise.
         reserved_after_heal = {"mention-", "queue-stall-", "schedule-restricted-",
-                               "managed-hooks-skipped-", "visitor-shell-default-"}
+                               "managed-hooks-skipped-", "settle-unknown-",
+                               "visitor-shell-default-"}
         assert set(PLATFORM_ALERT_HEAL_PREFIXES) == set(oqs._RESERVED_ID_PREFIXES) - reserved_after_heal
 
     def test_is_registered_on_both_tracks(self):
