@@ -266,12 +266,12 @@ describe('every Remove asks first', () => {
     expect(api.delete).toHaveBeenCalledWith(`${BASE}/r9`)
   })
 
-  it('an approver: the approvals already waiting stay with them', async () => {
+  it('an approver: the approvals already waiting stay with them, and they can still answer them', async () => {
     const { w } = render()
     await flushPromises()
     await rowFor(w, 'Bob Ray').find('[data-testid="assignment-remove"]').trigger('click')
     await flushPromises()
-    expect(dialogText()).toBe(`Approvals already waiting for them stay with them. ${RIGHTS} ${STAYS_SHARED}`)
+    expect(dialogText()).toBe(`Approvals already waiting for them stay with them, and they can still answer them. ${RIGHTS} ${STAYS_SHARED}`)
   })
 
   it('a viewer: what they stop getting', async () => {

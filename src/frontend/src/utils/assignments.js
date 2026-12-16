@@ -188,7 +188,7 @@ export function removeConfirm(row, { keepsReach = false } = {}) {
   if (kind === 'primary') {
     lines.push("Until someone else is primary, this agent's asks go to its owner, and skills that need the primary's approval can't run.")
   }
-  if (kind === 'approver') lines.push('Approvals already waiting for them stay with them.')
+  if (kind === 'approver') lines.push('Approvals already waiting for them stay with them, and they can still answer them.')
   if (REACH_KINDS.includes(kind) && !keepsReach) {
     lines.push('From their next message the agent stops running commands for them.')
   }
