@@ -16,7 +16,7 @@ import NavBar from '@/components/NavBar.vue'
 import BaseCard from '@/components/base/BaseCard.vue'
 import BaseBadge from '@/components/base/BaseBadge.vue'
 import BaseButton from '@/components/base/BaseButton.vue'
-import { CheckIcon, ClockIcon, ChevronRightIcon, XMarkIcon } from '@heroicons/vue/20/solid'
+import { CheckIcon, ClockIcon, ChevronRightIcon, LockClosedIcon, XMarkIcon } from '@heroicons/vue/20/solid'
 import WorkflowKindIcon from '@/components/workflows/WorkflowKindIcon.vue'
 import WorkflowPerson from '@/components/workflows/WorkflowPerson.vue'
 import WorkflowLegend from '@/components/workflows/WorkflowLegend.vue'
@@ -411,6 +411,14 @@ function toggleHistory() {
                    line shown. The page's step list is the workflow's current version, so names drawn
                    from it could be another version's next step, without its "cannot be undone". -->
               <p v-if="decision.text" class="text-sm text-gray-700 dark:text-gray-300" data-testid="run-decision-text">{{ decision.text }}</p>
+              <!-- abilityai/trinity-enterprise#1549: the steps approving lets run, from THIS run's version
+                   (decision.next_steps), each marked when it cannot be undone. -->
+              <ul v-if="(decision.next_steps || []).length" class="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[12.5px]" aria-label="Approving lets these steps run" data-testid="run-decision-next-steps">
+                <li v-for="s in decision.next_steps" :key="s.key" class="inline-flex min-w-0 items-center gap-1.5" data-testid="run-decision-next-step">
+                  <span class="truncate text-gray-900 dark:text-gray-100" data-testid="run-decision-next-step-name">{{ s.name }}</span>
+                  <span v-if="s.irreversible" class="inline-flex flex-none items-center gap-1 text-status-danger-700 dark:text-status-danger-400" data-testid="run-decision-cannot-undo"><LockClosedIcon class="h-3.5 w-3.5" aria-hidden="true" />Cannot be undone</span>
+                </li>
+              </ul>
               <div v-if="(may.approve || may.reject) && !confirmingReject" class="grid grid-cols-2 gap-2 mt-3">
                 <BaseButton v-if="may.approve" :loading="acting === 'approve'" data-testid="run-approve" @click="act('approve', { stepKey: waitingKey })">Approve</BaseButton>
                 <BaseButton v-if="may.reject" variant="secondary" :class="may.approve ? '' : 'col-span-2'" data-testid="run-reject" @click="confirmingReject = true">Reject</BaseButton>
