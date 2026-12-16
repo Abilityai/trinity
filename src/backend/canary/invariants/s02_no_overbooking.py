@@ -14,9 +14,9 @@ One allowance on push agents: a `/chat` turn admitted as `queued_in_memory`
 dispatches without a slot and runs beside the agent's full `/api/task` load;
 the agent's chat lock serializes those turns to one at a time (#3999). So a
 non-pilot may run `cap + 1` when at least one live process is a chat turn.
-Codex and OpenCode tag every process with the runtime name ("codex" /
-"opencode") for chat and task alike, so any process not tagged "task" counts
-as a possible chat turn for the allowance.
+Agent images built before #5260 tag Codex and OpenCode processes with the
+runtime name ("codex" / "opencode") for chat and task alike, so any process
+not tagged "task" counts as a possible chat turn for the allowance.
 Pull pilots get no allowance: their `/chat` is pulled (#3127).
 
 The cap is the STORED `max_parallel_tasks` (#506: the ceiling clamp only lowers

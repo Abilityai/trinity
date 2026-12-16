@@ -1523,3 +1523,19 @@ def test_the_prompt_names_the_opencode_paths(runtime):
     for path in _OPENCODE_PATHS:
         assert path in baseline["path_deny"], path
         assert f"`{path}`" in prompt, path
+
+
+@pytest.mark.asyncio
+async def test_registry_tags_chat_and_task_turns(spawn, monkeypatch):
+    """The canary's S-02 tells a /chat turn from a task by this tag (#5260)."""
+    runtime, _, _ = spawn
+    seen = []
+
+    class _Recording(_Registry):
+        def register(self, execution_id, process, metadata=None):
+            seen.append(metadata)
+
+    monkeypatch.setattr(opencode_runtime, "get_process_registry", lambda: _Recording())
+    await _run(runtime)
+    await runtime.execute("hello", model=_MODEL)
+    assert [(m["type"], m["runtime"]) for m in seen] == [("task", "opencode"), ("chat", "opencode")]
