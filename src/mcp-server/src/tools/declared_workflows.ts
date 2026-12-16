@@ -107,8 +107,9 @@ const station = z.object({
   irreversible: z.boolean().optional().describe(
     "Playbook station only: its work cannot be undone; it must name an approval station in its own `after`."),
   after: z.array(z.string().min(1).max(64)).max(32).optional().describe("Station keys this one waits for."),
-  when: z.record(z.string(), z.unknown()).optional().describe("One field = value condition; false skips the station."),
-  check: z.string().min(1).max(200).optional().describe("A check playbook whose recorded verdict must say pass."),
+  // ent#1549 review 5: a saved station reads back `when: null` and `check: null`; both travel back as read.
+  when: z.record(z.string(), z.unknown()).nullable().optional().describe("One field = value condition; false skips the station."),
+  check: z.string().min(1).max(200).nullable().optional().describe("A check playbook whose recorded verdict must say pass."),
   fields: z.record(z.string(), z.unknown()).optional().describe("The typed output fields the platform validates."),
   // trinity-enterprise#1655: the station's typed fields by their declared names, and the author's part of a step.
   inputs: z.record(z.string(), fieldType).optional().describe(
@@ -128,7 +129,20 @@ const definition = {
   slug: z.string().min(1).max(64),
   name: z.string().min(1).max(200),
   stations: z.array(station).min(1).max(50),
-  stop_owner: z.string().max(320).optional().describe("A person's email who may also start, pause and cancel."),
+  // ent#1549 review 5: what get_workflow_form reads back (null when none, or a role on one agent) saves back as read.
+  stop_owner: z.union([
+    z.string().max(320),
+    z.object({ role: z.string().min(1).max(200), agent: z.string().min(1).max(200) }).strict(),
+    z.null(),
+  ]).optional().describe(
+    "Who may also start, pause and cancel: one person's email, or `{role: \"role:<id>\", agent}` (a role on that " +
+    "one agent), or null for none."),
+  // ent#1549 review 5: the schedule and the starters are part of the definition; a save without them drops them.
+  schedule: z.object({ cron: z.string().min(1).max(200), enabled: z.boolean().optional() }).strict().optional().describe(
+    "When runs start by themselves: `{cron, enabled}`, a five-field cron read in UTC. Left out of a save, the saved " +
+    "schedule is dropped and the workflow starts only by hand."),
+  starters: z.array(z.string().min(1).max(200)).max(50).nullable().optional().describe(
+    "The agents that may start a run, by name. Left out of a save (or null), no agent may start it."),
   limits: z.record(z.string(), z.unknown()).optional().describe(
     "Optional, at the first declaration: `open_runs`, `waiting_approvals`, `starts: {count, per: hour|day}`. " +
     "A later save never changes the limits (refused `limits_change_by_save` when they differ); use set_workflow_limits."),
@@ -337,7 +351,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         "a cycle or unknown station in `after`, a duplicate station, a `when` that is not one field equality, too many " +
         "stations, and a pending station whose owner nobody can be asked (`station_approver_unreachable`)." +
         NEVER_RESENT + PERSON_WHO_MAY_CALL,
-      parameters: z.object(definition),
+      parameters: z.object(definition).passthrough(),
       execute: async (p: Record<string, unknown>, ctx?: Ctx) =>
         run(async () => send(person(ctx, "Declaring a workflow"), "POST", BASE, p)),
     },
@@ -346,9 +360,11 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
       canAccess: humanOnlyToolAccess("person"),
       description:
         "Save a new version of a declared workflow. Once every station is approved, new starts use it at once; open " +
-        "runs finish on the version they started on. Refuses everything declare_workflow refuses, and a caller who " +
+        "runs finish on the version they started on. A save replaces the whole definition: send every key " +
+        "get_workflow_form read (its `schedule` and `starters` too), or the saved schedule stops and the named " +
+        "starters lose their right to start. Refuses everything declare_workflow refuses, and a caller who " +
         "may not change this workflow (one not-found answer)." + NEVER_RESENT + PERSON_WHO_MAY_CALL,
-      parameters: z.object({ workflow_id: workflowId, ...definition }),
+      parameters: z.object({ workflow_id: workflowId, ...definition }).passthrough(),
       execute: async (p: { workflow_id: string } & Record<string, unknown>, ctx?: Ctx) => {
         const { workflow_id, ...body } = p;
         return run(async () => send(person(ctx, "Saving a workflow version"), "PUT", `${BASE}/${enc(workflow_id)}`, body));
@@ -373,7 +389,8 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
       canAccess: humanOnlyToolAccess("person"),
       description:
         "Read a declared workflow as the form changes it: the latest saved version's definition (send it back to " +
-        "save_workflow_version changing only what you mean to), the standing limits with their defaults and ceilings, " +
+        "save_workflow_version whole, its `schedule` and `starters` included, changing only what you mean to; a key " +
+        "left out is dropped from the new version), the standing limits with their defaults and ceilings, " +
         "and whether it can be changed here (`editable`, with the sentence why not). Writes nothing. Refuses by name: " +
         "a key that is not a person's, and a workflow you may not see (one not-found answer)." + NEVER_RESENT + PERSON_WHO_MAY_CALL,
       parameters: z.object({ workflow_id: workflowId }),
@@ -388,7 +405,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         "to, and who must agree for each agent. Give `workflow_id` to check it as a new version of that workflow. " +
         "Writes nothing and raises no ask. Refuses by name: a key that is not a person's; a declaration's own refusals " +
         "come back in the answer, not as a refusal." + NEVER_RESENT + PERSON_WHO_MAY_CALL,
-      parameters: z.object({ workflow_id: workflowId.optional(), ...definition }),
+      parameters: z.object({ workflow_id: workflowId.optional(), ...definition }).passthrough(),
       execute: async (p: { workflow_id?: string } & Record<string, unknown>, ctx?: Ctx) => {
         const { workflow_id, ...body } = p;
         const q = workflow_id ? `?workflow_id=${enc(workflow_id)}` : "";

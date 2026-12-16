@@ -490,3 +490,66 @@ describe("start_workflow_run access note (trinity-enterprise#1655)", () => {
     assert.match(how, /owner's own and running now/);
   });
 });
+
+// ent#1549 review item 5: get_workflow_form tells the model to send the
+// definition back; the definition below is the real stored shape (the module's
+// own `canonical()` at the pinned commit, run on a declaration with a schedule
+// and a starter). Sent back verbatim, every key must reach the backend: a
+// dropped `schedule` stops the nightly run, a dropped `starters` takes the
+// agent's right to start away, and the save still succeeds.
+describe("trinity-enterprise#1549 a definition read from get_workflow_form saves back whole", () => {
+  const READ_BACK = {
+    slug: "nightly", name: "Nightly", stop_owner: null,
+    stations: [
+      { key: "a", agent: "alpha", playbook: "fetch", after: [], when: null, inputs: {}, outputs: { url: "string" }, check: null },
+      { key: "b", agent: "alpha", playbook: "summarise", after: ["a"], when: null, inputs: {}, outputs: {}, check: null },
+    ],
+    schedule: { cron: "0 9 * * 1-5", enabled: true },
+    starters: ["beta"],
+  };
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const t = tools()[name];
+    const parsed = (t.parameters as z.ZodType).safeParse(args);
+    assert.equal(parsed.success, true, JSON.stringify(parsed.error?.issues ?? null));
+    return t.execute(parsed.data, as("user"));
+  };
+
+  it("get_workflow_form's definition, sent to save_workflow_version, keeps the schedule and the starters", async () => {
+    await call("get_workflow_form", { workflow_id: "p1" });
+    await call("save_workflow_version", { workflow_id: "p1", ...READ_BACK });
+    assert.deepEqual(sent.map((s) => `${s.method} ${s.path}`), [`GET ${B}/p1/form`, `PUT ${B}/p1`]);
+    assert.deepEqual(sent[1].body, READ_BACK);
+  });
+
+  it("check_workflow checks the same definition with its schedule and starters", async () => {
+    await call("check_workflow", { workflow_id: "p1", ...READ_BACK });
+    assert.equal(sent[0].path, `${B}/check?workflow_id=p1`);
+    assert.deepEqual(sent[0].body, READ_BACK);
+  });
+
+  it("declare_workflow sends a schedule and starters too", async () => {
+    await call("declare_workflow", READ_BACK);
+    assert.deepEqual(sent[0].body, READ_BACK);
+  });
+
+  it("a key the tool does not know is sent, not dropped: the backend refuses it by name", async () => {
+    answer = { status: 422, body: { detail: { code: "unknown_key", message: "Unknown keys: later." } } };
+    const out = JSON.parse(await call("save_workflow_version", { workflow_id: "p1", ...READ_BACK, later: 1 }));
+    assert.deepEqual(sent[0].body, { ...READ_BACK, later: 1 });
+    assert.equal(out.code, "unknown_key");
+  });
+
+  it("a stop owner named by role travels back as read", async () => {
+    const byRole = { ...READ_BACK, stop_owner: { role: "role:7", agent: "alpha" } };
+    await call("save_workflow_version", { workflow_id: "p1", ...byRole });
+    assert.deepEqual(sent[0].body, byRole);
+  });
+
+  it("get_workflow_form and save_workflow_version say the schedule and starters go back with the definition", () => {
+    for (const tool of ["get_workflow_form", "save_workflow_version"]) {
+      const d = tools()[tool].description as string;
+      assert.match(d, /schedule/);
+      assert.match(d, /starters/);
+    }
+  });
+});
