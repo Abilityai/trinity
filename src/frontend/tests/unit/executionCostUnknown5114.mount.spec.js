@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
  * #5114 — a run that ended with no recorded cost (it died at a timeout) shows
- * "Unknown" on its page, not "$0"; a recorded cost, including a real 0, still
+ * "—" on its page, not "$0"; a recorded cost, including a real 0, still
  * shows as before.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
@@ -50,11 +50,15 @@ describe('execution page cost (#5114)', () => {
   })
 
   it('a timed-out run with no recorded cost is not "$0"', async () => {
-    expect(await costText({ cost: null })).toBe('Unknown')
+    expect(await costText({ cost: null })).toBe('—')
   })
 
   it('a recorded cost still shows', async () => {
     expect(await costText({ cost: 0.168669 })).toBe('$0.17')
+  })
+
+  it('a skipped run with no recorded cost is $0', async () => {
+    expect(await costText({ status: 'skipped', cost: null })).toBe('$0')
   })
 
   it('a recorded zero is still $0', async () => {

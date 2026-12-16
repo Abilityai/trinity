@@ -425,7 +425,7 @@ import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import axios from 'axios'
 import { renderMarkdown } from '../utils/markdown'
-import { formatCost } from '../composables/useFormatters'
+import { formatCost, formatRunCost } from '../composables/useFormatters'
 import { useAuthStore } from '../stores/auth'
 import { useAgentsStore } from '../stores/agents'
 import { agentDisplayName, agentNameTooltip } from '../utils/agentName'
@@ -458,13 +458,7 @@ const streamRetryCount = ref(0)  // Track retry attempts
 const MAX_STREAM_RETRIES = 12  // Max retries (12 * 5s = 60s)
 
 // Computed
-// An ended run whose cost was never recorded (e.g. it died at a timeout) has an
-// unknown cost, not a free one: say so instead of "$0" (#5114).
-const costText = computed(() => {
-  const cost = execution.value?.cost
-  if (cost == null && execution.value?.status !== 'running') return 'Unknown'
-  return formatCost(cost || 0)
-})
+const costText = computed(() => formatRunCost(execution.value?.cost, execution.value?.status))
 
 const statusClass = computed(() => {
   if (!execution.value) return ''
