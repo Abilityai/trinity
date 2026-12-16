@@ -1,28 +1,27 @@
 """
-S-02 — No overbooking (CANARY-001 / Issue #411 — Phase 2).
+S-02 — No overbooking (CANARY-001 / Issue #411).
 
-Per agent A: `ZCARD(agent:slots:A)` (excluding drain sentinels) must not
-exceed `agent_ownership.max_parallel_tasks`. A violation means the
-`acquire_slot` concurrency guard was bypassed and the agent is currently
-running more tasks than its declared parallelism cap allows.
+Per running agent A: the number of LIVE processes A reports on
+`/api/executions/running` must not exceed `agent_ownership.max_parallel_tasks`.
 
-This is structurally cheaper than S-01 — S-01 needs a SQL cross-check,
-S-02 only needs the Redis ZCARD and one column from `agent_ownership`,
-both already in the snapshot. We still run it as its own invariant
-because the *meaning* of a violation is different: S-01 says "Redis and
-SQL disagree", S-02 says "even Redis on its own already shows we're
-violating the cap". A site can be S-01-clean but S-02-red if both Redis
-and SQL agree on N+1 running tasks against a max of N (capacity bypass);
-conversely a site can be S-02-clean but S-01-red (leaked phantom slot).
-They catch overlapping but distinct bug classes.
+The count comes from the agent, not from a dispatch record, so one rule holds
+for every path that can start work: pushed turns (Redis slot), pulled turns
+(lease), and anything that reached the agent with neither. The Redis-slot
+version of this check could not see #4105 — pushed `self_task` / `skill_gate`
+turns running beside a full pull pool — because the pool holds no slots.
 
-Drain sentinels (members starting with `drain-`) are filtered before the
-check — see services/backlog_service.py for why they exist. They hold a
-slot for a few ms during backlog drain and don't represent real work.
+One allowance on push agents: a `/chat` turn admitted as `queued_in_memory`
+dispatches without a slot and runs beside the agent's full `/api/task` load;
+the agent's chat lock serializes those turns to one at a time (#3999). So a
+non-pilot may run `cap + 1` when at least one live process is a chat turn.
+Pull pilots get no allowance: their `/chat` is pulled (#3127).
 
-Tier A, severity critical. A capacity-cap bypass is a direct user-
-visible breakage (the agent is doing N+1 things at once when the user
-told it to do at most N).
+The cap is the STORED `max_parallel_tasks` (#506: the ceiling clamp only lowers
+admission, so stored stays a valid upper bound). A pilot whose pool is larger
+than a just-lowered cap fires until the container is recreated or #3039 resizes
+the pool live; that is real overbooking against the configured value.
+
+Tier A, severity critical. Skips an agent whose registry was not read.
 """
 
 from typing import List
@@ -34,29 +33,18 @@ INVARIANT_ID = "S-02"
 TIER = "A"
 SEVERITY = "critical"
 
-DRAIN_PREFIX = "drain-"
-
 
 def check(snapshot: Snapshot) -> List[ViolationReport]:
-    """Flag any agent whose real slot count exceeds its configured cap."""
     violations: List[ViolationReport] = []
-
-    # If Redis was unreachable this cycle, skip — slot counts are unreadable.
-    if any(s.startswith("redis") for s in snapshot.sources_unavailable):
-        return violations
-
     for agent in snapshot.agents:
-        real_slots = {sid for sid in agent.slot_ids if not sid.startswith(DRAIN_PREFIX)}
-        slot_count = len(real_slots)
-        # #506: intentionally the STORED cap, not the effective (ceiling-clamped)
-        # one. The runtime clamp only ever lowers the admit limit vs the stored
-        # value, so ZCARD can never exceed the stored cap — checking against
-        # stored stays a valid upper bound and avoids a spurious violation while
-        # already-admitted slots drain down toward a just-lowered ceiling.
-        cap = agent.max_parallel
-        if slot_count <= cap:
+        types = agent.agent_process_types
+        if types is None:
             continue
-
+        cap = agent.max_parallel
+        chat_allowance = 0 if agent.is_pull_pilot or "chat" not in types else 1
+        live = len(types)
+        if live <= cap + chat_allowance:
+            continue
         violations.append(
             ViolationReport(
                 invariant_id=INVARIANT_ID,
@@ -64,17 +52,18 @@ def check(snapshot: Snapshot) -> List[ViolationReport]:
                 severity=SEVERITY,
                 observed_state={
                     "agent_name": agent.name,
-                    "slot_count": slot_count,
+                    "live_processes": live,
+                    "chat_processes": types.count("chat"),
                     "max_parallel_tasks": cap,
-                    "overbooked_by": slot_count - cap,
-                    "slot_ids": sorted(real_slots),
+                    "chat_allowance": chat_allowance,
+                    "overbooked_by": live - cap - chat_allowance,
+                    "is_pull_pilot": agent.is_pull_pilot,
                     "snapshot_time": snapshot.snapshot_time,
                 },
                 signal_query=(
-                    f"ZCARD(agent:slots:{agent.name}) - drain sentinels = "
-                    f"{slot_count} > max_parallel_tasks = {cap}"
+                    f"len(GET agent-{agent.name}/api/executions/running .executions) = "
+                    f"{live} > max_parallel_tasks {cap} + chat allowance {chat_allowance}"
                 ),
             )
         )
-
     return violations

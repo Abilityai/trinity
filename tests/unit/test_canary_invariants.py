@@ -35,7 +35,7 @@ if _backend_path not in sys.path:
     sys.path.insert(0, _backend_path)
 
 # Stub utils.helpers (the test harness shadows src/backend/utils otherwise).
-from datetime import timedelta as _td
+from datetime import timedelta as _td, timezone as _tz
 
 if "utils.helpers" not in sys.modules:
     _helpers = types.ModuleType("utils.helpers")
@@ -141,6 +141,14 @@ class _FakePipeline:
 
     def hget(self, key: str, field: str) -> "_FakePipeline":
         self._queued.append(("hget", (key, field)))
+        return self
+
+    def hdel(self, key: str, *fields: str) -> "_FakePipeline":
+        self._queued.append(("hdel", (key, *fields)))
+        return self
+
+    def hset(self, key: str, field: str = None, value: str = None, mapping=None) -> "_FakePipeline":
+        self._queued.append(("hset", (key, field, value, mapping)))
         return self
 
     def execute(self) -> List:
@@ -734,13 +742,35 @@ def _reload_canary_with_temp_db(fake_redis, monkeypatch):
     monkeypatch.setitem(sys.modules, "database", database_stub)
 
     import canary as canary_pkg  # noqa: F401
+    import canary.snapshot as snapshot_mod
     import db.canary as db_canary
+
+    # E-09 / S-02: no agent HTTP in unit tests. A running container with no
+    # entry here reports an empty registry; tests fill `registries` /
+    # `verdicts` to drive the collector.
+    registries: Dict[str, Any] = {}
+    verdicts: Dict[str, str] = {}
+
+    def _fake_fetch(name):
+        entry = registries.get(name, {"known": set(), "process_types": []})
+        if isinstance(entry, Exception):
+            raise entry
+        return entry
+
+    monkeypatch.setattr(snapshot_mod, "_fetch_agent_registry", _fake_fetch)
+    monkeypatch.setattr(
+        snapshot_mod,
+        "_collect_dispatcher_verdicts",
+        lambda ids: {eid: verdicts.get(eid, "absent") for eid in ids},
+    )
 
     return {
         "canary": canary_pkg,
         "db_canary": db_canary,
         "redis": fake_redis,
         "database_stub": database_stub,
+        "registries": registries,
+        "verdicts": verdicts,
     }
 
 
@@ -1545,7 +1575,7 @@ class TestRunner:
 
         assert set(results.keys()) == {
             "S-01", "S-02", "S-03",
-            "E-01", "E-02", "E-03", "E-04", "E-05", "E-06",
+            "E-01", "E-02", "E-03", "E-04", "E-05", "E-06", "E-09",
             "G-03", "G-04",
             "H-01",
             "L-03",
@@ -1603,61 +1633,183 @@ class TestRunner:
 
 
 class TestInvariantS02:
-    def test_holds_when_slot_count_within_cap(self, canary_db, reload_canary):
-        _add_agent(canary_db, "a1", max_parallel=3)
-        reload_canary["redis"].zadd(
-            "agent:slots:a1", {"e1": 1.0, "e2": 2.0, "e3": 3.0}
-        )
-        snap = reload_canary["canary"].collect_snapshot()
-        from canary.invariants import s02_no_overbooking as s02
-        assert s02.check(snap) == []
+    """S-02 counts LIVE processes the agent reports, push and pull alike."""
 
-    def test_fires_when_slot_count_exceeds_cap(self, canary_db, reload_canary):
-        _add_agent(canary_db, "a1", max_parallel=2)
-        reload_canary["redis"].zadd(
-            "agent:slots:a1", {"e1": 1.0, "e2": 2.0, "e3": 3.0}
-        )
-        snap = reload_canary["canary"].collect_snapshot()
-        from canary.invariants import s02_no_overbooking as s02
-        violations = s02.check(snap)
-        assert len(violations) == 1
-        v = violations[0]
-        assert v.invariant_id == "S-02"
-        assert v.severity == "critical"
-        assert v.observed_state["slot_count"] == 3
-        assert v.observed_state["max_parallel_tasks"] == 2
-        assert v.observed_state["overbooked_by"] == 1
-
-    def test_drain_sentinels_filtered_before_cap_check(
-        self, canary_db, reload_canary
-    ):
-        """Drain sentinels briefly push ZCARD over the cap; not a violation."""
-        _add_agent(canary_db, "a1", max_parallel=2)
-        reload_canary["redis"].zadd(
-            "agent:slots:a1",
-            {"e1": 1.0, "e2": 2.0, "drain-a1-1234567890.5": 3.0},
-        )
-        snap = reload_canary["canary"].collect_snapshot()
-        from canary.invariants import s02_no_overbooking as s02
-        assert s02.check(snap) == []
-
-    def test_skipped_when_redis_unavailable(self, canary_db, reload_canary):
+    @staticmethod
+    def _snap(types, *, cap=2, pilot=False):
         from canary.snapshot import Snapshot, AgentSnapshot
-        snap = Snapshot(
-            snapshot_time="2026-05-18T12:00:00Z",
-            sources_unavailable=["redis: connection refused"],
+        return Snapshot(
+            snapshot_time="2026-12-15T12:00:00Z",
             agents=[
                 AgentSnapshot(
                     name="a1",
                     is_system=False,
-                    max_parallel=1,
+                    max_parallel=cap,
                     execution_timeout_seconds=900,
-                    slot_ids={"e1", "e2", "e3"},
+                    is_pull_pilot=pilot,
+                    agent_process_types=types,
                 )
             ],
         )
+
+    def test_holds_at_cap(self, reload_canary):
+        from canary.invariants import s02_no_overbooking as s02
+        assert s02.check(self._snap(["task", "task"])) == []
+
+    def test_fires_over_cap(self, reload_canary):
+        from canary.invariants import s02_no_overbooking as s02
+        violations = s02.check(self._snap(["task", "task", "task"]))
+        assert len(violations) == 1
+        v = violations[0]
+        assert v.invariant_id == "S-02"
+        assert v.severity == "critical"
+        assert v.observed_state["live_processes"] == 3
+        assert v.observed_state["max_parallel_tasks"] == 2
+        assert v.observed_state["overbooked_by"] == 1
+
+    def test_push_agent_may_run_one_overflow_chat_beside_full_task_load(self, reload_canary):
+        """#3999: a queued_in_memory /chat runs without a slot, serialized by
+        the agent's chat lock."""
+        from canary.invariants import s02_no_overbooking as s02
+        assert s02.check(self._snap(["task", "task", "chat"])) == []
+
+    def test_push_allowance_is_one_turn(self, reload_canary):
+        from canary.invariants import s02_no_overbooking as s02
+        violations = s02.check(self._snap(["task", "task", "task", "chat"]))
+        assert [v.observed_state["overbooked_by"] for v in violations] == [1]
+
+    def test_pull_pilot_gets_no_chat_allowance(self, reload_canary):
+        """#4105 class: a pushed turn beside a full pull pool is overbooking."""
+        from canary.invariants import s02_no_overbooking as s02
+        violations = s02.check(self._snap(["task", "task", "chat"], pilot=True))
+        assert len(violations) == 1
+
+    def test_skips_agent_whose_registry_was_not_read(self, reload_canary):
+        from canary.invariants import s02_no_overbooking as s02
+        assert s02.check(self._snap(None)) == []
+
+    def test_collector_feeds_process_types(self, canary_db, reload_canary, fake_docker):
+        _add_agent(canary_db, "a1", max_parallel=1)
+        fake_docker.add_container("agent-a1", exec_output="")
+        reload_canary["registries"]["a1"] = {
+            "known": {"e1", "e2"}, "process_types": ["task", "task"],
+        }
+        snap = reload_canary["canary"].collect_snapshot()
+        from canary.invariants import s02_no_overbooking as s02
+        violations = s02.check(snap)
+        assert len(violations) == 1
+        assert violations[0].observed_state["live_processes"] == 2
+
+    def test_unreadable_agent_is_recorded_and_skipped(self, canary_db, reload_canary, fake_docker):
+        _add_agent(canary_db, "a1", max_parallel=1)
+        fake_docker.add_container("agent-a1", exec_output="")
+        reload_canary["registries"]["a1"] = RuntimeError("connect refused")
+        snap = reload_canary["canary"].collect_snapshot()
         from canary.invariants import s02_no_overbooking as s02
         assert s02.check(snap) == []
+        assert any(s.startswith("agent_registry[a1]") for s in snap.sources_unavailable)
+
+
+# ---------------------------------------------------------------------------
+# E-09 — running row its agent has forgotten
+# ---------------------------------------------------------------------------
+
+
+class TestInvariantE09:
+    NOW = 1_800_000_000.0
+
+    @classmethod
+    def _iso(cls, seconds_ago):
+        return (
+            datetime.fromtimestamp(cls.NOW - seconds_ago, _tz.utc).replace(tzinfo=None).isoformat() + "Z"
+        )
+
+    @classmethod
+    def _snap(cls, *, known=frozenset(), verdict="absent", age=900, lease=None):
+        from canary.snapshot import Snapshot, AgentSnapshot
+        return Snapshot(
+            snapshot_time="2026-12-15T12:00:00Z",
+            agents=[
+                AgentSnapshot(
+                    name="a1",
+                    is_system=False,
+                    max_parallel=2,
+                    execution_timeout_seconds=900,
+                    running_exec_ids={"e1"},
+                    running_started_at={"e1": cls._iso(age)},
+                    running_lease_expires_at={"e1": lease},
+                    agent_known_ids=None if known is None else set(known),
+                )
+            ],
+            dispatcher_verdicts={"e1": verdict},
+        )
+
+    def _run_twice(self, snap, gap=600):
+        from canary.invariants import e09_running_not_on_agent as e09
+        assert e09.check(snap, now=self.NOW - gap) == []
+        return e09.check(snap, now=self.NOW)
+
+    def test_fires_after_dwell(self, reload_canary):
+        violations = self._run_twice(self._snap())
+        assert len(violations) == 1
+        v = violations[0]
+        assert v.invariant_id == "E-09"
+        assert v.severity == "critical"
+        assert v.observed_state["execution_id"] == "e1"
+        assert v.observed_state["orphaned_for_seconds"] == 600
+
+    def test_quiet_inside_dwell(self, reload_canary):
+        assert self._run_twice(self._snap(), gap=300) == []
+
+    def test_quiet_when_agent_knows_the_row(self, reload_canary):
+        assert self._run_twice(self._snap(known={"e1"})) == []
+
+    def test_quiet_while_a_dispatcher_owns_it(self, reload_canary):
+        assert self._run_twice(self._snap(verdict="alive")) == []
+        assert self._run_twice(self._snap(verdict="unknown")) == []
+
+    def test_quiet_for_leased_pull_row(self, reload_canary):
+        assert self._run_twice(self._snap(lease="2026-12-15T13:00:00Z")) == []
+
+    def test_quiet_inside_watchdog_dispatch_window(self, reload_canary):
+        from canary.invariants import e09_running_not_on_agent as e09
+        assert e09.check(self._snap(age=30), now=self.NOW) == []
+
+    def test_skips_agent_whose_registry_was_not_read(self, reload_canary):
+        assert self._run_twice(self._snap(known=None)) == []
+
+    def test_gap_in_sightings_restarts_dwell(self, reload_canary):
+        """A marker older than MAX_GAP_SECONDS (canary paused) never fires on
+        its first new sighting."""
+        assert self._run_twice(self._snap(), gap=1200) == []
+
+    def test_recovered_row_clears_marker(self, reload_canary):
+        from canary.invariants import e09_running_not_on_agent as e09
+        e09.check(self._snap(), now=self.NOW - 600)
+        e09.check(self._snap(known={"e1"}), now=self.NOW - 300)
+        assert e09.check(self._snap(), now=self.NOW) == []
+        assert set(reload_canary["redis"].hgetall(e09.MARKER_KEY)) == {"e1"}
+
+    def test_redis_down_skips(self, reload_canary, monkeypatch):
+        from canary.invariants import e09_running_not_on_agent as e09
+
+        def _boom():
+            raise RuntimeError("redis down")
+
+        monkeypatch.setattr(e09, "_redis", _boom)
+        assert e09.check(self._snap(), now=self.NOW) == []
+
+    def test_collector_wires_known_ids_and_verdicts(self, canary_db, reload_canary, fake_docker):
+        _add_agent(canary_db, "a1")
+        fake_docker.add_container("agent-a1", exec_output="")
+        _add_execution(canary_db, "e1", "a1", "running", started_at=self._iso(900))
+        _add_execution(canary_db, "e2", "a1", "running", started_at=self._iso(900))
+        reload_canary["registries"]["a1"] = {"known": {"e2"}, "process_types": ["task"]}
+        reload_canary["verdicts"]["e1"] = "alive"
+        snap = reload_canary["canary"].collect_snapshot()
+        agent = next(a for a in snap.agents if a.name == "a1")
+        assert agent.agent_known_ids == {"e2"}
+        assert snap.dispatcher_verdicts == {"e1": "alive"}
 
 
 # ---------------------------------------------------------------------------

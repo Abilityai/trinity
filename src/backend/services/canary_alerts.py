@@ -108,7 +108,7 @@ class CanaryAlerts:
     # the defect that FIRED ("Stuck running execution"). Derive, don't copy.
     _INVARIANT_NAMES = {
         "S-01": "Slot–row bijection",
-        "S-02": "Slot overbooking",
+        "S-02": "Agent overbooked",
         "S-03": "Slot TTL below floor",
         "E-01": "Stuck running execution",
         "E-02": "Phantom execution reversal",
@@ -116,6 +116,7 @@ class CanaryAlerts:
         "E-04": "Queued row metadata unusable",
         "E-05": "Dispatched execution without session",
         "E-06": "Overdue schedule projection",
+        "E-09": "Running row its agent forgot",
         "G-03": "Terminal row finished before it started",
         "G-04": "Credential pattern in backlog metadata",
         "L-03": "Delete cascades",
@@ -138,10 +139,12 @@ class CanaryAlerts:
             "should reconcile within one cycle."
         ),
         "S-02": (
-            "Agent slot count exceeds its `max_parallel_tasks` cap — "
-            "`acquire_slot` was bypassed. Check recent changes to "
-            "`SlotService.acquire_slot` and any direct ZADD into "
-            "`agent:slots:*`."
+            "The agent reports more live processes than `max_parallel_tasks` "
+            "(push agents may run one overflow `/chat` turn beside a full "
+            "task load, #3999). Something started work without passing "
+            "admission: on a pull pilot look for a trigger outside the pull "
+            "set (#4105 class); on a push agent for a path that skips "
+            "`CapacityManager.acquire`."
         ),
         "S-03": (
             "Slot metadata HASH is missing (`missing`), has no expiry "
@@ -191,6 +194,14 @@ class CanaryAlerts:
             "(#1472; the UI renders this as \"Next: Nd ago\"). Look in "
             "`src/scheduler/` for a silent `_add_job` failure at registration "
             "or a fire path that did not re-arm the next window."
+        ),
+        "E-09": (
+            "A push execution is still `running`, its agent no longer reports "
+            "it (running, pending or recently completed) and no backend "
+            "dispatcher owns it, for two watchdog cycles. The cleanup watchdog "
+            "(`_reconcile_orphaned_executions`) should have failed it: check "
+            "the cleanup loop is running and its `[Watchdog]` log lines for "
+            "this agent."
         ),
         "G-03": (
             "A terminal `schedule_executions` row has `started_at` after "
@@ -548,10 +559,10 @@ class CanaryAlerts:
                 obs = v.observed_state or {}
                 agent = _mrkdwn_safe(obs.get("agent_name"))
                 cap = obs.get("max_parallel_tasks", "?")
-                count = obs.get("slot_count", "?")
+                count = obs.get("live_processes", "?")
                 over = obs.get("overbooked_by", "?")
                 lines.append(
-                    f"  • *{agent}*: slots={count}/{cap} (+{over} over)"
+                    f"  • *{agent}*: live={count}/{cap} (+{over} over)"
                 )
             if len(violations) > 5:
                 lines.append(f"  • _… +{len(violations) - 5} more_")
@@ -756,6 +767,18 @@ class CanaryAlerts:
                     f"  • *{agent}* schedule `{sid}`: next_run_at={nxt} "
                     f"({overdue} overdue)"
                 )
+            if len(violations) > 5:
+                lines.append(f"  • _… +{len(violations) - 5} more_")
+            return "\n".join(lines) if lines else None
+
+        if invariant_id == "E-09":
+            lines: List[str] = []
+            for v in violations[:5]:
+                obs = v.observed_state or {}
+                agent = _mrkdwn_safe(obs.get("agent_name"))
+                eid = _mrkdwn_safe(obs.get("execution_id"))
+                orphaned = _format_duration(obs.get("orphaned_for_seconds"))
+                lines.append(f"  • *{agent}* `{eid}`: orphaned for {orphaned}")
             if len(violations) > 5:
                 lines.append(f"  • _… +{len(violations) - 5} more_")
             return "\n".join(lines) if lines else None
@@ -1058,6 +1081,13 @@ class CanaryAlerts:
             return (
                 f"{len(violations)} enabled schedule(s) with an overdue "
                 f"`next_run_at` (worst: {worst_str}) across {len(agents)} "
+                f"agent(s): {', '.join(agents)[:160]}."
+            )
+        if invariant_id == "E-09":
+            agents = sorted({_mrkdwn_safe(v.observed_state.get("agent_name")) for v in violations})
+            return (
+                f"{len(violations)} running execution(s) their agent no longer "
+                f"reports, left unreconciled by the watchdog, on {len(agents)} "
                 f"agent(s): {', '.join(agents)[:160]}."
             )
         if invariant_id == "G-03":

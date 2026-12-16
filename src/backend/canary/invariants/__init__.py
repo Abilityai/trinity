@@ -14,7 +14,7 @@ Phase 1 (#653) shipped:
 Phase 2 (#882) adds four single-source SQL/Redis checks — same shape as
 Phase 1, no new source types:
 
-- S-02: no overbooking (ZCARD ≤ max_parallel_tasks)
+- S-02: no overbooking (rewritten below to count live agent processes)
 - E-01: terminal-state closure (no row past timeout + buffer in `running`)
 - E-05: dispatched rows have session (no >60s running row with NULL session)
 - B-01: queue-status coherence (`db.get_queued_count` vs id-list count)
@@ -56,6 +56,13 @@ a new `agent_sync_state` collector that gates them via `collectors_ran`:
 - RD-05: git maintenance keeps up (loose objects / packs under 3x the agent's
   own maintenance trigger)
 
+E-09 and the S-02 rewrite add the agent-registry collector (one
+`/api/executions/running` read per running agent, the watchdog's own source):
+
+- E-09: a push row `running` that its agent no longer reports and no live
+  dispatcher owns stays that way past two watchdog cycles (#129 class)
+- S-02: live processes on the agent ≤ `max_parallel_tasks` (push and pull)
+
 Subsequent phases register additional invariants here without changes to
 the snapshot collector or the run-cycle endpoint.
 """
@@ -72,6 +79,7 @@ from .e03_completed_rows_populated import check as e03_check
 from .e04_queued_rows_have_metadata import check as e04_check
 from .e05_dispatched_rows_have_session import check as e05_check
 from .e06_no_overdue_next_run import check as e06_check
+from .e09_running_not_on_agent import check as e09_check
 from .g03_clock_sanity import check as g03_check
 from .g04_no_creds_in_backlog_metadata import check as g04_check
 from .h01_collector_blindness import check as h01_check
@@ -96,6 +104,7 @@ INVARIANTS: Dict[str, Callable[[Snapshot], List[ViolationReport]]] = {
     "E-04": e04_check,
     "E-05": e05_check,
     "E-06": e06_check,
+    "E-09": e09_check,
     "G-03": g03_check,
     "G-04": g04_check,
     "H-01": h01_check,
