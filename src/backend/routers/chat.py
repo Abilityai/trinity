@@ -1198,8 +1198,15 @@ async def terminate_agent_execution(
     # agent it spawned, never through a "may call" edge (ent#629's owner tier).
     # `get_authorized_agent` admits the use tier; ending another agent's work is
     # not a use. Uniform 404, the answer for an unknown id. A person is unchanged.
+    # #5129: the header tells cancel_execution this 404 is a refusal; its read-back
+    # admits the use tier and would otherwise report the run as "nothing to end".
+    # It is set before any row is read, so it says nothing about the id.
     if not dependencies.agent_may_reach(current_user, name, manage=True):
-        raise HTTPException(status_code=404, detail="Execution not found in agent")
+        raise HTTPException(
+            status_code=404,
+            detail="Execution not found in agent",
+            headers={"X-Refusal-Reason": "not_yours"},
+        )
 
     # ent#875: below the owner tier a caller may end only a turn they started.
     # Both ids must be rows of THIS agent that are the caller's (the agent
