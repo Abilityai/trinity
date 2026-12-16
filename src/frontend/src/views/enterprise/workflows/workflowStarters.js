@@ -1,12 +1,13 @@
 /**
- * Who can start a run (trinity-enterprise#1655): people who can open the
- * workflow always, and the agents a person names on the saved version
+ * Who can start a run (trinity-enterprise#1655): the workflow's owner, its
+ * stop owner and admins always, and the agents a person names on the saved version
  * (`starters`, agent names). Pure functions, so the form, Setup, the run
  * lists and the tests read one translation. An agent is drawn by its label.
  */
 
 export const STARTERS_TITLE = 'Who can start a run'
-export const PEOPLE_LINE = 'People who can open this workflow'
+// ent#1549 review 8: the module's rule (service._may_start), not everyone who can open the workflow.
+export const PEOPLE_LINE = "The workflow's owner, its stop owner and admins"
 export const AGENTS_LINE = 'These agents too'
 export const STARTER_CODES = ['starters_invalid', 'starter_agent_unreachable', 'starter_is_system_agent']
 

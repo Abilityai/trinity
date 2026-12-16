@@ -35,10 +35,12 @@
 import { z } from "zod";
 import { TrinityClient, ApiError } from "../client.js";
 import type { McpAuthContext } from "../types.js";
-import { agentKeyToolAccess, HUMAN_ONLY_KEYS_NOT_SHOWN, humanOnlyToolAccess, projectToolAccess } from "../access.js";
+import { accessDenied, agentKeyToolAccess, HUMAN_ONLY_KEYS_NOT_SHOWN, humanOnlyToolAccess, projectToolAccess } from "../access.js";
+import { toolFailed, type ToolCallContext } from "../audit.js";
 
 const BASE = "/api/enterprise/workflows";
-type Ctx = { session?: McpAuthContext } | undefined;
+// ToolCallContext: the per-call context withAudit reads the outcome stamp from (#2807, #4026).
+type Ctx = (ToolCallContext & { session?: McpAuthContext }) | undefined;
 
 /** A refusal decided in the tool: no request was sent. */
 class ToolRefusal extends Error {
@@ -107,9 +109,12 @@ const station = z.object({
   irreversible: z.boolean().optional().describe(
     "Playbook station only: its work cannot be undone; it must name an approval station in its own `after`."),
   after: z.array(z.string().min(1).max(64)).max(32).optional().describe("Station keys this one waits for."),
-  when: z.record(z.string(), z.unknown()).optional().describe("One field = value condition; false skips the station."),
-  check: z.string().min(1).max(200).optional().describe("A check playbook whose recorded verdict must say pass."),
-  fields: z.record(z.string(), z.unknown()).optional().describe("The typed output fields the platform validates."),
+  // ent#1549 review 5: a saved station reads back `when: null` and `check: null`; both travel back as read.
+  when: z.record(z.string(), z.unknown()).nullable().optional().describe(
+    "Run this station only when one field equals one value: `{field, equals}`, where `field` is a field an earlier " +
+    "station it runs after declares in its `outputs`, and `equals` is a text, number, true/false or null of that " +
+    "field's type. Otherwise the station is skipped. Null or left out: it always runs."),
+  check: z.string().min(1).max(200).nullable().optional().describe("A check playbook whose recorded verdict must say pass."),
   // trinity-enterprise#1655: the station's typed fields by their declared names, and the author's part of a step.
   inputs: z.record(z.string(), fieldType).optional().describe(
     "Playbook station only: the fields this station takes from the run, field name -> type (" + FIELD_TYPES.join(", ") + ")."),
@@ -128,7 +133,20 @@ const definition = {
   slug: z.string().min(1).max(64),
   name: z.string().min(1).max(200),
   stations: z.array(station).min(1).max(50),
-  stop_owner: z.string().max(320).optional().describe("A person's email who may also start, pause and cancel."),
+  // ent#1549 review 5: what get_workflow_form reads back (null when none, or a role on one agent) saves back as read.
+  stop_owner: z.union([
+    z.string().max(320),
+    z.object({ role: z.string().min(1).max(200), agent: z.string().min(1).max(200) }).strict(),
+    z.null(),
+  ]).optional().describe(
+    "Who may also start, pause and cancel: one person's email, or `{role: \"role:<id>\", agent}` (a role on that " +
+    "one agent), or null for none."),
+  // ent#1549 review 5: the schedule and the starters are part of the definition; a save without them drops them.
+  schedule: z.object({ cron: z.string().min(1).max(200), enabled: z.boolean().optional() }).strict().optional().describe(
+    "When runs start by themselves: `{cron, enabled}`, a five-field cron read in UTC. Left out of a save, the saved " +
+    "schedule is dropped and the workflow starts only by hand."),
+  starters: z.array(z.string().min(1).max(200)).max(50).nullable().optional().describe(
+    "The agents that may start a run, by name. Left out of a save (or null), no agent may start it."),
   limits: z.record(z.string(), z.unknown()).optional().describe(
     "Optional, at the first declaration: `open_runs`, `waiting_approvals`, `starts: {count, per: hour|day}`. " +
     "A later save never changes the limits (refused `limits_change_by_save` when they differ); use set_workflow_limits."),
@@ -161,12 +179,22 @@ function parseError(e: unknown): { status?: number; code?: string; message: stri
 }
 
 const ok = (data: unknown): string => JSON.stringify(data, null, 2);
-const fail = (e: unknown): string => {
+/**
+ * The caller's envelope, and the audit outcome stamped on this call (ent#1549
+ * review 10): a refusal decided in the tool and a backend 401/403 are denials
+ * (`accessDenied`); any other failure is a failure (`toolFailed`). Before, every
+ * returned refusal here was audited `success: true`.
+ */
+const fail = (e: unknown, ctx: Ctx): string => {
   const { status, code, message, detailIsString } = parseError(e);
   let error = message;
   if (!code && status === 404) error = "Declared workflows are not available on this platform, or nothing with this id is yours to see.";
   else if (status === 403 && detailIsString && /is not licensed/.test(message)) error = "Declared workflows are not licensed for this instance.";
-  return JSON.stringify({ success: false, error, ...(code ? { code } : {}) }, null, 2);
+  const envelope = { success: false, error, ...(code ? { code } : {}) };
+  if (e instanceof ToolRefusal) return accessDenied(ctx, envelope, e.code);
+  const reason = status === undefined ? undefined : `HTTP ${status}${code ? `: ${code}` : ""}`;
+  if (status === 401 || status === 403) return accessDenied(ctx, envelope, reason);
+  return toolFailed(ctx, envelope, reason);
 };
 
 const enc = encodeURIComponent;
@@ -212,11 +240,11 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
   const send = (c: TrinityClient, method: string, path: string, body?: unknown, headers?: Record<string, string>) =>
     c.request<unknown>(method, path, body, false, undefined, headers);
 
-  const run = async (fn: () => Promise<unknown>) => {
+  const run = async (ctx: Ctx, fn: () => Promise<unknown>) => {
     try {
       return ok(await fn());
     } catch (e) {
-      return fail(e);
+      return fail(e, ctx);
     }
   };
 
@@ -228,7 +256,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
       `${refuses}. Every refusal is recorded with the person in the run record.` + NEVER_RESENT + PERSON_WHO_MAY_CALL,
     parameters: z.object({ workflow_id: workflowId, version_id: versionId, station_key: stationKey }),
     execute: async (p: { workflow_id: string; version_id: string; station_key: string }, ctx?: Ctx) =>
-      run(async () => send(person(ctx, `${verb[0].toUpperCase()}${verb.slice(1)} a station`), "POST",
+      run(ctx, async () => send(person(ctx, `${verb[0].toUpperCase()}${verb.slice(1)} a station`), "POST",
         `${BASE}/${enc(p.workflow_id)}/versions/${enc(p.version_id)}/stations/${enc(p.station_key)}/${verb}`)),
   });
 
@@ -240,10 +268,15 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
       description:
         "List the declared workflows you may see: platform-run workflows a person declared, each a list of stations " +
         "(an agent and one playbook call). Not the agent-owned pipelines an agent publishes in its own files " +
-        "(list_agent_pipelines). Refuses system, ops, connector and delegate keys in the tool; a build without the " +
+        "(list_agent_pipelines). Archived workflows are left out; pass `archived: true` to list only those. " +
+        "Refuses system, ops, connector and delegate keys in the tool; a build without the " +
         "module answers not available." + NEVER_RESENT + READ_WHO_MAY_CALL + NOT_THE_HARNESS,
-      parameters: z.object({}),
-      execute: async (_p: Record<string, never>, ctx?: Ctx) => run(async () => get(reader(ctx), BASE)),
+      // ent#1549 review 9: the module lists archived workflows only with `archived=true`.
+      parameters: z.object({
+        archived: z.boolean().optional().describe("true: list only archived workflows. Left out: the ones not archived."),
+      }),
+      execute: async (p: { archived?: boolean }, ctx?: Ctx) =>
+        run(ctx, async () => get(reader(ctx), p.archived ? `${BASE}?archived=true` : BASE)),
     },
     get_declared_workflow: {
       name: "get_declared_workflow",
@@ -254,7 +287,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         READ_WHO_MAY_CALL + NOT_THE_HARNESS,
       parameters: z.object({ workflow_id: workflowId }),
       execute: async (p: { workflow_id: string }, ctx?: Ctx) =>
-        run(async () => get(reader(ctx), `${BASE}/${enc(p.workflow_id)}`)),
+        run(ctx, async () => get(reader(ctx), `${BASE}/${enc(p.workflow_id)}`)),
     },
     list_workflow_runs: {
       name: "list_workflow_runs",
@@ -266,7 +299,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         NOT_THE_HARNESS,
       parameters: z.object({ workflow_id: workflowId, limit: z.number().int().min(1).max(200).optional() }),
       execute: async (p: { workflow_id: string; limit?: number }, ctx?: Ctx) =>
-        run(async () => get(reader(ctx), `${BASE}/${enc(p.workflow_id)}/runs${p.limit ? `?limit=${p.limit}` : ""}`)),
+        run(ctx, async () => get(reader(ctx), `${BASE}/${enc(p.workflow_id)}/runs${p.limit ? `?limit=${p.limit}` : ""}`)),
     },
     get_workflow_run: {
       name: "get_workflow_run",
@@ -280,7 +313,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         NEVER_RESENT + READ_WHO_MAY_CALL + NOT_THE_HARNESS,
       parameters: z.object({ run_id: runId }),
       execute: async (p: { run_id: string }, ctx?: Ctx) =>
-        run(async () => get(reader(ctx), `${BASE}/runs/${enc(p.run_id)}`)),
+        run(ctx, async () => get(reader(ctx), `${BASE}/runs/${enc(p.run_id)}`)),
     },
 
     get_workflow_measures: {
@@ -302,7 +335,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
           "Only runs of this version: its number (\"3\") or id. Omit for every version."),
       }),
       execute: async (p: { slug: string; days?: number; version?: string }, ctx?: Ctx) =>
-        run(async () => {
+        run(ctx, async () => {
           const q = new URLSearchParams();
           if (p.days !== undefined) q.set("days", String(p.days));
           if (p.version !== undefined) q.set("version", p.version);
@@ -323,7 +356,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         "to see." + NEVER_RESENT + READ_WHO_MAY_CALL + NOT_THE_HARNESS,
       parameters: z.object({ workflow_id: workflowId.optional() }),
       execute: async (p: { workflow_id?: string }, ctx?: Ctx) =>
-        run(async () => get(reader(ctx), p.workflow_id ? `${BASE}/${enc(p.workflow_id)}/waiting` : `${BASE}/waiting`)),
+        run(ctx, async () => get(reader(ctx), p.workflow_id ? `${BASE}/${enc(p.workflow_id)}/waiting` : `${BASE}/waiting`)),
     },
 
     // ------------------------------------------------------- a person's acts
@@ -337,21 +370,23 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         "a cycle or unknown station in `after`, a duplicate station, a `when` that is not one field equality, too many " +
         "stations, and a pending station whose owner nobody can be asked (`station_approver_unreachable`)." +
         NEVER_RESENT + PERSON_WHO_MAY_CALL,
-      parameters: z.object(definition),
+      parameters: z.object(definition).passthrough(),
       execute: async (p: Record<string, unknown>, ctx?: Ctx) =>
-        run(async () => send(person(ctx, "Declaring a workflow"), "POST", BASE, p)),
+        run(ctx, async () => send(person(ctx, "Declaring a workflow"), "POST", BASE, p)),
     },
     save_workflow_version: {
       name: "save_workflow_version",
       canAccess: humanOnlyToolAccess("person"),
       description:
         "Save a new version of a declared workflow. Once every station is approved, new starts use it at once; open " +
-        "runs finish on the version they started on. Refuses everything declare_workflow refuses, and a caller who " +
+        "runs finish on the version they started on. A save replaces the whole definition: send every key " +
+        "get_workflow_form read (its `schedule` and `starters` too), or the saved schedule stops and the named " +
+        "starters lose their right to start. Refuses everything declare_workflow refuses, and a caller who " +
         "may not change this workflow (one not-found answer)." + NEVER_RESENT + PERSON_WHO_MAY_CALL,
-      parameters: z.object({ workflow_id: workflowId, ...definition }),
+      parameters: z.object({ workflow_id: workflowId, ...definition }).passthrough(),
       execute: async (p: { workflow_id: string } & Record<string, unknown>, ctx?: Ctx) => {
         const { workflow_id, ...body } = p;
-        return run(async () => send(person(ctx, "Saving a workflow version"), "PUT", `${BASE}/${enc(workflow_id)}`, body));
+        return run(ctx, async () => send(person(ctx, "Saving a workflow version"), "PUT", `${BASE}/${enc(workflow_id)}`, body));
       },
     },
     // trinity-enterprise#1655: the reads behind the create-and-change form, a person's own (writes nothing).
@@ -366,19 +401,20 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         "(`person_required`)." + NEVER_RESENT + PERSON_WHO_MAY_CALL,
       parameters: z.object({}),
       execute: async (_p: Record<string, never>, ctx?: Ctx) =>
-        run(async () => send(person(ctx, "Reading the workflow catalog"), "GET", `${BASE}/catalog`)),
+        run(ctx, async () => send(person(ctx, "Reading the workflow catalog"), "GET", `${BASE}/catalog`)),
     },
     get_workflow_form: {
       name: "get_workflow_form",
       canAccess: humanOnlyToolAccess("person"),
       description:
         "Read a declared workflow as the form changes it: the latest saved version's definition (send it back to " +
-        "save_workflow_version changing only what you mean to), the standing limits with their defaults and ceilings, " +
+        "save_workflow_version whole, its `schedule` and `starters` included, changing only what you mean to; a key " +
+        "left out is dropped from the new version), the standing limits with their defaults and ceilings, " +
         "and whether it can be changed here (`editable`, with the sentence why not). Writes nothing. Refuses by name: " +
         "a key that is not a person's, and a workflow you may not see (one not-found answer)." + NEVER_RESENT + PERSON_WHO_MAY_CALL,
       parameters: z.object({ workflow_id: workflowId }),
       execute: async (p: { workflow_id: string }, ctx?: Ctx) =>
-        run(async () => send(person(ctx, "Reading a workflow's form"), "GET", `${BASE}/${enc(p.workflow_id)}/form`)),
+        run(ctx, async () => send(person(ctx, "Reading a workflow's form"), "GET", `${BASE}/${enc(p.workflow_id)}/form`)),
     },
     check_workflow: {
       name: "check_workflow",
@@ -388,11 +424,11 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         "to, and who must agree for each agent. Give `workflow_id` to check it as a new version of that workflow. " +
         "Writes nothing and raises no ask. Refuses by name: a key that is not a person's; a declaration's own refusals " +
         "come back in the answer, not as a refusal." + NEVER_RESENT + PERSON_WHO_MAY_CALL,
-      parameters: z.object({ workflow_id: workflowId.optional(), ...definition }),
+      parameters: z.object({ workflow_id: workflowId.optional(), ...definition }).passthrough(),
       execute: async (p: { workflow_id?: string } & Record<string, unknown>, ctx?: Ctx) => {
         const { workflow_id, ...body } = p;
         const q = workflow_id ? `?workflow_id=${enc(workflow_id)}` : "";
-        return run(async () => send(person(ctx, "Checking a workflow"), "POST", `${BASE}/check${q}`, body));
+        return run(ctx, async () => send(person(ctx, "Checking a workflow"), "POST", `${BASE}/check${q}`, body));
       },
     },
     approve_workflow_station: stationAct("approve",
@@ -422,7 +458,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         idempotency_key: z.string().min(1).max(200).optional(),
       }),
       execute: async (p: { workflow_id: string; fields?: Record<string, unknown>; idempotency_key?: string }, ctx?: Ctx) =>
-        run(async () => {
+        run(ctx, async () => {
           const c = reader(ctx);
           const headers: Record<string, string> = {};
           if (p.idempotency_key) headers["Idempotency-Key"] = p.idempotency_key;
@@ -447,7 +483,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
           .describe("What happens to a step already running: finish (default) or end_now."),
       }),
       execute: async (p: { workflow_id: string; live_steps?: "finish" | "end_now" }, ctx?: Ctx) =>
-        run(async () => send(person(ctx, "Pausing a workflow"), "POST", `${BASE}/${enc(p.workflow_id)}/pause`,
+        run(ctx, async () => send(person(ctx, "Pausing a workflow"), "POST", `${BASE}/${enc(p.workflow_id)}/pause`,
           p.live_steps ? { live_steps: p.live_steps } : undefined)),
     },
     resume_workflow: {
@@ -459,7 +495,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         NEVER_RESENT + PERSON_WHO_MAY_CALL,
       parameters: z.object({ workflow_id: workflowId }),
       execute: async (p: { workflow_id: string }, ctx?: Ctx) =>
-        run(async () => send(person(ctx, "Resuming a workflow"), "POST", `${BASE}/${enc(p.workflow_id)}/resume`)),
+        run(ctx, async () => send(person(ctx, "Resuming a workflow"), "POST", `${BASE}/${enc(p.workflow_id)}/resume`)),
     },
     // trinity-enterprise#1655: archive and restore, never delete
     archive_workflow: {
@@ -473,7 +509,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         NEVER_RESENT + PERSON_WHO_MAY_CALL,
       parameters: z.object({ workflow_id: workflowId }),
       execute: async (p: { workflow_id: string }, ctx?: Ctx) =>
-        run(async () => send(person(ctx, "Archiving a workflow"), "POST", `${BASE}/${enc(p.workflow_id)}/archive`)),
+        run(ctx, async () => send(person(ctx, "Archiving a workflow"), "POST", `${BASE}/${enc(p.workflow_id)}/archive`)),
     },
     restore_workflow: {
       name: "restore_workflow",
@@ -485,14 +521,15 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         NEVER_RESENT + PERSON_WHO_MAY_CALL,
       parameters: z.object({ workflow_id: workflowId }),
       execute: async (p: { workflow_id: string }, ctx?: Ctx) =>
-        run(async () => send(person(ctx, "Restoring a workflow"), "POST", `${BASE}/${enc(p.workflow_id)}/restore`)),
+        run(ctx, async () => send(person(ctx, "Restoring a workflow"), "POST", `${BASE}/${enc(p.workflow_id)}/restore`)),
     },
     cancel_workflow_run: {
       name: "cancel_workflow_run",
       canAccess: humanOnlyToolAccess("person"),
       description:
-        "Cancel a run: nothing new is admitted and its queued or running executions are ended. Refuses a run that " +
-        "is not running and a caller who is not the workflow's owner, stop owner or an admin. Cancelling from a " +
+        "Cancel a run that is running, stopped or queued (waiting to start): it ends `cancelled`, nothing new is " +
+        "admitted and its queued or running executions are ended. Refuses a run that has already ended " +
+        "(`run_already_ended`) and a caller who is not the workflow's owner, stop owner or an admin. Cancelling from a " +
         "stop, pass its `stop_no` (from the run or the stop item): once that stop is decided the cancel is refused " +
         "`stop_already_decided` and the run is left as the decision made it." +
         NEVER_RESENT + PERSON_WHO_MAY_CALL,
@@ -502,7 +539,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
           .describe("The stop you are cancelling from; the cancel is refused if the run has already left it."),
       }),
       execute: async (p: { run_id: string; stop_no?: number }, ctx?: Ctx) =>
-        run(async () => send(person(ctx, "Cancelling a workflow run"), "POST", `${BASE}/runs/${enc(p.run_id)}/cancel`,
+        run(ctx, async () => send(person(ctx, "Cancelling a workflow run"), "POST", `${BASE}/runs/${enc(p.run_id)}/cancel`,
           p.stop_no === undefined ? undefined : { stop_no: p.stop_no })),
     },
     retry_workflow_step: {
@@ -523,7 +560,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         idempotency_key: z.string().min(1).max(200).optional(),
       }),
       execute: async (p: { run_id: string; acknowledge_may_have_acted?: boolean; idempotency_key?: string }, ctx?: Ctx) =>
-        run(async () => send(person(ctx, "Retrying a workflow step"), "POST", `${BASE}/runs/${enc(p.run_id)}/retry`,
+        run(ctx, async () => send(person(ctx, "Retrying a workflow step"), "POST", `${BASE}/runs/${enc(p.run_id)}/retry`,
           p.acknowledge_may_have_acted === undefined ? {} : { acknowledge_may_have_acted: p.acknowledge_may_have_acted },
           p.idempotency_key ? { "Idempotency-Key": p.idempotency_key } : undefined)),
     },
@@ -543,7 +580,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         "answer)." + NEVER_RESENT + PERSON_WHO_MAY_CALL,
       parameters: z.object({ run_id: runId, station_key: stationKey, idempotency_key: z.string().min(1).max(200).optional() }),
       execute: async (p: { run_id: string; station_key: string; idempotency_key?: string }, ctx?: Ctx) =>
-        run(async () => send(person(ctx, "Approving a workflow step"), "POST",
+        run(ctx, async () => send(person(ctx, "Approving a workflow step"), "POST",
           `${BASE}/runs/${enc(p.run_id)}/steps/${enc(p.station_key)}/approve`, undefined,
           p.idempotency_key ? { "Idempotency-Key": p.idempotency_key } : undefined)),
     },
@@ -562,7 +599,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         idempotency_key: z.string().min(1).max(200).optional(),
       }),
       execute: async (p: { run_id: string; station_key: string; reason?: string; idempotency_key?: string }, ctx?: Ctx) =>
-        run(async () => send(person(ctx, "Rejecting a workflow step"), "POST",
+        run(ctx, async () => send(person(ctx, "Rejecting a workflow step"), "POST",
           `${BASE}/runs/${enc(p.run_id)}/steps/${enc(p.station_key)}/reject`,
           p.reason === undefined ? undefined : { reason: p.reason },
           p.idempotency_key ? { "Idempotency-Key": p.idempotency_key } : undefined)),
@@ -585,7 +622,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
       }),
       execute: async (p: { workflow_id: string } & Record<string, unknown>, ctx?: Ctx) => {
         const { workflow_id, ...body } = p;
-        return run(async () => send(person(ctx, "Setting a workflow's limits"), "PUT",
+        return run(ctx, async () => send(person(ctx, "Setting a workflow's limits"), "PUT",
           `${BASE}/${enc(workflow_id)}/limits`, body));
       },
     },
@@ -601,7 +638,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         "and output that is not an object." + NEVER_RESENT + RECORD_WHO_MAY_CALL + NOT_THE_HARNESS,
       parameters: z.object({ run_id: runId, station_key: stationKey, output: z.record(z.string(), z.unknown()) }),
       execute: async (p: { run_id: string; station_key: string; output: Record<string, unknown> }, ctx?: Ctx) =>
-        run(async () => {
+        run(ctx, async () => {
           const { c, turn } = stepAgent(ctx);
           return send(c, "POST", `${BASE}/runs/${enc(p.run_id)}/steps/${enc(p.station_key)}/output`,
             { output: p.output }, turn ? { "X-Trinity-Execution-Id": turn } : undefined);

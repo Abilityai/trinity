@@ -1,7 +1,7 @@
 <script setup>
 /**
  * "Who can start a run" in the workflow form (trinity-enterprise#1655):
- * people who can open the workflow always can; "These agents too" picks
+ * the workflow's owner, its stop owner and admins always can; "These agents too" picks
  * agents from the catalog by their labels. The page owns the picked list
  * (agent names) and passes it in; it is edited in place, like the schedule
  * state. The server's refusal for a named agent shows here as its sentence.

@@ -11,6 +11,7 @@ import { z } from "zod";
 
 import { createDeclaredWorkflowTools } from "./declared_workflows.js";
 import { TrinityClient } from "../client.js";
+import { configureAudit, withAudit } from "../audit.js";
 
 type Sent = { method: string; path: string; headers: Record<string, string>; body?: unknown };
 let sent: Sent[] = [];
@@ -488,5 +489,166 @@ describe("start_workflow_run access note (trinity-enterprise#1655)", () => {
     assert.match(how, /agent_not_a_starter/);
     assert.doesNotMatch(how, /404/);
     assert.match(how, /owner's own and running now/);
+  });
+});
+
+// ent#1549 review item 5: get_workflow_form tells the model to send the
+// definition back; the definition below is the real stored shape (the module's
+// own `canonical()` at the pinned commit, run on a declaration with a schedule
+// and a starter). Sent back verbatim, every key must reach the backend: a
+// dropped `schedule` stops the nightly run, a dropped `starters` takes the
+// agent's right to start away, and the save still succeeds.
+describe("trinity-enterprise#1549 a definition read from get_workflow_form saves back whole", () => {
+  const READ_BACK = {
+    slug: "nightly", name: "Nightly", stop_owner: null,
+    stations: [
+      { key: "a", agent: "alpha", playbook: "fetch", after: [], when: null, inputs: {}, outputs: { url: "string" }, check: null },
+      { key: "b", agent: "alpha", playbook: "summarise", after: ["a"], when: null, inputs: {}, outputs: {}, check: null },
+    ],
+    schedule: { cron: "0 9 * * 1-5", enabled: true },
+    starters: ["beta"],
+  };
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const t = tools()[name];
+    const parsed = (t.parameters as z.ZodType).safeParse(args);
+    assert.equal(parsed.success, true, JSON.stringify(parsed.error?.issues ?? null));
+    return t.execute(parsed.data, as("user"));
+  };
+
+  it("get_workflow_form's definition, sent to save_workflow_version, keeps the schedule and the starters", async () => {
+    await call("get_workflow_form", { workflow_id: "p1" });
+    await call("save_workflow_version", { workflow_id: "p1", ...READ_BACK });
+    assert.deepEqual(sent.map((s) => `${s.method} ${s.path}`), [`GET ${B}/p1/form`, `PUT ${B}/p1`]);
+    assert.deepEqual(sent[1].body, READ_BACK);
+  });
+
+  it("check_workflow checks the same definition with its schedule and starters", async () => {
+    await call("check_workflow", { workflow_id: "p1", ...READ_BACK });
+    assert.equal(sent[0].path, `${B}/check?workflow_id=p1`);
+    assert.deepEqual(sent[0].body, READ_BACK);
+  });
+
+  it("declare_workflow sends a schedule and starters too", async () => {
+    await call("declare_workflow", READ_BACK);
+    assert.deepEqual(sent[0].body, READ_BACK);
+  });
+
+  it("a key the tool does not know is sent, not dropped: the backend refuses it by name", async () => {
+    answer = { status: 422, body: { detail: { code: "unknown_key", message: "Unknown keys: later." } } };
+    const out = JSON.parse(await call("save_workflow_version", { workflow_id: "p1", ...READ_BACK, later: 1 }));
+    assert.deepEqual(sent[0].body, { ...READ_BACK, later: 1 });
+    assert.equal(out.code, "unknown_key");
+  });
+
+  it("a stop owner named by role travels back as read", async () => {
+    const byRole = { ...READ_BACK, stop_owner: { role: "role:7", agent: "alpha" } };
+    await call("save_workflow_version", { workflow_id: "p1", ...byRole });
+    assert.deepEqual(sent[0].body, byRole);
+  });
+
+  it("get_workflow_form and save_workflow_version say the schedule and starters go back with the definition", () => {
+    for (const tool of ["get_workflow_form", "save_workflow_version"]) {
+      const d = tools()[tool].description as string;
+      assert.match(d, /schedule/);
+      assert.match(d, /starters/);
+    }
+  });
+});
+
+// ent#1549 review item 9: each description says what the module does.
+describe("trinity-enterprise#1549 the workflow tools' descriptions match the module", () => {
+  const stationShape = (tool: string) =>
+    ((tools()[tool].parameters as z.ZodObject<any>).shape.stations as z.ZodArray<any>).element as z.ZodObject<any>;
+
+  it("cancel_workflow_run says a queued or stopped run is cancelled too, and names what it refuses", () => {
+    const d = tools().cancel_workflow_run.description as string;
+    assert.doesNotMatch(d, /Refuses a run that is not running/);
+    assert.match(d, /running, stopped or queued/);
+    assert.match(d, /run_already_ended/);
+  });
+
+  for (const tool of ["declare_workflow", "save_workflow_version", "check_workflow"]) {
+    it(`${tool}: a station offers no \`fields\` key (the module refuses it; \`outputs\` is the key)`, () => {
+      assert.equal("fields" in stationShape(tool).shape, false);
+    });
+    it(`${tool}: a station's \`when\` states its shape`, () => {
+      const d = stationShape(tool).shape.when.description as string;
+      assert.match(d, /\{field, equals\}/);
+      assert.match(d, /outputs/);
+    });
+  }
+
+  it("list_declared_workflows lists archived workflows when asked, and only then", async () => {
+    await tools().list_declared_workflows.execute({ archived: true }, as("user"));
+    await tools().list_declared_workflows.execute({}, as("user"));
+    await tools().list_declared_workflows.execute({ archived: false }, as("user"));
+    assert.deepEqual(sent.map((s) => s.path), [`${B}?archived=true`, B, B]);
+    assert.match(tools().list_declared_workflows.description as string, /archived/);
+  });
+});
+
+// ent#1549 review item 10: server.ts wraps every tool in withAudit, which
+// labels a call by throw/no-throw. These tools return their refusals, so
+// without the stamp a refused or failed call was audited `success: true`.
+describe("trinity-enterprise#1549 a refused or failed workflow call is audited as one", () => {
+  let rows: Array<Record<string, unknown>> = [];
+  beforeEach(() => {
+    rows = [];
+    configureAudit({ apiUrl: "http://audit.test", secret: "test-secret" });
+    const backend = globalThis.fetch;
+    globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
+      if (String(url).endsWith("/api/internal/audit")) {
+        rows.push(JSON.parse(String(init?.body)).details);
+        return new Response("{}", { status: 200 });
+      }
+      return backend(url, init);
+    }) as typeof fetch;
+  });
+  afterEach(() => {
+    configureAudit({ apiUrl: "", secret: "" });
+  });
+  const audited = (name: string): ((p: unknown, ctx: unknown) => Promise<string>) =>
+    withAudit(name, tools()[name].execute) as any;
+
+  it("a refusal decided in the tool (an agent key on a person's act) is a denial, and no request is sent", async () => {
+    const out = JSON.parse(await audited("save_workflow_version")({ workflow_id: "p1", ...DEF }, as("agent")));
+    assert.equal(out.code, "persons_act");
+    assert.equal(sent.length, 0);
+    assert.deepEqual([rows.length, rows[0].success, rows[0].denied, rows[0].error], [1, false, true, "persons_act"]);
+  });
+
+  it("a scope the tools do not take is a denial", async () => {
+    await audited("list_declared_workflows")({}, as("ops"));
+    assert.deepEqual([rows[0].success, rows[0].denied, rows[0].error], [false, true, "key_not_supported"]);
+  });
+
+  it("a backend 403 is a denial, by its code", async () => {
+    answer = { status: 403, body: { detail: { code: "agent_not_a_starter", message: "Not named." } } };
+    const out = JSON.parse(await audited("start_workflow_run")({ workflow_id: "p1" }, as("agent")));
+    assert.equal(out.code, "agent_not_a_starter");
+    assert.deepEqual([rows[0].success, rows[0].denied, rows[0].error], [false, true, "HTTP 403: agent_not_a_starter"]);
+  });
+
+  it("a backend refusal that is not about who calls (409, 422, 404) is a failure, never a denial", async () => {
+    for (const [status, code] of [[409, "limits_change_by_save"], [422, "unknown_key"], [404, "workflow_not_found"]] as const) {
+      answer = { status, body: { detail: { code, message: "m" } } };
+      await audited("save_workflow_version")({ workflow_id: "p1", ...DEF }, as("user"));
+    }
+    assert.deepEqual(rows.map((r) => [r.success, "denied" in r, r.error]), [
+      [false, false, "HTTP 409: limits_change_by_save"],
+      [false, false, "HTTP 422: unknown_key"],
+      [false, false, "HTTP 404: workflow_not_found"],
+    ]);
+  });
+
+  it("a backend error with no code is a failure named by its status", async () => {
+    answer = { status: 500, body: { detail: "boom" } };
+    await audited("get_workflow_run")({ run_id: "r1" }, as("user"));
+    assert.deepEqual([rows[0].success, "denied" in rows[0], rows[0].error], [false, false, "HTTP 500"]);
+  });
+
+  it("a call that succeeds stays a success", async () => {
+    await audited("get_workflow_run")({ run_id: "r1" }, as("user"));
+    assert.deepEqual([rows[0].success, "denied" in rows[0], "error" in rows[0]], [true, false, false]);
   });
 });
