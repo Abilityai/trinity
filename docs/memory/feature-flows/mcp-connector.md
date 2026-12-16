@@ -192,6 +192,17 @@ email, so it stays as sensitive as the rest of the internal surface.
 returns a flat 403 rather than writing an `access_requests` row, because that gate
 runs per tool call and would otherwise be a spam vector (§7.6).
 
+**Turn tier (abilityai/trinity-enterprise#1625):** after the per-call gate, `dispatch_chat` asks
+`turn_tier_service.door_match(db, agent, email)` and stamps the account as
+`source_matched_user_id` on the row it creates in advance (`create_chat_execution`, Part C
+below), the row the turn is rated from (owner or admin `owner`, a shared person
+`(share, person, uid)`); it passes the same account to the dispatch. The gate already
+requires access and sign-in creates the account, so every keyless caller is matched and a
+shared caller has no shell. A failing lookup answers `502` before the row exists and
+dispatches nothing. The request body cannot name the
+account (`McpInlineChatRequest` has no such field; the email is the MCP session's,
+bound at `verify_login`). OAuth sign-in is not part of this.
+
 ## Part C — a run longer than the tool call (trinity-enterprise#1412)
 
 An MCP client gives a tool call about half a minute. The MCP server therefore waits
@@ -294,7 +305,9 @@ reply over and forgets the key, so the call after it starts a new run.
 The row for this door is created in `mcp_auth_service.create_chat_execution`, before
 dispatch. A door that creates its own row stamps whose turn it is itself (`execute_task`
 stamps nothing on a row it was handed), so the helper takes every attribution column as a
-keyword and offers the new row to `execution_attribution.record_row`.
+keyword (today the verified email and the account its door matched,
+abilityai/trinity-enterprise#1625) and offers the new row to
+`execution_attribution.record_row`.
 
 **Gated playbooks.** A request the skill gate holds answers `pending_approval`. Nothing
 is sent to a connector key later, and the hint the MCP server appends for that case names
