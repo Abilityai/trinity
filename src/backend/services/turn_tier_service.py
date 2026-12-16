@@ -810,6 +810,15 @@ def turn_tier_answer(db, agent_name: str, execution_id: Optional[str]) -> Option
     # older image ignores the field, and a schedule's cause is said first.
     if not answer["shell"] and kind == PERSON and seat_reach_off(db, agent_name, person):
         answer["reason"] = SEAT_REACH_OFF
+    # trinity-enterprise#1637: the revision of the commands the owner allows for
+    # every turn. The guard runs one only while its own copy has this revision,
+    # so a turn with no shell, and only that, is told it. An older image
+    # ignores the field.
+    if tier == SHARE and not answer["shell"]:
+        from services import command_allow_list_service
+        revision = command_allow_list_service.turn_revision(db, agent_name)
+        if revision:
+            answer["commands_rev"] = revision
     return answer
 
 

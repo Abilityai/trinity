@@ -1072,7 +1072,7 @@ if not repo_info.exists:
 
 **Reactive State** (lines 11-21):
 - `gitStatus` - Current git status from agent
-- `gitLoading` / `gitSyncing` / `gitPulling` - Loading states
+- `gitLoading` / `gitSyncing` / `gitPulling` - Loading states. `gitLoading` is the person's own Refresh only; the poll and the reload after a verb show nothing (#5238)
 - `gitConflict` / `showConflictModal` - Conflict handling state
 
 **Computed Properties** (lines 22-31):

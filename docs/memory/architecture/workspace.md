@@ -1800,7 +1800,9 @@ is the edition-agnostic surface it plugs into:
   (`ProjectMaterial.vue`, reusing `ReportRenderer`). An invited guest gets one
   narrow view (the server omits the log, tasks, decisions and members); the
   controls it cannot use are absent, not disabled. `ProjectImportModal.vue`
-  imports a folder project once. A contributor edits a task's title, objective
+  imports a folder project once, and names what the folder held that was not
+  brought over before it opens the project; a folder whose import brought no
+  task and no log entry is offered again (trinity#4904). A contributor edits a task's title, objective
   and definition of done as fields in the detail form's one Save / one dirty
   path, so the rendered objective and definition-of-done blocks render only
   when those fields are NOT offered (a reader, an archived project, or a task
