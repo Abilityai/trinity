@@ -51,7 +51,11 @@ const RUN_V1 = {
   may: { approve: true, reject: true, retry: false, cancel: true },
   may_text: { approve: 'You may approve Approve.', reject: 'You may reject Approve; the run ends and cannot be resumed.' },
   stop_line: null,
-  decision: { key: 'approve', title: 'Decide: Approve', text: V1_TEXT, may_decide: true, may_approve: true, may_reject: true, why_not_text: null, waits_for_text: null },
+  decision: {
+    key: 'approve', title: 'Decide: Approve', text: V1_TEXT, may_decide: true, may_approve: true, may_reject: true, why_not_text: null, waits_for_text: null,
+    // The server's list, from the run's own version (abilityai/trinity-enterprise#1549).
+    next_steps: [{ key: 'mail', name: 'Mail every customer', irreversible: true }],
+  },
 }
 // The workflow now, on version 2: the step after the approval is "Save to drafts".
 const OVERVIEW_V2 = {
@@ -85,5 +89,32 @@ describe('the approval card names what approving releases in the run\'s own vers
     expect(card.text()).not.toContain('Save to drafts')
     const line = card.findAll('p, span').filter((e) => e.text() === V1_TEXT && visible(e))
     expect(line.length).toBeGreaterThan(0)
+  })
+
+  it('marks each next step of the run\'s own version that cannot be undone, visibly, from decision.next_steps', async () => {
+    const w = mount(WorkflowRun, { global: { stubs } })
+    await flushPromises()
+    const card = w.get('[data-testid="run-waiting-on-you"]')
+    const marks = card.findAll('[data-testid="run-decision-next-step"]').filter(visible)
+    expect(marks.map((m) => m.get('[data-testid="run-decision-next-step-name"]').text())).toEqual(['Mail every customer'])
+    const undo = card.findAll('[data-testid="run-decision-cannot-undo"]').filter(visible)
+    expect(undo.length).toBe(1)
+    expect(undo[0].text()).toBe('Cannot be undone')
+    expect(undo[0].element.closest('[data-testid="run-decision-next-step"]')).not.toBeNull()
+  })
+
+  it('draws no "cannot be undone" mark when the run\'s next step can be undone', async () => {
+    const reversible = { ...RUN_V1, decision: { ...RUN_V1.decision, next_steps: [{ key: 'mail', name: 'Mail every customer', irreversible: false }] } }
+    http.get.mockImplementation(async (url) => {
+      if (url === `${B}/by-slug/notify/runs/3`) return { data: reversible }
+      if (url === `${B}/by-slug/notify`) return { data: OVERVIEW_V2 }
+      if (url.endsWith('/events')) return { data: { events: [], total: 0, latest: 8 } }
+      return { data: {} }
+    })
+    const w = mount(WorkflowRun, { global: { stubs } })
+    await flushPromises()
+    const card = w.get('[data-testid="run-waiting-on-you"]')
+    expect(card.findAll('[data-testid="run-decision-next-step"]').map((m) => m.get('[data-testid="run-decision-next-step-name"]').text())).toEqual(['Mail every customer'])
+    expect(card.findAll('[data-testid="run-decision-cannot-undo"]').length).toBe(0)
   })
 })
