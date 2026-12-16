@@ -19,7 +19,8 @@ the runs it started (`dependencies.acting_turn_reach`, #4173).
   share    anyone else, in one of two kinds:
              person   a person the agent is shared with
              visitor  a turn with no platform user: a channel (Slack, Telegram,
-                      WhatsApp), a public link, a paid call
+                      WhatsApp), a public link, a paid call, whose door matched
+                      no account (below)
   unknown  the execution does not exist, or belongs to another agent
 
 The shell (and running on Gemini/Codex, which no hook can scope) is owner tier,
@@ -42,8 +43,27 @@ signed-in person's email (`source_channel="portal"`). That email is the
 platform's own record of who is chatting, so the turn is rated as that person —
 the owner or an admin is `owner`, anyone else a shared `person`, never a
 visitor. Only that channel's email counts: a public-link turn shares
-`triggered_by="public"`, but its email is what the visitor typed, and reading
-it as an account would let a visitor claim the owner's tier.
+`triggered_by="public"`, and a Workspace feedback filing writes the same
+columns, so a row's email alone never names an account.
+
+A Telegram or WhatsApp direct message, a public-link session and a keyless MCP
+caller are rated as the account their door matched (abilityai/trinity-enterprise#1625).
+Each door decides at dispatch, right after its own access gate, through
+`door_match`: the address it verified (a Telegram or WhatsApp `/login` code, a
+public link's confirmed code, the keyless sign-in code) names an active
+account that is the agent's owner, an admin, a person it is shared with, or —
+when a private module answers through `register_person_match_provider` — a
+person seated on it. The door records that account on the row
+(`source_matched_user_id`); only those doors write it, and it counts only on
+their triggers. The row is then rated live as that account by `_person_tier`,
+as every other turn of theirs is: the owner or an admin is `owner`, a seated
+person with reach `(owner, seat, P)` (below), anyone else a shared `person`. An account
+suspended or deleted since rates a shared person with nobody behind it, and a
+share removed mid-turn leaves a shared person: never a visitor, whom
+`visitor_shell` may give the shell. No match — any Slack message (a Slack
+profile address is the workspace's word, not a code the platform sent), a
+group, an anonymous link, an address with no account or no access — is a
+visitor, as before.
 
 A room turn is rated the same way (trinity-enterprise#1392). The room stamps
 its row with the person whose post started the turn: `source_user_id` for a
@@ -121,9 +141,11 @@ lookup that can raise must not become a 500 there.
 """
 import logging
 import unicodedata
+from datetime import datetime, timedelta, timezone
 from typing import Callable, Dict, Iterable, NamedTuple, Optional, Tuple
 
-from config import PORTAL_SOURCE_CHANNEL, ROOM_SOURCE_CHANNEL
+from config import CHAT_LINK_MATCH_MAX_AGE_DAYS, PORTAL_SOURCE_CHANNEL, ROOM_SOURCE_CHANNEL
+from utils.helpers import parse_iso_timestamp
 
 logger = logging.getLogger(__name__)
 
@@ -152,7 +174,7 @@ SEAT = "seat"
 LEDGER_COLUMNS = (
     "id", "agent_name", "source_user_id", "schedule_id", "triggered_by",
     "source_channel", "source_user_email", "source_agent_name",
-    "continues_execution_id", "source_mcp_key_id",
+    "continues_execution_id", "source_mcp_key_id", "source_matched_user_id",
 )
 
 # Platform turns that continue another turn's work and are rated as it
@@ -200,6 +222,12 @@ SEAT_REACH_OFF = "seat_reach_off"
 # a room (trinity-enterprise#1392). Every other row's email is what a visitor
 # typed or a channel reported.
 _PERSON_EMAIL_CHANNELS = frozenset({PORTAL_SOURCE_CHANNEL, ROOM_SOURCE_CHANNEL})
+
+# The doors that may record the account their verified address matched
+# (abilityai/trinity-enterprise#1625): a channel direct message (the trigger is the
+# channel), a public-link session (`public`) and a keyless MCP caller (`mcp`).
+# `source_matched_user_id` is read only on these triggers.
+DOOR_TRIGGERS = frozenset({"slack", "telegram", "whatsapp", "public", "mcp"})
 
 
 def _user_tier(db, user_id, agent_name: str) -> str:
@@ -373,6 +401,116 @@ def _provider_rates_owner(db, user_id: int, agent_name: str) -> bool:
         return provider(db, user_id, agent_name) is True
     except Exception:  # noqa: BLE001 - fail closed: an unreadable answer elevates nobody
         return False
+
+
+# --- the person-match provider (an optional private module's answer) --------
+
+PersonMatchProvider = Callable[[object, int, str], bool]
+
+_person_match_provider: Optional[PersonMatchProvider] = None
+
+
+def register_person_match_provider(provider: PersonMatchProvider) -> None:
+    """Register the one provider that may count a person seated on an agent as
+    a match for a door's verified address (abilityai/trinity-enterprise#1625):
+    `provider(db, user_id, agent_name) -> bool`. Last registration wins. Only a
+    strict `True` matches; a provider that raises matches nobody. It decides
+    only whether the person is matched; the tier is `_person_tier`'s."""
+    global _person_match_provider
+    _person_match_provider = provider
+
+
+def clear_person_match_providers() -> None:
+    global _person_match_provider
+    _person_match_provider = None
+
+
+def _provider_matches(db, user_id: int, agent_name: str) -> bool:
+    provider = _person_match_provider
+    if provider is None:
+        return False
+    try:
+        return provider(db, user_id, agent_name) is True
+    except Exception:  # noqa: BLE001 - fail closed: an unreadable answer matches nobody
+        return False
+
+
+# A door with no chat link (a public-link session, a keyless MCP connection):
+# its proof ends with the session or the connection, so no age rule applies.
+_NO_CHAT_LINK = object()
+
+
+def _as_utc(value) -> Optional[datetime]:
+    """A stored time as an aware UTC datetime, or None when it cannot be read.
+    ISO-Z, `+HH:MM` and naive values (read as UTC) are all stored; they are
+    compared as times, never as text (Invariant #16)."""
+    if isinstance(value, datetime):
+        moment = value
+    elif isinstance(value, str) and value.strip():
+        try:
+            moment = parse_iso_timestamp(value.strip())
+        except (ValueError, TypeError, OverflowError):
+            return None
+    else:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc)
+
+
+def _chat_link_vouches(link_verified_at, account_created_at) -> bool:
+    """A chat link names an account only while its `/login <code>` is strictly
+    under CHAT_LINK_MATCH_MAX_AGE_DAYS old, and never an account created after
+    the code was redeemed (abilityai/trinity-enterprise#1625). A missing,
+    unreadable or future `verified_at`, or an unreadable `created_at`, vouches
+    for nobody."""
+    verified = _as_utc(link_verified_at)
+    created = _as_utc(account_created_at)
+    if verified is None or created is None:
+        return False
+    age = datetime.now(timezone.utc) - verified
+    if age < timedelta(0) or age >= timedelta(days=CHAT_LINK_MATCH_MAX_AGE_DAYS):
+        return False
+    return created <= verified
+
+
+def door_match(db, agent_name: str, email: Optional[str], *,
+               link_verified_at=_NO_CHAT_LINK) -> Optional[int]:
+    """The account a door's verified address is rated as on `agent_name`, or
+    None (abilityai/trinity-enterprise#1625).
+
+    Called by a door at dispatch, after its own access gate, with the address
+    it verified: never a typed or asserted one. The address names an account
+    (case and surrounding space ignored; nothing else is folded), the account
+    is not suspended, and it is the agent's owner, an admin or a person it is
+    shared with (`email_has_agent_access`), or the registered provider says it
+    is seated on the agent. Anything else is None: the turn stays a visitor.
+
+    `link_verified_at`: the channel router passes it for every channel turn,
+    the chat link's `verified_at` as its adapter read it (None when there is
+    none). It then must be under CHAT_LINK_MATCH_MAX_AGE_DAYS old and not
+    older than the account (`_chat_link_vouches`), or nobody is matched. A
+    public-link session and a keyless MCP connection leave it out.
+
+    A lookup that fails raises: the door refuses the turn, since neither a
+    visitor (who may hold the shell) nor a match is safe to assume."""
+    if not isinstance(email, str):
+        return None
+    address = email.strip().lower()
+    if "@" not in address:
+        return None
+    user = db.get_user_by_email(address)
+    person = _int_or_none((user or {}).get("id"))
+    if person is None or user.get("suspended_at"):
+        return None
+    if link_verified_at is not _NO_CHAT_LINK and not _chat_link_vouches(
+            link_verified_at, user.get("created_at")):
+        return None
+    if db.email_has_agent_access(agent_name, address):
+        return person
+    if _provider_matches(db, person, agent_name):
+        return person
+    return None
 
 
 def _person_tier(db, user_id, agent_name: str) -> Tuple[str, Optional[str], Optional[int]]:
@@ -842,6 +980,26 @@ def _workspace_person(db, execution) -> Tuple[bool, Optional[int]]:
     return True, _int_or_none((user or {}).get("id"))
 
 
+def _door_person(db, execution) -> Tuple[bool, Optional[int]]:
+    """`(is_matched_turn, user id)` for a door row that records the account
+    its door matched (`source_matched_user_id`, abilityai/trinity-enterprise#1625).
+    Another trigger or no account recorded → `(False, None)`. The account
+    deleted or suspended since, or an unreadable lookup → `(True, None)`, which
+    rates the turn as a shared person with nobody behind it: never a visitor."""
+    if (_field(execution, "triggered_by") or "").lower() not in DOOR_TRIGGERS:
+        return False, None
+    person = _int_or_none(_field(execution, "source_matched_user_id"))
+    if person is None:
+        return False, None
+    try:
+        user = db.get_user_by_id(person)
+    except Exception:  # noqa: BLE001 - fail closed to a shared person
+        return True, None
+    if not user or user.get("suspended_at"):
+        return True, None
+    return True, person
+
+
 def _continued_turn(db, agent_name: str, execution) -> Tuple[bool, Optional[dict]]:
     """`(is_continuation, the turn it continues)` (trinity-enterprise#1225).
 
@@ -1037,6 +1195,13 @@ def _rate(db, agent_name: str, execution, hops: int) -> Tuple[str, Optional[str]
             if person is None:
                 return SHARE, PERSON, None
             return _person_tier(db, person, agent_name)
+        # A door that matched its verified address to an account
+        # (abilityai/trinity-enterprise#1625).
+        is_matched, person = _door_person(db, execution)
+        if is_matched:
+            if person is None:
+                return SHARE, PERSON, None
+            return _person_tier(db, person, agent_name)
         trigger = (_field(execution, "triggered_by") or "").lower()
         if trigger in OWNER_CONFIGURED_TRIGGERS:
             return OWNER, None, None
@@ -1053,8 +1218,10 @@ def turn_tier(db, agent_name: str, execution_id: Optional[str] = None, *, execut
 
 def turn_person(db, agent_name: str, execution, _hops: int = 0) -> Optional[int]:
     """The platform user a turn is for: its `source_user_id`, or for a schedule
-    run with none, the schedule's creator; for a continuation, the person of the
-    turn it continues (ent#1225). None when the turn has no person."""
+    run with none, the schedule's creator; for a Workspace or room turn, the
+    account of its email; for a door row, the account its door matched
+    (abilityai/trinity-enterprise#1625); for a continuation, the person of the turn it continues
+    (ent#1225). None when the turn has no person."""
     continuation, origin = _continued_turn(db, agent_name, execution)
     if continuation:
         if origin is None or _hops >= _MAX_CONTINUATION_HOPS:
@@ -1066,7 +1233,9 @@ def turn_person(db, agent_name: str, execution, _hops: int = 0) -> Optional[int]
         if has_schedule and schedule is not None:
             uid = _field(schedule, "owner_id")
         elif not has_schedule:
-            uid = _workspace_person(db, execution)[1]
+            is_workspace, uid = _workspace_person(db, execution)
+            if not is_workspace:
+                uid = _door_person(db, execution)[1]
     return _int_or_none(uid)
 
 

@@ -95,7 +95,9 @@ class TestAWorkspaceTurnIsThePersonChatting:
 
     @pytest.mark.parametrize("channel", [None, "", "public_link", "telegram", "slack"])
     def test_a_public_link_or_channel_email_never_lifts_a_visitor(self, channel):
-        """A visitor can type the owner's address; only the Workspace stamp counts."""
+        """A visitor can type the owner's address; only the Workspace stamp counts,
+        or the account a door matched and recorded (`source_matched_user_id`,
+        abilityai/trinity-enterprise#1625), which these rows do not carry."""
         assert _actor(_row("owner@example.com", channel=channel)) == ("share", "visitor", None)
 
     def test_a_schedule_run_delivered_to_the_workspace_keeps_the_schedule_rule(self):
