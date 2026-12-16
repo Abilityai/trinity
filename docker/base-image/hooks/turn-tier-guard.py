@@ -142,7 +142,7 @@ COMMAND_LOCK = "allowed_command_folder"
 HIDDEN_LOCK = "allowed_command_hidden_path"
 HARD_LINKED = "hard_linked_file"
 COMMAND_FOLDER_OWNER_ONLY = (
-    "This folder holds a command the owner allows for everyone, so only the owner changes it. "
+    "A command the owner allows for everyone depends on this, so only the owner changes it. "
     "Ask the agent's owner."
 )
 HIDDEN_PATH_OWNER_ONLY = (

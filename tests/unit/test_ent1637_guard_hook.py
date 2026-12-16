@@ -278,14 +278,15 @@ def test_a_limited_turn_cannot_change_what_an_allowed_command_runs(world, monkey
                 tier="owner", shell=True, kind=None)[0] == 0
 
 
-def test_the_refusal_says_the_folder_holds_an_allowed_command(world, monkeypatch, capsys):
+def test_the_refusal_says_an_allowed_command_depends_on_it(world, monkeypatch, capsys):
     _, said, _ = call(world, monkeypatch, capsys, "Write", {"file_path": f"{world.home}/resources/search/new.py"})
-    assert "This folder holds a command the owner allows for everyone" in said
+    assert ("A command the owner allows for everyone depends on this, so only the owner changes it. "
+            "Ask the agent's owner.") in said
     assert last_deny(world)["code"] == "owner_only_command_folder"
     _, said, _ = call(world, monkeypatch, capsys, "Write", {"file_path": f"{world.home}/.curlrc"})
     assert ("While the owner allows commands for everyone, only the owner changes hidden files at the top "
             "of the home. Ask the agent's owner.") in said
-    assert "This folder holds a command" not in said
+    assert "depends on this" not in said
     assert last_deny(world)["code"] == "owner_only_hidden_path"
     assert last_deny(world)["rule"] == "allowed_command_hidden_path"
     # a path the table refuses on its own keeps the sentence it always had

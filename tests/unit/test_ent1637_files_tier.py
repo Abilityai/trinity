@@ -134,7 +134,8 @@ def test_a_share_holder_and_a_key_cannot_change_a_locked_path(backend, tier, cal
 
 def test_the_refusal_says_why_this_folder(backend):
     detail = _refused(_write, "resources/search/new.py")
-    assert detail["message"] == files._COMMAND_FOLDER_MESSAGE
+    assert detail["message"] == ("A command the owner allows for everyone depends on this, so only the owner "
+                                 "or an admin changes it.")
     assert backend.audit[-1][4] == {"code": policy.OWNER_TIER, "rule": "allowed_command_folder"}
     other = _refused(_write, "CLAUDE.md")                      # the existing owner-tier text is kept
     assert other["message"] == files._SHARE_TIER_MESSAGE
@@ -299,6 +300,8 @@ def _is_lock_refusal(r):
 def test_the_agent_server_refuses_a_write_into_a_locked_folder_below_the_owner(agent, tier, path):
     r = _put(agent, path, tier)
     assert _is_lock_refusal(r), r.text
+    assert r.json()["detail"]["message"] == ("A command the owner allows for everyone depends on this, so only "
+                                             "the owner or an admin changes it.")
     assert (agent.base / "resources/search/run.sh").read_text() == "old"
 
 

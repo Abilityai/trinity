@@ -77,7 +77,7 @@ describe('ent#820 Files tab reads the server flags', () => {
   // on the disabled Delete button, instead of the general share sentence.
   it.each([
     ['allowed_command_folder',
-      'This folder holds a command the owner allows for everyone, so only the owner or an admin changes it.'],
+      'A command the owner allows for everyone depends on this, so only the owner or an admin changes it.'],
     ['allowed_command_hidden_path',
       "While the owner allows commands for everyone, only the owner or an admin changes hidden files at the top of the agent's home."],
   ])('a node held by %s says so', async (rule, sentence) => {

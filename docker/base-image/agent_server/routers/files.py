@@ -72,7 +72,7 @@ _allow_list = _load_allow_list()
 _ALLOW_LIST_PATH = _allow_list.LIST_PATH
 _COMMAND_FOLDER_REFUSAL = {
     "code": "allowed_command_folder",
-    "message": "This folder holds a command the owner allows for everyone, so only the owner or "
+    "message": "A command the owner allows for everyone depends on this, so only the owner or "
                "an admin changes it.",
 }
 _HIDDEN_PATH_REFUSAL = {

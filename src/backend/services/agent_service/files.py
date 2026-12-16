@@ -372,7 +372,7 @@ _SHARE_TIER_MESSAGE = (
 # tier only because a command the owner allows for every turn runs from it.
 _COMMAND_FOLDER_RULE = _policy.COMMAND_FOLDER_LOCK
 _COMMAND_FOLDER_MESSAGE = (
-    "This folder holds a command the owner allows for everyone, so only the owner or an admin "
+    "A command the owner allows for everyone depends on this, so only the owner or an admin "
     "changes it."
 )
 # The other lock of the same list: a hidden name at the top of the home holds
