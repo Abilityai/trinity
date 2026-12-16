@@ -488,8 +488,14 @@ class TestCancel:
     def test_cancel_during_the_exec_ends_the_script_and_writes_cancelled(
             self, svc, world, tmp_path, monkeypatch):
         """The cancel script runs for real here: it finds the run's processes
-        by TRINITY_EXECUTION_ID in their environment and signals them."""
+        by TRINITY_EXECUTION_ID in their environment and signals them.
+
+        Independent of the machine (second review on #5252): the sweep reads
+        every process on the host, twice, so its duration is the host's. The
+        grace is short, and the proof is the script's own process ended by a
+        signal — a `sleep 30` that ran out would exit 0 — not a wall clock."""
         from services import docker_service
+        monkeypatch.setattr(svc, "KILL_GRACE_S", 1)
 
         async def local_exec(container, command, timeout=60, *, environment=None, user="developer"):
             out = subprocess.run(command, capture_output=True, timeout=30)
@@ -502,9 +508,9 @@ class TestCancel:
             time.sleep(0.3)
             counted.append(asyncio.run(svc.cancel(AGENT, EID)))
         world.during_exec = during
-        t0 = time.monotonic()
         _run(svc, _call(svc, _script(tmp_path, "exec sleep 30\n")), timeout_seconds=60)
-        assert time.monotonic() - t0 < 10
+        (proc,) = world.procs
+        assert proc.returncode != 0, "the script ran to its end: the cancel never reached it"
         assert counted and counted[0] >= 1
         env = _envelope(world)
         assert env.status == "cancelled"
