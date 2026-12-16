@@ -597,6 +597,21 @@ describe("trinity-enterprise#1367 a re-raised alert's history", () => {
     assert.ok(tools.askOperator.description.length <= 1800);
   });
 
+  it("says a seated primary's or approver's yes runs the proposal too, as their own turn (abilityai/trinity-enterprise#1675)", () => {
+    const requestId = (tools.askOperator.parameters as any).shape.request_id.description as string;
+    for (const phrase of ["your owner, an admin, or the primary or approver it went to",
+      "in a new turn of theirs that can run commands", "answerer_without_access",
+      "does not run on the primary's or approver's yes", "requested as that skill"]) {
+      assert.ok(requestId.includes(phrase), phrase);
+    }
+    // A seated person's key answers with no card: the tool text IS the card there.
+    for (const t of [tools.listOperatorQueue, tools.getOperatorQueueItem, tools.respondToOperatorQueue]) {
+      assert.ok(t.description.includes("the primary or approver"), t.name);
+      assert.ok(t.description.length <= 2048, `${t.name} description is ${t.description.length} characters`);
+    }
+    assert.ok(tools.askOperator.description.length <= 1800);
+  });
+
   it("the replaces parameter says a repeated alert keeps its age and stays quiet", () => {
     const param = (tools.askOperator.parameters as any).shape.replaces.description as string;
     assert.ok(param.includes("first raised"));
