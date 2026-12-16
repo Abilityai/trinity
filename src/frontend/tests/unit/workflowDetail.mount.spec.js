@@ -305,3 +305,37 @@ describe('ent#1639 round 5: version changes as a compact list', () => {
     expect(v).not.toContain(changes.join(' '))
   })
 })
+
+describe('the Board draws every open run (trinity#5252 smaller 7)', () => {
+  it('a run on a step the current version no longer has, and a running run between steps, each get a card', async () => {
+    setReader({
+      workflow: async () => OVERVIEW(),
+      board: async () => ({
+        open: [
+          RUN(47, 'running', 'Running', { at_step: { key: 'st_gone', name: 'Mail every customer', step_state: 'dispatched', seconds_text: '2m' } }),
+          RUN(48, 'running', 'Running', { at_step: null }),
+        ],
+        ended: [],
+      }),
+    })
+    const w = mountView()
+    await flushPromises()
+    await openTab(w, 'Board')
+    expect(w.get('[data-testid="workflow-board-counts"]').text()).toContain('2 open runs')
+    const cards = w.findAll('[data-testid="workflow-board-card"]')
+    expect(cards.map((c) => c.findComponent(RouterLinkStub).text()).sort()).toEqual(['Run 47', 'Run 48'])
+    const other = w.findAll('[data-testid="workflow-board-column"]').find((c) => c.attributes('data-other') === 'true')
+    expect(other.find('h3').text()).toBe('Elsewhere')
+    expect(other.text()).toContain('Mail every customer')
+    expect(other.text()).toContain('Between steps')
+    expect(other.get('header [data-testid="workflow-kind-icon"]').attributes('data-kind')).toBe('unknown')
+  })
+
+  it('with every open run on a shown step, there is no "Elsewhere" column', async () => {
+    setReader({ workflow: async () => OVERVIEW(), board: async () => ({ open: [], ended: [] }) })
+    const w = mountView()
+    await flushPromises()
+    await openTab(w, 'Board')
+    expect(w.findAll('[data-testid="workflow-board-column"]').some((c) => c.attributes('data-other') === 'true')).toBe(false)
+  })
+})

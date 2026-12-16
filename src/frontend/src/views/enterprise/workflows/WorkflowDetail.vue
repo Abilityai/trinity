@@ -17,7 +17,7 @@ import BaseButton from '@/components/base/BaseButton.vue'
 import BaseInput from '@/components/base/BaseInput.vue'
 import BaseModal from '@/components/base/BaseModal.vue'
 import OverflowTabs from '@/components/OverflowTabs.vue'
-import { useWorkflowsStore, follow } from '@/stores/workflows'
+import { useWorkflowsStore, follow, newStartKey } from '@/stores/workflows'
 import { viewState } from '@/utils/loadingState'
 import { STATUS_DOT } from './workflowWords'
 import WorkflowPageState from './WorkflowPageState.vue'
@@ -67,11 +67,15 @@ const statusWord = computed(() => (wf.value?.status_text || '').split(':')[0])
 const acting = ref('')
 const refusal = ref('')
 const opened = ref(null)
+// trinity#5252 must-fix 7: one start at a time, and one Idempotency-Key per start a person asked
+// for — every try of it (a retry after a lost answer) carries the same key, so the server replays.
+let startKey = null
 async function act(verb) {
+  if (acting.value) return
   acting.value = verb
   refusal.value = ''
   if (verb === 'start') opened.value = null
-  const res = await store.act(verb)
+  const res = verb === 'start' ? await store.act('start', {}, { idempotencyKey: newStartKey() }) : await store.act(verb)
   acting.value = ''
   if (!res.ok) refusal.value = res.message
   else if (verb === 'start' && res.run?.run_no) opened.value = res.run.run_no
@@ -99,9 +103,17 @@ function startRun() {
   values.value = Object.fromEntries(startFields.value.map((f) => [f.name, f.type === 'boolean' ? false : '']))
   askRefusal.value = ''
   opened.value = null
+  startKey = newStartKey()
   asking.value = true
 }
+// Enter starts the run only from a field: on Cancel (or any button) it is that button's own act.
+function onDialogEnter(e) {
+  if (e.isComposing || e.target?.tagName !== 'INPUT') return
+  e.preventDefault()
+  submitStart()
+}
 async function submitStart() {
+  if (acting.value === 'start') return
   askRefusal.value = ''
   const fields = {}
   for (const f of startFields.value) {
@@ -121,7 +133,7 @@ async function submitStart() {
     } else fields[f.name] = String(raw)
   }
   acting.value = 'start'
-  const res = await store.act('start', { fields })
+  const res = await store.act('start', { fields }, { idempotencyKey: startKey })
   acting.value = ''
   if (!res.ok) { askRefusal.value = res.message; return }
   asking.value = false
@@ -166,7 +178,7 @@ async function submitStart() {
       </p>
       <BaseModal v-model="asking" labelledby="workflow-start-title" :close-on-backdrop="false"
                  panel-class="relative w-full max-w-md rounded-lg bg-white p-6 shadow-xl dark:bg-gray-800">
-        <form data-testid="workflow-start-dialog" novalidate @submit.prevent="submitStart()" @keydown.enter.prevent="submitStart()">
+        <form data-testid="workflow-start-dialog" novalidate @submit.prevent="submitStart()" @keydown.enter="onDialogEnter">
           <h2 id="workflow-start-title" class="text-lg font-semibold text-gray-900 dark:text-gray-100 mb-1">Start a run</h2>
           <p class="text-sm text-gray-600 dark:text-gray-300 mb-4">This workflow needs these to start.</p>
           <div class="space-y-3">

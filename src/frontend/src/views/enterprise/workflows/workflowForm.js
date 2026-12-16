@@ -222,6 +222,28 @@ export function assignKeys(steps) {
   return keys
 }
 
+/**
+ * An "Only when" value as the type of the result it reads (trinity#5252 must-fix 6). The runner
+ * compares the stored JSON value with `==`, so the text "true" never equals a yes/no result and
+ * "3" never equals a number: such a step was always skipped. Text that does not read as the type
+ * goes as typed (the result is never that value either way).
+ */
+export function whenValueOf(text, type) {
+  const t = String(text ?? '').trim()
+  if (type === 'boolean') {
+    const v = t.toLowerCase()
+    if (v === 'true' || v === 'yes') return true
+    if (v === 'false' || v === 'no') return false
+    return text
+  }
+  if (type === 'number' || type === 'integer') {
+    const n = t === '' ? NaN : Number(t)
+    if (Number.isFinite(n) && (type === 'number' || Number.isInteger(n))) return n
+    return text
+  }
+  return text
+}
+
 function scalarOf(v) {
   if (v.base !== undefined && String(v.base) === v.text) return v.base
   return v.text
@@ -272,7 +294,10 @@ export function toDefinition({ name, steps, catalog, base = null, limits = null,
     if (!(s.base && s.base.name === undefined && s.name === s.shownName)) st.name = String(s.name || '').trim()
     st.after = after
     if (s.whenOn && s.when?.field) {
-      const eq = s.when.base !== undefined && String(s.when.base) === String(s.when.equals) ? s.when.base : s.when.equals
+      const typeOf = resultsOf(byUid[s.when.step], catalog).find((r) => r.name === s.when.field)?.type || 'string'
+      const eq = s.when.base !== undefined && String(s.when.base) === String(s.when.equals)
+        ? s.when.base
+        : whenValueOf(s.when.equals, typeOf)
       st.when = { field: s.when.field, equals: eq }
     } else if (s.base) st.when = null
     else delete st.when
