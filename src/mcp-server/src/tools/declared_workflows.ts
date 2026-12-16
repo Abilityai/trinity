@@ -108,9 +108,11 @@ const station = z.object({
     "Playbook station only: its work cannot be undone; it must name an approval station in its own `after`."),
   after: z.array(z.string().min(1).max(64)).max(32).optional().describe("Station keys this one waits for."),
   // ent#1549 review 5: a saved station reads back `when: null` and `check: null`; both travel back as read.
-  when: z.record(z.string(), z.unknown()).nullable().optional().describe("One field = value condition; false skips the station."),
+  when: z.record(z.string(), z.unknown()).nullable().optional().describe(
+    "Run this station only when one field equals one value: `{field, equals}`, where `field` is a field an earlier " +
+    "station it runs after declares in its `outputs`, and `equals` is a text, number, true/false or null of that " +
+    "field's type. Otherwise the station is skipped. Null or left out: it always runs."),
   check: z.string().min(1).max(200).nullable().optional().describe("A check playbook whose recorded verdict must say pass."),
-  fields: z.record(z.string(), z.unknown()).optional().describe("The typed output fields the platform validates."),
   // trinity-enterprise#1655: the station's typed fields by their declared names, and the author's part of a step.
   inputs: z.record(z.string(), fieldType).optional().describe(
     "Playbook station only: the fields this station takes from the run, field name -> type (" + FIELD_TYPES.join(", ") + ")."),
@@ -254,10 +256,15 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
       description:
         "List the declared workflows you may see: platform-run workflows a person declared, each a list of stations " +
         "(an agent and one playbook call). Not the agent-owned pipelines an agent publishes in its own files " +
-        "(list_agent_pipelines). Refuses system, ops, connector and delegate keys in the tool; a build without the " +
+        "(list_agent_pipelines). Archived workflows are left out; pass `archived: true` to list only those. " +
+        "Refuses system, ops, connector and delegate keys in the tool; a build without the " +
         "module answers not available." + NEVER_RESENT + READ_WHO_MAY_CALL + NOT_THE_HARNESS,
-      parameters: z.object({}),
-      execute: async (_p: Record<string, never>, ctx?: Ctx) => run(async () => get(reader(ctx), BASE)),
+      // ent#1549 review 9: the module lists archived workflows only with `archived=true`.
+      parameters: z.object({
+        archived: z.boolean().optional().describe("true: list only archived workflows. Left out: the ones not archived."),
+      }),
+      execute: async (p: { archived?: boolean }, ctx?: Ctx) =>
+        run(async () => get(reader(ctx), p.archived ? `${BASE}?archived=true` : BASE)),
     },
     get_declared_workflow: {
       name: "get_declared_workflow",
@@ -508,8 +515,9 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
       name: "cancel_workflow_run",
       canAccess: humanOnlyToolAccess("person"),
       description:
-        "Cancel a run: nothing new is admitted and its queued or running executions are ended. Refuses a run that " +
-        "is not running and a caller who is not the workflow's owner, stop owner or an admin. Cancelling from a " +
+        "Cancel a run that is running, stopped or queued (waiting to start): it ends `cancelled`, nothing new is " +
+        "admitted and its queued or running executions are ended. Refuses a run that has already ended " +
+        "(`run_already_ended`) and a caller who is not the workflow's owner, stop owner or an admin. Cancelling from a " +
         "stop, pass its `stop_no` (from the run or the stop item): once that stop is decided the cancel is refused " +
         "`stop_already_decided` and the run is left as the decision made it." +
         NEVER_RESENT + PERSON_WHO_MAY_CALL,

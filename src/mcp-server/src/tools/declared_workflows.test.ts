@@ -553,3 +553,35 @@ describe("trinity-enterprise#1549 a definition read from get_workflow_form saves
     }
   });
 });
+
+// ent#1549 review item 9: each description says what the module does.
+describe("trinity-enterprise#1549 the workflow tools' descriptions match the module", () => {
+  const stationShape = (tool: string) =>
+    ((tools()[tool].parameters as z.ZodObject<any>).shape.stations as z.ZodArray<any>).element as z.ZodObject<any>;
+
+  it("cancel_workflow_run says a queued or stopped run is cancelled too, and names what it refuses", () => {
+    const d = tools().cancel_workflow_run.description as string;
+    assert.doesNotMatch(d, /Refuses a run that is not running/);
+    assert.match(d, /running, stopped or queued/);
+    assert.match(d, /run_already_ended/);
+  });
+
+  for (const tool of ["declare_workflow", "save_workflow_version", "check_workflow"]) {
+    it(`${tool}: a station offers no \`fields\` key (the module refuses it; \`outputs\` is the key)`, () => {
+      assert.equal("fields" in stationShape(tool).shape, false);
+    });
+    it(`${tool}: a station's \`when\` states its shape`, () => {
+      const d = stationShape(tool).shape.when.description as string;
+      assert.match(d, /\{field, equals\}/);
+      assert.match(d, /outputs/);
+    });
+  }
+
+  it("list_declared_workflows lists archived workflows when asked, and only then", async () => {
+    await tools().list_declared_workflows.execute({ archived: true }, as("user"));
+    await tools().list_declared_workflows.execute({}, as("user"));
+    await tools().list_declared_workflows.execute({ archived: false }, as("user"));
+    assert.deepEqual(sent.map((s) => s.path), [`${B}?archived=true`, B, B]);
+    assert.match(tools().list_declared_workflows.description as string, /archived/);
+  });
+});
