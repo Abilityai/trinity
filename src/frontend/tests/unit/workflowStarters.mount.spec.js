@@ -81,13 +81,16 @@ const editWith = (def, extra = {}) => {
 const NEVER_FORM = /\bpiper\b|wf_5|starter_agent_unreachable|starters_invalid/
 
 describe('the form: who can start a run', () => {
-  it('always says people who can open it can; the agents are picked by their labels and go out as `starters`', async () => {
+  // ent#1549 review 8: the module lets the owner, the stop owner and an admin start a run (service._may_start),
+  // not everyone who can open the workflow (a person who can only read it is refused `not_workflow_starter`).
+  it('names the people who may start a run (owner, stop owner, admins); the agents are picked by their labels and go out as `starters`', async () => {
     http.post.mockResolvedValue({ data: { workflow: { id: 'wf_1', slug: 'brief' } } })
     const w = mount(WorkflowForm, { global: { stubs }, attachTo: document.body })
     await flushPromises()
     const sec = w.get('[data-testid="wf-form-starters"]')
     expect(sec.text()).toContain('Who can start a run')
-    expect(sec.get('[data-testid="wf-form-starters-people"]').text()).toBe('People who can open this workflow')
+    expect(sec.get('[data-testid="wf-form-starters-people"]').text()).toBe("The workflow's owner, its stop owner and admins")
+    expect(sec.text()).not.toContain('People who can open this workflow')
     expect(sec.text()).toContain('These agents too')
     const options = sec.findAll('[data-testid="wf-form-starter-option"]')
     expect(options.map((o) => o.text())).toEqual(['Piper the planner', 'Ruby'])
