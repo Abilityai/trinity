@@ -11,6 +11,7 @@ import { z } from "zod";
 
 import { createDeclaredWorkflowTools } from "./declared_workflows.js";
 import { TrinityClient } from "../client.js";
+import { configureAudit, withAudit } from "../audit.js";
 
 type Sent = { method: string; path: string; headers: Record<string, string>; body?: unknown };
 let sent: Sent[] = [];
@@ -583,5 +584,71 @@ describe("trinity-enterprise#1549 the workflow tools' descriptions match the mod
     await tools().list_declared_workflows.execute({ archived: false }, as("user"));
     assert.deepEqual(sent.map((s) => s.path), [`${B}?archived=true`, B, B]);
     assert.match(tools().list_declared_workflows.description as string, /archived/);
+  });
+});
+
+// ent#1549 review item 10: server.ts wraps every tool in withAudit, which
+// labels a call by throw/no-throw. These tools return their refusals, so
+// without the stamp a refused or failed call was audited `success: true`.
+describe("trinity-enterprise#1549 a refused or failed workflow call is audited as one", () => {
+  let rows: Array<Record<string, unknown>> = [];
+  beforeEach(() => {
+    rows = [];
+    configureAudit({ apiUrl: "http://audit.test", secret: "test-secret" });
+    const backend = globalThis.fetch;
+    globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
+      if (String(url).endsWith("/api/internal/audit")) {
+        rows.push(JSON.parse(String(init?.body)).details);
+        return new Response("{}", { status: 200 });
+      }
+      return backend(url, init);
+    }) as typeof fetch;
+  });
+  afterEach(() => {
+    configureAudit({ apiUrl: "", secret: "" });
+  });
+  const audited = (name: string): ((p: unknown, ctx: unknown) => Promise<string>) =>
+    withAudit(name, tools()[name].execute) as any;
+
+  it("a refusal decided in the tool (an agent key on a person's act) is a denial, and no request is sent", async () => {
+    const out = JSON.parse(await audited("save_workflow_version")({ workflow_id: "p1", ...DEF }, as("agent")));
+    assert.equal(out.code, "persons_act");
+    assert.equal(sent.length, 0);
+    assert.deepEqual([rows.length, rows[0].success, rows[0].denied, rows[0].error], [1, false, true, "persons_act"]);
+  });
+
+  it("a scope the tools do not take is a denial", async () => {
+    await audited("list_declared_workflows")({}, as("ops"));
+    assert.deepEqual([rows[0].success, rows[0].denied, rows[0].error], [false, true, "key_not_supported"]);
+  });
+
+  it("a backend 403 is a denial, by its code", async () => {
+    answer = { status: 403, body: { detail: { code: "agent_not_a_starter", message: "Not named." } } };
+    const out = JSON.parse(await audited("start_workflow_run")({ workflow_id: "p1" }, as("agent")));
+    assert.equal(out.code, "agent_not_a_starter");
+    assert.deepEqual([rows[0].success, rows[0].denied, rows[0].error], [false, true, "HTTP 403: agent_not_a_starter"]);
+  });
+
+  it("a backend refusal that is not about who calls (409, 422, 404) is a failure, never a denial", async () => {
+    for (const [status, code] of [[409, "limits_change_by_save"], [422, "unknown_key"], [404, "workflow_not_found"]] as const) {
+      answer = { status, body: { detail: { code, message: "m" } } };
+      await audited("save_workflow_version")({ workflow_id: "p1", ...DEF }, as("user"));
+    }
+    assert.deepEqual(rows.map((r) => [r.success, "denied" in r, r.error]), [
+      [false, false, "HTTP 409: limits_change_by_save"],
+      [false, false, "HTTP 422: unknown_key"],
+      [false, false, "HTTP 404: workflow_not_found"],
+    ]);
+  });
+
+  it("a backend error with no code is a failure named by its status", async () => {
+    answer = { status: 500, body: { detail: "boom" } };
+    await audited("get_workflow_run")({ run_id: "r1" }, as("user"));
+    assert.deepEqual([rows[0].success, "denied" in rows[0], rows[0].error], [false, false, "HTTP 500"]);
+  });
+
+  it("a call that succeeds stays a success", async () => {
+    await audited("get_workflow_run")({ run_id: "r1" }, as("user"));
+    assert.deepEqual([rows[0].success, "denied" in rows[0], "error" in rows[0]], [true, false, false]);
   });
 });

@@ -35,10 +35,12 @@
 import { z } from "zod";
 import { TrinityClient, ApiError } from "../client.js";
 import type { McpAuthContext } from "../types.js";
-import { agentKeyToolAccess, HUMAN_ONLY_KEYS_NOT_SHOWN, humanOnlyToolAccess, projectToolAccess } from "../access.js";
+import { accessDenied, agentKeyToolAccess, HUMAN_ONLY_KEYS_NOT_SHOWN, humanOnlyToolAccess, projectToolAccess } from "../access.js";
+import { toolFailed, type ToolCallContext } from "../audit.js";
 
 const BASE = "/api/enterprise/workflows";
-type Ctx = { session?: McpAuthContext } | undefined;
+// ToolCallContext: the per-call context withAudit reads the outcome stamp from (#2807, #4026).
+type Ctx = (ToolCallContext & { session?: McpAuthContext }) | undefined;
 
 /** A refusal decided in the tool: no request was sent. */
 class ToolRefusal extends Error {
@@ -177,12 +179,22 @@ function parseError(e: unknown): { status?: number; code?: string; message: stri
 }
 
 const ok = (data: unknown): string => JSON.stringify(data, null, 2);
-const fail = (e: unknown): string => {
+/**
+ * The caller's envelope, and the audit outcome stamped on this call (ent#1549
+ * review 10): a refusal decided in the tool and a backend 401/403 are denials
+ * (`accessDenied`); any other failure is a failure (`toolFailed`). Before, every
+ * returned refusal here was audited `success: true`.
+ */
+const fail = (e: unknown, ctx: Ctx): string => {
   const { status, code, message, detailIsString } = parseError(e);
   let error = message;
   if (!code && status === 404) error = "Declared workflows are not available on this platform, or nothing with this id is yours to see.";
   else if (status === 403 && detailIsString && /is not licensed/.test(message)) error = "Declared workflows are not licensed for this instance.";
-  return JSON.stringify({ success: false, error, ...(code ? { code } : {}) }, null, 2);
+  const envelope = { success: false, error, ...(code ? { code } : {}) };
+  if (e instanceof ToolRefusal) return accessDenied(ctx, envelope, e.code);
+  const reason = status === undefined ? undefined : `HTTP ${status}${code ? `: ${code}` : ""}`;
+  if (status === 401 || status === 403) return accessDenied(ctx, envelope, reason);
+  return toolFailed(ctx, envelope, reason);
 };
 
 const enc = encodeURIComponent;
@@ -228,11 +240,11 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
   const send = (c: TrinityClient, method: string, path: string, body?: unknown, headers?: Record<string, string>) =>
     c.request<unknown>(method, path, body, false, undefined, headers);
 
-  const run = async (fn: () => Promise<unknown>) => {
+  const run = async (ctx: Ctx, fn: () => Promise<unknown>) => {
     try {
       return ok(await fn());
     } catch (e) {
-      return fail(e);
+      return fail(e, ctx);
     }
   };
 
@@ -244,7 +256,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
       `${refuses}. Every refusal is recorded with the person in the run record.` + NEVER_RESENT + PERSON_WHO_MAY_CALL,
     parameters: z.object({ workflow_id: workflowId, version_id: versionId, station_key: stationKey }),
     execute: async (p: { workflow_id: string; version_id: string; station_key: string }, ctx?: Ctx) =>
-      run(async () => send(person(ctx, `${verb[0].toUpperCase()}${verb.slice(1)} a station`), "POST",
+      run(ctx, async () => send(person(ctx, `${verb[0].toUpperCase()}${verb.slice(1)} a station`), "POST",
         `${BASE}/${enc(p.workflow_id)}/versions/${enc(p.version_id)}/stations/${enc(p.station_key)}/${verb}`)),
   });
 
@@ -264,7 +276,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         archived: z.boolean().optional().describe("true: list only archived workflows. Left out: the ones not archived."),
       }),
       execute: async (p: { archived?: boolean }, ctx?: Ctx) =>
-        run(async () => get(reader(ctx), p.archived ? `${BASE}?archived=true` : BASE)),
+        run(ctx, async () => get(reader(ctx), p.archived ? `${BASE}?archived=true` : BASE)),
     },
     get_declared_workflow: {
       name: "get_declared_workflow",
@@ -275,7 +287,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         READ_WHO_MAY_CALL + NOT_THE_HARNESS,
       parameters: z.object({ workflow_id: workflowId }),
       execute: async (p: { workflow_id: string }, ctx?: Ctx) =>
-        run(async () => get(reader(ctx), `${BASE}/${enc(p.workflow_id)}`)),
+        run(ctx, async () => get(reader(ctx), `${BASE}/${enc(p.workflow_id)}`)),
     },
     list_workflow_runs: {
       name: "list_workflow_runs",
@@ -287,7 +299,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         NOT_THE_HARNESS,
       parameters: z.object({ workflow_id: workflowId, limit: z.number().int().min(1).max(200).optional() }),
       execute: async (p: { workflow_id: string; limit?: number }, ctx?: Ctx) =>
-        run(async () => get(reader(ctx), `${BASE}/${enc(p.workflow_id)}/runs${p.limit ? `?limit=${p.limit}` : ""}`)),
+        run(ctx, async () => get(reader(ctx), `${BASE}/${enc(p.workflow_id)}/runs${p.limit ? `?limit=${p.limit}` : ""}`)),
     },
     get_workflow_run: {
       name: "get_workflow_run",
@@ -301,7 +313,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         NEVER_RESENT + READ_WHO_MAY_CALL + NOT_THE_HARNESS,
       parameters: z.object({ run_id: runId }),
       execute: async (p: { run_id: string }, ctx?: Ctx) =>
-        run(async () => get(reader(ctx), `${BASE}/runs/${enc(p.run_id)}`)),
+        run(ctx, async () => get(reader(ctx), `${BASE}/runs/${enc(p.run_id)}`)),
     },
 
     get_workflow_measures: {
@@ -323,7 +335,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
           "Only runs of this version: its number (\"3\") or id. Omit for every version."),
       }),
       execute: async (p: { slug: string; days?: number; version?: string }, ctx?: Ctx) =>
-        run(async () => {
+        run(ctx, async () => {
           const q = new URLSearchParams();
           if (p.days !== undefined) q.set("days", String(p.days));
           if (p.version !== undefined) q.set("version", p.version);
@@ -344,7 +356,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         "to see." + NEVER_RESENT + READ_WHO_MAY_CALL + NOT_THE_HARNESS,
       parameters: z.object({ workflow_id: workflowId.optional() }),
       execute: async (p: { workflow_id?: string }, ctx?: Ctx) =>
-        run(async () => get(reader(ctx), p.workflow_id ? `${BASE}/${enc(p.workflow_id)}/waiting` : `${BASE}/waiting`)),
+        run(ctx, async () => get(reader(ctx), p.workflow_id ? `${BASE}/${enc(p.workflow_id)}/waiting` : `${BASE}/waiting`)),
     },
 
     // ------------------------------------------------------- a person's acts
@@ -360,7 +372,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         NEVER_RESENT + PERSON_WHO_MAY_CALL,
       parameters: z.object(definition).passthrough(),
       execute: async (p: Record<string, unknown>, ctx?: Ctx) =>
-        run(async () => send(person(ctx, "Declaring a workflow"), "POST", BASE, p)),
+        run(ctx, async () => send(person(ctx, "Declaring a workflow"), "POST", BASE, p)),
     },
     save_workflow_version: {
       name: "save_workflow_version",
@@ -374,7 +386,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
       parameters: z.object({ workflow_id: workflowId, ...definition }).passthrough(),
       execute: async (p: { workflow_id: string } & Record<string, unknown>, ctx?: Ctx) => {
         const { workflow_id, ...body } = p;
-        return run(async () => send(person(ctx, "Saving a workflow version"), "PUT", `${BASE}/${enc(workflow_id)}`, body));
+        return run(ctx, async () => send(person(ctx, "Saving a workflow version"), "PUT", `${BASE}/${enc(workflow_id)}`, body));
       },
     },
     // trinity-enterprise#1655: the reads behind the create-and-change form, a person's own (writes nothing).
@@ -389,7 +401,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         "(`person_required`)." + NEVER_RESENT + PERSON_WHO_MAY_CALL,
       parameters: z.object({}),
       execute: async (_p: Record<string, never>, ctx?: Ctx) =>
-        run(async () => send(person(ctx, "Reading the workflow catalog"), "GET", `${BASE}/catalog`)),
+        run(ctx, async () => send(person(ctx, "Reading the workflow catalog"), "GET", `${BASE}/catalog`)),
     },
     get_workflow_form: {
       name: "get_workflow_form",
@@ -402,7 +414,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         "a key that is not a person's, and a workflow you may not see (one not-found answer)." + NEVER_RESENT + PERSON_WHO_MAY_CALL,
       parameters: z.object({ workflow_id: workflowId }),
       execute: async (p: { workflow_id: string }, ctx?: Ctx) =>
-        run(async () => send(person(ctx, "Reading a workflow's form"), "GET", `${BASE}/${enc(p.workflow_id)}/form`)),
+        run(ctx, async () => send(person(ctx, "Reading a workflow's form"), "GET", `${BASE}/${enc(p.workflow_id)}/form`)),
     },
     check_workflow: {
       name: "check_workflow",
@@ -416,7 +428,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
       execute: async (p: { workflow_id?: string } & Record<string, unknown>, ctx?: Ctx) => {
         const { workflow_id, ...body } = p;
         const q = workflow_id ? `?workflow_id=${enc(workflow_id)}` : "";
-        return run(async () => send(person(ctx, "Checking a workflow"), "POST", `${BASE}/check${q}`, body));
+        return run(ctx, async () => send(person(ctx, "Checking a workflow"), "POST", `${BASE}/check${q}`, body));
       },
     },
     approve_workflow_station: stationAct("approve",
@@ -446,7 +458,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         idempotency_key: z.string().min(1).max(200).optional(),
       }),
       execute: async (p: { workflow_id: string; fields?: Record<string, unknown>; idempotency_key?: string }, ctx?: Ctx) =>
-        run(async () => {
+        run(ctx, async () => {
           const c = reader(ctx);
           const headers: Record<string, string> = {};
           if (p.idempotency_key) headers["Idempotency-Key"] = p.idempotency_key;
@@ -471,7 +483,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
           .describe("What happens to a step already running: finish (default) or end_now."),
       }),
       execute: async (p: { workflow_id: string; live_steps?: "finish" | "end_now" }, ctx?: Ctx) =>
-        run(async () => send(person(ctx, "Pausing a workflow"), "POST", `${BASE}/${enc(p.workflow_id)}/pause`,
+        run(ctx, async () => send(person(ctx, "Pausing a workflow"), "POST", `${BASE}/${enc(p.workflow_id)}/pause`,
           p.live_steps ? { live_steps: p.live_steps } : undefined)),
     },
     resume_workflow: {
@@ -483,7 +495,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         NEVER_RESENT + PERSON_WHO_MAY_CALL,
       parameters: z.object({ workflow_id: workflowId }),
       execute: async (p: { workflow_id: string }, ctx?: Ctx) =>
-        run(async () => send(person(ctx, "Resuming a workflow"), "POST", `${BASE}/${enc(p.workflow_id)}/resume`)),
+        run(ctx, async () => send(person(ctx, "Resuming a workflow"), "POST", `${BASE}/${enc(p.workflow_id)}/resume`)),
     },
     // trinity-enterprise#1655: archive and restore, never delete
     archive_workflow: {
@@ -497,7 +509,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         NEVER_RESENT + PERSON_WHO_MAY_CALL,
       parameters: z.object({ workflow_id: workflowId }),
       execute: async (p: { workflow_id: string }, ctx?: Ctx) =>
-        run(async () => send(person(ctx, "Archiving a workflow"), "POST", `${BASE}/${enc(p.workflow_id)}/archive`)),
+        run(ctx, async () => send(person(ctx, "Archiving a workflow"), "POST", `${BASE}/${enc(p.workflow_id)}/archive`)),
     },
     restore_workflow: {
       name: "restore_workflow",
@@ -509,7 +521,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         NEVER_RESENT + PERSON_WHO_MAY_CALL,
       parameters: z.object({ workflow_id: workflowId }),
       execute: async (p: { workflow_id: string }, ctx?: Ctx) =>
-        run(async () => send(person(ctx, "Restoring a workflow"), "POST", `${BASE}/${enc(p.workflow_id)}/restore`)),
+        run(ctx, async () => send(person(ctx, "Restoring a workflow"), "POST", `${BASE}/${enc(p.workflow_id)}/restore`)),
     },
     cancel_workflow_run: {
       name: "cancel_workflow_run",
@@ -527,7 +539,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
           .describe("The stop you are cancelling from; the cancel is refused if the run has already left it."),
       }),
       execute: async (p: { run_id: string; stop_no?: number }, ctx?: Ctx) =>
-        run(async () => send(person(ctx, "Cancelling a workflow run"), "POST", `${BASE}/runs/${enc(p.run_id)}/cancel`,
+        run(ctx, async () => send(person(ctx, "Cancelling a workflow run"), "POST", `${BASE}/runs/${enc(p.run_id)}/cancel`,
           p.stop_no === undefined ? undefined : { stop_no: p.stop_no })),
     },
     retry_workflow_step: {
@@ -548,7 +560,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         idempotency_key: z.string().min(1).max(200).optional(),
       }),
       execute: async (p: { run_id: string; acknowledge_may_have_acted?: boolean; idempotency_key?: string }, ctx?: Ctx) =>
-        run(async () => send(person(ctx, "Retrying a workflow step"), "POST", `${BASE}/runs/${enc(p.run_id)}/retry`,
+        run(ctx, async () => send(person(ctx, "Retrying a workflow step"), "POST", `${BASE}/runs/${enc(p.run_id)}/retry`,
           p.acknowledge_may_have_acted === undefined ? {} : { acknowledge_may_have_acted: p.acknowledge_may_have_acted },
           p.idempotency_key ? { "Idempotency-Key": p.idempotency_key } : undefined)),
     },
@@ -568,7 +580,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         "answer)." + NEVER_RESENT + PERSON_WHO_MAY_CALL,
       parameters: z.object({ run_id: runId, station_key: stationKey, idempotency_key: z.string().min(1).max(200).optional() }),
       execute: async (p: { run_id: string; station_key: string; idempotency_key?: string }, ctx?: Ctx) =>
-        run(async () => send(person(ctx, "Approving a workflow step"), "POST",
+        run(ctx, async () => send(person(ctx, "Approving a workflow step"), "POST",
           `${BASE}/runs/${enc(p.run_id)}/steps/${enc(p.station_key)}/approve`, undefined,
           p.idempotency_key ? { "Idempotency-Key": p.idempotency_key } : undefined)),
     },
@@ -587,7 +599,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         idempotency_key: z.string().min(1).max(200).optional(),
       }),
       execute: async (p: { run_id: string; station_key: string; reason?: string; idempotency_key?: string }, ctx?: Ctx) =>
-        run(async () => send(person(ctx, "Rejecting a workflow step"), "POST",
+        run(ctx, async () => send(person(ctx, "Rejecting a workflow step"), "POST",
           `${BASE}/runs/${enc(p.run_id)}/steps/${enc(p.station_key)}/reject`,
           p.reason === undefined ? undefined : { reason: p.reason },
           p.idempotency_key ? { "Idempotency-Key": p.idempotency_key } : undefined)),
@@ -610,7 +622,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
       }),
       execute: async (p: { workflow_id: string } & Record<string, unknown>, ctx?: Ctx) => {
         const { workflow_id, ...body } = p;
-        return run(async () => send(person(ctx, "Setting a workflow's limits"), "PUT",
+        return run(ctx, async () => send(person(ctx, "Setting a workflow's limits"), "PUT",
           `${BASE}/${enc(workflow_id)}/limits`, body));
       },
     },
@@ -626,7 +638,7 @@ export function createDeclaredWorkflowTools(client: TrinityClient, requireApiKey
         "and output that is not an object." + NEVER_RESENT + RECORD_WHO_MAY_CALL + NOT_THE_HARNESS,
       parameters: z.object({ run_id: runId, station_key: stationKey, output: z.record(z.string(), z.unknown()) }),
       execute: async (p: { run_id: string; station_key: string; output: Record<string, unknown> }, ctx?: Ctx) =>
-        run(async () => {
+        run(ctx, async () => {
           const { c, turn } = stepAgent(ctx);
           return send(c, "POST", `${BASE}/runs/${enc(p.run_id)}/steps/${enc(p.station_key)}/output`,
             { output: p.output }, turn ? { "X-Trinity-Execution-Id": turn } : undefined);
