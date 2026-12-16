@@ -363,3 +363,62 @@ class TestPilotApprovedRunKeepsItsFrozenForm:
         assert self._go(approved, rec, "exec-1549-c") == "queued"
         assert len(pilot.backlog.enqueued) == 1
         assert pilot.backlog.enqueued[0]["expected_form"] == "model"
+
+
+# ---------------------------------------------------------------------------
+# Smaller 4. The two expected_form hand-offs, each pinned
+# ---------------------------------------------------------------------------
+
+class TestExpectedFormHandOffs:
+    def test_run_async_task_hands_the_form_to_execute_task(self, monkeypatch):
+        import importlib
+        ce = importlib.import_module("services.chat_execution_service")
+        seen = []
+
+        class _Svc:
+            async def execute_task(self, **kw):
+                seen.append(kw)
+                from services.execution_envelope import TaskExecutionResult
+                return TaskExecutionResult(execution_id=EID, status="success", response="")
+        monkeypatch.setattr(ce, "get_task_execution_service", lambda: _Svc())
+        monkeypatch.setattr(ce, "run_post_turn_delivery", AsyncMock(return_value=None))
+        asyncio.run(ce.run_async_task(
+            agent_name=AGENT, request=_request(async_mode=True), execution_id=EID,
+            collaboration_activity_id=None, x_source_agent=None, expected_form="script"))
+        assert [kw.get("expected_form") for kw in seen] == ["script"]
+
+    def test_the_backlog_drain_hands_the_queued_form_to_run_async_task(self, monkeypatch):
+        """Through the real `BacklogService.enqueue` blob and the real
+        `_spawn_drain` (the test_2328 shape)."""
+        import json
+        import services.chat_execution_service as ce
+        from database import db
+        from services.backlog_service import BacklogService
+
+        written = {}
+
+        def _to_queued(execution_id, metadata, queued_at, conversation_key=None):
+            written[execution_id] = metadata
+            return True
+        monkeypatch.setattr(db, "get_queued_count", lambda agent: 0)
+        monkeypatch.setattr(db, "get_max_backlog_depth", lambda agent: 50)
+        monkeypatch.setattr(db, "update_execution_to_queued", _to_queued)
+        monkeypatch.setenv("PULL_MODE_PILOT_AGENTS", "")
+        assert asyncio.run(BacklogService().enqueue(
+            agent_name=AGENT, execution_id=EID, request=_request(async_mode=True),
+            effective_timeout=90, user_id=1, user_email="u@example.com",
+            subscription_id=None, x_source_agent=None, triggered_by="manual",
+            collaboration_activity_id=None, expected_form="script")) is True
+        meta = json.loads(written[EID])
+
+        drained = []
+
+        async def _run_async_task(**kw):
+            drained.append(kw)
+        monkeypatch.setattr(ce, "run_async_task", _run_async_task)
+
+        async def go():
+            await BacklogService()._spawn_drain(AGENT, EID, meta)
+            await _settle_background()
+        asyncio.run(go())
+        assert [kw.get("expected_form") for kw in drained] == ["script"]
