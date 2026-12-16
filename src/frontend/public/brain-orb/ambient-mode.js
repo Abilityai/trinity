@@ -34,7 +34,7 @@ export function createAmbient(ctx) {
   let feed = 'connecting';            // connecting | ok | lost | signed-out | no-runs | standalone
   let fails = 0;
   let agentStatus = null, summary = summarizeRuns([], Date.now()), queued = 0, runsReadable = false;
-  let scheduleNames = new Map(), nextRun = null, schedulesAt = 0, graphAt = 0;
+  let scheduleNames = new Map(), nextRun = null, schedulesAt = 0, schedulesReadable = false, graphAt = 0;
   let counts = null;
   let stream = null;                  // {id, abort, seen}
   const seenByRun = new Map();        // run id -> entries already played (reconnect replays the buffer)
@@ -274,6 +274,9 @@ export function createAmbient(ctx) {
           scheduleNames = new Map(list.map((x) => [x.id, x.name]).filter((x) => x[1]));
           const up = list.filter((x) => x.enabled && parseTs(x.next_run_at) > now).sort((x, y) => parseTs(x.next_run_at) - parseTs(y.next_run_at))[0];
           nextRun = up ? { at: parseTs(up.next_run_at), name: up.name || 'a scheduled task' } : null;
+          schedulesReadable = true;
+        } else {
+          schedulesReadable = false;
         }
       }
       if (now - graphAt > GRAPH_MS) { graphAt = now; refreshCounts(myGen); }
@@ -320,15 +323,16 @@ export function createAmbient(ctx) {
     $('amLed').style.background = !known ? '#55607a' : up ? '#00e0a0' : '#f0b100';
     $('amStatus').textContent = feed === 'standalone' ? 'not connected' : !known ? 'unknown' : !up ? (agentStatus || 'unknown') : s.running ? 'running a task' : 'online · idle';
     const row = (id, v) => { $(id).textContent = v; };
-    if (!runsReadable) { row('amRunK', 'runs'); row('amRun', 'not visible to you'); }
+    if (feed === 'no-runs') { row('amRunK', 'runs'); row('amRun', 'not visible to you'); }
+    else if (!known || !runsReadable) { row('amRunK', 'runs'); row('amRun', '–'); }
     else if (s.running) { row('amRunK', 'running'); row('amRun', `${runName(s.running, scheduleNames)} · ${ago(now - (parseTs(s.running.started_at) || now))}`); }
     else if (s.last) { row('amRunK', 'last run'); row('amRun', `${runName(s.last, scheduleNames)} ${s.last.status === 'failed' ? '✕' : '✓'} ${ago(now - (s.lastEndedAt || now))} ago`); }
     else { row('amRunK', 'last run'); row('amRun', 'none yet'); }
-    row('amNext', nextRun && nextRun.at > now ? `${nextRun.name} in ${ago(nextRun.at - now)}` : 'nothing scheduled');
+    row('amNext', !known || !schedulesReadable ? '–' : nextRun && nextRun.at > now ? `${nextRun.name} in ${ago(nextRun.at - now)}` : 'nothing scheduled');
     row('amQueue', known ? fmt(queued) : '–');
     row('amCtx', s.contextPct == null ? '–' : Math.round(s.contextPct * 100) + '%');
-    row('amDay', runsReadable ? `${s.runs24h} runs · ${s.failed24h} failed` : '–');
-    row('amCost', runsReadable ? '$' + s.cost24h.toFixed(2) : '–');
+    row('amDay', known && runsReadable ? `${s.runs24h} runs · ${s.failed24h} failed` : '–');
+    row('amCost', known && runsReadable ? '$' + s.cost24h.toFixed(2) : '–');
   }
   function renderMood() {
     const m = deriveMood({
@@ -358,7 +362,7 @@ export function createAmbient(ctx) {
     if (summary.running) return setLine('working', runName(summary.running, scheduleNames), 'live · waiting for the next step');
     const now = Date.now();
     const lastTxt = summary.last ? `last worked ${ago(now - (summary.lastEndedAt || now))} ago` : runsReadable ? 'no runs yet' : '';
-    const nextTxt = nextRun && nextRun.at > now ? `next: ${nextRun.name} in ${ago(nextRun.at - now)}` : 'nothing scheduled';
+    const nextTxt = !schedulesReadable ? '' : nextRun && nextRun.at > now ? `next: ${nextRun.name} in ${ago(nextRun.at - now)}` : 'nothing scheduled';
     setLine('resting', lastTxt, nextTxt);
   }
   function renderRibbon() {
@@ -435,7 +439,7 @@ export function createAmbient(ctx) {
     active = true; gen++;
     snap = ctx.snapshot();
     feed = ctx.agentBase() ? 'connecting' : 'standalone';
-    fails = 0; schedulesAt = 0; graphAt = Date.now(); lastLogId = null; lastLogNotes = false; lastLiveAt = 0; orbState = '';
+    fails = 0; runsReadable = false; schedulesReadable = false; nextRun = null; schedulesAt = 0; graphAt = Date.now(); lastLogId = null; lastLogNotes = false; lastLiveAt = 0; orbState = '';
     history.length = 0; usedIds.length = 0; ticks.length = 0; play.last = null;
     counts = countsOf(ctx.data());
     notes();

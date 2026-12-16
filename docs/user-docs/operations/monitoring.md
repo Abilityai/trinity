@@ -13,10 +13,11 @@ Multi-layer health monitoring for the agent fleet with real-time alerts, automat
 | unhealthy | Significant problems |
 | critical | Immediate attention required |
 | unknown | Unable to determine status |
+| stopped | The agent was stopped on purpose. Not an incident: its only issue reads *Agent is stopped; start it with start_agent*. The fleet summary on the API counts these separately (`stopped`); the Health tab has no card for them. Known issue in v1.1.0 (#5111): the *crashed* and *heartbeat lost* alerts can still be raised for an agent its owner stopped |
 
 **Three Monitoring Layers:**
 
-1. **Docker layer** -- Container status, CPU/memory usage, restart count, OOM detection.
+1. **Docker layer** -- Container status, CPU/memory usage, restart count, OOM detection. CPU is recorded as a percent of the agent's own CPU limit, so 100 means the agent is at its cap however many cores the host has, and the CPU warning and critical thresholds compare against that number.
 2. **Network layer** -- Agent HTTP reachability with latency tracking.
 3. **Business layer** -- Runtime availability, context usage, error rates.
 

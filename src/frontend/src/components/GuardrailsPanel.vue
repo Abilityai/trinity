@@ -88,32 +88,33 @@
             agents): they get answers without running commands. A visitor's conversation cannot
             set up schedules, loops, reminders, events or event subscriptions, but with the shell
             a visitor can leave work behind that sets them up after the conversation ends. People
-            you share the agent with never run commands{{ seatsAvailable ? ', except its primary person (below)' : '' }}.
+            you share the agent with never run commands{{ seatsAvailable ? ', except people seated on it (below)' : '' }}.
             Applies to the next message.
           </p>
         </div>
 
-        <!-- trinity-enterprise#1318: a person seated as primary has the agent
-             work in full for them. Saved on change and read live per turn, so
-             no restart. Shown only where people can be seated on agents. -->
+        <!-- trinity-enterprise#1318, #1622: a person seated on the agent
+             (a viewer excepted) has it work in full for them. Saved on change
+             and read live per turn, so no restart. Shown only where people can
+             be seated on agents. -->
         <div v-if="seatsAvailable" class="space-y-1" data-testid="guardrails-seat-reach">
           <BaseToggle
             :model-value="seatReach"
-            label="The agent works in full for its primary person"
-            aria-label="The agent works in full for its primary person"
+            label="Seated people get the agent in full"
+            aria-label="Seated people get the agent in full"
             :disabled="savingSeatReach || saving"
             @update:model-value="setSeatReach"
           />
           <p :class="HELP_CLASS">
-            On: the person seated as primary on this agent can have it run commands, its own
-            playbooks and the tools you added, also on a Gemini or Codex agent and when another
-            agent calls it during their turn. During their turn the agent still cannot use Trinity
-            to change its settings, credentials, instructions or sharing, or to set up schedules,
-            loops and reminders. The shell reaches everything the agent can: its own files, which
-            it can also edit (its instructions and .env included), and the agent's own key, so on
-            means you trust this person with what the agent can reach. Off: they get answers
-            without running commands, like anyone else you share the agent with. Applies to the
-            next message.
+            On: people seated on this agent as primary, approver or collaborator can have it run
+            commands, its own playbooks and the tools you added, also on a Gemini or Codex agent
+            and when another agent calls it during their turn. A viewer seat gives none of this.
+            During their turn the agent still cannot use Trinity to change its settings,
+            credentials, instructions or sharing, or to set up schedules, loops and reminders. The
+            shell reaches everything the agent can: its own files, which it can also edit (its
+            instructions and .env included), and the agent's own key, so on means you trust these
+            people with what the agent can reach. Off: they get answers without running commands,
+            like anyone else you share the agent with. Applies to the next message.
           </p>
         </div>
       </form>
@@ -295,11 +296,11 @@ async function setSeatReach(value) {
   try {
     await agentsStore.setGuardrails(props.agentName, { ...stored.value, primary_reach: value })
     showToast(value
-      ? 'The agent works in full for its primary person again'
-      : 'The primary person can no longer have the agent run commands', 'success')
+      ? 'Seated people get the agent in full again'
+      : 'Seated people can no longer have the agent run commands', 'success')
   } catch (err) {
     seatReach.value = previous
-    const detail = err.response?.data?.detail || 'Failed to save the primary person setting'
+    const detail = err.response?.data?.detail || 'Failed to save the seated people setting'
     errorMessage.value = detail
     showToast(detail, 'error')
   } finally {

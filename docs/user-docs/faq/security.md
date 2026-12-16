@@ -139,7 +139,7 @@ No. An agent can write a canvas and mark it for its roster, but it cannot create
 
 ## Can an agent turn on its own wake-on-answer?
 
-No. **Wake this agent when an ask it raised ends** means each answer, cancellation or expiry can start a turn the owner pays for, so the switch belongs to people. An agent's key acts for its owner, but `PUT /api/agents/{name}/operator-resume` refuses it with `403` before anything changes. Only the agent's owner or an admin can turn the switch on or off, from **Settings → Reliability**. An agent can still read the setting, so it can tell whether an answer will wake it. See [Agent Configuration](../agents/agent-configuration.md#wake-when-an-ask-ends).
+No. **Wake this agent when its asks end** means each answer, cancellation or expiry can start a turn the owner pays for, so the switch belongs to people. An agent's key acts for its owner, but `PUT /api/agents/{name}/operator-resume` refuses it with `403` before anything changes. Only the agent's owner or an admin can turn the switch on or off, from **Settings → Reliability**. An agent can still read the setting, so it can tell whether an answer will wake it. See [Agent Configuration](../agents/agent-configuration.md#wake-when-an-ask-ends).
 
 ## Can an agent change its own autonomy, resources, or guardrails?
 

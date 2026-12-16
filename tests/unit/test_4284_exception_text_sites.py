@@ -784,6 +784,12 @@ def _mcp_status(monkeypatch, result) -> int:
     monkeypatch.setattr(mas, "assert_email_may_reach_agent", lambda *a: {})
     monkeypatch.setattr(mas, "db", MagicMock(get_public_channel_model=lambda a: None))
     monkeypatch.setattr(tes, "dispatch_and_await_terminal", AsyncMock(return_value=result))
+    # The run is over: "timed out" on a run that may still answer is not an
+    # error status at all, it keeps the claim (trinity-enterprise#1412). The
+    # stubbed db holds no row to read that from.
+    idem = mas.idempotency_service
+    monkeypatch.setattr(idem, "execution_liveness",
+                        lambda *a, **k: idem.Liveness(idem.LIVENESS_ENDED))
     with pytest.raises(HTTPException) as exc:
         asyncio.run(mas.dispatch_chat("u@example.com", "test-agent", "hi"))
     return exc.value.status_code

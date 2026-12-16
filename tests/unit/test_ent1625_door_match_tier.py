@@ -1075,6 +1075,21 @@ def test_chat_link_verified_31_days_ago_is_a_visitor(world, channel, door, who, 
 
 @pytest.mark.parametrize("door", ["telegram", "whatsapp"])
 @pytest.mark.parametrize("who,expected", _PEOPLE)
+def test_chat_link_verified_in_the_future_is_a_visitor(world, channel, door, who, expected):
+    """A `verified_at` one day ahead matches nobody: no clock-skew allowance.
+    The account is 400 days old, so it predates the link and only the
+    future check stands between the link and a match (counted from a time
+    ahead, the link would otherwise match for more than 30 days). The turn
+    still runs, as a visitor's: it is not refused."""
+    _set_link_verified_at(world, door, who, _ago(-1))
+    eid = _chat_turn(channel, door, who)
+    assert eid, "the turn was not dispatched"
+    assert _rated(world, eid) == VISITOR
+    assert not _matched(eid)
+
+
+@pytest.mark.parametrize("door", ["telegram", "whatsapp"])
+@pytest.mark.parametrize("who,expected", _PEOPLE)
 def test_chat_link_with_no_verified_at_is_a_visitor(world, channel, door, who, expected):
     _set_link_verified_at(world, door, who, None)
     eid = _chat_turn(channel, door, who)
@@ -1360,6 +1375,8 @@ _ALLOWED = {
     ("services/public_chat_service.py", "run_public_chat"),
     ("services/public_chat_service.py", "_execute_public_chat_background"),
     ("services/mcp_auth_service.py", "dispatch_chat"),
+    # keyless MCP stamps it on the row it creates in advance
+    ("services/mcp_auth_service.py", "_open_turn"),
     # the pass-through, the gate's read of a row created in advance, and the gated replay
     ("services/task_execution_service.py", "execute_task"),
     ("services/task_execution_service.py", "<module>"),
@@ -1413,7 +1430,8 @@ def test_only_the_doors_write_the_matched_account():
     found = _occurrences()
     assert {("adapters/message_router.py", "_run_agent_task"),
             ("services/public_chat_service.py", "run_public_chat"),
-            ("services/mcp_auth_service.py", "dispatch_chat")} <= found, \
+            ("services/mcp_auth_service.py", "dispatch_chat"),
+            ("services/mcp_auth_service.py", "_open_turn")} <= found, \
         "a door no longer records the match: the scan went blind"
     assert found <= _ALLOWED, sorted(found - _ALLOWED)
 

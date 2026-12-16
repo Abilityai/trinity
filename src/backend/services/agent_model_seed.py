@@ -8,7 +8,8 @@ writers are:
 
 * ``PUT /api/agents/{name}/model`` (Settings → Model), which stores what the
   agent accepted (``routers/chat.py``);
-* the create seed, ``seed_default_model``, from the template's declared model;
+* the create seed, ``seed_default_model``, from the template's declared model,
+  or for a new agent that names none, from ``new_agent_model`` (#4922);
 * the boot fill, ``fill_blank_default_models``, for agents created before this:
   its container env first, then its template.yaml, and only when neither
   declares one, the running agent's own ``GET /api/model`` (whatever the last
@@ -27,9 +28,18 @@ import logging
 import urllib.parse
 from typing import Any, Awaitable, Callable, Dict, Iterable, Optional
 
-from services.model_catalog import unrunnable_reason
+from services.model_catalog import claude_code_can_run, unrunnable_reason
 
 logger = logging.getLogger(__name__)
+
+# #4922: the model a NEW Claude Code agent starts on when neither the create
+# request nor its template names one. Written into the new agent's own column
+# only; the platform default (``settings_service.PLATFORM_DEFAULT_MODEL_VALUE``)
+# does not move, so an existing agent with no model of its own stays on it.
+NEW_AGENT_DEFAULT_MODEL = "claude-opus-5-5"
+assert unrunnable_reason(NEW_AGENT_DEFAULT_MODEL, "claude-code") is None, (
+    "NEW_AGENT_DEFAULT_MODEL must be a model catalog id"
+)
 
 TEMPLATE_PATH = "/home/developer/template.yaml"
 _BOOT_DELAY_S = 17
@@ -67,6 +77,46 @@ def seed_default_model(agent_name: str, candidate: Optional[str],
     if db_ops is None:
         from database import db as db_ops
     return bool(db_ops.set_default_model_if(agent_name, None, value))
+
+
+def _platform_default_is_saved() -> bool:
+    from services import settings_service
+
+    return settings_service.platform_default_model_is_saved()
+
+
+def _claude_code_version_of(agent_name: str) -> Optional[str]:
+    from services.docker_service import get_agent_claude_code_version
+
+    return get_agent_claude_code_version(agent_name)
+
+
+def new_agent_model(agent_name: str, runtime: Optional[str] = None) -> Optional[str]:
+    """The model a new agent that names none starts on (#4922):
+    ``NEW_AGENT_DEFAULT_MODEL``, or None to write nothing and leave the agent
+    on the platform default, as before.
+
+    None when the agent is not Claude Code; when an admin saved a platform
+    default (their choice for agents with no model of their own); and when the
+    agent's Claude Code cannot be shown to run the model (an older or
+    unlabelled base image). The agent's own model is never stepped down by the
+    resolver, so writing one its CLI refuses would fail every turn with
+    ``model_unsupported``; left blank, the platform-default rung steps down
+    for it (#4757). A read that raises is "not shown" too. Call it after the
+    agent's container exists: the version is the container's image label.
+    """
+    if not _claude(runtime):
+        return None
+    try:
+        if _platform_default_is_saved():
+            return None
+        version = _claude_code_version_of(agent_name)
+    except Exception as e:  # noqa: BLE001 - not shown: the platform default decides
+        logger.info("[#4922] %s starts on the platform default: %s", agent_name, type(e).__name__)
+        return None
+    if not claude_code_can_run(NEW_AGENT_DEFAULT_MODEL, version):
+        return None
+    return NEW_AGENT_DEFAULT_MODEL
 
 
 async def _read_live_template(agent_name: str) -> Optional[dict]:
