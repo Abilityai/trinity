@@ -1408,6 +1408,43 @@ def schedule_env_from(schedule_context: Optional[dict]) -> Optional[dict]:
     return {"TRINITY_SCHEDULE_NAME": str(schedule_context["name"])}
 
 
+async def pilot_door_form(agent_name: str, message, *, triggered_by: Optional[str],
+                          expected_form: Optional[str] = None) -> Optional[str]:
+    """The form a pull pilot's admission must freeze for this call, or None.
+
+    trinity#5252 review, item 3. On a pull pilot an admission door that
+    pre-acquires capacity (`/task`, an approved gated run) queues the row for
+    the agent's worker, so `execute_task`'s script step never runs and the
+    worker hands the call to the model — with any frozen ``expected_form``
+    unchecked. Such a door asks here first. Non-None means `dispatch` must
+    answer the call (run it, or refuse it by name): the door takes a push slot
+    as the runner itself does (``reject``, no queue) and passes the returned
+    value on as ``expected_form``, so a file that changes between this read
+    and the run is refused rather than sent to a model.
+
+    None: not a pilot's dispatch (no read, no exec — a push agent pays
+    nothing), or a call for the model, which the worker runs as before. The
+    decision mirrors `dispatch`'s own, branch for branch."""
+    from services.pull_pilot import pull_owns_dispatch
+    if not pull_owns_dispatch(agent_name, triggered_by):
+        return None
+    if expected_form is not None and expected_form != "model":
+        return expected_form   # "script" — or an invalid value `dispatch` refuses
+    parsed = parse_call(message) if isinstance(message, str) else None
+    if parsed is None:
+        return None
+    _UNREAD.set(None)
+    try:
+        call = await resolve(agent_name, message)
+    except ScriptPlaybookRefusal:
+        return expected_form or "script"   # `dispatch` names the refusal
+    if call is not None:
+        return expected_form or "script"   # frozen "model": `dispatch` refuses the mismatch
+    if expected_form == "model" and _UNREAD.get() == "stopped":
+        return expected_form               # `dispatch` refuses: the form cannot be read
+    return None
+
+
 async def dispatch(agent_name: str, message, *, execution_id: Optional[str],
                    current_user=None, start_activity=None, expected_form: Optional[str] = None,
                    **run_kwargs):

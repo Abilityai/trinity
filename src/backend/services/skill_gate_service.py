@@ -2046,6 +2046,16 @@ async def _dispatch_approved(record: Dict[str, Any], execution_id: str) -> str:
     if room_id:
         framing = await asyncio.to_thread(_room_framing, room_id)
         system_prompt = "\n\n".join(part for part in (system_prompt, framing) if part)
+    # #1512 (trinity#5252 review, item 3): on a pull pilot the persistent
+    # overflow is the worker's queue, which would run a script call (or a
+    # frozen form gone stale) as a model turn. Such a call takes a push slot
+    # and reaches the script door, carrying the form to check.
+    from services import script_playbook_service
+    expected_form = frozen.get("expected_form")
+    door_form = await script_playbook_service.pilot_door_form(
+        agent, message, triggered_by=triggered_by, expected_form=expected_form)
+    if door_form is not None:
+        overflow_policy, expected_form = "reject", door_form
     request = ParallelTaskRequest(
         message=message,
         model=frozen.get("model"),
@@ -2110,7 +2120,7 @@ async def _dispatch_approved(record: Dict[str, Any], execution_id: str) -> str:
                 collaboration_activity_id=None,
                 is_self_task=False,
                 self_task_activity_id=None,
-                expected_form=frozen.get("expected_form"),
+                expected_form=expected_form,
             ),
         )
     except Exception as exc:
@@ -2142,7 +2152,7 @@ async def _dispatch_approved(record: Dict[str, Any], execution_id: str) -> str:
         user_email=frozen.get("source_user_email"),
         subscription_id=frozen.get("subscription_id"),
         triggered_by_override=triggered_by,
-        expected_form=frozen.get("expected_form"),
+        expected_form=expected_form,
     ))
     _inflight.add(task)
     task.add_done_callback(_inflight.discard)
