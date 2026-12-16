@@ -378,7 +378,7 @@ Every agent create/delete produces an `audit_log` row with matching `target_id` 
 
 ## 14. Global / cross-cutting
 
-**G-01** No resource leak on restart *(Tier B ≤ startup + 5 min, 🔴)*
+**G-01** No resource leak on restart *(Tier B ≤ startup + 5 min, 🔴)* — ✅ checked by E-09 (#5260): a row E-09 finds orphaned that started before the backend booted fires once the boot is `G01_DEADLINE_SECONDS` (360 s) old, without the dwell, with `predates_backend_boot: true`.
 After backend restart, cleanup-service startup sweep + `recover_orphaned_executions` leaves no `status='running'` executions without matching agent registry entries. (Violation = stuck-forever states across restart — a real-world class of bug.)
 
 **G-02** Cleanup cycle completes within SLA *(Tier A, 🟡)*

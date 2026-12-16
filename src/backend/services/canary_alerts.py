@@ -201,7 +201,9 @@ class CanaryAlerts:
             "dispatcher owns it, for two watchdog cycles. The cleanup watchdog "
             "(`_reconcile_orphaned_executions`) should have failed it: check "
             "the cleanup loop is running and its `[Watchdog]` log lines for "
-            "this agent."
+            "this agent. A row that started before the backend restarted "
+            "should have been failed by the startup sweep "
+            "(`recover_orphaned_executions`)."
         ),
         "G-03": (
             "A terminal `schedule_executions` row has `started_at` after "
@@ -778,7 +780,8 @@ class CanaryAlerts:
                 agent = _mrkdwn_safe(obs.get("agent_name"))
                 eid = _mrkdwn_safe(obs.get("execution_id"))
                 orphaned = _format_duration(obs.get("orphaned_for_seconds"))
-                lines.append(f"  • *{agent}* `{eid}`: orphaned for {orphaned}")
+                restart = " (started before the backend restarted)" if obs.get("predates_backend_boot") else ""
+                lines.append(f"  • *{agent}* `{eid}`: orphaned for {orphaned}{restart}")
             if len(violations) > 5:
                 lines.append(f"  • _… +{len(violations) - 5} more_")
             return "\n".join(lines) if lines else None

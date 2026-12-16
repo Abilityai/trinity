@@ -19,6 +19,12 @@ Dwell is tracked in one Redis HASH, `canary:e09_absent_since`
 `last_seen` (canary paused, agent unreadable) restarts the dwell, so a stale
 marker can never fire on its first new sighting. Redis down ⇒ skip.
 
+G-01 (the restart case) rides the same predicate: a row that started before
+this backend booted and is still orphaned `G01_DEADLINE_SECONDS` after the
+boot fires without waiting for the dwell. By then the startup sweep
+(`recover_orphaned_executions`) and the first regular watchdog cycle have both
+had their chance. The report carries `predates_backend_boot`.
+
 Tier B (≤ two watchdog cycles), severity critical.
 """
 
@@ -39,6 +45,7 @@ MARKER_KEY = "canary:e09_absent_since"
 MIN_AGE_SECONDS = 60  # cleanup_service.WATCHDOG_MIN_AGE_SECONDS
 DWELL_SECONDS = 600  # two cleanup cycles (CLEANUP_INTERVAL_SECONDS = 300)
 MAX_GAP_SECONDS = 900  # three canary cycles without a sighting ⇒ restart dwell
+G01_DEADLINE_SECONDS = 360  # startup sweep + one 300 s watchdog cycle + slack
 
 
 def _redis():
@@ -60,7 +67,8 @@ def _age_seconds(started_at: Optional[str], now: float) -> Optional[float]:
 
 
 def _candidates(snapshot: Snapshot, now: float) -> Dict[str, Tuple[str, float]]:
-    """`{eid: (agent_name, age_seconds)}` for rows orphaned THIS cycle."""
+    """`{eid: (agent_name, age_seconds)}` for rows orphaned THIS cycle.
+    `age_seconds` is measured from `started_at`."""
     out: Dict[str, Tuple[str, float]] = {}
     for agent in snapshot.agents:
         known = agent.agent_known_ids
@@ -126,10 +134,13 @@ def check(snapshot: Snapshot, now: Optional[float] = None) -> List[ViolationRepo
         logger.exception("E-09: marker write failed; skipping this cycle")
         return []
 
+    boot = snapshot.backend_started_at
+    boot_deadline_passed = bool(boot) and now - boot >= G01_DEADLINE_SECONDS
     violations: List[ViolationReport] = []
     for eid, (agent_name, age) in sorted(candidates.items()):
         dwell = now - first_seen[eid]
-        if dwell < DWELL_SECONDS:
+        predates_boot = bool(boot) and now - age < boot
+        if dwell < DWELL_SECONDS and not (predates_boot and boot_deadline_passed):
             continue
         violations.append(
             ViolationReport(
@@ -141,6 +152,7 @@ def check(snapshot: Snapshot, now: Optional[float] = None) -> List[ViolationRepo
                     "execution_id": eid,
                     "age_seconds": int(age),
                     "orphaned_for_seconds": int(dwell),
+                    "predates_backend_boot": predates_boot,
                     "snapshot_time": snapshot.snapshot_time,
                 },
                 signal_query=(

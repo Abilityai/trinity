@@ -1733,10 +1733,11 @@ class TestInvariantE09:
         )
 
     @classmethod
-    def _snap(cls, *, known=frozenset(), verdict="absent", age=900, lease=None):
+    def _snap(cls, *, known=frozenset(), verdict="absent", age=900, lease=None, booted_ago=None):
         from canary.snapshot import Snapshot, AgentSnapshot
         return Snapshot(
             snapshot_time="2026-12-15T12:00:00Z",
+            backend_started_at=0.0 if booted_ago is None else cls.NOW - booted_ago,
             agents=[
                 AgentSnapshot(
                     name="a1",
@@ -1765,6 +1766,21 @@ class TestInvariantE09:
         assert v.severity == "critical"
         assert v.observed_state["execution_id"] == "e1"
         assert v.observed_state["orphaned_for_seconds"] == 600
+
+    def test_g01_row_from_before_the_boot_fires_past_the_deadline(self, reload_canary):
+        """G-01: the startup sweep and one watchdog cycle had their chance;
+        no dwell is needed for a row that predates this backend."""
+        from canary.invariants import e09_running_not_on_agent as e09
+        violations = e09.check(self._snap(age=900, booted_ago=400), now=self.NOW)
+        assert [v.observed_state["predates_backend_boot"] for v in violations] == [True]
+
+    def test_g01_quiet_before_the_deadline(self, reload_canary):
+        from canary.invariants import e09_running_not_on_agent as e09
+        assert e09.check(self._snap(age=900, booted_ago=300), now=self.NOW) == []
+
+    def test_g01_row_started_after_the_boot_still_waits_for_the_dwell(self, reload_canary):
+        from canary.invariants import e09_running_not_on_agent as e09
+        assert e09.check(self._snap(age=900, booted_ago=1200), now=self.NOW) == []
 
     def test_quiet_inside_dwell(self, reload_canary):
         assert self._run_twice(self._snap(), gap=300) == []

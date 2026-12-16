@@ -494,6 +494,8 @@ class Snapshot:
     # `agent_call_limiter.inflight_verdicts`, the watchdog's own source) for
     # every non-leased running row its agent did not report.
     dispatcher_verdicts: Dict[str, str] = field(default_factory=dict)
+    # G-01 (E-09's restart case): epoch seconds this backend process started.
+    backend_started_at: float = 0.0
 
     def collector_ran(self, name: str) -> bool:
         return name in self.collectors_ran
@@ -520,6 +522,9 @@ COLLECTOR_REDIS = "redis"
 COLLECTOR_GIT_STATS = "sqlite.git_stats"
 # E-09 / S-02: per-agent `/api/executions/running` reads.
 COLLECTOR_AGENT_REGISTRY = "agent_registry"
+# Set when the backend imports this module at startup; every worker starts
+# together, so it stands in for the backend's boot time (G-01).
+BACKEND_STARTED_AT = time.time()
 AGENT_REGISTRY_TIMEOUT_SECONDS = 5.0
 
 
@@ -1503,7 +1508,7 @@ def collect_snapshot() -> Snapshot:
     nothing. Adding a collector that H-01 treats as evidence means adding it
     above the roster read, or accepting that it is unavailable on that arm.
     """
-    snap = Snapshot(snapshot_time=utc_now_iso())
+    snap = Snapshot(snapshot_time=utc_now_iso(), backend_started_at=BACKEND_STARTED_AT)
 
     # Docker FIRST, before the roster read (#1813). It has no dependency on
     # `agent_rows`, and the roster read below returns early on failure — the
