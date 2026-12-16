@@ -11011,6 +11011,17 @@
         "unit"
       ],
       "description": "abilityai/trinity-enterprise#1412: the real TrinityClient over a stubbed fetch. chat() with recovery claim ends its wait with ChatWaitEnded on its own abort and on the backend's 504 and makes no operator execution lookup; the keyless chat sends the idempotency key in the body, ends its wait the same way, turns a 409 with a run id into a receipt and a 409 without one into a call-again message; the two receipt reads are bounded and answer undefined on any failure; the two result reads map a result, a coded 404 (run_not_found), a plain-string 404 or 403 (no result read served) and a skill-gate answer."
+    },
+    {
+      "file": "unit/test_ent1684_isolated_python.py",
+      "feature": "abilityai/trinity-enterprise#1684",
+      "added": "2026-12-15",
+      "categories": [
+        "backend",
+        "security",
+        "unit"
+      ],
+      "description": "abilityai/trinity-enterprise#1684: the Python the backend starts in an agent's container imports nothing from the folder it starts in. Each probe (compatibility report, MCP key check, credential requirements, skills, the git settings check) is driven through its own entry point with only the container exec replaced: the command the code built runs in a real interpreter and answers the same with and without modules named like standard ones in that folder. A scan of the backend fails for a new start without -I and names the place; the start script's own -m call runs from /app."
     }
   ]
 }
