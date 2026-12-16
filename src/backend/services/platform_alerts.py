@@ -231,6 +231,10 @@ _BUILTIN_KINDS = (
     Kind("validation_failed", "val_", _D, CLEARS_LIFETIME_ONLY),
     # -- a person must act: no lifetime ----------------------------------
     Kind("poison", "poison-", None, CLEARS_PERSON),
+    # #1408: a paid turn's settle may or may not have charged the payer. Never
+    # retried; one row per agent, which a person reconciles in Nevermined.
+    Kind("settle_unknown", "settle-unknown-", None, CLEARS_PERSON,
+         material_keys=("execution_id",)),
     Kind("portal_inbox_collision", "portal-inbox-collision-", None, CLEARS_PERSON,
          material_keys=("claimants_digest",), person_ending_is_final=True),
     Kind("gitignore_untracked", "gitignore-untracked-", None, CLEARS_PERSON,
