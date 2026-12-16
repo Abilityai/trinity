@@ -49,10 +49,11 @@ External Caller
 > honest `success_unsettled` while still delivering the completed work (deliver-then-reconcile).
 > Because `verify_payment` doesn't burn credits, a client that re-presents the same
 > `payment-signature` replays the completed work (via the `(token+body)` trigger key, so **no double
-> LLM run**) and re-attempts settle. The re-settle is **not** provider-idempotent — Nevermined's
-> `agent_request_id` is an observability id and the facilitator burns on every successful settle — so
-> a re-drive is safe only because the prior settle did not complete; a false-negative burn (settled
-> on-chain but reported failed) can still double-charge (at-least-once residual, tracked by #1408).
+> LLM run**) and may re-drive the settle. Nevermined's `agent_request_id` is an observability id and the
+> facilitator burns on every successful settle, so the re-drive follows the earlier attempt's recorded
+> `settle_outcome` (#1408): a settle that may have landed (`unknown`) or a v3 token a refusal consumed is
+> never re-driven, and an `unknown` files a `settle_unknown` operator alert. Outcome table and re-drive
+> rules: `docs/memory/architecture/execution.md` → "Paid-turn settle outcomes"; rail registry and reconcile runbook: `requirements/security.md` §20.12.
 > Durable server-side (stored-credential) retry is a Tier 2 follow-up.
 
 ## Flow: Admin Configuration
@@ -296,7 +297,9 @@ header copies (`vite.config.js`, `security-headers.conf`) are pinned equal by
 | Missing payment-signature | 402 | `/api/paid/{name}/chat` |
 | Invalid payment token | 403 | `/api/paid/{name}/chat` (before the idempotency gate — a 403 never consumes a key) |
 | In-flight duplicate paid request | 409 | `/api/paid/{name}/chat` idempotency gate (#1018) |
-| Settle failed after retries | 200 `success_unsettled` | `/api/paid/{name}/chat` — honest status, work delivered (#1018) |
+| Settle not completed, retry may settle | 200 `success_unsettled` + `settle_retry_needed: true`, `settle_outcome` | `/api/paid/{name}/chat` — honest status, work delivered (#1018, #1408) |
+| Settle outcome unknown | 200 `success_unsettled` + `settle_outcome: unknown`, `settle_retry_needed: false`; A2A code `settle_unknown`; `settle_unknown` log row + operator item | never retried or re-driven (#1408) |
+| Settle refused, final (v3 refused, token spent) | 200 `success_unsettled` + `settle_retry_needed: false`; A2A code `settle_refused` | unpaid turn (#1408) |
 | Concurrent settle in progress | 200 `success_unsettled` + `settle_in_progress` | effect guard (#1084/#1018) |
 | Server-side settlement retry | 501 | `/api/nevermined/retry-settlement/{log_id}` — token not stored (#1018) |
 | SDK not installed | 501 | `_check_sdk()` |

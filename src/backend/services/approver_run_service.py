@@ -270,7 +270,7 @@ def _wake_has_shell(db, row: Mapping[str, Any], origin, answerer_email: Optional
     # The fence's rule, not the shell's alone: a seated person's wake has the
     # shell and still meets the owner-tier fence (trinity-enterprise#1318), so
     # their approved request keeps running as the approver's own turn.
-    return not T.restricts_standing_work(db, agent, tier, kind)
+    return not T.restricts_owner_tier(db, agent, tier, kind)
 
 
 def _portal_turn(origin) -> bool:
@@ -846,7 +846,7 @@ def _receipt_value(db, row) -> Tuple[Optional[str], Optional[str]]:
         return None, None
     agent = row.get("agent_name")
     tier, kind, _ = T.turn_actor(db, agent, execution=origin)
-    if not T.restricts_standing_work(db, agent, tier, kind):   # as `_wake_has_shell`
+    if not T.restricts_owner_tier(db, agent, tier, kind):   # as `_wake_has_shell`
         return None, None
     if not _wake_on(agent):
         return LIMITED, NO_WAKE

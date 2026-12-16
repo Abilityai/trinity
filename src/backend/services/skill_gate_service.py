@@ -1522,6 +1522,9 @@ DISPATCH_FIELDS: Dict[str, str] = {
     # platform while it ran. The approved run is rated as that turn, as the
     # request would have been.
     "continues_execution_id": FREEZE,
+    # abilityai/trinity-enterprise#1625: the account the request's door matched. The
+    # approved run is rated as that account, as the request would have been.
+    "source_matched_user_id": FREEZE,
     # trinity#3653: set on a requester's wake-up only; an approved run is the
     # requester's own request and never carries a binding agent of its own.
     "source_channel_agent": DROP,
@@ -1912,7 +1915,8 @@ def _replay_actor(record: Mapping[str, Any], frozen: Mapping[str, Any]):
         source_channel=frozen.get("source_channel"),
         source_user_email=frozen.get("source_user_email"),
         source_agent_name=frozen.get("source_agent_name"),
-        continues_execution_id=frozen.get("continues_execution_id"))
+        continues_execution_id=frozen.get("continues_execution_id"),
+        source_matched_user_id=frozen.get("source_matched_user_id"))
 
 
 def _replays_without_shell(record: Mapping[str, Any]) -> bool:
@@ -1931,7 +1935,7 @@ def _replays_without_shell(record: Mapping[str, Any]) -> bool:
     tier, kind, _ = turn_tier_service.turn_actor(db, agent, execution=_replay_actor(record, frozen))
     # The fence's rule, so a seated person's request keeps the lift it has
     # today (trinity-enterprise#1318; `approver_run_service._wake_has_shell`).
-    return turn_tier_service.restricts_standing_work(db, agent, tier, kind)
+    return turn_tier_service.restricts_owner_tier(db, agent, tier, kind)
 
 
 def approver_lift(record: Mapping[str, Any], row: Optional[Mapping[str, Any]]) -> Optional[int]:
@@ -2067,6 +2071,7 @@ async def _dispatch_approved(record: Dict[str, Any], execution_id: str) -> str:
             source_channel_thread=frozen.get("source_channel_thread"),
             source_channel_client=frozen.get("source_channel_client"),
             continues_execution_id=frozen.get("continues_execution_id"),
+            source_matched_user_id=frozen.get("source_matched_user_id"),
         ),
         execution_id=execution_id,
         schedule_id=frozen.get(FROZEN_SCHEDULE),

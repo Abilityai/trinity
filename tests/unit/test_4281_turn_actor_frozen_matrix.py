@@ -41,9 +41,11 @@ OWNER_ROW = ("owner", None, None)
 VS = "follows visitor_shell"
 
 
-def _run(agent=AGENT, *, uid=None, sid=None, trigger="schedule", channel=None, email=None):
+def _run(agent=AGENT, *, uid=None, sid=None, trigger="schedule", channel=None, email=None,
+         matched=None):
     return SimpleNamespace(id="e1", agent_name=agent, source_user_id=uid, schedule_id=sid,
-                           triggered_by=trigger, source_channel=channel, source_user_email=email)
+                           triggered_by=trigger, source_channel=channel, source_user_email=email,
+                           source_matched_user_id=matched)
 
 
 def _portal(email, trigger="public"):
@@ -72,6 +74,17 @@ MATRIX = [
     ("portal/no-email", _portal(None), ("share", "person", None), False, None),
     ("portal/not-an-email", _portal("olga"), ("share", "person", None), False, None),
     ("public-link/owner-email-typed", _run(trigger="public", email="olga@example.com"),
+     ("share", "visitor", None), VS, None),
+    # -- a door that matched its verified address (abilityai/trinity-enterprise#1625) -------------
+    ("door/telegram-owner", _run(trigger="telegram", channel="telegram", email="olga@example.com",
+                                 matched=OWNER_ID), OWNER_ROW, True, OWNER_ID),
+    ("door/public-admin", _run(trigger="public", email="ada@example.com", matched=ADMIN_ID),
+     OWNER_ROW, True, ADMIN_ID),
+    ("door/mcp-share", _run(trigger="mcp", email="mate@example.com", matched=MATE_ID),
+     ("share", "person", MATE_ID), False, MATE_ID),
+    ("door/slack-account-gone", _run(trigger="slack", channel="slack", matched=DANGLING_ID),
+     ("share", "person", None), False, None),
+    ("door/not-a-door-trigger", _run(trigger="agent", matched=OWNER_ID),
      ("share", "visitor", None), VS, None),
     # -- no user, no schedule: the trigger label ----------------------------------------
     *[(f"trigger/{t}", _run(trigger=t), OWNER_ROW, True, None)
@@ -130,7 +143,9 @@ def test_the_rating_matrix_is_frozen(execution, triple, shell, person, visitor_s
     assert t.turn_tier(db, agent, "e1") == triple[0]
     assert t.turn_actor(db, agent, execution=execution) == triple
     assert t.shell_allowed(db, agent, tier, kind) is expected_shell
-    assert t.restricts_standing_work(db, agent, tier, kind) is (tier != "owner" and not expected_shell)
+    assert t.restricts_owner_tier(db, agent, tier, kind) is (tier != "owner" and not expected_shell)
+    # abilityai/trinity-enterprise#1624: standing work does not follow the switch.
+    assert t.restricts_standing_work(db, agent, tier, kind) is (tier != "owner")
     assert t.turn_person(db, agent, execution) == person
 
 
@@ -140,6 +155,7 @@ def test_a_missing_execution_is_unknown_and_restricted():
     assert t.turn_actor(db, AGENT, "e-missing") == ("unknown", None, None)
     assert t.turn_actor(db, AGENT, None) == ("unknown", None, None)
     assert t.shell_allowed(db, AGENT, "unknown", None) is False
+    assert t.restricts_owner_tier(db, AGENT, "unknown", None) is True
     assert t.restricts_standing_work(db, AGENT, "unknown", None) is True
 
 

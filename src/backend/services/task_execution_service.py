@@ -1743,10 +1743,12 @@ def _log_retry_budget(
 
 # trinity-enterprise#751: the attribution a producer may leave off its call but
 # wrote on the row it pre-created. `/api/internal/execute-task` sends neither the
-# schedule id nor the person who pressed Run now — both live on the row.
+# schedule id nor the person who pressed Run now — both live on the row. The
+# account a door matched is read the same way (abilityai/trinity-enterprise#1625),
+# so a request held on a row created in advance replays as that account.
 _ROW_ATTRIBUTION = ("source_user_id", "source_user_email", "source_agent_name",
                     "source_mcp_key_id", "source_mcp_key_name", "schedule_id",
-                    "continues_execution_id")
+                    "continues_execution_id", "source_matched_user_id")
 
 
 def _with_row_attribution(fields: dict, execution_id: Optional[str]) -> dict:
@@ -1856,6 +1858,12 @@ class TaskExecutionService:
         # A continuation trigger is rated as that turn. Ignored when
         # `execution_id` is given (the producer wrote the row).
         continues_execution_id: Optional[str] = None,
+        # abilityai/trinity-enterprise#1625: the account a door (a channel direct
+        # message, a public-link session, a keyless MCP caller) matched its
+        # verified address to, through `turn_tier_service.door_match`. The turn
+        # is rated as that account. Ignored when `execution_id` is given (the
+        # producer wrote the row).
+        source_matched_user_id: Optional[int] = None,
     ) -> TaskExecutionResult:
         """
         Execute a task on an agent container with full lifecycle management.
@@ -1957,6 +1965,7 @@ class TaskExecutionService:
                     source_channel_agent=source_channel_agent,
                     chain_depth=chain_depth,
                     continues_execution_id=continues_execution_id,
+                    source_matched_user_id=source_matched_user_id,
                 ),
             )
             execution_id = execution.id if execution else None
@@ -2040,6 +2049,7 @@ class TaskExecutionService:
                         source_channel_client=source_channel_client,
                         max_turns=max_turns,
                         continues_execution_id=continues_execution_id,
+                        source_matched_user_id=source_matched_user_id,
                     ),
                 )
 
