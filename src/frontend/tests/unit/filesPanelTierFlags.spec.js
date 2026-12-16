@@ -72,6 +72,39 @@ describe('ent#820 Files tab reads the server flags', () => {
     expect(w.text()).toContain("Only the agent's owner or an admin can change this.")
   })
 
+  // trinity-enterprise#1637: a node held by the owner's allowed commands
+  // carries `restricted_rule`, and the tab says that reason, on the note and
+  // on the disabled Delete button, instead of the general share sentence.
+  it.each([
+    ['allowed_command_folder',
+      'This folder holds a command the owner allows for everyone, so only the owner or an admin changes it.'],
+    ['allowed_command_hidden_path',
+      "While the owner allows commands for everyone, only the owner or an admin changes hidden files at the top of the agent's home."],
+  ])('a node held by %s says so', async (rule, sentence) => {
+    const locked = { name: 'run.sh', path: 'tools/report/run.sh', type: 'file', size: 10, restricted: ['write', 'delete'], restricted_rule: rule }
+    listAgentFiles.mockResolvedValue({ tree: [locked, ...tree], tier: 'share', hidden_withheld: true })
+    getFilePreviewBlob.mockResolvedValue({ url: 'blob:x', type: 'text', mime: 'text/plain' })
+    const w = mount(FilesPanel, { props: { agentName: 'acme', agentStatus: 'running' }, global: { stubs: { FilePreview: true } } })
+    await flushPromises()
+    await select(w, 'run.sh')
+    expect(w.text()).toContain(sentence)
+    expect(w.text()).not.toContain("A share covers the agent's files")
+    expect(button(w, 'Delete').attributes('title')).toBe(sentence)
+    expect(button(w, 'Edit')).toBeUndefined()
+    await select(w, 'CLAUDE.md')                                  // a node the table itself holds keeps its sentence
+    expect(w.text()).toContain("Only the agent's owner or an admin can change this.")
+  })
+
+  it('an unknown rule falls back to the general sentence', async () => {
+    const odd = { name: 'x.sh', path: 'x.sh', type: 'file', size: 1, restricted: ['write', 'delete'], restricted_rule: 'something_new' }
+    listAgentFiles.mockResolvedValue({ tree: [odd], tier: 'share', hidden_withheld: true })
+    getFilePreviewBlob.mockResolvedValue({ url: 'blob:x', type: 'text', mime: 'text/plain' })
+    const w = mount(FilesPanel, { props: { agentName: 'acme', agentStatus: 'running' }, global: { stubs: { FilePreview: true } } })
+    await flushPromises()
+    await select(w, 'x.sh')
+    expect(w.text()).toContain("Only the agent's owner or an admin can change this.")
+  })
+
   it('an ordinary file keeps Edit and Delete', async () => {
     const w = await mountAs()
     await select(w, 'notes.md')

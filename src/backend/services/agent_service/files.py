@@ -3,6 +3,7 @@ Agent Service Files - File browser operations.
 
 Handles file listing, download, preview, and delete for agent workspaces.
 """
+import asyncio
 import logging
 
 import httpx
@@ -367,11 +368,61 @@ _SHARE_TIER_MESSAGE = (
 )
 
 
-def _tier_refusal_detail(code: str, path: str) -> dict:
+# trinity-enterprise#1637: the same refusal for a folder that takes the owner
+# tier only because a command the owner allows for every turn runs from it.
+_COMMAND_FOLDER_RULE = _policy.COMMAND_FOLDER_LOCK
+_COMMAND_FOLDER_MESSAGE = (
+    "This folder holds a command the owner allows for everyone, so only the owner or an admin "
+    "changes it."
+)
+# The other lock of the same list: a hidden name at the top of the home holds
+# no command, so it is told in its own words.
+_HIDDEN_PATH_RULE = _policy.HIDDEN_PATH_LOCK
+_HIDDEN_PATH_MESSAGE = (
+    "While the owner allows commands for everyone, only the owner or an admin changes hidden "
+    "files at the top of the agent's home."
+)
+_LOCK_MESSAGES = {_COMMAND_FOLDER_RULE: _COMMAND_FOLDER_MESSAGE, _HIDDEN_PATH_RULE: _HIDDEN_PATH_MESSAGE}
+
+
+def _command_locks(agent_name: str, tier: str) -> dict:
+    """The folders the agent's allowed commands run from, as `file_path_policy`
+    takes them (trinity-enterprise#1637). Read from the stored list, so they
+    hold in every turn and for a stopped agent's next start. The owner tier is
+    not held, so it is not read."""
+    if tier == _policy.OWNER:
+        return {}
+    from services import command_allow_list_service
+    return command_allow_list_service.file_locks(db.get_guardrails_config(agent_name))
+
+
+def _tier_refusal_detail(code: str, path: str, rule: str = "") -> dict:
+    if rule in _LOCK_MESSAGES:
+        return {"code": code, "message": _LOCK_MESSAGES[rule], "path": _normalize_user_path(path)}
     if code == _policy.OWNER_TIER:
         return {"code": code, "message": _SHARE_TIER_MESSAGE, "path": _normalize_user_path(path)}
     return {"code": code, "message": f"Cannot change protected path: {path}",
             "path": _normalize_user_path(path)}
+
+
+# trinity-enterprise#1637: refusals only the agent server can make, because
+# only it sees where a link leads and how many names a file has.
+_AGENT_SIDE_REFUSALS = (_COMMAND_FOLDER_RULE, _HIDDEN_PATH_RULE, "hard_linked_file")
+
+
+async def _audit_agent_refusal(action, response, request, current_user, agent_name, path, tier) -> None:
+    """The audit row for a change the agent server refused on the allowed
+    commands' account. Its other refusals are not ours to name."""
+    if response.status_code != 403:
+        return
+    try:
+        detail = response.json().get("detail")
+    except ValueError:
+        return
+    code = detail.get("code") if isinstance(detail, dict) else None
+    if code in _AGENT_SIDE_REFUSALS:
+        await _audit_mutation(f"{action}_refused", request, current_user, agent_name, path, 403,
+                              tier, code=code, rule=code if code in _LOCK_MESSAGES else _COMMAND_FOLDER_RULE)
 
 
 async def _audit_mutation(event_action, request, current_user, agent_name, path, status, tier,
@@ -409,14 +460,24 @@ async def _enforce_tier(verb, path, current_user, request, agent_name, action) -
     not use it; audit the refusal. Returns the tier for the success row."""
     tier = _caller_tier(current_user, agent_name)
     verdict = _policy.decide(tier, verb, path)
+    extra = {}
+    if verdict.allowed and verb in (_policy.WRITE, _policy.DELETE):
+        # trinity-enterprise#1637: a change the table allows may still be held
+        # by the agent's allowed commands.
+        locks = await asyncio.to_thread(_command_locks, agent_name, tier)
+        if locks:
+            verdict = _policy.decide(tier, verb, path, **locks)
+            if not verdict.allowed:
+                extra["rule"] = _policy.lock_rule(verb, path, **locks) or _COMMAND_FOLDER_RULE
     if not verdict.allowed:
         logger.warning(
             "File %s refused by tier: agent=%s path=%r user=%s tier=%s code=%s",
             verb, agent_name, _normalize_user_path(path), current_user.username, tier, verdict.code,
         )
         await _audit_mutation(f"{action}_refused", request, current_user, agent_name, path, 403,
-                              tier, code=verdict.code)
-        raise HTTPException(status_code=403, detail=_tier_refusal_detail(verdict.code, path))
+                              tier, code=verdict.code, **extra)
+        raise HTTPException(status_code=403,
+                            detail=_tier_refusal_detail(verdict.code, path, extra.get("rule", "")))
     return tier
 
 
@@ -445,20 +506,29 @@ async def _refuse_share_write_on_unverified_image(container, current_user, agent
     })
 
 
-def _project_tree(nodes: list, tier: str) -> None:
+def _project_tree(nodes: list, tier: str, locks: dict = None) -> None:
     """Flag each listed node with the verbs this caller cannot use on it
     (trinity-enterprise#820), in place. The Files tab reads these flags; it
-    keeps no path list of its own."""
+    keeps no path list of its own. `locks` are the agent's allowed-command
+    folders (`_command_locks`)."""
+    locks = locks or {}
     for node in nodes:
         is_dir = node.get("type") == "directory"
-        verbs = _policy.restricted_verbs(tier, node.get("path") or "", is_dir=is_dir)
+        verbs = _policy.restricted_verbs(tier, node.get("path") or "", is_dir=is_dir, **locks)
         if node.get("type") == "link":
             # Links are never opened or written through (only unlinked).
             verbs = ["read", "write"] + [v for v in verbs if v == "delete"]
         if verbs:
             node["restricted"] = verbs
+            if locks and set(verbs) - set(_policy.restricted_verbs(tier, node.get("path") or "", is_dir=is_dir)):
+                # Held by the allowed commands, not by the table: say which
+                # lock, so the Files tab can word the reason.
+                rule = (_policy.lock_rule(_policy.WRITE, node.get("path") or "", **locks)
+                        or _policy.lock_rule(_policy.DELETE, node.get("path") or "", **locks))
+                if rule:
+                    node["restricted_rule"] = rule
         if is_dir:
-            _project_tree(node.get("children") or [], tier)
+            _project_tree(node.get("children") or [], tier, locks)
 
 
 async def _enforce_owner_tier_read(path, current_user, request, agent_name) -> None:
@@ -636,7 +706,8 @@ async def list_agent_files_logic(
         )
         if response.status_code == 200:
             data = response.json()
-            _project_tree(data.get("tree") or [], tier)
+            locks = await asyncio.to_thread(_command_locks, agent_name, tier)
+            _project_tree(data.get("tree") or [], tier, locks)
             data["tier"] = tier
             data["hidden_withheld"] = hidden_withheld
             return data
@@ -771,8 +842,10 @@ async def delete_agent_file_logic(
             agent_name,
             "DELETE",
             "/api/files",
-            # ent#792: send the path the checks above approved, not the raw input
-            params={"path": _normalize_user_path(path)},
+            # ent#792: send the path the checks above approved, not the raw input.
+            # trinity-enterprise#1637: and the caller's tier, for the folders
+            # only the agent server can see a link leading into.
+            params={"path": _normalize_user_path(path), "tier": tier},
             max_retries=3,
             retry_delay=1.0,
             timeout=30.0
@@ -783,6 +856,7 @@ async def delete_agent_file_logic(
                                   unverified_image=not verified)
             return result
         else:
+            await _audit_agent_refusal("file_delete", response, request, current_user, agent_name, path, tier)
             raise _agent_failure(response, "Failed to delete", agent_detail=True)
     except httpx.ConnectError:
         # Agent server not ready - return 503 so tests can skip
@@ -932,7 +1006,7 @@ async def update_agent_file_logic(
             "PUT",
             "/api/files",
             # ent#792: send the path the checks above approved, not the raw input
-            params={"path": _normalize_user_path(path)},
+            params={"path": _normalize_user_path(path), "tier": tier},
             json={"content": content},
             max_retries=3,
             retry_delay=1.0,
@@ -944,6 +1018,7 @@ async def update_agent_file_logic(
                                   unverified_image=not verified)
             return result
         else:
+            await _audit_agent_refusal("file_write", response, request, current_user, agent_name, path, tier)
             raise _agent_failure(response, "Failed to update", agent_detail=True)
     except httpx.ConnectError:
         # Agent server not ready - return 503 so tests can skip
@@ -1018,7 +1093,7 @@ async def create_agent_folder_logic(
             "POST",
             "/api/files/mkdir",
             # ent#792: send the path the checks above approved, not the raw input
-            params={"path": _normalize_user_path(path)},
+            params={"path": _normalize_user_path(path), "tier": tier},
             max_retries=3,
             retry_delay=1.0,
             timeout=30.0
@@ -1029,6 +1104,7 @@ async def create_agent_folder_logic(
                                   unverified_image=not verified)
             return result
         else:
+            await _audit_agent_refusal("file_mkdir", response, request, current_user, agent_name, path, tier)
             raise _agent_failure(response, "Failed to create folder", agent_detail=True)
     except httpx.ConnectError:
         # Agent server not ready - return 503 so tests can skip
