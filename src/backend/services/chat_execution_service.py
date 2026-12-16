@@ -3208,6 +3208,17 @@ async def _dispatch_sync_immediate(
     _map_task_failure(name, result, idem=idem)
 
     response_data = result.raw_response
+    if "response" not in (response_data or {}):
+        # #1512 (trinity#5252 review, item 1): a script playbook's terminal has
+        # no agent response body, so answer from the result itself, in the
+        # shape the backlog long-poll reconstructs from the row.
+        response_data = {
+            **(response_data or {}),
+            "response": result.response or "",
+            "cost": result.cost,
+            "execution_id": execution_id,
+            "claude_session_id": result.session_id,
+        }
 
     # Persist to chat session if requested (#1444: guarded on SUCCESS).
     if request.save_to_session:
