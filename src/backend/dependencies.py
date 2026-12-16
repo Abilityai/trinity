@@ -1061,9 +1061,17 @@ async def _resolve_platform_credential(request: Request, token: str) -> User:
                 # resolve this principal to the owner) can't be reached by a
                 # leaked connector snippet. The allowlist is the exact set of
                 # backend routes the connector MCP tools call.
+                # trinity-enterprise#1412: a run that outlasts the tool call is
+                # named by a receipt and read later, so the key also reaches the
+                # read of its own claim (`/connector/receipt`) and the read of a
+                # run it started (`/connector/result`, served by an edition;
+                # absent, the path answers 404). Both take their id as a query
+                # value: the set stays exact paths, never a prefix.
                 allowed = {
                     ("POST", f"/api/agents/{connector_agent}/chat"),
                     ("GET", f"/api/agents/{connector_agent}/connector/playbooks"),
+                    ("GET", f"/api/agents/{connector_agent}/connector/receipt"),
+                    ("GET", f"/api/agents/{connector_agent}/connector/result"),
                 }
                 if (request.method.upper(), request.scope["path"]) not in allowed:
                     raise HTTPException(
@@ -3387,8 +3395,10 @@ def acting_turn_user_id(current_user: User) -> Optional[int]:
 
       * not an agent key                                   -> None;
       * an id that is not one of the key's agent's executions -> `NO_ROWS_USER_ID`;
-      * the header names a `share` turn -> that turn's person, provided no other
-        person's share turn is running (otherwise `NO_ROWS_USER_ID`);
+      * the header names a `share` turn, or a seated person's
+        (`turn_tier_service.held_to_person`, trinity-enterprise#1318) -> that
+        turn's person, provided no other person's such turn is running
+        (otherwise `NO_ROWS_USER_ID`);
       * otherwise (no header, `manual`, an `owner`-tier turn): no share turn
         running -> None (the full view); exactly one person's -> that person;
         several, or one with no platform user (a public link, a channel)
@@ -3439,12 +3449,13 @@ def _acting_turn_narrowing(current_user: User) -> Tuple[Optional[int], Optional[
         run = getattr(current_user, "_acting_execution_id", None)
         if run and run != _MANUAL_EXECUTION_ID:
             execution = db.get_execution(run)
-            tier = turn_tier_service.turn_tier(db, agent, execution=execution)
+            tier, kind, _ = turn_tier_service.turn_actor(db, agent, execution=execution)
             not_this_turn = (turn_tier_service.READ_NARROWED_RUNNING_TURN if people
                              else turn_tier_service.READ_NARROWED_UNVERIFIED)
             if tier == turn_tier_service.UNKNOWN:
                 return NO_ROWS_USER_ID, not_this_turn
-            if tier == turn_tier_service.SHARE:
+            # A share turn, or a seated person's (trinity-enterprise#1318).
+            if turn_tier_service.held_to_person(tier, kind):
                 person = turn_tier_service.turn_person(db, agent, execution)
                 code = (turn_tier_service.READ_NARROWED_TURN_PERSON
                         if getattr(execution, "status", None) == TaskExecutionStatus.RUNNING
@@ -3509,7 +3520,10 @@ OWNER_TIER_TURN_REFUSED_RUNNING_TURN = (
 def restricted_agent_turn(principal) -> bool:
     """Whether `principal` is an agent key acting in a turn the platform rates
     below the owner (the shell's line: a shared person always, a visitor when
-    the owner turned `visitor_shell` off, an unknown or foreign turn always).
+    the owner turned `visitor_shell` off, an unknown or foreign turn always),
+    or in a seated person's turn, which has the shell and is held to the person
+    all the same (`turn_tier_service.restricts_standing_work`,
+    trinity-enterprise#1318).
 
     The turn header can only narrow: a call that omits it (a shell `curl` with
     the agent's key) or names an owner turn is still restricted while any
@@ -3685,7 +3699,7 @@ def _conversation_person(acting, person, rated) -> Optional[int]:
     (`turn_tier_service.persons_conversation_turn`). Columns
     already read; no lookup."""
     from services import turn_tier_service
-    if acting is None or acting[1] != turn_tier_service.PERSON:
+    if acting is None or acting[1] not in (turn_tier_service.PERSON, turn_tier_service.SEAT):
         return None
     who = acting[2]
     if not (isinstance(who, int) and not isinstance(who, bool) and who > 0) or who != person:
@@ -3693,12 +3707,20 @@ def _conversation_person(acting, person, rated) -> Optional[int]:
     return person if turn_tier_service.persons_conversation_turn(rated) else None
 
 
+def _is_a_person(who) -> bool:
+    """A platform user id, as `turn_tier_service.turn_person` answers it: a
+    positive integer. Everything else (None for a visitor's turn, an email-only
+    client's, or one nobody can be read for) is a turn with no platform person."""
+    return isinstance(who, int) and not isinstance(who, bool) and who > 0
+
+
 def acting_turn_reach(
     current_user: User, scope: Optional[int]
 ) -> Optional[ActingTurnReach]:
     """`ActingTurnReach(the key's agent, the acting turn's id, its link, its
     person)` for an agent key acting in a RUNNING share-tier turn of its own
-    agent, else None (#4173, #4818).
+    agent, or a seated person's (`turn_tier_service.held_to_person`), else None
+    (#4173, #4818, trinity-enterprise#1318).
 
     While an agent runs a turn for a shared person or a visitor its key reads as
     that person (`viewer_row_scope`), which left the turn unable to read its own
@@ -3738,7 +3760,28 @@ def acting_turn_reach(
         comes back, which is the known cost. Between turns of one person, or
         between turns with no person, the bound is the id itself: a turn's
         MCP calls carry its own id, and naming another turn takes a raw
-        request with the agent's key, which is what the shell gives.
+        request with the agent's key, which is what the shell gives;
+      * a seated person's turn does not pay that cost for another PERSON's
+        turn (trinity-enterprise#1622): while every other held turn running
+        on the agent is a platform person's, shared or seated, its id still
+        opens its own row and the runs it started. A running turn with no
+        platform person (a visitor's, an email-only client's, one nobody can
+        be read for) closes it as before. The test is on the ledger's people
+        alone, never on a switch or on what the other turn is rated: "no
+        shell now" is also what every rating answers when it fails closed, and
+        a turn keeps a shell it was given before the owner switched it off on
+        the runtimes that ask once. So one seated person's turn can read by
+        id what another seated person's turn started while both run; both
+        already read the agent's disk through the shell. The other direction
+        is unchanged: a seated turn running still closes a share turn's reads,
+        because the seated turn has the shell and could send that turn's id.
+        Only this function is relaxed, and wholly: the reach is what the turn
+        has when it runs alone, `person` below included (the result of a run
+        the agent dispatched for that person earlier, on the detail read).
+        The VIEW (`acting_turn_user_id`) is not relaxed, so during an overlap
+        the lists, the person's own earlier turn on the agent and an earlier
+        fan-out batch stay closed. A person that cannot be read opens
+        nothing: the seated arm fails closed.
 
     `person` (#4818): a person's next
     message is a new turn, so the link above does not reach a run an earlier
@@ -3772,7 +3815,9 @@ def acting_turn_reach(
         if not link:
             return None
         acting = turn_tier_service.acting_turn(db, current_user)
-        if acting is None or acting[0] != turn_tier_service.SHARE:
+        # A share turn, or a seated person's, whose reads are narrowed the same
+        # way (trinity-enterprise#1318). The owner's own turn opens nothing.
+        if acting is None or not turn_tier_service.held_to_person(acting[0], acting[1]):
             return None
         rated = None
         if link != run:
@@ -3780,7 +3825,8 @@ def acting_turn_reach(
             # could not be read, so the turn it names is read and rated here:
             # a missing row or another agent's rates `unknown`.
             root = db.get_turn_attribution(link)
-            if turn_tier_service.turn_tier(db, agent, execution=root) != turn_tier_service.SHARE:
+            root_tier, root_kind, _ = turn_tier_service.turn_actor(db, agent, execution=root)
+            if not turn_tier_service.held_to_person(root_tier, root_kind):
                 return None
             rated = root
         # Gate 1 ruling: the person must match. `running_share_people` holds
@@ -3788,7 +3834,13 @@ def acting_turn_reach(
         # empty only when no other person's share turn runs on the agent.
         turn_row = db.get_turn_attribution(run)
         person = turn_tier_service.turn_person(db, agent, turn_row)
-        if turn_tier_service.running_share_people(db, agent) - {person}:
+        others = turn_tier_service.running_share_people(db, agent) - {person}
+        # The seated arm also needs this turn's own person to be the one it is
+        # rated for (a seat rating always names its person, so this also says
+        # the person was read): `turn_person` answers None when its lookup
+        # fails, and `others - {None}` would then drop the turns with no person.
+        if others and not (acting[1] == turn_tier_service.SEAT and person == acting[2]
+                           and all(map(_is_a_person, others))):
             return None
         if rated is None:
             rated = turn_row

@@ -35,6 +35,36 @@ def _console_body_allowed() -> bool:
 SMTP_TIMEOUT_SECONDS = 30
 
 
+# -- instance-wide ceiling on verification emails (trinity-enterprise#1265) ---
+# Each sign-in surface caps its own requests (per address, sender, IP, bot);
+# this bounds the total the instance sends. One fixed limiter key, so nothing a
+# caller sends ends up in it. Over the ceiling the mail is not sent and the
+# send answers True: every caller's reply stays what it would have been.
+VERIFICATION_EMAIL_CEILING_KEY = "verification_email_ceiling:instance"
+VERIFICATION_EMAIL_CEILING_WINDOW_SECONDS = 60
+VERIFICATION_EMAIL_CEILING_ENV = "VERIFICATION_EMAIL_MAX_PER_MINUTE"
+DEFAULT_VERIFICATION_EMAILS_PER_MINUTE = 60
+
+
+def _verification_ceiling() -> int:
+    """The ceiling per window. Read per send, like `_console_body_allowed`.
+
+    Unset or blank gives the default; anything but a positive whole number
+    gives the default and a WARN naming the variable."""
+    raw = os.getenv(VERIFICATION_EMAIL_CEILING_ENV)
+    if raw is None or not raw.strip():
+        return DEFAULT_VERIFICATION_EMAILS_PER_MINUTE
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        value = 0
+    if value < 1:
+        logger.warning("[email] %s=%r is not a positive whole number; using the default %d",
+                       VERIFICATION_EMAIL_CEILING_ENV, raw, DEFAULT_VERIFICATION_EMAILS_PER_MINUTE)
+        return DEFAULT_VERIFICATION_EMAILS_PER_MINUTE
+    return value
+
+
 # -- relay -------------------------------------------------------------------
 # An install with no mail provider configured cannot deliver anything itself:
 # the `console` provider prints the message to the log. A module may register a
@@ -205,6 +235,34 @@ class EmailService:
             return bool(SENDGRID_API_KEY)
         return False   # console, or a provider this service does not know
 
+    @staticmethod
+    async def _verification_ceiling_allows(limit: int) -> bool:
+        """Charge one verification email against the instance-wide ceiling.
+
+        The limiter is synchronous (it may connect to Redis), so it runs off
+        the event loop. It already falls back per worker when Redis is
+        unavailable; anything it raises beyond that sends anyway, because a
+        refusal is invisible to the person and a fault here must not become a
+        silent sign-in outage. Lazy import: this module stays importable under
+        the stubbed-`config` unit tests."""
+        from services import rate_limiter
+        try:
+            result = await asyncio.to_thread(
+                rate_limiter.check, VERIFICATION_EMAIL_CEILING_KEY, limit,
+                VERIFICATION_EMAIL_CEILING_WINDOW_SECONDS)
+            return bool(result.allowed)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[email] the verification email limit could not be checked (%s); sending anyway",
+                           type(e).__name__)
+            return True
+
+    @staticmethod
+    def _verification_ceiling_reached(limit: int) -> None:
+        """A verification email was held back by the instance-wide ceiling.
+        Says so without the address, the code or who asked."""
+        logger.warning("[email] verification email not sent: the instance-wide limit of %d per %d s was reached",
+                       limit, VERIFICATION_EMAIL_CEILING_WINDOW_SECONDS)
+
     async def send_verification_code(
         self,
         to_email: str,
@@ -222,8 +280,15 @@ class EmailService:
             context_label: Optional context label (e.g. "Trinity login") when no agent_name
 
         Returns:
-            True if email was sent successfully, False otherwise
+            True when the mail was sent, or deliberately held back by the
+            instance-wide ceiling; False only when a send was attempted and failed.
         """
+        # Before anything that reaches a provider or the relay (trinity-enterprise#1265).
+        limit = _verification_ceiling()
+        if not await self._verification_ceiling_allows(limit):
+            self._verification_ceiling_reached(limit)
+            return True
+
         if agent_name:
             subject = f'Your Trinity access code for "{agent_name}"'
         else:
