@@ -94,8 +94,8 @@ class CanaryAlerts:
     # SOURCE OF TRUTH is the invariant module's own docstring title line
     # (`canary/invariants/<id>_*.py`, "X-NN — <title> (CANARY-001 …)"), NOT
     # docs/testing/orchestration-invariant-catalog.md. The catalog's TITLES
-    # can over-claim scope relative to what shipped (G-03/G-04 carry an
-    # "implemented predicate deviates" note), so sourcing a name from the
+    # can over-claim scope relative to what shipped (a catalog title may
+    # describe a broader predicate than the module checks), so sourcing a name from the
     # catalog can put a confidently WRONG label on a real alert, which is
     # worse than the bare-ID fallback. (The IDS agree since #2337: the
     # catalog's E-06 once named the unimplemented #129 check while this
@@ -112,12 +112,8 @@ class CanaryAlerts:
         "S-03": "Slot TTL below floor",
         "E-01": "Stuck running execution",
         "E-02": "Phantom execution reversal",
-        "E-03": "Terminal row missing completed_at",
-        "E-04": "Queued row metadata unusable",
         "E-05": "Dispatched execution without session",
         "E-06": "Overdue schedule projection",
-        "G-03": "Terminal row finished before it started",
-        "G-04": "Credential pattern in backlog metadata",
         "L-03": "Delete cascades",
         "B-01": "Queue accessor drift",
         "B-02": "Queued work not picked up",
@@ -171,44 +167,12 @@ class CanaryAlerts:
             "An execution went terminal then non-terminal. Look for retry "
             "logic that resurrects completed rows or a status-write race."
         ),
-        "E-03": (
-            "A terminal `schedule_executions` row has a NULL `completed_at` — "
-            "the status CAS landed but the paired timestamp write did not. "
-            "Check the terminal writers (`task_execution_service.apply_result`, "
-            "`_write_terminal_and_gate`) and `cleanup_service`'s recovery "
-            "sweeps for a path that sets status without the timestamp."
-        ),
-        "E-04": (
-            "A `queued` row's drain-replay contract is broken: `queued_at` is "
-            "NULL, or `backlog_metadata` is NULL or not JSON-parseable. "
-            "`backlog_service.drain_next` decodes that blob to reconstruct the "
-            "task, so a malformed one stalls the agent's FIFO. The violation "
-            "records a reason code only — never the metadata value."
-        ),
         "E-06": (
             "An enabled schedule's `next_run_at` is further in the past than "
             "the misfire grace — the scheduler never advanced the projection "
             "(#1472; the UI renders this as \"Next: Nd ago\"). Look in "
             "`src/scheduler/` for a silent `_add_job` failure at registration "
             "or a fire path that did not re-arm the next window."
-        ),
-        "G-03": (
-            "A terminal `schedule_executions` row has `started_at` after "
-            "`completed_at`. Either the two timestamps were written by "
-            "different callers against a skewed clock, or a producer copied "
-            "the wrong execution's timestamp. Compare the writers in "
-            "`task_execution_service` and the standalone `src/scheduler/`."
-        ),
-        "G-04": (
-            "Rotate the matched credential first — `backlog_metadata` is "
-            "stored plaintext and survives until the row is deleted (the "
-            "#1449 scrub deliberately skips FAILED rows, so it can persist "
-            "for the full row-retention window). Then find the producer that "
-            "serialized a secret into the drain-replay payload "
-            "(`backlog_service` enqueue → `task_execution_service` metadata "
-            "construction) and replace it with an opaque identity token. The "
-            "violation records the pattern name and row ids only; triage from "
-            "those — do not read or paste the blob."
         ),
         "E-05": (
             "A `running` execution over 60s old has no `claude_session_id`. "
@@ -707,43 +671,6 @@ class CanaryAlerts:
                 lines.append(f"  • _… +{len(violations) - 5} more_")
             return "\n".join(lines) if lines else None
 
-        if invariant_id == "E-03":
-            lines: List[str] = []
-            for v in violations[:5]:
-                obs = v.observed_state or {}
-                agent = _mrkdwn_safe(obs.get("agent_name"))
-                eid = _mrkdwn_safe(obs.get("execution_id"))
-                status = _mrkdwn_safe(obs.get("status"))
-                started = _mrkdwn_safe(obs.get("started_at"))
-                # `completed_at` is NULL by definition on this path — that IS
-                # the violation. Say so; rendering the field would print the
-                # literal "None" (a `.get(k, "?")` default does NOT fire on an
-                # explicit None value).
-                lines.append(
-                    f"  • *{agent}* `{eid}`: status={status}, "
-                    f"started={started}, completed_at is NULL"
-                )
-            if len(violations) > 5:
-                lines.append(f"  • _… +{len(violations) - 5} more_")
-            return "\n".join(lines) if lines else None
-
-        if invariant_id == "E-04":
-            # SECURITY: reason code + row ids only. The raw `backlog_metadata`
-            # is deliberately absent from `observed_state`
-            # (e04_queued_rows_have_metadata.py) because it may carry live
-            # credentials and violations persist to `canary_violations`.
-            # Never reach past these keys.
-            lines: List[str] = []
-            for v in violations[:5]:
-                obs = v.observed_state or {}
-                agent = _mrkdwn_safe(obs.get("agent_name"))
-                eid = _mrkdwn_safe(obs.get("execution_id"))
-                reason = _mrkdwn_safe(obs.get("reason"))
-                lines.append(f"  • *{agent}* `{eid}`: {reason}")
-            if len(violations) > 5:
-                lines.append(f"  • _… +{len(violations) - 5} more_")
-            return "\n".join(lines) if lines else None
-
         if invariant_id == "E-06":
             lines: List[str] = []
             for v in violations[:5]:
@@ -756,41 +683,6 @@ class CanaryAlerts:
                     f"  • *{agent}* schedule `{sid}`: next_run_at={nxt} "
                     f"({overdue} overdue)"
                 )
-            if len(violations) > 5:
-                lines.append(f"  • _… +{len(violations) - 5} more_")
-            return "\n".join(lines) if lines else None
-
-        if invariant_id == "G-03":
-            lines: List[str] = []
-            for v in violations[:5]:
-                obs = v.observed_state or {}
-                agent = _mrkdwn_safe(obs.get("agent_name"))
-                eid = _mrkdwn_safe(obs.get("execution_id"))
-                started = _mrkdwn_safe(obs.get("started_at"))
-                completed = _mrkdwn_safe(obs.get("completed_at"))
-                skew = obs.get("skew_seconds")
-                skew_str = "?" if skew is None else f"{skew}s"
-                lines.append(
-                    f"  • *{agent}* `{eid}`: started={started} > "
-                    f"completed={completed} (skew {skew_str})"
-                )
-            if len(violations) > 5:
-                lines.append(f"  • _… +{len(violations) - 5} more_")
-            return "\n".join(lines) if lines else None
-
-        if invariant_id == "G-04":
-            # SECURITY: matched pattern NAME + row ids only — never the secret,
-            # the surrounding bytes, or the raw `backlog_metadata`. The check
-            # (g04_no_creds_in_backlog_metadata.py) keeps all three out of
-            # `observed_state` on purpose and stops at the first match so even
-            # the match count stays undisclosed. Do not widen this branch.
-            lines: List[str] = []
-            for v in violations[:5]:
-                obs = v.observed_state or {}
-                agent = _mrkdwn_safe(obs.get("agent_name"))
-                eid = _mrkdwn_safe(obs.get("execution_id"))
-                pattern = _mrkdwn_safe(obs.get("matched_pattern"))
-                lines.append(f"  • *{agent}* `{eid}`: matched `{pattern}`")
             if len(violations) > 5:
                 lines.append(f"  • _… +{len(violations) - 5} more_")
             return "\n".join(lines) if lines else None
@@ -865,8 +757,8 @@ class CanaryAlerts:
 
         # Fallback is deliberately STATE-FREE — an un-rendered invariant emits
         # no forensic block at all rather than a generic dump. Never replace
-        # this with something that iterates `observed_state`: E-04 and G-04
-        # rely on scrubbing happening at the *check*, and a generic dumper
+        # this with something that iterates `observed_state`: checks rely on
+        # scrubbing happening at the *check*, and a generic dumper
         # would silently opt every future invariant into echoing its full
         # state to Slack. Pinned by the negative test in
         # tests/unit/test_1880_canary_alert_parity.py.
@@ -1013,7 +905,7 @@ class CanaryAlerts:
             total = sum(v.observed_state.get("zombie_count", 0) for v in violations)
             # ent#337: worst dwell tells the reader whether this is a fresh
             # stick or a long-running leak. `or 0` guards a None the same way
-            # the E-06/G-03 branches below do.
+            # the E-06 branch below does.
             worst = max(
                 violations,
                 key=lambda v: v.observed_state.get("held_for_seconds") or 0,
@@ -1024,30 +916,15 @@ class CanaryAlerts:
                 f"{len(agents)} agent(s), worst held {worst_str}: "
                 f"{', '.join(agents)[:160]}."
             )
-        # The five branches below coerce `agent_name` with `or "?"` before
-        # `sorted()`. This is NOT decoration: these are the first per-ROW
-        # invariants (E-03/G-03 are bounded by the 5000-row terminal cap,
-        # E-06 by schedule count), they read `agent_name` off a collector row
+        # Per-row branches below coerce `agent_name` with `or "?"` before
+        # `sorted()`. This is NOT decoration: per-ROW invariants (E-06,
+        # bounded by schedule count) read `agent_name` off a collector row
         # mapping rather than an `AgentSnapshot`, and `sorted({None, "a"})`
         # raises TypeError. That raise is swallowed by `canary_service`'s
         # transition loop, which then records the transition anyway — so the
         # alert is lost, the green→red cursor advances, and nothing retries.
         # Truncation (`[:160]`) matters for the same reason: a payload over
         # Slack's 3000-char section limit is rejected wholesale.
-        if invariant_id == "E-03":
-            agents = sorted({_mrkdwn_safe(v.observed_state.get("agent_name")) for v in violations})
-            return (
-                f"{len(violations)} terminal row(s) with a NULL `completed_at` "
-                f"across {len(agents)} agent(s): {', '.join(agents)[:160]}."
-            )
-        if invariant_id == "E-04":
-            agents = sorted({_mrkdwn_safe(v.observed_state.get("agent_name")) for v in violations})
-            reasons = sorted({_mrkdwn_safe(v.observed_state.get("reason")) for v in violations})
-            return (
-                f"{len(violations)} queued row(s) with unusable drain-replay "
-                f"metadata ({'/'.join(reasons)[:80]}) across {len(agents)} "
-                f"agent(s): {', '.join(agents)[:160]}."
-            )
         if invariant_id == "E-06":
             agents = sorted({_mrkdwn_safe(v.observed_state.get("agent_name")) for v in violations})
             worst = max(
@@ -1059,31 +936,6 @@ class CanaryAlerts:
                 f"{len(violations)} enabled schedule(s) with an overdue "
                 f"`next_run_at` (worst: {worst_str}) across {len(agents)} "
                 f"agent(s): {', '.join(agents)[:160]}."
-            )
-        if invariant_id == "G-03":
-            agents = sorted({_mrkdwn_safe(v.observed_state.get("agent_name")) for v in violations})
-            worst = max(
-                violations,
-                key=lambda v: v.observed_state.get("skew_seconds") or 0,
-            )
-            worst_skew = worst.observed_state.get("skew_seconds")
-            skew_str = "?" if worst_skew is None else f"{worst_skew}s"
-            return (
-                f"{len(violations)} terminal row(s) finished before they "
-                f"started (worst skew: {skew_str}) across {len(agents)} "
-                f"agent(s): {', '.join(agents)[:160]}."
-            )
-        if invariant_id == "G-04":
-            # SECURITY: pattern names only — see the G-04 note in
-            # `_render_forensic`. Nothing here may echo the metadata value.
-            agents = sorted({_mrkdwn_safe(v.observed_state.get("agent_name")) for v in violations})
-            patterns = sorted(
-                {_mrkdwn_safe(v.observed_state.get("matched_pattern")) for v in violations}
-            )
-            return (
-                f"{len(violations)} queued row(s) matched a credential pattern "
-                f"({', '.join(patterns)[:80]}) across {len(agents)} agent(s): "
-                f"{', '.join(agents)[:160]}."
             )
         if invariant_id == "H-01":
             # H-01 is fleet-wide, so it emits at most one violation and carries

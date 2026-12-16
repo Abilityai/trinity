@@ -76,21 +76,6 @@ _OBSERVED_STATE = {
         "previous_status": "success",
         "current_status": "running",
     },
-    "E-03": {
-        "agent_name": "agent-a",
-        "execution_id": "exec-1",
-        "status": "success",
-        "started_at": "2026-07-30T11:00:00Z",
-        # NULL by definition on this path — that IS the violation.
-        "completed_at": None,
-        "snapshot_time": _SNAP,
-    },
-    "E-04": {
-        "agent_name": "agent-a",
-        "execution_id": "exec-1",
-        "reason": "backlog_metadata_invalid_json",
-        "snapshot_time": _SNAP,
-    },
     "E-05": {"agent_name": "agent-a", "execution_id": "exec-1", "age_seconds": 120},
     "E-06": {
         "agent_name": "agent-a",
@@ -99,21 +84,6 @@ _OBSERVED_STATE = {
         "snapshot_time": _SNAP,
         "overdue_seconds": 432000,
         "misfire_grace_seconds": 300,
-    },
-    "G-03": {
-        "agent_name": "agent-a",
-        "execution_id": "exec-1",
-        "status": "success",
-        "started_at": "2026-07-30T10:05:00Z",
-        "completed_at": "2026-07-30T10:00:00Z",
-        "skew_seconds": 300.0,
-        "snapshot_time": _SNAP,
-    },
-    "G-04": {
-        "agent_name": "agent-a",
-        "execution_id": "exec-1",
-        "matched_pattern": "github_pat",
-        "snapshot_time": _SNAP,
     },
     "L-03": {
         "ghost_agent_name": "deleted-agent",
@@ -266,13 +236,12 @@ def test_header_fits_slack_plain_text_limit(invariant_id):
     )
 
 
-@pytest.mark.parametrize("invariant_id", ["E-03", "G-03", "E-06", "G-04", "E-04"])
+@pytest.mark.parametrize("invariant_id", ["E-06"])
 def test_payload_stays_bounded_at_fleet_scale(invariant_id):
     """5000 violations across 500 agents must still produce a sendable payload.
 
-    E-03/G-03 iterate the terminal-row set (capped at 5000) and E-06 every
-    enabled schedule, so a systemic producer regression fires on every row at
-    once. Without the `[:160]` summary slice and the `violations[:5]` forensic
+    E-06 iterates every enabled schedule, so a systemic producer regression
+    fires on every row at once. Without the `[:160]` summary slice and the `violations[:5]` forensic
     slice, the section blows Slack's 3000-char limit and the alert vanishes
     during precisely the fleet-wide event it exists to report.
     """
@@ -355,7 +324,7 @@ _HOSTILE_NAMES = [
 
 
 @pytest.mark.parametrize("hostile", _HOSTILE_NAMES)
-@pytest.mark.parametrize("invariant_id", ["G-04", "E-03", "L-03", "S-01"])
+@pytest.mark.parametrize("invariant_id", ["E-06", "L-03", "S-01"])
 def test_hostile_identity_field_cannot_forge_slack_markup(invariant_id, hostile):
     """Escape at the render boundary, not only at write time (#1880 N1).
 
@@ -469,29 +438,6 @@ def test_unrendered_invariant_never_dumps_its_observed_state():
     text, blocks = _payload("Z-99", violations)
     assert sentinel not in text
     assert sentinel not in json.dumps(blocks)
-
-
-@pytest.mark.parametrize("invariant_id", ["E-04", "G-04"])
-def test_scrubbed_invariants_render_only_whitelisted_keys(invariant_id):
-    """E-04/G-04 must read named keys, never iterate `observed_state`.
-
-    Both checks scrub at the invariant: E-04 emits a reason code, G-04 a
-    pattern name, and neither ever puts `backlog_metadata` in
-    `observed_state`. This asserts the *render* side holds up its end — an
-    extra key must not reach the payload, so a future invariant that stores
-    richer state cannot leak through a branch written for these two.
-    """
-    sentinel = "SENTINEL-MUST-NEVER-REACH-SLACK"
-    state = dict(_OBSERVED_STATE[invariant_id])
-    state["backlog_metadata"] = sentinel
-    state["raw_value"] = sentinel
-
-    text, blocks = _payload(invariant_id, [_violation(invariant_id, state)])
-    assert sentinel not in text, f"{invariant_id}: sentinel reached the text fallback"
-    assert sentinel not in json.dumps(blocks), (
-        f"{invariant_id}: sentinel reached a Block Kit block. The branch must "
-        f"read named keys only — never iterate observed_state."
-    )
 
 
 def test_b02_pull_row_renders_its_own_evidence():
