@@ -278,3 +278,80 @@ def test_a_page_of_gate_cards_costs_a_seated_decider_no_more_per_card_than_the_o
         return count[0]
 
     assert page(DECIDER, 6) - page(DECIDER, 1) <= page(OWNER, 6) - page(OWNER, 1)
+
+
+_REAL_NOTE = _GATE._note_to_person
+
+
+@pytest.fixture
+def told(world, gated, monkeypatch):
+    """The Inbox notices as sent — through the real `_note_to_person` into
+    the real ask sink: `(addressee, title, text)` for each."""
+    monkeypatch.setattr(_GATE, "_note_to_person", _REAL_NOTE)
+    real, sent = _ASK.raise_ask, []
+
+    def _recording(agent_name, ask, **kw):
+        if ask.get("type") == "alert":
+            sent.append((kw.get("addressee"), ask["title"], ask["question"]))
+        return real(agent_name, ask, **kw)
+    monkeypatch.setattr(_ASK, "raise_ask", _recording)
+    return sent
+
+
+def _answered_by_decider(world, gated) -> tuple:
+    """A shared person's request, approved by the seated approver; returns the
+    request id and who the card says asked ("Requested by …")."""
+    gated()
+    rid = _workspace_request(world)
+    requester = _card(world, rid, DECIDER)["requester"]["label"]
+    row = db.get_operator_queue_item_for_agent_by_request_id(world.agent, rid)
+    user = User(id=world.ids[DECIDER], username=DECIDER, email=EMAIL[DECIDER], role="user")
+    _ASK.answer(row, response=_GATE.APPROVE, response_text=None,
+                actor=_ASK.Actor(email=EMAIL[DECIDER], user=user),
+                responded_by_id=str(world.ids[DECIDER]))
+    return rid, requester
+
+
+def test_the_decider_of_a_day_old_approval_is_told_it_as_the_one_who_approved(
+        world, gated, told):
+    """The decider's notice names the request as someone else's, approved by
+    them; the requester's own notice is as before."""
+    rid, requester = _answered_by_decider(world, gated)
+    _hrun("UPDATE operator_queue SET responded_at = :t WHERE request_id = :r",
+          t=(datetime.now(timezone.utc) - timedelta(hours=25)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+          r=rid)
+    assert asyncio.run(_GATE.resolve(rid)) == "not_run"
+    assert sorted(told) == sorted([
+        (EMAIL[DECIDER], f"A request you approved on {world.agent}: Not run",
+         f"Not run — the request {rid} from {requester} to run the skill pay-invoice on "
+         f"{world.agent}, which you approved, could not run: the approval is more than a "
+         f"day old."),
+        (EMAIL[MATE], f"Your gated request on {world.agent}: not_run",
+         f"Not run — your request {rid} to run the skill pay-invoice on {world.agent} was "
+         f"approved by the agent's approver, but it could not run: the approval is more "
+         f"than a day old."),
+    ])
+
+
+def test_the_decider_of_a_run_that_never_started_is_told_it_as_the_one_who_approved(
+        world, gated, told):
+    """`unknown` (a run claimed but never started) reaches the decider through
+    the same branch, worded the same way."""
+    rid, requester = _answered_by_decider(world, gated)
+    assert db.claim_gate_request_for_dispatch(rid, "zq1675g-lost-run")
+    _hrun("UPDATE skill_gate_requests SET decided_at = :t WHERE request_id = :r",
+          t=(datetime.now(timezone.utc) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+          r=rid)
+    asyncio.run(_GATE.sweep())
+    assert db.get_gate_request(rid)["state"] == "unknown"
+    assert sorted(told) == sorted([
+        (EMAIL[DECIDER], f"A request you approved on {world.agent}: Not confirmed",
+         f"Not confirmed — the request {rid} from {requester} to run the skill pay-invoice "
+         f"on {world.agent}, which you approved, could not be confirmed to have started. It "
+         f"was not retried — check {world.agent}'s executions before asking again."),
+        (EMAIL[MATE], f"Your gated request on {world.agent}: unknown",
+         f"Not confirmed — your request {rid} to run the skill pay-invoice on {world.agent} "
+         f"was approved by the agent's approver, but the run could not be confirmed to have "
+         f"started. It was not retried — check {world.agent}'s executions before asking "
+         f"again."),
+    ])

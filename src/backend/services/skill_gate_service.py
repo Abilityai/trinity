@@ -2416,6 +2416,44 @@ def request_status(request_id: str, agent_name: str) -> Dict[str, Optional[str]]
         detail=detail, for_person=True, reason=reason, headline=headline)}
 
 
+# trinity-enterprise#1675: the notice to the person who APPROVED a request that
+# then ended without a run (`_notify(notify_decider=True)`: `not_run`, `unknown`).
+# The requester's body without "by …", read by its decider: the request is the
+# requester's, named as the card names them ("Requested by …"), approved by them.
+_DECIDER_OUTCOME = {
+    "not_run": "could not run: {detail}",
+    "unknown": ("could not be confirmed to have started. It was not retried — check "
+                "{agent}'s executions before asking again"),
+}
+DECIDER_TITLE = "A request you approved on {agent}: {headline}"
+
+
+def decider_outcome_text(record: Mapping[str, Any], outcome: str, *, requester: str,
+                         detail: Optional[str] = None) -> str:
+    """The decider's copy of an outcome they are told of, led like the
+    requester's (`_HEADLINE`). `requester` is the card's "Requested by" label."""
+    skills = ", ".join(record.get("skills") or []) or "a gated skill"
+    body = _DECIDER_OUTCOME.get(outcome, "ended ({outcome})").replace("{outcome}", outcome)
+    body = (body.replace("{agent}", record["agent_name"])
+                .replace("{detail}", sanitize_text(detail or "unknown reason")))
+    head = _HEADLINE.get(outcome) or outcome.replace("_", " ").capitalize()
+    return (f"{head} — the request {record['request_id']} from {requester} to run the skill "
+            f"{skills} on {record['agent_name']}, which you approved, {body}.")
+
+
+def _card_requester(record: Mapping[str, Any]) -> str:
+    """Who asked, as the gate card shows its decider: the label frozen on the
+    ask (`proposal.requester`, one bounded line), else "A caller". Never raises."""
+    try:
+        row = db.get_operator_queue_item_for_agent_by_request_id(
+            record["agent_name"], record["request_id"])
+        proposal = (row or {}).get("proposal")
+        label = proposal.get("requester") if isinstance(proposal, Mapping) else None
+    except Exception:  # noqa: BLE001 — a label, never a reason to lose the notice
+        label = None
+    return " ".join(sanitize_text(str(label or "")).split()) or "A caller"
+
+
 # Outcomes that are exactly what the decider did. A person who decided their own
 # request is not told of it; any other outcome (it could not run) is news.
 _SELF_EVIDENT_OUTCOMES = frozenset({"approved", "denied", "cancelled"})
@@ -2892,7 +2930,8 @@ async def _notify(record: Dict[str, Any], outcome: str, *, decider: Optional[str
         elif asker and not (decided_own and outcome in _SELF_EVIDENT_OUTCOMES):
             _note_to_person(record, record["requester_email"], outcome, text)
         if notify_decider and decider and not decided_own:   # one notice per person
-            _note_to_person(record, decider, f"{outcome}-decider", text)
+            _note_to_person(record, decider, f"{outcome}-decider", decider_outcome_text(
+                record, outcome, requester=_card_requester(record), detail=detail))
     except Exception:  # noqa: BLE001 — the outcome stands on the record either way
         logger.warning("[SkillGate] could not notify for %s", record["request_id"], exc_info=True)
 
@@ -3109,6 +3148,16 @@ async def _return_gate_to_room(record: Mapping[str, Any], room_id: str,
         return False
 
 
+def _note_title(record: Mapping[str, Any], outcome: str) -> str:
+    """The requester's title as before; the decider's (`<outcome>-decider`,
+    trinity-enterprise#1675) names the request as one they approved."""
+    base, _, whose = outcome.partition("-")
+    if whose == "decider":
+        return DECIDER_TITLE.format(agent=record["agent_name"], headline=_HEADLINE.get(
+            base) or base.replace("_", " ").capitalize())
+    return f"Your gated request on {record['agent_name']}: {base}"
+
+
 def _note_to_person(record: Dict[str, Any], email: str, outcome: str, text: str) -> None:
     from services import ask_service
     suffix = hashlib.sha256(f"{record['request_id']}\x00{outcome}\x00{email}".encode()).hexdigest()[:32]
@@ -3118,7 +3167,7 @@ def _note_to_person(record: Dict[str, Any], email: str, outcome: str, text: str)
             "request_id": f"{NOTE_PREFIX}{suffix}",
             "type": "alert",
             "priority": "medium",
-            "title": f"Your gated request on {record['agent_name']}: {outcome.split('-')[0]}"[:300],
+            "title": _note_title(record, outcome)[:300],
             "question": text,
         },
         raised_by="gate", channel="gate", addressee=email,
