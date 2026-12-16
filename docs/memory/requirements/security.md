@@ -1068,7 +1068,7 @@
 - **Implementation**: `disableSkillShellExecution: true` in its own root-owned `0444` drop-in, `/etc/claude-code/managed-settings.d/55-skill-shell.json` (the CLI reads the policy value first and only `true` counts, so `false` in a user, project or local settings file changes nothing), and the same key passed as `--settings` on every chat and task spawn (`_runtime_config.SKILL_SHELL_OFF_ARGS`), which holds while a server-managed payload makes the CLI skip the managed files (trinity-enterprise#1176). Each line becomes `[shell command execution disabled by policy]` and the skill still loads.
 - **Verified**: on the pinned 2.1.322 with no network and `false` in all three agent-writable settings files: lines ran with no setting; none ran with the drop-in, or with `--settings` with or without a cached server-managed payload; with that payload the drop-in alone did not hold.
 - **Limits, stated**: Claude Code's bundled skills and built-in commands (`/commit`, `/pr`, `/security-review`) still run their fixed git commands at load with no hook; managed skills are exempt (Trinity ships none). `PreSkillShellCommand` (Claude Code 2.1.332+) is the later second layer for the built-ins; it is not on the pinned CLI.
-- **Tests**: `tests/unit/test_ent1492_skill_shell_off.py`.
+- **Tests**: `tests/unit/test_ent1492_skill_shell_off.py`; the image build runs `hooks/skill-shell-smoke.py`, which fails unless a skill's and a command's shell lines become the notice (`tests/unit/test_ent1494_skill_shell_smoke.py`, abilityai/trinity-enterprise#1494).
 
 ### 28.3 CLI Budget & Scope Controls (GUARD-003)
 - **Status**: 🚧 Partially Implemented — `--max-turns` + `--disallowedTools` shipped in #140; chat-mode wall-clock timeout tracked in #313
