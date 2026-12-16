@@ -45,6 +45,12 @@ export const VALUES_REFUSED =
 
 const enc = (s) => encodeURIComponent(String(s))
 
+/** A fresh Idempotency-Key for one start a person asked for (randomUUID needs a secure context). */
+export function newStartKey() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return `wf-start:${crypto.randomUUID()}`
+  return `wf-start:${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`
+}
+
 /** The server's sentence for a refusal or failure; never a code. */
 export function messageOf(e, fallback = 'The request failed.') {
   const d = e?.response?.data?.detail
@@ -347,15 +353,19 @@ export const useWorkflowsStore = defineStore('workflows', {
      * workflow id the overview carries (never rendered). Resolves to
      * `{ ok, message, run }`; a refusal carries the server's sentence. A
      * start may carry `fields` (ent#1551 round 4: the overview's start_fields).
+     * `opts.idempotencyKey` goes out as the Idempotency-Key header (Invariant #18): the
+     * start route replays a repeated key instead of starting a second run (trinity#5252 must-fix 7).
      */
-    async act(verb, body = {}) {
+    async act(verb, body = {}, opts = {}) {
       const id = this.workflow.data?.id
       if (!id) return { ok: false, message: 'This workflow is not loaded yet.' }
       const path = { start: 'runs', pause: 'pause', resume: 'resume', archive: 'archive', restore: 'restore' }[verb]
       if (!path) return { ok: false, message: 'Unknown action.' }
       let res
       try {
-        res = await api.post(`${BASE}/${enc(id)}/${path}`, body)
+        res = opts.idempotencyKey
+          ? await api.post(`${BASE}/${enc(id)}/${path}`, body, { headers: { 'Idempotency-Key': opts.idempotencyKey } })
+          : await api.post(`${BASE}/${enc(id)}/${path}`, body)
       } catch (e) {
         return { ok: false, message: messageOf(e, 'The platform refused this.') }
       }
