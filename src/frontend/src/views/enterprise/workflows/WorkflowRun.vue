@@ -16,7 +16,7 @@ import NavBar from '@/components/NavBar.vue'
 import BaseCard from '@/components/base/BaseCard.vue'
 import BaseBadge from '@/components/base/BaseBadge.vue'
 import BaseButton from '@/components/base/BaseButton.vue'
-import { CheckIcon, ClockIcon, LockClosedIcon, ChevronRightIcon, XMarkIcon } from '@heroicons/vue/20/solid'
+import { CheckIcon, ClockIcon, ChevronRightIcon, XMarkIcon } from '@heroicons/vue/20/solid'
 import WorkflowKindIcon from '@/components/workflows/WorkflowKindIcon.vue'
 import WorkflowPerson from '@/components/workflows/WorkflowPerson.vue'
 import WorkflowLegend from '@/components/workflows/WorkflowLegend.vue'
@@ -118,11 +118,6 @@ const STATE_ICON = {
   checking: 'working', failed: 'stopped', refused: 'stopped', rejected: 'stopped', cancelled: 'stopped', pending: 'not_started',
 }
 const iconOf = (s) => STATE_ICON[s.state] || 'not_started'
-// What approving releases: the steps after the waiting one, the irreversible ones marked.
-const nextSteps = computed(() => {
-  const k = decision.value?.key || waitingKey.value
-  return k ? steps.value.filter((s) => (s.after || []).includes(k)) : []
-})
 const RECORD_SHOWN = 5
 // The server keeps the record oldest first; the card reads newest first, the latest five (#1639).
 const newestFirst = computed(() => [...events.value].reverse())
@@ -399,13 +394,10 @@ function toggleHistory() {
                 <WorkflowKindIcon kind="person" />
                 <h2 class="min-w-0 truncate text-base font-[650] text-gray-900 dark:text-gray-100" :title="decision.title">{{ decision.title }}</h2>
               </div>
-              <p v-if="nextSteps.length" class="flex flex-wrap items-center gap-x-2 text-sm text-gray-700 dark:text-gray-300" :title="decision.text" data-testid="run-decision-next">
-                <span>{{ nextSteps.map((n) => n.name).join(', ') }} run{{ nextSteps.length === 1 ? 's' : '' }} next</span>
-                <span v-if="nextSteps.some((n) => n.irreversible)" class="inline-flex items-center gap-1 text-status-danger-700 dark:text-status-danger-400">
-                  <LockClosedIcon class="h-3.5 w-3.5" aria-hidden="true" />cannot be undone
-                </span>
-              </p>
-              <span class="sr-only" data-testid="run-decision-text">{{ decision.text }}</span>
+              <!-- trinity#5252 must-fix 8: the server's sentence, made from THIS run's version, is the
+                   line shown. The page's step list is the workflow's current version, so names drawn
+                   from it could be another version's next step, without its "cannot be undone". -->
+              <p v-if="decision.text" class="text-sm text-gray-700 dark:text-gray-300" data-testid="run-decision-text">{{ decision.text }}</p>
               <div v-if="may.approve || may.reject" class="grid grid-cols-2 gap-2 mt-3">
                 <BaseButton v-if="may.approve" :loading="acting === 'approve'" data-testid="run-approve" @click="act('approve', { stepKey: waitingKey })">Approve</BaseButton>
                 <BaseButton v-if="may.reject" variant="secondary" :class="may.approve ? '' : 'col-span-2'" :loading="acting === 'reject'" data-testid="run-reject" @click="act('reject', { stepKey: waitingKey })">Reject</BaseButton>
