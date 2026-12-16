@@ -101,8 +101,10 @@ class TestSchema:
         assert f"{COLUMN} TEXT" in SCHEMA["schedule_executions"]
         assert COLUMN in schedule_executions.c
 
-    def test_the_version_line_has_one_head_and_it_is_this_revision(self):
-        """The same check the required `schema-parity` gate runs (#2068)."""
+    def test_the_version_line_has_one_head_and_this_revision_is_on_it(self):
+        """The same check the required `schema-parity` gate runs (#2068), and
+        this revision is the head or an ancestor of it: a later revision
+        stacked on top must not turn this red."""
         import subprocess
         repo = os.path.abspath(os.path.join(_BACKEND, "..", ".."))
         out = subprocess.run(
@@ -110,7 +112,11 @@ class TestSchema:
              os.path.join(_BACKEND, "migrations", "versions")],
             capture_output=True, text=True, timeout=60)
         assert out.returncode == 0, out.stdout + out.stderr
-        assert ALEMBIC_REVISION in out.stdout + out.stderr
+        from alembic.script import ScriptDirectory
+        script = ScriptDirectory(os.path.join(_BACKEND, "migrations"))
+        line = [rev.revision for rev in script.walk_revisions("base", "heads")]
+        assert ALEMBIC_REVISION in line
+        assert script.get_revision(ALEMBIC_REVISION).down_revision == ALEMBIC_PARENT
 
 
 class TestRecord:
