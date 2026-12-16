@@ -2650,11 +2650,17 @@ async def _acquire_task_capacity(
     subscription_id,
     x_source_agent,
     idem,
+    script_door=False,
 ):
     """Pre-acquire the /task capacity slot (queue_persistent overflow) shared by
     the async and sync branches. On a deny it releases the idempotency claim and
     raises a ChatDispatchError (429 capacity-full / 503 circuit / 410 ephemeral).
-    Returns (cap_result, effective_timeout)."""
+    Returns (cap_result, effective_timeout).
+
+    ``script_door`` (#1512, trinity#5252 review item 3): a pull pilot's script
+    call (`script_playbook_service.pilot_door_form`). It takes a push slot with
+    ``reject`` and no overflow, as the runner itself does — never the worker's
+    queue, which would hand the call to the model."""
     capacity = get_capacity_manager()
     max_parallel_tasks = db.get_max_parallel_tasks(name)
     cb_enabled = dispatch_breaker_active(name)  # #526: combined global + per-agent gate
@@ -2662,6 +2668,12 @@ async def _acquire_task_capacity(
     if effective_timeout is None:
         effective_timeout = db.get_execution_timeout(name)
 
+    # An if/else over two literals, not a ternary, so the producer census in
+    # test_2048_pull_pilot_reach.py still reads this module's policies.
+    if script_door:
+        overflow_policy = "reject"
+    else:
+        overflow_policy = "queue_persistent"
     try:
         cap_result = await capacity.acquire(
             agent_name=name,
@@ -2669,9 +2681,9 @@ async def _acquire_task_capacity(
             max_concurrent=max_parallel_tasks,
             message_preview=request.message[:100] if request.message else "",
             timeout_seconds=effective_timeout,
-            overflow_policy="queue_persistent",
+            overflow_policy=overflow_policy,
             breaker_enabled=cb_enabled,
-            overflow_payload=PersistentTaskPayload(
+            overflow_payload=None if script_door else PersistentTaskPayload(
                 request=request,
                 effective_timeout=effective_timeout,
                 user_id=user_id,
@@ -2692,8 +2704,8 @@ async def _acquire_task_capacity(
                 status=TaskExecutionStatus.FAILED,
                 result=ExecutionResult(
                     error=(
-                        f"Agent at capacity ({max_parallel_tasks}/{max_parallel_tasks} parallel tasks running) "
-                        f"and backlog is full"
+                        f"Agent at capacity ({max_parallel_tasks}/{max_parallel_tasks} parallel tasks running)"
+                        + ("" if script_door else " and backlog is full")
                     ),
                 ),
             )
@@ -2701,8 +2713,9 @@ async def _acquire_task_capacity(
         raise ChatDispatchError(
             429,
             (
-                f"Agent '{name}' is at capacity ({max_parallel_tasks} parallel tasks) "
-                f"and its backlog is full. Try again later."
+                f"Agent '{name}' is at capacity ({max_parallel_tasks} parallel tasks)"
+                + ("" if script_door else " and its backlog is full")
+                + ". Try again later."
             ),
             headers=_error_code_headers(TaskExecutionErrorCode.CAPACITY),  # #2919
         )
@@ -2932,6 +2945,8 @@ async def _dispatch_async(
 ):
     """Async branch (#95): pre-acquire capacity, then either report queued-202 or
     spawn the background task and report accepted-202."""
+    script_form = await script_playbook_service.pilot_door_form(
+        name, request.message, triggered_by=triggered_by)
     cap_result, _effective_timeout = await _acquire_task_capacity(
         mode_label="Task Async",
         name=name,
@@ -2946,6 +2961,7 @@ async def _dispatch_async(
         subscription_id=subscription_id,
         x_source_agent=x_source_agent,
         idem=idem,
+        script_door=script_form is not None,
     )
 
     if cap_result.state == "queued_persistent":
@@ -3014,6 +3030,7 @@ async def _dispatch_async(
             triggered_by_override=(
                 RESERVED_EVENT_TRIGGER if reserved_event_dispatch else None
             ),  # #1578 recursion-break
+            expected_form=script_form,  # #1512: a pilot's script call, frozen at its door
         )
     )
     bg_task.add_done_callback(_on_task_done)
@@ -3166,6 +3183,7 @@ async def _dispatch_sync_immediate(
     image_data,
     idem,
     x_source_agent,
+    expected_form=None,
 ):
     """Sync immediate path (EXEC-024): delegate to the single applier
     (task_execution_service.execute_task), complete the collaboration activity,
@@ -3191,6 +3209,7 @@ async def _dispatch_sync_immediate(
         dispatch_gate_checked=True,  # #526: router already gated at acquire()
         gate_checked=True,  # ent#751: the /task admission seam ran the skill gate
         max_turns=request.max_turns,  # #2328: the caller's per-task turn cap
+        expected_form=expected_form,  # #1512: a pilot's script call, frozen at its door
     )
 
     if collaboration_activity_id:
@@ -3259,6 +3278,8 @@ async def _dispatch_sync(
 ):
     """Sync branch (#498): pre-acquire; on immediate admit run the single
     applier, else long-poll the backlog drain."""
+    script_form = await script_playbook_service.pilot_door_form(
+        name, request.message, triggered_by=triggered_by)
     cap_result, sync_effective_timeout = await _acquire_task_capacity(
         mode_label="Task Sync",
         name=name,
@@ -3273,6 +3294,7 @@ async def _dispatch_sync(
         subscription_id=subscription_id,
         x_source_agent=x_source_agent,
         idem=idem,
+        script_door=script_form is not None,
     )
 
     if cap_result.state != "admitted":
@@ -3297,6 +3319,7 @@ async def _dispatch_sync(
         image_data=image_data,
         idem=idem,
         x_source_agent=x_source_agent,
+        expected_form=script_form,
     )
 
 
