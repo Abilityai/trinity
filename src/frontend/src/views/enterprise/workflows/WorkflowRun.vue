@@ -36,8 +36,17 @@ const selected = ref(null)
 const values = ref(null) // { ok, message } after "Read it"
 const reading = ref(false)
 
-function loadStep() {
-  if (selected.value) store.loadStep(slug.value, runNo.value, selected.value)
+// A re-read keeps values a person asked for: it asks for them again, and when they can no longer
+// be given the reason shows and "Read it" comes back (trinity#5252 smaller 5).
+async function loadStep() {
+  if (!selected.value) return
+  if (!values.value?.ok) return store.loadStep(slug.value, runNo.value, selected.value)
+  const key = selected.value
+  const res = await store.loadStep(slug.value, runNo.value, key, true)
+  if (!res.ok && selected.value === key && values.value?.ok) {
+    values.value = res
+    await store.loadStep(slug.value, runNo.value, key)
+  }
 }
 function load() {
   if (!slug.value || !runNo.value) return
