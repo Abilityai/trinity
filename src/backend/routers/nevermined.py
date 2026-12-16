@@ -1,3 +1,4 @@
+# mcp: nevermined.ts (configure_nevermined → POST /config, get_nevermined_config → GET /config, toggle_nevermined → PUT /config/toggle, get_nevermined_payments → GET /payments); DELETE /config and the admin settlement-failures / retry-settlement routes are human-only, deliberately unexposed (Invariant #8)
 """
 Nevermined admin configuration router (NVM-001).
 
