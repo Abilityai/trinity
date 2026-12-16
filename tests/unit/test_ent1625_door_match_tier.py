@@ -1075,6 +1075,21 @@ def test_chat_link_verified_31_days_ago_is_a_visitor(world, channel, door, who, 
 
 @pytest.mark.parametrize("door", ["telegram", "whatsapp"])
 @pytest.mark.parametrize("who,expected", _PEOPLE)
+def test_chat_link_verified_in_the_future_is_a_visitor(world, channel, door, who, expected):
+    """A `verified_at` one day ahead matches nobody: no clock-skew allowance.
+    The account is 400 days old, so it predates the link and only the
+    future check stands between the link and a match (counted from a time
+    ahead, the link would otherwise match for more than 30 days). The turn
+    still runs, as a visitor's: it is not refused."""
+    _set_link_verified_at(world, door, who, _ago(-1))
+    eid = _chat_turn(channel, door, who)
+    assert eid, "the turn was not dispatched"
+    assert _rated(world, eid) == VISITOR
+    assert not _matched(eid)
+
+
+@pytest.mark.parametrize("door", ["telegram", "whatsapp"])
+@pytest.mark.parametrize("who,expected", _PEOPLE)
 def test_chat_link_with_no_verified_at_is_a_visitor(world, channel, door, who, expected):
     _set_link_verified_at(world, door, who, None)
     eid = _chat_turn(channel, door, who)
