@@ -36,6 +36,10 @@ const columns = computed(() => {
     const k = r.at_step?.key
     if (k != null) (byKey[k] ||= []).push(r)
   }
+  // trinity#5252 smaller 7: an open run on no column above (a step its own version has and the
+  // current one does not, or between two steps) still gets a card, in a column shown only then.
+  const shown = new Set(steps.map((s) => s.key))
+  const other = open.value.filter((r) => r.state !== 'queued' && !shown.has(r.at_step?.key))
   return [
     {
       id: 'queue',
@@ -44,8 +48,13 @@ const columns = computed(() => {
       runs: open.value.filter((r) => r.state === 'queued'),
     },
     ...steps.map((s) => ({ id: s.key, name: s.name, step: s, runs: byKey[s.key] || [] })),
+    ...(other.length
+      ? [{ id: 'other', other: true, name: 'Elsewhere', sub: 'On a step of an earlier version, or between two steps.', runs: other }]
+      : []),
   ]
 })
+// Where an "Elsewhere" run is: its own step's name (from its own version), else between steps.
+const placeOf = (r) => r.at_step?.name || 'Between steps'
 
 const counts = computed(() => ({
   open: open.value.length,
@@ -105,6 +114,7 @@ const runLink = (r) => `/enterprise/workflows/${encodeURIComponent(props.slug)}/
           :class="[c.runs.length ? 'min-w-[12rem] flex-1 p-3' : 'w-12 flex-none py-3', colBorder(c)]"
           :title="c.runs.length ? undefined : [c.name, c.sub].filter(Boolean).join(': ')"
           :data-empty="c.runs.length ? undefined : 'true'"
+          :data-other="c.other ? 'true' : undefined"
           data-testid="workflow-board-column"
         >
           <template v-if="!c.runs.length">
@@ -116,14 +126,14 @@ const runLink = (r) => `/enterprise/workflows/${encodeURIComponent(props.slug)}/
           </template>
           <template v-else>
             <header class="mb-3 flex min-w-0 items-center gap-2" :title="c.sub || undefined">
-              <WorkflowKindIcon :kind="c.step ? c.step.kind : 'queue'" :label="c.step?.kind_label || 'Waiting to start'" />
+              <WorkflowKindIcon :kind="c.step ? c.step.kind : c.other ? 'unknown' : 'queue'" :label="c.step?.kind_label || (c.other ? c.name : 'Waiting to start')" />
               <h3 class="truncate text-sm font-[650] text-gray-900 dark:text-gray-100" :title="c.name">{{ c.name }}</h3>
               <WorkflowPerson v-if="c.step && whoOf(c.step)" :name="whoOf(c.step)" class="text-[12.5px] text-gray-600 dark:text-gray-400" data-testid="workflow-board-column-meta" />
               <span class="ml-auto text-[12.5px] tabular-nums text-gray-600 dark:text-gray-400">{{ c.runs.length }}</span>
             </header>
             <ul class="grid gap-2 [grid-template-columns:repeat(auto-fill,minmax(10.5rem,1fr))]">
               <li v-for="r in c.runs" :key="r.run_no">
-                <div class="h-[4.5rem] rounded-md border bg-gray-50 dark:bg-gray-900 px-3 py-2" :class="cardBorder(r)" :title="cardTitle(r)" data-testid="workflow-board-card">
+                <div class="rounded-md border bg-gray-50 dark:bg-gray-900 px-3 py-2" :class="[c.other ? 'min-h-[4.5rem]' : 'h-[4.5rem]', cardBorder(r)]" :title="cardTitle(r)" data-testid="workflow-board-card">
                   <div class="flex items-center justify-between gap-2">
                     <router-link :to="runLink(r)" class="truncate text-sm font-[650] text-action-primary-700 dark:text-action-primary-300 hover:underline">{{ r.label }}</router-link>
                     <span v-if="here(r)" class="inline-flex flex-none items-center gap-1 text-[12px] tabular-nums" :class="waiting(r) ? 'text-status-urgent-700 dark:text-status-urgent-400' : 'text-gray-600 dark:text-gray-400'">
@@ -134,6 +144,7 @@ const runLink = (r) => `/enterprise/workflows/${encodeURIComponent(props.slug)}/
                     <span v-if="startedByAgent(r)" class="truncate" :title="startedByAgent(r)" data-testid="workflow-run-started-by-agent">{{ startedByAgent(r) }}</span><WorkflowPerson v-else :name="startedBy(r)" />
                     <span v-if="r.at_step?.others" class="ml-auto text-gray-500 dark:text-gray-400">+{{ r.at_step.others }}</span>
                   </div>
+                  <p v-if="c.other" class="mt-1 truncate text-[12.5px] text-gray-600 dark:text-gray-400" :title="placeOf(r)" data-testid="workflow-board-place">{{ placeOf(r) }}</p>
                   <span v-if="why(r)" class="sr-only" data-testid="workflow-board-why">{{ why(r) }}</span>
                 </div>
               </li>
