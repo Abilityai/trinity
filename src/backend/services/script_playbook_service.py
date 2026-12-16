@@ -563,6 +563,11 @@ def run_env(call: ScriptCall, *, execution_id: str, triggered_by: Optional[str],
         "TRINITY_PLAYBOOK": call.name,
         "TRINITY_TRIGGERED_BY": str(triggered_by or ""),
         "TRINITY_ARGS_JSON": json.dumps(list(call.argv[1:])),
+        # The exec's env wins over the container's. An image built before
+        # #5257 carries `PYTHONPATH=/app:`, whose empty entry imports from
+        # the start folder ahead of the standard library, and a container
+        # recreated from it keeps that for every `docker exec` process.
+        "PYTHONPATH": "/app",
     }
     for key in _SCHEDULE_ENV_KEYS:
         value = (schedule_env or {}).get(key)
@@ -641,6 +646,13 @@ class RunOutput:
     # A cancel reached the worker before it created the exec (review S5):
     # nothing was run.
     not_started: bool = False
+    # The exec was created, then its stream broke (#5252 review, smaller
+    # item 1): the script may have run and acted; the runner kills it.
+    lost: bool = False
+
+
+class _ExecLost(Exception):
+    """The exec was created and Docker's stream then failed."""
 
 
 # Review H3: the stream is read on its own daemon thread; the runner thread
@@ -765,7 +777,10 @@ def _exec_blocking(container_name: str, argv: list, env: dict, cap: int,
                               tty=False, user="developer", environment=env,
                               workdir="/home/developer")["Id"]
     out, err = _Capped(STDOUT_CAP), _Capped(STDERR_CAP)
-    stream = api.exec_start(exec_id, stream=True, demux=True)
+    try:
+        stream = api.exec_start(exec_id, stream=True, demux=True)
+    except Exception as e:  # noqa: BLE001 — created: it may be running
+        raise _ExecLost(type(e).__name__) from e
     # Review R1: the reader never outlives the runner. The queue is bounded,
     # every put is timed and checks `stop`, and once the runner leaves the
     # read loop (for any reason) the pump discards output and returns at its
@@ -794,6 +809,8 @@ def _exec_blocking(container_name: str, argv: list, env: dict, cap: int,
     threading.Thread(target=pump, daemon=True, name="script-read").start()
     try:
         return _read_loop(api, exec_id, chunks, out, err, scrub, started, cap)
+    except Exception as e:  # noqa: BLE001 — the stream broke mid-run
+        raise _ExecLost(type(e).__name__) from e
     finally:
         stop.set()
         _close_stream(stream)
@@ -912,7 +929,11 @@ def _terminal_text(o: RunOutput, cap: int) -> tuple:
         return TaskExecutionStatus.SUCCESS, o.stdout, None, None
     # A FAILED terminal persists `error` only (apply_result's failure branch),
     # so a failed run's output rides in it: stderr, then stdout.
-    if o.timed_out:
+    if o.lost:
+        head = ("the connection to the script was lost while it ran; its processes were "
+                "stopped, and it may have acted before that")
+        code = TaskExecutionErrorCode.AGENT_ERROR
+    elif o.timed_out:
         head = f"script timed out after {cap}s"
         code = TaskExecutionErrorCode.TIMEOUT
     elif o.exit_code is None:
@@ -1055,6 +1076,11 @@ async def run(agent_name: str, call: ScriptCall, *, execution_id: str,
                 # still reading: KILL the run's processes (review S1).
                 # No exit code was read: null, never a made-up 124 (review S6c).
                 output = RunOutput(None, "", "", False, False, True, held_open=True)
+            except _ExecLost as e:
+                # Started, then the stream broke: KILL it (held_open) and
+                # never say "could not be started" of a run that may have acted.
+                logger.warning("[script-playbook] %s: exec stream lost: %s", container, e)
+                output = RunOutput(None, "", "", False, False, False, held_open=True, lost=True)
             except Exception as e:  # noqa: BLE001 — exec could not run
                 logger.warning("[script-playbook] %s: exec failed: %s", container, e)
                 output = RunOutput(None, "", f"the script could not be started: {type(e).__name__}",
@@ -1125,8 +1151,24 @@ def _status_value(status) -> str:
     return str(getattr(status, "value", status))
 
 
+async def _claim(eid: str, record: dict, status) -> Optional[dict]:
+    """The one-terminal claim alone: the record with its ``terminal``, written
+    only while the row is non-terminal and unclaimed. Returns the claimed
+    record, or None when another writer holds the terminal (or the claim
+    could not be written — an unwritable claim settles nothing)."""
+    claimed = dict(record, terminal=_status_value(status))
+    try:
+        won = bool(await asyncio.to_thread(
+            db.set_execution_script_run, eid, claimed, claim_terminal=True))
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[script-playbook] terminal claim for %s failed: %s", eid, e)
+        won = False
+    return claimed if won else None
+
+
 async def _settle(agent_name: str, envelope, record: dict, *, activity_id: Optional[str],
-                  call: Optional["ScriptCall"] = None, reason: Optional[str] = None):
+                  call: Optional["ScriptCall"] = None, reason: Optional[str] = None,
+                  claimed: Optional[dict] = None):
     """The one way a script run's terminal is written (ruling 2026-12-08:
     exactly one terminal status stands for a run).
 
@@ -1140,19 +1182,18 @@ async def _settle(agent_name: str, envelope, record: dict, *, activity_id: Optio
 
     With ``call`` the winner also writes the run's one ``script_run_finished``
     row (review H4/M3): it names the status that stood after the write (the
-    row re-read), and it is written even when `apply_result` raises."""
+    row re-read), and it is written even when `apply_result` raises.
+
+    ``claimed``: the record `_claim` already won for this envelope (a stop
+    claims before it signals, so no exit the signal causes can claim first);
+    the claim is then not made again."""
     from services.task_execution_service import get_task_execution_service
 
     eid = envelope.execution_id
-    claimed = dict(record, terminal=_status_value(envelope.status))
-    try:
-        won = bool(await asyncio.to_thread(
-            db.set_execution_script_run, eid, claimed, claim_terminal=True))
-    except Exception as e:  # noqa: BLE001 — an unwritable claim settles nothing
-        logger.warning("[script-playbook] terminal claim for %s failed: %s", eid, e)
-        won = False
-    if not won:
-        return await asyncio.to_thread(_standing_result, eid, envelope), False
+    if claimed is None:
+        claimed = await _claim(eid, record, envelope.status)
+        if claimed is None:
+            return await asyncio.to_thread(_standing_result, eid, envelope), False
     record.update(claimed)
     try:
         result = await get_task_execution_service().apply_result(
@@ -1240,6 +1281,19 @@ def _standing_result(eid: str, envelope):
                                        response="", error="Execution cancelled by user")
         return TaskExecutionResult(execution_id=eid, status=envelope.status, response="",
                                    error=envelope.error, error_code=envelope.error_code)
+    status = _status_value(row.status)
+    if status not in ("success", "failed", "cancelled", "skipped"):
+        # Claimed, not yet written: a stop claims before it signals and
+        # writes after the kill grace, and the run it ended lands here in
+        # between. Its caller is answered with the claimed terminal.
+        try:
+            record = db.get_execution_script_run(eid) or {}
+        except Exception:  # noqa: BLE001
+            record = {}
+        if record.get("terminal") == "cancelled":
+            from models import TaskExecutionStatus
+            return TaskExecutionResult(execution_id=eid, status=TaskExecutionStatus.CANCELLED,
+                                       response="", error="Execution cancelled by user")
     return TaskExecutionResult(execution_id=eid, status=row.status,
                                response=getattr(row, "response", None) or "",
                                error=getattr(row, "error", None))
@@ -1286,11 +1340,11 @@ async def _signal(container: str, script: str, execution_id: str) -> int:
 
 
 async def cancel(agent_name: str, execution_id: str, *, grace: bool = True) -> int:
-    """End a running script run's processes in the container. The run's own
-    coroutine then writes CANCELLED through `apply_result` (it sees the flag
-    in this worker; another worker's run reads as a failed exit and the
-    terminate path's CANCELLED write races it on the status CAS). Returns the
-    number of processes signalled; never raises."""
+    """End a running script run's processes in the container. Called by
+    `terminate`, which has already claimed the CANCELLED terminal, so the
+    run's own coroutine — here or in another worker — loses the claim. The
+    flag in this worker also stops a run before its exec. Returns the number
+    of processes signalled; never raises."""
     if not isinstance(execution_id, str) or not _EID_RE.match(execution_id):
         return 0
     _cancelled.add(execution_id)
@@ -1310,12 +1364,12 @@ async def cancel(agent_name: str, execution_id: str, *, grace: bool = True) -> i
 
 
 async def terminate(agent_name: str, execution_id: str) -> bool:
-    """The terminate route's arm for a row with `script_run` set: end the
-    run's processes (`cancel`), then settle CANCELLED through the one-terminal
-    claim and the existing result writer. The run's own coroutine — in this
-    worker or another — then loses the claim and writes nothing; a natural
-    exit that claimed first makes this a no-op. Returns whether this cancel's
-    CANCELLED is the terminal that stands."""
+    """The terminate route's arm for a row with `script_run` set: claim the
+    run's one terminal as CANCELLED, then end its processes (`cancel`), then
+    write the terminal through the existing result writer. The run's own
+    coroutine — in this worker or another — loses the claim and writes
+    nothing; a natural exit that claimed first makes this a no-op. Returns
+    whether this cancel's CANCELLED is the terminal that stands."""
     from models import TaskExecutionStatus
     from services.execution_envelope import TerminalEnvelope
 
@@ -1325,21 +1379,24 @@ async def terminate(agent_name: str, execution_id: str) -> bool:
         record = dict(await asyncio.to_thread(db.get_execution_script_run, execution_id) or {})
     except Exception:  # noqa: BLE001
         record = {}
-    # Review R4: a record that already names its terminal, with no run
-    # registered in this worker, is a finished run — no TERM grace to wait.
-    with _cancel_events_lock:
-        here = execution_id in _cancel_events
-    await cancel(agent_name, execution_id, grace=here or not record.get("terminal"))
-    try:
-        record = dict(await asyncio.to_thread(db.get_execution_script_run, execution_id) or {})
-    except Exception:  # noqa: BLE001
-        record = {}
     record["cancelled"] = True
+    # Review item 2 (trinity#5252): the claim comes BEFORE the signals. The
+    # TERM ends the script, and the run's own coroutine then settles at once;
+    # claimed after the kill grace, the stop always lost to that exit — the
+    # route answered `already_finished`, and a run in another worker (no
+    # local flag) stood as `failed`, `script exited 143`.
+    claimed = await _claim(execution_id, record, TaskExecutionStatus.CANCELLED)
+    if claimed is None:
+        # Already ended (review R4: no TERM grace to wait). The KILL sweep
+        # still runs for anything a finished run left behind.
+        await cancel(agent_name, execution_id, grace=False)
+        return False
+    await cancel(agent_name, execution_id)
     envelope = TerminalEnvelope(execution_id=execution_id, status=TaskExecutionStatus.CANCELLED,
                                 error="Execution cancelled by user", metadata={})
     _result, won = await _settle(agent_name, envelope, record, activity_id=None, call=ScriptCall(
         name=str(record.get("playbook") or ""), script=str(record.get("script") or ""),
-        path="", argv=()))
+        path="", argv=()), claimed=claimed)
     return won
 
 
