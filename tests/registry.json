@@ -11022,7 +11022,7 @@
         "security",
         "guardrails"
       ],
-      "description": "abilityai/trinity-enterprise#1637: the vendored allow-list policy. Entry validation by named code (bare name, interpreter without a script, launcher, home, shared and temp folders, path and option shape, duplicate, too many), the line reader's table (every refused character with the character that did it, quoted and not), each rule of check (one command, the X+= line, the working folder, links, a second environment's interpreter, /proc), entry states, the plain-call rule, the locked folders as named and as resolved, the revision, the list file's write (an older counter never replaces a newer one) and load, and the module under python -I -S."
+      "description": "abilityai/trinity-enterprise#1637: the vendored allow-list policy. Entry validation by named code (bare name, interpreter without a script, launcher, Bun, Deno, tsx and ts-node in every spelling, home, shared and temp folders, path and option shape, duplicate, too many), the line reader's table (every refused character with the character that did it, quoted and not), each rule of check (one command, the X+= line, the working folder, links, a second environment's interpreter, /proc), entry states (a link judged by its own name and its file's, the stricter wins), `&` read as a chain in each of the three copies, the plain-call rule, the locked folders as named and as resolved, the revision, the list file's write (an older counter never replaces a newer one) and load, and the module under python -I -S."
     },
     {
       "file": "unit/test_ent1637_bash_differential.py",
@@ -11071,7 +11071,7 @@
         "security",
         "guardrails"
       ],
-      "description": "abilityai/trinity-enterprise#1637: turn-tier-guard.py driven like Claude Code does over a temp home and list file. One allowed command runs in every turn rated below the owner (a schedule's run included), an interpreter runs its script only, every other command is refused with the allowed commands named, each rule's fix text and code, a relative path read in the hook's cwd, a plain call only, a copy that is not the platform's runs nothing, no usable list is as before, an unrated turn and a turn with the shell are unchanged, the owner's MCP servers do not come with the list, the folder lock and the hard-link refusal for file tools, the shell snapshot folder, the revision read from the platform's answer, and the deny list still winning."
+      "description": "abilityai/trinity-enterprise#1637: turn-tier-guard.py driven like Claude Code does over a temp home and list file. One allowed command runs in every turn rated below the owner (a schedule's run included), an interpreter runs its script only, every other command is refused with the allowed commands named, each rule's fix text and code, a relative path read in the hook's cwd, a plain call only, a copy that is not the platform's runs nothing, no usable list is as before, an unrated turn and a turn with the shell are unchanged, the owner's MCP servers do not come with the list, the folder lock and the hard-link refusal for file tools, the shell snapshot folder, the revision read from the platform's answer and dropped from any answer but a share one, no older list running Bun, Deno, tsx or ts-node and a link to one refused with its state, and the deny list still winning."
     },
     {
       "file": "unit/test_ent1637_boot_seed.py",
@@ -11096,7 +11096,7 @@
         "auth",
         "guardrails"
       ],
-      "description": "abilityai/trinity-enterprise#1637: command_allow_list_service. No key of any scope saves the list, only the owner or an admin does, reading is owner tier; a save stores the list with a counter that only grows and puts it in the container by a root exec; named validation with nothing stored; 409 when another save won; an added or changed entry that does not reach the container is rolled back past the late write's counter; a removal is stored anyway; a stopped agent's next start recreates its container; one audit row per change; the turn answer names the revision only for a turn with no shell and only while the setting is offered; the Files locks come from the stored list; PUT /guardrails keeps the list on both branches, refuses a body naming it and never shows it; every writer of the guardrails row is listed by file."
+      "description": "abilityai/trinity-enterprise#1637: command_allow_list_service. No key of any scope saves the list, only the owner or an admin does, reading is owner tier; a save stores the list with a counter that only grows and puts it in the container by a root exec; named validation with nothing stored; 409 when another save won; an added or changed entry that does not reach the container is rolled back past the late write's counter; a removal is stored anyway; a stopped agent's next start recreates its container; one audit row per change; the turn answer names the revision only for a turn with no shell and only while the setting is offered, and an unknown turn gets no answer; the Files locks come from the stored list; PUT /guardrails keeps the list on both branches, refuses a body naming it and never shows it; every writer of the guardrails row is listed by file."
     },
     {
       "file": "unit/test_ent1637_files_tier.py",

@@ -73,8 +73,15 @@ _BIN_NAMES = ("bin", "sbin", "Scripts")
 # with a trailing version removed (`python3.13`, `lua5.4`). Not complete: the
 # owner's review is the rule, this catches the slips.
 SHELLS = ("sh", "bash", "dash", "zsh", "ksh", "mksh", "ash", "fish", "csh", "tcsh")
-INTERPRETERS = ("python", "pypy", "node", "nodejs", "deno", "bun", "ruby", "perl", "php", "lua",
-                "luajit", "Rscript", "R", "java", "tclsh", "pwsh", "osascript", "tsx", "ts-node")
+INTERPRETERS = ("python", "pypy", "node", "nodejs", "ruby", "perl", "php", "lua", "luajit", "Rscript",
+                "R", "java", "tclsh", "pwsh", "osascript")
+# Programs that read a settings file of their own before the script's first
+# line, from the folder the command starts in or a folder above the script
+# (`bunfig.toml`, `deno.json`, `tsconfig.json`), where no lock reaches. Refused
+# in every spelling until one does. Leaving them out of every list would not
+# do: an unknown name is a plain program, which needs no script.
+READS_CONFIG_FIRST = ("bun", "deno", "tsx", "ts-node", "ts-node-cwd", "ts-node-esm", "ts-node-script",
+                      "ts-node-transpile-only", "ts-script")
 LAUNCHERS = ("env", "sudo", "su", "doas", "xargs", "nohup", "setsid", "timeout", "nice", "ionice",
              "chrt", "stdbuf", "time", "watch", "strace", "ltrace", "gdb", "script", "expect",
              "unbuffer", "flock", "parallel", "find", "awk", "gawk", "mawk", "nawk", "sed",
@@ -114,6 +121,7 @@ SHARED_FOLDER = "shared_folder"
 TEMP_FOLDER = "temp_folder"
 UPLOAD_FOLDER = "upload_folder"
 WRITABLE_OUTSIDE_HOME = "writable_outside_home"
+CONFIG_FIRST = "config_first"   # also the name class of `READS_CONFIG_FIRST`
 
 # The `Bash` tool input a plain call carries.
 PLAIN_KEYS = frozenset({"command", "description", "timeout"})
@@ -125,6 +133,8 @@ _MESSAGES = {
     "allowed_command_bare_name": "Write the full path to the program, for example /usr/bin/python3 or venv/bin/python.",
     "allowed_command_needs_script": "{name} runs any code it is given. Add the script it should run.",
     "allowed_command_launcher": "{name} starts other programs, so it cannot be allowed. Allow the script itself.",
+    "allowed_command_config_first": ("{name} cannot be an allowed command yet: it reads a settings file before "
+                                     "your script starts, from a folder that is not locked."),
     "allowed_command_in_home": "A script directly in the agent's home would lock the whole home. Put it in its own folder.",
     "allowed_command_home_bin": "A program in the home's own bin folder would lock the whole home. Put it in its own folder.",
     "allowed_command_shared_folder": "A shared folder can be changed from another agent, so a command there cannot be allowed.",
@@ -165,14 +175,26 @@ class Verdict(NamedTuple):
 # --- names -------------------------------------------------------------------
 
 def name_class(name: str) -> Optional[str]:
-    """`interpreter` (shells included), `launcher`, or None for any other name."""
+    """`config_first`, `launcher`, `interpreter` (shells included), or None for
+    any other name."""
     bare = re.sub(r"[0-9.]+$", "", name or "")
     for candidate in (name, bare):
+        if candidate in READS_CONFIG_FIRST:
+            return CONFIG_FIRST
         if candidate in LAUNCHERS:
             return "launcher"
         if candidate in SHELLS or candidate in INTERPRETERS:
             return "interpreter"
     return None
+
+
+_CLASS_RANK = {None: 0, "interpreter": 1, "launcher": 2, CONFIG_FIRST: 3}
+
+
+def _strictest(*names) -> Optional[str]:
+    """The strictest class of these names: a link's own name and the name of
+    the file it leads to are both what the program is."""
+    return max((name_class(name) for name in names), key=_CLASS_RANK.__getitem__)
 
 
 def _under(path: str, root: str) -> bool:
@@ -239,6 +261,9 @@ def clean_entry(raw, home: str = HOME):
     program = _clean_path(typed, home)
     if program is None:
         return None, ("allowed_command_path_invalid", "")
+    name = posixpath.basename(program[1])
+    if name_class(name) == CONFIG_FIRST:  # before the path's form: no form of it is allowed
+        return None, ("allowed_command_" + CONFIG_FIRST, name)
     if "/" not in (typed[2:] if typed.startswith("~/") else typed):
         return None, ("allowed_command_bare_name", "")
     script = None
@@ -246,7 +271,6 @@ def clean_entry(raw, home: str = HOME):
         script = _clean_path(raw["script"], home)
         if script is None:
             return None, ("allowed_command_path_invalid", "")
-    name = posixpath.basename(program[1])
     kind = name_class(name)
     if kind == "launcher":
         return None, ("allowed_command_launcher", name)
@@ -407,7 +431,9 @@ def entry_state(entry: dict, home: str = HOME) -> str:
     script = locate(_entry_abs(entry["script"], home), None) if entry.get("script") else None
     if program is None or (entry.get("script") and script is None):
         return MISSING
-    kind = name_class(program.name) or name_class(posixpath.basename(program.file))
+    kind = _strictest(program.name, posixpath.basename(program.file))
+    if kind == CONFIG_FIRST:
+        return CONFIG_FIRST
     if kind == "launcher":
         return LAUNCHER
     if kind == "interpreter" and script is None:

@@ -221,6 +221,11 @@ def test_saving_what_is_stored_writes_nothing(world):
     ([dict(PLAIN, program="python3")], "allowed_command_bare_name"),
     ([dict(PLAIN, program="venv/bin/python")], "allowed_command_needs_script"),
     ([dict(PLAIN, program="/usr/bin/env")], "allowed_command_launcher"),
+    ([dict(PLAIN, program="deno", script="tools/app.ts")], "allowed_command_config_first"),
+    ([dict(PLAIN, program="/usr/local/bin/deno", script="tools/app.ts")], "allowed_command_config_first"),
+    ([dict(PLAIN, program="tools/bin/bun1.1")], "allowed_command_config_first"),
+    ([dict(PLAIN, program="node_modules/.bin/tsx", script="tools/app.ts")], "allowed_command_config_first"),
+    ([dict(PLAIN, program="node_modules/.bin/ts-node", script="tools/app.ts")], "allowed_command_config_first"),
     ([dict(PLAIN, program="run.sh")], "allowed_command_bare_name"),
     ([dict(PLAIN, program="/home/developer/run.sh")], "allowed_command_in_home"),
     ([dict(PLAIN, program="shared-in/x/run.sh")], "allowed_command_shared_folder"),
@@ -379,6 +384,14 @@ def test_the_turn_answer_carries_the_revision_for_a_turn_with_no_shell(world, mo
     assert "commands_rev" not in _answer(monkeypatch, world, tier=tts.OWNER, shell=True)
     svc.clear_availability()
     assert "commands_rev" not in _answer(monkeypatch, world, tier=tts.SHARE, shell=False)
+
+
+def test_no_revision_is_named_for_a_turn_the_platform_does_not_know(world, monkeypatch):
+    """Review of #5257: naming the revision for an unknown turn too ran nothing, because the
+    guard also checks the tier. This pins the first of those two layers."""
+    world.rows.raw = json.dumps({"allowed_commands": {"seq": 3, "entries": [PLAIN]}})
+    assert _answer(monkeypatch, world, tier=tts.SHARE, shell=False)["commands_rev"]
+    assert _answer(monkeypatch, world, tier=tts.UNKNOWN, shell=False) is None
 
 
 # ---- the locks the Files routes apply ----------------------------------------------------------

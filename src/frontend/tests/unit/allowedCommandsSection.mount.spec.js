@@ -132,6 +132,7 @@ describe('the list', () => {
     ['writable_outside_home', 'Cannot be used: its folder can be changed from outside'],
     ['needs_script', 'Cannot be used: it is a shell or an interpreter with no script'],
     ['launcher', 'Cannot be used: it starts other programs'],
+    ['config_first', 'Cannot be used: it reads a settings file before its script starts, from a folder that is not locked'],
   ])('a %s entry says why it cannot run', async (state, words) => {
     store.getAllowedCommands.mockResolvedValue(view([row(PLAIN, state)]))
     await mountIt()

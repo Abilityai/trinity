@@ -136,6 +136,8 @@ def test_the_problem_says_which_entry():
     ("bash", "interpreter"), ("sh", "interpreter"), ("python3.13", "interpreter"), ("pypy3", "interpreter"),
     ("node", "interpreter"), ("lua5.4", "interpreter"), ("Rscript", "interpreter"),
     ("sudo", "launcher"), ("env", "launcher"), ("xargs", "launcher"), ("git", "launcher"), ("awk", "launcher"),
+    ("bunx", "launcher"), ("deno", "config_first"), ("deno2", "config_first"), ("bun1.1", "config_first"),
+    ("tsx", "config_first"), ("ts-node10", "config_first"), ("ts-node-esm", "config_first"),
     ("search.sh", None), ("jq", None), ("search", None),
 ])
 def test_known_shells_interpreters_and_launchers_are_told_apart(name, kind):
@@ -372,6 +374,88 @@ def test_a_script_that_resolves_into_a_shared_folder_or_the_home_itself_is_not_u
     _exe(Path(home) / "top.sh")
     (Path(home) / "sub").symlink_to(home)
     assert acl.entry_state({"program": "sub/top.sh", "script": None, "options": []}, home) == "in_home"
+
+
+# ---- programs that read a settings file before the script ---------------------------------
+#
+# Bun, Deno, tsx and ts-node read `bunfig.toml`, `deno.json` or `tsconfig.json`
+# from the start folder or a folder above the script, before its first line,
+# and some of those settings load code first or change where an import leads.
+# No lock covers those files, so the four are refused in every spelling.
+
+_CONFIG_FIRST = [
+    ("deno", "deno"),                                  # the bare name
+    ("/usr/local/bin/deno", "deno"),                   # a full path
+    ("~/tools/bin/deno", "deno"),
+    ("tools/bin/deno2", "deno2"),                      # a version suffix
+    ("/opt/bun/bin/bun1.1", "bun1.1"),
+    ("node_modules/.bin/tsx", "tsx"),
+    ("node_modules/.bin/ts-node", "ts-node"),
+    ("node_modules/.bin/ts-node-esm", "ts-node-esm"),  # one of ts-node's other names
+]
+
+
+@pytest.mark.parametrize("script", [None, "tools/app.ts"])
+@pytest.mark.parametrize("program, name", _CONFIG_FIRST)
+def test_a_program_that_reads_its_settings_first_is_refused_at_the_save(program, name, script):
+    entries, problem = acl.clean_entries([{"program": program, "script": script}])
+    assert entries is None
+    assert problem.code == "allowed_command_config_first"
+    assert problem.message == (f"{name} cannot be an allowed command yet: it reads a settings file before your "
+                               "script starts, from a folder that is not locked.")
+
+
+def test_a_list_written_before_the_refusal_runs_none_of_them(tmp_path, home):
+    old = [{"program": program, "script": "tools/app.ts", "options": []}
+           for program, _ in _CONFIG_FIRST if "/" in program]
+    path = tmp_path / "list.json"
+    path.write_text(json.dumps({"seq": 1, "entries": old + [PLAIN]}))
+    held = acl.load(str(path), home)
+    assert held["entries"] == [PLAIN] and held["skipped"] == len(old)
+    assert not check("/usr/local/bin/deno tools/app.ts q", home, entries=held["entries"]).allowed
+
+
+@pytest.mark.parametrize("link_name", ["runner", "node", "python3"])
+def test_a_link_that_leads_to_one_of_them_cannot_be_used(home, tmp_path, link_name):
+    """The save sees the name it is given; the container sees the file it leads to.
+    A link named like an accepted interpreter does not hide it: the stricter name counts."""
+    real = _exe(Path(os.path.realpath(tmp_path)) / "vendor/deno")
+    link = Path(home) / "tools/bin" / link_name
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(real)
+    (Path(home) / "tools/app.ts").write_text("console.log(1)\n")
+    entry = {"program": f"tools/bin/{link_name}", "script": "tools/app.ts", "options": []}
+    assert acl.clean_entry(entry, home)[1] is None
+    assert acl.entry_state(entry, home) == "config_first"
+    verdict = check(f"tools/bin/{link_name} tools/app.ts q", home, entries=[entry])
+    assert not verdict.allowed and (verdict.code, verdict.detail) == ("entry_unusable", "config_first")
+
+
+def test_a_link_named_like_an_interpreter_that_leads_to_a_launcher_is_a_launcher(home):
+    """The same rule for a launcher: before it, the link's own name decided alone."""
+    (Path(home) / "tools/bin").mkdir(parents=True, exist_ok=True)
+    (Path(home) / "tools/bin/python3").symlink_to("/usr/bin/env")
+    entry = {"program": "tools/bin/python3", "script": "resources/search/run.sh", "options": []}
+    assert acl.entry_state(entry, home) == "launcher"
+
+
+# ---- `&` in every copy (review of #5257) -----------------------------------------------------
+
+_COPIES = ("src/backend/services/command_allow_list.py", "docker/base-image/hooks/command_allow_list.py",
+           "docker/base-image/agent_server/command_allow_list.py")
+
+
+@pytest.mark.parametrize("copy", _COPIES)
+@pytest.mark.parametrize("line", ["a/run.sh q &", "a/run.sh q && id", "a/run.sh & id", "a/run.sh q&"])
+def test_an_ampersand_is_read_as_a_second_command_in_every_copy(copy, line):
+    """Two layers refuse `&`: it is a chain character, and the unquoted allow-list does not
+    hold it either. With one removed the line is still refused, so a test of the outcome
+    alone would not notice. This pins the chain layer in each copy by name."""
+    spec = importlib.util.spec_from_file_location("_test1637_copy", str(_REPO / copy))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    words, refusal = mod.read_line(line)
+    assert words is None and (refusal.code, refusal.char) == ("chain", "&")
 
 
 # ---- the tool call itself -------------------------------------------------------------------

@@ -341,9 +341,10 @@ def test_the_guard_reads_the_file_the_backend_writes(mods):
 
 class _Platform(http.server.BaseHTTPRequestHandler):
     body = b"{}"
+    status = 200
 
     def do_GET(self):  # noqa: N802
-        self.send_response(200)
+        self.send_response(type(self).status)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
         self.wfile.write(type(self).body)
@@ -372,6 +373,62 @@ def test_the_lists_revision_is_read_from_the_platforms_answer(mods, answer, rev)
         server.shutdown()
     assert tuple(turn) == (answer["tier"], answer["shell"], answer["kind"] if answer["tier"] == "share" else None, None)
     assert turn.commands_rev == rev
+
+
+@pytest.mark.parametrize("status, answer, turn", [
+    (404, {"tier": "share", "kind": "person", "shell": False, "commands_rev": "0123456789abcdef"},
+     ("unknown", False, None, None)),
+    (200, {"tier": "unknown", "shell": False, "commands_rev": "0123456789abcdef"}, ("unreachable", False, None, None)),
+    (200, {"shell": False, "commands_rev": "0123456789abcdef"}, ("unreachable", False, None, None)),
+])
+def test_a_revision_reaches_the_guard_only_on_a_share_answer(mods, status, answer, turn):
+    """The guard's half of the same layer: a revision on any other answer is dropped."""
+    hook, _, _ = mods
+    _Platform.body, _Platform.status = json.dumps(answer).encode(), status
+    server = http.server.HTTPServer(("127.0.0.1", 0), _Platform)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        container = {"TRINITY_MCP_API_KEY": "k", "TRINITY_BACKEND_URL": f"http://127.0.0.1:{server.server_port}"}
+        got = hook.ask_turn(container, "agent-a", "exec-1")
+    finally:
+        server.shutdown()
+        _Platform.status = 200
+    assert tuple(got) == turn
+    assert getattr(got, "commands_rev", None) is None
+
+
+def _older_list(w, entries):
+    """A list file as an earlier backend could have written it; the turn names its revision."""
+    w.acl.write({"seq": 2, "entries": entries}, w.list_path)
+    return w.acl.revision(entries)
+
+
+@pytest.mark.parametrize("program, line", [
+    ("/usr/local/bin/deno", "/usr/local/bin/deno tools/app.ts q"),  # a full path
+    ("tools/bin/bun1.1", "tools/bin/bun1.1 tools/app.ts q"),        # a version suffix
+    ("node_modules/.bin/tsx", "node_modules/.bin/tsx tools/app.ts q"),
+    ("/usr/local/bin/deno", "deno tools/app.ts q"),                 # the bare name
+])
+def test_the_guard_runs_none_of_the_programs_that_read_their_settings_first(world, monkeypatch, capsys,
+                                                                            program, line):
+    rev = _older_list(world, [{"program": program, "script": "tools/app.ts", "options": []}, PLAIN])
+    code, said, _ = bash(world, monkeypatch, capsys, line, rev=rev)
+    assert code == 2 and "allowed_command" not in [e for e, _ in world.events]
+    assert "The owner allows these commands in every turn: `resources/search/run.sh`." in said
+
+
+def test_the_guard_runs_no_link_that_leads_to_one_of_them(world, monkeypatch, capsys):
+    real = Path(world.home).parent / "vendor/deno"
+    real.parent.mkdir(parents=True)
+    real.write_text("#!/bin/sh\necho ran\n")
+    real.chmod(0o755)
+    (Path(world.home) / "tools/bin").mkdir(parents=True)
+    (Path(world.home) / "tools/bin/runner").symlink_to(real)
+    rev = _older_list(world, [{"program": "tools/bin/runner", "script": None, "options": []}])
+    code, said, _ = bash(world, monkeypatch, capsys, "tools/bin/runner q", rev=rev)
+    assert code == 2 and last_deny(world)["code"] == "allowed_command_entry_unusable"
+    assert "it reads a settings file before its script starts, from a folder that is not locked" in said
 
 
 def test_the_deny_list_still_reads_the_whole_line_and_wins(mods, monkeypatch, capsys):
