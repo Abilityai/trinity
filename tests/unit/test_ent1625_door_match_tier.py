@@ -1360,6 +1360,8 @@ _ALLOWED = {
     ("services/public_chat_service.py", "run_public_chat"),
     ("services/public_chat_service.py", "_execute_public_chat_background"),
     ("services/mcp_auth_service.py", "dispatch_chat"),
+    # keyless MCP stamps it on the row it creates in advance
+    ("services/mcp_auth_service.py", "_open_turn"),
     # the pass-through, the gate's read of a row created in advance, and the gated replay
     ("services/task_execution_service.py", "execute_task"),
     ("services/task_execution_service.py", "<module>"),
@@ -1413,7 +1415,8 @@ def test_only_the_doors_write_the_matched_account():
     found = _occurrences()
     assert {("adapters/message_router.py", "_run_agent_task"),
             ("services/public_chat_service.py", "run_public_chat"),
-            ("services/mcp_auth_service.py", "dispatch_chat")} <= found, \
+            ("services/mcp_auth_service.py", "dispatch_chat"),
+            ("services/mcp_auth_service.py", "_open_turn")} <= found, \
         "a door no longer records the match: the scan went blind"
     assert found <= _ALLOWED, sorted(found - _ALLOWED)
 

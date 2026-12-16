@@ -39,10 +39,16 @@
 - **Description**: Expose a single agent as a per-agent MCP connector — an end user adds it to their AI client (Claude Code, Cursor, Claude Desktop) in one line, turning the agent's `user_invocable` playbooks into MCP tools. The agent holds all credentials server-side; only a scoped, revocable key reaches the client. Available in **every edition** (no `mcp_connector` entitlement).
 - **Key Features**:
   - Owner CRUD under `/api/agents/{name}/connector*`: `GET`/`PUT` config (enable toggle + exposed-playbook allow-list), `POST /connector/key` (mint/regenerate — secret returned once, auto-enables), `DELETE /connector/key` (revoke). `GET /connector/playbooks` is connector-key-readable.
-  - Scoped key = a row in the OSS `mcp_api_keys` table with `scope='connector'`, bound to the agent; validated by the existing OSS auth fence (`dependencies._enforce_connector_scope`) which fences a connector key to exactly `POST /{agent}/chat` + `GET /{agent}/connector/playbooks`.
+  - Scoped key = a row in the OSS `mcp_api_keys` table with `scope='connector'`, bound to the agent; validated by the existing OSS auth fence (`dependencies._enforce_connector_scope`) which fences a connector key to an exact route allowlist on its bound agent: `POST /{agent}/chat`, `GET /{agent}/connector/playbooks` and the two reads below (trinity-enterprise#1412).
   - Per-client copy-paste setup snippets (`services/connector_service.build_snippets`): Claude Code CLI + `.mcp.json`, Cursor, Claude Desktop.
   - Exposed-playbook allow-list (ent#55): `enterprise_connectors.exposed_playbooks` JSON array (NULL ⇒ all `user_invocable`); `user_invocable:false` playbooks are **never** exposed even if listed; `automation:gated` passed through as advisory metadata.
-  - MCP proxy tools (`src/mcp-server/src/tools/connector.ts`, already OSS): `list_playbooks`, `run_playbook`, `ask` — visible only to `scope='connector'` sessions.
+  - MCP proxy tools (`src/mcp-server/src/tools/connector.ts`, already OSS): `list_playbooks`, `run_playbook`, `ask`, `get_result` — visible only to `scope='connector'` sessions.
+  - **A run longer than the tool-call window answers a receipt, not an error (trinity-enterprise#1412).** The MCP server waits `MCP_CHAT_TIMEOUT_MS` (25 s) for `run_playbook` / `ask`. When that wait ends it reads which run its own request started and answers `{status: "queued_timeout", agent, run_id, execution_id, message}`; `run_id` and `execution_id` are the same value. The message names `get_result`, never an operator tool. Both sign-in paths (connector key, §7.6 email session) answer it.
+    - *One run per call.* Every connector dispatch carries an `Idempotency-Key` (Invariant #18). The MCP server keeps one random key per call, in memory, until that call's answer has been handed over: a repeat of the same call while its run is in flight answers the same receipt and starts nothing; a repeat after the answer was handed over is a new run. A gated playbook's request is one occurrence for the same span on the connector-key path, whose `/chat` hands the key to the skill gate: a repeat while it waits answers "still waiting" and one after the decision is a new request. On the §7.6 email path each call is its own request to the gate, as before. Stated limits: the keys live in one MCP server process (a restart, or a second replica, forgets them, so a retry across either can start a second run); people who share one connector key are one caller.
+    - *The run id is read, never re-sent.* `GET /api/agents/{name}/connector/receipt?key=` (connector key) and `POST /api/internal/mcp-auth/receipt` (§7.6) answer `{state: none | in_flight | completed, execution_id}` from the caller's own idempotency claim (`idempotency_service.peek`). A read cannot start a dispatch.
+    - *`get_result(run_id, agent?)`* is the fourth connector tool, visible exactly where the other three are. It proxies a result read that an edition may serve; where none is served it answers `result_read_unavailable`. The tool passes a served answer through, answers `run_not_found` for the read's coded 404 and for a malformed id (without a backend call), keeps a skill-gate answer's name, and forgets the call's retry key once the read says the run has ended.
+    - *Operator note.* The receipt arrives after the playbook-list read, the `MCP_CHAT_TIMEOUT_MS` wait and at most `MCP_RECOVERY_TIMEOUT_MS` (5 s). A client whose own tool-call window is shorter than that sum gives up before the receipt; raising `MCP_CHAT_TIMEOUT_MS` makes it worse, not better.
+    - *Fence.* The connector key's route allowlist is exactly four pairs: `POST /{agent}/chat`, `GET /{agent}/connector/playbooks`, `GET /{agent}/connector/receipt`, `GET /{agent}/connector/result`.
   - UI: `ConnectorChannelPanel.vue` + `ExposedToolsPanel.vue` in **Settings › Channels**, shown to all agent owners (un-gated).
 - **Schema**: `enterprise_connectors` (name kept for zero-migration adoption of existing enterprise installs) — dual-track (SQLite `db/migrations.py:enterprise_connectors_table` + Alembic `0015_enterprise_connectors`).
 - **Part B (email-auth onboarding)**: see §7.6 — inline `request_login`/`verify_login` so an external user on the agent's sharing allow-list connects with just their email (no pre-minted key).
@@ -187,6 +193,24 @@ the *caller*, never the *authorization*. Alternatives rejected: minting a sessio
 cannot be revoked on disconnect (FastMCP's session `#auth` is private, so a `disconnect`
 event cannot be correlated back to the minted credential) and would leak rows into
 `mcp_api_keys` indefinitely.
+
+**The chat call is a full trigger boundary (trinity-enterprise#1412).** `POST
+/api/internal/mcp-auth/chat` creates its execution row before dispatch and records it on
+the idempotency claim at once, so the claim names its run while the run is in flight
+(the in-flight `409` carries `execution_id`). A wait that ends while the run is not known to be over (still live, may still
+report back, unreadable, or succeeded meanwhile) completes the claim with a receipt instead
+of releasing it; a failed, cancelled, refused or interrupted run releases it. A claim nothing
+will settle is taken back right after `begin`, by the rule `/chat` and `/task` use
+(`dispatch_admission_service.reclaim_dead_claim`): one a dead process left in flight, once
+its lease has passed and its run has ended or never existed, and a stored receipt whose run
+ended without an answer. A run that is alive, may still report back or succeeded keeps its
+claim. A repeat that finds a stored receipt is answered with the receipt while the run goes
+on, and with the run's reply (`{agent, response, execution_id}`, marked as a replay) once
+the run has finished with success: this door's wait ends before a long run does, and
+without that rule the reply could not be read where no result read is served.
+`POST /api/internal/mcp-auth/receipt` reads the claim (§7.5). Both re-gate on the verified
+email's own access before anything else, like every call on this surface: the internal
+secret learns nothing about a run that email did not start.
 
 ### Whitelist and access gate
 

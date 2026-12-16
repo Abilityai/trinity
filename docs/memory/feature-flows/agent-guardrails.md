@@ -307,13 +307,13 @@ MCP set_agent_run_limits / the assistant ── PUT /run-limits ── tool_acce
 
 ---
 
-## Seat reach switch (`primary_reach`, trinity-enterprise#1318)
+## Seat reach switch (`primary_reach`, trinity-enterprise#1318, #1622)
 
 A guardrails key that decides nothing in the container's config: it is read live, per turn, by `services/turn_tier_service.seat_reach_setting`, like `visitor_shell`. The rule it switches (a person seated on the agent by an optional module has the agent work in full for them, while the agent key's platform reach stays theirs) is in `architecture/security.md` §5g; this section is the setting's own path. The switch decides nothing on the built-in system agent, where a seat gives no reach (`turn_tier_service._is_system_agent`).
 
 | Step | Where | What |
 |------|-------|------|
-| Render | `components/GuardrailsPanel.vue` | A `BaseToggle` below the visitor switch, shown only when `enterprise.isEntitled('assignments')` (the panel calls `loadFeatureFlags()` on mount). Absent reads as on. |
+| Render | `components/GuardrailsPanel.vue` | A `BaseToggle` labelled **Seated people get the agent in full** (trinity-enterprise#1622; the stored key kept its first name, and which seats count is the optional module's answer: the help text names them) below the visitor switch, shown only when `enterprise.isEntitled('assignments')` (the panel calls `loadFeatureFlags()` on mount). Absent reads as on. |
 | Save | `setSeatReach` → `agentsStore.setGuardrails` → `PUT /api/agents/{name}/guardrails` | Sends what is stored plus `primary_reach`; on failure the toggle goes back and the detail is shown. It is the only save that sends the key: `load()` drops it from `stored` and `otherKeys`, so the visitor toggle and the turn-limit save leave it out and the backend keeps what is stored (a tab opened earlier cannot write an older value back). |
 | Validate | `routers/agent_config.py::_validate_guardrails_payload` | Strict boolean, else 400 `primary_reach must be true or false`. |
 | Session gate | `routers/agent_config.py::_require_session_to_change_seat_reach` | A body that changes the stored value needs a signed-in session (`require_interactive`): a key, a person's own user key included, gets 403. A body that leaves the key out, or echoes what is stored, is not asked. It is judged inside `tool_access.apply_guardrails_put(before_write=…)` against the row the save replaces, whose write is a compare-and-set on that row, so there is no second read to race. |
