@@ -16,6 +16,11 @@ owns persistence and the MCP-URL lookup. Relocated from the private
 call's idempotency claim names, for the same two routes and the same reason. It
 is the one function here that reads the database, through
 ``idempotency_service.peek``.
+
+(e) — ``chat_answer`` / ``chat_error_detail`` / ``refused_chat_fields``
+(trinity-enterprise#1681) — what the chat route answers a connector key and
+what it takes from one. All three are allow-lists over named fields.
+``chat_answer`` reads the run's two times from its row.
 """
 from __future__ import annotations
 
@@ -25,7 +30,13 @@ from typing import List, Optional
 
 from fastapi import HTTPException
 
-from models import ConnectorClientSnippet, ConnectorPlaybook, ConnectorRunReceipt
+from database import db
+from models import (
+    ConnectorChatAnswer,
+    ConnectorClientSnippet,
+    ConnectorPlaybook,
+    ConnectorRunReceipt,
+)
 from services import idempotency_service
 from services.skill_packaging import clean_description
 
@@ -196,3 +207,137 @@ def claim_receipt(scope: str, key: str) -> ConnectorRunReceipt:
         state="in_flight" if claim.in_flight else "completed",
         execution_id=claim.execution_id,
     )
+
+
+# ---------------------------------------------------------------------------
+# The chat route, for a connector key (trinity-enterprise#1681)
+# ---------------------------------------------------------------------------
+
+#: The fields of a chat request a connector key may set: the message, and the
+#: wait the connector tools send with every call. An allow-list — a field the
+#: request model gains later is refused for a connector key until it is named.
+CHAT_REQUEST_FIELDS = frozenset({"message", "caller_wait_ms"})
+
+#: The code of the refusal, for a client that reads codes.
+FIELD_NOT_ALLOWED = "connector_field_not_allowed"
+
+#: A run still going, in the words every receipt uses for its status.
+RECEIPT_STATUS = "queued_timeout"
+
+_FINISHED_MESSAGE = "Finished."
+_RECEIPT_MESSAGE = "The run is still going. Read its result with the run id."
+_ERROR_MESSAGE = "The run failed or did not finish in this call."
+_ERROR_CODE = "run_failed"
+
+
+def is_connector_principal(current_user) -> bool:
+    """A connector key's principal: ``connector_agent`` names its one agent.
+
+    ``models.User`` always declares the field, as a name or ``None``. Anything
+    that is not a non-empty string is not a connector key."""
+    bound = getattr(current_user, "connector_agent", None)
+    return isinstance(bound, str) and bool(bound)
+
+
+def refused_chat_fields(request) -> List[str]:
+    """The fields of a chat request that a connector key set and may not.
+
+    A connector key sends what the connector tools send, nothing else. A field
+    counts as set when its value is not ``None``, so ``wake: false`` is refused
+    like ``wake: true``: the tools send neither."""
+    return sorted(
+        name for name in type(request).model_fields
+        if name not in CHAT_REQUEST_FIELDS and getattr(request, name, None) is not None
+    )
+
+
+def refused_fields_detail(fields: List[str]) -> dict:
+    """The body of the refusal ``refused_chat_fields`` leads to."""
+    return {
+        "error": FIELD_NOT_ALLOWED,
+        "fields": list(fields),
+        "message": (
+            "A connector key sends a message and nothing else. Not allowed here: "
+            + ", ".join(fields) + "."
+        ),
+    }
+
+
+def _text(value) -> Optional[str]:
+    if value is None:
+        return None
+    return value.isoformat() if hasattr(value, "isoformat") else str(value)
+
+
+def _run_id(body: dict, fallback: Optional[str]) -> Optional[str]:
+    execution = body.get("execution")
+    execution = execution if isinstance(execution, dict) else {}
+    for value in (execution.get("task_execution_id"), execution.get("id"),
+                  body.get("task_execution_id"), body.get("execution_id"), fallback):
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def _run_times(run_id: Optional[str]) -> tuple:
+    """(started_at, completed_at) of a run, or (None, None). The reply is the
+    answer; a row that cannot be read costs the two times, never the reply."""
+    if not run_id:
+        return None, None
+    try:
+        row = db.get_execution(run_id)
+    except Exception:  # noqa: BLE001 — fail open on the two times only
+        return None, None
+    if row is None:
+        return None, None
+    return _text(getattr(row, "started_at", None)), _text(getattr(row, "completed_at", None))
+
+
+def chat_answer(agent_name: str, body, *, run_id: Optional[str] = None) -> dict:
+    """What the chat route answers a connector key, from a turn's answer.
+
+    The reply and the run's identity (``ConnectorChatAnswer``), built from named
+    fields: nothing is copied from ``body`` by default, so whatever else a
+    turn's answer carries, now or later, stays with the turn. The same function
+    shapes a fresh answer and a replayed one, so a snapshot stored earlier is
+    answered the same way.
+
+    A body with no reply is a run still going (a stored receipt, or a claim
+    that names its run and nothing else): it answers the run id under the
+    receipt status, for the caller to read the result with."""
+    data = body if isinstance(body, dict) else {}
+    rid = _run_id(data, run_id)
+    reply = data.get("response")
+    if data.get("status") == RECEIPT_STATUS or not isinstance(reply, str):
+        return {
+            "status": RECEIPT_STATUS,
+            "run_id": rid,
+            "execution_id": rid,
+            "agent": agent_name,
+            "message": _RECEIPT_MESSAGE,
+        }
+    started_at, completed_at = _run_times(rid)
+    return ConnectorChatAnswer(
+        run_id=rid,
+        agent=agent_name,
+        status="finished",
+        response=reply,
+        started_at=started_at,
+        completed_at=completed_at,
+        message=_FINISHED_MESSAGE,
+    ).model_dump()
+
+
+def chat_error_detail(detail, code: Optional[str] = None) -> dict:
+    """What a failed turn answers a connector key: its code and one sentence.
+
+    The status and the headers of the answer are the route's own and are not
+    touched. ``detail`` is read for the retry hint alone; its text is the
+    agent's, and is not passed on."""
+    out = {"error": code or _ERROR_CODE, "message": _ERROR_MESSAGE}
+    if isinstance(detail, dict):
+        for key in ("retry_after", "retry_after_seconds"):
+            value = detail.get(key)
+            if isinstance(value, int) and not isinstance(value, bool):
+                out[key] = value
+    return out

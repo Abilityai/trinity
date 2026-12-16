@@ -328,6 +328,9 @@ class ScheduleExecution(BaseModel):
     continues_execution_id: Optional[str] = None
     # #1512 — JSON record of a script playbook run; None = a model run.
     script_run: Optional[str] = None
+    # abilityai/trinity-enterprise#1625 — the account a channel DM, a public-link session or a keyless
+    # MCP caller verified and matched at dispatch (the turn is rated as it).
+    source_matched_user_id: Optional[int] = None
 
 
 # =========================================================================
@@ -1610,6 +1613,11 @@ class NeverminedPaymentResult(BaseModel):
     #: (`NeverminedPaymentResult(**snapshot)`), and deliberately NOT part of
     #: `_settle_snapshot` — it is about one attempt, not about the receipt.
     retryable: bool = False
+    #: What a settle attempt left behind (#1408): settled / failed / not_charged
+    #: / unknown / token_spent (`services/settle_outcome.py`). None on a verify
+    #: result and on a snapshot stored before #1408, where `outcome_of` derives
+    #: it from `success`.
+    outcome: Optional[str] = None
 
 
 class NeverminedPaymentLog(BaseModel):
@@ -1617,7 +1625,7 @@ class NeverminedPaymentLog(BaseModel):
     id: str
     agent_name: str
     execution_id: Optional[str] = None
-    action: str  # verify, settle, settle_failed, reject
+    action: str  # verify, settle, settle_failed, settle_unknown, reject
     subscriber_address: Optional[str] = None
     credits_amount: Optional[int] = None
     tx_hash: Optional[str] = None

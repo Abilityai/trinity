@@ -1893,19 +1893,20 @@ class DatabaseManager:
     def create_mcp_api_key(self, username: str, key_data: McpApiKeyCreate):
         return self._mcp_key_ops.create_mcp_api_key(username, key_data)
 
-    def create_agent_mcp_api_key(self, agent_name: str, owner_username: str, description: str = None):
-        return self._mcp_key_ops.create_agent_mcp_api_key(agent_name, owner_username, description)
+    def create_agent_mcp_api_key(self, agent_name: str, owner_username: str, description: str = None,
+                                 scope: str = "agent"):
+        return self._mcp_key_ops.create_agent_mcp_api_key(agent_name, owner_username, description, scope)
 
     def get_agent_mcp_api_key(self, agent_name: str):
         return self._mcp_key_ops.get_agent_mcp_api_key(agent_name)
 
-    def list_active_agent_key_ids(self, agent_name: str):
-        """#1854: ids of the agent's ACTIVE scope='agent' keys (rotation capture)."""
-        return self._mcp_key_ops.list_active_agent_key_ids(agent_name)
+    def list_active_agent_key_ids(self, agent_name: str, scope: str = "agent"):
+        """#1854: ids of the agent's ACTIVE keys of `scope` (rotation capture)."""
+        return self._mcp_key_ops.list_active_agent_key_ids(agent_name, scope)
 
-    def delete_superseded_agent_keys(self, agent_name: str, keep_id: str, key_ids):
-        """#1854: DELETE the named superseded scope='agent' rows (connector-safe)."""
-        return self._mcp_key_ops.delete_superseded_agent_keys(agent_name, keep_id, key_ids)
+    def delete_superseded_agent_keys(self, agent_name: str, keep_id: str, key_ids, scope: str = "agent"):
+        """#1854: DELETE the named superseded rows of `scope` (connector-safe)."""
+        return self._mcp_key_ops.delete_superseded_agent_keys(agent_name, keep_id, key_ids, scope)
 
     def find_mcp_key_by_hash(self, key_hash: str):
         """#1854: metadata-only key lookup by SHA-256 hash (probe + drift predicate)."""
@@ -4155,6 +4156,9 @@ class DatabaseManager:
 
     def get_whatsapp_verified_email(self, binding_id, wa_user_phone):
         return self._whatsapp_channel_ops.get_verified_email(binding_id, wa_user_phone)
+
+    def get_whatsapp_verified_link(self, binding_id, wa_user_phone):
+        return self._whatsapp_channel_ops.get_verified_link(binding_id, wa_user_phone)
 
     def set_whatsapp_verified_email(self, binding_id, wa_user_phone, email):
         return self._whatsapp_channel_ops.set_verified_email(binding_id, wa_user_phone, email)

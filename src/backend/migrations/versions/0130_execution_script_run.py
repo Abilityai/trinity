@@ -7,13 +7,13 @@ backfill, no index. ``IF NOT EXISTS`` on both directions: a fresh PostgreSQL
 build meets a column that already exists (the 0052 rule). Mirrors the SQLite
 ``execution_script_run`` migration.
 
-Revision ID: 0128_execution_script_run
-Revises: 0127_operator_queue_raise_history
+Revision ID: 0130_execution_script_run
+Revises: 0129_visitor_shell_default_off
 """
 from alembic import op
 
-revision = "0128_execution_script_run"
-down_revision = "0127_operator_queue_raise_history"
+revision = "0130_execution_script_run"
+down_revision = "0129_visitor_shell_default_off"
 branch_labels = None
 depends_on = None
 

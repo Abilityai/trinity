@@ -145,6 +145,45 @@ export class ConnectorRetryKeys {
 /** Run states after which a result will not change (the route's own words). */
 const ENDED_RUN_STATES = new Set(["finished", "failed", "timed_out", "cancelled", "not_run"]);
 
+/**
+ * What `run_playbook` and `ask` hand the client for a reply
+ * (trinity-enterprise#1681): the reply and the run's identity, built from named
+ * fields. Nothing else of what the chat call answered is passed on, so a field
+ * that answer gains later stays out until it is named here. The backend answers
+ * a connector key the same fields; this holds them when it does not.
+ *
+ * An answer with no reply (the agent is busy, a refusal) is the client's own
+ * small shape and is returned as it is. Receipts and gate answers never reach
+ * this function.
+ */
+export function connectorAnswer(result: unknown, agent: string): unknown {
+  if (!result || typeof result !== "object" || Array.isArray(result)) return result;
+  const answer = result as Record<string, unknown>;
+  if (typeof answer.response !== "string") return result;
+  const execution =
+    answer.execution && typeof answer.execution === "object"
+      ? (answer.execution as Record<string, unknown>)
+      : {};
+  const runId = [
+    answer.run_id, execution.task_execution_id, execution.id,
+    answer.task_execution_id, answer.execution_id,
+  ].find((value): value is string => typeof value === "string" && value.length > 0);
+  const time = (value: unknown): string | undefined =>
+    typeof value === "string" && value ? value : undefined;
+  const startedAt = time(answer.started_at);
+  const completedAt = time(answer.completed_at);
+  return {
+    ...(runId ? { run_id: runId, execution_id: runId } : {}),
+    agent,
+    status: "finished",
+    response: answer.response,
+    ...(startedAt ? { started_at: startedAt } : {}),
+    ...(completedAt ? { completed_at: completedAt } : {}),
+    message: "Finished.",
+    ...(answer.idempotent_replay === true ? { idempotent_replay: true } : {}),
+  };
+}
+
 export function createConnectorTools(
   client: TrinityClient,
   requireApiKey: boolean,
@@ -382,7 +421,7 @@ export function createConnectorTools(
       );
     }
     retryKeys.drop(caller, agent, message, key);
-    return result;
+    return connectorAnswer(result, agent);
   };
 
   /** Read a run's result for either caller kind. */
@@ -434,9 +473,10 @@ export function createConnectorTools(
       description:
         "Run one of this agent's exposed playbooks. Pass the playbook `name` " +
         "(from list_playbooks) and optional `input` describing what you want. " +
-        "Returns the agent's response. A run that outlasts this call returns a " +
-        "receipt with a `run_id` (status `queued_timeout`): read the result with " +
-        "get_result, and do not ask again in other words.",
+        "Returns the agent's reply with the run's id and status. A run that " +
+        "outlasts this call returns a receipt with a `run_id` (status " +
+        "`queued_timeout`): read the result with get_result, and do not ask " +
+        "again in other words.",
       parameters: z.object({
         name: z.string().describe("Playbook name, exactly as returned by list_playbooks"),
         input: z.string().optional().describe("Optional input / arguments for the playbook"),
@@ -483,9 +523,9 @@ export function createConnectorTools(
       name: "ask",
       description:
         "Ask this agent anything in free-form natural language (chat fallback " +
-        "for when no specific playbook fits). Returns the agent's response. A run " +
-        "that outlasts this call returns a receipt with a `run_id` (status " +
-        "`queued_timeout`): read the result with get_result.",
+        "for when no specific playbook fits). Returns the agent's reply with the " +
+        "run's id and status. A run that outlasts this call returns a receipt " +
+        "with a `run_id` (status `queued_timeout`): read the result with get_result.",
       parameters: z.object({
         message: z.string().describe("Your message to the agent"),
         agent: z

@@ -593,11 +593,14 @@ class TestFence:
     def test_the_refusal_says_whose_turn_it_is(self, world):
         """True for a seated person too: they are a person the agent is shared with."""
         _running(world, "e-seat")
-        assert dep._turn_refusal_detail(_key("e-seat"), "standing_work") == dep.STANDING_WORK_REFUSED
+        # A standing-work refusal is coded (abilityai/trinity-enterprise#1624).
+        assert dep._turn_refusal_detail(_key("e-seat"), "standing_work") == {
+            "code": dep.STANDING_WORK_REFUSED_CODE, "message": dep.STANDING_WORK_REFUSED}
         assert dep._turn_refusal_detail(_key("e-seat"), "owner_tier") == dep.OWNER_TIER_TURN_REFUSED
         for run in (None, "e-owner"):
-            assert (dep._turn_refusal_detail(_key(run), "standing_work")
-                    == dep.STANDING_WORK_REFUSED_RUNNING_TURN)
+            assert dep._turn_refusal_detail(_key(run), "standing_work") == {
+                "code": dep.STANDING_WORK_TURN_RUNNING_CODE,
+                "message": dep.STANDING_WORK_REFUSED_RUNNING_TURN}
             assert (dep._turn_refusal_detail(_key(run), "owner_tier")
                     == dep.OWNER_TIER_TURN_REFUSED_RUNNING_TURN)
 
