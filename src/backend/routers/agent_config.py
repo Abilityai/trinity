@@ -800,7 +800,8 @@ def _validate_guardrails_payload(body: dict) -> dict:
         cleaned[field] = value
 
     # ent#926: may channel and public-link visitors' turns use the shell (and run
-    # on Gemini/Codex)? Read live per turn by turn_tier_service; absent = on.
+    # on Gemini/Codex)? Read live per turn by turn_tier_service; absent = off
+    # (abilityai/trinity-enterprise#1624), so a save that leaves it out turns it off.
     if "visitor_shell" in body:
         if not isinstance(body["visitor_shell"], bool):
             raise HTTPException(status_code=400, detail="visitor_shell must be true or false")

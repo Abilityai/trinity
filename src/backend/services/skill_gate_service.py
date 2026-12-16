@@ -1935,7 +1935,7 @@ def _replays_without_shell(record: Mapping[str, Any]) -> bool:
     tier, kind, _ = turn_tier_service.turn_actor(db, agent, execution=_replay_actor(record, frozen))
     # The fence's rule, so a seated person's request keeps the lift it has
     # today (trinity-enterprise#1318; `approver_run_service._wake_has_shell`).
-    return turn_tier_service.restricts_standing_work(db, agent, tier, kind)
+    return turn_tier_service.restricts_owner_tier(db, agent, tier, kind)
 
 
 def approver_lift(record: Mapping[str, Any], row: Optional[Mapping[str, Any]]) -> Optional[int]:
