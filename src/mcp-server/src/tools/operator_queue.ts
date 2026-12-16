@@ -114,7 +114,7 @@ const askOperatorParameters = z.object({
     .describe(
       "An id YOU choose for this ask: letters, digits, '.', '_', ':' or '-'. Raising again with the same id returns the first receipt as status replayed, with differs naming any field that is not the same, so a retry never makes a second ask; use a NEW request_id for a new ask. " +
         "The receipt: status (created | replayed), id, to_role (the role it went to, never a person's email), resolved (true when a person's Workspace will show the ask — every person the role resolves to, when several fill it; false when nobody could be named and it went to the operators), ask_status, and wakes_on_ending (true by default: a person's answer or cancel wakes you with one turn, so never ask the person to write to you again after answering; an expiry wakes nobody — read it on your next turn; false only when your owner switched the wake off). " +
-        "approval_run, for an ask raised in a turn that cannot run the action itself (a shared person's, a visitor's, their schedule's): approver — if your owner or an admin chooses your FIRST option, the platform runs your proposal once, in a new turn with owner-level access that does not have this conversation, and posts its reply to the person who asked when they asked in their Workspace chat or the web Chat tab — nothing is posted to Slack, a public link or a schedule (so put the whole action in proposal, as plain text values); limited — no answer runs it with owner-level access, so never promise that it will, and approval_run_reason says why (no_proposal, proposal_not_plain, first_option_refuses, option_not_plain, not_an_approval, room, no_wake); null when the answer wake can run it itself, or when the ask was not raised in a turn of yours.",
+        "approval_run, for an ask raised in a turn that cannot run the action itself (a shared person's, a visitor's, their schedule's): approver — if a person who may decide it with access (your owner, an admin, or the primary or approver it went to) chooses your FIRST option, the platform runs your proposal once, in a new turn of theirs that can run commands and does not have this conversation, and posts its reply to the person who asked when they asked in their Workspace chat or the web Chat tab — nothing is posted to Slack, a public link or a schedule (so put the whole action in proposal, as plain text values; what only your owner may do (settings, sharing, schedules) does not run on the primary's or approver's yes, and an action that needs a gated skill is requested as that skill); limited — no answer runs it that way, so never promise that it will, and approval_run_reason says why (no_proposal, proposal_not_plain, first_option_refuses, option_not_plain, not_an_approval, room, no_wake, answerer_without_access); null when an answer wakes a turn that can run it itself, or when the ask was not raised in a turn of yours.",
     ),
   title: z
     .string()
@@ -383,7 +383,8 @@ export function createOperatorQueueTools(
         "completeness is not verified: do not conclude nothing is pending. To check " +
         "whether an ask is already open, pass status=pending. A person's read also " +
         "carries approval_run on a pending ask: approver (answering with its option " +
-        "runs the proposed action once with owner-level access), limited (no answer " +
+        "runs the proposed action once, with owner-level access, or for the primary or approver " +
+        "it went to with the access the agent has when they chat with it), limited (no answer " +
         "does) or no_wake.",
       parameters: z.object({
         agent_name: z
@@ -556,8 +557,9 @@ export function createOperatorQueueTools(
         "Read-only. Access control: agent-scoped keys may " +
         "only read items belonging to themselves or agents they have explicit " +
         "permission for. A person's read also carries approval_run on a pending " +
-        "ask: approver (answering with its option runs the proposed action once " +
-        "with owner-level access), limited (no answer does) or no_wake.",
+        "ask: approver (answering with its option runs the proposed action once, " +
+        "with owner-level access, or for the primary or approver it went to with the " +
+        "access the agent has when they chat with it), limited (no answer does) or no_wake.",
       parameters: z.object({
         item_id: z.string().min(1).describe("Operator queue item id."),
       }),
@@ -911,8 +913,9 @@ export function createOperatorQueueTools(
         "own pending ask (ask_operator, replaces) or withdraw it (withdraw_ask); the platform expires one at " +
         "its deadline. To learn how one of your own asks ended, use get_my_ask. " +
         "When the item's approval_run is approver, answering with its option runs the " +
-        "proposed action once, in a new turn with owner-level access recorded as yours: " +
-        "read its proposal first (get_operator_queue_item).",
+        "proposed action once, in a new turn recorded as yours: with owner-level access, " +
+        "or for the primary or approver it went to with the access the agent has when " +
+        "they chat with it. Read its proposal first (get_operator_queue_item).",
       // The route refuses every principal but a person (reject_non_person_principal,
       // trinity-enterprise#611), so it is listed to user keys only
       // (abilityai/trinity-enterprise#719).

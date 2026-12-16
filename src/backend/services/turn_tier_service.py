@@ -1165,6 +1165,61 @@ def owner_tier_person(db, agent_name: str, user_id) -> Optional[int]:
         return None
 
 
+def seated_tier_person(db, agent_name: str, user_id) -> Optional[int]:
+    """`user_id` as an int when that person's own turn on `agent_name` is rated
+    `(owner, seat, them)` now — seated, the owner's `primary_reach` on, able to
+    open the agent — and their account is active; else None
+    (trinity-enterprise#1675: whose approval runs as their own seated turn).
+    A hub member is not a seated person here. Never raises: a deleted,
+    suspended or unreadable account is None."""
+    person = _int_or_none(user_id)
+    if person is None:
+        return None
+    try:
+        user = db.get_user_by_id(person)
+        if not user or user.get("suspended_at"):
+            return None
+        return person if _person_tier(db, person, agent_name) == (OWNER, SEAT, person) else None
+    except Exception:  # noqa: BLE001 - fail closed: an unreadable answer lifts nobody
+        return None
+
+
+def _turn_account(db, agent_name: str, execution) -> Optional[int]:
+    """The platform account a person's turn is for, as `turn_actor` reads it:
+    `source_user_id`, else the account of a Workspace or room turn's email,
+    else the account a door matched (abilityai/trinity-enterprise#1625), else
+    the creator of the schedule the run belongs to. None for a turn no person
+    is behind (a visitor, an email with no account, an unreadable schedule)."""
+    person = _int_or_none(_field(execution, "source_user_id"))
+    if person is not None:
+        return person
+    workspace, person = _workspace_person(db, execution)
+    if workspace:
+        return person
+    door, person = _door_person(db, execution)
+    if door:
+        return person
+    _, schedule = _schedule_of(db, agent_name, execution)
+    return _int_or_none(_field(schedule, "owner_id")) if schedule is not None else None
+
+
+def is_own_turn(db, agent_name: str, origin, person) -> bool:
+    """Is `origin`, the turn that raised an ask, this person's own turn — the
+    same account, rated now exactly as a turn they start
+    (trinity-enterprise#1675)? Then their answer continues it, and nothing new
+    runs. RAISES when the turn cannot be read: a False here lets an approval
+    run as a new turn, so "could not read" must not look like "not theirs"."""
+    person = _int_or_none(person)
+    if person is None:
+        return False
+    root = rated_turn(db, agent_name, origin)
+    if root is None:
+        raise LookupError(f"the asking turn on {agent_name} cannot be read")
+    if _turn_account(db, agent_name, root) != person:
+        return False
+    return turn_actor(db, agent_name, execution=origin) == _person_tier(db, person, agent_name)
+
+
 def turn_actor(db, agent_name: str, execution_id: Optional[str] = None, *,
                execution=None) -> Tuple[str, Optional[str], Optional[int]]:
     """(tier, kind, person id) for a turn, by `execution_id` or by the row itself

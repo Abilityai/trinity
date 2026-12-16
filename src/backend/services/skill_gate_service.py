@@ -1828,7 +1828,7 @@ async def resolve(request_id: str) -> Optional[str]:
             if db.transition_gate_request(request_id, "denied", detail="approver_not_addressed"):
                 await _notify(record, "denied", decider=decider)
             return "denied"
-        return await _approve(record, decider)
+        return await _approve(record, decider, row)
 
     target = {"answered": "denied", "cancelled": "cancelled", "expired": "expired"}.get(
         disposition, "cancelled")
@@ -1852,13 +1852,25 @@ def _approved_by_addressee(row: Dict[str, Any], decider: Optional[str]) -> bool:
     return decider.strip().casefold() in {str(p).strip().casefold() for p in resolved}
 
 
-async def _approve(record: Dict[str, Any], decider: Optional[str]) -> Optional[str]:
+# Why an approval the platform did not act on within a day ran nothing
+# (trinity-enterprise#1675, G1): the ask half's bound, on the gate half too.
+APPROVAL_TOO_OLD = "the approval is more than a day old"
+
+
+async def _approve(record: Dict[str, Any], decider: Optional[str],
+                   row: Optional[Mapping[str, Any]] = None) -> Optional[str]:
     import secrets as _secrets
+    from datetime import datetime, timezone
 
     request_id, agent = record["request_id"], record["agent_name"]
     execution_id = _secrets.token_urlsafe(16)
     if not db.claim_gate_request_for_dispatch(request_id, execution_id):
         return None   # another worker / the sweep won the claim
+
+    # At most a day after the answer, whoever approved: nothing runs, as the
+    # requester or as the approver, and both are told (G1).
+    if row is not None and approver_run_service._fresh(row, datetime.now(timezone.utc)) is not True:
+        return await _end_not_run(record, decider, APPROVAL_TOO_OLD, notify_decider=True)
 
     # Re-verify after the claim, against the world as it is now.
     if not db.get_agent_owner(agent):
@@ -1888,9 +1900,9 @@ async def _approve(record: Dict[str, Any], decider: Optional[str]) -> Optional[s
     return "dispatched"
 
 
-async def _end_not_run(record, decider, why: str) -> str:
+async def _end_not_run(record, decider, why: str, *, notify_decider: bool = False) -> str:
     if db.transition_gate_request(record["request_id"], "not_run", detail=why[:500]):
-        await _notify(record, "not_run", decider=decider, detail=why)
+        await _notify(record, "not_run", decider=decider, detail=why, notify_decider=notify_decider)
     return "not_run"
 
 
@@ -1919,12 +1931,14 @@ def _replay_actor(record: Mapping[str, Any], frozen: Mapping[str, Any]):
         source_matched_user_id=frozen.get("source_matched_user_id"))
 
 
-def _replays_without_shell(record: Mapping[str, Any]) -> bool:
+def _replays_without_shell(record: Mapping[str, Any], approver=None) -> bool:
     """Whether the request, replayed as it was frozen, runs without the shell —
     the one case an approver's yes is lifted to their own turn (the rule of the
     ask half, trinity-enterprise#1437), and only when the approver can have read
     all of what runs: no system prompt the requester wrote, no invisible
-    character in the request text."""
+    character in the request text. A seated decider (`approver.fenced`,
+    trinity-enterprise#1675) lifts only a request that has no commands as its
+    requester: a seated colleague's request already has them, and stays theirs."""
     frozen = record.get("dispatch") or {}
     if frozen.get(REPLAY_SYSTEM_PROMPT):
         return False
@@ -1933,25 +1947,30 @@ def _replays_without_shell(record: Mapping[str, Any]) -> bool:
         return False
     agent = record.get("agent_name")
     tier, kind, _ = turn_tier_service.turn_actor(db, agent, execution=_replay_actor(record, frozen))
+    if approver is not None and approver.fenced:
+        return not turn_tier_service.shell_allowed(db, agent, tier, kind)
     # The fence's rule, so a seated person's request keeps the lift it has
-    # today (trinity-enterprise#1318; `approver_run_service._wake_has_shell`).
+    # today (trinity-enterprise#1318; `approver_run_service._wake_does_it`).
     return turn_tier_service.restricts_owner_tier(db, agent, tier, kind)
 
 
-def approver_lift(record: Mapping[str, Any], row: Optional[Mapping[str, Any]]) -> Optional[int]:
-    """The approver whose approval runs this held request as their own turn, or
-    None — the request replays as it was frozen (trinity-enterprise#1437).
+def approver_lift(record: Mapping[str, Any], row: Optional[Mapping[str, Any]]):
+    """The approver (`approver_run_service.Approver`) whose approval runs this
+    held request as their own turn, or None — the request replays as it was
+    frozen (trinity-enterprise#1437).
 
-    The ask's APPROVE, recorded by an account that is the agent's owner or an
-    admin now (`turn_tier_service.owner_tier_person`: never an email), for a
-    request that would otherwise run without the shell (`_replays_without_shell`).
-    Never raises: anything unreadable replays as frozen."""
+    The ask's APPROVE, recorded by an account that may run it now
+    (`approver_run_service.approver_for`: the agent's owner or an admin, or the
+    seated decider the gate's role names, trinity-enterprise#1675; never an
+    email), for a request that would otherwise run without the shell
+    (`_replays_without_shell`). Never raises: anything unreadable replays as
+    frozen."""
     try:
         if not row or row.get("response") != APPROVE:
             return None
-        approver = turn_tier_service.owner_tier_person(db, record.get("agent_name"),
-                                                       row.get("responded_by_id"))
-        if approver is None or not _replays_without_shell(record):
+        approver = approver_run_service.approver_for(
+            db, {**row, "agent_name": record.get("agent_name")}, row.get("responded_by_id"))
+        if approver is None or not _replays_without_shell(record, approver):
             return None
         return approver
     except Exception:  # noqa: BLE001 — the request still runs, as it was frozen
@@ -1999,7 +2018,7 @@ async def _dispatch_approved(record: Dict[str, Any], execution_id: str) -> str:
     # turn — stored reads, so off the event loop (#4674).
     approver = await asyncio.to_thread(_approver_of, record)
     if approver is not None:
-        frozen = _lifted(frozen, approver)
+        frozen = _lifted(frozen, approver.person)
         triggered_by = approver_run_service.TRIGGER
     # trinity-enterprise#886: a resume or ending run carries no person. A request
     # frozen before that fix (or by a producer that reintroduces the field)
@@ -2026,7 +2045,7 @@ async def _dispatch_approved(record: Dict[str, Any], execution_id: str) -> str:
     overflow_policy = "queue_persistent"
     if approver is not None:
         system_prompt = "\n\n".join(
-            part for part in (system_prompt, approver_run_service.GATE_REPLY_LINE) if part)
+            part for part in (system_prompt, approver_run_service.gate_reply_line(approver)) if part)
         # SUB-004: billed to the agent's own subscription, recorded as every
         # turn's is; the requester's choice of one is not replayed.
         subscription_id = await asyncio.to_thread(_agent_subscription, agent)
@@ -2725,7 +2744,7 @@ def card_view(item: Mapping[str, Any], *, viewer_email: Optional[str] = None,
     described = _skill_descriptions(record["agent_name"])
     proposal = item.get("proposal") if isinstance(item.get("proposal"), Mapping) else {}
     can_decide = (viewer_email or "").strip().casefold() in people
-    runs_as = _runs_as_viewer(item, record, can_decide, run_viewer)
+    runs_as, runs_as_reach = _runs_as_viewer(item, record, can_decide, run_viewer)
     return {
         "skills": [{"name": name, "description": _one_line(
             sanitize_text(described.get(str(name).lower(), "")), SKILL_DESCRIPTION_MAX_CHARS)}
@@ -2749,6 +2768,10 @@ def card_view(item: Mapping[str, Any], *, viewer_email: Optional[str] = None,
         # trinity-enterprise#1437: THIS viewer's Approve runs the request as
         # their own turn, with owner-level access; the card shows its whole input.
         "runs_as_approver": runs_as,
+        # trinity-enterprise#1675: whose access that run has — `owner` (the
+        # owner or an admin) or `seat` (a seated decider's own turn); None
+        # when this viewer's Approve replays the request as its requester.
+        "runs_as_reach": runs_as_reach,
         "state": record.get("state"),
         "execution_id": _openable_run(run_viewer, record["agent_name"],
                                       record.get("dispatched_execution_id")),
@@ -2764,21 +2787,32 @@ def card_view(item: Mapping[str, Any], *, viewer_email: Optional[str] = None,
 
 
 def _runs_as_viewer(item: Mapping[str, Any], record: Mapping[str, Any], can_decide: bool,
-                    run_viewer: Optional[str]) -> bool:
-    """Whether THIS viewer's Approve runs the request as their own turn
-    (`approver_lift`'s rule, for the person reading the card before they
-    decide). Cheapest checks first: a viewer who may not decide, or who is not
-    the agent's owner or an admin (memoised reads, primed for a page), costs no
-    further read. Never raises."""
+                    run_viewer: Optional[str]) -> Tuple[bool, Optional[str]]:
+    """Whether THIS viewer's Approve runs the request as their own turn, and
+    with whose access (`approver_lift`'s rule, for the person reading the card
+    before they decide). Cheapest checks first: a viewer who may not decide
+    costs no read, and the owner's check (memoised reads, primed for a page)
+    comes before the seated one. Never raises."""
     if not can_decide or not run_viewer or item.get("status") != "pending":
-        return False
+        return False, None
     try:
-        if approver_run_service.owner_tier_viewer(record.get("agent_name"), run_viewer) is None:
-            return False
-        return _replays_without_shell(record)
+        agent = record.get("agent_name")
+        person = approver_run_service.owner_tier_viewer(agent, run_viewer)
+        if person is not None:
+            approver = approver_run_service.Approver(person)
+        else:
+            # trinity-enterprise#1675: a seated decider the card was put to
+            # (`can_decide`), asked after the owner's cheaper check and
+            # memoised per (agent, viewer, role) for a page of cards.
+            viewer_id = approver_run_service.viewer_id(run_viewer)
+            approver = approver_run_service.seated_viewer_approver(
+                {**item, "agent_name": agent}, viewer_id) if viewer_id is not None else None
+        if approver is None or not _replays_without_shell(record, approver):
+            return False, None
+        return True, approver.reach
     except Exception:  # noqa: BLE001 — a card says less, never fails
         logger.warning("[ent#1437] card lift of %s unreadable", record.get("request_id"), exc_info=True)
-        return False
+        return False, None
 
 
 def _typed_request(clean_text: str, requester_kind: Optional[str]) -> Optional[str]:
@@ -2965,7 +2999,7 @@ async def _audit_outcome(record: Dict[str, Any], outcome: str, *, decider: Optio
         logger.warning("[SkillGate] outcome audit failed for %s", record["request_id"], exc_info=True)
 
 
-def _approver_of(record: Mapping[str, Any]) -> Optional[int]:
+def _approver_of(record: Mapping[str, Any]):
     """`approver_lift` over the gate ask's own row, or None (no ask, no lift)."""
     request_id = record.get("request_id")
     if not request_id:

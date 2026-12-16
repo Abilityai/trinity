@@ -246,3 +246,35 @@ def test_an_approval_within_the_day_runs(world, gated):
     rid = _workspace_request(world)
     record = _approve(world, rid, by=DECIDER)
     assert record["state"] in ("dispatched", "running", "succeeded")
+
+
+def test_a_page_of_gate_cards_costs_a_seated_decider_no_more_per_card_than_the_owner(world, gated):
+    """Memoised per (agent, viewer, role), as the list's other reads are (#4672):
+    the seated viewer's page grows by no more per card than the owner's."""
+    from sqlalchemy import event
+    from db.engine import get_engine
+    from utils import request_memo
+
+    seats = gated("primary")
+    seats.roles["primary"] = [EMAIL[OWNER], EMAIL[DECIDER]]
+    items = [db.get_operator_queue_item_for_agent_by_request_id(world.agent, _workspace_request(
+        world, text=f"{TEXT} #{i}")) for i in range(6)]
+    records = {item["request_id"]: db.get_gate_request(item["request_id"]) for item in items}
+
+    def page(who, n):
+        count = [0]
+
+        def on(*_a, **_k):
+            count[0] += 1
+
+        engine = get_engine()
+        event.listen(engine, "before_cursor_execute", on)
+        try:
+            with request_memo.scope():
+                for item in items[:n]:
+                    assert _GATE._runs_as_viewer(item, records[item["request_id"]], True, who)[0]
+        finally:
+            event.remove(engine, "before_cursor_execute", on)
+        return count[0]
+
+    assert page(DECIDER, 6) - page(DECIDER, 1) <= page(OWNER, 6) - page(OWNER, 1)

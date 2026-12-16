@@ -402,6 +402,19 @@ def test_another_persons_ask_answered_from_the_discussion_chat_wakes_as_before(
     assert T.shell_allowed(db, world.agent, rating[0], rating[1]) is False
 
 
+def test_an_admin_answering_the_owners_ask_from_their_discussion_chat_runs_it_as_before(
+        world, wired, seats):
+    """"Your own ask" is by account, not by tier: an admin's turn and the owner's
+    rate alike, and the admin's yes still runs as the admin's own turn."""
+    turn = _turn(world, OWNER)
+    _, item = _raise_to(wired, world, turn)
+    item = _put_to(item, "primary", ADMIN)
+    woken = _answered(wired, world, item, ADMIN, "discussion")
+    assert woken == f"ar-{item['id']}"
+    assert int(db.get_execution(woken).source_user_id) == world.ids[ADMIN]
+    assert T.turn_actor(db, world.agent, woken) == (T.OWNER, None, None)
+
+
 def test_the_deciders_decline_from_the_discussion_chat_runs_nothing(world, wired, seats):
     seats.seat(DECIDER, "approver")
     _, item = _raise_to(wired, world, _turn(world), "approver")
@@ -739,6 +752,112 @@ def test_the_receipt_says_whether_a_yes_can_run_it(world, wired, seats, case, ex
     assert (receipt["approval_run"], receipt["approval_run_reason"]) == expected
     fields = ars.receipt_fields(item)
     assert (fields["approval_run"], fields["approval_run_reason"]) == expected
+
+
+def test_an_ask_raised_in_the_deciders_own_schedule_run_continues_it(world, wired, seats):
+    """A run of a schedule they created is their own turn, rated as theirs:
+    nothing new runs."""
+    from db_models import ScheduleCreate
+
+    seats.seat(DECIDER, "primary")
+    schedule = db.create_schedule(world.agent, DECIDER, ScheduleCreate(
+        name=f"brief-{uuid.uuid4().hex[:8]}", cron_expression="0 9 * * 1", message="m",
+        timezone="UTC"))
+    run = db.create_schedule_execution(schedule.id, world.agent, "m", triggered_by="schedule").id
+    assert T.turn_actor(db, world.agent, run) == (T.OWNER, T.SEAT, world.ids[DECIDER])
+    _, item = _raise_to(wired, world, run, "primary")
+    woken = _answer(wired, item, _person(world, DECIDER))
+    assert _no_run(item)
+    assert db.get_execution(woken).continues_execution_id == run
+    assert T.turn_actor(db, world.agent, woken) == (T.OWNER, T.SEAT, world.ids[DECIDER])
+
+
+def test_a_hub_members_own_ask_carries_no_switch_notice(world, wired, seats, monkeypatch):
+    """The "ask the agent's owner" notice is for the owner's switch, not for a
+    member's own rule, under which their own turn has commands."""
+    seats.seat(DECIDER, "primary", reach=False)
+    monkeypatch.setattr(T, "_person_tier_provider",
+                        lambda _d, u, a, *_: (int(u), a) == (world.ids[DECIDER], world.agent))
+    turn = _turn(world, OWNER, trigger="chat", source_user_id=world.ids[DECIDER])
+    _, item = _raise_to(wired, world, turn, "primary")
+    assert _operations_card(item, _person(world, DECIDER))["approval_run"] is None
+
+
+def test_an_unreadable_switch_is_not_said_to_be_off(world, wired, seats, monkeypatch):
+    seats.seat(DECIDER, "approver")
+    monkeypatch.setattr(T, "seat_reach_setting", lambda _db, _agent: None)
+    _, item = _raise_to(wired, world, _turn(world), "approver")
+    assert _operations_card(item, _person(world, DECIDER))["approval_run"] is None
+
+
+def test_a_decider_without_reach_on_an_agent_answers_do_not_wake_is_told_that(world, wired, seats):
+    seats.seat(DECIDER, "approver")
+    db.set_guardrails_config(world.agent, {T.SEAT_REACH_KEY: False, T.VISITOR_SHELL_KEY: False})
+    _, item = _raise_to(wired, world, _turn(world), "approver")
+    wired.state.wake = False
+    assert _operations_card(item, _person(world, DECIDER))["approval_run"] == {
+        "code": "no_wake", "reach": "none"}
+
+
+def test_the_receipt_promises_an_admins_yes_when_the_owner_cannot_answer(world, wired, seats):
+    """An ask not fenced to its addressees may be answered by an admin too."""
+    _hrun("UPDATE users SET suspended_at = '2026-01-01T00:00:00Z' WHERE username = :u", u=OWNER)
+    receipt, _ = _raise_to(wired, world, _turn(world))
+    assert (receipt["approval_run"], receipt["approval_run_reason"]) == ("approver", None)
+
+
+def _statements(fn):
+    from sqlalchemy import event
+    from db.engine import get_engine
+
+    count = [0]
+
+    def on(*_a, **_k):
+        count[0] += 1
+
+    engine = get_engine()
+    event.listen(engine, "before_cursor_execute", on)
+    try:
+        fn()
+    finally:
+        event.remove(engine, "before_cursor_execute", on)
+    return count[0]
+
+
+def test_a_page_of_cards_costs_a_seated_decider_no_more_per_card_than_the_owner(
+        world, wired, seats, monkeypatch):
+    """The seated check is memoised per (agent, viewer, role): ten cards ask the
+    seat provider as often as one (the #4671/#4672 class)."""
+    from services import approver_run_service as ars
+    from utils import request_memo
+
+    seats.seat(DECIDER, "primary")
+    calls = []
+    seat_reach, people_for = seats.seat_reach, seats.people_for
+    monkeypatch.setattr(T, "_seat_reach_provider",
+                        lambda *a: calls.append("seat") or seat_reach(*a))
+    monkeypatch.setattr(seats, "people_for", lambda *a: calls.append("people") or people_for(*a))
+    items = [_raise_to(wired, world, _turn(world), "primary", proposal={"action": f"do {i}"})[1]
+             for i in range(10)]
+
+    def page(who, n):
+        user = _person(world, who)
+
+        def go():
+            with request_memo.scope():
+                for item in items[:n]:
+                    assert ars.card_notice(item, viewer_id=user.id, viewer_email=user.email)
+
+        return _statements(go)
+
+    owner_growth = page(OWNER, 10) - page(OWNER, 1)
+    calls.clear()
+    one = page(DECIDER, 1)
+    calls_one = len(calls)
+    calls.clear()
+    ten = page(DECIDER, 10)
+    assert ten - one <= owner_growth
+    assert len(calls) == calls_one
 
 
 # ---------------------------------------------------------------------------
