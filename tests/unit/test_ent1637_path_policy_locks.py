@@ -45,13 +45,15 @@ LOCKED = [
     "venv/pyvenv.cfg",
     "resources/node_modules/bufferutil/index.js",  # Node looks in every folder above
     "node_modules/x/index.js",
+    "resources/package.json",               # Node reads the nearest one above the script
+    "package.json",
     "bin/jq",                               # the stock profile puts ~/bin on PATH
     ".curlrc", ".wgetrc", ".cache/uv/archive-v0/x/mod.py", ".config/wget/wgetrc",
     ".local/share/uv/python/cpython-3.12/lib/site.py", ".npm/_cacache/x",
 ]
 OPEN = [
     "notes/answer.md", "resources/other/readme.md", "resources/searching/x.py",   # a longer name is another folder
-    "venv2/x.py", ".tmp/scratch.txt", ".tmp/claude-1000/scratchpad/draft.md",
+    "venv2/x.py", "notes/package.json", ".tmp/scratch.txt", ".tmp/claude-1000/scratchpad/draft.md",
     "project/.github/workflows/ci.yml",     # hidden deeper down is not the top of the home
 ]
 

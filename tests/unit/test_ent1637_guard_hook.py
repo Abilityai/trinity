@@ -264,7 +264,8 @@ def test_the_owners_mcp_servers_do_not_come_with_the_list(world, monkeypatch, ca
 
 LOCKED = ["resources/search/run.sh", "resources/search/helper.py", "tools/search.py",
           "venv/lib/python3.12/site-packages/zz.pth", "runtime/sitecustomize.py",
-          "resources/node_modules/x/index.js", "bin/jq", ".curlrc", ".cache/uv/x.py"]
+          "resources/node_modules/x/index.js", "resources/package.json", "package.json", "bin/jq",
+          ".curlrc", ".cache/uv/x.py"]
 
 
 @pytest.mark.parametrize("rel", LOCKED)
@@ -408,6 +409,8 @@ def _older_list(w, entries):
     ("/usr/local/bin/deno", "/usr/local/bin/deno tools/app.ts q"),  # a full path
     ("tools/bin/bun1.1", "tools/bin/bun1.1 tools/app.ts q"),        # a version suffix
     ("node_modules/.bin/tsx", "node_modules/.bin/tsx tools/app.ts q"),
+    ("/usr/bin/Rscript", "/usr/bin/Rscript tools/app.R q"),
+    ("/usr/bin/java", "/usr/bin/java tools/App.java q"),
     ("/usr/local/bin/deno", "deno tools/app.ts q"),                 # the bare name
 ])
 def test_the_guard_runs_none_of_the_programs_that_read_their_settings_first(world, monkeypatch, capsys,
@@ -428,7 +431,7 @@ def test_the_guard_runs_no_link_that_leads_to_one_of_them(world, monkeypatch, ca
     rev = _older_list(world, [{"program": "tools/bin/runner", "script": None, "options": []}])
     code, said, _ = bash(world, monkeypatch, capsys, "tools/bin/runner q", rev=rev)
     assert code == 2 and last_deny(world)["code"] == "allowed_command_entry_unusable"
-    assert "it reads a settings file before its script starts, from a folder that is not locked" in said
+    assert "before its script starts, it reads files from a folder that is not locked" in said
 
 
 def test_the_deny_list_still_reads_the_whole_line_and_wins(mods, monkeypatch, capsys):

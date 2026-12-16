@@ -122,6 +122,7 @@ def _refused(call, path):
     (_delete, "resources/search/run.sh"), (_delete, "resources/search"), (_delete, "resources"),
     (_write, "venv/lib/python3.13/site-packages/zz.pth"), (_write, "tools/search.py"),
     (_write, "bin/jq"), (_write, ".curlrc"), (_mkdir, ".cache/uv"), (_delete, ".npm"),
+    (_write, "package.json"), (_write, "resources/package.json"), (_delete, "resources/package.json"),
 ])
 def test_a_share_holder_and_a_key_cannot_change_a_locked_path(backend, tier, call, path):
     backend.tier = tier
@@ -293,7 +294,8 @@ def _is_lock_refusal(r):
 @pytest.mark.parametrize("path", ["resources/search/run.sh", "resources/search/new.py",
                                   "work/l/run.sh",                     # a link into the folder
                                   "runtime/sitecustomize.py",          # where the linked interpreter really is
-                                  "venv/pyvenv.cfg", "tools/search.py"])
+                                  "venv/pyvenv.cfg", "tools/search.py",
+                                  "package.json", "resources/package.json"])  # what Node reads above
 def test_the_agent_server_refuses_a_write_into_a_locked_folder_below_the_owner(agent, tier, path):
     r = _put(agent, path, tier)
     assert _is_lock_refusal(r), r.text

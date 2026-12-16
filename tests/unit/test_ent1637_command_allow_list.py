@@ -134,10 +134,11 @@ def test_the_problem_says_which_entry():
 
 @pytest.mark.parametrize("name, kind", [
     ("bash", "interpreter"), ("sh", "interpreter"), ("python3.13", "interpreter"), ("pypy3", "interpreter"),
-    ("node", "interpreter"), ("lua5.4", "interpreter"), ("Rscript", "interpreter"),
+    ("node", "interpreter"), ("lua5.4", "interpreter"), ("Rscript", "config_first"),
     ("sudo", "launcher"), ("env", "launcher"), ("xargs", "launcher"), ("git", "launcher"), ("awk", "launcher"),
     ("bunx", "launcher"), ("deno", "config_first"), ("deno2", "config_first"), ("bun1.1", "config_first"),
     ("tsx", "config_first"), ("ts-node10", "config_first"), ("ts-node-esm", "config_first"),
+    ("R", "config_first"), ("Rscript4.4", "config_first"), ("java", "config_first"), ("java17", "config_first"),
     ("search.sh", None), ("jq", None), ("search", None),
 ])
 def test_known_shells_interpreters_and_launchers_are_told_apart(name, kind):
@@ -376,12 +377,13 @@ def test_a_script_that_resolves_into_a_shared_folder_or_the_home_itself_is_not_u
     assert acl.entry_state({"program": "sub/top.sh", "script": None, "options": []}, home) == "in_home"
 
 
-# ---- programs that read a settings file before the script ---------------------------------
+# ---- programs that read files before the script ---------------------------------------
 #
 # Bun, Deno, tsx and ts-node read `bunfig.toml`, `deno.json` or `tsconfig.json`
-# from the start folder or a folder above the script, before its first line,
-# and some of those settings load code first or change where an import leads.
-# No lock covers those files, so the four are refused in every spelling.
+# from the start folder or a folder above the script, before its first line;
+# R and Rscript read `.Rprofile`, `.Renviron` and the user library; Java reads
+# classes from its class path, the start folder by default. No lock covers
+# those files, so all of them are refused in every spelling.
 
 _CONFIG_FIRST = [
     ("deno", "deno"),                                  # the bare name
@@ -392,6 +394,12 @@ _CONFIG_FIRST = [
     ("node_modules/.bin/tsx", "tsx"),
     ("node_modules/.bin/ts-node", "ts-node"),
     ("node_modules/.bin/ts-node-esm", "ts-node-esm"),  # one of ts-node's other names
+    ("R", "R"),
+    ("/usr/bin/Rscript", "Rscript"),
+    ("/usr/lib/R/bin/R", "R"),
+    ("tools/R/bin/Rscript4.4", "Rscript4.4"),
+    ("/usr/bin/java", "java"),
+    ("tools/jdk/bin/java21", "java21"),
 ]
 
 
@@ -401,8 +409,8 @@ def test_a_program_that_reads_its_settings_first_is_refused_at_the_save(program,
     entries, problem = acl.clean_entries([{"program": program, "script": script}])
     assert entries is None
     assert problem.code == "allowed_command_config_first"
-    assert problem.message == (f"{name} cannot be an allowed command yet: it reads a settings file before your "
-                               "script starts, from a folder that is not locked.")
+    assert problem.message == (f"{name} cannot be an allowed command yet: before your script starts, it reads "
+                               "files from a folder that is not locked.")
 
 
 def test_a_list_written_before_the_refusal_runs_none_of_them(tmp_path, home):
@@ -482,6 +490,21 @@ def test_the_scripts_folder_and_the_interpreters_environment_are_locked_as_named
     assert f"{home}/tools" in locks
     assert f"{home}/venv" in locks              # the folder above bin, not bin alone
     assert f"{home}/venv/bin" not in locks
+
+
+def test_package_json_above_a_locked_folder_is_locked_too(home):
+    """Node reads the nearest `package.json` above the script before its first line:
+    how to load it, and where `#` imports and a self-reference by name lead."""
+    named, h = acl.lock_dirs([PLAIN]), acl.HOME
+    assert {f"{h}/resources/package.json", f"{h}/package.json"} <= set(named)
+    assert f"{h}/resources/search/package.json" not in named     # inside the locked folder already
+    real = acl.lock_dirs([PLAIN], home, resolve=True)
+    assert {f"{home}/resources/package.json", f"{home}/package.json"} <= set(real)
+    assert not [lock for lock in real if lock.endswith("package.json") and not _under_any(lock, home)]
+
+
+def _under_any(path, home):
+    return path == home or path.startswith(home + "/")
 
 
 def test_node_modules_above_a_locked_folder_and_the_homes_bin_are_locked_too():

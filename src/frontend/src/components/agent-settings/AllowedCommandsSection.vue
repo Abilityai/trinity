@@ -200,7 +200,7 @@ const runtimeNote = computed(() => {
 const UNUSABLE = {
   needs_script: 'it is a shell or an interpreter with no script',
   launcher: 'it starts other programs',
-  config_first: 'it reads a settings file before its script starts, from a folder that is not locked',
+  config_first: 'before its script starts, it reads files from a folder that is not locked',
   in_home: "its folder is the agent's whole home",
 }
 const FROM_OUTSIDE = 'its folder can be changed from outside'

@@ -198,7 +198,7 @@ ENTRY_STATES = {
     "missing": "its file was not found",
     "needs_script": "it is a shell or an interpreter with no script",
     "launcher": "it starts other programs",
-    "config_first": "it reads a settings file before its script starts, from a folder that is not locked",
+    "config_first": "before its script starts, it reads files from a folder that is not locked",
     "in_home": "its folder is the agent's whole home",
     "shared_folder": "its folder can be changed from outside",
     "temp_folder": "its folder can be changed from outside",

@@ -73,15 +73,19 @@ _BIN_NAMES = ("bin", "sbin", "Scripts")
 # with a trailing version removed (`python3.13`, `lua5.4`). Not complete: the
 # owner's review is the rule, this catches the slips.
 SHELLS = ("sh", "bash", "dash", "zsh", "ksh", "mksh", "ash", "fish", "csh", "tcsh")
-INTERPRETERS = ("python", "pypy", "node", "nodejs", "ruby", "perl", "php", "lua", "luajit", "Rscript",
-                "R", "java", "tclsh", "pwsh", "osascript")
-# Programs that read a settings file of their own before the script's first
-# line, from the folder the command starts in or a folder above the script
-# (`bunfig.toml`, `deno.json`, `tsconfig.json`), where no lock reaches. Refused
-# in every spelling until one does. Leaving them out of every list would not
-# do: an unknown name is a plain program, which needs no script.
+INTERPRETERS = ("python", "pypy", "node", "nodejs", "ruby", "perl", "php", "lua", "luajit", "tclsh",
+                "pwsh", "osascript")
+# Programs that read files before the script's first line from a place no lock
+# covers: Bun, Deno, tsx and ts-node a settings file of their own (`bunfig.toml`,
+# `deno.json`, `tsconfig.json`) from the folder the command starts in or a
+# folder above the script; R and Rscript `.Rprofile` and `.Renviron` from the
+# start folder and the packages R loads at start from the user library under
+# `~/R`; Java, for a source file, classes from its class path, which is the
+# start folder by default. Refused in every spelling until a lock covers those.
+# Leaving them out of every list would not do: an unknown name is a plain
+# program, which needs no script.
 READS_CONFIG_FIRST = ("bun", "deno", "tsx", "ts-node", "ts-node-cwd", "ts-node-esm", "ts-node-script",
-                      "ts-node-transpile-only", "ts-script")
+                      "ts-node-transpile-only", "ts-script", "R", "Rscript", "java")
 LAUNCHERS = ("env", "sudo", "su", "doas", "xargs", "nohup", "setsid", "timeout", "nice", "ionice",
              "chrt", "stdbuf", "time", "watch", "strace", "ltrace", "gdb", "script", "expect",
              "unbuffer", "flock", "parallel", "find", "awk", "gawk", "mawk", "nawk", "sed",
@@ -133,8 +137,8 @@ _MESSAGES = {
     "allowed_command_bare_name": "Write the full path to the program, for example /usr/bin/python3 or venv/bin/python.",
     "allowed_command_needs_script": "{name} runs any code it is given. Add the script it should run.",
     "allowed_command_launcher": "{name} starts other programs, so it cannot be allowed. Allow the script itself.",
-    "allowed_command_config_first": ("{name} cannot be an allowed command yet: it reads a settings file before "
-                                     "your script starts, from a folder that is not locked."),
+    "allowed_command_config_first": ("{name} cannot be an allowed command yet: before your script starts, it "
+                                     "reads files from a folder that is not locked."),
     "allowed_command_in_home": "A script directly in the agent's home would lock the whole home. Put it in its own folder.",
     "allowed_command_home_bin": "A program in the home's own bin folder would lock the whole home. Put it in its own folder.",
     "allowed_command_shared_folder": "A shared folder can be changed from another agent, so a command there cannot be allowed.",
@@ -555,8 +559,10 @@ def _links_on(path: str, limit: int = 40) -> list:
 def lock_dirs(entries, home: str = HOME, *, resolve: bool = False) -> tuple:
     """The folders inside the home that only the owner changes while these
     entries stand: each script's folder, each program's environment, then
-    `node_modules` in every folder above one of those (Node looks there) and the
-    home's `bin` (the stock shell profile puts it on PATH when it exists).
+    `node_modules` and `package.json` in every folder above one of those (Node
+    looks for packages there, and reads the nearest `package.json` for how to
+    load the script and where its imports lead) and the home's `bin` (the stock
+    shell profile puts it on PATH when it exists).
 
     As named by default (the backend, which sees paths as people type them);
     with `resolve`, as the container's files really lie, plus the folder a
@@ -589,6 +595,7 @@ def lock_dirs(entries, home: str = HOME, *, resolve: bool = False) -> tuple:
         above = posixpath.dirname(folder)
         while _under(above, root):
             found.add(above.rstrip("/") + "/node_modules")
+            found.add(above.rstrip("/") + "/package.json")
             if above == root:
                 break
             above = posixpath.dirname(above)
