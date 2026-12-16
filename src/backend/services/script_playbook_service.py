@@ -646,6 +646,13 @@ class RunOutput:
     # A cancel reached the worker before it created the exec (review S5):
     # nothing was run.
     not_started: bool = False
+    # The exec was created, then its stream broke (#5252 review, smaller
+    # item 1): the script may have run and acted; the runner kills it.
+    lost: bool = False
+
+
+class _ExecLost(Exception):
+    """The exec was created and Docker's stream then failed."""
 
 
 # Review H3: the stream is read on its own daemon thread; the runner thread
@@ -770,7 +777,10 @@ def _exec_blocking(container_name: str, argv: list, env: dict, cap: int,
                               tty=False, user="developer", environment=env,
                               workdir="/home/developer")["Id"]
     out, err = _Capped(STDOUT_CAP), _Capped(STDERR_CAP)
-    stream = api.exec_start(exec_id, stream=True, demux=True)
+    try:
+        stream = api.exec_start(exec_id, stream=True, demux=True)
+    except Exception as e:  # noqa: BLE001 — created: it may be running
+        raise _ExecLost(type(e).__name__) from e
     # Review R1: the reader never outlives the runner. The queue is bounded,
     # every put is timed and checks `stop`, and once the runner leaves the
     # read loop (for any reason) the pump discards output and returns at its
@@ -799,6 +809,8 @@ def _exec_blocking(container_name: str, argv: list, env: dict, cap: int,
     threading.Thread(target=pump, daemon=True, name="script-read").start()
     try:
         return _read_loop(api, exec_id, chunks, out, err, scrub, started, cap)
+    except Exception as e:  # noqa: BLE001 — the stream broke mid-run
+        raise _ExecLost(type(e).__name__) from e
     finally:
         stop.set()
         _close_stream(stream)
@@ -917,7 +929,11 @@ def _terminal_text(o: RunOutput, cap: int) -> tuple:
         return TaskExecutionStatus.SUCCESS, o.stdout, None, None
     # A FAILED terminal persists `error` only (apply_result's failure branch),
     # so a failed run's output rides in it: stderr, then stdout.
-    if o.timed_out:
+    if o.lost:
+        head = ("the connection to the script was lost while it ran; its processes were "
+                "stopped, and it may have acted before that")
+        code = TaskExecutionErrorCode.AGENT_ERROR
+    elif o.timed_out:
         head = f"script timed out after {cap}s"
         code = TaskExecutionErrorCode.TIMEOUT
     elif o.exit_code is None:
@@ -1060,6 +1076,11 @@ async def run(agent_name: str, call: ScriptCall, *, execution_id: str,
                 # still reading: KILL the run's processes (review S1).
                 # No exit code was read: null, never a made-up 124 (review S6c).
                 output = RunOutput(None, "", "", False, False, True, held_open=True)
+            except _ExecLost as e:
+                # Started, then the stream broke: KILL it (held_open) and
+                # never say "could not be started" of a run that may have acted.
+                logger.warning("[script-playbook] %s: exec stream lost: %s", container, e)
+                output = RunOutput(None, "", "", False, False, False, held_open=True, lost=True)
             except Exception as e:  # noqa: BLE001 — exec could not run
                 logger.warning("[script-playbook] %s: exec failed: %s", container, e)
                 output = RunOutput(None, "", f"the script could not be started: {type(e).__name__}",
