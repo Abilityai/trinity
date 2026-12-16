@@ -56,9 +56,11 @@ const store = useWorkflowsStore()
 const editSlug = computed(() => (route.params?.slug ? String(route.params.slug) : null))
 const isEdit = computed(() => Boolean(editSlug.value))
 
+// The edit's read starts here, before the prefill watch below is set up: `loadForm` blanks the
+// slot synchronously, so the watch's first (immediate) run never sees an earlier visit's data.
+if (isEdit.value) store.loadForm(editSlug.value)
 onMounted(() => {
   store.loadCatalog()
-  if (isEdit.value) store.loadForm(editSlug.value)
 })
 
 const catalog = computed(() => store.catalog.data)

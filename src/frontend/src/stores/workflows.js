@@ -367,11 +367,14 @@ export const useWorkflowsStore = defineStore('workflows', {
     async loadCatalog() {
       await runLoad(this.catalog, () => reader.catalog())
     },
+    /**
+     * The form read is a one-shot prefill, never a refresh: every call starts the slot blank, so a
+     * page never prefills from an earlier visit's read (another workflow, or the version before a
+     * save — trinity#5252 must-fix 4). An older read still in flight lands in the replaced slot.
+     */
     async loadForm(slug) {
-      if (this.formSlug !== slug) {
-        this.form = blank()
-        this.formSlug = slug
-      }
+      this.form = blank()
+      this.formSlug = slug
       await runLoad(this.form, () => reader.form(slug))
     },
     /** The check read: `{ ok, data }`, or `{ ok: false, message }` when the read itself failed. */
