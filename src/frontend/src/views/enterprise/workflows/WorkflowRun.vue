@@ -203,6 +203,9 @@ const acting = ref('')
 const refusal = ref('')
 const acknowledged = ref(false)
 const confirmingCancel = ref(false)
+// Reject ends the run for good: it asks first, in words on screen (trinity#5252 smaller 6).
+const confirmingReject = ref(false)
+const rejectText = computed(() => mayText.value.reject || 'Rejecting ends the run; it cannot be resumed.')
 async function act(verb, opts = {}) {
   acting.value = verb
   refusal.value = ''
@@ -210,6 +213,7 @@ async function act(verb, opts = {}) {
   acting.value = ''
   if (!res.ok) refusal.value = res.message
   if (verb === 'cancel') confirmingCancel.value = false
+  if (verb === 'reject') confirmingReject.value = false
   if (verb === 'retry') acknowledged.value = false
 }
 const retryBlocked = computed(() => may.value.retry_needs_acknowledgement && !acknowledged.value)
@@ -407,9 +411,16 @@ function toggleHistory() {
                    line shown. The page's step list is the workflow's current version, so names drawn
                    from it could be another version's next step, without its "cannot be undone". -->
               <p v-if="decision.text" class="text-sm text-gray-700 dark:text-gray-300" data-testid="run-decision-text">{{ decision.text }}</p>
-              <div v-if="may.approve || may.reject" class="grid grid-cols-2 gap-2 mt-3">
+              <div v-if="(may.approve || may.reject) && !confirmingReject" class="grid grid-cols-2 gap-2 mt-3">
                 <BaseButton v-if="may.approve" :loading="acting === 'approve'" data-testid="run-approve" @click="act('approve', { stepKey: waitingKey })">Approve</BaseButton>
-                <BaseButton v-if="may.reject" variant="secondary" :class="may.approve ? '' : 'col-span-2'" :loading="acting === 'reject'" data-testid="run-reject" @click="act('reject', { stepKey: waitingKey })">Reject</BaseButton>
+                <BaseButton v-if="may.reject" variant="secondary" :class="may.approve ? '' : 'col-span-2'" data-testid="run-reject" @click="confirmingReject = true">Reject</BaseButton>
+              </div>
+              <div v-if="confirmingReject" role="alertdialog" aria-labelledby="run-reject-q" class="mt-3 rounded-lg border border-status-danger-300 dark:border-status-danger-700 bg-status-danger-50 dark:bg-status-danger-500/10 p-3" data-testid="run-reject-confirm">
+                <p id="run-reject-q" class="text-sm text-gray-900 dark:text-gray-100">{{ rejectText }}</p>
+                <div class="mt-2 flex flex-wrap gap-2">
+                  <BaseButton variant="danger" size="sm" :loading="acting === 'reject'" data-testid="run-reject-yes" @click="act('reject', { stepKey: waitingKey })">Reject and end the run</BaseButton>
+                  <BaseButton variant="secondary" size="sm" data-testid="run-reject-keep" @click="confirmingReject = false">Keep it waiting</BaseButton>
+                </div>
               </div>
               <p v-if="!decision.may_decide && (decision.waits_for_text || decision.why_not_text)" class="mt-3 truncate text-[12.5px] text-gray-600 dark:text-gray-400" :title="[decision.waits_for_text, decision.why_not_text].filter(Boolean).join(' ')" data-testid="run-decision-waits-for">{{ decision.waits_for_text || decision.why_not_text }}</p>
               <span v-if="decision.why_not_text" class="sr-only" data-testid="run-approve-text">{{ decision.why_not_text }}</span>
@@ -420,9 +431,16 @@ function toggleHistory() {
                 <h2 class="min-w-0 truncate text-base font-[650] text-gray-900 dark:text-gray-100">Approve {{ waitingStep?.name || 'this step' }}?</h2>
               </div>
               <p class="text-sm text-gray-700 dark:text-gray-300" :title="[waitsFor.text, mayText.reject].filter(Boolean).join(' ')" data-testid="run-approve-consequence">{{ approveConsequence }}</p>
-              <div class="grid grid-cols-2 gap-2 mt-3">
+              <div v-if="!confirmingReject" class="grid grid-cols-2 gap-2 mt-3">
                 <BaseButton v-if="may.approve" :loading="acting === 'approve'" data-testid="run-approve" @click="act('approve', { stepKey: waitingKey })">Approve</BaseButton>
-                <BaseButton v-if="may.reject" variant="secondary" :loading="acting === 'reject'" data-testid="run-reject" @click="act('reject', { stepKey: waitingKey })">Reject</BaseButton>
+                <BaseButton v-if="may.reject" variant="secondary" data-testid="run-reject" @click="confirmingReject = true">Reject</BaseButton>
+              </div>
+              <div v-if="confirmingReject" role="alertdialog" aria-labelledby="run-reject-q" class="mt-3 rounded-lg border border-status-danger-300 dark:border-status-danger-700 bg-status-danger-50 dark:bg-status-danger-500/10 p-3" data-testid="run-reject-confirm">
+                <p id="run-reject-q" class="text-sm text-gray-900 dark:text-gray-100">{{ rejectText }}</p>
+                <div class="mt-2 flex flex-wrap gap-2">
+                  <BaseButton variant="danger" size="sm" :loading="acting === 'reject'" data-testid="run-reject-yes" @click="act('reject', { stepKey: waitingKey })">Reject and end the run</BaseButton>
+                  <BaseButton variant="secondary" size="sm" data-testid="run-reject-keep" @click="confirmingReject = false">Keep it waiting</BaseButton>
+                </div>
               </div>
               <p v-if="!may.approve" class="mt-2 truncate text-[12.5px] text-gray-600 dark:text-gray-400" :title="mayText.approve" data-testid="run-approve-text">{{ mayText.approve }}</p>
             </BaseCard>
