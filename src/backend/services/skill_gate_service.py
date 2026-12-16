@@ -2930,8 +2930,10 @@ async def _notify(record: Dict[str, Any], outcome: str, *, decider: Optional[str
         elif asker and not (decided_own and outcome in _SELF_EVIDENT_OUTCOMES):
             _note_to_person(record, record["requester_email"], outcome, text)
         if notify_decider and decider and not decided_own:   # one notice per person
+            import asyncio
+            requester = await asyncio.to_thread(_card_requester, record)
             _note_to_person(record, decider, f"{outcome}-decider", decider_outcome_text(
-                record, outcome, requester=_card_requester(record), detail=detail))
+                record, outcome, requester=requester, detail=detail))
     except Exception:  # noqa: BLE001 — the outcome stands on the record either way
         logger.warning("[SkillGate] could not notify for %s", record["request_id"], exc_info=True)
 
