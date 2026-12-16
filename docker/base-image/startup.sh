@@ -857,7 +857,9 @@ fi
 # 0.142 then stopped every OTEL-enabled agent's server from starting. Installs
 # what is missing or too old; leaves a newer version a template brought alone.
 echo "Verifying agent-server dependencies..."
-python3 -m pip install --user --quiet -r /opt/trinity/agent-server-requirements.txt
+# From /app, as below: `python3 -m` looks in the start folder first, and here that
+# would be the agent's home (trinity-enterprise#1684).
+(cd /app && python3 -m pip install --user --quiet -r /opt/trinity/agent-server-requirements.txt)
 
 # Start SSH if enabled
 if [ "${ENABLE_SSH}" = "true" ]; then

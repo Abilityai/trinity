@@ -25,7 +25,7 @@
 | DELETE | `/api/agents/{name}` | Soft-delete agent (see [Soft Delete](reliability.md#soft-delete-retention--recovery-834-772)) |
 | POST | `/api/agents/{name}/start` | Start agent. The response is a whitelist rebuilt in the router (a field added only to `start_agent_internal` never reaches it): credentials pair, `skills_injection` + `skills_result` (#2991 — a projection of names, statuses and codes via `public_skills_result`; `conflicts` lists skills the agent's own copy shadowed; a no-op is `skipped` + reason, never absent), `recreated` / `recreate_reason` / `recreate_deferred` |
 | POST | `/api/agents/{name}/stop` | Stop agent |
-| POST | `/api/agents/{name}/chat` | Send chat message. An agent-principal hop past `inter_agent_max_chain_depth` → 403 `inter_agent_depth_exceeded` + `X-Trinity-Error-Code` (after the uniform 404, before any claim or row; #2806 — also on `/task` and `/fan-out`) |
+| POST | `/api/agents/{name}/chat` | Send chat message. An agent-principal hop past `inter_agent_max_chain_depth` → 403 `inter_agent_depth_exceeded` + `X-Trinity-Error-Code` (after the uniform 404, before any claim or row; #2806 — also on `/task` and `/fan-out`). A connector key sends `message` + `caller_wait_ms` only and is answered `ConnectorChatAnswer` (trinity-enterprise#1681) |
 | GET | `/api/agents/{name}/chat/history` | In-memory chat history (container) |
 | GET | `/api/agents/{name}/chat/history/persistent` | Persistent chat history (database) |
 | GET | `/api/agents/{name}/chat/sessions` | List chat sessions |

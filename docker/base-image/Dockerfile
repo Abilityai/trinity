@@ -407,6 +407,8 @@ COPY ./hooks/write-runtime-config.py /opt/trinity/hooks/write-runtime-config.py
 COPY ./hooks/write-routing-env.py /opt/trinity/hooks/write-routing-env.py
 # trinity-enterprise#787: build-time smoke for the GUARD-002 registration.
 COPY ./hooks/guard002-smoke.py /opt/trinity/hooks/guard002-smoke.py
+# abilityai/trinity-enterprise#1494: build-time smoke for skill and command shell lines.
+COPY ./hooks/skill-shell-smoke.py /opt/trinity/hooks/skill-shell-smoke.py
 COPY ./hooks/guardrails-baseline.json /opt/trinity/guardrails-baseline.json
 # The cgroup orphan sweep runs only where this file exists
 # (agent_server/utils/orphan_sweep.py::is_agent_container), so a test or a
@@ -603,6 +605,19 @@ USER root
 # as the shipped managed file registers it, denies and allows what it should.
 # Runs before /logs is created for the agent user and removes what it writes.
 RUN /usr/local/bin/python3 -I -S /opt/trinity/hooks/guard002-smoke.py
+
+# abilityai/trinity-enterprise#1494: fail the build unless the pinned CLI puts the
+# policy notice in place of every shell line of a skill and a command, under the
+# drop-in, the runtime's `--settings` argv (SKILL_SHELL_OFF_ARGS) and both, and
+# runs every line in a control with neither (so the check can see a line run).
+# Each CLI run is `developer` with no credential and stops at the login check:
+# no model, no network. The control moves the drop-in aside; the step fails
+# unless it is back as shipped, and the stat below checks it again. The script
+# is removed in the same step: a build check that can move the drop-in has no
+# place in a running agent.
+RUN /usr/local/bin/python3 -I -S /opt/trinity/hooks/skill-shell-smoke.py && \
+    rm -f /opt/trinity/hooks/skill-shell-smoke.py && \
+    test "$(stat -c '%U:%G %a' /etc/claude-code/managed-settings.d/55-skill-shell.json)" = "root:root 444"
 
 RUN mkdir -p /workspace /data /logs && \
     chown -R developer:developer /workspace /data /logs && \

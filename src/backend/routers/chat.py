@@ -47,6 +47,7 @@ from services.capacity_manager import (
 from services import dispatch_admission_service
 from services import chat_execution_service
 from services import chat_persistence_service
+from services import connector_service
 from services.chat_signals import (
     ChatAdmissionReplay,
     ChatDispatchError,
@@ -158,16 +159,20 @@ def _raise_circuit_open_503(agent_name: str, execution_id, exc: CircuitOpen) -> 
     )
 
 
-def _raise_if_stored_error(snapshot) -> None:
+def _raise_if_stored_error(snapshot, *, connector: bool = False) -> None:
     """#3993: a replay of a key whose run ended in a terminal error (a turn
     limit, #3988) answers that error again, with its code, and never runs the
-    task a second time."""
+    task a second time. ``connector`` (trinity-enterprise#1681): a connector key
+    is answered the code and one sentence, as on the first answer."""
     stored = chat_execution_service.stored_error(snapshot)
     if stored is None:
         return
+    detail = stored.get("detail")
+    if connector:
+        detail = connector_service.chat_error_detail(detail, stored.get("error_code"))
     raise HTTPException(
         status_code=stored["status_code"],
-        detail=stored.get("detail"),
+        detail=detail,
         headers=chat_execution_service._error_code_headers(
             stored.get("error_code"), {"X-Idempotent-Replay": "true"}),
     )
@@ -226,6 +231,16 @@ async def chat_with_agent(
     x_source_agent = resolve_source_agent(
         current_user, x_source_agent, endpoint=f"/api/agents/{name}/chat"
     )
+    # trinity-enterprise#1681: a connector key sends the message and the wait
+    # the connector tools send, nothing else, and is answered the reply and the
+    # run's identity, nothing else. Refused before any check that reads the
+    # field, any claim, slot or row.
+    connector = connector_service.is_connector_principal(current_user)
+    if connector:
+        refused = connector_service.refused_chat_fields(request)
+        if refused:
+            raise HTTPException(
+                status_code=422, detail=connector_service.refused_fields_detail(refused))
     # ent#1105: a named project_id is checked before admission, any claim,
     # slot or row (422 project_attribution_unavailable when none attributes).
     check_requested_project(request, current_user, name)
@@ -303,10 +318,14 @@ async def chat_with_agent(
                     "execution_id": admission.execution_id,
                 },
             )
-        _raise_if_stored_error(admission.snapshot)
+        _raise_if_stored_error(admission.snapshot, connector=connector)
+        replayed = (admission.snapshot
+                    or {"execution": {"task_execution_id": admission.execution_id}})
+        if connector:
+            replayed = connector_service.chat_answer(
+                name, replayed, run_id=admission.execution_id)
         return JSONResponse(
-            content=admission.snapshot
-            or {"execution": {"task_execution_id": admission.execution_id}},
+            content=replayed,
             headers={"X-Idempotent-Replay": "true"},
         )
     idem = admission.idem
@@ -379,10 +398,17 @@ async def chat_with_agent(
             isolated_session=ctx.isolated_session,
         )
     except ChatDispatchError as e:
-        raise HTTPException(status_code=e.status_code, detail=e.detail, headers=e.headers)
+        detail = e.detail
+        if connector:
+            detail = connector_service.chat_error_detail(
+                detail, (e.headers or {}).get(ERROR_CODE_HEADER))
+        raise HTTPException(status_code=e.status_code, detail=detail, headers=e.headers)
     # ent#1105: a named project that passed the check but was not recorded is
     # answered `project_attribution: "failed"`, never a silent success.
-    return execution_attribution.report(result, execution_attribution.explicit_status())
+    answer = execution_attribution.report(result, execution_attribution.explicit_status())
+    if connector:
+        return connector_service.chat_answer(name, answer, run_id=task_execution_id)
+    return answer
 
 
 def _resolve_deprecated_task_timeout(requested: Optional[int], agent_cap: int) -> tuple:

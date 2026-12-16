@@ -1,6 +1,17 @@
 {
   "test_files": [
     {
+      "file": "unit/test_ent1625_door_match_tier.py",
+      "feature": "abilityai/trinity-enterprise#1625",
+      "added": "2026-12-14",
+      "categories": [
+        "security",
+        "backend",
+        "channels"
+      ],
+      "description": "A verified email on a Telegram or WhatsApp DM, a public link or a keyless MCP connection is rated as the matching account. Drives the real doors: the channel router's _handle_message_inner with the real Slack, Telegram and WhatsApp adapters' identity code, the public verify and chat routes over HTTP (sync and async), and the inline MCP auth chat route; the dispatch records the row from the door's keywords and the real turn_actor rates it by id and from the ledger. Owner and admin rate owner on every door; a shared person rates (share, person, uid); a stranger, a share to an address with no account, an unconfirmed public-link code, an anonymous link, and a group (its unlocking message included) stay visitors; a Slack DM from a confirmed full member stays a visitor for the owner, an admin and a shared person (Slack is not a matching door); a Telegram or WhatsApp chat link matches only while its verified_at is strictly under 30 days old and not before the account's created_at (29 days matched, 31 days, exactly 30 days, missing, unreadable, account created after: visitor, never a refused turn; naive, +00:00 and Z values compared as times; a fresh /login through the real handler renews it), for the owner, an admin and a shared person on each channel, while the public-link and keyless MCP matches carry no such age; a seated person is matched only through register_person_match_provider (strict True, a raise matches nobody); a suspended account is never matched; a failing lookup refuses the turn at each door. The matched row is rated live: share removed, admin demoted, account suspended or deleted mid-turn never become a visitor; the column counts only on door triggers; continuations, child turns, overlap (running_share_people) and the turn-tier answer follow the match. execute_task passes it through and the skill gate freezes and replays it (the row the approved run writes is rated as the account). A matched shared person's child on a sibling agent they cannot open follows the delegation rule; an unreadable account at rating time is a shared person with nobody behind it. A sign-in code redeemed on Telegram or WhatsApp /login or the public-link confirm is charged to the address's web sign-in budget (fakeredis): once spent the right code is refused, from any client IP, and a success clears it. AST scan: only the three doors (plus the pass-through, the replay and the row model) name source_matched_user_id, and no request model accepts it. Both migration tracks (SQLite entry, Alembic 0128)."
+    },
+    {
       "file": "unit/test_ent1383_choose_runtime.py",
       "feature": "abilityai/trinity-enterprise#1383",
       "added": "2026-12-04",
@@ -10764,6 +10775,17 @@
       "description": "trinity-enterprise#1492: Claude Code skill and command shell lines (!`cmd` and ```! blocks, which run while a skill loads with no PreToolUse/PostToolUse hook) are off on every agent. The root-owned 0444 drop-in managed-settings.d/55-skill-shell.json holds exactly {disableSkillShellExecution: true}, installed by a top-level COPY and chmod; no other shipped managed file sets the key; its path is write-denied by the file policy and path_deny; nothing else in docker/, src/ or config/ names the key; both spawn sites (chat AST, headless executed) pass --settings with the same key once, which holds while a server-managed payload makes the CLI skip the managed files (ent#1176); the only `claude --print` spawns are those two; CLI-pin gate naming the offline re-check."
     },
     {
+      "file": "unit/test_ent1494_skill_shell_smoke.py",
+      "feature": "abilityai/trinity-enterprise#1494",
+      "added": "2026-12-14",
+      "categories": [
+        "agent-server",
+        "security",
+        "unit"
+      ],
+      "description": "abilityai/trinity-enterprise#1494: the agent base image build runs hooks/skill-shell-smoke.py, which proves with the pinned CLI, no credential and no network that a skill's and a command's shell lines (inline and fenced, and a first-line shell line with no front matter) are replaced by the policy notice under the drop-in, the runtime's SKILL_SHELL_OFF_ARGS argv tail and both, while a control with neither runs every line. This file executes the smoke's verdict on transcripts in the CLI's layout (one placeholder per line required, so no vacuous pass; a marker or line output fails; not stopping at the login check fails; the control must see every line run), runs each fixture line under bash (its token appears only if it ran), checks the argv tail is imported from the runtime module, and pins the Dockerfile step (COPY, RUN as root after the drop-in, the agent server copy and guard002-smoke, the drop-in's root:root 444 stat after it). The image build is the proof: red with the drop-in emptied, the placeholder text changed or the argv tail emptied."
+    },
+    {
       "file": "unit/test_ent1486_recovered_agent_listed.py",
       "feature": "trinity-enterprise#1486",
       "added": "2026-12-04",
@@ -10922,6 +10944,20 @@
       "description": "abilityai/trinity-enterprise#1436: PublicChat.vue, mounted, with axios stubbed by URL and fetch stubbed for the stream. On an email link the status poll and the stream fetch carry the visitor's session as a URL-encoded session_token query parameter; an open link sends none. A 401 on the poll, or on the stream, mid-turn shows the verify card with the #3406 notice, clears the stored session, stops the poll (no status request is sent without a session) and leaves the sent words out of the input; the same on a link whose policy changed after the page loaded. Any other failed poll is retried and the reply still arrives; a stream refused for another reason leaves the turn on the poll."
     },
     {
+      "file": "unit/test_ent1624_visitor_shell_default.py",
+      "feature": "abilityai/trinity-enterprise#1624",
+      "added": "2026-12-14",
+      "categories": [
+        "backend",
+        "auth",
+        "security",
+        "migrations",
+        "operator-queue",
+        "unit"
+      ],
+      "description": "visitor_shell is off for new agents and a visitor's turn sets up no standing work. register_agent_owner (plain, agent-spawned ephemeral, system) stores {\"visitor_shell\": false}; the turn-tier route answers shell false for a visitor on a new agent; GET /guardrails shows it; a template's run_limits keep it; a PUT of {} or without the key turns it off, null is a 400; a missing value reads off. Real TestClient, real get_current_user, real agent key and execution rows: with the switch ON a visitor turn is refused every census standing-work route (plus the two that name no agent) with detail {code: standing_work_refused}; while a visitor turn runs, a call with no header, `manual` or the owner's running turn gets standing_work_turn_running (the pinned price); an owner turn with nothing restricting running, and a run the owner set up (schedule, reminder, loop, event), still may; a shared person and a switch-off visitor get standing_work_refused; owner-tier routes still follow the switch with their plain-string refusal; GET, disable and cancel stay open. A known limit, pinned: with the switch on, a run a visitor turn starts on its own agent with the agent key (through /task's own derivation and row creation) is rated as the owner's; it is refused standing_work_turn_running while the visitor turn runs and creates a schedule (201) once that turn has ended. Migration: a 14-shape row table through the real SQLite runner (every other migration recorded) and the Alembic revision 0129 (chained after 0128_execution_source_matched_user) on SQLite (and on PostgreSQL stamped at 0127 and upgraded through both when TEST_POSTGRES_URL is set) writes true only where the old rule read on by absence, records the live non-ephemeral agents that are on, is idempotent and never refills a drained record; a fresh install records nobody; a value nested too deep to parse (RecursionError) is left alone by both runners, reads off, and the other rows still migrate; a Hypothesis property over stored values shows new(migrated) == old(original) through the real reader. Alert: file_pending files one owner-only, reserved visitor_shell_default_changed row per recorded agent still on, drains the record, files nothing more on a second boot or with four concurrent workers, never refiles after a person's ending or the retention prune, skips an agent switched off, deleted or renamed before boot, keeps a failed filing for the next boot; two workers finishing in either order (the early one run between the late one's filing and its shrink) never put back a name the other drained or lose one neither filed; owner and admin see it, a shared person and the agent's own key do not; main's maintenance phase calls it. With a door that matched an account (abilityai/trinity-enterprise#1625): a matched owner turn on each of the four matching doors (Telegram, WhatsApp, public link, keyless MCP; a Slack sender is always a visitor) has the shell and creates a schedule (201) with the switch off; a matched shared person's turn has no shell and gets standing_work_refused with the switch on or off; an unmatched visitor with the switch on has the shell and gets standing_work_refused; while a matched shared person's turn runs, the owner's turn gets standing_work_turn_running and the owner-tier running-turn refusal. With a person seated on the agent (trinity-enterprise#1318, a seat-reach provider registered): with primary_reach on their turn is owner tier, kind seat, with the shell, and is still refused standing work (standing_work_refused) and the owner-tier routes; with it off they are a shared person (reason seat_reach_off) and refused the same; a guardrails save of only primary_reach turns visitor_shell off, a save of only visitor_shell keeps primary_reach; the migration keeps a stored primary_reach on both runners."
+    },
+    {
       "file": "unit/test_4980_room_wake_cap.py",
       "feature": "#4980",
       "added": "2026-12-14",
@@ -11011,6 +11047,17 @@
         "unit"
       ],
       "description": "abilityai/trinity-enterprise#1412: the real TrinityClient over a stubbed fetch. chat() with recovery claim ends its wait with ChatWaitEnded on its own abort and on the backend's 504 and makes no operator execution lookup; the keyless chat sends the idempotency key in the body, ends its wait the same way, turns a 409 with a run id into a receipt and a 409 without one into a call-again message; the two receipt reads are bounded and answer undefined on any failure; the two result reads map a result, a coded 404 (run_not_found), a plain-string 404 or 403 (no result read served) and a skill-gate answer."
+    },
+    {
+      "file": "unit/test_ent1684_isolated_python.py",
+      "feature": "abilityai/trinity-enterprise#1684",
+      "added": "2026-12-15",
+      "categories": [
+        "backend",
+        "security",
+        "unit"
+      ],
+      "description": "abilityai/trinity-enterprise#1684: the Python the backend starts in an agent's container imports nothing from the folder it starts in. Each probe (compatibility report, MCP key check, credential requirements, skills, the git settings check) is driven through its own entry point with only the container exec replaced: the command the code built runs in a real interpreter and answers the same with and without modules named like standard ones in that folder. A scan of the backend fails for a new start without -I and names the place; the start script's own -m call runs from /app."
     },
     {
       "file": "unit/test_ent1637_command_allow_list.py",

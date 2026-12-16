@@ -83,9 +83,13 @@
           />
           <p :class="HELP_CLASS">
             On: conversations from channels and public links can use the shell, and a Gemini or
-            Codex agent answers them. The shell reaches everything the agent can, so turn this
-            off if those visitors should not. Off: they get answers without running commands.
-            People you share the agent with never run commands{{ seatsAvailable ? ', except people seated on it (below)' : '' }}. Applies to the next message.
+            Codex agent answers them. The shell reaches everything the agent can, so leave this
+            off unless you trust those visitors with the agent. Off (the default for new
+            agents): they get answers without running commands. A visitor's conversation cannot
+            set up schedules, loops, reminders, events or event subscriptions, but with the shell
+            a visitor can leave work behind that sets them up after the conversation ends. People
+            you share the agent with never run commands{{ seatsAvailable ? ', except people seated on it (below)' : '' }}.
+            Applies to the next message.
           </p>
         </div>
 
@@ -162,8 +166,9 @@ const otherKeys = ref({})
 // What is stored now, so the visitor toggle saves exactly that plus its own key
 // and never an unsaved edit in the fields above.
 const stored = ref({})
-// ent#926: absent means on (the default keeps channel agents working).
-const visitorShell = ref(true)
+// ent#926: off unless stored true (abilityai/trinity-enterprise#1624: new agents start off,
+// and the backend reads a missing value as off too).
+const visitorShell = ref(false)
 const savingVisitor = ref(false)
 // trinity-enterprise#1318: people are seated on agents by an optional module.
 // Absent means on; the stored key is `primary_reach`.
@@ -204,7 +209,7 @@ async function load() {
     delete copy.primary_reach
     otherKeys.value = rest
     stored.value = copy
-    visitorShell.value = g.visitor_shell !== false
+    visitorShell.value = g.visitor_shell === true
     seatReach.value = g.primary_reach !== false
   } catch (err) {
     console.error('Failed to load guardrails:', err)

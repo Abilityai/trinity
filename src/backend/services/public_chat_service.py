@@ -32,6 +32,7 @@ from database import PublicChatResponse
 from database import SessionIdentifierInUseError
 from services.docker_service import get_agent_container
 from services import memory_service
+from services import turn_tier_service
 from services.platform_prompt_service import (
     build_public_channel_caller_prompt,
     format_user_memory_block,
@@ -175,6 +176,7 @@ async def _execute_public_chat_background(
     images: list = None,
     request_text: str = None,
     user_message_id: str = None,
+    source_matched_user_id: Optional[int] = None,
 ):
     """
     Background task for async public chat execution.
@@ -206,6 +208,9 @@ async def _execute_public_chat_background(
                     agent_name, memory_system_prompt
                 ),
                 images=images or [],
+                # abilityai/trinity-enterprise#1625: the row already carries it; passed so
+                # a request the skill gate holds replays as the same account.
+                source_matched_user_id=source_matched_user_id,
             )
         except SkillGateError as e:
             # trinity-enterprise#751: nothing ran — tell the visitor in the thread.
@@ -258,6 +263,7 @@ async def run_public_chat(link: dict, chat_request, client_ip: str):
     session_identifier = None
     identifier_type = None
     verified_email = None
+    source_matched_user_id = None
 
     agent_name = link["agent_name"]
     require_email = agent_requires_email(agent_name)
@@ -297,6 +303,19 @@ async def run_public_chat(link: dict, chat_request, client_ip: str):
             raise PublicChatError(
                 status_code=403,
                 detail="Your access request is pending approval. You'll be notified once the agent owner responds."
+            )
+
+        # abilityai/trinity-enterprise#1625: the session's address was proven by a code
+        # sent to it, so the turn is rated as the account it matches (owner,
+        # admin, shared, or seated). Decided after the gate; a lookup that
+        # fails refuses the turn rather than guessing either way.
+        try:
+            source_matched_user_id = turn_tier_service.door_match(db, agent_name, verified_email)
+        except Exception:
+            logger.exception("[abilityai/trinity-enterprise#1625] account match failed for agent=%s", agent_name)
+            raise PublicChatError(
+                status_code=503,
+                detail="Agent is not available. Please try again later."
             )
     else:
         # Anonymous: continue the session the caller names, or start one under
@@ -450,6 +469,7 @@ async def run_public_chat(link: dict, chat_request, client_ip: str):
             triggered_by="public",
             fields=TaskExecutionFields(
                 source_user_email=source_email,
+                source_matched_user_id=source_matched_user_id,
             ),
         )
         execution_id = execution.id if execution else None
@@ -468,6 +488,7 @@ async def run_public_chat(link: dict, chat_request, client_ip: str):
             images=_pub_image_data,
             request_text=chat_request.message,
             user_message_id=getattr(user_row, "id", None),
+            source_matched_user_id=source_matched_user_id,
         ))
 
         return {
@@ -499,6 +520,7 @@ async def run_public_chat(link: dict, chat_request, client_ip: str):
                 agent_name, memory_system_prompt
             ),
             images=_pub_image_data,
+            source_matched_user_id=source_matched_user_id,
         )
     except SkillGateError as e:
         # trinity-enterprise#751: nothing ran. The visitor gets the notice as
