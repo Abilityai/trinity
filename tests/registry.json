@@ -10764,6 +10764,17 @@
       "description": "trinity-enterprise#1492: Claude Code skill and command shell lines (!`cmd` and ```! blocks, which run while a skill loads with no PreToolUse/PostToolUse hook) are off on every agent. The root-owned 0444 drop-in managed-settings.d/55-skill-shell.json holds exactly {disableSkillShellExecution: true}, installed by a top-level COPY and chmod; no other shipped managed file sets the key; its path is write-denied by the file policy and path_deny; nothing else in docker/, src/ or config/ names the key; both spawn sites (chat AST, headless executed) pass --settings with the same key once, which holds while a server-managed payload makes the CLI skip the managed files (ent#1176); the only `claude --print` spawns are those two; CLI-pin gate naming the offline re-check."
     },
     {
+      "file": "unit/test_ent1494_skill_shell_smoke.py",
+      "feature": "abilityai/trinity-enterprise#1494",
+      "added": "2026-12-14",
+      "categories": [
+        "agent-server",
+        "security",
+        "unit"
+      ],
+      "description": "abilityai/trinity-enterprise#1494: the agent base image build runs hooks/skill-shell-smoke.py, which proves with the pinned CLI, no credential and no network that a skill's and a command's shell lines (inline and fenced, and a first-line shell line with no front matter) are replaced by the policy notice under the drop-in, the runtime's SKILL_SHELL_OFF_ARGS argv tail and both, while a control with neither runs every line. This file executes the smoke's verdict on transcripts in the CLI's layout (one placeholder per line required, so no vacuous pass; a marker or line output fails; not stopping at the login check fails; the control must see every line run), runs each fixture line under bash (its token appears only if it ran), checks the argv tail is imported from the runtime module, and pins the Dockerfile step (COPY, RUN as root after the drop-in, the agent server copy and guard002-smoke, the drop-in's root:root 444 stat after it). The image build is the proof: red with the drop-in emptied, the placeholder text changed or the argv tail emptied."
+    },
+    {
       "file": "unit/test_ent1486_recovered_agent_listed.py",
       "feature": "trinity-enterprise#1486",
       "added": "2026-12-04",
