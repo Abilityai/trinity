@@ -49,6 +49,7 @@
     - *`get_result(run_id, agent?)`* is the fourth connector tool, visible exactly where the other three are. It proxies a result read that an edition may serve; where none is served it answers `result_read_unavailable`. The tool passes a served answer through, answers `run_not_found` for the read's coded 404 and for a malformed id (without a backend call), keeps a skill-gate answer's name, and forgets the call's retry key once the read says the run has ended.
     - *Operator note.* The receipt arrives after the playbook-list read, the `MCP_CHAT_TIMEOUT_MS` wait and at most `MCP_RECOVERY_TIMEOUT_MS` (5 s). A client whose own tool-call window is shorter than that sum gives up before the receipt; raising `MCP_CHAT_TIMEOUT_MS` makes it worse, not better.
     - *Fence.* The connector key's route allowlist is exactly four pairs: `POST /{agent}/chat`, `GET /{agent}/connector/playbooks`, `GET /{agent}/connector/receipt`, `GET /{agent}/connector/result`.
+  - **What a connector key sends and is answered on the chat route (trinity-enterprise#1681).** On `POST /{agent}/chat` a connector key sends `message` and `caller_wait_ms` (the wait the connector tools send with every call); any other request field is refused with 422 `connector_field_not_allowed`, before any claim or row. It is answered the reply and the run's identity: `run_id`, `agent`, `status`, `response`, `started_at`, `completed_at`, `message` (`models.ConnectorChatAnswer`), on a fresh answer and on a replay. A run still going answers `status: queued_timeout` with the run id; a failed turn answers its code and one fixed sentence. Request and answer are allow-lists over named fields: a field either gains later is refused, or left out, until it is named. `run_playbook` and `ask` hand the client the same fields (`connectorAnswer`). Every other principal sends and receives what it did.
   - UI: `ConnectorChannelPanel.vue` + `ExposedToolsPanel.vue` in **Settings › Channels**, shown to all agent owners (un-gated).
 - **Schema**: `enterprise_connectors` (name kept for zero-migration adoption of existing enterprise installs) — dual-track (SQLite `db/migrations.py:enterprise_connectors_table` + Alembic `0015_enterprise_connectors`).
 - **Part B (email-auth onboarding)**: see §7.6 — inline `request_login`/`verify_login` so an external user on the agent's sharing allow-list connects with just their email (no pre-minted key).
@@ -136,6 +137,15 @@ let `Mcp-Session-Id` alone stand in for a key that was never presented.
   holder can assert any verified email over the internal surface. It grants no privilege
   beyond internal-secret compromise (already backend god-mode over `/api/internal/*`), but
   the value now deserves its own rotation lifecycle rather than `SECRET_KEY`'s. (CSO N1.)
+- **A keyless caller's turn is rated as their account (abilityai/trinity-enterprise#1625):** the chat
+  route records the verified address's account on the turn (`source_matched_user_id`), so
+  the agent's owner or an admin gets the full owner tier and a shared person is a shared
+  person: no shell, refused on Gemini/Codex/OpenCode agents, no standing work. Before, every
+  keyless turn was a visitor and held the shell while the agent's visitor switch was on.
+  Every keyless caller has an account (sign-in creates one) and the per-call gate requires
+  access, so every keyless caller is matched: script-running playbooks that relied on the
+  visitor shell stop working for shared callers. The match adds nothing for a holder of the
+  internal secret, who could already set any trigger. OAuth sign-in is not part of this.
 - With it on, a request carrying **no** `Authorization` header yields a truthy
   **anonymous sentinel** auth context (`scope: "anonymous"`), not `undefined`. A request
   carrying an **invalid** key still throws — a wrong credential is an error, an absent one

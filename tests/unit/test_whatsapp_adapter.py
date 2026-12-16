@@ -967,7 +967,8 @@ class TestLogoutWhoami:
         from adapters.whatsapp_adapter import WhatsAppAdapter
         with patch("adapters.whatsapp_adapter.db") as mock_db:
             mock_db.get_whatsapp_binding.return_value = {"id": 1, "agent_name": "my-agent"}
-            mock_db.get_whatsapp_verified_email.return_value = "user@example.com"
+            mock_db.get_whatsapp_verified_link.return_value = {
+                "verified_email": "user@example.com", "verified_at": "2026-12-01T00:00:00.000000Z"}
             reply = _run(WhatsAppAdapter().handle_command(_msg_with_text("/whoami")))
         assert "user@example.com" in reply
         assert "verified" in reply.lower()
@@ -977,7 +978,7 @@ class TestLogoutWhoami:
         from adapters.whatsapp_adapter import WhatsAppAdapter
         with patch("adapters.whatsapp_adapter.db") as mock_db:
             mock_db.get_whatsapp_binding.return_value = {"id": 1, "agent_name": "my-agent"}
-            mock_db.get_whatsapp_verified_email.return_value = None
+            mock_db.get_whatsapp_verified_link.return_value = None
             reply = _run(WhatsAppAdapter().handle_command(_msg_with_text("/whoami")))
         assert "not verified" in reply
         assert "/login" in reply

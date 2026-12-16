@@ -32,6 +32,8 @@ If your admin has enabled inline authentication, you can connect with **no API k
 
 You can then use the exposed skills of every agent shared with that email. This mirrors the `/login` flow that Telegram and WhatsApp already use.
 
+Your conversations through a keyless connection are treated as your account's: if you own the agent or are an admin, the agent works for you as it does in your own chats; if the agent is shared with you, you are a shared person — the agent runs no commands for you, sets up no schedules or reminders, and a Gemini, Codex or OpenCode agent refuses your message. (Before, every keyless caller was a visitor, and shared callers could have playbooks run commands while the agent's visitor switch was on.) Signing in with OAuth is not available yet.
+
 Two things to know: the login binds a **session**, not a key — nothing is written to disk and you are never handed a `trinity_mcp_*` token. And MCP sessions are per-connection, so restarting your client means logging in again.
 
 Inline authentication is **off by default** (`MCP_INLINE_AUTH_ENABLED`). Operators enabling it should set `INTERNAL_API_SECRET` explicitly rather than relying on its fallback.
@@ -207,7 +209,7 @@ When the caller is an agent serving a Slack, Telegram or Workspace conversation,
 
 `requested` means a report was attached, not a guarantee that a note lands — a conversation can refuse such notes. See [Agent Network](../collaboration/agent-network.md) for the delegation pattern.
 
-**Connector tools.** `run_playbook` and `ask` return a receipt with a `run_id` when a run outlasts the call, and `get_result(run_id)` reads the result where the instance serves that read. Calling the same tool again with the same arguments never starts a second run while the first is open: it returns the same receipt while the run is going, and that run's answer once it has finished. Both are marked `idempotent_replay: true`.
+**Connector tools.** `run_playbook` and `ask` answer the agent's reply with the run's identity: `run_id`, `agent`, `status`, `response`, `started_at`, `completed_at`, `message`. These are the fields `get_result` answers. They return a receipt with a `run_id` when a run outlasts the call, and `get_result(run_id)` reads the result where the instance serves that read. Calling the same tool again with the same arguments never starts a second run while the first is open: it returns the same receipt while the run is going, and that run's answer once it has finished. Both are marked `idempotent_replay: true`.
 
 A run stays open this way for up to 24 hours after its receipt, until you read its result to the end or are handed its answer. So a playbook you call every day with identical arguments can be answered with yesterday's run if yesterday's receipt was never followed up. To run it again, do one of these:
 
