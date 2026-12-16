@@ -300,24 +300,28 @@ async def run_paid_turn(
         # `redrive_key` guards the re-drive on the trigger key: each replay
         # re-verifies and gets a fresh agent_request_id, so without it two
         # concurrent replays of this turn would both settle a v2 token.
-        # Shielded like the first settle (C1): a payer who hangs up mid-settle
-        # must not abort it, or the guard would release the claim while the
-        # request lands and the next retry would settle a v2 token again.
-        resettle = await asyncio.shield(asyncio.ensure_future(payment_service.settle_payment_once(
-            config=config,
-            nvm_api_key=nvm_api_key,
-            nvm_environment=config.nvm_environment,
-            access_token=access_token,
-            agent_request_id=verify_result.agent_request_id,
-            execution_id=snapshot.get("execution_id"),
-            base_url=base_url,
-            endpoint=endpoint,
-            redrive_key=key,
-        )))
-        if resettle.success:
-            return PaidTurnOutcome(
-                kind=SETTLED,
-                payload=finalize_settled(
+        #
+        # Detached, strongly held and shielded like the first settle (C1): a
+        # payer who hangs up mid-re-drive must not abort the settle (the guard
+        # would release the claim while the request lands, and the next retry
+        # would settle a v2 token again) nor its bookkeeping (the payment-log
+        # row and the snapshot would stay missing until they retry). The DB
+        # writes go off the event loop (#4674).
+        async def _redrive_and_record():
+            resettle = await payment_service.settle_payment_once(
+                config=config,
+                nvm_api_key=nvm_api_key,
+                nvm_environment=config.nvm_environment,
+                access_token=access_token,
+                agent_request_id=verify_result.agent_request_id,
+                execution_id=snapshot.get("execution_id"),
+                base_url=base_url,
+                endpoint=endpoint,
+                redrive_key=key,
+            )
+            if resettle.success:
+                return resettle, await asyncio.to_thread(
+                    finalize_settled,
                     agent_name=agent_name,
                     config=config,
                     response=snapshot.get("response"),
@@ -327,24 +331,24 @@ async def run_paid_turn(
                     idem_decision=decision,
                     idem=idem,
                     db=db,
-                ),
-                verify=verify_result,
-                settle=resettle,
-                execution_id=snapshot.get("execution_id"),
-                replayed=True,
+                )
+            # Still unsettled — record what this attempt left behind, so a
+            # retry after an `unknown` (or a v3 refusal) stops re-driving.
+            return resettle, await asyncio.to_thread(
+                _record_redrive_outcome,
+                snapshot=snapshot, resettle=resettle, access_token=access_token,
+                agent_name=agent_name, config=config, verify_result=verify_result,
+                scope=scope, key=key, idem=idem, db=db,
             )
-        # Still unsettled — record what this attempt left behind, so a retry
-        # after an `unknown` (or a v3 refusal) stops re-driving.
-        # Off the event loop: it writes the payment log and the claim (#4674).
-        snapshot = await asyncio.to_thread(
-            _record_redrive_outcome,
-            snapshot=snapshot, resettle=resettle, access_token=access_token,
-            agent_name=agent_name, config=config, verify_result=verify_result,
-            scope=scope, key=key, idem=idem, db=db,
-        )
+
+        redrive_task = asyncio.ensure_future(_redrive_and_record())
+        _PENDING_SETTLES.add(redrive_task)
+        redrive_task.add_done_callback(_PENDING_SETTLES.discard)
+        # Re-raise a cancellation ONLY; the detached task owns the bookkeeping.
+        resettle, payload = await asyncio.shield(redrive_task)
         return PaidTurnOutcome(
-            kind=REPLAY_UNSETTLED,
-            payload=snapshot,
+            kind=SETTLED if resettle.success else REPLAY_UNSETTLED,
+            payload=payload,
             verify=verify_result,
             settle=resettle,
             execution_id=snapshot.get("execution_id"),

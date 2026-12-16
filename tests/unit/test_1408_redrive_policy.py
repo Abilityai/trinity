@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import anyio
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src" / "backend"))
@@ -246,3 +247,70 @@ class TestRedriveSurvivesCancel:
         release.set()
         await asyncio.wait_for(finished.wait(), 1)
         assert len(pay.settle_calls) == 1
+
+    @staticmethod
+    def _slow(settle):
+        """A re-drive settle that blocks until released."""
+        started, release = asyncio.Event(), asyncio.Event()
+
+        class _Slow(FakePayment):
+            async def settle_payment_once(self, **kwargs):
+                self.settle_calls.append(kwargs)
+                started.set()
+                await release.wait()
+                return settle
+
+        return _Slow(None), started, release
+
+    @staticmethod
+    def _turn(pay, idem, db):
+        async def _execute():
+            raise AssertionError("a replay never re-executes")
+
+        return pts.run_paid_turn(
+            agent_name="agent-a", config=_config(), nvm_api_key="k", access_token=_token(),
+            idem_scope="paid:agent-a", idem_key="trigger-key", execute=_execute,
+            payment_service=pay, idem=idem, db=db,
+        )
+
+    @staticmethod
+    async def _until(predicate, timeout=2.0):
+        deadline = asyncio.get_running_loop().time() + timeout
+        while not predicate():
+            if asyncio.get_running_loop().time() > deadline:
+                return
+            await asyncio.sleep(0.01)
+
+    async def test_a_cancelled_retry_still_records_the_redrive_settle(self):
+        """Hang-up mid-redrive: the settle row and the settled snapshot are still
+        written, by the detached task, without waiting for another retry."""
+        pay, started, release = self._slow(_SETTLED)
+        idem, db = FakeIdem(_replay(so.NOT_CHARGED)), FakeDb()
+
+        turn = asyncio.ensure_future(self._turn(pay, idem, db))
+        await started.wait()
+        turn.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await turn
+        release.set()
+
+        await self._until(lambda: "settle" in db.actions() and idem.upgrades)
+        assert db.actions().count("settle") == 1
+        assert idem.upgrades[-1][2]["payment"]["settled"] is True
+
+    async def test_cancel_scope_mid_redrive_still_records_an_unknown(self):
+        """Starlette cancels a SCOPE (level-triggered), not the task: the
+        `settle_unknown` row and the stop-re-driving snapshot must still land."""
+        pay, started, release = self._slow(_UNKNOWN)
+        idem, db = FakeIdem(_replay(so.NOT_CHARGED)), FakeDb()
+
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(lambda: self._turn(pay, idem, db))
+            await asyncio.wait_for(started.wait(), 2)
+            tg.cancel_scope.cancel()
+            release.set()
+
+        await self._until(lambda: "settle_unknown" in db.actions() and idem.upgrades)
+        assert db.actions().count("settle_unknown") == 1
+        assert idem.upgrades[-1][2]["payment"]["settle_outcome"] == so.UNKNOWN
+        assert idem.upgrades[-1][2]["payment"]["settle_retry_needed"] is False
