@@ -180,7 +180,7 @@ describe('a schedule that does not run because its creator lost access', () => {
 
   it('a refusal that beats the list to it says why, not "already running"', async () => {
     lists = [[schedule('a', { runs_as: 'owner', runs_as_reason: null, created_by: null, can_take_over: false })]]
-    const message = 'Not run: the person who created this schedule no longer has access to this agent. The agent\'s owner can take it over or delete it.'
+    const message = 'Not run: the person who created this schedule no longer has access to this agent. The agent\'s owner or an admin can take it over or delete it.'
     axios.post.mockImplementationOnce(async () => {
       const err = new Error('409')
       err.response = { status: 409, data: { detail: { code: 'schedule_creator_lost_access', message } } }

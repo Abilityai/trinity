@@ -44,12 +44,16 @@ from db.engine import get_engine  # noqa: E402
 from db.tables import users  # noqa: E402
 from db.write_params import ExecutionSource, TaskExecutionFields  # noqa: E402
 from models import InternalTaskExecutionRequest, TaskExecutionStatus  # noqa: E402
-from services import schedule_stop_notice, schedule_tier_alerts  # noqa: E402
+from services import schedule_stop_notice  # noqa: E402
 from services import turn_tier_service as tts  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
 KIND = "schedule_runs_restricted"
+# The refusal a run of such a schedule gets, word for word: the same remedy as
+# the schedule's own reason ("The agent's owner or an admin can take it over").
+REFUSAL = ("Not run: the person who created this schedule no longer has access to this "
+           "agent. The agent's owner or an admin can take it over or delete it.")
 HEADER = "X-Trinity-Execution-Id"
 
 SEATED_REASON = ("Its runs have the access of the person who created it, through their seat on "
@@ -373,6 +377,7 @@ def test_a_schedule_whose_creator_lost_access_does_not_run(client, world, monkey
         dispatch(world, eid, monkeypatch, trigger)
     assert exc.value.status_code == 422
     assert exc.value.detail["error"] == "schedule_creator_lost_access"
+    assert exc.value.detail["message"] == REFUSAL
     assert world.started == []                                     # no turn started
     run = db.get_execution(eid)
     assert run.status == TaskExecutionStatus.FAILED
@@ -426,7 +431,7 @@ def test_run_now_is_refused_up_front_when_the_creator_lost_access(client, world,
     resp = call(client, world, "owner", "POST", f"/{sid}/trigger")
     assert resp.status_code == 409, resp.text
     assert resp.json()["detail"] == {"code": "schedule_creator_lost_access",
-                                     "message": schedule_tier_alerts.LOST_ACCESS_MESSAGE}
+                                     "message": REFUSAL}
     assert db.get_schedule_executions(sid) == []
 
 

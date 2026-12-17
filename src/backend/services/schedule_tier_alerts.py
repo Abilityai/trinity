@@ -162,7 +162,7 @@ _NOT_RUN_REMEDY = ("To run them again with the owner's access, the agent's owner
                    "Or delete them.")
 LOST_ACCESS_ERROR = "schedule_creator_lost_access"
 LOST_ACCESS_MESSAGE = ("Not run: the person who created this schedule no longer has access to this "
-                       "agent. The agent's owner can take it over or delete it.")
+                       "agent. The agent's owner or an admin can take it over or delete it.")
 _SEAT_REACH_OFF_TEXT = ("Seat reach is off on this agent, so {creator}'s schedules run with a shared "
                         "person's access: no shell commands and no tools the owner added.")
 
