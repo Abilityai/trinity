@@ -38,6 +38,7 @@ from dependencies import (
     agent_may_reach,
     agent_principal_name,
     capability_fence,
+    is_fleet_admin,
     is_person_principal,
     person_or_capability_admits,
     require_person,
@@ -361,7 +362,7 @@ async def _record_change(action: str, *, agent_name: str, schedule_id: str,
         mcp_scope=getattr(current_user, "mcp_scope", None),
         target_type="agent",
         target_id=agent_name,
-        endpoint=request.url.path,
+        endpoint=request.scope["path"],   # the routed path, never the Host-rebuilt URL (#3102)
         request_id=getattr(request.state, "request_id", None),
         details=details,
     )
@@ -372,7 +373,7 @@ async def _record_change(action: str, *, agent_name: str, schedule_id: str,
             schedule_name=schedule_name, creator_id=creator, action=action,
             actor_is_person=_is_person(current_user),
             actor_username=getattr(current_user, "username", None),
-            actor_role=getattr(current_user, "role", None))
+            actor_is_admin=is_fleet_admin(current_user))
 
 
 def _schedule_response(schedule, agent_name: str, current_user: User,
@@ -844,12 +845,11 @@ async def update_schedule(
         raise _edit_refused(view, name, schedule)
 
     if switch_to is not None:
-        is_admin = getattr(current_user, "role", None) == "admin"
         outcome = await asyncio.to_thread(
             db.switch_schedule, schedule_id, bool(switch_to),
             actor_id=_actor_person_id(current_user),
             # #4281: the creator's switch lands only while they are the creator.
-            creator_pin=None if is_admin else current_user.id)
+            creator_pin=None if is_fleet_admin(current_user) else current_user.id)
         if outcome["outcome"] == "gone":
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Schedule not found")
         if outcome["outcome"] == "refused":

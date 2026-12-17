@@ -62,14 +62,16 @@ _TEXT = {
 
 
 def actor_words(db, agent_name: str, *, is_person: bool, username: Optional[str],
-                role: Optional[str]) -> str:
-    """Who acted, by role. An admin who owns the agent is its owner."""
+                is_admin: bool) -> str:
+    """Who acted, by role. An admin who owns the agent is its owner. `is_admin`
+    is `dependencies.is_fleet_admin`, never a role compare: an agent key
+    carries its owner's role (trinity-enterprise#872)."""
     if not is_person:
         return AGENT
     owner = db.get_agent_owner(agent_name)
     if owner and username and owner.get("owner_username") == username:
         return OWNER
-    if role == "admin":
+    if is_admin:
         return ADMIN
     return OWNER
 
@@ -85,7 +87,7 @@ def _address(db, creator_id: int) -> Optional[str]:
 
 def _notify(*, agent_name: str, schedule_id: str, schedule_name: Optional[str], creator_id: int,
             action: str, actor_is_person: bool, actor_username: Optional[str],
-            actor_role: Optional[str]) -> Optional[Tuple[str, str, str]]:
+            actor_is_admin: bool) -> Optional[Tuple[str, str, str]]:
     """Synchronous (db, limiter): the notification, then the mail to send as
     (address, subject, body), or None when no mail goes."""
     from database import db
@@ -102,7 +104,7 @@ def _notify(*, agent_name: str, schedule_id: str, schedule_name: Optional[str], 
         return None
     text = _TEXT[action]
     actor = actor_words(db, agent_name, is_person=actor_is_person, username=actor_username,
-                        role=actor_role)
+                        is_admin=actor_is_admin)
     name = bounded_label(schedule_name, NAME_MAX) or schedule_id
     try:
         db.create_notification(agent_name, NotificationCreate(
@@ -124,7 +126,7 @@ def _notify(*, agent_name: str, schedule_id: str, schedule_name: Optional[str], 
 
 async def tell_creator(*, agent_name: str, schedule_id: str, schedule_name: Optional[str],
                        creator_id: int, action: str, actor_is_person: bool,
-                       actor_username: Optional[str], actor_role: Optional[str]) -> None:
+                       actor_username: Optional[str], actor_is_admin: bool) -> None:
     """Tell the creator that `action` happened to their schedule. Never raises."""
     from services.email_service import email_service
 
@@ -132,7 +134,7 @@ async def tell_creator(*, agent_name: str, schedule_id: str, schedule_name: Opti
         mail = await asyncio.to_thread(
             _notify, agent_name=agent_name, schedule_id=schedule_id, schedule_name=schedule_name,
             creator_id=creator_id, action=action, actor_is_person=actor_is_person,
-            actor_username=actor_username, actor_role=actor_role)
+            actor_username=actor_username, actor_is_admin=actor_is_admin)
     except Exception:  # noqa: BLE001
         logger.warning("[ent#1627] schedule %s %s: creator not told", schedule_id, action,
                        exc_info=True)
