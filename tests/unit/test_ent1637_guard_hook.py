@@ -412,12 +412,21 @@ def _older_list(w, entries):
     ("node_modules/.bin/tsx", "node_modules/.bin/tsx tools/app.ts q"),
     ("/usr/bin/Rscript", "/usr/bin/Rscript tools/app.R q"),
     ("/usr/bin/java", "/usr/bin/java tools/App.java q"),
+    ("node_modules/.bin/vite-node", "node_modules/.bin/vite-node tools/app.ts q"),
     ("/usr/local/bin/deno", "deno tools/app.ts q"),                 # the bare name
 ])
 def test_the_guard_runs_none_of_the_programs_that_read_their_settings_first(world, monkeypatch, capsys,
                                                                             program, line):
     rev = _older_list(world, [{"program": program, "script": "tools/app.ts", "options": []}, PLAIN])
     code, said, _ = bash(world, monkeypatch, capsys, line, rev=rev)
+    assert code == 2 and "allowed_command" not in [e for e, _ in world.events]
+    assert "The owner allows these commands in every turn: `resources/search/run.sh`." in said
+
+
+@pytest.mark.parametrize("script", ["node_modules/.bin/tsx", "node_modules/tsx/dist/cli.mjs"])
+def test_the_guard_runs_none_of_them_as_the_script_node_runs(world, monkeypatch, capsys, script):
+    rev = _older_list(world, [{"program": "/usr/local/bin/node", "script": script, "options": []}, PLAIN])
+    code, said, _ = bash(world, monkeypatch, capsys, f"/usr/local/bin/node {script} tools/app.ts", rev=rev)
     assert code == 2 and "allowed_command" not in [e for e, _ in world.events]
     assert "The owner allows these commands in every turn: `resources/search/run.sh`." in said
 

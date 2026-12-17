@@ -139,6 +139,8 @@ def test_the_problem_says_which_entry():
     ("bunx", "launcher"), ("deno", "config_first"), ("deno2", "config_first"), ("bun1.1", "config_first"),
     ("tsx", "config_first"), ("ts-node10", "config_first"), ("ts-node-esm", "config_first"),
     ("R", "config_first"), ("Rscript4.4", "config_first"), ("java", "config_first"), ("java17", "config_first"),
+    ("vite-node", "config_first"), ("jiti", "config_first"), ("esno", "config_first"),
+    ("pnpx", "launcher"), ("corepack", "launcher"),
     ("search.sh", None), ("jq", None), ("search", None),
 ])
 def test_known_shells_interpreters_and_launchers_are_told_apart(name, kind):
@@ -421,6 +423,56 @@ def test_a_list_written_before_the_refusal_runs_none_of_them(tmp_path, home):
     held = acl.load(str(path), home)
     assert held["entries"] == [PLAIN] and held["skipped"] == len(old)
     assert not check("/usr/local/bin/deno tools/app.ts q", home, entries=held["entries"]).allowed
+
+
+@pytest.mark.parametrize("entry, code, name", [
+    # TypeScript runners and package runners besides the first four (review of #1683)
+    ({"program": "node_modules/.bin/vite-node", "script": "tools/app.ts"}, "allowed_command_config_first", "vite-node"),
+    ({"program": "node_modules/.bin/jiti", "script": "tools/app.ts"}, "allowed_command_config_first", "jiti"),
+    ({"program": "/usr/local/bin/esno", "script": "tools/app.ts"}, "allowed_command_config_first", "esno"),
+    ({"program": "/usr/local/bin/pnpx"}, "allowed_command_launcher", "pnpx"),
+    ({"program": "/usr/local/bin/corepack"}, "allowed_command_launcher", "corepack"),
+    # Node starting one of them: the script is judged as the program is
+    ({"program": "/usr/local/bin/node", "script": "node_modules/.bin/tsx"}, "allowed_command_config_first", "tsx"),
+    ({"program": "/usr/local/bin/node", "script": "node_modules/tsx/dist/cli.mjs"}, "allowed_command_config_first", "tsx"),
+    ({"program": "/usr/local/bin/node", "script": "tools/node_modules/ts-node/dist/bin.js"},
+     "allowed_command_config_first", "ts-node"),
+    ({"program": "/usr/local/bin/node", "script": "node_modules/a/node_modules/vite-node/vite-node.mjs"},
+     "allowed_command_config_first", "vite-node"),
+    ({"program": "/usr/local/bin/node", "script": "node_modules/npm/bin/npm-cli.js"}, "allowed_command_launcher", "npm"),
+    ({"program": "/usr/local/bin/node", "script": "node_modules/corepack/dist/corepack.js"},
+     "allowed_command_launcher", "corepack"),
+    # ... and so is a program that is one of their own files
+    ({"program": "node_modules/tsx/dist/cli.mjs"}, "allowed_command_config_first", "tsx"),
+])
+def test_a_runner_is_refused_as_the_program_or_as_the_script_node_runs(entry, code, name):
+    _, problem = acl.clean_entries([entry])
+    assert problem is not None and (problem.code, problem.message.split(" ", 1)[0]) == (code, name)
+
+
+@pytest.mark.parametrize("entry", [
+    {"program": "/usr/local/bin/node", "script": "tools/search.mjs"},
+    {"program": "/usr/local/bin/node", "script": "src/tsx/app.js"},          # a folder named tsx is no package
+    {"program": "/usr/local/bin/node", "script": "node_modules/search-kit/cli.js"},
+    {"program": "/usr/local/bin/node", "script": "node_modules/tsx-tools/cli.js"},     # another package
+    {"program": "/usr/local/bin/node", "script": "node_modules/.bin/search-kit"},
+])
+def test_an_ordinary_node_script_is_still_allowed(entry):
+    entries, problem = acl.clean_entries([entry])
+    assert problem is None and entries
+
+
+def test_a_script_that_leads_to_a_runners_own_code_cannot_be_used(home):
+    """The save sees the script's name; the container sees where it leads."""
+    cli = Path(home) / "tools/node_modules/tsx/dist/cli.mjs"
+    cli.parent.mkdir(parents=True)
+    cli.write_text("// tsx\n")
+    (Path(home) / "tools/run.mjs").symlink_to(cli)
+    entry = {"program": "/bin/sh", "script": "tools/run.mjs", "options": []}
+    assert acl.clean_entry(entry, home)[1] is None
+    assert acl.entry_state(entry, home) == "config_first"
+    verdict = check("/bin/sh tools/run.mjs q", home, entries=[entry])
+    assert not verdict.allowed and (verdict.code, verdict.detail) == ("entry_unusable", "config_first")
 
 
 @pytest.mark.parametrize("link_name", ["runner", "node", "python3"])
