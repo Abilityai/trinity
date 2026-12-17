@@ -29,6 +29,8 @@ def _refusals():
     for runtime in ("Gemini CLI", "Codex", "OpenCode"):
         out.append(turn_scope.REFUSED.format(runtime=runtime))
         out.append(turn_scope.REFUSED_VISITOR.format(runtime=runtime))
+    # trinity-enterprise#1382: a visitor's turn on OpenCode, whatever the switch says.
+    out.append(turn_scope.REFUSED_VISITOR_NOT_FENCED.format(runtime="OpenCode"))
     # trinity-enterprise#1176: a Claude agent whose guardrails are not running.
     out.append(managed_hooks.REFUSED)
     out.append(managed_hooks.schedule_refusal({"cause": "creator_not_owner_tier", "schedule": "Daily",

@@ -2151,7 +2151,9 @@ class OpenCodeRuntime(AgentRuntime):
         # reach, so it is refused before the CLI starts, as on Gemini CLI and
         # Codex (ent#926). The turn's tool policy (`apply_tool_policy`) is the
         # agent's read-only mode and guardrails, not a per-person fence.
-        await turn_scope.require_owner_tier(RUNTIME_LABEL, execution_id)
+        # trinity-enterprise#1382: a visitor's turn too, whatever
+        # `visitor_shell` says: the guard bridge runs no turn-tier fence.
+        await turn_scope.require_owner_tier(RUNTIME_LABEL, execution_id, refuse_visitors=True)
 
         guardrails = _load_guardrails()
         timeout_seconds = int(
@@ -2308,7 +2310,9 @@ class OpenCodeRuntime(AgentRuntime):
         # reach, so it is refused before the CLI starts, as on Gemini CLI and
         # Codex (ent#926). The turn's tool policy (`apply_tool_policy`) is the
         # agent's read-only mode and guardrails, not a per-person fence.
-        await turn_scope.require_owner_tier(RUNTIME_LABEL, execution_id)
+        # trinity-enterprise#1382: a visitor's turn too, whatever
+        # `visitor_shell` says: the guard bridge runs no turn-tier fence.
+        await turn_scope.require_owner_tier(RUNTIME_LABEL, execution_id, refuse_visitors=True)
         if allowed_tools:
             logger.info(
                 "[OpenCode] allowed_tools=%s requested; per-tool gating lands in "

@@ -181,7 +181,7 @@ EXEMPT_SCRIPTS = {
     "read-only-guard.py": "read-only mode denies edit and bash whole, a wider deny than the hook's, on the "
     "turn's own agent (trinity-enterprise#1385), which the agent's own OpenCode settings cannot re-allow",
     "turn-tier-guard.py": "a turn below owner tier is refused on OpenCode before it starts "
-    "(trinity-enterprise#1384)",
+    "(trinity-enterprise#1384), a visitor's whatever visitor_shell says (trinity-enterprise#1382)",
 }
 # The exact registrations each exemption above was reasoned about, keyed like
 # CLAUDE_HOOK_COVERAGE: a new matcher on an exempt script is not covered by it.
