@@ -303,7 +303,8 @@ export function toDefinition({ name, steps, catalog, base = null, limits = null,
     else delete st.when
     if (s.kind === 'approval') {
       // An approval step runs nothing: the declaration takes only these keys on
-      // it, and refuses a top-level agent or playbook (the read carries agent).
+      // it, and refuses a playbook; a top-level agent is accepted only when it equals
+      // the approver's agent (the read carries agent).
       const agent = approverAgent(steps, i)
       st.kind = 'approval'
       st.approver = { role: s.role, agent }
