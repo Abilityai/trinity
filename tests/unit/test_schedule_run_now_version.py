@@ -388,10 +388,14 @@ def _scheduler_records(tmp_path, world, sid, payload, *, edit_before=False, edit
     on a copy of the schedule as the backend stores it (its `updated_at`
     column verbatim): `(status, answer, rows, dispatched, rating of the row)`."""
     from database import db
-    from db.connection import get_db_connection
     from services import turn_tier_service
-    with get_db_connection() as conn:
-        stored = conn.execute("SELECT updated_at FROM agent_schedules WHERE id = ?", (sid,)).fetchone()[0]
+    from sqlalchemy import text
+    # Through the engine the schedule reads themselves use, so this is the same
+    # database whatever else the process has imported.
+    get_engine = type(db._schedule_ops).get_schedule.__globals__["get_engine"]
+    with get_engine().connect() as conn:
+        stored = conn.execute(text("SELECT updated_at FROM agent_schedules WHERE id = :sid"),
+                              {"sid": sid}).scalar_one()
     schedule = db.get_schedule(sid)
     path = tmp_path / f"{uuid.uuid4().hex[:8]}.db"
     _seed(path, sid=sid, agent=world.agent, owner_id=schedule.owner_id, message=schedule.message,
