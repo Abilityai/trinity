@@ -11666,7 +11666,7 @@
         "backend",
         "enterprise"
       ],
-      "description": "abilityai/trinity-enterprise#1597: private module: an agent's key minted, stored encrypted, revoked and listed; never in an answer, log line or error text."
+      "description": "ent#1597: private module tests (keys)."
     },
     {
       "file": "../src/backend/enterprise/tests/test_ent1597_lifecycle.py",
@@ -11677,7 +11677,7 @@
         "backend",
         "enterprise"
       ],
-      "description": "abilityai/trinity-enterprise#1597: private module: an agent's key across its life — one writer per agent, revokes by key id, the leased reconcile over delete, purge, rename and restore, capped rotation with idle-only recreate, image readiness."
+      "description": "ent#1597: private module tests (key lifecycle)."
     },
     {
       "file": "../src/backend/enterprise/tests/test_ent1597_env_words.py",
@@ -11688,7 +11688,7 @@
         "backend",
         "enterprise"
       ],
-      "description": "abilityai/trinity-enterprise#1597: private module: the container env per runtime, the level a turn runs at, and a person's sentence for every refusal code."
+      "description": "ent#1597: private module tests (container env)."
     },
     {
       "file": "../src/backend/enterprise/tests/test_ent1597_fleet_switcher.py",
@@ -11699,7 +11699,7 @@
         "backend",
         "enterprise"
       ],
-      "description": "abilityai/trinity-enterprise#1597: private module: the fleet credential switcher leaves agents on the managed model source alone."
+      "description": "ent#1597: private module tests (credential switcher)."
     },
     {
       "file": "../src/backend/enterprise/tests/test_ent1597_router.py",
@@ -11711,7 +11711,7 @@
         "enterprise",
         "api"
       ],
-      "description": "abilityai/trinity-enterprise#1597: private module routes: read, choose, change level, leave, replace key, instance default, usage — the gate of each (shared person, agent key, another person's agent, no entitlement), its answer, the activity record, and no key in any answer, log line or error text."
+      "description": "ent#1597: private module tests (routes)."
     },
     {
       "file": "../src/backend/enterprise/tests/test_ent1597_usage_speaks.py",
@@ -11722,7 +11722,7 @@
         "backend",
         "enterprise"
       ],
-      "description": "abilityai/trinity-enterprise#1597: private module: the usage read carries the instance's speaks fact as a header; every other gateway request is unchanged."
+      "description": "ent#1597: private module tests (usage read)."
     },
     {
       "file": "../src/backend/enterprise/tests/test_ent1597_web_tools.py",
@@ -11733,7 +11733,7 @@
         "backend",
         "enterprise"
       ],
-      "description": "abilityai/trinity-enterprise#1597: private module: web tools denied while on the managed model source — denies only, an owner's own deny kept, removed on leaving."
+      "description": "ent#1597: private module tests (tool policy)."
     },
     {
       "file": "unit/test_ent1597_review_fixes.py",
@@ -11798,7 +11798,7 @@
         "backend",
         "enterprise"
       ],
-      "description": "abilityai/trinity-enterprise#1597: private module: which runtimes are offered the managed model source, the refusal sentences, and a held row on a runtime not offered failing closed."
+      "description": "ent#1597: private module tests (runtimes offered)."
     },
     {
       "file": "../src/backend/enterprise/tests/test_ent1597_review_fixes.py",
@@ -11809,7 +11809,7 @@
         "backend",
         "enterprise"
       ],
-      "description": "abilityai/trinity-enterprise#1597: private module: review fixes — a held row decides, one way off the source under the writer lock, leaving never fails on a busy lock, usage totals to an admin only."
+      "description": "ent#1597: private module tests (review fixes)."
     },
     {
       "file": "unit/test_ent1685_shared_file_types.py",
