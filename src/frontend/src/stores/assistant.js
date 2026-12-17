@@ -19,6 +19,7 @@
  */
 import { defineStore } from 'pinia'
 import api from '../api'
+import { pressWorkflows } from '../utils/assistantWorkflows'
 import { useOnboardingStore } from './onboarding'
 import { buildContext, buildFleet, describePage } from '../utils/assistantContext'
 import { acceptCards, agentWords, buildOutcome, cardAgents, CARD_ACTIONS, cardButton, cardLabel, cardNote, CLAUDE_KINDS, claudeCard, claudeReadBack, claudeSwitchFor, credentialLine, outcomeLine, readBackOutcome, runCard, stalledOutcome, switchingWords, switchProgress, builtBeforeReload, USE_CLAUDE_TIMEOUT_MS, useClaude, validBuild, webLink, withBrain } from '../utils/assistantCards'
@@ -1682,6 +1683,7 @@ export const useAssistantStore = defineStore('assistant', {
       // ent#1320: no card is acted on while the assistant is off, including a build
       // ticked "create when ready" whose follower finishes during a refused turn.
       if (!entry || entry.state !== 'open' || offOf(this)) return
+      if (entry.card.action === 'unshown') return   // ent#1756: a line, nothing to answer
       if (!confirm) {
         entry.state = 'declined'
         // ent#1409: a "Not now" to the company brain is kept, so it is not offered again.
@@ -1716,6 +1718,8 @@ export const useAssistantStore = defineStore('assistant', {
         useNetworkStore().fetchAgents().catch(() => {})
       } else if (entry.card.action === 'tool') {
         outcome = await this.confirmTool(entry.card, entry.label)
+      } else if (entry.card.action === 'workflows') {
+        outcome = await this.confirmWorkflows(entry)
       } else if (entry.card.action === 'feedback') {
         outcome = await this.sendFeedback(entry.card, entry.label, route)
       } else if (entry.card.action === 'use-claude') {
@@ -1865,6 +1869,45 @@ export const useAssistantStore = defineStore('assistant', {
         const kind = code && code < 500 ? 'refused' : 'unsure'
         return { kind, reason, line: outcomeLine(kind, label, reason) }
       }
+    },
+
+    /**
+     * ent#1756: one press on the workflows card. Every change is checked, then
+     * saved in order through /tools/confirm, as the person; the first refusal
+     * stops the rest. `entry.record` is kept with the conversation, so a reload
+     * during a press never sends a save twice.
+     */
+    async confirmWorkflows(entry) {
+      const call = async (tool, args) => {
+        try {
+          const { data } = await api.post(`${BASE}/tools/confirm`, { tool, args }, { timeout: STEP_TIMEOUT_MS })
+          return { ok: Boolean(data?.ok), content: String(data?.content || '') }
+        } catch (error) {
+          const code = error?.response?.status
+          if (code && code < 500) return { ok: false, content: words(error, `Trinity refused it (${code}).`) }
+          return null   // no answer: not sure it ran
+        }
+      }
+      entry.record = entry.record || {}
+      const out = await pressWorkflows(entry.card.changes, {
+        call,
+        readForm: (id) => this.readWorkflowForm(id),
+        record: entry.record,
+        keep: () => this.keep(),
+      })
+      return { kind: out.kind, reason: out.line.replace(/^[^:]+: Workflows: /, ''), line: out.line }
+    },
+
+    /** ent#1756: a saved workflow's form, read as the person (the page's own read). */
+    async readWorkflowForm(workflowId) {
+      const { data } = await api.get(`/api/enterprise/workflows/${encodeURIComponent(workflowId)}/form`)
+      return data
+    },
+
+    /** ent#1756: the workflow catalog, for the instance's default limits. */
+    async readWorkflowCatalog() {
+      const { data } = await api.get('/api/enterprise/workflows/catalog')
+      return data
     },
 
     /** Run a change that cannot be undone, now that the person pressed the button. */

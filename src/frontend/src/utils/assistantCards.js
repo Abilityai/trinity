@@ -865,6 +865,9 @@ export function cardNote(card, { firstSession = false, fleet = [], brain = null,
   if (card.action === 'feedback') return 'Goes to the people who make Trinity, with the page you are on and your Trinity version. Nothing else is attached.'
   if (card.action === 'build') return 'Creates these agents on this instance, as you. Nothing is switched on.'
   if (card.action === 'tool') return toolCopy(card, { firstSession, fleet }).sentence
+  // ent#1756: the workflows card says its own; nothing to add under a line that could not be shown.
+  if (card.action === 'workflows') return 'Nothing is saved until you press the button. Each save is a new version, as you.'
+  if (card.action === 'unshown') return ''
   if (claudeCard(card)) {
     return 'The assistant cannot see what you paste. It is saved on this instance as its Claude credential, and the assistant is only told whether it was saved.'
   }
