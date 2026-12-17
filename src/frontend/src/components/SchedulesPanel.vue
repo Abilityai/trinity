@@ -704,7 +704,10 @@
             <div v-else class="space-y-3">
               <!-- URL -->
               <div>
-                <label class="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">Webhook URL</label>
+                <!-- trinity-enterprise#1627: a disable by someone other than the creator stops
+                     the webhook and enabling restores it; the note takes the label's ink. -->
+                <label class="block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1">Webhook URL<span
+                  v-if="!wh(schedule).status.webhook_enabled" class="block mt-0.5 font-normal" data-testid="schedule-webhook-paused">Off while the schedule is disabled. The URL stays the same.</span></label>
                 <div class="flex items-center gap-2">
                   <input readonly :value="wh(schedule).revealed ? wh(schedule).status.webhook_url : maskUrl(wh(schedule).status.webhook_url)"
                     class="flex-1 font-mono text-xs px-2 py-1.5 rounded border border-gray-300 dark:border-gray-600 bg-gray-50 dark:bg-gray-800 text-gray-800 dark:text-gray-200" />
@@ -1485,6 +1488,12 @@ async function saveSchedule() {
   try {
     // Normalize '' → null so DB stores NULL, not empty string (#831)
     const payload = { ...formData.value, model: formData.value.model || null }
+    // trinity-enterprise#1627: an edit sends `enabled` only when the person
+    // changed it, so saving a form opened before the owner disabled the
+    // schedule does not switch it back on.
+    if (editingSchedule.value && payload.enabled === editingSchedule.value.enabled) {
+      delete payload.enabled
+    }
     if (editingSchedule.value) {
       // Update
       await axios.put(
@@ -1560,10 +1569,25 @@ function editSchedule(schedule) {
   }
 }
 
+// trinity-enterprise#1627: the agent's owner tier stopping a schedule another
+// person created. The server says who created it; a read that names nobody
+// says "another person".
+function createdBySomeoneElse(schedule) {
+  return props.ownerTier && schedule.created_by_you === false
+}
+function creatorWords(schedule) {
+  return schedule.created_by || 'another person'
+}
+
 // Delete schedule
 function deleteSchedule(schedule) {
-  confirmDialog.title = 'Delete Schedule'
-  confirmDialog.message = `Are you sure you want to delete the schedule "${schedule.name}"?`
+  if (createdBySomeoneElse(schedule)) {
+    confirmDialog.title = 'Delete this schedule?'
+    confirmDialog.message = `“${schedule.name}” was created by ${creatorWords(schedule)}. It stops running and leaves this list, and they will be told. A run already in progress will finish.`
+  } else {
+    confirmDialog.title = 'Delete Schedule'
+    confirmDialog.message = `Are you sure you want to delete the schedule "${schedule.name}"?`
+  }
   confirmDialog.confirmText = 'Delete'
   confirmDialog.variant = 'danger'
   confirmDialog.confirmVariant = 'danger'
@@ -1605,15 +1629,38 @@ function reportActionFailure(error, what) {
   actionErrorDetail.value = apiErrorMessage(error, 'Request failed')
 }
 
-// Toggle schedule enabled/disabled
-async function toggleSchedule(schedule) {
+// Toggle schedule enabled/disabled. trinity-enterprise#1627: disabling a
+// schedule another person created asks first; enabling never does.
+function toggleSchedule(schedule) {
+  if (schedule.enabled && createdBySomeoneElse(schedule)) {
+    confirmDialog.title = 'Disable this schedule?'
+    confirmDialog.message = `“${schedule.name}” was created by ${creatorWords(schedule)}. It stops running, and so does its webhook. They will be told, and they can enable it again. To stop it for good, delete it.`
+    confirmDialog.confirmText = 'Disable'
+    confirmDialog.variant = 'warning'
+    confirmDialog.confirmVariant = 'primary'
+    confirmDialog.onConfirm = () => switchSchedule(schedule)
+    confirmDialog.visible = true
+    return
+  }
+  return switchSchedule(schedule)
+}
+
+async function switchSchedule(schedule) {
   toggleLoading.value.add(schedule.id)
   clearActionError()
   const wanted = schedule.enabled ? 'disable' : 'enable'
   try {
-    await axios.post(`/api/agents/${props.agentName}/schedules/${schedule.id}/${wanted}`, {}, {
-      headers: authStore.authHeader
-    })
+    if (props.ownerTier) {
+      await axios.post(`/api/agents/${props.agentName}/schedules/${schedule.id}/${wanted}`, {}, {
+        headers: authStore.authHeader
+      })
+    } else {
+      // The enable/disable routes are the owner's; the creator switches their
+      // own schedule through the update route (trinity-enterprise#1627).
+      await axios.put(`/api/agents/${props.agentName}/schedules/${schedule.id}`, { enabled: !schedule.enabled }, {
+        headers: authStore.authHeader
+      })
+    }
     await loadSchedules()
   } catch (error) {
     // The row reverts to its server state on reload, so without this the user
