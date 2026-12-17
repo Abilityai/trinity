@@ -255,7 +255,8 @@ def _continuation_of(items, actor_email: Optional[str] = None,
     """`{"continues_execution_id": …}` for the wake of `items`
     (trinity-enterprise#1225): the turn that raised them, as the platform
     recorded it at raise time (`_CONTINUES_TURN_KEY`). No item recorded one →
-    `{}`, the row is rated as before. Items that disagree (raised by different
+    `{}`: the wake names nobody and is rated a shared person with nobody
+    behind it, whoever answered. Items that disagree (raised by different
     turns, or some with no record) → `NO_SINGLE_ORIGIN`, which rates fail
     closed: one wake cannot stand as two turns.
 
