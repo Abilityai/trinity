@@ -89,7 +89,7 @@ Conversations survive container restarts, and scope is per person: an agent's ow
 | **Restore from backup forces one cold turn** | Platform backups cover the database (conversations and messages) but not the Docker volumes holding the agent's session files. After a restore, each conversation's first turn falls back to a cold turn. The visible log is preserved. |
 | **Long turns survive a severed connection** | If the browser sleeps mid-turn, the turn keeps running server-side and the reply appears when the tab reconnects — no false failure. Very long turns may take a moment to reconcile. |
 | **Recovered turns lose their metrics** | When a subprocess swallows the final result event, the platform recovers the reply but records no cost or duration for that turn. The answer is correct; the numbers are missing. |
-| **Long chats are windowed** | The Workspace shows the newest turns of a very long chat (a 30-minute voice call alone is ~180 rows) and says *Earlier messages in this chat aren't shown* when older ones were cut. The agent's own memory is unaffected. |
+| **Long chats are windowed** | The Workspace opens a very long chat on its newest turns (a 30-minute voice call alone is ~180 rows). **Show earlier** at the top of the thread loads the older ones, part by part, down to *Start of this chat*. The agent's own memory is unaffected. |
 
 ## For Agents
 

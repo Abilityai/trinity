@@ -57,7 +57,7 @@ What `--hosted` changes, and nothing else:
 
 Everything else — secret generation, the `ADMIN_PASSWORD` contract, `DOCKER_GID` detection, the data-directory ownership fix, the 180-second serving poll and the next-steps card — is the same `start.sh` behaviour described in [Local Development → Start Services](local-development.md#4-start-services).
 
-**Pull-only means it does not build — not that it needs nothing on disk.** The hosted compose mounts `./config/agent-templates`, `./config/process-templates`, `./config/process-docs`, `./config/manifests`, `./config/vector.yaml` and `./config/otel-collector.yaml` from the checkout, and `/data` is the `${TRINITY_DATA_PATH:-./trinity-data}` bind mount. Handed to a managed host or a compose catalogue without the repository, Docker creates each of those as an empty directory: the template catalog is empty and the first-run starter fleet finds no manifest, with no error at install time. Keep the checkout beside the compose file.
+**Pull-only means it does not build — not that it needs nothing on disk.** The hosted compose mounts `./config/agent-templates`, `./config/process-templates`, `./config/process-docs`, `./config/manifests`, `./config/vector.yaml` and `./config/otel-collector.yaml` from the checkout, and `/data` is the `${TRINITY_DATA_PATH:-./trinity-data}` bind mount. Handed to a managed host or a compose catalogue without the repository, Docker creates each of those as an empty directory: the template catalog is empty and the bundled example system (`TRINITY_DEFAULT_SYSTEM_MANIFEST=bundled`) finds no manifest, with no error at install time. Keep the checkout beside the compose file.
 
 **Converting an existing source install in place is not a drop-in.** The dev stack keeps `/data` in the named volume `trinity-data`; hosted (like prod) binds `${TRINITY_DATA_PATH:-./trinity-data}`. `start.sh --hosted` detects a dev volume with no bind-mount database, refuses, and prints the copy command (`docker compose stop`, then copy the volume contents into the directory, then re-run). Set `TRINITY_DATA_PATH` to a new directory to deliberately start fresh.
 
@@ -202,7 +202,7 @@ Notes for both server files:
 - **Migrating an existing SQLite instance?** Follow `docs/migrations/SQLITE_TO_POSTGRES.md`. The copy never writes to your SQLite file.
 - On PostgreSQL, the automatic backups are `pg_dump` archives, and a manual backup is `pg_dump` too — never a copy of `trinity.db`. See [Backup and Restore](backup-and-restore.md).
 
-On every backend boot, a versioned migration runner brings the schema up to date (the bespoke SQLite runner or Alembic for PostgreSQL). The runner is crash-safe and concurrency-safe: a cross-process lock serialises it so multiple workers and the scheduler cannot race each other, and table rebuilds run inside a transaction that rolls back cleanly on a mid-migration crash. If a migration is still pending or has failed, the backend's `/health` endpoint returns `503` with a `migrations` block (`applied`, `expected`, `first_pending`) naming the stuck migration — so a 503 from `curl http://localhost:8000/health` during an upgrade is actionable, not opaque. On SQLite, the backend takes a `pre-migration-<timestamp>.db` copy into `backups/` before any migration runs.
+On every backend boot, a versioned migration runner brings the schema up to date (the bespoke SQLite runner or Alembic for PostgreSQL). The runner is crash-safe and concurrency-safe: a cross-process lock serialises it so multiple workers and the scheduler cannot race each other, and table rebuilds run inside a transaction that rolls back cleanly on a mid-migration crash. If a migration is still pending or has failed, the backend's `/health` endpoint returns `503` with a `migrations` block naming where the schema stands — on PostgreSQL `current` and `head` (the revision the database is at and the one this release ships), on SQLite `applied`, `expected` and `first_pending` — so a 503 from `curl http://localhost:8000/health` during an upgrade is actionable, not opaque. On SQLite, the backend takes a `pre-migration-<timestamp>.db` copy into `backups/` before any migration runs.
 
 ### 3. Build the Base Agent Image
 
@@ -379,7 +379,7 @@ Because the install recorded `do-marketplace` as its provenance, the first-run s
 
 The step describes only what the instance *advertises* (the configured Public URL); nothing inspects a certificate or opens a socket. Skipping it is remembered per browser; re-open the sequence any time from **Settings → General → Re-run setup** or by adding `?onboarding=1` to the Dashboard URL. Provenance itself is recorded once at first boot and cannot be edited afterwards — the marker in `.env` is never re-read, and the API refuses to write or clear it — so the step never appears on an install that was not provisioned this way.
 
-Connect a Claude credential in the **Connect Claude** step (the one required step; it is also under **Settings → Integrations**), then create your first agent — the seeded starter fleet is already running.
+Connect a Claude credential in the **Connect Claude** step (the one required step; it is also under **Settings → Integrations**), then create your first agent — the two seeded agents (the Company Brain and a Chief of Staff) are created for you right after setup.
 
 ### Managing the Droplet
 
@@ -488,6 +488,7 @@ Every key in `.env.example`, with the compose files that forward it. **A key a c
 | Key | Forwarded by | What it does |
 |---|---|---|
 | `EMAIL_PROVIDER` | dev · prod · hosted | `console`, `smtp`, `sendgrid`, or `resend` (compose default `resend` when absent). |
+| `EMAIL_CONSOLE_LOG_BODY` (commented) | dev | Development machines only: with `EMAIL_PROVIDER=console`, also print the mail body to the backend log, so a sign-in code can be read there. Off by default; the production and hosted compose files do not forward it. |
 | `RESEND_API_KEY` | dev · prod · hosted | Resend API key. |
 | `SENDGRID_API_KEY` | dev · prod · hosted | SendGrid API key. |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASSWORD` | dev · prod · hosted | SMTP transport. |
@@ -514,10 +515,12 @@ Every key in `.env.example`, with the compose files that forward it. **A key a c
 |---|---|---|
 | `GEMINI_API_KEY` | dev · prod · hosted | Platform image generation; also required for voice and VoIP. |
 | `GOOGLE_API_KEY` | dev · prod · hosted | Injected into Gemini-runtime agents; platform fallback for `GEMINI_API_KEY`. |
+| `OPENROUTER_API_KEY` | dev · prod · hosted | Fallback OpenRouter key for agents on the OpenCode runtime (`openrouter/<model>`). A key saved through the settings API wins. Empty = not configured. See [Agent Runtimes → OpenCode agents](../../agents/agent-runtimes.md#opencode-agents). |
+| `OPENCODE_DEFAULT_PROVIDER_BASE_URL` | dev · prod · hosted | Fallback root URL of the default (Ollama) provider for OpenCode agents, for example `http://your-host:11434`; the agent appends `/v1`. A saved setting wins. Empty = not configured. |
 | `ELEVENLABS_API_KEY` | dev · prod · hosted | Outbound voice replies on channels; empty = off. |
 | `ELEVENLABS_MODEL_ID` | dev · prod · hosted | ElevenLabs model (default `eleven_multilingual_v2`). |
 | `TTS_MAX_CHARS` | dev · prod · hosted | Replies longer than this are delivered as text instead of synthesized. |
-| `GEMINI_TEXT_MODEL` / `GEMINI_TRANSCRIPTION_MODEL` / `GEMINI_IMAGE_MODEL` (commented) | dev · prod · hosted | Override the built-in Gemini model ids. Keep commented unless overriding — an empty value shadows the default. |
+| `GEMINI_TEXT_MODEL` / `GEMINI_TRANSCRIPTION_MODEL` / `GEMINI_IMAGE_MODEL` (commented) | dev · prod · hosted | Override the built-in Gemini model ids. Keep commented unless overriding — an empty value shadows the default. The image model defaults to `gemini-nano-banana-2.1`; set `GEMINI_IMAGE_MODEL` if your Google account does not have that model. |
 | `VOICE_ENABLED` | dev · prod · hosted | Voice chat platform-wide (default on). |
 | `VOICE_MODEL` (commented) | dev · prod · hosted | Gemini Live model override. Keep commented unless overriding. |
 | `WORKSPACE_VOICE_MAX_DURATION` | dev · prod · hosted | Max length of one Workspace voice call, seconds (default 1800). |
@@ -558,6 +561,7 @@ Every key in `.env.example`, with the compose files that forward it. **A key a c
 | `TRINITY_INSTALL_SOURCE` | dev · prod · hosted | Install-provenance marker (`do-marketplace`, `vultr-marketplace`, `aws-marketplace`, `do-script`, `aws-script`, `script`); written by `start.sh --provision`, read once at first boot and recorded permanently. Leave empty on an ordinary install. |
 | `BACKEND_URL` | dev · prod · hosted | Backend base URL used to build OAuth callback URLs (default `http://localhost:8000`). |
 | `FRONTEND_PORT` | dev · prod · hosted | Host port for the web UI (default 80). |
+| `TRINITY_CLIENT_HEADER_BUFFER_SIZE` | prod · hosted | Request-header buffer size of the frontend nginx: `8k`, `16k`, `32k` or `64k` (default `32k`, four buffers each). The default fits the large session cookies of a sign-in proxy placed in front of Trinity; with a smaller buffer such a request answers `400 Request Header Or Cookie Too Large`. **Any other value stops the frontend container at start**, with a log line naming the four accepted values. |
 | `FRONTEND_URL` | dev · prod · hosted | Public UI URL for email links and OAuth callbacks. |
 | `PUBLIC_CHAT_URL` | dev · prod · hosted | External base URL for public chat links, the A2A agent card and paid-agent URLs (the **Public URL** setting overrides it). |
 | `TRINITY_IMAGE_TAG` | hosted | Which published image set to pull (default `latest`). Ignored by source builds. |
@@ -568,7 +572,7 @@ Every key in `.env.example`, with the compose files that forward it. **A key a c
 | `TRINITY_DATA_PATH` | prod · hosted | Bind-mount directory for `/data` (default `./trinity-data`). Dev uses a named volume. |
 | `HOST_TEMPLATES_PATH` | prod · hosted | Host path of the agent-template directory when compose runs outside the repo root. |
 | `TRINITY_INSTANCE_NAME` | dev · prod · hosted | Label naming this instance in outbound alerts. |
-| `TRINITY_DEFAULT_SYSTEM_MANIFEST` | dev · prod · hosted | Path to your own first-run starter-fleet manifest, or `disabled` to skip seeding. |
+| `TRINITY_DEFAULT_SYSTEM_MANIFEST` | dev · prod · hosted | Which system manifest a fresh install deploys once, on top of the two seeded agents. Empty (the default) or `disabled`: none. `bundled`: the bundled three-agent example fleet. A path: your own manifest. An empty value used to deploy the bundled fleet. See [System Manifests → Default System on First Run](../../collaboration/system-manifest.md#default-system-on-first-run). |
 | `TRINITY_MANIFESTS_DIR` | dev · prod · hosted | Directory the "Install a system" catalog reads (bind-mount it too). |
 
 ### Redis
@@ -618,6 +622,7 @@ Every key in `.env.example`, with the compose files that forward it. **A key a c
 
 | Key | Forwarded by | What it does |
 |---|---|---|
+| `BACKEND_WORKERS` (commented) | prod · hosted | Number of backend worker processes (default 2). Dev always runs one, with reload. Every background loop starts in each worker and each worker holds its own database pool, so keep `BACKEND_WORKERS` × (`DB_POOL_SIZE` + `DB_MAX_OVERFLOW`), plus the scheduler, under PostgreSQL's `max_connections`. |
 | `PULL_MODE_PILOT_AGENTS` / `MAX_REDELIVERY` | dev · prod · hosted | Pull-mode pilot agents (empty = off) and the poison-task redelivery cap. |
 | `DISPATCH_ASYNC` | dev · prod · hosted | Fire-and-forget dispatch of schedule/webhook turns (default false). |
 | `BACKEND_AGENT_CALL_LIMIT` / `BACKEND_AGENT_CALL_QUEUE_TIMEOUT_S` | dev · prod · hosted | Concurrent outbound agent calls per backend worker and the queue wait ceiling. |
@@ -629,6 +634,7 @@ Every key in `.env.example`, with the compose files that forward it. **A key a c
 
 | Key | Forwarded by | What it does |
 |---|---|---|
+| `EVENT_LOOP_PROBE_ENABLED` / `EVENT_LOOP_STALL_THRESHOLD_MS` / `LOOP_TICK_WARN_MS` (commented) | dev · prod · hosted | The backend's event-loop probe (default on). It writes a `[LoopHealth]` warning to the backend log when something blocked a worker's event loop for longer than the stall threshold (default 150 ms), naming the process and the code location, and when a background cycle took longer than the tick threshold (default 250 ms). Turn it off with `false`. |
 | `OTEL_ENABLED` | dev · prod · hosted | Claude Code metrics export from agents (default 1). |
 | `OTEL_COLLECTOR_ENDPOINT` | dev · prod · hosted | Collector endpoint (default the bundled `trinity-otel-collector`). |
 | `OTEL_METRICS_EXPORTER` / `OTEL_LOGS_EXPORTER` / `OTEL_EXPORTER_OTLP_PROTOCOL` / `OTEL_METRIC_EXPORT_INTERVAL` | dev · prod · hosted | Exporter settings. |
