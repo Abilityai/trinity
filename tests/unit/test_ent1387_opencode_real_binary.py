@@ -1,0 +1,368 @@
+"""OpenCode turns on the pinned binary (abilityai/trinity-enterprise#1387).
+
+Every test here runs the real ``opencode`` release the base image pins, through
+the runtime's own ``_execute_opencode``, against a local fake model on
+127.0.0.1: no network, no model key, no cost. They prove what a stubbed
+subprocess cannot:
+
+* a chat turn, a headless (scheduled) turn and a playbook call each complete,
+  and the turn reports the tokens and cost OpenCode itself counted;
+* a chat turn resumes its own session;
+* a model that never answers, or stops answering half way, ends the turn as a
+  504 inside the turn's budget, never as a success;
+* a turn in a git workspace does not copy the workspace into OpenCode's own
+  state before the model is called (the silent window before the first
+  output grew with the workspace's untracked files; measured at 2.3 s for an
+  empty workspace and 34-99 s for 50,000 small untracked files).
+
+Skipped, with the reason, only when the binary is absent. With
+``TRINITY_REQUIRE_OPENCODE_BIN=1`` (set where CI installs the binary) an absent
+binary, or one of another version than the image pins, fails instead, so a job
+meant to run these cannot pass by skipping them. Point ``OPENCODE_BIN`` at the
+binary, or put it on ``PATH``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import ClassVar
+
+import pytest
+
+# conftest wires the real docker/base-image/agent_server as `agent_server`.
+from agent_server.services import execution_env, opencode_runtime
+from agent_server.services.opencode_runtime import (
+    STALL_RETRY_MARKER,
+    OpenCodeRuntime,
+)
+from agent_server.state import agent_state
+from fastapi import HTTPException
+
+_REPO = Path(__file__).resolve().parents[2]
+_DOCKERFILE = _REPO / "docker" / "base-image" / "Dockerfile"
+_BIN = os.environ.get("OPENCODE_BIN") or shutil.which("opencode")
+_REQUIRED = os.environ.get("TRINITY_REQUIRE_OPENCODE_BIN", "").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+)
+
+
+def _pinned_version() -> str:
+    match = re.search(
+        r"^ARG OPENCODE_VERSION=(\S+)$", _DOCKERFILE.read_text(), re.MULTILINE
+    )
+    assert match, "the base image no longer declares ARG OPENCODE_VERSION"
+    return match.group(1)
+
+
+@pytest.fixture
+def opencode_bin() -> str:
+    if not _BIN:
+        if _REQUIRED:
+            pytest.fail(
+                "TRINITY_REQUIRE_OPENCODE_BIN is set but no opencode binary was found"
+            )
+        pytest.skip("the pinned opencode binary is not installed (set OPENCODE_BIN)")
+    return _BIN
+
+
+def test_the_binary_is_the_release_the_image_pins(opencode_bin):
+    out = subprocess.run(
+        [opencode_bin, "--version"], capture_output=True, text=True, timeout=60, check=True
+    )
+    assert out.stdout.strip().splitlines()[-1] == _pinned_version()
+
+
+# -- the fake model ------------------------------------------------------------
+
+
+class _Model(BaseHTTPRequestHandler):
+    """An OpenAI-compatible chat endpoint. ``mode``:
+
+    * ``answer``: streams ``reply`` and stops, with a usage block;
+    * ``silent``: accepts the request and never answers;
+    * ``stalls``: starts the answer, then sends nothing more.
+    """
+
+    mode = "answer"
+    reply = "ok"
+    requests: ClassVar[list] = []
+    release = threading.Event()
+
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        type(self).requests.append(body)
+        if type(self).mode == "silent":
+            type(self).release.wait(120)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        first = {
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {"role": "assistant", "content": type(self).reply},
+                }
+            ]
+        }
+        last = {
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+            "usage": {
+                "prompt_tokens": 1200,
+                "completion_tokens": 7,
+                "total_tokens": 1207,
+            },
+        }
+        for n, chunk in enumerate((first, last)):
+            chunk.update(id="x", object="chat.completion.chunk", created=0, model="m")
+            self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+            self.wfile.flush()
+            if n == 0 and type(self).mode == "stalls":
+                type(self).release.wait(120)
+                return
+        self.wfile.write(b"data: [DONE]\n\n")
+
+
+@pytest.fixture
+def model():
+    _Model.mode, _Model.reply, _Model.requests = "answer", "ok", []
+    _Model.release = threading.Event()
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Model)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield _Model, server
+    _Model.release.set()
+    server.shutdown()
+
+
+@pytest.fixture
+def runtime(monkeypatch, tmp_path, opencode_bin, model):
+    """The runtime's real turn path, driving the binary at the fake model."""
+    _cls, server = model
+    from agent_server.services import turn_scope
+
+    monkeypatch.setitem(
+        execution_env.INITIAL_ENV,
+        "OPENCODE_PROVIDER_FAKE_BASE_URL",
+        f"http://127.0.0.1:{server.server_address[1]}/v1",
+    )
+    monkeypatch.setitem(
+        execution_env.INITIAL_ENV, "OPENCODE_PROVIDER_FAKE_API_KEY", "x"
+    )
+    home = tmp_path / "home"
+    home.mkdir()
+    root = tmp_path / "root"
+    monkeypatch.setattr(opencode_runtime, "_opencode_root", lambda: str(root))
+    monkeypatch.setattr(
+        opencode_runtime, "_shared_config_dir", lambda: str(tmp_path / "shared")
+    )
+    monkeypatch.setattr(opencode_runtime, "_AGENT_HOME", str(home))
+    monkeypatch.setattr(opencode_runtime, "apply_mcp_config", lambda config: None)
+    monkeypatch.setattr(opencode_runtime, "refresh_agents_md", lambda: None)
+    monkeypatch.setattr(
+        opencode_runtime, "_load_guardrails", lambda: {"execution_timeout_sec": 90}
+    )
+    monkeypatch.setattr(
+        opencode_runtime, "_READ_ONLY_CONFIG", tmp_path / "no-read-only.json"
+    )
+    monkeypatch.setattr(
+        opencode_runtime, "_ROOT_READ_ONLY_CONFIG", tmp_path / "no-root-read-only.json"
+    )
+
+    async def _owner(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(turn_scope, "require_owner_tier", _owner)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for name in (
+        "current_model",
+        "opencode_chat_session_id",
+        "opencode_chat_session_model",
+    ):
+        monkeypatch.setattr(agent_state, name, None, raising=False)
+    monkeypatch.setattr(agent_state, "session_started", False, raising=False)
+
+    # End only the child's own process group: the production sweep also looks
+    # for the execution tag across the container, which here would reach the
+    # test runner's siblings.
+    def _kill_group(process, **kwargs):
+        try:
+            os.killpg(kwargs.get("pgid") or process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+    monkeypatch.setattr(opencode_runtime, "_terminate_process_group", _kill_group)
+    monkeypatch.setattr(
+        opencode_runtime,
+        "_drain_bounded",
+        lambda process, out_t, err_t, grace=3, **k: (
+            out_t.join(grace),
+            err_t.join(grace),
+        ),
+    )
+    rt = OpenCodeRuntime()
+    monkeypatch.setattr(rt, "is_available", lambda: True)
+    build = rt._build_command
+    # The spawn env carries the container's PATH, not the test's.
+    monkeypatch.setattr(
+        rt, "_build_command", lambda **k: [opencode_bin, *build(**k)[1:]]
+    )
+    return rt, home, root
+
+
+def _turn_requests(requests: list) -> list:
+    """The turn's own model calls; OpenCode also asks for a session title."""
+    return [r for r in requests if "title generator" not in json.dumps(r.get("messages", [])[:1])]
+
+
+def _user_text(request: dict) -> str:
+    parts = []
+    for message in request.get("messages", []):
+        if message.get("role") != "user":
+            continue
+        content = message.get("content")
+        if isinstance(content, list):
+            content = " ".join(
+                c.get("text", "") for c in content if isinstance(c, dict)
+            )
+        parts.append(str(content))
+    return "\n".join(parts)
+
+
+# -- the three kinds of turn ---------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_headless_turn_answers_and_reports_what_opencode_counted(
+    runtime, model
+):
+    rt, _home, _root = runtime
+    response, _log, metadata, session_id = await rt.execute_headless(
+        "Reply with ok", model="fake/m", timeout_seconds=90
+    )
+    assert response == "ok"
+    assert session_id and session_id.startswith("ses_")
+    assert metadata.input_tokens == 1200 and metadata.output_tokens == 7
+    # A provider with no price list costs nothing; the figure is still
+    # OpenCode's own, never left unset.
+    assert metadata.cost_usd == 0.0
+    assert metadata.stall_retries == 0
+    assert "Reply with ok" in _user_text(_turn_requests(model[0].requests)[-1])
+
+
+@pytest.mark.asyncio
+async def test_a_chat_turn_resumes_its_own_session(runtime, model):
+    rt, _home, _root = runtime
+    await rt.execute("Remember the word heron.", model="fake/m", continue_session=False)
+    first = agent_state.opencode_chat_session_id
+    assert first and first.startswith("ses_")
+    response, _log, _metadata, _raw = await rt.execute(
+        "Which word?", model="fake/m", continue_session=True
+    )
+    assert response == "ok"
+    assert agent_state.opencode_chat_session_id == first
+    text = _user_text(_turn_requests(model[0].requests)[-1])
+    assert "heron" in text and "Which word?" in text
+
+
+@pytest.mark.asyncio
+async def test_a_playbook_call_runs_the_skill_as_written(runtime, model):
+    rt, home, _root = runtime
+    skill = home / ".claude" / "skills" / "ping"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "---\ndescription: answer the ping\n---\nReply with exactly the word: pong. Topic: $ARGUMENTS\n"
+    )
+    model[0].reply = "pong"
+    response, _log, _metadata, _sid = await rt.execute_headless(
+        "/ping weather", model="fake/m", timeout_seconds=90
+    )
+    assert response == "pong"
+    text = _user_text(_turn_requests(model[0].requests)[-1])
+    assert "Reply with exactly the word: pong. Topic: weather" in text
+
+
+# -- a turn that never reads healthy while doing nothing -----------------------
+
+
+@pytest.mark.asyncio
+async def test_a_model_that_never_answers_ends_as_a_504_within_the_window(
+    runtime, model, monkeypatch
+):
+    rt, _home, _root = runtime
+    model[0].mode = "silent"
+    monkeypatch.setenv("OPENCODE_STALL_TIMEOUT_SEC", "8")
+    monkeypatch.setenv("OPENCODE_STALL_RETRIES", "1")
+    started = time.monotonic()
+    with pytest.raises(HTTPException) as exc:
+        await rt.execute_headless("Reply with ok", model="fake/m", timeout_seconds=120)
+    elapsed = time.monotonic() - started
+    assert exc.value.status_code == 504
+    assert STALL_RETRY_MARKER in str(exc.value.detail)
+    # Two windows of 8 s and the relaunch, far inside the 120 s budget.
+    assert elapsed < 60, elapsed
+    # One model call per attempt: the first and the one relaunch.
+    assert len(_turn_requests(model[0].requests)) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_model_that_stops_half_way_ends_as_a_504_at_the_turn_budget(
+    runtime, model
+):
+    rt, _home, _root = runtime
+    model[0].mode = "stalls"
+    started = time.monotonic()
+    with pytest.raises(HTTPException) as exc:
+        await rt.execute_headless("Reply with ok", model="fake/m", timeout_seconds=20)
+    assert exc.value.status_code == 504
+    assert time.monotonic() - started < 45
+
+
+# -- the silent window before the first output ---------------------------------
+
+
+def _git_workspace(home: Path, untracked: int) -> None:
+    env = dict(
+        os.environ,
+        GIT_AUTHOR_NAME="t",
+        GIT_AUTHOR_EMAIL="t@example.com",
+        GIT_COMMITTER_NAME="t",
+        GIT_COMMITTER_EMAIL="t@example.com",
+    )
+    (home / "CLAUDE.md").write_text("# agent\n")
+    for n in range(untracked):
+        (home / f"note-{n:04d}.md").write_text(f"note {n}\n" * 20)
+    for args in (["init", "-q"], ["add", "CLAUDE.md"], ["commit", "-qm", "init"]):
+        subprocess.run(
+            ["git", "-C", str(home), *args], check=True, env=env, capture_output=True
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_turn_does_not_copy_the_workspace_into_opencode_state(runtime, model):
+    """OpenCode's own snapshots hash and store every untracked workspace file
+    before the first model call and after every step. Trinity never reads
+    them, and they made the silent window before a turn's first output grow
+    with the workspace. No snapshot store is written."""
+    rt, home, root = runtime
+    _git_workspace(home, untracked=200)
+    response, _log, _metadata, _sid = await rt.execute_headless(
+        "Reply with ok", model="fake/m", timeout_seconds=90
+    )
+    assert response == "ok"
+    store = root / "data" / "opencode" / "snapshot"
+    assert not store.exists(), sorted(p.name for p in store.rglob("*"))[:5]

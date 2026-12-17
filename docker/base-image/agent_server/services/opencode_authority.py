@@ -15,7 +15,7 @@ Three pieces live here, all pure apart from the reads in ``check_sources``:
   OpenCode reads. It pins sharing off, the providers a turn may load, each
   provider's driver and endpoint, and the turn's own primary agent (a fresh
   random name each attempt) with the turn's denies on it, and switches
-  snapshots off on a turn that denies a tool. Rules on the agent
+  snapshots off on every turn. Rules on the agent
   that runs a turn are evaluated after every config ``permission``, so a
   workspace agent definition or ``permission`` block cannot re-open a denied
   tool. The command a turn runs is pinned there too, with the platform's own
@@ -432,9 +432,14 @@ def top_layer(
         "provider": provider_pins(providers, env),
         "agent": {turn_agent: agent},
     }
-    if denies:
-        # A turn that denies a tool takes no workspace snapshots.
-        document["snapshot"] = False
+    # No turn takes workspace snapshots (trinity-enterprise#1387). OpenCode
+    # hashes and stores every untracked workspace file before the first model
+    # call and again after every step, for an undo Trinity never offers, so the
+    # silent window before a turn's first output grew with the workspace
+    # (measured on 1.18.32: 2.3 s for an empty workspace, 34-99 s for 50,000
+    # small untracked files on a cold state folder) and the workspace was
+    # copied into the agent's own scratch space.
+    document["snapshot"] = False
     entry = (commands or {}).get(command_name) if command_name else None
     template = entry.get("template") if isinstance(entry, Mapping) else None
     if isinstance(template, str):

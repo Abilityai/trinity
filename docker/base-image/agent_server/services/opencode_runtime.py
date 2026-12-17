@@ -1611,8 +1611,20 @@ class OpenCodeRuntime(AgentRuntime):
                                     pub_err,
                                 )
                             _process_opencode_event(event, state)
-                            if max_turns is not None and state.step_count > max_turns:
+                            if (
+                                max_turns is not None
+                                and state.step_count > max_turns
+                                and not turn_limit_hit.is_set()
+                            ):
                                 turn_limit_hit.set()
+                                # Ended here, on the step that crosses the
+                                # limit: the watchdog looks once a second, and
+                                # a fast model starts several more steps, each
+                                # a model call, in that second.
+                                _terminate_process_group(
+                                    process, graceful_timeout=0, pgid=process_pgid,
+                                    execution_tag=execution_id,
+                                )
                     except Exception as line_err:  # noqa: BLE001
                         logger.debug(
                             "[OpenCode] per-line processing error (continuing): %s",
@@ -1657,9 +1669,16 @@ class OpenCodeRuntime(AgentRuntime):
                     # rest, exactly as before.
                     return process.wait(timeout=remaining)
                 try:
-                    return process.wait(timeout=min(1.0, remaining))
+                    return_code = process.wait(timeout=min(1.0, remaining))
                 except subprocess.TimeoutExpired:
                     pass
+                else:
+                    if turn_limit_hit.is_set():
+                        raise OpenCodeTurnLimitError(
+                            f"OpenCode started step {state.step_count} with "
+                            f"max_turns={max_turns}"
+                        )
+                    return return_code
                 if not step_seen.is_set() and (time.monotonic() - started) > stall_after:
                     raise OpenCodeStallError(
                         f"OpenCode produced no output within {stall_after}s "
