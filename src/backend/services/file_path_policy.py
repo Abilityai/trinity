@@ -129,8 +129,10 @@ INSTRUCTION_FILE_NAMES = ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENTS.o
 # `template.yaml` joins them at the top level only (ent#1006): its `metrics:`
 # block is what the UI declaration form edits, so it takes the same owner tier
 # as CLAUDE.md and the generic Files write is not a back door around the form's
-# gate. No runtime reads a nested one.
-INSTRUCTION_FILES = INSTRUCTION_FILE_NAMES + ("template.yaml",)
+# gate. No runtime reads a nested one. `voice-agent-system-prompt.md` too
+# (trinity-enterprise#1579): a voice session reads it as the agent's voice
+# prompt whenever none is stored.
+INSTRUCTION_FILES = INSTRUCTION_FILE_NAMES + ("template.yaml", "voice-agent-system-prompt.md")
 INSTRUCTION_DIRS = (".claude",)
 INSTRUCTION_NESTED_FILES = (".gemini/GEMINI.md",)
 SKILLS_DIR = ".claude/skills"
@@ -167,6 +169,12 @@ RUNS_CODE_DIRS = (".config/git", ".local/bin", ".local/lib", ".gemini/extensions
 # on PYTHONPATH, so a `sitecustomize.py` there runs in every python process, and
 # `startup.sh` runs at boot.
 RUNS_CODE_PATHS = ("/app", "/app/*")
+# The folder at the top of the home where agents keep the scripts their skills
+# run (trinity-enterprise#1579). Those files run on the owner's turns, so the
+# folder, everything under it, and the folder a link of that name leads to
+# (`run_folder_targets`) take the owner tier to change. By name: it holds
+# before the folder exists too.
+RUN_FOLDERS = ("scripts",)
 
 # The agent server's platform floor: what its routes never write or delete,
 # for every caller, the platform included (it cannot tell callers apart). By
@@ -376,7 +384,7 @@ def classes(path: str, home: str = HOME, *, include_ancestors: bool = False,
         found.add(INSTRUCTIONS)
     if _under(rel, SKILLS_DIR):
         found.add(SKILLS)
-    if rel in RUNS_CODE_FILES or any(_under(rel, d) for d in RUNS_CODE_DIRS):
+    if rel in RUNS_CODE_FILES or any(_under(rel, d) for d in RUNS_CODE_DIRS + RUN_FOLDERS):
         found.add(RUNS_CODE)
     if include_ancestors:
         above = (lambda target: rel == "" or target.startswith(rel + "/"))
@@ -384,9 +392,42 @@ def classes(path: str, home: str = HOME, *, include_ancestors: bool = False,
             found.add(INSTRUCTIONS)
         if above(SKILLS_DIR):
             found.add(SKILLS)
-        if any(above(t) for t in RUNS_CODE_FILES + RUNS_CODE_DIRS):
+        if any(above(t) for t in RUNS_CODE_FILES + RUNS_CODE_DIRS + RUN_FOLDERS):
             found.add(RUNS_CODE)
     return frozenset(found)
+
+
+def run_folder_targets(home: str, resolve) -> tuple:
+    """Where each run folder really lies, when it is a link: the same files
+    by another name. Absolute paths; empty when none is a link. `resolve` is
+    the caller's `os.path.realpath` (this module never reads the disk; only
+    the agent server and the turn guard know the real tree). A name that
+    cannot be resolved holds the whole home (never open on a guess)."""
+    found = []
+    for name in RUN_FOLDERS:
+        lexical = posixpath.join(home, name)
+        try:
+            real = resolve(lexical)
+        except Exception:  # noqa: BLE001 - any failure holds more, never less
+            real = home
+        if real != lexical:
+            found.append(real)
+    return tuple(found)
+
+
+def in_run_folder(path: str, home: str = HOME, *, verb: str = "write", linked=()) -> bool:
+    """Is `path` in a run folder, by name or (with `linked`, from
+    `run_folder_targets`) where a run folder's link leads? For a DELETE, a
+    folder above one counts too."""
+    normalized = normalize(path, home)
+    if not normalized:
+        return False
+    ancestors = verb == DELETE
+    rel = _rel_to_home(normalized, home)
+    if rel is not None and any(_under(rel, d) or (ancestors and (rel == "" or d.startswith(rel + "/")))
+                               for d in RUN_FOLDERS):
+        return True
+    return bool(linked) and _locked(normalized, home, linked, False, ancestors)
 
 
 # --- the backend route floors ----------------------------------------------

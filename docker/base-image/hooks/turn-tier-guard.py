@@ -132,6 +132,12 @@ OWNER_ONLY = (
     "This turn is for a person the agent is shared with, and that path is owner-only. "
     "Ask the agent's owner to do it."
 )
+# trinity-enterprise#1579: the agent's `scripts` folder, told in its own words.
+RUN_FOLDER = "run_folder"
+RUN_FOLDER_OWNER_ONLY = (
+    "This turn is for a person the agent is shared with, and the agent's scripts folder is "
+    "owner-only: it holds the scripts the agent runs. Ask the agent's owner to change it."
+)
 # trinity-enterprise#1637: commands the owner allows for every turn. Must equal
 # `command_allow_list.LIST_PATH` (unit-tested).
 ALLOW_LIST_PATH = "/opt/trinity/command-allow-list.json"
@@ -655,22 +661,33 @@ def main() -> None:
     # the folders they run from are owner tier to change. Reads are untouched,
     # so only a write looks the list up.
     locks, lock_dirs = {}, ()
+    # trinity-enterprise#1579: the agent's `scripts` folder, and the folder a
+    # link of that name leads to; while one exists, a file with a second name
+    # is not written either (the other name may be in it).
+    runs, runs_exist = None, False
     if tool in WRITE_TOOLS:
         acl, held = held_commands()
         if held["entries"]:
             lock_dirs = acl.lock_dirs(held["entries"], HOME, resolve=True)
             locks = {"owner_dirs": lock_dirs, "lock_hidden": True}
+        runs = policy.run_folder_targets(HOME, os.path.realpath)
+        runs_exist = any(os.path.lexists(os.path.join(HOME, name)) for name in policy.RUN_FOLDERS)
 
     refused = []
     for verb, path in [(verb, path) for verb, raw in pairs for path in spellings(raw, data.get("cwd"))]:
         decision = policy.decide(policy.SHARE, verb, path, HOME, **locks)
+        in_runs = runs is not None and policy.in_run_folder(path, HOME, verb=verb, linked=runs)
         if not decision.allowed:
             rule = decision.code
             if locks and policy.decide(policy.SHARE, verb, path, HOME).allowed:
                 # Held by the allowed commands alone: name which of their locks.
                 rule = policy.lock_rule(verb, path, HOME, **locks) or COMMAND_LOCK
+            elif in_runs and rule == policy.OWNER_TIER:
+                rule = RUN_FOLDER
             refused.append((verb, path, rule))
-        elif locks and hard_linked(path):
+        elif in_runs:
+            refused.append((verb, path, RUN_FOLDER))
+        elif (locks or runs_exist) and hard_linked(path):
             # A second name for a file in a locked folder (package caches link
             # into environments): writing it here would change it there.
             refused.append((verb, path, HARD_LINKED))
@@ -695,6 +712,9 @@ def main() -> None:
     if schedule:
         deny_for_schedule(schedule, "search" if search else "path",
                           tool=tool, verb=verb, path=path, tier=tier, rule=code, turn_kind=kind)
+    if code == RUN_FOLDER:
+        deny(RUN_FOLDER_OWNER_ONLY, tool=tool, verb=verb, path=path, tier=tier, rule=code,
+             code="owner_only_run_folder")
     if code == COMMAND_LOCK:
         deny(COMMAND_FOLDER_OWNER_ONLY, tool=tool, verb=verb, path=path, tier=tier, rule=code,
              code="owner_only_command_folder")

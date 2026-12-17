@@ -11285,6 +11285,19 @@
         "security"
       ],
       "description": "The agent server's real validate_widget accepts a dashboard link widget's url only when it is an http:// or https:// address with a plain host, a path in the Trinity app starting with a single slash that stays in the app, or a mailto: or tel: address; any other address, an empty or non-string value, or one over 2048 characters makes the widget invalid with a message naming url, and validate_dashboard strips only that widget, lists it in the warnings and keeps the rest of the section. The cases come from tests/fixtures/link_addresses.json, which the frontend spec src/frontend/tests/unit/webLink.spec.js reads too, and a generated corpus from the same file must give the accepted count and SHA-256 recorded there, so the agent-side rule and the panel's render rule accept the same addresses."
+    },
+    {
+      "file": "unit/test_ent1579_scripts_folder.py",
+      "feature": "abilityai/trinity-enterprise#1579",
+      "added": "2026-12-17",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security",
+        "files"
+      ],
+      "description": "abilityai/trinity-enterprise#1579: the agent's top-level scripts folder takes the owner tier to change. The policy holds it by name (every spelling, mkdir and an ancestor delete, before the folder exists) and leaves reading and every other path as before; the voice prompt file at the top of the home is owner tier too. The agent server refuses a share- or key-tier write, mkdir or delete in it, through a link into it, and in the folder a scripts link leads to, and lets the owner and the platform's writers through. The turn guard refuses a shared turn's file tools there (and where a scripts link leads, and a file with a second name while the folder exists), says why, asks the platform only then, and lets the owner's turn through. The backend refuses by name without asking the agent, says why, marks the Files tab, and audits the agent server's refusal under its own rule."
     }
   ]
 }
