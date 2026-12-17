@@ -19,14 +19,19 @@ the runs it started (`dependencies.acting_turn_reach`, #4173).
   share    anyone else, in one of two kinds:
              person   a person the agent is shared with
              visitor  a turn with no platform user: a channel (Slack, Telegram,
-                      WhatsApp), a public link, a paid call
+                      WhatsApp), a public link, a paid call, whose door matched
+                      no account (below)
   unknown  the execution does not exist, or belongs to another agent
 
 The shell (and running on Gemini/Codex, which no hook can scope) is owner tier,
 with one owner-controlled exception: visitors, by the per-agent guardrail
-`visitor_shell` (default on, so channel agents keep working; off while the
+`visitor_shell` (default off, abilityai/trinity-enterprise#1624; off while the
 setting cannot be read, trinity-enterprise#978). A shared person's turn never
-gets it (ruling 2026-10-19).
+gets it (ruling 2026-10-19). A visitor's turn cannot set up standing work
+(work that later runs as the owner), whatever the switch says
+(`restricts_standing_work`). With the switch on, though, a visitor can run
+commands, and so can leave work behind (a process, or a run it starts on the
+agent) that sets up standing work after the turn has ended.
 
 A schedule run carries no `source_user_id`: the person behind it is the
 schedule's creator (`agent_schedules.owner_id`). A share holder may create a
@@ -42,8 +47,27 @@ signed-in person's email (`source_channel="portal"`). That email is the
 platform's own record of who is chatting, so the turn is rated as that person —
 the owner or an admin is `owner`, anyone else a shared `person`, never a
 visitor. Only that channel's email counts: a public-link turn shares
-`triggered_by="public"`, but its email is what the visitor typed, and reading
-it as an account would let a visitor claim the owner's tier.
+`triggered_by="public"`, and a Workspace feedback filing writes the same
+columns, so a row's email alone never names an account.
+
+A Telegram or WhatsApp direct message, a public-link session and a keyless MCP
+caller are rated as the account their door matched (abilityai/trinity-enterprise#1625).
+Each door decides at dispatch, right after its own access gate, through
+`door_match`: the address it verified (a Telegram or WhatsApp `/login` code, a
+public link's confirmed code, the keyless sign-in code) names an active
+account that is the agent's owner, an admin, a person it is shared with, or —
+when a private module answers through `register_person_match_provider` — a
+person seated on it. The door records that account on the row
+(`source_matched_user_id`); only those doors write it, and it counts only on
+their triggers. The row is then rated live as that account by `_person_tier`,
+as every other turn of theirs is: the owner or an admin is `owner`, a seated
+person with reach `(owner, seat, P)` (below), anyone else a shared `person`. An account
+suspended or deleted since rates a shared person with nobody behind it, and a
+share removed mid-turn leaves a shared person: never a visitor, whom
+`visitor_shell` may give the shell. No match — any Slack message (a Slack
+profile address is the workspace's word, not a code the platform sent), a
+group, an anonymous link, an address with no account or no access — is a
+visitor, as before.
 
 A room turn is rated the same way (trinity-enterprise#1392). The room stamps
 its row with the person whose post started the turn: `source_user_id` for a
@@ -75,8 +99,22 @@ Two more answers are `owner` with a kind, so the person stays on record
              never delegation: it rates P's own tier here. Every lookup fails
              closed to `share`.
 
+A third `owner` answer keeps the person on record (trinity-enterprise#1318):
+
+  seat       a private module may answer that a person is seated on THIS agent,
+             through `register_seat_reach_provider`, asked with (person, agent)
+             only. While the owner leaves the per-agent guardrail
+             `primary_reach` on (the default) and the person can open the
+             agent, their turn is `(owner, seat, P)`: the shell, the owner's
+             MCP servers, a Gemini/Codex turn, on every hop. That is what the
+             container asks about. What the agent's KEY reaches on the platform
+             stays the person's (`held_to_person`, `restricts_owner_tier`,
+             `restricts_standing_work`): no owner-tier route, no standing
+             work, reads narrowed to them.
+             Without a provider nothing changes; every lookup fails closed.
+
 A turn such an answer dispatches carries that person forward
-(`turn_origin_user_id`), and the delegation rule decides again at every hop.
+(`turn_origin_user_id`), and each agent it reaches rates them again.
 
 A continuation stands as the turn it continues (trinity-enterprise#1225). Four
 turns the platform dispatches carry nobody on the row because no person wrote
@@ -108,9 +146,11 @@ lookup that can raise must not become a 500 there.
 """
 import logging
 import unicodedata
+from datetime import datetime, timedelta, timezone
 from typing import Callable, Dict, Iterable, NamedTuple, Optional, Tuple
 
-from config import PORTAL_SOURCE_CHANNEL, ROOM_SOURCE_CHANNEL
+from config import CHAT_LINK_MATCH_MAX_AGE_DAYS, PORTAL_SOURCE_CHANNEL, ROOM_SOURCE_CHANNEL
+from utils.helpers import parse_iso_timestamp
 
 logger = logging.getLogger(__name__)
 
@@ -125,6 +165,11 @@ VISITOR = "visitor"
 # map any kind but `person`/`visitor` to None, so these change nothing there.
 MEMBER = "member"
 DELEGATED = "delegated"
+# trinity-enterprise#1318: a person an optional module seats on the agent, while
+# the owner leaves `primary_reach` on. Owner tier for what the container asks
+# (the shell, the owner's MCP servers, a non-Claude runtime); the agent key's
+# platform reach stays the person's (`held_to_person`).
+SEAT = "seat"
 
 # Every execution-row column `turn_actor` and `persons_conversation_turn` read.
 # `db.get_running_turn_attribution` (the ledger path) must select each of them,
@@ -134,7 +179,7 @@ DELEGATED = "delegated"
 LEDGER_COLUMNS = (
     "id", "agent_name", "source_user_id", "schedule_id", "triggered_by",
     "source_channel", "source_user_email", "source_agent_name",
-    "continues_execution_id", "source_mcp_key_id",
+    "continues_execution_id", "source_mcp_key_id", "source_matched_user_id",
 )
 
 # Platform turns that continue another turn's work and are rated as it
@@ -171,12 +216,23 @@ OWNER_CONFIGURED_TRIGGERS = frozenset({
 _NO_SCHEDULE_IDS = frozenset({"", "__manual__"})
 
 VISITOR_SHELL_KEY = "visitor_shell"
+# trinity-enterprise#1318: the owner's per-agent switch for a seated person's
+# reach (default on). The stored key keeps its first name; the kind and the
+# reason on the wire are seat-neutral, so widening who is seated renames nothing.
+SEAT_REACH_KEY = "primary_reach"
+SEAT_REACH_OFF = "seat_reach_off"
 
 # Surfaces whose `source_user_email` the platform wrote from a person it
 # authenticated, so the email may be read as an account: a Workspace thread and
 # a room (trinity-enterprise#1392). Every other row's email is what a visitor
 # typed or a channel reported.
 _PERSON_EMAIL_CHANNELS = frozenset({PORTAL_SOURCE_CHANNEL, ROOM_SOURCE_CHANNEL})
+
+# The doors that may record the account their verified address matched
+# (abilityai/trinity-enterprise#1625): a channel direct message (the trigger is the
+# channel), a public-link session (`public`) and a keyless MCP caller (`mcp`).
+# `source_matched_user_id` is read only on these triggers.
+DOOR_TRIGGERS = frozenset({"slack", "telegram", "whatsapp", "public", "mcp"})
 
 
 def _user_tier(db, user_id, agent_name: str) -> str:
@@ -210,8 +266,136 @@ def register_person_tier_provider(provider: PersonTierProvider) -> None:
 
 
 def clear_person_tier_providers() -> None:
-    global _person_tier_provider
+    global _person_tier_provider, _seat_reach_provider
     _person_tier_provider = None
+    _seat_reach_provider = None
+
+
+# --- the seat-reach provider (trinity-enterprise#1318) ------------------------
+#
+# A second slot, not a second registration on the one above: that slot is the
+# member module's, single and last-wins. Same contract: the provider is asked
+# ONLY about (person, this agent), never which agent called, so a permission
+# between two agents never decides reach; only a strict `True` counts, and a
+# raise counts as no seat.
+
+_seat_reach_provider: Optional[PersonTierProvider] = None
+
+
+def register_seat_reach_provider(provider: PersonTierProvider) -> None:
+    """Register `provider(db, user_id, agent_name) -> bool`: is this person
+    seated on this agent in a way that makes it work in full for them? Last
+    registration wins. Which seats count is the provider's answer alone."""
+    global _seat_reach_provider
+    _seat_reach_provider = provider
+
+
+def _holds_seat(db, user_id: int, agent_name: str) -> bool:
+    provider = _seat_reach_provider
+    if provider is None:
+        return False
+    # A request that rates many rows of one creator (`RunTierLookups`) asks once.
+    memo = getattr(db, "seat_answers", None)
+    key = (user_id, agent_name)
+    if isinstance(memo, dict) and key in memo:
+        return memo[key]
+    try:
+        answer = provider(db, user_id, agent_name) is True
+    except Exception:  # noqa: BLE001 - fail closed: an unreadable answer elevates nobody
+        answer = False
+    if isinstance(memo, dict):
+        memo[key] = answer
+    return answer
+
+
+def seat_reach_setting(db, agent_name: str) -> Optional[bool]:
+    """The owner's switch for a seated person: True (on, or simply not set),
+    False (the owner turned it off), None when it cannot be read.
+
+    Unreadable is the read raising, a stored value that is not an object, or a
+    `primary_reach` that is not true or false: no reach for that turn, logged,
+    as for `visitor_shell` (ruling 2026-11-25). It is not False: nobody turned
+    anything off, and a refusal must not say so. Never raises."""
+    try:
+        config = db.get_guardrails_config(agent_name, strict=True)
+    except Exception as exc:  # noqa: BLE001 - unreadable: fail closed
+        reason = type(exc).__name__
+    else:
+        if config is None:
+            return True
+        if not isinstance(config, dict):
+            reason = "not_an_object"
+        else:
+            value = config.get(SEAT_REACH_KEY, True)
+            if isinstance(value, bool):
+                return value
+            reason = "not_a_boolean"
+    logger.warning(f"event=seat_reach_unreadable agent={agent_name} reason={reason} reach=off")
+    return None
+
+
+def _opens_agent(db, user_id: int, agent_name: str) -> bool:
+    """Is this a live person who can open the agent (admin, owner, shared)?
+    A seat is a relationship, not access: one left behind after the agent was
+    unshared, or held by a suspended account, gives nothing. Fails closed."""
+    try:
+        user = db.get_user_by_id(user_id)
+        if not user or user.get("suspended_at"):
+            return False
+        username = user.get("username")
+        return bool(username) and db.can_user_access_agent(username, agent_name) is True
+    except Exception:  # noqa: BLE001 - fail closed: an unreadable answer elevates nobody
+        return False
+
+
+def _is_system_agent(db, agent_name: str) -> bool:
+    """Is this the built-in system agent? Its key is `system` scope: it passes
+    the admin gates and no turn fences it (`dependencies.restricted_agent_turn`
+    holds agent-scoped keys only), so a turn with the shell there reads an
+    admin-equivalent key. A seat on it gives nothing (trinity-enterprise#1318).
+    Fails closed: only an explicit False says it is an ordinary agent."""
+    try:
+        return db.is_system_agent(agent_name) is not False
+    except Exception:  # noqa: BLE001 - fail closed: an unreadable answer elevates nobody
+        return True
+
+
+def _seated_person(db, user_id: int, agent_name: str) -> bool:
+    """Seated on this agent, able to open it, and the agent is one a seat
+    counts on. Cheapest first: a person with no seat costs the provider's one
+    answer."""
+    return (_holds_seat(db, user_id, agent_name) and _opens_agent(db, user_id, agent_name)
+            and not _is_system_agent(db, agent_name))
+
+
+def _seat_gives_reach(db, user_id: int, agent_name: str) -> bool:
+    """The seat rule: the provider's yes, the owner's switch on, a live person
+    who can open the agent, and never on the system agent. Never raises."""
+    return (_holds_seat(db, user_id, agent_name)
+            and seat_reach_setting(db, agent_name) is True
+            and _opens_agent(db, user_id, agent_name)
+            and not _is_system_agent(db, agent_name))
+
+
+def seat_reach_off(db, agent_name: str, person) -> bool:
+    """Is `person` seated here and held at share tier only because the owner
+    turned `primary_reach` off? Chooses a refusal's words, never whether to
+    refuse; True only for a switch that reads an explicit False."""
+    person = _int_or_none(person)
+    if person is None or not _seated_person(db, person, agent_name):
+        return False
+    return seat_reach_setting(db, agent_name) is False
+
+
+def held_to_person(tier: str, kind: Optional[str]) -> bool:
+    """Does the agent key's platform reach stay a person's during this turn:
+    its reads narrowed to them? Every share turn, and a seated person's
+    (trinity-enterprise#1318, merge-train ruling 2026-11-21): the seat opens
+    what the agent does inside its container, never what its key reads.
+
+    Strict on purpose. It also GRANTS (the by-id reads of
+    `dependencies.acting_turn_reach`), so an unknown tier must not pass it."""
+    return tier == SHARE or (tier == OWNER and kind == SEAT)
 
 
 def _provider_rates_owner(db, user_id: int, agent_name: str) -> bool:
@@ -224,15 +408,170 @@ def _provider_rates_owner(db, user_id: int, agent_name: str) -> bool:
         return False
 
 
+# --- the run-step provider (an optional private module's answer) -------------
+#
+# An edition module that runs a declared sequence of dispatched steps writes
+# each step's execution row with `triggered_by=RUN_STEP_TRIGGER` and no
+# `source_user_id`. Such a step runs at its agent's own tier, but only when the
+# registered provider confirms the row is a live step it dispatched: with no
+# provider (an OSS build), a provider that answers anything but True, or one
+# that raises, the row rates as a visitor's turn. The trigger is not in
+# `OWNER_CONFIGURED_TRIGGERS` on purpose: its owner tier is never a label.
+
+RUN_STEP_TRIGGER = "run_step"
+
+RunStepProvider = Callable[..., bool]
+_run_step_provider: Optional[RunStepProvider] = None
+
+
+def register_run_step_provider(provider: RunStepProvider) -> None:
+    """Register `provider(db, agent_name, execution) -> bool`. The last
+    registration wins."""
+    global _run_step_provider
+    _run_step_provider = provider
+
+
+def clear_run_step_provider() -> None:
+    global _run_step_provider
+    _run_step_provider = None
+
+
+def _run_step_confirmed(db, agent_name: str, execution) -> bool:
+    provider = _run_step_provider
+    if provider is None:
+        return False
+    try:
+        return provider(db, agent_name, execution) is True
+    except Exception:  # noqa: BLE001 — fail closed: a visitor's turn
+        logger.warning("[turn_tier] run-step provider failed; rating as a visitor", exc_info=True)
+        return False
+
+
+# --- the person-match provider (an optional private module's answer) --------
+
+PersonMatchProvider = Callable[[object, int, str], bool]
+
+_person_match_provider: Optional[PersonMatchProvider] = None
+
+
+def register_person_match_provider(provider: PersonMatchProvider) -> None:
+    """Register the one provider that may count a person seated on an agent as
+    a match for a door's verified address (abilityai/trinity-enterprise#1625):
+    `provider(db, user_id, agent_name) -> bool`. Last registration wins. Only a
+    strict `True` matches; a provider that raises matches nobody. It decides
+    only whether the person is matched; the tier is `_person_tier`'s."""
+    global _person_match_provider
+    _person_match_provider = provider
+
+
+def clear_person_match_providers() -> None:
+    global _person_match_provider
+    _person_match_provider = None
+
+
+def _provider_matches(db, user_id: int, agent_name: str) -> bool:
+    provider = _person_match_provider
+    if provider is None:
+        return False
+    try:
+        return provider(db, user_id, agent_name) is True
+    except Exception:  # noqa: BLE001 - fail closed: an unreadable answer matches nobody
+        return False
+
+
+# A door with no chat link (a public-link session, a keyless MCP connection):
+# its proof ends with the session or the connection, so no age rule applies.
+_NO_CHAT_LINK = object()
+
+
+def _as_utc(value) -> Optional[datetime]:
+    """A stored time as an aware UTC datetime, or None when it cannot be read.
+    ISO-Z, `+HH:MM` and naive values (read as UTC) are all stored; they are
+    compared as times, never as text (Invariant #16)."""
+    if isinstance(value, datetime):
+        moment = value
+    elif isinstance(value, str) and value.strip():
+        try:
+            moment = parse_iso_timestamp(value.strip())
+        except (ValueError, TypeError, OverflowError):
+            return None
+    else:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc)
+
+
+def _chat_link_vouches(link_verified_at, account_created_at) -> bool:
+    """A chat link names an account only while its `/login <code>` is strictly
+    under CHAT_LINK_MATCH_MAX_AGE_DAYS old, and never an account created after
+    the code was redeemed (abilityai/trinity-enterprise#1625). A missing,
+    unreadable or future `verified_at`, or an unreadable `created_at`, vouches
+    for nobody."""
+    verified = _as_utc(link_verified_at)
+    created = _as_utc(account_created_at)
+    if verified is None or created is None:
+        return False
+    age = datetime.now(timezone.utc) - verified
+    if age < timedelta(0) or age >= timedelta(days=CHAT_LINK_MATCH_MAX_AGE_DAYS):
+        return False
+    return created <= verified
+
+
+def door_match(db, agent_name: str, email: Optional[str], *,
+               link_verified_at=_NO_CHAT_LINK) -> Optional[int]:
+    """The account a door's verified address is rated as on `agent_name`, or
+    None (abilityai/trinity-enterprise#1625).
+
+    Called by a door at dispatch, after its own access gate, with the address
+    it verified: never a typed or asserted one. The address names an account
+    (case and surrounding space ignored; nothing else is folded), the account
+    is not suspended, and it is the agent's owner, an admin or a person it is
+    shared with (`email_has_agent_access`), or the registered provider says it
+    is seated on the agent. Anything else is None: the turn stays a visitor.
+
+    `link_verified_at`: the channel router passes it for every channel turn,
+    the chat link's `verified_at` as its adapter read it (None when there is
+    none). It then must be under CHAT_LINK_MATCH_MAX_AGE_DAYS old and not
+    older than the account (`_chat_link_vouches`), or nobody is matched. A
+    public-link session and a keyless MCP connection leave it out.
+
+    A lookup that fails raises: the door refuses the turn, since neither a
+    visitor (who may hold the shell) nor a match is safe to assume."""
+    if not isinstance(email, str):
+        return None
+    address = email.strip().lower()
+    if "@" not in address:
+        return None
+    user = db.get_user_by_email(address)
+    person = _int_or_none((user or {}).get("id"))
+    if person is None or user.get("suspended_at"):
+        return None
+    if link_verified_at is not _NO_CHAT_LINK and not _chat_link_vouches(
+            link_verified_at, user.get("created_at")):
+        return None
+    if db.email_has_agent_access(agent_name, address):
+        return person
+    if _provider_matches(db, person, agent_name):
+        return person
+    return None
+
+
 def _person_tier(db, user_id, agent_name: str) -> Tuple[str, Optional[str], Optional[int]]:
     """(tier, kind, person) for a person's turn: the owner or an admin first
     (`(owner, None, None)`, as before), then the registered provider's member,
-    else a shared person."""
+    then a seated person while the owner leaves `primary_reach` on
+    (trinity-enterprise#1318), else a shared person. Every turn and every hop
+    is rated here, so a seated person's direct turn, their Workspace turn, a run
+    of their schedule and a call another agent makes during their turn all get
+    the same answer."""
     if _user_tier(db, user_id, agent_name) == OWNER:
         return OWNER, None, None
     person = _int_or_none(user_id)
     if person is not None and _provider_rates_owner(db, person, agent_name):
         return OWNER, MEMBER, person
+    if person is not None and _seat_gives_reach(db, person, agent_name):
+        return OWNER, SEAT, person
     return SHARE, PERSON, person
 
 
@@ -500,16 +839,30 @@ def turn_tier_answer(db, agent_name: str, execution_id: Optional[str]) -> Option
     creator by label only (display name, else the username without any email
     domain): the refusal text needs it, and only the agent's own key reads it."""
     execution = db.get_execution(execution_id) if execution_id else None
-    tier, kind, _ = turn_actor(db, agent_name, execution=execution)
+    tier, kind, person = turn_actor(db, agent_name, execution=execution)
     if tier == UNKNOWN:
         return None
     answer: Dict = {"tier": tier, "kind": kind, "shell": shell_allowed(db, agent_name, tier, kind)}
     answer.update(turn_schedule_detail(db, agent_name, execution, tier))
+    # trinity-enterprise#1318: a seated person held back only by the owner's
+    # switch. Added only then, so the hook and the runtime gate can say so; an
+    # older image ignores the field, and a schedule's cause is said first.
+    if not answer["shell"] and kind == PERSON and seat_reach_off(db, agent_name, person):
+        answer["reason"] = SEAT_REACH_OFF
+    # trinity-enterprise#1637: the revision of the commands the owner allows for
+    # every turn. The guard runs one only while its own copy has this revision,
+    # so a turn with no shell, and only that, is told it. An older image
+    # ignores the field.
+    if tier == SHARE and not answer["shell"]:
+        from services import command_allow_list_service
+        revision = command_allow_list_service.turn_revision(db, agent_name)
+        if revision:
+            answer["commands_rev"] = revision
     return answer
 
 
 class RunTierLookups:
-    """The four lookups the rating reads, memoised for one request.
+    """The lookups the rating reads, memoised for one request.
 
     `_user_tier` and `schedule_run_cause` run on it unchanged, so a list of
     schedules costs one user read per distinct creator and one owner read per
@@ -518,13 +871,24 @@ class RunTierLookups:
 
     `can_user_share_agent` is the database's rule (`db/agent_settings/
     sharing.py`) over the memo: an admin, or the username `get_agent_owner`
-    names. A parity test drives both over one table of users."""
+    names. A parity test drives both over one table of users.
+
+    The seat rule (trinity-enterprise#1318) reads four more answers, each
+    asked of the database once per request and kept: the access rule, the
+    agent's guardrails, whether it is the system agent, and the seat
+    provider's answer (`seat_answers`, which `_holds_seat` fills). Without
+    them a schedule read would rate a seated creator differently from the run
+    itself."""
 
     def __init__(self, db):
         self._db = db
         self._users: Dict[int, Optional[Dict]] = {}
         self._by_username: Dict[str, Optional[Dict]] = {}
         self._owners: Dict[str, Optional[Dict]] = {}
+        self._access: Dict[Tuple[str, str], bool] = {}
+        self._guardrails: Dict[Tuple[str, bool], object] = {}
+        self._system: Dict[str, object] = {}
+        self.seat_answers: Dict[Tuple[int, str], bool] = {}
 
     def _remember(self, user_id, user: Optional[Dict]) -> None:
         self._users[user_id] = user
@@ -567,6 +931,23 @@ class RunTierLookups:
             return True
         owner = self.get_agent_owner(agent_name)
         return bool(owner and owner.get("owner_username") == username)
+
+    def can_user_access_agent(self, username, agent_name) -> bool:
+        key = (username, agent_name)
+        if key not in self._access:
+            self._access[key] = self._db.can_user_access_agent(username, agent_name)
+        return self._access[key]
+
+    def get_guardrails_config(self, agent_name, strict: bool = False):
+        key = (agent_name, strict)
+        if key not in self._guardrails:
+            self._guardrails[key] = self._db.get_guardrails_config(agent_name, strict=strict)
+        return self._guardrails[key]
+
+    def is_system_agent(self, agent_name):
+        if agent_name not in self._system:
+            self._system[agent_name] = self._db.is_system_agent(agent_name)
+        return self._system[agent_name]
 
 
 # What a schedule read says about its runs (`ScheduleResponse.runs_as*`).
@@ -650,6 +1031,26 @@ def _workspace_person(db, execution) -> Tuple[bool, Optional[int]]:
     except Exception:  # noqa: BLE001 - fail closed to a shared person
         user = None
     return True, _int_or_none((user or {}).get("id"))
+
+
+def _door_person(db, execution) -> Tuple[bool, Optional[int]]:
+    """`(is_matched_turn, user id)` for a door row that records the account
+    its door matched (`source_matched_user_id`, abilityai/trinity-enterprise#1625).
+    Another trigger or no account recorded → `(False, None)`. The account
+    deleted or suspended since, or an unreadable lookup → `(True, None)`, which
+    rates the turn as a shared person with nobody behind it: never a visitor."""
+    if (_field(execution, "triggered_by") or "").lower() not in DOOR_TRIGGERS:
+        return False, None
+    person = _int_or_none(_field(execution, "source_matched_user_id"))
+    if person is None:
+        return False, None
+    try:
+        user = db.get_user_by_id(person)
+    except Exception:  # noqa: BLE001 - fail closed to a shared person
+        return True, None
+    if not user or user.get("suspended_at"):
+        return True, None
+    return True, person
 
 
 def _continued_turn(db, agent_name: str, execution) -> Tuple[bool, Optional[dict]]:
@@ -816,8 +1217,8 @@ def turn_actor(db, agent_name: str, execution_id: Optional[str] = None, *,
                execution=None) -> Tuple[str, Optional[str], Optional[int]]:
     """(tier, kind, person id) for a turn, by `execution_id` or by the row itself
     (`execution`: any object or dict carrying the `LEDGER_COLUMNS`). `kind` is
-    `person` or `visitor` for a share turn, `member` or `delegated` for an
-    owner turn that is a person's by rule, and None for the owner's own; the
+    `person` or `visitor` for a share turn, `member`, `delegated` or `seat` for
+    an owner turn that is a person's by rule, and None for the owner's own; the
     person id is the user the turn is for, if any."""
     if execution is None:
         execution = db.get_execution(execution_id) if execution_id else None
@@ -847,8 +1248,17 @@ def _rate(db, agent_name: str, execution, hops: int) -> Tuple[str, Optional[str]
             if person is None:
                 return SHARE, PERSON, None
             return _person_tier(db, person, agent_name)
+        # A door that matched its verified address to an account
+        # (abilityai/trinity-enterprise#1625).
+        is_matched, person = _door_person(db, execution)
+        if is_matched:
+            if person is None:
+                return SHARE, PERSON, None
+            return _person_tier(db, person, agent_name)
         trigger = (_field(execution, "triggered_by") or "").lower()
         if trigger in OWNER_CONFIGURED_TRIGGERS:
+            return OWNER, None, None
+        if trigger == RUN_STEP_TRIGGER and _run_step_confirmed(db, agent_name, execution):
             return OWNER, None, None
         return SHARE, VISITOR, None
     tier, kind, person = _person_tier(db, user_id, agent_name)
@@ -863,8 +1273,10 @@ def turn_tier(db, agent_name: str, execution_id: Optional[str] = None, *, execut
 
 def turn_person(db, agent_name: str, execution, _hops: int = 0) -> Optional[int]:
     """The platform user a turn is for: its `source_user_id`, or for a schedule
-    run with none, the schedule's creator; for a continuation, the person of the
-    turn it continues (ent#1225). None when the turn has no person."""
+    run with none, the schedule's creator; for a Workspace or room turn, the
+    account of its email; for a door row, the account its door matched
+    (abilityai/trinity-enterprise#1625); for a continuation, the person of the turn it continues
+    (ent#1225). None when the turn has no person."""
     continuation, origin = _continued_turn(db, agent_name, execution)
     if continuation:
         if origin is None or _hops >= _MAX_CONTINUATION_HOPS:
@@ -876,7 +1288,9 @@ def turn_person(db, agent_name: str, execution, _hops: int = 0) -> Optional[int]
         if has_schedule and schedule is not None:
             uid = _field(schedule, "owner_id")
         elif not has_schedule:
-            uid = _workspace_person(db, execution)[1]
+            is_workspace, uid = _workspace_person(db, execution)
+            if not is_workspace:
+                uid = _door_person(db, execution)[1]
     return _int_or_none(uid)
 
 
@@ -899,11 +1313,12 @@ def _rated_rows(db, agent_name: str, rows):
 
 def running_share_people(db, agent_name: str) -> set:
     """The people (user ids; None for a turn with no person) of every RUNNING
-    share-tier turn on `agent_name`. Read from the ledger, never from a request,
-    so no header the agent sends can change it."""
+    turn on `agent_name` that is held to a person (`held_to_person`: every
+    share-tier turn, and a seated person's). Read from the ledger, never from a
+    request, so no header the agent sends can change it."""
     people = set()
-    for row, (tier, _, _) in _rated_rows(db, agent_name, db.get_running_turn_attribution(agent_name)):
-        if tier == SHARE:
+    for row, (tier, kind, _) in _rated_rows(db, agent_name, db.get_running_turn_attribution(agent_name)):
+        if held_to_person(tier, kind):
             people.add(turn_person(db, agent_name, row))
     return people
 
@@ -915,23 +1330,27 @@ def _visitor_shell_unreadable(agent_name: str, reason: str) -> bool:
 
 
 def visitor_shell_allowed(db, agent_name: str) -> bool:
-    """The owner's choice for channel and public-link visitors (default on).
+    """The owner's choice for channel and public-link visitors (default off,
+    abilityai/trinity-enterprise#1624).
 
     A setting that cannot be read turns the shell off for that turn (ruling
     2026-11-25, trinity-enterprise#978): the read raising, a stored value that
     is not JSON or not an object, or a `visitor_shell` that is not true or
     false (the route writes booleans only). Logged, so an owner can find why a
-    channel agent lost its shell. A setting that is simply not there keeps the
-    default, so channel agents keep working."""
+    channel agent lost its shell. A setting that is simply not there is off:
+    a new agent is created with it off, and every agent that existed before
+    this default changed had it written as it read then (the
+    `visitor_shell_default_off` migration), so an agent is on only where the
+    owner has it on."""
     try:
         config = db.get_guardrails_config(agent_name, strict=True)
     except Exception as exc:  # noqa: BLE001 - unreadable: fail closed
         return _visitor_shell_unreadable(agent_name, type(exc).__name__)
     if config is None:
-        return True
+        return False
     if not isinstance(config, dict):
         return _visitor_shell_unreadable(agent_name, "not_an_object")
-    value = config.get(VISITOR_SHELL_KEY, True)
+    value = config.get(VISITOR_SHELL_KEY, False)
     if not isinstance(value, bool):
         return _visitor_shell_unreadable(agent_name, "not_a_boolean")
     return value
@@ -946,28 +1365,59 @@ def shell_allowed(db, agent_name: str, tier: str, kind: Optional[str]) -> bool:
     return False
 
 
+def restricts_owner_tier(db, agent_name: str, tier: str, kind: Optional[str]) -> bool:
+    """May this turn NOT use the agent's key on what only the agent's owner may
+    do (the owner-tier platform routes)? The shell's line: a shared person
+    never; a visitor while the owner has `visitor_shell` off. And a seated
+    person's turn, which has the shell (trinity-enterprise#1318, merge-train
+    ruling 2026-11-21): managing the agent stays with its owner and admins."""
+    return kind == SEAT or (tier != OWNER and not shell_allowed(db, agent_name, tier, kind))
+
+
 def restricts_standing_work(db, agent_name: str, tier: str, kind: Optional[str]) -> bool:
     """May this turn NOT set up work that later runs as the agent's owner
-    (schedules, loops, reminders, events)? Same line as the shell: a shared
-    person never; a visitor when the owner turned `visitor_shell` off."""
-    return tier != OWNER and not shell_allowed(db, agent_name, tier, kind)
+    (schedules, loops, reminders, events, event subscriptions)? Every turn that
+    is not the owner's, whatever `visitor_shell` says
+    (abilityai/trinity-enterprise#1624). This judges the turn only: with the
+    switch on, a visitor's turn can run commands, and work it leaves behind (a
+    process, or a run it starts on the agent, rated as the owner's) can still
+    set up standing work after the turn has ended. Where the platform matches
+    a visitor to an account, the turn is rated as that account before this is
+    asked. A seated person's turn too, though it is owner tier and has the
+    shell (trinity-enterprise#1318, merge-train ruling 2026-11-21): a schedule
+    the key creates is recorded as the owner's, so its runs would be the
+    owner's own and outlive the seat."""
+    return tier != OWNER or kind == SEAT
 
 
-def running_turn_restricts(db, agent_name: str) -> bool:
-    """Is any RUNNING turn on `agent_name` one that `restricts_standing_work`?
-
-    Read from the ledger, never from a request: an agent key that omits the
-    turn header (a shell `curl`) or names an owner turn still meets the turns
-    actually running, the way its reads do (`running_share_people`, ent#875).
-    An unreadable ledger restricts — the fence fails closed."""
+def _running_turn_restricts(db, agent_name: str, restricts) -> bool:
     try:
         rows = db.get_running_turn_attribution(agent_name)
     except Exception:  # noqa: BLE001 - fail closed
         return True
     for _, (tier, kind, _) in _rated_rows(db, agent_name, rows):
-        if restricts_standing_work(db, agent_name, tier, kind):
+        if restricts(db, agent_name, tier, kind):
             return True
     return False
+
+
+def running_turn_restricts(db, agent_name: str) -> bool:
+    """Is any RUNNING turn on `agent_name` one that `restricts_owner_tier`?
+
+    Read from the ledger, never from a request: an agent key that omits the
+    turn header (a shell `curl`) or names an owner turn still meets the turns
+    actually running, the way its reads do (`running_share_people`, ent#875).
+    An unreadable ledger restricts — the fence fails closed."""
+    return _running_turn_restricts(db, agent_name, restricts_owner_tier)
+
+
+def running_turn_restricts_standing_work(db, agent_name: str) -> bool:
+    """`running_turn_restricts` for standing work: is any RUNNING turn on
+    `agent_name` one that `restricts_standing_work` (not the owner's, or a
+    seated person's)? A visitor turn with the shell can call with the agent's
+    key and no header, so while one runs no call with the key sets up standing
+    work (abilityai/trinity-enterprise#1624). Fails closed."""
+    return _running_turn_restricts(db, agent_name, restricts_standing_work)
 
 
 # --- the turn an agent's key is acting in (#2392 header, ent#926) ------------
@@ -1011,11 +1461,11 @@ def turn_origin_user_id(db, principal) -> Optional[int]:
 
 def _is_the_owners_own(acting: Tuple[str, Optional[str], Optional[int]]) -> bool:
     """An OWNER answer with no person behind it. An owner turn that is a
-    person's by rule (`member`, `delegated`) still dispatches as that person,
-    so the next row records who the work is for and the delegation rule
-    decides again there (trinity-enterprise#1148)."""
+    person's by rule (`member`, `delegated`, `seat`) still dispatches as that
+    person, so the next row records who the work is for and the next agent
+    rates them again (trinity-enterprise#1148, #1318)."""
     tier, kind, person = acting[0], acting[1], acting[2]
-    return tier == OWNER and not (kind in (MEMBER, DELEGATED) and person)
+    return tier == OWNER and not (kind in (MEMBER, DELEGATED, SEAT) and person)
 
 
 def turn_origin_is_unnamed_person(db, principal) -> bool:

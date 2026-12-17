@@ -72,6 +72,7 @@ def tmp_db_conn(tmp_path, monkeypatch):
             spawned_by_agent TEXT,
             spawned_by_key_id TEXT,
             max_parallel_tasks INTEGER,
+            guardrails_config TEXT,
             operator_resume_enabled INTEGER DEFAULT 0,
             wake_on_ending INTEGER,
             deleted_at TEXT

@@ -132,6 +132,11 @@ async def trigger_archive(
             retention_days=request.retention_days,
             delete_after_archive=request.delete_after_archive,
         )
+        if result.get("skipped"):
+            raise HTTPException(
+                status_code=409,
+                detail="A log archival run is already in progress. Try again when it has finished.",
+            )
 
         return {
             "status": "success",
@@ -146,6 +151,8 @@ async def trigger_archive(
             "cutoff_date": result["cutoff_date"],
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Archive failed: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Archive failed ({e.__class__.__name__} — details in backend logs)")

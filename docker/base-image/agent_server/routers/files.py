@@ -6,6 +6,7 @@ import logging
 import errno
 import mimetypes
 import os
+import re
 import secrets
 import shutil
 import stat as stat_mod
@@ -13,6 +14,7 @@ import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import PlainTextResponse, StreamingResponse
@@ -48,6 +50,73 @@ def _load_path_policy():
 
 
 _policy = _load_path_policy()
+
+
+def _load_allow_list():
+    """The vendored allow-list policy (trinity-enterprise#1637), loaded the
+    same way and for the same reason."""
+    import importlib.util
+    import sys
+    name = "trinity_command_allow_list"
+    if name not in sys.modules:
+        source = Path(__file__).resolve().parent.parent / "command_allow_list.py"
+        spec = importlib.util.spec_from_file_location(name, str(source))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        sys.modules[name] = module
+    return sys.modules[name]
+
+
+_allow_list = _load_allow_list()
+# The owner's allowed commands as this container holds them (root-owned).
+_ALLOW_LIST_PATH = _allow_list.LIST_PATH
+_COMMAND_FOLDER_REFUSAL = {
+    "code": "allowed_command_folder",
+    "message": "A command the owner allows for everyone depends on this, so only the owner or "
+               "an admin changes it.",
+}
+_HIDDEN_PATH_REFUSAL = {
+    "code": "allowed_command_hidden_path",
+    "message": "While the owner allows commands for everyone, only the owner or an admin changes "
+               "hidden files at the top of the agent's home.",
+}
+_HARD_LINK_REFUSAL = {
+    "code": "hard_linked_file",
+    "message": "This file has a second name, which may be inside a folder only the owner changes, "
+               "so only the owner or an admin changes it.",
+}
+
+
+def _refuse_command_folder(target: Path, verb: str, tier: Optional[str]) -> None:
+    """While the agent holds commands its owner allows for every turn, a
+    caller below the owner tier does not change the folders they run from
+    (trinity-enterprise#1637).
+
+    The backend refuses by the path as NAMED, from the stored list. Only here
+    is it known where a link leads, so the same rule runs on the resolved
+    target with the folders as they really lie, and a file with a second name
+    is not written (a package cache links into an environment). `tier` is the
+    backend's rating of the caller; no tier is the platform's own writer or
+    the owner, and any value this image does not know is held like a key."""
+    if tier is None or tier == _policy.OWNER:
+        return
+    home = _home_str()
+    entries = _allow_list.load(_ALLOW_LIST_PATH, home)["entries"]
+    if not entries:
+        return
+    rated = tier if tier in (_policy.SHARE, _policy.KEY) else _policy.KEY
+    folders = _allow_list.lock_dirs(entries, home, resolve=True)
+    if not _policy.decide(rated, verb, str(target), home, owner_dirs=folders, lock_hidden=True).allowed:
+        hidden = _policy.lock_rule(verb, str(target), home, owner_dirs=folders,
+                                   lock_hidden=True) == _policy.HIDDEN_PATH_LOCK
+        raise HTTPException(status_code=403, detail=dict(_HIDDEN_PATH_REFUSAL if hidden else _COMMAND_FOLDER_REFUSAL))
+    if verb == _policy.WRITE:
+        try:
+            found = os.lstat(target)
+        except OSError:
+            return
+        if stat_mod.S_ISREG(found.st_mode) and found.st_nlink > 1:
+            raise HTTPException(status_code=403, detail=dict(_HARD_LINK_REFUSAL))
 
 
 def _log_failure(what: str, exc: BaseException) -> None:
@@ -172,10 +241,12 @@ def _refuse_class_change(named: str, target: Path, verb: Optional[str] = None) -
         raise HTTPException(status_code=403, detail=dict(_LINK_REFUSAL))
 
 
-def _mutation_target(path: str, verb: str) -> tuple[Path, str]:
+def _mutation_target(path: str, verb: str, tier: Optional[str] = None) -> tuple[Path, str]:
     """(target, named) for PUT, mkdir and DELETE: the parent resolved, the
     final component NOT followed (a final link is acted on, or refused, as
-    itself). Contained in the home and class-checked."""
+    itself). Contained in the home and class-checked, and, for a caller the
+    backend rates below the owner (`tier`), not inside a folder an allowed
+    command runs from."""
     named = _named_path(path)
     if not named:
         raise HTTPException(status_code=400, detail="Invalid path")
@@ -183,6 +254,7 @@ def _mutation_target(path: str, verb: str) -> tuple[Path, str]:
     target = lexical.parent.resolve() / lexical.name
     _refuse_outside_home(target)
     _refuse_class_change(named, target, verb)
+    _refuse_command_folder(target, verb, tier)
     return target, named
 
 
@@ -488,7 +560,7 @@ def _read_persistent_state() -> list[str]:
 
 
 @router.delete("/api/files")
-async def delete_file(path: str):
+async def delete_file(path: str, tier: Optional[str] = None):
     """
     Delete a file or directory from the workspace.
     Only allows access to /home/developer for security.
@@ -499,7 +571,7 @@ async def delete_file(path: str):
     is fd-based (`shutil.rmtree(dir_fd=...)`), so it does not follow a link
     swapped in mid-walk.
     """
-    target, _named = _mutation_target(path, _policy.DELETE)
+    target, _named = _mutation_target(path, _policy.DELETE, tier)
 
     # Prevent deleting the base directory itself
     if target == _HOME.resolve():
@@ -546,6 +618,17 @@ async def delete_file(path: str):
     }
 
 
+def _inline_disposition(name: str) -> str:
+    """An inline Content-Disposition for any file name (#5148).
+
+    A header value is encoded as Latin-1, so the raw name cannot go in it.
+    RFC 6266: an ASCII `filename=` plus the full name in `filename*=`. The same
+    rule as the backend's `_format_disposition`, which cannot be imported here.
+    """
+    ascii_name = re.sub(r"[^ -~]", "?", name).replace('"', "").replace("\\", "")
+    return f"inline; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name, safe='')}"
+
+
 @router.get("/api/files/preview")
 async def preview_file(path: str):
     """
@@ -590,7 +673,7 @@ async def preview_file(path: str):
         _chunks(),
         media_type=mime_type,
         headers={
-            "Content-Disposition": f'inline; filename="{name}"',
+            "Content-Disposition": _inline_disposition(name),
             "Content-Length": str(st.st_size),
             "X-File-Nlink": str(st.st_nlink),
         },
@@ -711,6 +794,7 @@ async def update_file(
     request: FileUpdateRequest,
     platform: bool = False,
     if_match: Optional[str] = None,
+    tier: Optional[str] = None,
 ):
     """
     Update or create a file's content in the workspace.
@@ -730,6 +814,9 @@ async def update_file(
         request: Request body with content
         platform: If true, allows writes to .trinity directory (platform-initiated)
         if_match: sha256 hex of the content the caller last read (see above)
+        tier: the backend's rating of the caller (owner, share, key); below the
+            owner, the folders an allowed command runs from are not written
+            (trinity-enterprise#1637)
 
     Returns:
         Success status and file info
@@ -737,7 +824,7 @@ async def update_file(
     # Security: Only allow workspace access, by resolved-path containment
     # (#2915), and never through a link that changes the path's class
     # (ent#820). The final component is not followed: a link there is refused.
-    requested_path, _named = _mutation_target(path, _policy.WRITE)
+    requested_path, _named = _mutation_target(path, _policy.WRITE, tier)
 
     # The home itself is a directory, not a file to write: a named 400, as
     # mkdir and DELETE answer, not the 500 its missing parent raised (ent#949).
@@ -802,7 +889,7 @@ async def update_file(
 
 
 @router.post("/api/files/mkdir")
-async def create_folder(path: str):
+async def create_folder(path: str, tier: Optional[str] = None):
     """
     Create a new directory in the workspace.
     Only allows access to /home/developer for security.
@@ -822,7 +909,7 @@ async def create_folder(path: str):
     # This also acts as the CWE-022 path-traversal barrier. Never through a
     # link that changes the path's class (ent#820). (CodeQL py/path-injection)
     allowed_base = _HOME.resolve()
-    requested_path, _named = _mutation_target(path, _policy.WRITE)
+    requested_path, _named = _mutation_target(path, _policy.WRITE, tier)
 
     # Cannot create the home directory itself
     if requested_path == allowed_base:

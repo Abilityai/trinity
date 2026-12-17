@@ -154,7 +154,7 @@ services/credential_requirements_service.py
   get_report          (generation-checked cache → single-flight Redis lock)
       └─ build_report
             ├─ collect_agent_credential_facts   ── docker exec ──►  agent container
-            │     (bash -c "echo <b64> | base64 -d | timeout 10 python3 - 2>/dev/null")
+            │     (bash -c "echo <b64> | base64 -d | timeout 10 python3 -I - 2>/dev/null")
             │        · template.yaml / .mcp.json.template / .env.example  → text (capped)
             │        · .env                                               → KEY NAMES ONLY
             │

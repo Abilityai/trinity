@@ -6,8 +6,8 @@ The public link's async path never answers 202: it pre-creates the row and the
 `skipped` with the gate's notice. The status route returned no text for a
 `skipped` row, and `PublicChat.vue` polled it for 30 minutes before saying
 "Request timed out". It now returns the notice for a `skipped` row the public
-link itself started (`triggered_by == "public"`) — the same access check as
-every other status read (the link token, and the row on the link's agent).
+link itself started (`triggered_by == "public"`). A row anything else started
+is not found on this route (ent#1436).
 
 Driven: `routers.public.public_execution_status`, with the link check, the rate
 limit and the row read stubbed.
@@ -32,10 +32,11 @@ def _status(monkeypatch, *, status, triggered_by="public", agent="finance", reco
     import routers.public as pub
 
     row = SimpleNamespace(id="e1", agent_name=agent, status=status, triggered_by=triggered_by,
-                          response=None, error=NOTICE)
+                          source_channel=None, response=None, error=NOTICE)
     monkeypatch.setattr(pub, "_get_client_ip", lambda request: "1.2.3.4")
     monkeypatch.setattr(pub, "check_public_link_rate_limit", lambda ip: None)
     monkeypatch.setattr(pub, "_validate_public_link", lambda token: {"agent_name": "finance"})
+    monkeypatch.setattr(pub.public_chat_service, "agent_requires_email", lambda name: False)
     monkeypatch.setattr(pub.db, "get_execution", lambda eid: row)
     monkeypatch.setattr(pub.db, "get_gate_requests_by_origin_executions",
                         lambda ids: {"e1": record} if record else {})
@@ -53,9 +54,13 @@ def test_a_refused_public_turn_is_named_a_refusal_not_a_wait(monkeypatch):
     assert (out["error"], out["gate"]) == (NOTICE, "refused")
 
 
-def test_a_skipped_row_another_trigger_started_says_nothing_here(monkeypatch):
-    out = _status(monkeypatch, status="skipped", triggered_by="schedule", record={"state": "pending"})
-    assert (out["error"], out["gate"]) == (None, None)
+def test_a_skipped_row_another_trigger_started_is_not_found_here(monkeypatch):
+    """ent#1436: the route answers only for a turn the public link started."""
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as refused:
+        _status(monkeypatch, status="skipped", triggered_by="schedule", record={"state": "pending"})
+    assert (refused.value.status_code, refused.value.detail) == (404, "Execution not found")
 
 
 def test_a_running_row_still_carries_no_text(monkeypatch):

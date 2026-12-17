@@ -2,7 +2,7 @@
   <div
     ref="canvasEl"
     class="fleet-canvas"
-    :class="{ panning: isPanning }"
+    :class="{ panning: isPanning, 'gv-phone': phone }"
     :style="canvasStyle"
     @pointerdown="onCanvasPointerDown"
     @pointermove="onCanvasPointerMove"
@@ -226,7 +226,8 @@
       </div>
     </div>
 
-    <!-- Zoom controls (bottom-left, Vue Flow-style) -->
+    <!-- Zoom controls (bottom-left, Vue Flow-style; on a phone top-left, with
+         the readout under them: the app's corner button has the bottom-left) -->
     <div class="gv-zoomctl">
       <button type="button" title="Zoom in" aria-label="Zoom in" @click="zoomStep(1.2)">
         <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"></path></svg>
@@ -343,7 +344,8 @@
       <button type="button" class="x" aria-label="Dismiss" @click="gridStore.dismissPersistNotice()">✕</button>
     </div>
 
-    <!-- Board-level legend: the activity chart's trigger colors, once -->
+    <!-- Board-level legend: the activity chart's trigger colors, once (on a
+         phone a row of its own above the app's corner button) -->
     <div class="gv-legend" title="Execution trigger types (14-day activity chart)">
       <span><i class="ls"></i>Scheduled</span>
       <span><i class="lm"></i>Manual · MCP</span>
@@ -381,7 +383,7 @@ import {
   widgetById,
   widgetIdFromKey,
 } from '@/utils/gridWidgets'
-import { zoneAt, firstLoadLayout, firstLoadView, firstLoadBoard, firstViewObstacles, orgMeta, orgChartBoard, hasOwnDepartment } from '@/utils/gridOrg'
+import { zoneAt, firstLoadLayout, firstLoadView, firstLoadBoard, firstViewObstacles, orgMeta, orgChartBoard, hasOwnDepartment, GRID_PHONE_QUERY, phoneCornerVars } from '@/utils/gridOrg'
 import { useFirstRunStore } from '@/stores/firstRun'
 import { CORE_AGENT_ROLES, coreAgentOrder } from '@/utils/firstSession'
 import { useOrgOverlay } from '@/composables/useOrgOverlay'
@@ -414,6 +416,25 @@ const reducedMotion =
   typeof window !== 'undefined' &&
   window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
+// Below 768 px the bottom-left of the screen belongs to the app's own corner
+// element (the assistant's button, or the getting-started steps), so the zoom
+// controls, the legend and the top banners are arranged around it. One answer
+// decides both what the scoped CSS draws (`gv-phone` and the positions, as
+// variables on the root) and which boxes the first view is fitted clear of
+// (`overlayObstacles`), so the two cannot disagree. Declared up here: setup's
+// own sync reaches `overlayObstacles` on a remount.
+const phoneQuery =
+  typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia(GRID_PHONE_QUERY)
+    : null
+const phone = ref(Boolean(phoneQuery?.matches))
+const PHONE_VARS = phoneCornerVars()
+function onPhoneChange(e) {
+  phone.value = Boolean(e.matches)
+  // The controls have moved: an automatic board is fitted again around them.
+  nextTick(measureCanvas)
+}
+
 // --- view state (world transform) ---
 const canvasEl = ref(null)
 const vz = ref(1)
@@ -431,6 +452,7 @@ const worldStyle = computed(() => ({
 const canvasStyle = computed(() => ({
   backgroundSize: `${DOT_GAP * vz.value}px ${DOT_GAP * vz.value}px`,
   backgroundPosition: `${vtx.value}px ${vty.value}px`,
+  ...(phone.value ? PHONE_VARS : null),
 }))
 
 // trinity-enterprise#1416: the person moved the view themselves (zoom or pan);
@@ -1239,7 +1261,7 @@ function overlayObstacles(vw, vh) {
     const r = el?.querySelector(q)?.getBoundingClientRect?.()
     if (box && r && r.width > 0 && r.height > 0) measured.push({ x: r.left - box.left, y: r.top - box.top, w: r.width, h: r.height })
   }
-  return measured.length === OVERLAY_SELECTORS.length ? measured : firstViewObstacles(vw, vh)
+  return measured.length === OVERLAY_SELECTORS.length ? measured : firstViewObstacles(vw, vh, { phone: phone.value })
 }
 
 // trinity-enterprise#1416: an automatic board stays fitted to the window — as
@@ -1270,6 +1292,7 @@ onMounted(() => {
   // Wheel needs passive:false to preventDefault page scroll.
   canvasEl.value.addEventListener('wheel', onWheel, { passive: false })
   window.addEventListener('keydown', onOrgKeydown)
+  phoneQuery?.addEventListener?.('change', onPhoneChange)
   // A debounced layout write must survive the tab going away (ent#413). Its
   // own listener, not the store's visibility poll hook, which `stopPolling`
   // tears down.
@@ -1299,6 +1322,7 @@ onBeforeUnmount(() => {
   clearTimeout(snapFallbackTimer)
   if (rafId) cancelAnimationFrame(rafId)
   window.removeEventListener('keydown', onOrgKeydown)
+  phoneQuery?.removeEventListener?.('change', onPhoneChange)
   destroyOrg()
 })
 </script>
@@ -1686,6 +1710,36 @@ onBeforeUnmount(() => {
 .gv-legend i.ls { background: var(--gv-bk-sched); }
 .gv-legend i.lm { background: var(--gv-bk-man); }
 .gv-legend i.le { background: var(--gv-bk-ext); }
+
+/* --- the corner on a phone --- */
+/* Below 768 px the bottom-left of the screen holds the app's own corner
+   element (the assistant's button, or the getting-started steps), which lay
+   over "Zoom out" and "Fit view". The zoom controls go top-left with the
+   readout under them, and the legend takes a row of its own above the corner,
+   wrapping where it does not fit (it was cut off at the left edge). From
+   768 px up nothing here applies. The positions (`--phone-*`) are
+   `PHONE_CORNER` in utils/gridOrg.js, set on the root by the component with
+   the class, so the first view is fitted around the same numbers. They are
+   not `--gv-*`: that namespace is the theme cascade, defined in both theme
+   blocks above; these are places, the same in both themes. */
+.fleet-canvas.gv-phone .gv-zoomctl {
+  left: var(--phone-inset);
+  top: var(--phone-zoom-top);
+  bottom: auto;
+}
+.fleet-canvas.gv-phone .gv-zoomlvl {
+  left: var(--phone-inset);
+  top: var(--phone-zoomlvl-top);
+  bottom: auto;
+}
+.fleet-canvas.gv-phone .gv-legend {
+  left: var(--phone-inset);
+  right: auto;
+  bottom: var(--phone-legend-bottom);
+  max-width: calc(100% - 2 * var(--phone-inset));
+  flex-wrap: wrap;
+  row-gap: var(--phone-legend-row-gap);
+}
 
 /* --- org overlay: zones, reporting wires, connect handle (ent#305) --- */
 /* Department palette slots (stable hash → slot, gridOrg.deptSlot). Values are
@@ -2121,6 +2175,19 @@ onBeforeUnmount(() => {
 .gv-assignbanner button:hover,
 .gv-emptyzones button:hover {
   background: var(--gv-btn-bg-hover);
+}
+/* On a phone the banner is wider than the canvas, and centred at the top it
+   would lie over the zoom controls that moved there (and it already lay over
+   the org toolbar). It sits under the zoom column and its readout, and wraps. */
+.fleet-canvas.gv-phone .gv-assignbanner,
+.fleet-canvas.gv-phone .gv-emptyzones {
+  top: var(--phone-banner-top);
+  left: var(--phone-inset);
+  right: auto;
+  transform: none;
+  max-width: calc(100% - 2 * var(--phone-inset));
+  flex-wrap: wrap;
+  white-space: normal;
 }
 
 .gv-orgtoast {

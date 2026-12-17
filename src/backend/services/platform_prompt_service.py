@@ -570,10 +570,9 @@ _CODEX_RUNTIMES = frozenset({"codex"})
 
 # Runtimes that run the agent-image file guardrail (trinity-enterprise#945). An
 # empty label is the default runtime, Claude Code; `claude` is its alias in the
-# agent server (runtime_adapter, execution_env). OpenCode runs the same hook
-# through its guard bridge (trinity-enterprise#1382). Every other value — Codex,
+# agent server (runtime_adapter, execution_env). Every other value — Codex,
 # Gemini, anything new — is told nothing blocks the protected paths.
-_GUARDRAIL_HOOK_RUNTIMES = frozenset({"claude-code", "claude", "", "opencode"})
+_GUARDRAIL_HOOK_RUNTIMES = frozenset({"claude-code", "claude", ""})
 
 # Runtimes with the `Agent`/`Task` subagent launcher (trinity-enterprise#643).
 # Claude Code only: agent_service/helpers.py `CLAUDE_RUNTIME_NAMES` plus the

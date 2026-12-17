@@ -441,12 +441,22 @@ const isDeleteProtected = computed(() => isRestricted('delete'))
 const isEditProtected = computed(() => isRestricted('write'))
 const isReadRestricted = computed(() => isRestricted('read'))
 
+// trinity-enterprise#1637: a node held by the owner's allowed commands says
+// which of their two locks holds it (`restricted_rule` on the listed node).
+const LOCK_NOTES = {
+  allowed_command_folder:
+    'A command the owner allows for everyone depends on this, so only the owner or an admin changes it.',
+  allowed_command_hidden_path:
+    "While the owner allows commands for everyone, only the owner or an admin changes hidden files at the top of the agent's home.",
+}
+
 // One line saying why an action is unavailable: below the owner tier it is the
 // share's limit, for the owner it is a protected system file.
 const restrictionNote = computed(() => {
   if (!selectedFile.value || !(isDeleteProtected.value || isEditProtected.value || isReadRestricted.value)) return ''
   if (selectedFile.value.type === 'link') return 'This is a link. Open the file it points to.'
   if (tier.value === 'owner') return 'This is a protected system file and cannot be changed here.'
+  if (LOCK_NOTES[selectedFile.value.restricted_rule]) return LOCK_NOTES[selectedFile.value.restricted_rule]
   return "Only the agent's owner or an admin can change this. A share covers the agent's files except credentials, runtime config and its instructions."
 })
 

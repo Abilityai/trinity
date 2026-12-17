@@ -319,6 +319,19 @@ describe("ent#588 — an agent starts or imports a project (projects.manage)", (
     assert.doesNotMatch(tools.create_project.description, /propose_project_changes/);
   });
 
+  it("import_project states the folder format and hands over what was left out (trinity#4904)", async () => {
+    const answer = {
+      id: "prj_1", name: "Q4", imported: { goal: false, tasks: 2, log_entries: 0, decisions: 0 },
+      skipped: [{ file: "brief.pdf", reason: "not part of a project folder" }],
+    };
+    const tools = makeTools({ importProjectAsAgent: async () => answer });
+    const out = JSON.parse(await tools.import_project.execute({ path: "project_files/q4" }));
+    assert.deepEqual(out.project, answer);
+    for (const said of ["## Goal", "tasks/*.md", "log.md", "decisions.md", "Definition of Done", "`skipped`", "import again"]) {
+      assert.ok(tools.import_project.description.includes(said), said);
+    }
+  });
+
   it("import_project forwards only the path; a second import's 409 is surfaced", async () => {
     const calls: unknown[][] = [];
     const tools = makeTools({

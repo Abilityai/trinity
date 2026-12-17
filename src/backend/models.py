@@ -231,8 +231,13 @@ class AgentConfig(BaseModel):
     # working branch and fork-to-own included) also gets freeze-on-failure.
     kind: Optional[Literal["agent", "deployment"]] = None
     # Multi-runtime support
-    runtime: Optional[str] = "claude-code"  # "claude-code" or "gemini-cli"
+    # Unset = the template's `runtime:` block, else the instance default, else
+    # Claude Code (`services/runtime_catalog.py`, trinity-enterprise#1383).
+    runtime: Optional[str] = None  # "claude-code" | "opencode" | "codex" | "gemini-cli"
     runtime_model: Optional[str] = None  # Model override (e.g., "sonnet-4.5", "gemini-2.5-pro")
+    # Set by the create path when the template itself declared the runtime; a
+    # private attribute, so no request can claim it.
+    _runtime_from_template: bool = PrivateAttr(default=False)
     # Security options
     full_capabilities: Optional[bool] = False  # True = Docker default caps (apt-get works), False = restricted (secure default)
     # Fork-to-own creation (trinity-enterprise#93): copy the github: template
@@ -1367,6 +1372,11 @@ class SystemAgentConfig(BaseModel):
     # the agent) or "deployment" (a deployment of a codebase). Omitted → the
     # platform default (AgentConfig.kind, ent#705).
     kind: Optional[Literal["agent", "deployment"]] = None
+    # trinity-enterprise#1383: the runtime this member is created on, and its
+    # model. Omitted → the same precedence as any create (the template's own
+    # `runtime:` block still wins).
+    runtime: Optional[str] = None
+    runtime_model: Optional[str] = None
     # trinity-enterprise#1030: library skills and skill sets (ent#530) this
     # member holds. Additive: what is missing is assigned, an extra is
     # reported, nothing is ever unassigned.
@@ -2626,6 +2636,9 @@ class ConnectorPlaybook(BaseModel):
     description: Optional[str] = None
     argument_hint: Optional[str] = None
     automation: Optional[str] = None
+    # #1512: True when the playbook declares `script:` — it runs as a script,
+    # with no model. A mark only; the file name is not sent to the caller.
+    script: bool = False
 
 
 class McpExternalAccessStatus(BaseModel):
@@ -2722,6 +2735,35 @@ class McpInlineChatResponse(BaseModel):
     agent: str
     response: str
     execution_id: Optional[str] = None
+
+
+class McpInlineReceiptRequest(BaseModel):
+    """Body for POST /api/internal/mcp-auth/receipt (trinity-enterprise#1412)."""
+    email: str = Field(..., min_length=3, max_length=254)
+    agent: str = Field(..., min_length=1, max_length=100)
+    idempotency_key: str = Field(..., min_length=1, max_length=255)
+
+
+class ConnectorRunReceipt(BaseModel):
+    """Which run a connector call's idempotency claim names
+    (trinity-enterprise#1412). ``none`` — no live claim; ``in_flight`` — the
+    call is still running; ``completed`` — it answered (a reply, or a receipt
+    for a run still going). A read: it never takes a claim or starts a run."""
+    state: str
+    execution_id: Optional[str] = None
+
+
+class ConnectorChatAnswer(BaseModel):
+    """What the chat route answers a connector key (trinity-enterprise#1681):
+    the reply and the run's identity. Built from these named fields, so a field
+    a turn's answer gains later stays out until it is named here."""
+    run_id: Optional[str] = None
+    agent: str
+    status: str                       # finished
+    response: Optional[str] = None    # the agent's reply
+    started_at: Optional[str] = None
+    completed_at: Optional[str] = None
+    message: str
 
 
 # ---------------------------------------------------------------------------
@@ -3038,7 +3080,8 @@ class ScheduleAnalyticsResponse(BaseModel):
     success_count: int
     failed_count: int
     cancelled_count: int
-    success_rate: float
+    # Over finished runs; None when none has finished (#5127).
+    success_rate: Optional[float] = None
     duration_ms: DurationPercentiles
     cost: CostTotals
     tool_calls: ToolCallSummary
@@ -4692,8 +4735,7 @@ class SkillGateMapResponse(BaseModel):
     reach and whether the caller fills it. `hook` is the in-agent gate check's
     state (`ok`, `missing`, `not_root_owned`, `writable`, `unsupported_runtime`,
     `skipped` — Claude Code is not applying the managed hooks,
-    trinity-enterprise#1176 — `not_loaded` — an OpenCode turn's guard did not
-    load, trinity-enterprise#1382 — `predates` or `unknown`), read only on `?probe=true` by a person who may
+    trinity-enterprise#1176 — `predates` or `unknown`), read only on `?probe=true` by a person who may
     manage the agent's skills; null otherwise."""
     agent_name: str
     gates: List[SkillGateEntry]
@@ -5137,6 +5179,16 @@ class SessionMessageRequest(BaseModel):
 class ApiKeyUpdate(BaseModel):
     """Request body for updating an API key."""
     api_key: str
+
+
+class DefaultAgentRuntimeUpdate(BaseModel):
+    """Request body for the instance default runtime (trinity-enterprise#1383)."""
+    runtime: str = Field(max_length=64)
+
+
+class OpenCodeDefaultModelUpdate(BaseModel):
+    """Request body for the OpenCode default model; empty clears it."""
+    model: str = Field(default="", max_length=200)
 
 
 class ApiKeyTest(BaseModel):

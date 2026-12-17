@@ -157,6 +157,21 @@ function gateLineFor({ gate, kinds, recommended, showApproval }) {
  *
  * @returns {{own: object[], shared: object[], unmatchedGates: object[]}}
  */
+/**
+ * #1512 — the `script:` file a playbook declares, from the agent's live
+ * listing, or null. A declared script runs with no model; this is the one
+ * mark the list shows for it (the backend decides, the mark only tells).
+ */
+export function scriptOf(entry) {
+  const v = entry?.script
+  return typeof v === 'string' && v.trim() ? v.trim() : null
+}
+
+function scriptBadge(name, file) {
+  return { label: 'script', variant: 'info',
+    title: `Runs ${file} directly, with no model (capped at 120 s)`, testid: `skill-script-${name}` }
+}
+
 export function buildSkillCards({
   agentList = [], agentListState = 'idle', running = false,
   assigned = [], library = [], conflictNames = new Set(), injectionResults = {},
@@ -209,6 +224,7 @@ export function buildSkillCards({
     if (conflict) badges.push({ label: 'name conflict', variant: 'warning', dot: true, testid: `skill-conflict-${name}` })
     else if (result && INJECTION_BADGES[result.status]) badges.push({ ...INJECTION_BADGES[result.status] })
     if (!userInvocable) badges.push({ label: 'not user-invocable', variant: 'neutral' })
+    if (liveEntry && scriptOf(liveEntry)) badges.push(scriptBadge(name, scriptOf(liveEntry)))
     // Last: the one badge that can grow long (whole on hover), so it never
     // pushes a fact to act on out of the fixed badge area.
     if (viaSets.length) {
@@ -284,6 +300,7 @@ export function buildSkillCards({
         title: 'Delivered by the library but no longer assigned; the next sync removes it' })
     }
     if (!userInvocable) badges.push({ label: 'not user-invocable', variant: 'neutral' })
+    if (scriptOf(s)) badges.push(scriptBadge(s.name, scriptOf(s)))
     const gateKey = gate ? low(gate.skill_name) : gateKeyFor({ name: s.name, dir: skillDir(s) })
     own.push({
       id: `own:${s.name}`, section: 'own', name: s.name, dir: skillDir(s),

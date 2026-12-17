@@ -72,6 +72,7 @@ from . import snapshot_import
 from . import custom_instructions  # #4890
 from .helpers import validate_base_image, is_claude_runtime, validate_runtime, validate_runtime_model
 from utils.template_runtime import template_runtime
+from services import runtime_catalog
 from .lifecycle import RESTRICTED_CAPABILITIES, FULL_CAPABILITIES
 from .capabilities import (
     AGENT_TMPFS_MOUNT,
@@ -1762,6 +1763,9 @@ def _apply_template_runtime(config: AgentConfig, template_data) -> None:
     declared_type, declared_model = template_runtime(template_data)
     if declared_type is not None:
         config.runtime = declared_type
+        # A template that names its runtime brings that runtime's credentials
+        # too, so the platform-provider check below is not applied to it.
+        config._runtime_from_template = True
     if declared_model is not None:
         config.runtime_model = declared_model
 
@@ -1780,10 +1784,20 @@ def _check_runtime(config: AgentConfig) -> None:
     `provider/model`; a bare id would otherwise fail inside the container long
     after creation reported success.
     """
+    # trinity-enterprise#1383: neither the template nor the request named a
+    # runtime, so the instance default decides (Claude Code until an admin
+    # changes it). Written onto the config, so every later reader sees one value.
+    if not config.runtime:
+        config.runtime = runtime_catalog.get_default_runtime()
     validate_runtime(config.runtime)
-    if config.runtime:
-        config.runtime = config.runtime.lower()
+    config.runtime = config.runtime.lower()
     validate_runtime_model(config.runtime, config.runtime_model)
+    # OpenCode chosen by the request or by the instance default runs on the
+    # platform's provider. With none configured the create is refused by name
+    # here, before any reservation, and is never created on Claude Code instead.
+    # Absent reads as "not the template's", the stricter side: the check runs.
+    if not getattr(config, "_runtime_from_template", False):
+        runtime_catalog.require_ready(config.runtime, config.runtime_model)
 
 
 def _resolve_local_template_dir(raw_name: str) -> Path:
@@ -3101,6 +3115,15 @@ def _install_bundled_avatar(config: AgentConfig) -> bool:
         source = os.path.normpath(os.path.join(template_dir, filename))
         if not source.startswith(template_roots):
             return False
+        # The check above is on the name. What is read is where the name leads,
+        # so that has to stay inside this template as well (ent#1363).
+        real_source = os.path.realpath(source)
+        if not real_source.startswith(os.path.join(os.path.realpath(template_dir), "")):
+            logger.warning(
+                "[AVATAR-003] bundled avatar %s of %s is a link out of its template; skipped",
+                filename, config.template)
+            continue
+        source = real_source
         if not os.path.isfile(source) or os.path.getsize(source) > _BUNDLED_AVATAR_MAX_BYTES:
             continue
         from PIL import Image
@@ -3296,12 +3319,15 @@ def _register_agent(
     # #4442: seed the agent's own model, the one its wakes and other
     # platform-started turns run on, from the request's runtime model or the
     # template's declared one. Fill-blank only, so another writer's value stays.
-    _own_model = config.runtime_model or declared_model
-    if _own_model:
-        try:
+    # #4922: a new Claude Code agent that names neither starts on
+    # `NEW_AGENT_DEFAULT_MODEL` (None where it must follow the platform default).
+    try:
+        _own_model = (config.runtime_model or declared_model
+                      or agent_model_seed.new_agent_model(config.name, config.runtime))
+        if _own_model:
             agent_model_seed.seed_default_model(config.name, _own_model, config.runtime, db_ops=db)
-        except Exception as e:
-            logger.warning(f"Could not seed the model of {config.name}: {type(e).__name__}")
+    except Exception as e:
+        logger.warning(f"Could not seed the model of {config.name}: {type(e).__name__}")
 
     # trinity-enterprise#69 Part 2: auto-grant the parent→child
     # permission edge so the spawning agent can immediately

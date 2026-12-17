@@ -12,7 +12,7 @@ No. Credential files — `.env`, `.mcp.json`, key and certificate files, SSH and
 
 ## Can someone I share an agent with get it to do what they can't do themselves?
 
-No. An agent acts for whoever is chatting with it, and Trinity holds it to that person's limits for their turn, decided from the execution record. For a person the agent is shared with, the agent's file tools reach only the paths that person could open in the Files tab, it gets no shell, it cannot set up schedules, loops or reminders for them or create agents, and its key reads only their executions. Gemini CLI, Codex and OpenCode agents cannot enforce this inside the run, so they refuse a shared person's message outright. Channel and public-link visitors get the shell only while the owner's **Channel and public visitors may run commands** switch is on. See [Agent Sharing](../sharing-and-access/agent-sharing.md#what-the-agent-does-for-someone-you-share-it-with).
+No. An agent acts for whoever is chatting with it, and Trinity holds it to that person's limits for their turn, decided from the execution record. For a person the agent is shared with, the agent's file tools reach only the paths that person could open in the Files tab, it gets no shell, it cannot set up schedules, loops or reminders for them or create agents, and its key reads only their executions. Gemini CLI, Codex and OpenCode agents cannot enforce this inside the run, so they refuse a shared person's message outright. Channel and public-link visitors get the shell only while the owner's **Channel and public visitors may run commands** switch is on (off for new agents); a channel, public-link or keyless MCP sender whose verified email belongs to a person the agent is shared with is held to that person's limits instead, and the owner or an admin is recognised as themselves. A visitor's conversation cannot set up schedules, loops, reminders or event subscriptions, but a visitor with the shell can leave work behind that does, so leave the switch off unless you trust those visitors. See [Agent Sharing](../sharing-and-access/agent-sharing.md#what-the-agent-does-for-someone-you-share-it-with).
 
 ## Can an agent reach the platform database or Redis?
 
@@ -139,7 +139,7 @@ No. An agent can write a canvas and mark it for its roster, but it cannot create
 
 ## Can an agent turn on its own wake-on-answer?
 
-No. **Wake this agent when an ask it raised ends** means each answer, cancellation or expiry can start a turn the owner pays for, so the switch belongs to people. An agent's key acts for its owner, but `PUT /api/agents/{name}/operator-resume` refuses it with `403` before anything changes. Only the agent's owner or an admin can turn the switch on or off, from **Settings → Reliability**. An agent can still read the setting, so it can tell whether an answer will wake it. See [Agent Configuration](../agents/agent-configuration.md#wake-when-an-ask-ends).
+No. **Wake this agent when its asks end** means each answer, cancellation or expiry can start a turn the owner pays for, so the switch belongs to people. An agent's key acts for its owner, but `PUT /api/agents/{name}/operator-resume` refuses it with `403` before anything changes. Only the agent's owner or an admin can turn the switch on or off, from **Settings → Reliability**. An agent can still read the setting, so it can tell whether an answer will wake it. See [Agent Configuration](../agents/agent-configuration.md#wake-when-an-ask-ends).
 
 ## Can an agent change its own autonomy, resources, or guardrails?
 

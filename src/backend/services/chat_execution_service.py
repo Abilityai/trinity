@@ -55,7 +55,7 @@ from services.docker_service import get_agent_container
 from services import agent_call_limiter
 from services.agent_call_limiter import BackendAgentCallBudgetExhausted
 from services.model_context import DEFAULT_CONTEXT_WINDOW
-from services.execution_envelope import TaskExecutionErrorCode
+from services.execution_envelope import TaskExecutionErrorCode, failure_words
 from services import wake_policy  # ent#1102: the receipt reports the caller's wake policy
 from services.task_execution_service import (
     _compute_context_used,
@@ -99,6 +99,7 @@ from services import caller_wake_service  # #4733: a /chat slot release drains a
 from services import dispatch_admission_service
 from services import chat_persistence_service
 from services import skill_gate_service
+from services import script_playbook_service  # #1512
 from services.skill_gate_errors import SkillApprovalRequired
 from services import session_turn_service
 from services.runtime_secret_scrub import get_staged_values, scrub_obj, scrub_text
@@ -1235,7 +1236,25 @@ async def run_chat_turn(
     ``ChatDispatchError`` (mapped to HTTP by the router). The ``finally`` always
     releases the capacity slot and any still-in-flight idempotency claim.
     """
+    # #1512: a script playbook call is run by the backend runner, never sent to
+    # a model — on the push path inside this function's `finally` (the slot
+    # and the idempotency claim stay this seam's), on a pull pilot before
+    # anything is queued for the agent's worker.
+    _script_kwargs = dict(
+        name=name, request=request, current_user=current_user, triggered_by=triggered_by,
+        task_execution_id=task_execution_id, chat_activity_id=chat_activity_id,
+        collaboration_activity_id=collaboration_activity_id, session=session,
+        execution=execution, queue_result=queue_result, is_queued=is_queued,
+        chat_timeout=chat_timeout, idem=idem, capacity=capacity,
+    )
     if capacity is None:
+        try:
+            script_response = await _script_chat_turn(**_script_kwargs)
+        except BaseException:
+            idempotency_service.fail(idem)
+            raise
+        if script_response is not None:
+            return script_response
         return await run_pulled_chat_turn(
             name=name,
             request=request,
@@ -1256,6 +1275,10 @@ async def run_chat_turn(
     idem_done = False
     walk = None
     try:
+        script_response = await _script_chat_turn(**_script_kwargs)
+        if script_response is not None:
+            idem_done = True
+            return script_response
         payload = build_chat_payload(
             name=name,
             request=request,
@@ -1324,6 +1347,77 @@ async def run_chat_turn(
         # success path, where complete() already finalized it).
         if not idem_done:
             idempotency_service.fail(idem)
+
+
+async def _script_chat_turn(
+    *, name, request, current_user, triggered_by, task_execution_id, chat_activity_id,
+    collaboration_activity_id, session, execution, queue_result, is_queued, chat_timeout,
+    idem, capacity,
+):
+    """#1512 — the `/chat` hand-off for a script playbook call. None when the
+    message is not one (the chat turn continues exactly as before).
+
+    The runner writes the terminal (through `apply_result`, closing the chat
+    activity); this seam stores the exchange in the chat session, closes the
+    collaboration activity, and completes the idempotency claim with a
+    replayable snapshot. A failed or refused run answers through
+    `_map_task_failure`, the `/task` translation (a refusal is 403)."""
+    result = await script_playbook_service.dispatch(
+        name, request.message,
+        execution_id=task_execution_id,
+        current_user=current_user,
+        activity_id=chat_activity_id,
+        timeout_seconds=chat_timeout,
+        triggered_by=triggered_by,
+        max_parallel=lambda: db.get_max_parallel_tasks(name),  # read only for a script call
+        message_preview=(request.message or "")[:100],
+        slot_held=capacity is not None,
+    )
+    if result is None:
+        return None
+    status = getattr(result, "status", None)
+    succeeded = status == TaskExecutionStatus.SUCCESS
+    content = (result.response or "") if succeeded else (result.error or "")
+    # ent#279: scrub at the writer. The runner already scrubbed its output;
+    # this is the seam's own pass over the text it stores, with the staged
+    # values read off the event loop (one Redis read).
+    content = scrub_text(await asyncio.to_thread(get_staged_values), content)
+    try:
+        if session is not None:
+            await asyncio.to_thread(
+                db.add_chat_message,
+                session_id=session.id,
+                agent_name=name,
+                user_id=current_user.id,
+                user_email=current_user.email or current_user.username,
+                role="assistant",
+                content=content,
+                fields=ChatMessageFields(),
+            )
+    except Exception as e:  # noqa: BLE001 — the run's terminal already stands
+        logger.warning(f"[Chat] script reply not stored for {task_execution_id}: {e}")
+    if collaboration_activity_id:
+        await activity_service.complete_activity(
+            activity_id=collaboration_activity_id,
+            status=ActivityState.COMPLETED if succeeded else ActivityState.FAILED,
+            details={"execution_id": task_execution_id, "script_run": True},
+            **({} if succeeded else {"error": (result.error or "")[:200]}),
+        )
+    if not succeeded:
+        _map_task_failure(name, result, idem=idem)
+    response_data = {
+        "response": result.response,
+        "script_run": await asyncio.to_thread(db.get_execution_script_run, task_execution_id),
+        "execution": {
+            "id": getattr(execution, "id", task_execution_id),
+            "task_execution_id": task_execution_id,
+            "queue_status": queue_result,
+            "was_queued": is_queued,
+            "compaction": None,
+        },
+    }
+    idempotency_service.complete(idem, task_execution_id, response_data)
+    return response_data
 
 
 def _spawn_chat_terminal_report(won, name, task_execution_id, status, summary_or_error):
@@ -1926,6 +2020,7 @@ async def run_async_task(
     images: Optional[list] = None,
     dispatch_gate_checked: bool = False,
     triggered_by_override: Optional[str] = None,
+    expected_form: Optional[str] = None,
 ):
     """
     Async /task background wrapper (issue #95).
@@ -1985,6 +2080,7 @@ async def run_async_task(
             # and every enqueue into the backlog happens after a gate check.
             gate_checked=True,
             max_turns=request.max_turns,  # #2328: the caller's per-task turn cap
+            expected_form=expected_form,  # #1512: an approved run's frozen form
         )
 
         execution_time_ms = int((datetime.utcnow() - start_time).total_seconds() * 1000)
@@ -2554,11 +2650,17 @@ async def _acquire_task_capacity(
     subscription_id,
     x_source_agent,
     idem,
+    script_door=False,
 ):
     """Pre-acquire the /task capacity slot (queue_persistent overflow) shared by
     the async and sync branches. On a deny it releases the idempotency claim and
     raises a ChatDispatchError (429 capacity-full / 503 circuit / 410 ephemeral).
-    Returns (cap_result, effective_timeout)."""
+    Returns (cap_result, effective_timeout).
+
+    ``script_door`` (#1512, trinity#5252 review item 3): a pull pilot's script
+    call (`script_playbook_service.pilot_door_form`). It takes a push slot with
+    ``reject`` and no overflow, as the runner itself does — never the worker's
+    queue, which would hand the call to the model."""
     capacity = get_capacity_manager()
     max_parallel_tasks = db.get_max_parallel_tasks(name)
     cb_enabled = dispatch_breaker_active(name)  # #526: combined global + per-agent gate
@@ -2566,6 +2668,12 @@ async def _acquire_task_capacity(
     if effective_timeout is None:
         effective_timeout = db.get_execution_timeout(name)
 
+    # An if/else over two literals, not a ternary, so the producer census in
+    # test_2048_pull_pilot_reach.py still reads this module's policies.
+    if script_door:
+        overflow_policy = "reject"
+    else:
+        overflow_policy = "queue_persistent"
     try:
         cap_result = await capacity.acquire(
             agent_name=name,
@@ -2573,9 +2681,9 @@ async def _acquire_task_capacity(
             max_concurrent=max_parallel_tasks,
             message_preview=request.message[:100] if request.message else "",
             timeout_seconds=effective_timeout,
-            overflow_policy="queue_persistent",
+            overflow_policy=overflow_policy,
             breaker_enabled=cb_enabled,
-            overflow_payload=PersistentTaskPayload(
+            overflow_payload=None if script_door else PersistentTaskPayload(
                 request=request,
                 effective_timeout=effective_timeout,
                 user_id=user_id,
@@ -2596,8 +2704,8 @@ async def _acquire_task_capacity(
                 status=TaskExecutionStatus.FAILED,
                 result=ExecutionResult(
                     error=(
-                        f"Agent at capacity ({max_parallel_tasks}/{max_parallel_tasks} parallel tasks running) "
-                        f"and backlog is full"
+                        f"Agent at capacity ({max_parallel_tasks}/{max_parallel_tasks} parallel tasks running)"
+                        + ("" if script_door else " and backlog is full")
                     ),
                 ),
             )
@@ -2605,8 +2713,9 @@ async def _acquire_task_capacity(
         raise ChatDispatchError(
             429,
             (
-                f"Agent '{name}' is at capacity ({max_parallel_tasks} parallel tasks) "
-                f"and its backlog is full. Try again later."
+                f"Agent '{name}' is at capacity ({max_parallel_tasks} parallel tasks)"
+                + ("" if script_door else " and its backlog is full")
+                + ". Try again later."
             ),
             headers=_error_code_headers(TaskExecutionErrorCode.CAPACITY),  # #2919
         )
@@ -2706,7 +2815,8 @@ def _map_task_failure(name, result, *, idem):
             # the MCP client reads as its own wait running out.
             raise ChatDispatchError(422, result.error, headers=code_headers)
         idempotency_service.fail(idem)
-        if "at capacity" in (result.error or "") or getattr(
+        words = failure_words(result)  # #1512: never a script's own output
+        if "at capacity" in words or getattr(
             getattr(result, "error_code", None), "value", None
         ) == TaskExecutionErrorCode.CAPACITY.value:
             # #2919: the capacity rejection carries no code, so `capacity`
@@ -2717,7 +2827,7 @@ def _map_task_failure(name, result, *, idem):
                 429, f"Agent '{name}' is at capacity. Try again later.",
                 headers=code_headers or _error_code_headers(TaskExecutionErrorCode.CAPACITY),
             )
-        elif "timed out" in (result.error or ""):
+        elif "timed out" in words:
             # #4891: the run exists (failed, transcript kept), so the answer
             # names it; without the id the caller had no handle to read it by.
             # Still a plain string with "timed out" in it, as readers expect.
@@ -2836,6 +2946,8 @@ async def _dispatch_async(
 ):
     """Async branch (#95): pre-acquire capacity, then either report queued-202 or
     spawn the background task and report accepted-202."""
+    script_form = await script_playbook_service.pilot_door_form(
+        name, request.message, triggered_by=triggered_by)
     cap_result, _effective_timeout = await _acquire_task_capacity(
         mode_label="Task Async",
         name=name,
@@ -2850,6 +2962,7 @@ async def _dispatch_async(
         subscription_id=subscription_id,
         x_source_agent=x_source_agent,
         idem=idem,
+        script_door=script_form is not None,
     )
 
     if cap_result.state == "queued_persistent":
@@ -2918,6 +3031,7 @@ async def _dispatch_async(
             triggered_by_override=(
                 RESERVED_EVENT_TRIGGER if reserved_event_dispatch else None
             ),  # #1578 recursion-break
+            expected_form=script_form,  # #1512: a pilot's script call, frozen at its door
         )
     )
     bg_task.add_done_callback(_on_task_done)
@@ -3037,6 +3151,7 @@ async def _dispatch_sync_backlog(*, name, execution_id, sync_effective_timeout, 
             session_id=row.claude_session_id,
             error=error,
             error_code=error_code,
+            script_run=isinstance(getattr(row, "script_run", None), str),  # #1512
             raw_response={
                 "response": row.response or "",
                 "cost": row.cost,
@@ -3070,6 +3185,7 @@ async def _dispatch_sync_immediate(
     image_data,
     idem,
     x_source_agent,
+    expected_form=None,
 ):
     """Sync immediate path (EXEC-024): delegate to the single applier
     (task_execution_service.execute_task), complete the collaboration activity,
@@ -3095,6 +3211,7 @@ async def _dispatch_sync_immediate(
         dispatch_gate_checked=True,  # #526: router already gated at acquire()
         gate_checked=True,  # ent#751: the /task admission seam ran the skill gate
         max_turns=request.max_turns,  # #2328: the caller's per-task turn cap
+        expected_form=expected_form,  # #1512: a pilot's script call, frozen at its door
     )
 
     if collaboration_activity_id:
@@ -3112,6 +3229,17 @@ async def _dispatch_sync_immediate(
     _map_task_failure(name, result, idem=idem)
 
     response_data = result.raw_response
+    if "response" not in (response_data or {}):
+        # #1512 (trinity#5252 review, item 1): a script playbook's terminal has
+        # no agent response body, so answer from the result itself, in the
+        # shape the backlog long-poll reconstructs from the row.
+        response_data = {
+            **(response_data or {}),
+            "response": result.response or "",
+            "cost": result.cost,
+            "execution_id": execution_id,
+            "claude_session_id": result.session_id,
+        }
 
     # Persist to chat session if requested (#1444: guarded on SUCCESS).
     if request.save_to_session:
@@ -3152,6 +3280,8 @@ async def _dispatch_sync(
 ):
     """Sync branch (#498): pre-acquire; on immediate admit run the single
     applier, else long-poll the backlog drain."""
+    script_form = await script_playbook_service.pilot_door_form(
+        name, request.message, triggered_by=triggered_by)
     cap_result, sync_effective_timeout = await _acquire_task_capacity(
         mode_label="Task Sync",
         name=name,
@@ -3166,6 +3296,7 @@ async def _dispatch_sync(
         subscription_id=subscription_id,
         x_source_agent=x_source_agent,
         idem=idem,
+        script_door=script_form is not None,
     )
 
     if cap_result.state != "admitted":
@@ -3190,6 +3321,7 @@ async def _dispatch_sync(
         image_data=image_data,
         idem=idem,
         x_source_agent=x_source_agent,
+        expected_form=script_form,
     )
 
 
@@ -3871,6 +4003,15 @@ async def terminate_execution(
     if parked is not None:
         return parked
 
+    # #1512: a script playbook run is not in the agent's process registry
+    # (the agent would 404); it is ended through the runner's terminate arm.
+    script = await _terminate_script_run(
+        name, execution_id, task_execution_id, current_user, actor_kind=actor_kind,
+        on_ended=on_ended,
+    )
+    if script is not None:
+        return script
+
     container = get_agent_container(name)
     if not container:
         raise ChatDispatchError(404, "Agent not found")
@@ -3881,6 +4022,47 @@ async def terminate_execution(
         name, execution_id, task_execution_id, current_user, actor_kind=actor_kind,
         on_ended=on_ended,
     )
+
+
+async def _terminate_script_run(
+    name, execution_id, task_execution_id, current_user, actor_kind="operator",
+    on_ended=None,
+):
+    """#1512: end a script playbook run — the row of THIS agent with
+    `script_run` set. Returns None for any other row (the arms below apply).
+    `script_playbook_service.terminate` kills the run's processes and settles
+    CANCELLED through the one-terminal claim and `apply_result`; a run that
+    already ended keeps its terminal (`already_finished`)."""
+    eid = task_execution_id or execution_id
+    if not eid:
+        return None
+    # The script record first: a model row stops here, before any other read,
+    # so its terminate path makes the same reads it made before this arm.
+    try:
+        record = await asyncio.to_thread(db.get_execution_script_run, eid)
+    except Exception:  # noqa: BLE001 — unreadable: the agent arm decides
+        return None
+    # The record is a dict for a script row and None for a model row; anything
+    # else is not proof of a script run.
+    if not isinstance(record, dict):
+        return None
+    try:
+        row = await asyncio.to_thread(db.get_execution, eid)
+    except Exception:  # noqa: BLE001
+        return None
+    if row is None or getattr(row, "agent_name", None) != name:
+        return None
+    won = await script_playbook_service.terminate(name, eid)
+    await _close_dispatch_activity_cancelled(eid, won)
+    if not won:
+        return {"status": "already_finished", "execution_id": execution_id}
+    await _record_cancel_event(
+        name, current_user, eid,
+        details={"execution_id": execution_id, "task_execution_id": task_execution_id,
+                 "status": "terminated", "actor_kind": actor_kind, "script_run": True},
+    )
+    await _audit_terminate_once(name, eid, on_ended, "terminated")
+    return {"status": "terminated", "execution_id": execution_id}
 
 
 async def _cancel_inflight_if_parked(
