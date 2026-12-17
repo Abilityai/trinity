@@ -201,5 +201,4 @@ Frontend: `stores/runtimes.js` is the one reader of both routes. `components/set
 ## Out of scope / open
 
 - The base image with the pinned binary is not yet built and published; agents need a base-image rebuild + recreate.
-- A system manifest export does not write a member's `runtime` back out.
 - Output and logs pass the in-container credential sanitizer, but Claude Code's guardrail hooks (Bash deny-list, credential-file protection) do not run on OpenCode.
