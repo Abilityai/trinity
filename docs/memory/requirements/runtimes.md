@@ -86,7 +86,7 @@
 - **Status**: ✅ Implemented
 - **Description**: Per-agent `voice_system_prompt` field for voice personality
 - **Key Features**: Stored on agent_ownership table, fallback to auto-generated prompt from agent name
-- **Who sets it**: `PUT /api/agents/{name}/voice/prompt` is owner-only (`get_owned_agent`), like `PUT …/voice/name` beside it. `GET` stays open to anyone with access to the agent. This rule covers the stored value (level 1) only.
+- **Who sets it**: `PUT /api/agents/{name}/voice/prompt` is owner-only (`get_owned_agent`), like `PUT …/voice/name` beside it. `GET` stays open to anyone with access to the agent. This rule covers the stored value (level 1); the prompt file (level 2) follows the Files path policy.
 
 ### 29.6 Context Summary (VOICE-006)
 - **Status**: ✅ Implemented

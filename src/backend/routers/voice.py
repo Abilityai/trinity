@@ -1,3 +1,4 @@
+# mcp: none — browser voice sessions and the voice settings of the UI; an agent speaks through send_voice_reply / call_user
 """
 Voice chat routes for Trinity backend (VOICE-001).
 
