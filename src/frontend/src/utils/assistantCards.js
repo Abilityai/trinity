@@ -808,6 +808,9 @@ const TOOL_COPY = Object.freeze({
   approve_workflow_step: (a) => ({ sentence: `Says yes to a step waiting for approval in the workflow${wfName(a.name)}, as you.`, button: 'Approve' }),
   reject_workflow_step: (a) => ({ sentence: `Says no to a step waiting for approval in the workflow${wfName(a.name)}. The run ends for good.`, button: 'Reject' }),
   set_workflow_limits: (a) => ({ sentence: `Changes how many runs of the workflow${wfName(a.name)} may be open at once and start in an hour.`, button: 'Change the limits' }),
+  approve_workflow_station: () => ({ sentence: 'Agrees, as the agent\'s owner, that a workflow may run this step on your agent.', button: 'Agree' }),
+  reject_workflow_station: () => ({ sentence: 'Refuses, as the agent\'s owner, to let a workflow run this step on your agent: that version cannot run.', button: 'Refuse' }),
+  withdraw_workflow_station: () => ({ sentence: 'Withdraws your agreement for a step on your agent: that version stops at its next step; a step already running finishes.', button: 'Withdraw' }),
   record_workflow_step_output: (a) => ({ sentence: `Records what a step of the workflow${wfName(a.name)} handed on, as you.`, button: 'Record it' }),
 })
 

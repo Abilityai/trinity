@@ -52,7 +52,7 @@ describe('the workflows card (ent#1756)', () => {
   it('every workflow tool has the page\'s own words, never its name', () => {
     const tools = ['declare_workflow', 'save_workflow_version', 'start_workflow_run', 'pause_workflow', 'resume_workflow', 'archive_workflow',
       'restore_workflow', 'cancel_workflow_run', 'retry_workflow_step', 'approve_workflow_step', 'reject_workflow_step', 'set_workflow_limits',
-      'record_workflow_step_output']
+      'record_workflow_step_output', 'approve_workflow_station', 'reject_workflow_station', 'withdraw_workflow_station']
     for (const tool of tools) {
       const words = toolCopy({ action: 'tool', tool, args: { workflow_id: 'w1', name: 'Weekly report' } })
       expect(words.sentence, tool).not.toMatch(/Runs “/)
