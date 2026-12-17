@@ -465,6 +465,29 @@ Runs as **root** via `sudo` from `startup.sh`. Reads baseline + `$AGENT_GUARDRAI
 - **Deny semantics (measured, 2.1.220 and 2.1.235)**: the tool is removed from the advertised set — a prompted call yields *"no tool named X exists"*, an **absence** in the transcript, never a visible error. The prompt-side counterweight lives in `platform_prompt_service` (see [system-wide-trinity-prompt.md](system-wide-trinity-prompt.md)): the family paragraph in "Repeating Work and Deferred Ticks" (capability-first phrasing, true on both sides of the image cut) + the always-tier "Nothing survives the end of your turn" section for the one promise that cannot be denied (Bash's own "You will be notified when it completes").
 - Guards: `tests/unit/test_2454_loop_routing.py` (spawn-site discovery + forward vocabulary) and `tests/unit/test_2468_headless_tool_audit.py` (reasons recorded, fragments verbatim, KEPT named, CORE never denied, exact-cover snapshot, reverse vocabulary, guardrails merge). **Release ordering**: the deny is agent-side — inert on the fleet until base-image rebuild + cold agent recreate; the prompt half reaches the fleet on backend deploy alone.
 
+### Turn tier through a backend restart — `hooks/turn-tier-guard.py` (#5173)
+
+The hook asks `GET /api/agents/{name}/executions/{id}/turn-tier` before the shell, an owner-added MCP tool, an owner-only path or a search that needs it. A backend restart used to refuse all of those, the owner's turns included. Now all of it sits in `ask_turn`, so both callers (`guard_shell`, the path branch of `main`) get it:
+
+```
+ask_turn ──▶ attempt (≤ ATTEMPT_LIMIT_SECONDS = 5, a daemon thread + join, the name lookup included)
+   │            ├─ answer: owner with the shell ──▶ write the run's note (owner_at = when the question was sent) ──▶ allow
+   │            ├─ answer: anything else, a 404, a status < 500, a whole body that does not parse ──▶ drop the note ──▶ today's rules
+   │            └─ no answer: refused, reset, name not resolved, timeout, 5xx, a body short of Content-Length
+   ▼
+asks again every ~1 s (jitter 0.5–1.5): WAIT_WITH_NOTE_SECONDS = 10 when the run has a note, else WAIT_SECONDS = 60
+   ▼
+a note with owner_at ≤ NOTE_MAX_AGE_SECONDS (15 min) old ──yes──▶ owner (local log `turn_tier_reused`, age_seconds)
+   └──no──▶ refused `tier_unreachable` (and after a full minute, a `waited_at` mark: that minute is paid once per outage)
+```
+
+- **The note**: `/logs/turn-tier/<sha256(agent\0run)>.json` = `{agent, run, owner_at | waited_at}`, written through a `0600` temp file opened `O_CREAT|O_EXCL|O_NOFOLLOW` and `os.replace`; the folder is made `0700`, and notes older than 15 minutes are pruned (at most 1000 entries scanned) when one is written. It counts only if the folder is not reached through a link and is owned by the agent user, the note is a regular file with one name and at most 4 KB, read with `O_NOFOLLOW|O_NONBLOCK`, for the same agent and run, with no time in the future. Anything else is no note. `/logs` is owner tier in the shared path policy, so a shared person's file tools cannot write one.
+- **Only the owner tier carries over.** A share answer (a shared person, a visitor with `visitor_shell` on, a non-owner's schedule, an allowed command), an unknown run and a refused key never leave a note, and each removes the one that was there: the last answer wins. A reuse does not extend the 15 minutes. `turn_tier_reused` has no event kind, so it stays in the agent's log and is never forwarded.
+- **Refused at once, no wait**: no key, no agent name, a backend URL that does not parse (a bad port included).
+- **The words** open with the agent server's own sentence (`turn_scope.COULD_NOT_CHECK`, the one `failure_classifier` recognises) and name what was tried: `COULD_NOT_CHECK_COMMAND` (the shell), `COULD_NOT_CHECK_TOOL` (an MCP tool), `COULD_NOT_CHECK` (a path or a search). Each says Trinity may be restarting, to go on with what it can and try once more, and to say so in the answer if it still cannot be checked.
+- **The exit**: `entry()` runs the hook and leaves through `os._exit` with exactly 0 or 2, and `managed-settings.d/60-turn-tier-guard.json` registers it with `"timeout": 90` (the longest wait + one attempt + a 15 s margin, unit-tested), because Claude Code lets the tool run when a hook times out or crashes.
+- **Unchanged**: Gemini, Codex and OpenCode ask once before a turn (`agent_server/services/turn_scope.fetch_turn`), and so does the managed-hooks-skipped check; the skill gate keeps its own retry. Stated limits: `architecture/security.md` §5g.
+
 ### Guardrail event spool and forwarder (trinity-enterprise#165)
 
 Before this, no guardrail decision left the container: the hooks appended to `/logs/guardrails.jsonl`, nothing read it, and the file is lost on recreate. Requirement: `requirements/security.md` §28.2.2. The platform store and per-agent read are the ingest side (§28.5).
@@ -481,7 +504,7 @@ Before this, no guardrail decision left the container: the hooks appended to `/l
 | `execution_id` | `TRINITY_EXECUTION_ID` from `/proc/<ppid>/environ`, read once per hook process; `null` past 128 chars. Attribution, not authority |
 | `session_id`, `tool_use_id` | the hook input, kept by `read_stdin_json` |
 
-Derived fields win over a caller's value of the same name, and a fault computing them still writes the legacy record (no `v`). Deny codes: `bash_deny_pattern`, `bash_agent_rule` (bash); `protected_path`, `path_agent_rule` (file); `read_only_path` (read-only); `shell_owner_only`, `shell_visitor_off`, `mcp_owner_only`, `mcp_visitor_off`, `owner_only_path`, `owner_only_run_folder` (the agent's `scripts` folder, trinity-enterprise#1579), `owner_only_search`, `tier_unreachable` (turn tier, which now records the turn's kind as `turn_kind`); `skill_refused`, `skill_check_unreachable` (skill gate). New codes need no backend change (`^[a-z0-9_]{1,64}$`).
+Derived fields win over a caller's value of the same name, and a fault computing them still writes the legacy record (no `v`). Deny codes: `bash_deny_pattern`, `bash_agent_rule` (bash); `protected_path`, `path_agent_rule` (file); `read_only_path` (read-only); `shell_owner_only`, `shell_visitor_off`, `mcp_owner_only`, `mcp_visitor_off`, `owner_only_path`, `owner_only_run_folder` (the agent's `scripts` folder, trinity-enterprise#1579), `owner_only_search`, `tier_unreachable` (turn tier, after the backend did not answer for the whole wait and no recent owner note covered the turn, #5173; it records the turn's kind as `turn_kind`); `skill_refused`, `skill_check_unreachable` (skill gate). New codes need no backend change (`^[a-z0-9_]{1,64}$`).
 
 **Forwarder (`agent_server/guardrail_events.py`).** `schedule_guardrail_forwarder(app)` in `main.py`, gated like the heartbeat (`TRINITY_BACKEND_URL` + `TRINITY_MCP_API_KEY`).
 
@@ -638,6 +661,7 @@ See [read-only-mode.md](read-only-mode.md).
 | `tests/unit/test_ent1637_command_allow_list.py`, `test_ent1637_bash_differential.py`, `test_ent1637_allow_list_parity.py` | The vendored policy: entry validation by named code (Bun, Deno, tsx, ts-node, R and Java in every spelling, also through a link), the line reader's table (`&` read as a chain in each of the three copies), every rule (`X+=`, a second environment, links, `/proc`), entry states, locked folders (`package.json` above them too); every accepted line of ~2,000 generated ones run by real bash through Claude Code's wrapper; three byte-identical copies. `test_ent1637_image_python_path.py`: a real interpreter started with the Dockerfile's `PYTHONPATH` runs a script from another folder without importing anything from the start folder, and `startup.sh`'s own block, run under bash with the value an older image left on the container, hands the same clean value to what it starts |
 | `tests/unit/test_ent1637_guard_hook.py`, `test_ent1637_boot_seed.py`, `test_ent1637_path_policy_locks.py` | The hook on a temp home (runs anywhere): one allowed command in every limited turn, the revision check, each fix text, a plain call only, the folder lock and the hard-link refusal for file tools, the shell-snapshot folder; the boot step; the policy's `owner_dirs` / `lock_hidden` with every existing verdict unchanged |
 | `tests/unit/test_ent1637_set.py`, `test_ent1637_files_tier.py` | The save: no key of any scope, owner or admin, named validation, 409, roll-back of an add the container did not take (and a roll-back that fails), a stored removal, sending the stored list again, when a start replaces the container, when a restart is asked for, a list changed elsewhere, the system agent, the counter, the audit row, the turn answer's revision; every writer of the row listed; the Files routes and the agent server refusing a share holder and a key in the listed folders, the tier handed on, the audit row for an agent-side refusal, the Files tab's marks |
+| `tests/unit/test_5173_guard_backend_restart.py` | The turn-tier hook against a real HTTP backend that is stopped, started, slowed and cut off (runs anywhere): an owner's turn goes on through a restart on every surface after the short wait, any later answer that is not the owner's ends it (share, visitor with the shell, owner without the shell, 404, 403, a broken body), a busy backend is asked again before a note is used, what counts as a note (age, future, run, agent, broken, size, second name, a link to the note or its folder, an unwritable folder) each with its twin, pruning, the first check of an outage waits, the full wait once per outage, every kind of no answer bounded with and without a note (a name lookup that never returns, in a subprocess), the words, the 90 s registration, the exit codes. |
 | `tests/unit/test_ent1002_nested_cli_guardrail.py` | `gated_bash_deny`: the real hook under its registered flags with the marker on and off, refuse and pass tables run on the pinned CLIs, known-limit tables, adversarial commands to 512 KB, the image smoke's marker case |
 
 ---
@@ -648,7 +672,7 @@ See [read-only-mode.md](read-only-mode.md).
 2. **Runtime config root-generated** — written by `sudo` at boot, `0444`; agent process cannot rewrite it post-start without `sudo` (`developer` holds `NOPASSWD:ALL`; `bash_deny` refuses the obvious `sudo` spellings, #3105).
 3. **Hooks tamper-resistant** — in `/opt/trinity/*` (path-denied) and registered in root-owned `/etc/claude-code/managed-settings.json` (also path-denied; ent#345). `sudo` can still rewrite both; `bash_deny` refuses the obvious spellings and agent `/health` reports `guardrails_registration` per request (#3105).
 4. **Override scope minimal** — numeric caps + literal substrings only; regex and credential scanner are platform-owned.
-5. **Fail-closed everywhere** — bad stdin, bad config, or any uncaught hook exception → deny (exit 2). The output scanner fails closed on **content** instead: it withholds the output and exits 0, since the tool has already run (trinity-enterprise#165).
+5. **Fail-closed everywhere** — bad stdin, bad config, or any uncaught hook exception → deny (exit 2). The turn-tier hook leaves through `os._exit` with exactly 0 or 2, so a lookup still blocked at exit cannot turn a refusal into a crash, which Claude Code would treat as allow (#5173). The output scanner fails closed on **content** instead: it withholds the output and exits 0, since the tool has already run (trinity-enterprise#165).
 6. **No value leakage** — credential scanner logs pattern *names*, never matched secrets.
 
 ---
@@ -676,6 +700,7 @@ See [read-only-mode.md](read-only-mode.md).
 | Skill shell lines off | `docker/base-image/hooks/managed-settings.d/55-skill-shell.json`; `agent_server/services/_runtime_config.py` `SKILL_SHELL_OFF_ARGS` (trinity-enterprise#1492) | `tests/unit/test_ent1492_skill_shell_off.py` |
 | Registration smoke (build) | `docker/base-image/hooks/guard002-smoke.py` | — |
 | Hook lib | `docker/base-image/hooks/lib.py` | — |
+| Turn-tier hook | `docker/base-image/hooks/turn-tier-guard.py`, `managed-settings.d/60-turn-tier-guard.json` (90 s) | `tests/unit/test_5173_guard_backend_restart.py` |
 | Event forwarder | `docker/base-image/agent_server/guardrail_events.py` | — |
 | Bash hook | `docker/base-image/hooks/bash-guardrail.py` | 1-66 |
 | File hook | `docker/base-image/hooks/file-guardrail.py` | 1-89 |

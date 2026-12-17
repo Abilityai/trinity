@@ -21,6 +21,7 @@ import json
 import os
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -52,6 +53,20 @@ def mods():
         mp.setitem(sys.modules, "file_path_policy", _load("file_path_policy", _HOOKS / "file_path_policy.py"))
         mp.setitem(sys.modules, "command_allow_list", acl)
         yield _load("_turn_tier_guard_1637", _HOOKS / "turn-tier-guard.py"), lib, acl
+
+
+@pytest.fixture(autouse=True)
+def _no_restart_wait(mods, tmp_path, monkeypatch):
+    """trinity#5173: a backend that does not answer is asked again for up to a
+    minute, and an owner's answer leaves a note under /logs. Here the waits are
+    short, they count from each test's own start, and notes go to the test's
+    temp dir (test_5173_guard_backend_restart.py drives the waits and notes)."""
+    guard = mods[0]
+    monkeypatch.setattr(guard, "NOTE_DIR", str(tmp_path / "turn-tier"))
+    monkeypatch.setattr(guard, "WAIT_SECONDS", 0.3)
+    monkeypatch.setattr(guard, "WAIT_WITH_NOTE_SECONDS", 0.1)
+    monkeypatch.setattr(guard, "RETRY_PAUSE_SECONDS", 0.05)
+    monkeypatch.setattr(guard, "STARTED_AT", time.monotonic())
 
 
 @pytest.fixture
