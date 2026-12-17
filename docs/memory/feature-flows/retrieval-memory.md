@@ -31,6 +31,79 @@ which the agent's **owner shares**: an owner's own turns resolve to it
 in the Workspace and vice versa. Every other person has their own scope and
 never sees the agent's; recall never crosses scopes.
 
+**Who may use the agent scope** — `memory_service.turn_scope(execution)`, the
+one choice of scope for writing and for reading: capture (and its reconcile),
+every recall into a turn's prompt (`recall_for_turn`; the headless block
+`task_memory_block`), the live-turn check (`another_live_scope`) and the
+agent's search door. A person who is not the owner keeps their own scope, as
+before. The agent scope is used only by a turn that may set up standing work:
+`memory_subject.shared_memory_turn`, the one line every component that holds
+memory for the agent asks (Claude Code's auto-memory too, see
+[write-user-memory.md](write-user-memory.md)) — `turn_tier_service.turn_actor`,
+then not `restricts_standing_work` (owner tier and not a seat). That is the
+owner, an admin, a schedule the owner created, a same-owner agent-to-agent call
+(it carries the owner), a delegated call (rated `(owner, delegated)`). A turn
+rated below that uses the scope of the person it is rated as — a shared
+person's Chat-tab (`/task`, `manual`) or MCP turn, a seated person's turn, a
+run of a schedule a shared person created — so its facts land beside that person's `/chat` and Workspace facts
+and its reconcile only ever sees that scope. No memory at all — nothing
+captured, nothing recalled, the search door refuses — when the turn names no
+one (an agent call for a visitor), the rating fails, the signals disagree (the
+row's stamped address and the rated person differ, as in a run of a colleague's
+schedule addressed to someone else), or the turn is the
+owner's address on a door that did not match it to the owner's account (below).
+A workflow step (`run_step`), an approved action and a voice turn are not on
+the whose-memory table and use none either; the line still answers for each, so
+a step the run-step provider does not confirm, or a seated decider's approval,
+would stay out of the agent scope even if the table listed it.
+A row the agent's own key started directly — a self-task, a fan-out, a
+`/task`, a call into another agent — that is rated as the owner's own (no
+person behind it; a delegated call carries its person and is not affected) uses
+no shared memory when a turn that **holds the shell but may not set up standing
+work** ran on the key's agent at any time during the row's run: a visitor's
+turn while the owner has `visitor_shell` on, or a seated person's turn, their
+approval run included (`turn_tier_service.running_shell_turn_restricts_standing_work`,
+read from the ledger from the row's start, fail closed). While such a turn
+runs, work the agent's key starts is not taken as the owner's own. A turn
+without the shell — a shared person's, a visitor's with the switch off, the
+default for new agents (ent#1624), or a row that names nobody and came in
+through no visitor's door (trinity-enterprise#1735) — changes nothing. The
+key's agent decides, so the rule also applies on the callee of a call that
+agent makes into another agent. The row is judged over its whole run, so one
+started beside such a turn stays out of the shared memory when it finishes
+after that turn has ended: what it recalls at its start and what it would store
+at its end get the same answer. Work the key starts after such a turn has
+ended is judged as the owner's own. The fires of a reminder or a loop the key set up are never
+affected: setting one up is standing work, which the standing-work fence refuses
+to the key while any turn that may not set up standing work runs, so each fire
+is the owner's work. **What this costs the owner:** nothing on a default agent.
+On an agent with `visitor_shell` on, or with a seat, and only for rows started
+or running while such a turn runs, the owner's self-tasks, fan-outs and calls
+into other agents started by that agent's key get no retrieval memory (nothing captured, nothing
+recalled) and run with Claude Code's auto-memory off. So nothing a lower-rated
+turn says is presented to the owner's turns as the owner's, and nothing the
+owner's turns established is handed to it.
+
+**The owner on a channel.** The owner's own one-to-one message uses the agent
+scope only when the platform rates it as the owner, which is when its door
+matched the owner's account (`source_matched_user_id`, ent#1625):
+
+- **Telegram / WhatsApp:** while the chat link's `/login <code>` is under 30 days
+  old (`CHAT_LINK_MATCH_MAX_AGE_DAYS`), the DM is the owner's and both remembers
+  into and recalls from the agent scope. Once the link is 30 days old, the DM is
+  rated a visitor and uses no retrieval memory at all — nothing captured, nothing
+  recalled — until the owner sends `/login <code>` again, which makes the link
+  fresh (the same moment the DM also regains the owner's tools).
+- **Slack:** a Slack profile address never names an account, so the owner's
+  Slack DM uses no retrieval memory.
+- The MEM-001 notes and summary keyed by the owner's address are a separate
+  store and are still read into these DMs (follow-up: the channel-address
+  issue).
+
+A run the owner (or an admin) addresses to a person (a seat run) recalls
+**that person's** own memory inside the envelope, and its output goes to
+them: by design — the facts are theirs and came from their own turns.
+
 ## Whose memory — `services/memory_subject.py`
 The ONE rule, read off the execution row (the agent never names the person),
 shared with the MEM-001 write endpoint (`routers/public_memory.py`):
@@ -42,11 +115,13 @@ shared with the MEM-001 write endpoint (`routers/public_memory.py`):
 | channel group / unverified turn | **skip** |
 | `public` / `user` / `chat` turn with a verified `source_user_email` | that person (the owner → agent scope) |
 | anonymous `public` turn | **skip** |
-| `schedule` (no seat), `manual`, `webhook`, `agent`, `mcp`, `self_task`, `loop`, `fan_out`, `reminder`, `event`, `system` | agent scope |
+| `schedule` (no seat), `manual`, `webhook`, `agent`, `mcp`, `self_task`, `loop`, `fan_out`, `reminder`, `event`, `system` | agent scope (then `turn_scope`: only when the turn is rated owner tier and not a seat; otherwise the rated person's scope, or nothing) |
 | `voice`, `voip`, `paid`, `room`, `session`, `skill_gate`, `validation`, anything unknown | **skip** |
 
 The agent scope is an explicit **allowlist**: "no person → agent scope" would
-sweep anonymous and group turns into the shared scope.
+sweep anonymous and group turns into the shared scope. The table is the
+subject; the scope a turn's memory actually uses is `turn_scope` (above). The
+MEM-001 write door reads the table only, so its answers are unchanged.
 
 ## Capture — ONE seam
 `event_dispatch_service.spawn_task_terminal_event` is called by every CAS-won
@@ -57,7 +132,7 @@ hangs there too (a cheap no-op while the switch is off, strong-referenced,
 never raising).
 
 `memory_service.retain_execution`:
-1. Reads the row; resolves the subject; skips when off, opted out, skipped, or empty.
+1. Reads the row; resolves the subject and the scope (`turn_scope`); skips when off, opted out, skipped, no scope, or empty. A turn rated below the owner is extracted as its person's exchange (`User:` and the person scope line).
 2. Builds the transcript: the request's tail (last 4,000 chars) and the outcome,
    **credential-redacted** (`utils/credential_sanitizer.sanitize_text`) and
    margined (`│ `) like the summarizer's input.
@@ -178,13 +253,19 @@ renders the agent scope under `## What you remember from earlier work`. The
 copy-back normaliser drops the retrieved section (and `STRUCTURAL_HEADINGS`
 lists both headings), so facts cannot loop notes → summary → facts.
 
-Call sites (each awaits `recall` first, then passes `retrieved=`):
-- `services/public_chat_service.py` — public link web turns
-- `adapters/message_router.py` — channel one-to-one turns
-- `client_portal/service.py::portal_chat` → `_build_portal_system_prompt(…, retrieved=)`
-- `routers/internal.py` → `schedule_seat_memory.build_seat_caller_prompt(…, retrieved=)` (seat runs)
+Call sites (each awaits `recall_for_turn` first, then passes `retrieved=`).
+`recall_for_turn(turn, query)` reads the scope `turn_scope` gives the turn, so a
+turn reads only the store it is written into. A door that composes its prompt
+before its row exists hands it `memory_service.pending_turn(...)`, the columns
+it then writes (the door match, the portal stamp):
+- `services/public_chat_service.py` — public link web turns (`public`, the verified address, the door match)
+- `adapters/message_router.py` — channel one-to-one turns (the channel, the verified address, the door match, decided before the read)
+- `client_portal/service.py::portal_chat` → `_build_portal_system_prompt(…, retrieved=)` (`public`, the `portal` stamp)
+- `routers/internal.py` → `schedule_seat_memory.build_seat_caller_prompt(…, retrieved=)` (seat runs: the stamped row itself)
 - `services/task_execution_service.py` — headless runs: `memory_service.task_memory_block`
-  prepends the agent block to the caller prompt when the row's subject is the agent scope.
+  prepends the agent block to the caller prompt when the row's subject is the agent scope
+  and `turn_scope` gives it the agent scope (a run of a schedule a shared person created
+  gets no block).
 
 ### Search on demand (trinity-enterprise#1028)
 The injected block is the top of the store for the incoming message; the same
@@ -197,10 +278,12 @@ is `recall_records` without the prompt-block budget and past the recall tail
 matched — a fishing search is the one the owner most wants to see; an owner-door
 row also carries the `actor`), so the owner can see what was looked up.
 The agent door (`POST …/retrieval-memory/search`, MCP `search_memory`) never
-takes a person from the caller: the scope is `memory_subject.resolve` over the
+takes a person from the caller: the scope is `turn_scope` over the
 execution row the agent names — the served person's scope on a person turn, the
-agent scope on a headless run, a 422 `memory_no_subject` with the reason for an
-anonymous or group turn — and an agent-scoped key may only search its own agent,
+agent scope on a headless run rated owner tier, the rated person's scope on a
+turn rated below it (a shared person's Chat-tab or MCP turn), a 422
+`memory_no_subject` with the reason for an anonymous or group turn or one that
+names no one (`unattributed_turn`) — and an agent-scoped key may only search its own agent,
 checked first (ent#840). **The named run must be the turn the agent is in.**
 Nothing proves which turn a request comes from (ent#926: the header is a claim,
 the ledger is the fact), so the row must be `running` — a finished run of another
@@ -209,7 +292,13 @@ merge-train finding on PR #4114) — and no other live turn on the agent may
 resolve to a different scope; while two do, 422 `memory_turn_ambiguous`, as the
 execution reads fail closed. A finished run is 422 `memory_turn_not_live`. The
 MEM-001 write door holds the same rule (#4121), so the ledger read is
-`memory_service.another_live_scope`, and both handlers are declared in
+`memory_service.another_live_scope`. Both doors judge the named turn and each
+live neighbour by `turn_scope`, so the answer does not depend on which of two
+live turns names itself: a shared person's live `/task` beside an owner run is
+a different scope in both directions, and a live turn that uses no memory at
+all — an agent call that names nobody, or a one-to-one channel turn carrying
+the owner's address that the platform does not rate as the owner — is a
+different scope from every turn that uses one. Both handlers are declared in
 `test_ent875_exec_control_routes.READ_SITES` with that rule as their reason. The
 MCP tool sends the platform's `X-Trinity-Execution-Id` over a typed id, because a
 resumed session copies stale ids. The answer's `scope` is the scope that answered
@@ -256,7 +345,7 @@ Forget is a soft delete with `deleted_by`. Both tables cascade with the agent
 | GET | `/api/agents/{name}/retrieval-memory/events?fact_id=&execution_id=&op=&limit=&offset=` | OwnedAgentByName + `require_person` | the journal: one fact's lineage, or everything one run did; `op` ∈ add/update/delete/none/screened/prune/recall/forget/search (422 otherwise) |
 | POST | `/api/agents/{name}/retrieval-memory/extract-preview` | OwnedAgentByName + `require_person` | one exchange through the real extraction on whatever credential would answer for this agent, nothing stored (ent#1027); 422 `memory_no_subject` / `transcript_empty` / `no_extractor` |
 | GET | `/api/agents/{name}/retrieval-memory/search?q=&k=&user_email=` | OwnedAgentByName + `require_person` | the owner's search over one scope (ent#1028): hits with `line`, `relevance`, `score`, provenance; 422 `query_empty` / `invalid_email` / `memory_off`, 503 `memory_unavailable` |
-| POST | `/api/agents/{name}/retrieval-memory/search` | `assert_own_agent` → 403 `agent_only` for a human → `assert_agent_access` (the agent door, MCP `search_memory`; the agent's own key only) | `{execution_id, query, k≤50}` — the scope read off the execution by the whose-memory rule; 422 `memory_no_subject` with the reason when the run serves no one |
+| POST | `/api/agents/{name}/retrieval-memory/search` | `assert_own_agent` → 403 `agent_only` for a human → `assert_agent_access` (the agent door, MCP `search_memory`; the agent's own key only) | `{execution_id, query, k≤50}` — the scope read off the execution by `turn_scope` (the agent scope only for a turn rated owner tier and not a seat); 422 `memory_no_subject` with the reason when the run serves no one or cannot be attributed |
 | GET | `/api/settings/memory` | admin | platform status (`routers/settings/flags.py`) — with `credential_mode` and `platform_key` |
 
 The switch is written through the generic `PUT /api/settings/trinity_memory_enabled`.
@@ -364,6 +453,61 @@ platform key, the summarizer, thread titles following the agent, the
 compatibility checks), the honest status on both cards and the owner preview.
 `test_2766_title_auth_follows_agent.py` keeps its #2766 pins against the
 gateway's resolver.
+
+**Who may use the agent scope.** `tests/unit/test_memory_scope_follows_turn_tier.py`
+drives capture, reconcile, the headless block, the agent search door and the
+auto-memory schedule rule over the real SQLite and the real tier rating: a
+shared or seated person's `/task` and MCP turn and a run of their schedule land
+in their own scope and never update an agent-scope fact; the owner's, an
+admin's, the owner's schedule and a same-owner agent call keep the agent scope;
+an agent call naming nobody, disagreeing signals (a colleague's schedule
+addressed to someone else included) and a rating failure use none;
+a workflow step, an approved action and a voice turn use none, and the line
+keeps an unconfirmed step and a seated decider's approval out of the agent
+scope even with the table widened;
+the search door answers a shared person's live turn from their scope and is
+ambiguous beside a live owner run, and an owner turn beside a shared person's
+live Chat-tab turn is ambiguous too; the MEM-001 door refuses the owner's
+Workspace turn and a Slack turn carrying the owner's address whichever of the
+two it is asked to write for. The readers: the channel router, the seat
+path, the public link and the Workspace are driven through their own code and
+read exactly what the turn would be written into (the owner's Telegram or
+WhatsApp DM with a fresh link, with a 30-day-old link and a Slack DM; a
+colleague's schedule addressed to the owner); the public link and the
+Workspace are followed through the real recall to the prompt composer, which
+receives the owner's facts on the owner's turn and the person's own on theirs.
+Auto-memory agrees with retrieval on every schedule-backed row (cron, retry,
+webhook, Run now by the owner, seat runs; a Run now row carrying a shared
+person is rated by that row), and the pull claim carries every column the
+rating reads, so a door-matched owner turn keeps auto-memory on the pull wire
+as on the push wire. The owner's own turns as the platform
+writes them (Workspace, the door-matched public link and Telegram DM, Chat tab,
+`/chat`, session, A2A, an operator answer or caller wake continuing an owner
+turn, a same-owner agent call, the owner's schedule and a seat run addressed to
+the owner, and an owner with no email address) keep the agent scope and
+auto-memory on a default agent, quiet and beside a running visitor's or shared
+person's turn; the owner's key work (self-task, fan-out, a call into another
+agent) keeps both beside a turn without the shell and uses neither beside a
+visitor's turn with `visitor_shell` on or a seated person's, also when it
+finishes after that turn has ended (and keeps both when it started after that
+turn ended); a reminder or loop the key set up keeps both in every case.
+
+**The store guard.** `test_every_reader_of_the_store_reads_through_the_turn`
+parses `src/backend` (outside the private submodule, the store's own module, its
+table definitions and its DDL) and `src/scheduler`, and lists every place that
+names the store: any public method of `db/memory_facts.py::MemoryFactOperations`
+(read from that class, so a new method is covered) under any owner, the facts
+history log included; the by-scope readers of `memory_service` (`recall`,
+`recall_records`, `search_records`, `_recall_sync`, `_scope_matrix`) as an
+attribute under any owner, as an import, as a bare name inside `memory_service`
+itself, or as a string; `getattr` with a computed name on the module under any
+alias; the module imported by a string; and the two tables, by name or inside
+any string (raw SQL). Each entry must be in a reviewed set with its reason, and
+a reviewed entry the code no longer has fails too. It cannot see a name built
+at run time (joined strings, configuration), `getattr` with a computed name on
+an object that is not the module, code outside those two trees, or the private
+submodule, which keeps its own twin of this guard (the #1677 convention).
+`test_the_guard_sees_each_way_of_naming_the_store` pins each shape it does see.
 
 **Search (trinity-enterprise#1028).** `tests/unit/test_ent1028_memory_search.py`
 drives `search_records` (past the recall tail, journaled with the query,
