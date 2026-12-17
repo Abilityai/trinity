@@ -113,7 +113,9 @@ async function boot(data, scopes) {
   vi.resetModules()
   scopePosts.length = 0
   const html = readFileSync(resolve(ORB_DIR, 'index.html'), 'utf8')
-  document.body.innerHTML = html.split('<body>')[1].split('</body>')[0].replace(/<script[\s\S]*?<\/script>/g, '')
+  const page = new DOMParser().parseFromString(html, 'text/html')
+  page.querySelectorAll('script').forEach((el) => el.remove())
+  document.body.replaceChildren(...page.body.childNodes)
   HTMLCanvasElement.prototype.getContext = () => stub()
   window.requestAnimationFrame = () => 0
 
