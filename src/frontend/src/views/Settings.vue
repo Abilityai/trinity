@@ -146,21 +146,21 @@
                        the same response's `edition`, so nothing pops in. -->
                   <div v-for="f in retentionFields" :key="f.key">
                     <label :for="`retention-${f.key}`" class="flex items-center gap-2 text-sm font-medium text-gray-700 dark:text-gray-300">
-                      {{ f.label }}
-                      <BaseBadge v-if="isEnvSourced(retention, f)" :title="f.envTitle">env</BaseBadge>
+                      {{ t('settings.retention.fields.' + f.key) }}
+                      <BaseBadge v-if="isEnvSourced(retention, f)" :title="f.envTitle ? t('settings.retention.env.' + f.key) : null">env</BaseBadge>
                     </label>
-                    <div class="mt-1 flex items-center gap-2" :title="isEnvSourced(retention, f) ? f.envTitle : null">
+                    <div class="mt-1 flex items-center gap-2" :title="isEnvSourced(retention, f) && f.envTitle ? t('settings.retention.env.' + f.key) : null">
                       <input
                         :id="`retention-${f.key}`"
                         type="number" min="0" :max="f.max"
                         v-model.number="retentionForm[f.key]"
                         :disabled="!retentionEntitled || retentionSaving || isEnvSourced(retention, f)"
-                        :aria-describedby="isEnvSourced(retention, f) ? `retention-${f.key}-env` : null"
+                        :aria-describedby="isEnvSourced(retention, f) && f.envTitle ? `retention-${f.key}-env` : null"
                         :class="RETENTION_INPUT_CLASS"
                       />
-                      <span class="text-sm text-gray-500 dark:text-gray-400">{{ f.unit }}<template v-if="f.hint"> · {{ f.hint }}</template></span>
+                      <span class="text-sm text-gray-500 dark:text-gray-400">{{ f.unit === 'days' ? t('settings.retention.unitDays') : t('settings.retention.unitPoints') }}<template v-if="f.hint"> · {{ t('settings.retention.unlimitedHint') }}</template></span>
                     </div>
-                    <span v-if="isEnvSourced(retention, f)" :id="`retention-${f.key}-env`" class="sr-only">{{ f.envTitle }}</span>
+                    <span v-if="isEnvSourced(retention, f) && f.envTitle" :id="`retention-${f.key}-env`" class="sr-only">{{ t('settings.retention.env.' + f.key) }}</span>
                   </div>
                   <!-- Audit log — always shown, never editable (integrity floor) -->
                   <div>
@@ -178,8 +178,8 @@
                     @click="saveRetention" :disabled="retentionSaving || !retentionDirty"
                     class="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50"
                   >{{ retentionSaving ? t('common.saving') : t('settings.retention.saveRetention') }}</button>
-                  <span v-if="retentionSaved" class="text-sm text-green-600 dark:text-green-400">Saved — applied live.</span>
-                  <span class="text-xs text-gray-400">0 disables a sweep · values below the {{ retention.community_floor_days }}-day floor are raised to it.</span>
+                  <span v-if="retentionSaved" class="text-sm text-green-600 dark:text-green-400">{{ t('settings.retention.savedLive') }}</span>
+                  <span class="text-xs text-gray-400">{{ t('settings.retention.floorHint', { days: retention.community_floor_days }) }}</span>
                 </div>
                 <!-- ent#671: a rejected save (e.g. a value out of bounds) stays
                      beside the form it came from — it used to replace the whole
@@ -782,9 +782,9 @@
           <!-- API Keys Section -->
           <div v-if="activeTab === 'integrations'" class="bg-white dark:bg-gray-800 shadow dark:shadow-gray-900 rounded-lg">
             <div class="px-6 py-4 border-b border-gray-200 dark:border-gray-700">
-              <h2 class="text-lg font-medium text-gray-900 dark:text-white">API Keys</h2>
+              <h2 class="text-lg font-medium text-gray-900 dark:text-white">{{ t('settings.apiKeys.title') }}</h2>
               <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-                Configure API keys required for agent operation.
+                {{ t('settings.apiKeys.description') }}
               </p>
             </div>
 
@@ -793,7 +793,7 @@
                 <!-- Anthropic API Key -->
                 <div>
                   <label for="anthropic-key" class="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                    Anthropic API Key
+                    {{ t('settings.apiKeys.anthropic') }}
                   </label>
                   <div class="mt-1 flex gap-2">
                     <div class="relative flex-1">
@@ -828,7 +828,7 @@
                         <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
                         <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
                       </svg>
-                      Test
+                      {{ t('settings.apiKeys.test') }}
                     </button>
                     <button
                       @click="saveApiKey"
@@ -839,7 +839,7 @@
                         <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
                         <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
                       </svg>
-                      Save
+                      {{ t('common.save') }}
                     </button>
                     <button
                       v-if="anthropicKeyStatus.configured && anthropicKeyStatus.source === 'settings'"
@@ -851,7 +851,7 @@
                         <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
                         <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
                       </svg>
-                      Remove
+                      {{ t('settings.apiKeys.remove') }}
                     </button>
                   </div>
                   <!-- Status/Result -->
@@ -872,9 +872,9 @@
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
                       </svg>
                       <span class="text-status-success-700 dark:text-status-success-400">
-                        Configured
+                        {{ t('settings.apiKeys.configured') }}
                         <span class="text-gray-500 dark:text-gray-400">
-                          ({{ anthropicKeyStatus.source === 'settings' ? 'from settings' : 'from environment' }})
+                          ({{ anthropicKeyStatus.source === 'settings' ? t('settings.apiKeys.fromSettings') : t('settings.apiKeys.fromEnvironment') }})
                         </span>
                       </span>
                     </template>
@@ -883,12 +883,12 @@
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
                       </svg>
                       <span class="text-state-autonomous-700 dark:text-state-autonomous-400">
-                        Not configured - required for agents
+                        {{ t('settings.apiKeys.notConfigured') }}
                       </span>
                     </template>
                   </div>
                   <p class="mt-2 text-sm text-gray-500 dark:text-gray-400">
-                    Required for agents to use Claude. Get your key at
+                    {{ t('settings.apiKeys.anthropicHelp') }}
                     <a href="https://console.anthropic.com" target="_blank" class="text-action-primary-600 dark:text-action-primary-400 hover:underline">
                       console.anthropic.com
                     </a>
@@ -898,7 +898,7 @@
                 <!-- GitHub Personal Access Token -->
                 <div class="mt-6">
                   <label for="github-pat" class="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                    GitHub Personal Access Token (PAT)
+                    {{ t('settings.apiKeys.github') }}
                   </label>
                   <div class="mt-1 flex gap-2">
                     <div class="relative flex-1">
@@ -933,7 +933,7 @@
                         <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
                         <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
                       </svg>
-                      Test
+                      {{ t('settings.apiKeys.test') }}
                     </button>
                     <button
                       @click="saveGithubPat"
@@ -956,7 +956,7 @@
                         <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
                         <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
                       </svg>
-                      Remove
+                      {{ t('settings.apiKeys.remove') }}
                     </button>
                   </div>
                   <!-- Status/Result -->
@@ -1803,9 +1803,9 @@ Example:
           <!-- MCP Server URL Section (#76) -->
           <div v-if="activeTab === 'mcp-keys' && isAdmin" class="bg-white dark:bg-gray-800 shadow dark:shadow-gray-900 rounded-lg">
             <div class="px-6 py-4 border-b border-gray-200 dark:border-gray-700">
-              <h2 class="text-lg font-medium text-gray-900 dark:text-white">MCP Server URL</h2>
+              <h2 class="text-lg font-medium text-gray-900 dark:text-white">{{ t('settings.mcpKeys.serverUrlTitle') }}</h2>
               <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-                Configure the external MCP server URL shown on the API Keys page. Leave empty to auto-detect from the hostname, using https when the reverse proxy reports an HTTPS connection.
+                {{ t('settings.mcpKeys.serverUrlDescription') }}
               </p>
             </div>
             <div class="px-6 py-4">
@@ -1958,7 +1958,7 @@ Example:
                             :disabled="savingGithubTemplates"
                             class="text-status-danger-600 hover:text-status-danger-900 dark:text-status-danger-400 dark:hover:text-status-danger-300 disabled:opacity-50"
                           >
-                            Remove
+                            {{ t('settings.apiKeys.remove') }}
                           </button>
                         </td>
                       </tr>

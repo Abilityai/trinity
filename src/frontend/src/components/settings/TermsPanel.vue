@@ -18,20 +18,19 @@
     <div class="px-6 py-5">
       <div class="flex items-start justify-between gap-3">
         <div>
-          <h3 class="text-lg font-medium text-gray-900 dark:text-gray-100">Terms of use</h3>
+          <h3 class="text-lg font-medium text-gray-900 dark:text-gray-100">{{ t('settings.terms.title') }}</h3>
           <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-            Shown once to every person on their first visit, on any door. Saving a new text
-            asks everyone again at their next visit.
+            {{ t('settings.terms.description') }}
           </p>
         </div>
         <BaseBadge v-if="terms" :variant="terms.is_default ? 'neutral' : 'info'" dot data-testid="terms-panel-state">
-          {{ terms.is_default ? 'shipped default' : 'custom text' }}
+          {{ terms.is_default ? t('settings.terms.shippedDefault') : t('settings.terms.customText') }}
         </BaseBadge>
       </div>
 
       <!-- #1927: gated on "no data yet", never on the in-flight flag. -->
       <div v-if="view.state === 'loading'" class="mt-4" aria-busy="true" data-testid="terms-panel-loading">
-        <span class="sr-only">Loading the terms…</span>
+        <span class="sr-only">{{ t('settings.terms.loading') }}</span>
         <div class="h-9 w-64 rounded-md bg-gray-100 dark:bg-gray-750 animate-pulse motion-reduce:animate-none" aria-hidden="true"></div>
         <div class="mt-3 h-40 rounded-md bg-gray-100 dark:bg-gray-750 animate-pulse motion-reduce:animate-none" aria-hidden="true"></div>
       </div>
@@ -40,8 +39,8 @@
         v-else-if="view.state === 'failed'"
         dense
         class="mt-4"
-        title="Couldn't load the terms"
-        message="The current terms could not be read. Try again."
+        :title="t('settings.terms.loadFailedTitle')"
+        :message="t('settings.terms.loadFailedMessage')"
         :detail="errorDetail(store.error)"
         :retrying="store.loading"
         @retry="store.load()"
@@ -50,19 +49,19 @@
       <div v-else-if="terms" class="mt-5 space-y-4">
         <BaseToggle
           v-model="required"
-          label="Ask every person to accept the terms"
-          aria-label="Ask every person to accept the terms"
+          :label="t('settings.terms.askEveryone')"
+          :aria-label="t('settings.terms.askEveryone')"
           :disabled="saving"
           data-testid="terms-panel-required"
           @update:modelValue="saveSwitch"
         />
         <p class="text-xs text-gray-500 dark:text-gray-400 -mt-2">
-          Off: nobody is asked, on any door. Already recorded acceptances are kept.
+          {{ t('settings.terms.askOff') }}
         </p>
 
         <BaseInput
           v-model="title"
-          label="Title"
+          :label="t('settings.terms.titleLabel')"
           :disabled="saving"
           :error="titleError"
           data-testid="terms-panel-title"
@@ -70,12 +69,12 @@
 
         <BaseTextarea
           v-model="text"
-          label="Text (Markdown)"
+          :label="t('settings.terms.textLabel')"
           :rows="12"
           mono
           :disabled="saving"
           :error="textError"
-          help="What a person reads before accepting. Markdown headings and lists render on the terms screen."
+          :help="t('settings.terms.textHelp')"
           data-testid="terms-panel-text"
         />
 
@@ -85,35 +84,35 @@
           <BaseButton
             :disabled="!dirty || saving || !!clientError"
             :loading="saving"
-            loading-label="Saving…"
+            :loading-label="t('common.saving')"
             data-testid="terms-panel-save"
             @click="save"
-          >Save as a new version</BaseButton>
+          >{{ t('settings.terms.saveNew') }}</BaseButton>
           <BaseButton
             variant="secondary"
             :disabled="saving || terms.is_default"
             data-testid="terms-panel-restore"
             @click="confirmRestore = true"
-          >Restore the default</BaseButton>
+          >{{ t('settings.terms.restore') }}</BaseButton>
           <button
             v-if="dirty"
             type="button"
             class="text-sm text-gray-600 dark:text-gray-400 underline"
             data-testid="terms-panel-discard"
             @click="discard"
-          >Discard</button>
+          >{{ t('settings.terms.discard') }}</button>
           <span v-if="savedNotice" class="text-sm text-status-success-700 dark:text-status-success-400" role="status" data-testid="terms-panel-saved">
             {{ savedNotice }}
           </span>
         </div>
         <p class="text-xs text-gray-500 dark:text-gray-400 tabular-nums" data-testid="terms-panel-version">
-          Current version: {{ terms.version }}
+          {{ t('settings.terms.currentVersion', { version: terms.version }) }}
         </p>
 
         <!-- The record -->
         <div class="pt-3 border-t border-gray-200 dark:border-gray-750">
           <div class="flex items-center justify-between gap-3">
-            <h4 class="text-sm font-medium text-gray-900 dark:text-gray-100">Acceptances</h4>
+            <h4 class="text-sm font-medium text-gray-900 dark:text-gray-100">{{ t('settings.terms.acceptances') }}</h4>
             <span class="text-xs text-gray-600 dark:text-gray-300 tabular-nums" data-testid="terms-panel-acceptances-total">
               {{ acceptancesTotal }}
             </span>
@@ -121,25 +120,25 @@
           <InlineError
             v-if="store.acceptancesError"
             class="mt-2"
-            message="The acceptance list could not be loaded."
+            :message="t('settings.terms.acceptancesLoadFailed')"
             :detail="errorDetail(store.acceptancesError)"
             @dismiss="store.acceptancesError = null"
           />
           <p v-else-if="store.acceptancesLoaded && !store.acceptances.length" class="mt-2 text-sm text-gray-600 dark:text-gray-300" data-testid="terms-panel-acceptances-empty">
-            Nobody has accepted yet. The next person to sign in is asked.
+            {{ t('settings.terms.acceptancesEmpty') }}
           </p>
           <div v-else-if="store.acceptances.length" class="mt-2 max-h-64 overflow-y-auto rounded-md border border-gray-200 dark:border-gray-750">
             <table class="min-w-full text-sm">
               <thead class="sticky top-0 bg-gray-100 dark:bg-gray-750 text-[11px] font-mono uppercase tracking-wide text-gray-600 dark:text-gray-300">
                 <tr>
-                  <th class="px-3 py-2 text-left font-medium">Account</th>
-                  <th class="px-3 py-2 text-left font-medium">Version</th>
-                  <th class="px-3 py-2 text-left font-medium">Accepted</th>
+                  <th class="px-3 py-2 text-left font-medium">{{ t('settings.terms.account') }}</th>
+                  <th class="px-3 py-2 text-left font-medium">{{ t('settings.terms.version') }}</th>
+                  <th class="px-3 py-2 text-left font-medium">{{ t('settings.terms.accepted') }}</th>
                 </tr>
               </thead>
               <tbody>
                 <tr v-for="row in store.acceptances" :key="row.id" class="border-t border-gray-200 dark:border-gray-750" data-testid="terms-panel-acceptance">
-                  <td class="px-3 py-2 text-gray-900 dark:text-gray-100">{{ row.email || `user #${row.user_id}` }}</td>
+                  <td class="px-3 py-2 text-gray-900 dark:text-gray-100">{{ row.email || t('settings.terms.userFallback', { id: row.user_id }) }}</td>
                   <td class="px-3 py-2 font-mono text-[12px] text-gray-600 dark:text-gray-300">{{ row.terms_version }}</td>
                   <td class="px-3 py-2 text-gray-600 dark:text-gray-300 tabular-nums" :title="row.accepted_at">{{ formatWhen(row.accepted_at) }}</td>
                 </tr>
@@ -152,9 +151,9 @@
 
     <ConfirmDialog
       v-model:visible="confirmRestore"
-      title="Restore the default terms?"
-      message="The shipped text replaces your custom text. The default is its own version: anyone who accepted it before is not asked again; anyone who only accepted your custom text is asked at their next visit."
-      confirm-text="Restore the default"
+      :title="t('settings.terms.restoreTitle')"
+      :message="t('settings.terms.restoreMessage')"
+      :confirm-text="t('settings.terms.restoreConfirm')"
       @confirm="restore"
     />
   </div>
@@ -162,6 +161,7 @@
 
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
+import { useI18n } from '../../i18n'
 import BaseBadge from '../base/BaseBadge.vue'
 import BaseButton from '../base/BaseButton.vue'
 import BaseInput from '../base/BaseInput.vue'
@@ -174,6 +174,7 @@ import { useTermsStore } from '../../stores/terms'
 import { viewState } from '../../utils/loadingState'
 import { termsClientError } from '../../utils/termsEditor'
 
+const { t } = useI18n()
 const store = useTermsStore()
 
 const title = ref('')
@@ -196,7 +197,9 @@ const titleError = computed(() => (clientError.value?.field === 'title' ? client
 const acceptancesTotal = computed(() => {
   if (!store.acceptancesLoaded) return ''
   const n = store.acceptances.length
-  return n === 1 ? '1 acceptance' : `${n} acceptances${n >= 200 ? ' · latest 200 shown' : ''}`
+  if (n === 1) return t('settings.terms.acceptancesOne')
+  if (n >= 200) return t('settings.terms.acceptancesCapped', { n })
+  return t('settings.terms.acceptancesMany', { n })
 })
 
 function adopt() {
@@ -241,7 +244,7 @@ async function run(action, done, { onFail } = {}) {
     await store.loadAcceptances()
   } catch (e) {
     const d = e.response?.data?.detail
-    saveError.value = (d && d.message) || 'The terms were not saved. Try again.'
+    saveError.value = (d && d.message) || t('settings.terms.saveFailed')
     saveErrorDetail.value = errorDetail(e)
     if (onFail) onFail()
   } finally {
@@ -252,17 +255,17 @@ async function run(action, done, { onFail } = {}) {
 function save() {
   if (clientError.value || !dirty.value) return
   // The server's answer is the saved text, so the watcher adopts it (not dirty any more).
-  return run(() => store.save({ title: title.value, text: text.value }), 'Saved as a new version — everyone else is asked at their next visit.')
+  return run(() => store.save({ title: title.value, text: text.value }), t('settings.terms.savedNew'))
 }
 
 function restore() {
-  return run(() => store.restoreDefault().then(adopt), 'The default terms are back.')
+  return run(() => store.restoreDefault().then(adopt), t('settings.terms.restored'))
 }
 
 function saveSwitch(value) {
   // A failed save must not leave the toggle showing a state the server never took.
   return run(() => store.save({ required: value }),
-    value ? 'Everyone is asked at their next visit.' : 'Nobody is asked.',
+    value ? t('settings.terms.everyoneAsked') : t('settings.terms.nobodyAsked'),
     { onFail: adoptSwitch })
 }
 
@@ -274,14 +277,14 @@ onMounted(async () => {
 
 function formatWhen(iso) {
   if (!iso) return '—'
-  const t = Date.parse(iso)
-  if (Number.isNaN(t)) return iso
-  const diff = Date.now() - t
+  const parsed = Date.parse(iso)
+  if (Number.isNaN(parsed)) return iso
+  const diff = Date.now() - parsed
   const day = 86_400_000
-  if (diff < 60_000) return 'just now'
-  if (diff < 3_600_000) return `${Math.round(diff / 60_000)} min ago`
-  if (diff < day) return `${Math.round(diff / 3_600_000)} h ago`
-  if (diff < 30 * day) return `${Math.round(diff / day)} d ago`
-  return new Date(t).toISOString().slice(0, 10)
+  if (diff < 60_000) return t('settings.terms.justNow')
+  if (diff < 3_600_000) return t('settings.terms.minutesAgo', { count: Math.round(diff / 60_000) })
+  if (diff < day) return t('settings.terms.hoursAgo', { count: Math.round(diff / 3_600_000) })
+  if (diff < 30 * day) return t('settings.terms.daysAgo', { count: Math.round(diff / day) })
+  return new Date(parsed).toISOString().slice(0, 10)
 }
 </script>
