@@ -85,6 +85,21 @@ class TaskExecutionResult:
     # as `retryable=False` — while the agent sat on a fresh subscription and a
     # re-send would very likely have worked (#2638 gap 4).
     subscription_switch: Optional[dict] = None
+    # #1512: the run was a script playbook, so `error` is the platform's own
+    # first line followed by what the script printed. See `failure_words`.
+    script_run: bool = False
+
+
+def failure_words(result) -> str:
+    """The part of a failed result's ``error`` a status reader may match on.
+
+    Readers answer 429 on "at capacity" and 504 on "timed out". A script's
+    output rides in ``error`` below the platform's first line, and matching it
+    would let the script pick the HTTP answer: "busy, try again" for a run that
+    failed and may have acted. A model run's text is returned whole.
+    """
+    error = getattr(result, "error", None) or ""
+    return error.partition("\n")[0] if getattr(result, "script_run", False) is True else error
 
 
 @dataclass

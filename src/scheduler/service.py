@@ -1772,6 +1772,13 @@ class SchedulerService:
             )
             return
 
+        # #1512 (H7c): a script playbook run is never retried. A script need
+        # not be idempotent, and a second copy could start beside a first one
+        # still running in the container; the schedule's next tick is the retry.
+        if getattr(execution, "script_run", None):
+            logger.info(f"Execution {execution.id} was a script run; not retrying")
+            return
+
         # #3993: a turn limit (#3988) is deterministic. The same task under the
         # same cap stops at the same place, so a retry burns a full turn budget
         # for the same failure.

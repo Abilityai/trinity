@@ -3082,6 +3082,17 @@ class CleanupService:
             # Race condition: execution completed normally between check and update
             return False
 
+        # #1512 review H4: a script playbook row gets its finish audit row
+        # from whichever writer ends it (no-op for a model row). Own guard:
+        # the import itself can fail, and a model row must end exactly as
+        # it did before the hook existed.
+        try:
+            from services import script_playbook_service
+            await script_playbook_service.audit_external_terminal(
+                agent_name, execution_id, status=TaskExecutionStatus.FAILED, reason="watchdog")
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[Watchdog] Script finish audit skipped for {execution_id}: {e}")
+
         # #1804: this writer just won the terminal CAS, so it owns closing the
         # paired dispatch activity. Before, the row stayed `started` until the
         # 120-minute backstop closed it with a fabricated
@@ -3588,6 +3599,20 @@ async def _recover_execution(
         )
         await capacity.release(agent_name, execution["id"])
         if won:
+            # #1512 review H4: the finish audit row of a script playbook run.
+            # Own try/except, like the activity close below: the terminal
+            # write already won, so a failure here (the lazy import included)
+            # must not flip this row from `recovered` to `errors`.
+            try:
+                from services import script_playbook_service
+                await script_playbook_service.audit_external_terminal(
+                    agent_name, execution["id"], status=TaskExecutionStatus.FAILED,
+                    reason="backend_restart", record=execution.get("script_run"),
+                    after_restart=True)
+            except Exception as e:  # noqa: BLE001
+                logger.warning(
+                    f"[Recovery] Script finish audit skipped for {execution['id']}: {e}"
+                )
             # #1804: startup recovery is the issue's own reproduction path —
             # restart the backend mid-run and the execution goes terminal while
             # its chat_start activity stays `started` for the 120-minute

@@ -2143,7 +2143,7 @@ widgets:
   # LINK - clickable link (NOT 'href'!)
   - type: link
     label: "Documentation"      # Required
-    url: "https://example.com"  # Required - MUST use 'url'
+    url: "https://example.com"  # Required - MUST use 'url'; an http(s) address, a Trinity path like /agents/name, or a mailto:/tel: address (anything else is stripped)
     external: true              # Optional: opens in new tab
     style: button               # Optional: 'button' or omit for text link
     color: blue                 # Optional
