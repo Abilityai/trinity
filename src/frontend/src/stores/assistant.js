@@ -335,9 +335,10 @@ function creditCount(n) {
 
 /**
  * ent#1697: the header line when the allowance is counted in credits; '' when it is not
- * (an older instance), so the line below reads as before. A trial has no reset and ends
- * when its credits are used. Nothing left: the instance's own notice when it sends one.
- * The cost of the last turn is not shown.
+ * (an older instance), so the line below reads as before. A trial has no reset: it shows the
+ * end date its allowance still carries (the instance keeps it), else it ends when its credits
+ * are used. A trial ended on its days is said by planLine before this. Nothing left: the
+ * instance's own notice when it sends one. The cost of the last turn is not shown.
  */
 function creditsLine(a, pro) {
   const c = a?.credits
@@ -350,8 +351,14 @@ function creditsLine(a, pro) {
     return notice ? `${plan}${notice}` : `${plan}No credits left${when}`
   }
   const left = creditCount(c.left)
-  if (!pro && c.resets_at == null) return `${left} trial credits left; the trial ends when they are used`
-  return `${plan}${left} credits left${when}`
+  const noun = Math.round(c.left) === 1 ? 'credit' : 'credits'
+  if (!pro && c.resets_at == null) {
+    const until = dayOf(a.trial_ends_at)
+    if (until) return `${left} trial ${noun} left · until ${until}`
+    if (typeof a.days_left === 'number') return `${left} trial ${noun} left · ${a.days_left} ${a.days_left === 1 ? 'day' : 'days'} left`
+    return `${left} trial ${noun} left; the trial ends when they are used`
+  }
+  return `${plan}${left} ${noun} left${when}`
 }
 
 /** ent#1424: what the owner's own agent used of the same allowance, said once it used any. */
@@ -449,14 +456,16 @@ export const useAssistantStore = defineStore('assistant', {
       if (!s?.contacted) return 'Ask it anything about this instance'
       if (s.reachable === false) return "Can't reach Trinity right now"
       const a = s.allowance
-      const credits = creditsLine(a, s.plan === 'pro')
-      if (credits) return credits
-      if (s.plan === 'pro') return 'Trinity Pro'
-      if (!a) return 'Free'
+      const pro = s.plan === 'pro'
       // The trial's other limit is its days (Abilityai/trinity-gateway#37); absent on an older gateway.
       // trinity-enterprise#1661: the date the trial ends, read live from the gateway; absent on an older one.
-      const until = dayOf(a.trial_ends_at)
-      if (a.reached === 'days') return until ? `Free trial ended on ${until}` : 'Free trial ended'
+      const until = dayOf(a?.trial_ends_at)
+      // ent#1697: ended on its days whatever its credits say, so this comes before the credits line.
+      if (!pro && a?.reached === 'days') return until ? `Free trial ended on ${until}` : 'Free trial ended'
+      const credits = creditsLine(a, pro)
+      if (credits) return credits
+      if (pro) return 'Trinity Pro'
+      if (!a) return 'Free'
       const days = typeof a.days_left === 'number'
         ? ` · ${a.days_left} ${a.days_left === 1 ? 'day' : 'days'} left${until ? `, until ${until}` : ''}` : ''
       const left = `Free · ${a.messages_left} ${a.messages_left === 1 ? 'message' : 'messages'} left`

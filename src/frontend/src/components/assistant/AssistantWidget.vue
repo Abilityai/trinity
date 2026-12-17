@@ -148,6 +148,7 @@
           type="button"
           class="block max-w-full text-left text-[12.5px] text-white/90 hover:text-white truncate rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
           :aria-expanded="creditsOpen ? 'true' : 'false'"
+          aria-controls="assistant-credits-spent"
           title="What the credits were spent on"
           data-testid="assistant-plan"
           @click="creditsOpen = !creditsOpen"
@@ -179,12 +180,13 @@
     <!-- ent#1697: what the credits were spent on, in the instance's own words; opened from the line above -->
     <section
       v-if="creditsOpen && store.creditsSpent.length"
+      id="assistant-credits-spent"
       class="shrink-0 px-4 py-2 border-b border-gray-200 dark:border-gray-750 bg-gray-100 dark:bg-gray-750 text-[12.5px] text-gray-600 dark:text-gray-300"
       data-testid="assistant-credits-spent"
     >
       <p class="font-semibold text-gray-900 dark:text-gray-100">Spent so far</p>
       <ul class="mt-1 space-y-0.5 tabular-nums">
-        <li v-for="line in store.creditsSpent" :key="line">{{ line }}</li>
+        <li v-for="(line, i) in store.creditsSpent" :key="i">{{ line }}</li>
       </ul>
     </section>
 
