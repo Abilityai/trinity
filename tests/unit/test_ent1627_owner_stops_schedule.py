@@ -551,13 +551,15 @@ def test_a_failing_notification_never_fails_the_action(client, world, audit, mai
     assert len(actions(audit, "schedule_disabled")) == 1
 
 
-def test_a_suspended_creator_is_not_mailed(client, world, mail):
+def test_a_suspended_creator_is_not_told(client, world, mail):
+    """A suspended creator can no longer open the agent, so neither channel
+    tells them (trinity-enterprise#1623)."""
     sid = created(client, world)
     sql("UPDATE users SET suspended_at = '2026-12-17T00:00:00Z' WHERE id = :id", id=world.mate.id)
 
     assert call(client, world, "owner", "POST", f"/{sid}/disable").status_code == 200
 
-    assert len(notices(world.agent)) == 1 and mail == []
+    assert notices(world.agent) == [] and mail == []
 
 
 def test_toggling_cannot_flood_the_creator(client, world, mail):

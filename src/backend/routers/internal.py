@@ -455,6 +455,25 @@ async def execute_task_internal(
         }
     idempotency_service.attach_execution(idem, request.execution_id)
 
+    # trinity-enterprise#1623: a run of a schedule whose creator can no longer
+    # open the agent is refused before anything starts, whichever way it came
+    # (the timer, Run now, the webhook, a retry): its prompt would run on an
+    # agent they were removed from, and a result mail could still reach them.
+    # A visible failure on the row, like the ent#498 refusal below; the
+    # schedule itself is left as it is. Off the event loop; never raises.
+    refusal = await asyncio.to_thread(
+        schedule_tier_alerts.lost_creator_refusal, request.agent_name, request.execution_id)
+    if refusal is not None:
+        logger.warning("[ent#1623] refusing %s for %s: the schedule's creator can no longer "
+                       "open the agent", request.execution_id, request.agent_name)
+        await asyncio.to_thread(_fail_execution_row, request.execution_id, refusal)
+        idempotency_service.fail(idem)
+        raise HTTPException(status_code=422, detail={
+            "error": schedule_tier_alerts.LOST_ACCESS_ERROR,
+            "message": refusal,
+            "execution_id": request.execution_id,
+        })
+
     # #4281: every schedule-backed run passes here, whatever terminal path it
     # takes later (the watchdog and the scheduler's own failure writers never
     # reach `apply_result`), so a schedule that came to run as a shared person

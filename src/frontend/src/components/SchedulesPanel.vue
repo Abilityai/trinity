@@ -510,6 +510,9 @@
                 </svg>
                 Last: {{ formatRelativeTime(schedule.last_run_at) }}
               </span>
+              <!-- trinity-enterprise#1623: a seated creator's schedule. A fact, not a
+                   warning, so it sits with the other facts and takes their colour. -->
+              <span v-if="seatNote(schedule)" class="[overflow-wrap:anywhere]" data-testid="schedule-runs-as-seat">{{ seatNote(schedule) }}</span>
             </div>
 
             <!-- trinity-enterprise#1391: each run's result by email. Never the
@@ -584,9 +587,10 @@
           <div class="flex items-center space-x-2 ml-auto">
             <button
               @click="requestRun(schedule)"
-              :disabled="triggerLoading === schedule.id"
-              class="p-1.5 text-gray-400 hover:text-action-primary-600 rounded transition-colors"
-              :title="warnsOnRunNow(schedule, ownerTier) ? 'Run now (this one run has your access)' : 'Run now'"
+              :disabled="triggerLoading === schedule.id || doesNotRun(schedule)"
+              class="p-1.5 text-gray-400 enabled:hover:text-action-primary-600 rounded transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+              :title="doesNotRun(schedule) ? DOES_NOT_RUN_TITLE : (warnsOnRunNow(schedule, ownerTier) ? 'Run now (this one run has your access)' : 'Run now')"
+              data-testid="schedule-run-now"
             >
               <svg v-if="triggerLoading === schedule.id" class="animate-spin h-4 w-4" fill="none" viewBox="0 0 24 24">
                 <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
@@ -1053,7 +1057,7 @@ import BaseBadge from './base/BaseBadge.vue'
 import BaseButton from './base/BaseButton.vue'
 import RestrictedRunMarker from './RestrictedRunMarker.vue'
 import ScheduleTakeOverDialog from './ScheduleTakeOverDialog.vue'
-import { runTierView, warnsOnRunNow, takeOverRefusalText } from '../utils/scheduleRunTier'
+import { runTierView, seatNote, doesNotRun, DOES_NOT_RUN_TITLE, warnsOnRunNow, takeOverRefusalText } from '../utils/scheduleRunTier'
 import { apiErrorCode } from '../utils/apiError'
 
 // Platform default model fetched from /api/settings/feature-flags (#831)
@@ -1578,12 +1582,19 @@ function createdBySomeoneElse(schedule) {
 function creatorWords(schedule) {
   return schedule.created_by || 'another person'
 }
+// trinity-enterprise#1623: a creator who can no longer open the agent is told
+// nothing, and the schedule does not run; only the server's explicit false.
+function creatorLostAccess(schedule) {
+  return schedule.created_by_has_access === false
+}
 
 // Delete schedule
 function deleteSchedule(schedule) {
   if (createdBySomeoneElse(schedule)) {
     confirmDialog.title = 'Delete this schedule?'
-    confirmDialog.message = `“${schedule.name}” was created by ${creatorWords(schedule)}. It stops running and leaves this list, and they will be told. A run already in progress will finish.`
+    confirmDialog.message = creatorLostAccess(schedule)
+      ? `“${schedule.name}” was created by ${creatorWords(schedule)}, who no longer has access to this agent. It leaves this list. A run already in progress will finish.`
+      : `“${schedule.name}” was created by ${creatorWords(schedule)}. It stops running and leaves this list, and they will be told. A run already in progress will finish.`
   } else {
     confirmDialog.title = 'Delete Schedule'
     confirmDialog.message = `Are you sure you want to delete the schedule "${schedule.name}"?`
@@ -1634,7 +1645,9 @@ function reportActionFailure(error, what) {
 function toggleSchedule(schedule) {
   if (schedule.enabled && createdBySomeoneElse(schedule)) {
     confirmDialog.title = 'Disable this schedule?'
-    confirmDialog.message = `“${schedule.name}” was created by ${creatorWords(schedule)}. It stops running, and so does its webhook. They will be told, and they can enable it again. To stop it for good, delete it.`
+    confirmDialog.message = creatorLostAccess(schedule)
+      ? `“${schedule.name}” was created by ${creatorWords(schedule)}, who no longer has access to this agent, so it does not run. To remove it, delete it.`
+      : `“${schedule.name}” was created by ${creatorWords(schedule)}. It stops running, and so does its webhook. They will be told, and they can enable it again. To stop it for good, delete it.`
     confirmDialog.confirmText = 'Disable'
     confirmDialog.variant = 'warning'
     confirmDialog.confirmVariant = 'primary'
@@ -1693,6 +1706,7 @@ async function stopEmailing(schedule) {
 // once with THEIR access (shell, every tool the owner added), not the access
 // its scheduled runs get. Ask first; every other Run now goes straight through.
 function requestRun(schedule) {
+  if (doesNotRun(schedule)) return  // trinity-enterprise#1623: refused at dispatch whoever starts it
   if (!warnsOnRunNow(schedule, props.ownerTier)) {
     triggerSchedule(schedule)
     return
@@ -1797,7 +1811,13 @@ async function triggerSchedule(schedule) {
     // "nothing was changed — try again" case reportActionFailure describes: a
     // run IS in flight, and retrying only hits the same lock. Say what is
     // actually true, and reload so the user can see the run in question.
-    if (error?.response?.status === 409) {
+    const refusal = error?.response?.data?.detail
+    if (error?.response?.status === 409 && refusal?.code === 'schedule_creator_lost_access') {
+      // trinity-enterprise#1623: the list was older than the creator's access.
+      actionError.value = refusal.message
+      actionErrorDetail.value = ''
+      await loadSchedules()
+    } else if (error?.response?.status === 409) {
       actionError.value = `"${schedule.name}" is already running — no new run was started.`
       actionErrorDetail.value = ''
       if (expandedSchedule.value === schedule.id) {

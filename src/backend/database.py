@@ -1371,6 +1371,10 @@ class DatabaseManager:
         # #4671: the batch form of `is_agent_shared_with_user`.
         return self._agent_ops.agents_shared_with_user(agent_names, username)
 
+    def share_pairs(self, agent_names, emails):
+        # trinity-enterprise#1623: the shares among agents × emails, one query.
+        return self._agent_ops.share_pairs(agent_names, emails)
+
     def can_user_share_agent(self, username: str, agent_name: str):
         return self._agent_ops.can_user_share_agent(username, agent_name)
 

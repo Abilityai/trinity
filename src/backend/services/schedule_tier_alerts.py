@@ -19,10 +19,18 @@ disabled and files nothing. It never raises.
 
 Its callers, each after its own write committed: the schedule routes (create,
 update, enable, disable, delete), the admin pause / resume / emergency stop, the
-dispatch of a schedule-backed run (`/api/internal/execute-task`, which also
-covers runs whose terminal never reaches `apply_result`), the winning terminal
-write in `apply_result`, and take-over (it must call `sync` for the former and
-the new creator once the re-home commits). No background loop calls it, so a
+owner's seat-reach switch (`PUT …/guardrails`, trinity-enterprise#1623: every
+creator on the agent, so a seated creator's schedules are raised the moment the
+switch goes off and cleared when it is back on), the dispatch of a
+schedule-backed run (`/api/internal/execute-task`, which also covers runs whose
+terminal never reaches `apply_result`), the winning terminal write in
+`apply_result`, and take-over (it must call `sync` for the former and the new
+creator once the re-home commits). A seat that ends is raised at the
+schedule's next dispatch: nothing on the platform side hears the seat end.
+
+A creator who can no longer open the agent (trinity-enterprise#1623) is the
+same row, with its own cause: their schedules do not run at all, because
+dispatch refuses each run (`lost_creator_refusal`). No background loop calls it, so a
 reading has one writer; two that race (two requests) meet the seam's per-agent
 lock and its partial unique index on the pending subject, so they stay one row.
 
@@ -147,9 +155,23 @@ def _creator_text(lookups, creator_id: int, cause: str) -> str:
     return label or f"user #{creator_id}"
 
 
+# trinity-enterprise#1623: causes whose schedules do not run at all (dispatch
+# refuses each run), and the refusal a run of one of them fails with.
+_NOT_RUN_CAUSES = frozenset({tts.CREATOR_LOST_ACCESS, tts.CREATOR_MISSING})
+_NOT_RUN_REMEDY = ("To run them again with the owner's access, the agent's owner can take them over. "
+                   "Or delete them.")
+LOST_ACCESS_ERROR = "schedule_creator_lost_access"
+LOST_ACCESS_MESSAGE = ("Not run: the person who created this schedule no longer has access to this "
+                       "agent. The agent's owner can take it over or delete it.")
+_SEAT_REACH_OFF_TEXT = ("Seat reach is off on this agent, so {creator}'s schedules run with a shared "
+                        "person's access: no shell commands and no tools the owner added.")
+
+
 def _why(cause: str) -> str:
     if cause == tts.CREATOR_MISSING:
         return "the account that created them no longer exists"
+    if cause == tts.CREATOR_LOST_ACCESS:
+        return "the person who created them no longer has access to this agent"
     if cause == tts.AGENT_HAS_NO_OWNER:
         return "the agent has no owner on record, so only an admin's schedules run with the owner's access"
     return "the person who created them is not this agent's owner or an admin"
@@ -158,7 +180,22 @@ def _why(cause: str) -> str:
 def _text(agent_name: str, creator: str, cause: str, schedules: List[Any]) -> Tuple[str, str]:
     count = len(schedules)
     plural = "s" if count != 1 else ""
+    if cause in _NOT_RUN_CAUSES:
+        title = f"{count} schedule{plural} on {agent_name} {'do' if count != 1 else 'does'} not run"
+        question = (
+            f"{count} enabled schedule{plural} on {agent_name} created by {creator} "
+            f"{'do' if count != 1 else 'does'} not run. Why: {_why(cause)}. "
+            f"Schedule{plural}: {_names(schedules)}. {_NOT_RUN_REMEDY}"
+        )
+        return title, question
     title = f"{count} schedule{plural} on {agent_name} run without the shell"
+    if cause == tts.SEAT_REACH_OFF:
+        question = (
+            f"{_SEAT_REACH_OFF_TEXT.format(creator=creator)} "
+            f"Schedule{plural}: {_names(schedules)}. "
+            f"{_REMEDY_TEXT.get(tts.schedule_remedy(cause), _REMEDY_FALLBACK)}"
+        )
+        return title, question
     question = (
         f"{count} enabled schedule{plural} on {agent_name} created by {creator} "
         f"{'run' if count != 1 else 'runs'} with the access of a person the agent is shared with: "
@@ -228,6 +265,48 @@ def sync_for(agent_name: str, schedule) -> Optional[str]:
                      getattr(schedule, "id", None), agent_name)
         return None
     return sync(agent_name, creator)
+
+
+def sync_agent(agent_name: str) -> None:
+    """`sync` for every creator of a schedule on `agent_name`: the owner's
+    seat-reach switch changes how each seated creator's runs rate
+    (trinity-enterprise#1623). Never raises."""
+    try:
+        schedules = db.list_agent_schedules(agent_name)
+    except Exception:  # noqa: BLE001 - an alert must never break its caller
+        logger.error("[ent#1623] could not read %s's schedules to decide their alerts", agent_name,
+                     exc_info=True)
+        return
+    sync_schedules(schedules)
+
+
+def lost_creator_refusal(agent_name: str, execution_id: Optional[str]) -> Optional[str]:
+    """The error to fail a run with when the person who created its schedule
+    can no longer open the agent, or None to let it run
+    (trinity-enterprise#1623).
+
+    Asked once per run, at dispatch (`/api/internal/execute-task`), the one
+    point every run of a schedule passes: the timer, Run now (which carries
+    its caller), the schedule's webhook and a retry. Only a definite answer
+    refuses (`turn_tier_service.creator_lost_access`); a run with no schedule
+    or a read that fails goes ahead at the tier it is rated. The schedule is
+    not changed: it runs again once its creator can open the agent, or once
+    the owner takes it over. The operator's row is decided here, so the
+    owner hears of it once per creator. Never raises."""
+    if not execution_id:
+        return None
+    try:
+        execution = db.get_execution(execution_id)
+        has_schedule, schedule = tts.schedule_of_run(db, agent_name, execution)
+    except Exception as exc:  # noqa: BLE001 - a refusal must be certain; the run goes ahead
+        logger.warning("[ent#1623] could not read run %s on %s: %s", execution_id, agent_name, exc)
+        return None
+    if not has_schedule or schedule is None:
+        return None
+    if tts.creator_lost_access(db, agent_name, schedule) is not True:
+        return None
+    sync(agent_name, getattr(schedule, "owner_id", None))
+    return LOST_ACCESS_MESSAGE
 
 
 def sync_schedules(schedules: Iterable[Any]) -> None:

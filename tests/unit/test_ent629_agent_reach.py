@@ -426,6 +426,12 @@ _EXEMPT = {
     ("services/turn_tier_service.py", "can_user_access_agent"):
         "trinity-enterprise#1318: RunTierLookups' memo of the same question for a "
         "schedule's CREATOR, passed through to the database's rule; no principal",
+    ("services/turn_tier_service.py", "_lost_access"):
+        "trinity-enterprise#1623: asks whether a schedule's CREATOR (a user row) can still "
+        "open the agent, so their schedule stops running; never the requesting principal",
+    ("services/schedule_stop_notice.py", "_creator_can_open"):
+        "trinity-enterprise#1623: asks whether a schedule's CREATOR (a user row) can still "
+        "open the agent before telling them it was stopped; never the requesting principal",
     ("dependencies.py", "_acting_person_may_open"):
         "ent#1148: asks whether the PERSON an agent key is acting for can open the route's "
         "agent; the key's own reach was already narrowed by the route's dependency",
