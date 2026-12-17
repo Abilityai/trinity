@@ -57,11 +57,41 @@ describe('the workflows press through the store (ent#1756)', () => {
     expect(turns.at(-1).context.workflow_cards).toBe(true)
   })
 
-  it('the entitlements are read before the first turn of a page that never opened the workflow pages', async () => {
+  it('a turn leaves while the entitlements read is still pending, and starts that read beside it', async () => {
+    const axios = (await import('axios')).default
+    let answer
+    axios.get.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve }))
     useAuthStore().isAuthenticated = true
     const s = useAssistantStore()
     expect(useEnterpriseStore().featureFlagsLoaded).toBe(false)
     await s.send('hello', { path: '/' })
+    // the message went at once, without workflow_cards: the read has not answered
+    expect(turns).toHaveLength(1)
+    expect(turns[0].message).toContain('hello')
+    expect(turns[0].context.workflow_cards).toBeUndefined()
+    // the read was started beside the turn
+    expect(axios.get).toHaveBeenCalledWith('/api/settings/feature-flags', expect.anything())
+    answer({ data: { enterprise_features: ['workflow_runs'] } })
+    await vi.waitFor(() => expect(useEnterpriseStore().featureFlagsLoaded).toBe(true))
+  })
+
+  it('a failed entitlements read never holds or loses the message', async () => {
+    const axios = (await import('axios')).default
+    axios.get.mockImplementationOnce(async () => { throw new Error('flags down') })
+    useAuthStore().isAuthenticated = true
+    const s = useAssistantStore()
+    await s.send('hello', { path: '/' })
+    expect(turns).toHaveLength(1)
+    expect(turns[0].message).toContain('hello')
+    expect(turns[0].context.workflow_cards).toBeUndefined()
+  })
+
+  it('once the entitlements are known, the next turn says workflow_cards: true', async () => {
+    useAuthStore().isAuthenticated = true
+    const s = useAssistantStore()
+    await s.send('hello', { path: '/' })
+    await vi.waitFor(() => expect(useEnterpriseStore().featureFlagsLoaded).toBe(true))
+    await s.send('again', { path: '/' })
     expect(turns.at(-1).context.workflow_cards).toBe(true)
   })
 

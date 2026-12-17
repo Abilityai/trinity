@@ -881,10 +881,11 @@ export const useAssistantStore = defineStore('assistant', {
         // ent#1409: the assistant knows where the company brain stands, from the instance.
         // Never more than a short wait: a slow brain leaves the turn without it.
         const brainState = brainContext(await this.brainForTurn())
-        // ent#1756: the entitlements are read before the turn says workflow_cards (once per page load;
-        // the nav bar's own read is not awaited and a page without it never reads them).
+        // ent#1756: a turn never waits on the entitlements read. Known: the turn says workflow_cards
+        // where the instance has workflows. Not known yet: the turn goes without it and the read is
+        // started beside it (once per page load), so a slow or failed read never holds a message.
         const enterprise = useEnterpriseStore()
-        await enterprise.loadFeatureFlags().catch(() => {})
+        if (!enterprise.featureFlagsLoaded) enterprise.loadFeatureFlags().catch(() => {})
         const { data } = await this._step('/turn', {
           turn_id: newTurnId(),
           conversation_id: this.conversationId,
