@@ -760,6 +760,21 @@ def load_workspace_commands(home: Optional[str] = None) -> Dict[str, Dict[str, s
     return commands
 
 
+def shell_line_commands(home: Optional[str] = None) -> List[str]:
+    """The agent's commands a run would refuse for a shell line, sorted
+    (trinity-enterprise#1382): the same map a turn resolves ``/name`` from
+    (``load_workspace_commands``, a skill winning a name clash) and the same
+    rule as the refusal (``opencode_authority.holds_shell_line`` over the text
+    with no arguments), so the early warning names exactly what a run refuses.
+    Arguments a run passes can add a shell line; this cannot see those."""
+    from . import opencode_authority
+
+    return sorted(
+        name for name, entry in load_workspace_commands(home).items()
+        if opencode_authority.holds_shell_line(entry.get("template", ""))
+    )
+
+
 def split_slash_command(prompt: Optional[str]) -> Optional[Tuple[str, str]]:
     """``("name", "args")`` when *prompt* is a ``/name args`` invocation.
 

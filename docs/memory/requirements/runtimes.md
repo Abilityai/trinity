@@ -754,6 +754,33 @@ runtime), and OpenCode exports traces to an endpoint the agent's `.env` sets.
 Not changed here: the default instruction files (`AGENTS.md`, `CLAUDE.md`)
 and skill files are read into the turn as written, symbolic links included.
 
+**FR-16 — a visitor's turn does not run on OpenCode.** The bridge runs the
+GUARD-002 hooks but not the turn-tier fence that holds a turn's file tools to
+the paths its person may use (`turn-tier-guard.py` is exempt there). So a
+channel or public-link visitor's turn is refused before OpenCode starts,
+whatever the agent's `visitor_shell` switch says: with the switch on such a
+turn would otherwise get the shell and file tools nothing holds to the
+visitor's paths. 403 `turn_refused`, `reason: visitor_cannot_run_on_runtime`;
+the execution record tells the owner the agent runs on OpenCode, which cannot
+limit such a turn even where visitors may run commands, and that switching
+the agent to Claude Code takes these conversations; a public-link visitor
+reads the existing *This agent isn't taking conversations from public links
+right now. Please contact its owner.* Gemini CLI and Codex keep following the
+switch; Claude Code is unchanged.
+
+**FR-17 — a skill OpenCode will refuse is named before it runs.** FR-15
+refuses a run of a command with a shell line only when someone runs it. On
+OpenCode the agent also says so earlier, with the same rule over the same text
+(the command's own text, without arguments): `GET /api/skills` marks each such
+skill `run_refusal: "shell_line"`, the Skills tab shows *won't run on
+OpenCode* on its card and *N skills won't run on OpenCode* in the tab's stated
+total (the fix on hover), and `/health` carries `shell_line_commands`, how many
+of the agent's skills and commands hold one (a count, never names; `null` when
+it cannot be told). Run stays offered and the run-time refusal stays the
+authority: a shell line that only the arguments bring is caught there alone.
+Other runtimes report neither field. The bundled skills library carries no
+shell line from `trinity-skills` v0.5.5 (#4930).
+
 ### RT-SEAM — runtime seam hygiene (step 0)
 
 Two defects Codex already carried, fixed before adding a fourth runtime rather

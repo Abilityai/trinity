@@ -215,6 +215,23 @@ def _guardrail_controls() -> dict:
     return {"guardrail_controls": controls}
 
 
+def _shell_line_commands() -> dict:
+    """trinity-enterprise#1382: OpenCode only. How many of the agent's skills
+    and commands hold a shell line, which OpenCode would run with no guardrail
+    check, so a run of each is refused. A count, never the names (`/health` is
+    unauthenticated; the Skills tab names them). None when it cannot be told."""
+    if _runtime_key() != "opencode":
+        return {}
+    from ..services import opencode_runtime
+
+    try:
+        count = len(opencode_runtime.shell_line_commands())
+    except Exception as e:
+        logger.warning(f"event=health_shell_line_check_failed error={type(e).__name__}")
+        count = None
+    return {"shell_line_commands": count}
+
+
 SKILL_GATE_REGISTRATION = "/etc/claude-code/managed-settings.d/50-skill-gate.json"
 SKILL_GATE_HOOK_FILES = ("/opt/trinity/hooks/skill-gate.py", "/opt/trinity/hooks/_skill_gate.py")
 
@@ -413,6 +430,7 @@ async def health_check():
         **_read_only_enforcement(),
         # trinity-enterprise#1382: OpenCode only, enum values only.
         **_guardrail_controls(),
+        **_shell_line_commands(),
         "diagnostics": _diagnostics(),
     })
 

@@ -10,7 +10,7 @@
  */
 import { describe, it, expect } from 'vitest'
 import {
-  buildSkillCards, gateKeyFor, modeChip, kindLabel, kindOptionLabel, SKILL_NAME_RE,
+  buildSkillCards, gateKeyFor, modeChip, kindLabel, kindOptionLabel, SKILL_NAME_RE, RUN_REFUSALS, runRefusalOf,
 } from '../../src/utils/skillCards'
 
 const live = (name, over = {}) => ({
@@ -294,6 +294,58 @@ describe('shared badges and the note line', () => {
       conflictNames: new Set(['dup']) })
     expect(r.shared[0].note).toMatchObject({ detail: true, testid: 'skill-conflict-note' })
     expect(r.shared[0].badges.map((b) => b.label)).toContain('name conflict')
+  })
+})
+
+describe('a skill the runtime refuses to run (trinity-enterprise#1382)', () => {
+  const SHELL = { run_refusal: 'shell_line' }
+
+  it('an own card says so first after the mode chip, in words, with the fix on hover', () => {
+    const r = cards({
+      agentList: [live('deploy', { ...SHELL, automation: 'manual', user_invocable: false, script: 'x.sh' }), live('plain')],
+    })
+    const deploy = r.own.find((c) => c.name === 'deploy')
+    expect(deploy.runRefusal).toBe('shell_line')
+    expect(deploy.badges[0]).toMatchObject({
+      label: "won't run on OpenCode", variant: 'warning', dot: true, testid: 'skill-run-refusal-deploy',
+    })
+    expect(deploy.badges[0].title).toBe(RUN_REFUSALS.shell_line.title)
+    expect(deploy.badges[0].title).toContain('shell line')
+    expect(deploy.badges[0].title).toContain('run the command with its shell tool')
+    const plain = r.own.find((c) => c.name === 'plain')
+    expect(plain.runRefusal).toBeNull()
+    expect(plain.badges).toEqual([])
+  })
+
+  it('Run stays offered: the refusal at run time is the authority', () => {
+    const r = cards({ agentList: [live('deploy', SHELL)] })
+    expect(r.own[0].run).toEqual({ enabled: true, title: 'Run now' })
+  })
+
+  it('a shared card says it from the copy the agent holds', () => {
+    const r = cards({
+      agentList: [live('lib-one', { ...SHELL, source: 'platform' })],
+      assigned: [row('lib-one')], library: [lib('lib-one')],
+      injectionResults: { 'lib-one': { status: 'injected', warnings: [] } },
+    })
+    expect(r.shared[0].runRefusal).toBe('shell_line')
+    expect(r.shared[0].badges.map((b) => b.label)).toEqual(["won't run on OpenCode", 'synced'])
+  })
+
+  it('with a name conflict only the own copy, which is what runs, says it', () => {
+    const r = cards({
+      agentList: [live('dup', SHELL)], assigned: [row('dup', { delivery_status: 'conflict' })],
+      library: [lib('dup')], conflictNames: new Set(['dup']),
+    })
+    expect(r.own[0].runRefusal).toBe('shell_line')
+    expect(r.shared[0].runRefusal).toBeNull()
+  })
+
+  it('an unknown code, no code, or an older image says nothing', () => {
+    expect(runRefusalOf({ run_refusal: 'something_else' })).toBeNull()
+    expect(runRefusalOf({ run_refusal: null })).toBeNull()
+    expect(runRefusalOf({})).toBeNull()
+    expect(runRefusalOf(null)).toBeNull()
   })
 })
 

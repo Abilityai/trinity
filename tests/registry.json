@@ -18,7 +18,7 @@
         "agent",
         "security"
       ],
-      "description": "An OpenCode agent refuses a turn it cannot hold to a shared person's reach, before the CLI starts, as Gemini CLI and Codex do (ent#926). OpenCodeRuntime.execute and execute_headless call turn_scope.require_owner_tier: a shared person's turn, a turn the platform cannot place, a limited visitor and a schedule rated below the owner are refused with 403 turn_refused naming OpenCode (the schedule one by its name); no answer is a 502; the owner, a member, a delegated turn and an allowed visitor reach the spawn; a call with no execution id asks nobody. The isolated-session chat branch is covered. AST scans: every call of a runtime's execute / execute_headless in the agent server passes execution_id (four sites: sync chat, task push, pull claim, result callback); nothing outside opencode_runtime reaches its private spawn methods; every runtime module the factory imports calls the gate as a top-level statement of both entry points before anything is awaited, or is listed in HELD_ANOTHER_WAY (Claude Code, the hook). The scan is checked against a runtime that does not ask, one that asks late, one missing an entry point, and a factory with a fifth runtime."
+      "description": "An OpenCode agent refuses a turn it cannot hold to a shared person's reach, before the CLI starts, as Gemini CLI and Codex do (ent#926). OpenCodeRuntime.execute and execute_headless call turn_scope.require_owner_tier: a shared person's turn, a turn the platform cannot place, a visitor (whatever visitor_shell says, with its own reason visitor_cannot_run_on_runtime, trinity-enterprise#1382) and a schedule rated below the owner are refused with 403 turn_refused naming OpenCode (the schedule one by its name); no answer is a 502; the owner, a member and a delegated turn reach the spawn; a call with no execution id asks nobody. The isolated-session chat branch is covered. AST scans: every call of a runtime's execute / execute_headless in the agent server passes execution_id (four sites: sync chat, task push, pull claim, result callback); nothing outside opencode_runtime reaches its private spawn methods; every runtime module the factory imports calls the gate as a top-level statement of both entry points before anything is awaited, or is listed in HELD_ANOTHER_WAY (Claude Code, the hook). The scan is checked against a runtime that does not ask, one that asks late, one missing an entry point, and a factory with a fifth runtime."
     },
     {
       "file": "unit/test_4408_shutdown_keeps_live_turn.py",
@@ -10116,6 +10116,17 @@
         "security"
       ],
       "description": "`/health` on OpenCode: `guardrails_registration` and `skill_gate_hook` check the guard bridge's files per state and read `not_loaded` after a turn whose guard did not load; `guardrail_controls` names every control with enum values only (bridge-carried ones `hook`, `off` when the bridge is broken; read-only and denied tools `config`), and the allowed words are the requirement's; Codex and Gemini read `unsupported_runtime` with every other key as on dev; Claude Code unchanged."
+    },
+    {
+      "file": "unit/test_ent1382_opencode_shell_line_warning.py",
+      "feature": "trinity-enterprise#1382",
+      "added": "2026-12-17",
+      "categories": [
+        "agents",
+        "docker",
+        "security"
+      ],
+      "description": "An OpenCode agent names a skill it will refuse to run before anyone runs it: one predicate (`opencode_authority.holds_shell_line`) decides both the run-time refusal and the warning, so the commands `shell_line_commands()` lists are exactly those `check_sources` refuses with no arguments (a spaced `! `cmd`` example, a shell line only in front matter, and a command a same-named skill overrides are not listed); `GET /api/skills` marks those skills `run_refusal: shell_line` on OpenCode only and still lists when the check fails; `/health` carries `shell_line_commands` (a count, 0 for none, null when it cannot count) on OpenCode only; Claude Code, Codex and Gemini CLI list no refusal and gain no health key."
     },
     {
       "file": "unit/test_ent1382_opencode_seeded_plugin_dep.py",

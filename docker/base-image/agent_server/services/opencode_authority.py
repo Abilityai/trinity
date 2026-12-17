@@ -181,6 +181,14 @@ AGENT_FALLBACK_MARKER = "Falling back to default agent"
 #: OpenCode's command shell block (``SHELL_REGEX`` in ``config/markdown.ts``).
 SHELL_BLOCK_RE = re.compile(r"!`([^`]+)`")
 
+
+def holds_shell_line(text: str) -> bool:
+    """Does this command text hold a shell line, which OpenCode runs before the
+    model starts with no tool call (trinity-enterprise#1382)? The one rule the
+    run-time refusal (``check_sources``) and the early warning (the skills
+    listing and ``/health``, ``opencode_runtime.shell_line_commands``) share."""
+    return bool(SHELL_BLOCK_RE.search(text or ""))
+
 #: The program every turn's bash tool runs commands with, pinned in the top
 #: layer so neither a workspace ``shell`` setting nor ``$SHELL`` (both
 #: agent-writable) swaps it for a program that runs something other than the
@@ -1071,7 +1079,7 @@ def check_sources(
         )
     template, arguments = command_template or "", command_args or ""
     expanded = expand_command_template(template, arguments)
-    if SHELL_BLOCK_RE.search(template) or SHELL_BLOCK_RE.search(arguments) or SHELL_BLOCK_RE.search(expanded):
+    if holds_shell_line(template) or holds_shell_line(arguments) or holds_shell_line(expanded):
         _refuse(
             f"the command {_shown(command_name)}",
             "holds a shell line (!`...`), which OpenCode runs before the model starts, with no guardrail check",
