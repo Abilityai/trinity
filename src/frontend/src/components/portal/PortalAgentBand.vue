@@ -53,21 +53,21 @@
             <div class="mt-1 h-2.5 w-16 rounded bg-gray-100 dark:bg-gray-800/60"></div>
           </div>
         </div>
-        <span class="sr-only">Loading this agent's activity…</span>
+        <span class="sr-only">{{ t('workspace.band.loading') }}</span>
       </template>
 
       <template v-else>
         <div>
           <div class="text-lg font-semibold tabular-nums leading-tight">{{ stats.total_executions }}</div>
-          <div class="text-[11px] text-gray-500 dark:text-gray-400">tasks · last {{ WINDOW_LABEL }}</div>
+          <div class="text-[11px] text-gray-500 dark:text-gray-400">{{ t('workspace.band.tasksLast', { window: t('workspace.band.window7d') }) }}</div>
         </div>
         <div>
           <div class="text-lg font-semibold tabular-nums leading-tight">{{ pct(stats.success_rate) }}</div>
-          <div class="text-[11px] text-gray-500 dark:text-gray-400">completed</div>
+          <div class="text-[11px] text-gray-500 dark:text-gray-400">{{ t('workspace.band.completed') }}</div>
         </div>
         <div>
           <div class="text-lg font-semibold tabular-nums leading-tight">{{ pct(stats.first_try?.rate) }}</div>
-          <div class="text-[11px] text-gray-500 dark:text-gray-400" title="Succeeded without needing a retry">first try</div>
+          <div class="text-[11px] text-gray-500 dark:text-gray-400" :title="t('workspace.band.firstTryTitle')">{{ t('workspace.band.firstTry') }}</div>
         </div>
         <!-- ent#366: a RAW TALLY, never a percentage — one thumbs-down out of
              one rating renders as "100% negative", a number that looks like
@@ -114,7 +114,7 @@
         <!-- Board A3 names the chart rather than leaving a bare plot beside a
              row of numbers — without it the beats read as another statistic. -->
         <div class="text-[10px] font-semibold uppercase tracking-wide text-gray-400 leading-none mb-1.5">
-          Activity · last {{ WINDOW_LABEL }}
+          {{ t('workspace.band.activityLast', { window: t('workspace.band.window7d') }) }}
         </div>
         <div class="min-h-[23px] flex items-center">
           <!-- "Unavailable" is a sentence, and so is a FAILED first load: the
@@ -123,7 +123,7 @@
                the request failed, which is a different claim from "this agent has
                none" (contract principle 15). This column sits outside the
                `InlineError` chain, so it answers the failure itself. -->
-          <p v-if="stats.unavailable || (error && !loaded)" class="text-xs text-gray-400">Stats are unavailable right now.</p>
+          <p v-if="stats.unavailable || (error && !loaded)" class="text-xs text-gray-400">{{ t('workspace.band.unavailable') }}</p>
           <!-- An empty week is the wave's own resting face, not a sentence: the
                band keeps one silhouette whatever the data (ent#968). Empty and
                unavailable are different claims and must not look alike. -->
@@ -137,7 +137,7 @@
             :loading="!loaded"
             :reveal="hasActivity"
             :height="23"
-            :label="`Activity, last ${WINDOW_LABEL}`"
+            :label="t('workspace.band.activityLabel', { window: t('workspace.band.window7d') })"
           />
         </div>
       </div>
@@ -165,6 +165,7 @@
  * times and each issuing its own would double every page load.
  */
 import { ref, computed, toRef } from 'vue'
+import { useI18n } from '@/i18n'
 import ActivityWave from '@/components/portal/ActivityWave.vue'
 import InlineError from '@/components/InlineError.vue'
 import { BUCKET_COLORS, bucketsForChart, hasChartActivity } from '@/utils/executionBuckets'
@@ -180,15 +181,15 @@ const props = defineProps({
 // on it; a constant ref simply never changes, which also means the band and
 // `PortalAgentDetails` (which has always pinned '7d') now share one cache entry
 // instead of paying for two windows of the same agent.
+const { t } = useI18n()
 const timeWindow = ref('7d')
-const WINDOW_LABEL = '7 days'
 const { stats, ratings, loaded, error, denied, reload } = usePortalAgentPage(
   toRef(props, 'agentName'), timeWindow,
 )
 const chartBuckets = computed(() => bucketsForChart(stats.value))
 const hasActivity = computed(() => hasChartActivity(stats.value))
 const ratingsCaption = computed(() => (
-  ratings.value.unavailable ? 'ratings unavailable' : 'helpful / not helpful'
+  ratings.value.unavailable ? t('workspace.band.ratingsUnavailable') : t('workspace.band.ratingsCaption')
 ))
 
 // A rate that has never been measured is `—`, not `0%`: zero is a claim about
