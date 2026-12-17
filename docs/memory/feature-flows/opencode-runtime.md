@@ -39,7 +39,14 @@ Architecture: [agent-runtime.md](../architecture/agent-runtime.md#agent-runtimes
    (Abilityai/lilu#652).
 4. **Turn** (`opencode_runtime.py`). Per turn, `_prepare_turn_config` writes a
    0600 `opencode.json` under a per-turn `XDG_CONFIG_HOME`:
-   - the platform prompt in `instructions:` (there is no system-prompt flag);
+   - the platform prompt in `instructions:` (there is no system-prompt flag),
+     as the fixed path `/proc/self/fd/3`: a sealed memfd placed at fd 3 by a
+     no-shell wrapper (`python3 -I -S`), so the path and the bytes are the same
+     on every turn and the provider prompt cache can read them (#5156). The
+     per-turn Execution Context block is not in it: it opens the stdin message
+     inside `<trinity-turn-context>`. Off Linux the text is a file in the turn
+     dir, and a turn whose memfd cannot be sealed is refused (500, turn dir
+     removed);
    - `.mcp.json` translated onto the `mcp:` key (`opencode_mcp.py`);
    - the env-declared provider blocks (`opencode_provider.apply_provider_config`);
    - `.claude/commands/*` and `.claude/skills/*/SKILL.md` as `command.<name>`;
