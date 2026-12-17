@@ -4,7 +4,7 @@
  * hidden, a create shows its limits, the first run, and the press.
  */
 import { describe, it, expect, vi } from 'vitest'
-import { mergeUpdate, changeRows, firstRunWords, pressWorkflows } from '@/utils/assistantWorkflows'
+import { mergeUpdate, changeRows, firstRunWords, pressWorkflows, saveRefusal } from '@/utils/assistantWorkflows'
 
 const saved = {
   slug: 'weekly-report', name: 'Weekly report', unknown_key: { keep: true },
@@ -15,7 +15,18 @@ const saved = {
     { key: 'send', name: 'Send', after: ['draft'], agent: 'mailer', playbook: 'send', irreversible: true },
   ],
 }
-const form = { workflow: { id: 'w1', name: 'Weekly report' }, version_no: 3, definition: saved, limits: { open_runs: 2, starts: { count: 4, per: 'hour' } } }
+// The real shapes (enterprise backend/workflow_runs/form.py `form` and `check`; mcp-server audit.ts `toolFailed`).
+const form = {
+  workflow: { id: 'w1', slug: 'weekly-report', name: 'Weekly report' },
+  version: { id: 'v3', version_no: 3, definition_sha: 'abc', created_at: '2026-12-01T00:00:00Z' },
+  definition: saved, limits: { open_runs: 2, starts: { count: 4, per: 'hour' } }, limit_numbers: {},
+  schedule_on: true, schedule_text: 'Every Monday at 09:00 UTC.', starters: [], editable: true, reason: null, message: null,
+}
+const moved = { ...form, version: { ...form.version, version_no: 4 } }
+const ready = { ok: true, refusals: [], agents: [], message: 'Ready to save.' }
+const gone404 = () => Object.assign(new Error('Request failed with status code 404'), { response: { status: 404 } })
+const failed500 = () => Object.assign(new Error('Request failed with status code 502'), { response: { status: 502 } })
+const toolFailed = (error, code) => ({ ok: true, content: JSON.stringify({ success: false, error, code }) })
 const catalog = { limits: { defaults: { open_runs: 1, starts: { count: 10, per: 'hour' } } } }
 
 describe('an update is merged in the card (T2)', () => {
@@ -56,7 +67,7 @@ describe('nothing that changes is hidden (correction 1)', () => {
   it('no ids, keys, slugs or cron text outside the opened lines', () => {
     const rows = changeRows({ kind: 'create', definition: saved }, { catalog })
     const shown = rows.map((r) => r.text).join('\n')
-    expect(shown).not.toMatch(/weekly-report|draft-report|0 9 \* \* 1|\bw1\b/)
+    expect(shown).not.toMatch(/weekly-report|0 9 \* \* 1|\bw1\b/)
     expect(shown).toMatch(/cannot be undone/i)
   })
 })
@@ -98,50 +109,120 @@ describe('the press (T1)', () => {
   const create = { kind: 'create', definition: { name: 'A', stations: [{ key: 'a' }], schedule: { cron: '0 9 * * 1', enabled: true } } }
   const upd = { kind: 'update', workflow: 'w1', name: 'B', read_version: 3, set: { name: 'B2' } }
   const third = { kind: 'pause', workflow: 'w3', name: 'C' }
+  const okCall = () => vi.fn(async () => ({ ok: true, content: '{"id":"w9"}' }))
 
-  it('checks every change first, then saves in order', async () => {
-    const calls = []
-    const call = vi.fn(async (tool, args) => { calls.push(tool); return { ok: true, content: '{"ok":true,"refusals":[]}' } })
-    const readForm = vi.fn(async () => form)
-    const out = await pressWorkflows([create, upd], { call, readForm, now, tz: 'Europe/Lisbon', record: {} })
-    expect(calls).toEqual(['check_workflow', 'check_workflow', 'declare_workflow', 'save_workflow_version'])
-    expect(out.line).toBe('Done: Workflows: Saved: A (first run Monday 21 December 09:00 your time). Saved: B2 (first run Monday 21 December 09:00 your time).')
-    // the update sent back the saved schedule and starters it did not name
+  it('checks every change first through the check endpoint, then saves in order (item 1, 2)', async () => {
+    const call = okCall()
+    const check = vi.fn(async () => ready)
+    const out = await pressWorkflows([create, upd], { call, readForm: async () => form, check, now, tz: 'Europe/Lisbon', record: {} })
+    expect(check.mock.calls.map((c) => c[1])).toEqual([undefined, 'w1'])
+    expect(call.mock.calls.map((c) => c[0])).toEqual(['declare_workflow', 'save_workflow_version'])
+    expect(out.line).toBe('Done: Workflows: Saved: A (first run Monday 21 December 09:00 your time). Saved: Weekly report (first run Monday 21 December 09:00 your time).')
     const saveArgs = call.mock.calls.find((c) => c[0] === 'save_workflow_version')[1]
     expect(saveArgs.schedule).toEqual(saved.schedule)
     expect(saveArgs.starters).toEqual(saved.starters)
     expect(saveArgs.workflow_id).toBe('w1')
+    expect(saveArgs.name).toBe('B2')
   })
 
-  it('a refused check saves nothing', async () => {
-    const call = vi.fn(async (tool, args) => (tool === 'check_workflow' && args.workflow_id ? { ok: true, content: '{"refusals":[{"code":"instructions_too_long"}]}' } : { ok: true, content: '{}' }))
-    const out = await pressWorkflows([create, upd], { call, readForm: async () => form, now, record: {} })
-    expect(call.mock.calls.map((c) => c[0])).toEqual(['check_workflow', 'check_workflow'])
-    expect(out.line).toBe("That didn't work: Workflows: Not saved: B2, Instructions are at most 1,200 characters. Not tried: A.")
+  it('a refused check saves nothing, in the check\'s words', async () => {
+    const call = okCall()
+    const check = vi.fn(async (body, id) => (id ? { ok: false, refusals: [{ code: 'instructions_too_long', message: 'Too long.', step: 'draft', agent: 'writer' }], agents: [], message: '1 thing to fix before this can be saved.' } : ready))
+    const out = await pressWorkflows([create, upd], { call, readForm: async () => form, check, now, record: {} })
+    expect(call).not.toHaveBeenCalled()
+    expect(out.line).toBe("That didn't work: Workflows: Not saved: Weekly report, Instructions are at most 1,200 characters. Not tried: A.")
   })
 
-  it('stops at the first refused save', async () => {
-    const call = vi.fn(async (tool) => (tool === 'save_workflow_version' ? { ok: false, content: 'Refused.' } : { ok: true, content: '{}' }))
-    const out = await pressWorkflows([create, upd, third], { call, readForm: async () => form, now, tz: 'UTC', record: {} })
+  it('an answer from the check that cannot be read is a refusal, never a pass (item 2)', async () => {
+    const call = okCall()
+    for (const answer of [null, 'nope', {}, { refusals: [] }]) {
+      const out = await pressWorkflows([create], { call, readForm: async () => form, check: async () => answer, now, record: {} })
+      expect(out.kind).toBe('refused')
+    }
+    const out = await pressWorkflows([create], { call, readForm: async () => form, check: async () => { throw failed500() }, now, record: {} })
+    expect(out.line).toBe("That didn't work: Workflows: Not saved: A, it could not be checked just now; try again.")
+    expect(call).not.toHaveBeenCalled()
+  })
+
+  it('a refusal the tool returns inside ok:true is not announced as saved (item 3)', async () => {
+    const call = vi.fn(async (tool) => (tool === 'save_workflow_version' ? toolFailed('Only the workflow\'s owner can save a new version.', 'not_workflow_owner') : { ok: true, content: '{}' }))
+    const out = await pressWorkflows([create, upd, third], { call, readForm: async () => form, check: async () => ready, now, tz: 'UTC', record: {} })
     expect(call.mock.calls.map((c) => c[0])).not.toContain('pause_workflow')
-    expect(out.line).toBe("That didn't work: Workflows: Saved: A. Not saved: B2, Refused. Not tried: C.")
+    expect(out.line).toBe("That didn't work: Workflows: Saved: A. Not saved: Weekly report, Only the workflow's owner can save a new version. Not tried: Weekly report.")
+  })
+
+  it('a long successful answer the instance cut is not a refusal (item 3)', () => {
+    expect(saveRefusal({ ok: true, content: '{"id":"w9","definition":{"stations":[{"key":"a"…' })).toBe('')
+    expect(saveRefusal(toolFailed('No.', 'x'))).toBe('No')
+    expect(saveRefusal({ ok: false, content: 'Refused.' })).toBe('Refused')
   })
 
   it('reads the version again just before the save and stops if it moved', async () => {
     let reads = 0
-    const readForm = async () => { reads += 1; return reads === 1 ? form : { ...form, version_no: 4 } }
-    const call = vi.fn(async () => ({ ok: true, content: '{}' }))
-    const out = await pressWorkflows([upd], { call, readForm, now, record: {} })
-    expect(call.mock.calls.map((c) => c[0])).toEqual(['check_workflow'])
-    expect(out.line).toMatch(/^That didn't work: Workflows: Not saved: B2, it was changed since the assistant read it/)
+    const readForm = async () => { reads += 1; return reads === 1 ? form : moved }
+    const call = okCall()
+    const out = await pressWorkflows([upd], { call, readForm, check: async () => ready, now, record: {} })
+    expect(call).not.toHaveBeenCalled()
+    expect(out.line).toMatch(/^That didn't work: Workflows: Not saved: Weekly report, it was changed since the assistant read it/)
+  })
+
+  it('the instance\'s name for a pause, never only the one the assistant sent (item 4)', async () => {
+    const out = await pressWorkflows([{ kind: 'archive', workflow: 'w1', name: 'Something else' }], { call: okCall(), readForm: async () => form, check: async () => ready, now, record: {} })
+    expect(out.line).toBe('Done: Workflows: Archived: Weekly report.')
+  })
+
+  it('only a 404 says the workflow no longer exists at the press (item 5)', async () => {
+    const call = okCall()
+    const g = await pressWorkflows([third], { call, readForm: async () => { throw gone404() }, check: async () => ready, now, record: {} })
+    expect(g.line).toContain('this workflow no longer exists')
+    const f = await pressWorkflows([third], { call, readForm: async () => { throw failed500() }, check: async () => ready, now, record: {} })
+    expect(f.line).toContain('it could not be read just now; try again')
+    expect(f.line).not.toContain('no longer exists')
+    expect(call).not.toHaveBeenCalled()
+  })
+
+  it('a step the saved workflow does not have is refused in words (item 8)', async () => {
+    const call = okCall()
+    for (const set of [{ stations_replace: [{ key: 'nope', station: { key: 'nope' } }] }, { stations_remove: ['nope'] }, { stations_add: [{ after_key: 'nope', station: { key: 'n2', name: 'N2' } }] }]) {
+      const out = await pressWorkflows([{ ...upd, set }], { call, readForm: async () => form, check: async () => ready, now, record: {} })
+      expect(out.line).toBe("That didn't work: Workflows: Not saved: Weekly report, it names a step the saved workflow does not have; ask the assistant to read it again.")
+      const rows = changeRows({ kind: 'update', set }, { saved, savedName: 'Weekly report' })
+      expect(rows.find((r) => r.refused)?.text).toMatch(/cannot be saved: it names a step the saved workflow does not have/)
+    }
+    expect(call).not.toHaveBeenCalled()
   })
 
   it('a reload never saves twice', async () => {
     const record = { 0: 'saved', 1: 'saving' }
-    const call = vi.fn(async () => ({ ok: true, content: '{}' }))
-    const out = await pressWorkflows([create, upd], { call, readForm: async () => form, now, record })
-    expect(call.mock.calls.map((c) => c[0])).not.toContain('declare_workflow')
-    expect(call.mock.calls.map((c) => c[0])).not.toContain('save_workflow_version')
-    expect(out.line).toMatch(/Saved: A\..*Not sure it was saved: B2/)
+    const call = okCall()
+    const out = await pressWorkflows([create, upd], { call, readForm: async () => form, check: async () => ready, now, record })
+    expect(call).not.toHaveBeenCalled()
+    expect(out.line).toMatch(/Saved: A\..*Not sure it was saved: Weekly report/)
+    const after = await pressWorkflows([upd], { call, readForm: async () => moved, check: async () => ready, now, record: { 0: 'saving' } })
+    expect(after.line).toBe('Done: Workflows: Saved: Weekly report.')
+  })
+})
+
+describe('the words of a step and of an update (items 6, 7)', () => {
+  const now = new Date('2026-12-17T16:00:00Z')
+  it('each AI or script step names its playbook, on a create and on an added step', () => {
+    const shown = changeRows({ kind: 'create', definition: saved }, { catalog }).map((r) => r.text)
+    expect(shown).toContain('1. Draft: runs the playbook draft-report on writer')
+    const added = changeRows({ kind: 'update', set: { stations_add: [{ after_key: 'draft', station: { key: 'chk', name: 'Check', after: ['draft'], agent: 'scout', playbook: 'check-facts', kind: 'script' } }] } }, { saved, savedName: 'Weekly report' }).map((r) => r.text)
+    expect(added).toContain('New step 2. Check: runs the playbook check-facts on scout')
+  })
+  it('an update shows was and will be for the schedule, the starters and the approver', () => {
+    const withApproval = { ...saved, stations: [...saved.stations, { key: 'ok', kind: 'approval', name: 'Approve', after: ['draft'], approver: { role: 'primary', agent: 'mailer' } }] }
+    const shown = changeRows({ kind: 'update', set: {
+      schedule: { cron: '0 9 * * 2', enabled: true }, starters: [],
+      stations_replace: [{ key: 'ok', station: { ...withApproval.stations[2], approver: { role: 'approver', agent: 'mailer' } } }],
+    } }, { saved: withApproval, savedName: 'Weekly report', now, customText: 'Every Monday at 09:00 UTC.' }).map((r) => r.text).join('\n')
+    expect(shown).toMatch(/Starts: Every Monday at 09:00 UTC\. → Tuesdays at 09:00 UTC/)
+    expect(shown).toContain("Who can start a run: The workflow's owner, its stop owner and admins. These agents too: scout → The workflow's owner, its stop owner and admins")
+    expect(shown).toMatch(/Who approves: .+ → .+/)
+  })
+  it('a new schedule the page has no words for never borrows the saved schedule\'s sentence', () => {
+    const shown = changeRows({ kind: 'update', set: { schedule: { cron: '*/7 3 * * *', enabled: true } } }, { saved, savedName: 'Weekly report', now, customText: 'Every Monday at 09:00 UTC.' }).map((r) => r.text).join('\n')
+    expect(shown).toContain('Starts: Every Monday at 09:00 UTC. → A custom schedule.')
   })
 })

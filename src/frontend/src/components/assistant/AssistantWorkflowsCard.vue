@@ -7,7 +7,7 @@
 import { computed, onMounted, reactive } from 'vue'
 import BaseButton from '@/components/base/BaseButton.vue'
 import WorkflowFlowDiagram from '@/components/workflows/WorkflowFlowDiagram.vue'
-import { changeRows, firstRunWords } from '@/utils/assistantWorkflows'
+import { askedLines, changeRows, checkRefusal, firstRunWords, isGone, mergeUpdate, missingSteps, versionOf } from '@/utils/assistantWorkflows'
 import { roleWords } from '@/views/enterprise/workflows/workflowForm'
 
 const props = defineProps({
@@ -16,39 +16,70 @@ const props = defineProps({
   live: { type: Boolean, default: false },
   readForm: { type: Function, default: null },
   readCatalog: { type: Function, default: null },
+  // POST /workflows/check, as the workflow form checks: run once when drawn, for a create and a merged update.
+  check: { type: Function, default: null },
   busy: { type: Boolean, default: false },
   now: { type: Date, default: null },
   tz: { type: String, default: undefined },
 })
 const emit = defineEmits(['press', 'decline'])
 
+// Per change: read 'reading' | 'ok' | 'failed' | 'gone'; check 'checking' | {data} | 'failed'.
 const forms = reactive({})
-const state = reactive({ catalog: null, moved: [], gone: [] })
+const reads = reactive({})
+const checks = reactive({})
+const state = reactive({ catalog: null })
 const opened = reactive({})
+const changes = () => props.entry.card.changes
 
-onMounted(async () => {
-  if (!props.live || props.entry.state !== 'open') return
-  const reads = props.entry.card.changes.map(async (c, i) => {
-    if (c.kind !== 'update' || !props.readForm) return
-    try {
-      const f = await props.readForm(c.workflow)
-      forms[i] = f
-      if (Number(f?.version_no) !== c.read_version) state.moved.push(i)
-    } catch {
-      state.gone.push(i)
-    }
-  })
-  if (props.readCatalog && props.entry.card.changes.some((c) => c.kind === 'create')) {
-    reads.push(props.readCatalog().then((cat) => { state.catalog = cat }).catch(() => {}))
+async function checkOne(i, body, workflowId) {
+  if (!props.check) return
+  checks[i] = 'checking'
+  try {
+    checks[i] = { data: await props.check(body, workflowId) }
+  } catch {
+    checks[i] = 'failed'
   }
-  await Promise.all(reads)
+}
+
+async function readOne(i) {
+  const c = changes()[i]
+  if (c.kind === 'create') return checkOne(i, c.definition)
+  if (!props.readForm) return
+  reads[i] = 'reading'
+  try {
+    forms[i] = await props.readForm(c.workflow)
+    reads[i] = 'ok'
+  } catch (e) {
+    reads[i] = isGone(e) ? 'gone' : 'failed'
+    return
+  }
+  if (c.kind === 'update' && versionOf(forms[i]) === c.read_version && !missingSteps(forms[i].definition, c.set).length) {
+    await checkOne(i, mergeUpdate(forms[i].definition, c.set), c.workflow)
+  }
+}
+
+async function readAll(only = null) {
+  const all = changes().map((c, i) => i).filter((i) => !only || only(i)).map((i) => readOne(i))
+  if (!only && props.readCatalog && changes().some((c) => c.kind === 'create')) {
+    all.push(props.readCatalog().then((cat) => { state.catalog = cat }).catch(() => {}))
+  }
+  await Promise.all(all)
+}
+const readAgain = () => readAll((i) => reads[i] === 'failed' || checks[i] === 'failed')
+
+onMounted(() => {
+  if (!props.live || props.entry.state !== 'open') return
+  readAll()
 })
 
 const when = () => props.now || new Date()
-const blocks = computed(() => props.entry.card.changes.map((c, i) => {
+const reading = (i) => reads[i] === 'reading' || checks[i] === 'checking'
+const blocks = computed(() => changes().map((c, i) => {
   const form = forms[i]
   const rows = changeRows(c, {
     saved: form?.definition || null,
+    savedName: form?.workflow?.name || (props.live ? '' : c.name),
     catalog: state.catalog,
     now: when(),
     tz: props.tz,
@@ -60,18 +91,34 @@ const blocks = computed(() => props.entry.card.changes.map((c, i) => {
         ...(s.kind === 'approval' ? { approval: { text: roleWords(s.approver?.role, s.approver?.agent) } } : {}),
       }))
     : null
-  return { i, rows, diagram, moved: state.moved.includes(i), gone: state.gone.includes(i) }
+  const ck = checks[i]?.data
+  const checked = checks[i] && checks[i] !== 'checking' && checks[i] !== 'failed'
+  return {
+    i, rows, diagram,
+    reading: reading(i),
+    readFailed: reads[i] === 'failed',
+    gone: reads[i] === 'gone',
+    moved: c.kind === 'update' && reads[i] === 'ok' && versionOf(form) !== c.read_version,
+    missing: rows.some((r) => r.refused),
+    checkFailed: checks[i] === 'failed',
+    refused: checked ? checkRefusal(ck) : '',
+    asked: checked ? askedLines(ck) : [],
+  }
 }))
-const blocked = computed(() => state.moved.length > 0 || state.gone.length > 0)
+const blocked = computed(() => blocks.value.some((b) => b.reading || b.readFailed || b.gone || b.moved || b.missing || b.checkFailed || b.refused)
+  || (props.live && changes().some((c, i) => c.kind !== 'create' && props.readForm && !reads[i])))
 const MOVED_LINE = 'This workflow was changed since the assistant read it. Ask the assistant to read it again.'
 const GONE_LINE = 'This workflow no longer exists, or you can no longer see it.'
+const READ_FAILED_LINE = 'The saved workflow could not be read just now.'
+const CHECK_FAILED_LINE = 'This change could not be checked just now.'
 defineExpose({ firstRunWords })
 </script>
 
 <template>
   <div class="space-y-3" data-testid="assistant-workflows">
     <section v-for="b in blocks" :key="b.i" class="rounded-md bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 px-3 py-2 space-y-1" data-testid="assistant-workflows-change">
-      <template v-for="(r, k) in b.rows" :key="k">
+      <p v-if="b.reading" class="text-[12.5px] text-gray-600 dark:text-gray-300" data-testid="assistant-workflows-reading">Reading the saved workflow…</p>
+      <template v-for="(r, k) in (b.reading && entry.card.changes[b.i].kind !== 'create' ? [] : b.rows)" :key="k">
         <p v-if="k === 0" class="font-medium text-gray-900 dark:text-gray-100">{{ r.text }}</p>
         <div v-else class="text-[12.5px]">
           <button
@@ -88,7 +135,13 @@ defineExpose({ firstRunWords })
       </template>
       <WorkflowFlowDiagram v-if="b.diagram && b.diagram.length" :steps="b.diagram" label="The steps of this workflow" />
       <p v-if="b.moved" class="text-[12.5px] font-medium text-status-urgent-700 dark:text-status-urgent-400" data-testid="assistant-workflows-moved">{{ MOVED_LINE }}</p>
-      <p v-if="b.gone" class="text-[12.5px] font-medium text-status-urgent-700 dark:text-status-urgent-400">{{ GONE_LINE }}</p>
+      <p v-if="b.gone" class="text-[12.5px] font-medium text-status-urgent-700 dark:text-status-urgent-400" data-testid="assistant-workflows-gone">{{ GONE_LINE }}</p>
+      <p v-if="b.refused" class="text-[12.5px] font-medium text-status-urgent-700 dark:text-status-urgent-400" data-testid="assistant-workflows-refused">Cannot be saved yet: {{ b.refused }}.</p>
+      <p v-for="(a, k) in b.asked" :key="`a${k}`" class="text-[12.5px] text-gray-600 dark:text-gray-300" data-testid="assistant-workflows-asked">{{ a }} Nothing runs on that agent before they agree.</p>
+      <div v-if="b.readFailed || b.checkFailed" class="flex flex-wrap items-center gap-2 text-[12.5px]" data-testid="assistant-workflows-read-failed">
+        <span class="text-gray-600 dark:text-gray-300">{{ b.readFailed ? READ_FAILED_LINE : CHECK_FAILED_LINE }}</span>
+        <BaseButton size="sm" variant="secondary" data-testid="assistant-workflows-read-again" @click="readAgain">Read again</BaseButton>
+      </div>
     </section>
     <p v-if="entry.state === 'refused' || entry.state === 'unsure'" class="text-[12.5px] text-gray-600 dark:text-gray-300">{{ entry.reason }}</p>
     <div v-if="entry.state === 'open' || entry.state === 'running'" class="flex flex-wrap gap-2 pt-1">

@@ -17,6 +17,14 @@ const createEntry = () => ({ id: 'c1', state: 'open', card: { action: 'workflows
 const updateEntry = () => ({ id: 'c2', state: 'open', card: { action: 'workflows', changes: [{ kind: 'update', workflow: 'w1', name: 'Weekly report', read_version: 3,
   set: { stations_replace: [{ key: 'draft', station: { ...saved.stations[0], check: 'b' } }] } }] } })
 const opts = { now: new Date('2026-12-17T16:00:00Z'), tz: 'Europe/Lisbon' }
+// The real shapes (enterprise backend/workflow_runs/form.py `form` and `check`).
+const formOf = (version_no, name = 'Weekly report') => ({
+  workflow: { id: 'w1', slug: 'weekly-report', name }, version: { id: `v${version_no}`, version_no, definition_sha: 'x', created_at: '2026-12-01T00:00:00Z' },
+  definition: saved, limits: {}, limit_numbers: {}, schedule_on: true, schedule_text: 'Every Monday at 09:00 UTC.', starters: [], editable: true, reason: null, message: null,
+})
+const ready = { ok: true, refusals: [], agents: [], message: 'Ready to save.' }
+const err = (status) => Object.assign(new Error(`status ${status}`), { response: { status } })
+const saveBtn = (w) => w.get('[data-testid="assistant-workflows-save"]')
 
 describe('the workflows card (ent#1756)', () => {
   it('a create: every step, what cannot be undone, the first run and the limits, no slugs or cron', async () => {
@@ -29,12 +37,13 @@ describe('the workflows card (ent#1756)', () => {
     expect(text).toContain('first run Monday 21 December 09:00 your time')
     expect(text).toContain('The clocks change on Sunday 28 March 2027')
     expect(text).toContain('At most 1 run open at once, at most 10 starts an hour')
-    expect(text).not.toMatch(/weekly-report|draft-report|send-mail|0 9 \* \* 1/)
+    expect(text).not.toMatch(/weekly-report|0 9 \* \* 1/)
+    expect(text).toContain('runs the playbook send-mail on mailer')
   })
 
   it('an update reads the saved form and shows a changed setting it has no words for', async () => {
-    const readForm = vi.fn(async () => ({ version_no: 3, definition: saved }))
-    const w = mount(AssistantWorkflowsCard, { props: { entry: updateEntry(), live: true, readForm, ...opts } })
+    const readForm = vi.fn(async () => formOf(3))
+    const w = mount(AssistantWorkflowsCard, { props: { entry: updateEntry(), live: true, readForm, check: async () => ready, ...opts } })
     await flushPromises()
     expect(readForm).toHaveBeenCalledWith('w1')
     expect(w.text()).toContain('Other settings change in this step')
@@ -46,7 +55,7 @@ describe('the workflows card (ent#1756)', () => {
   })
 
   it('a workflow changed since it was read cannot be pressed', async () => {
-    const w = mount(AssistantWorkflowsCard, { props: { entry: updateEntry(), live: true, readForm: async () => ({ version_no: 4, definition: saved }), ...opts } })
+    const w = mount(AssistantWorkflowsCard, { props: { entry: updateEntry(), live: true, readForm: async () => formOf(4), check: async () => ready, ...opts } })
     await flushPromises()
     expect(w.find('[data-testid="assistant-workflows-moved"]').exists()).toBe(true)
     expect(w.get('[data-testid="assistant-workflows-save"]').attributes('disabled')).toBeDefined()
@@ -57,5 +66,62 @@ describe('the workflows card (ent#1756)', () => {
     mount(AssistantWorkflowsCard, { props: { entry: { ...updateEntry(), state: 'done' }, live: false, readForm, ...opts } })
     await flushPromises()
     expect(readForm).not.toHaveBeenCalled()
+  })
+
+  it('a form at the version it was read is not moved (item 1)', async () => {
+    const w = mount(AssistantWorkflowsCard, { props: { entry: updateEntry(), live: true, readForm: async () => formOf(3), check: async () => ready, ...opts } })
+    await flushPromises()
+    expect(w.find('[data-testid="assistant-workflows-moved"]').exists()).toBe(false)
+    expect(saveBtn(w).attributes('disabled')).toBeUndefined()
+  })
+
+  it('a pause names the workflow as the instance does, not as the assistant sent it (item 4)', async () => {
+    const entry = { id: 'c3', state: 'open', card: { action: 'workflows', changes: [{ kind: 'archive', workflow: 'w1', name: 'Workflow A' }] } }
+    const w = mount(AssistantWorkflowsCard, { props: { entry, live: true, readForm: async () => formOf(3, 'Workflow B'), ...opts } })
+    await flushPromises()
+    expect(w.text()).toContain('Archive: Workflow B')
+    expect(w.text()).not.toContain('Workflow A')
+  })
+
+  it('until the read is back it says so and the button is off; a failed read offers to read again; only a 404 says gone (item 5)', async () => {
+    let release
+    const pending = new Promise((r) => { release = r })
+    const entry = { id: 'c3', state: 'open', card: { action: 'workflows', changes: [{ kind: 'pause', workflow: 'w1', name: 'A' }] } }
+    let calls = 0
+    const readForm = vi.fn(async () => { calls += 1; if (calls === 1) { await pending; throw err(502) } return formOf(3) })
+    const w = mount(AssistantWorkflowsCard, { props: { entry, live: true, readForm, ...opts } })
+    await flushPromises()
+    expect(w.find('[data-testid="assistant-workflows-reading"]').exists()).toBe(true)
+    expect(saveBtn(w).attributes('disabled')).toBeDefined()
+    release()
+    await flushPromises()
+    expect(w.text()).toContain('could not be read just now')
+    expect(w.find('[data-testid="assistant-workflows-gone"]').exists()).toBe(false)
+    expect(saveBtn(w).attributes('disabled')).toBeDefined()
+    await w.get('[data-testid="assistant-workflows-read-again"]').trigger('click')
+    await flushPromises()
+    expect(w.text()).toContain('Switch off: Weekly report')
+    expect(saveBtn(w).attributes('disabled')).toBeUndefined()
+    const g = mount(AssistantWorkflowsCard, { props: { entry, live: true, readForm: async () => { throw err(404) }, ...opts } })
+    await flushPromises()
+    expect(g.find('[data-testid="assistant-workflows-gone"]').exists()).toBe(true)
+  })
+
+  it('the check runs once when drawn: its refusals turn the button off; another owner\'s agreement is shown', async () => {
+    const check = vi.fn(async () => ({ ok: false, refusals: [{ code: 'agent_not_running', message: 'x', step: 'send', agent: 'mailer' }],
+      agents: [{ agent: 'mailer', steps: ['send'], agreement: 'asked', decider: 'ana', message: 'ana is asked to agree for mailer.' }], message: '1 thing to fix before this can be saved.' }))
+    const w = mount(AssistantWorkflowsCard, { props: { entry: createEntry(), live: true, check, ...opts } })
+    await flushPromises()
+    expect(check).toHaveBeenCalledTimes(1)
+    expect(w.get('[data-testid="assistant-workflows-refused"]').text()).toBe('Cannot be saved yet: Start mailer, then save again.')
+    expect(w.get('[data-testid="assistant-workflows-asked"]').text()).toContain('ana is asked to agree for mailer.')
+    expect(saveBtn(w).attributes('disabled')).toBeDefined()
+    // a merged update is checked against its workflow
+    const check2 = vi.fn(async () => ready)
+    mount(AssistantWorkflowsCard, { props: { entry: updateEntry(), live: true, readForm: async () => formOf(3), check: check2, ...opts } })
+    await flushPromises()
+    expect(check2).toHaveBeenCalledTimes(1)
+    expect(check2.mock.calls[0][1]).toBe('w1')
+    expect(check2.mock.calls[0][0].stations[0].check).toBe('b')
   })
 })

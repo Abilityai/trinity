@@ -449,6 +449,7 @@
                 :live="c.state === 'open'"
                 :read-form="store.readWorkflowForm"
                 :read-catalog="store.readWorkflowCatalog"
+                :check="store.checkWorkflow"
                 :busy="store.sending"
                 @press="answer(m.id, c.id, true)"
                 @decline="answer(m.id, c.id, false)"

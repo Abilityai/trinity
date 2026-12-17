@@ -880,6 +880,10 @@ export const useAssistantStore = defineStore('assistant', {
         // ent#1409: the assistant knows where the company brain stands, from the instance.
         // Never more than a short wait: a slow brain leaves the turn without it.
         const brainState = brainContext(await this.brainForTurn())
+        // ent#1756: the entitlements are read before the turn says workflow_cards (once per page load;
+        // the nav bar's own read is not awaited and a page without it never reads them).
+        const enterprise = useEnterpriseStore()
+        await enterprise.loadFeatureFlags().catch(() => {})
         const { data } = await this._step('/turn', {
           turn_id: newTurnId(),
           conversation_id: this.conversationId,
@@ -888,7 +892,7 @@ export const useAssistantStore = defineStore('assistant', {
             // trinity-enterprise#1355: the assistant leads this session and follows its script for it.
             ...(firstSession ? { first_session: true } : {}), ...(brainState ? { brain: brainState } : {}),
             // ent#1756: only where the instance has workflows; this page can draw their card.
-            ...(useEnterpriseStore().isEntitled(WORKFLOWS_FEATURE) ? { workflow_cards: true } : {}) },
+            ...(enterprise.isEntitled(WORKFLOWS_FEATURE) ? { workflow_cards: true } : {}) },
           counted,
         })
         reached = true
@@ -1896,6 +1900,7 @@ export const useAssistantStore = defineStore('assistant', {
       const out = await pressWorkflows(entry.card.changes, {
         call,
         readForm: (id) => this.readWorkflowForm(id),
+        check: (body, id) => this.checkWorkflow(body, id),
         record: entry.record,
         keep: () => this.keep(),
       })
@@ -1905,6 +1910,12 @@ export const useAssistantStore = defineStore('assistant', {
     /** ent#1756: a saved workflow's form, read as the person (the page's own read). */
     async readWorkflowForm(workflowId) {
       const { data } = await api.get(`/api/enterprise/workflows/${encodeURIComponent(workflowId)}/form`)
+      return data
+    },
+
+    /** ent#1756: every refusal a save would meet and who is asked to agree, as the workflow form checks (writes nothing). */
+    async checkWorkflow(body, workflowId) {
+      const { data } = await api.post('/api/enterprise/workflows/check', body, { params: workflowId ? { workflow_id: workflowId } : {} })
       return data
     },
 

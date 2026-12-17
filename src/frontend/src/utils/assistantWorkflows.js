@@ -12,8 +12,33 @@ import { STARTERS_TITLE, PEOPLE_LINE, AGENTS_LINE } from '@/views/enterprise/wor
 const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)))
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 
+/** ent#1756: the saved version's number, as the form answers it (`version: {id, version_no}`). */
+export const versionOf = (form) => Number(form?.version?.version_no)
+
+/** A read the instance answered 404: the workflow is gone (or out of sight). Anything else may be read again. */
+export const isGone = (e) => e?.response?.status === 404
+
+/**
+ * The steps `set` names that the saved workflow does not have (in
+ * `stations_replace`, `stations_remove` or as an `after_key`): such a change
+ * is refused in words, never ignored or added at the end.
+ */
+export function missingSteps(savedDefinition, set = {}) {
+  const have = new Set((savedDefinition?.stations || []).map((s) => s.key))
+  const missing = []
+  for (const r of set.stations_replace || []) if (!have.has(r.key)) missing.push(r.key)
+  for (const k of set.stations_remove || []) if (!have.has(k)) missing.push(k)
+  for (const r of set.stations_add || []) {
+    if (r.after_key != null && !have.has(r.after_key)) missing.push(r.after_key)
+    if (r.station?.key != null) have.add(r.station.key)
+  }
+  return missing
+}
+export const MISSING_WORDS = 'it names a step the saved workflow does not have; ask the assistant to read it again'
+
 /** The saved definition with only the paths `set` names replaced (R8: unknown keys survive). */
 export function mergeUpdate(savedDefinition, set = {}) {
+  if (missingSteps(savedDefinition, set).length) throw new Error(MISSING_WORDS)
   const merged = clone(savedDefinition) || {}
   if (set.name !== undefined) merged.name = set.name
   if (set.schedule !== undefined) {
@@ -25,7 +50,7 @@ export function mergeUpdate(savedDefinition, set = {}) {
   for (const r of set.stations_replace || []) stations = stations.map((s) => (s.key === r.key ? clone(r.station) : s))
   for (const r of set.stations_add || []) {
     const at = r.after_key == null ? 0 : stations.findIndex((s) => s.key === r.after_key) + 1
-    stations.splice(at > 0 || r.after_key == null ? at : stations.length, 0, clone(r.station))
+    stations.splice(at, 0, clone(r.station))
   }
   const gone = new Set(set.stations_remove || [])
   merged.stations = stations.filter((s) => !gone.has(s.key))
@@ -37,11 +62,13 @@ const WORDED = new Set(['key', 'name', 'agent', 'playbook', 'irreversible', 'aft
 const OTHER_LINE = 'Other settings change in this step'
 const UNDONE = 'Cannot be undone: it runs only after a person says yes, and whoever starts the run or set its schedule cannot be the one who approves it.'
 
+const playbookWords = (s) => (s?.playbook ? `the playbook ${s.playbook}` : 'no playbook named')
+
 function stepRows(s, i, agentLabel) {
   const rows = []
   const name = String(s?.name || '').trim() || 'Unnamed step'
   if (s?.kind === 'approval') rows.push({ text: `${i + 1}. ${name}: ${roleWords(s.approver?.role, agentLabel(s.approver?.agent))} approves` })
-  else rows.push({ text: `${i + 1}. ${name}: runs on ${agentLabel(s?.agent)}` })
+  else rows.push({ text: `${i + 1}. ${name}: runs ${playbookWords(s)} on ${agentLabel(s?.agent)}` })
   if (s?.irreversible) rows.push({ text: UNDONE, strong: true })
   if (s?.instructions || s?.with) rows.push({ text: 'Instructions', open: [s.instructions || '', s.with ? JSON.stringify(s.with, null, 2) : ''].filter(Boolean).join('\n\n') })
   return rows
@@ -65,15 +92,24 @@ function limitsRows(limits, catalog) {
   return [{ text: `Limits: ${said}${limits ? '' : " (the instance's defaults)"}` }]
 }
 
-function startersRows(starters, agentLabel) {
+function startersWords(starters, agentLabel) {
   const agents = (starters || []).map((s) => agentLabel(s?.agent || s)).filter(Boolean)
-  return [{ text: `${STARTERS_TITLE}: ${PEOPLE_LINE}${agents.length ? `. ${AGENTS_LINE}: ${agents.join(', ')}` : ''}.` }]
+  return `${PEOPLE_LINE}${agents.length ? `. ${AGENTS_LINE}: ${agents.join(', ')}` : ''}`
+}
+function startersRows(starters, agentLabel) {
+  return [{ text: `${STARTERS_TITLE}: ${startersWords(starters, agentLabel)}.` }]
+}
+/** The sentence for one schedule block; `customText` only for the schedule it was written for. */
+function scheduleWords(schedule, opts, customText = '') {
+  if (!schedule || schedule.enabled === false) return BY_HAND
+  const state = scheduleState(schedule)
+  if (state.choice.often === 'custom' && !customText) return 'A custom schedule.'
+  return scheduleSentence(state, { now: opts.now, customText })
 }
 
 function scheduleRow(schedule, opts) {
-  const w = firstRunWords(schedule, opts)
-  const state = scheduleState(schedule || null)
-  const rows = [{ text: `Starts: ${schedule && schedule.enabled !== false ? scheduleSentence(state, { now: opts.now, customText: opts.customText || '' }) : BY_HAND}`, open: schedule ? JSON.stringify(schedule) : undefined }]
+  const w = firstRunWords(schedule, { now: opts.now, tz: opts.tz })
+  const rows = [{ text: `Starts: ${scheduleWords(schedule, opts)}`, open: schedule ? JSON.stringify(schedule) : undefined }]
   if (w.line !== 'starts by hand') rows.push({ text: `The ${w.line}.` })
   if (w.clockChange) rows.push({ text: w.clockChange })
   return rows
@@ -85,8 +121,8 @@ function scheduleRow(schedule, opts) {
  * step, who approves, what cannot be undone, when it starts, who may start it
  * and its two limits; an update only what differs.
  */
-export function changeRows(change, { saved = null, catalog = null, now = new Date(), tz, customText = '', agentLabel = (a) => a || 'its agent' } = {}) {
-  const opts = { now, tz, customText }
+export function changeRows(change, { saved = null, savedName = '', catalog = null, now = new Date(), tz, customText = '', agentLabel = (a) => a || 'its agent' } = {}) {
+  const opts = { now, tz }
   if (change.kind === 'create') {
     const d = change.definition || {}
     return [
@@ -100,12 +136,15 @@ export function changeRows(change, { saved = null, catalog = null, now = new Dat
   if (change.kind !== 'update') {
     const words = { pause: 'Switch off', resume: 'Switch on', archive: 'Archive', restore: 'Restore' }[change.kind]
     const after = { pause: 'No new run starts until it is switched on again.', resume: 'Runs start again.', archive: 'Its schedule stops and no run starts; every run and version is kept.', restore: 'It comes back switched off.' }[change.kind]
-    return [{ text: `${words}: ${change.name || 'this workflow'}` }, { text: after }]
+    return [{ text: `${words}: ${savedName || 'this workflow'}` }, { text: after }]
   }
   const set = change.set || {}
   const before = saved || {}
+  const rows = [{ text: `Changes to ${savedName || 'this workflow'}` }]
+  if (missingSteps(before, set).length) {
+    return [...rows, { text: `This change cannot be saved: ${MISSING_WORDS}.`, strong: true, refused: true, open: JSON.stringify({ steps: missingSteps(before, set) }) }]
+  }
   const merged = mergeUpdate(before, set)
-  const rows = [{ text: `Changes to ${change.name || before.name || 'this workflow'}` }]
   if (set.name !== undefined && set.name !== before.name) rows.push({ text: `Name: ${before.name || 'unnamed'} → ${set.name}` })
   const index = (key) => merged.stations.findIndex((s) => s.key === key)
   for (const r of set.stations_replace || []) {
@@ -116,7 +155,7 @@ export function changeRows(change, { saved = null, catalog = null, now = new Dat
     if ((now_.name || '') !== (was.name || '')) rows.push({ text: `Name: ${was.name || 'unnamed'} → ${now_.name || 'unnamed'}` })
     if ((now_.agent || '') !== (was.agent || '')) rows.push({ text: `Runs on: ${agentLabel(was.agent)} → ${agentLabel(now_.agent)}` })
     if ((now_.playbook || '') !== (was.playbook || '')) rows.push({ text: 'It runs a different playbook', open: `${was.playbook || ''} → ${now_.playbook || ''}` })
-    if (!same(now_.approver, was.approver)) rows.push({ text: `Who approves: ${roleWords(now_.approver?.role, agentLabel(now_.approver?.agent))}` })
+    if (!same(now_.approver, was.approver)) rows.push({ text: `Who approves: ${was.approver ? roleWords(was.approver.role, agentLabel(was.approver.agent)) : 'nobody'} → ${now_.approver ? roleWords(now_.approver.role, agentLabel(now_.approver.agent)) : 'nobody'}` })
     if (Boolean(now_.irreversible) !== Boolean(was.irreversible)) rows.push({ text: now_.irreversible ? UNDONE : 'No longer marked as one that cannot be undone.', strong: Boolean(now_.irreversible) })
     if (!same(now_.instructions, was.instructions) || !same(now_.with, was.with)) rows.push({ text: 'Instructions', open: [now_.instructions || '', now_.with ? JSON.stringify(now_.with, null, 2) : ''].filter(Boolean).join('\n\n') })
     if (!same(now_.after, was.after)) rows.push({ text: 'It waits for different steps', open: JSON.stringify({ after: now_.after ?? null }) })
@@ -128,8 +167,16 @@ export function changeRows(change, { saved = null, catalog = null, now = new Dat
     const was = (before.stations || []).find((s) => s.key === key)
     rows.push({ text: `Removed step: ${was?.name || 'a step'}` })
   }
-  if (set.schedule !== undefined) rows.push(...(set.schedule === null ? [{ text: `Starts: no schedule any more. ${BY_HAND}` }] : scheduleRow(set.schedule, opts)))
-  if (set.starters !== undefined) rows.push(...startersRows(set.starters, agentLabel))
+  if (set.schedule !== undefined && !same(set.schedule, before.schedule ?? null)) {
+    // was: the instance's own sentence for the saved schedule; will be: the page's words, never the saved one's
+    rows.push({ text: `Starts: ${customText || scheduleWords(before.schedule, opts)} → ${set.schedule === null ? BY_HAND : scheduleWords(set.schedule, opts)}`, open: JSON.stringify({ was: before.schedule ?? null, will_be: set.schedule }) })
+    if (set.schedule) {
+      const w = firstRunWords(set.schedule, opts)
+      if (w.line !== 'starts by hand' && w.line !== 'a custom schedule') rows.push({ text: `The ${w.line}.` })
+      if (w.clockChange) rows.push({ text: w.clockChange })
+    }
+  }
+  if (set.starters !== undefined && !same(set.starters, before.starters)) rows.push({ text: `${STARTERS_TITLE}: ${startersWords(before.starters, agentLabel)} → ${startersWords(set.starters, agentLabel)}` })
   return rows
 }
 
@@ -201,9 +248,19 @@ export function firstRunWords(schedule, { now = new Date(), tz = ownZone(), cust
 const TOOL_OF = { pause: 'pause_workflow', resume: 'resume_workflow', archive: 'archive_workflow', restore: 'restore_workflow' }
 const DONE_WORD = { create: 'Saved', update: 'Saved', pause: 'Switched off', resume: 'Switched on', archive: 'Archived', restore: 'Restored' }
 const MOVED = 'it was changed since the assistant read it; ask the assistant to read it again'
+const GONE = 'this workflow no longer exists, or you can no longer see it'
+const UNREAD = 'it could not be read just now; try again'
+const UNCHECKED = 'it could not be checked just now; try again'
 const trimDot = (s) => String(s || '').trim().replace(/\.+$/, '')
 
-function refusalOf(res) {
+/**
+ * A save's answer through /tools/confirm. `ok: false` is a refusal in its own
+ * words. `ok: true` can still carry the tool's returned failure envelope
+ * (`{"success": false, "error", "code"}`, audit.ts `toolFailed`): a refusal too,
+ * said in its `error`. A long answer the instance cut does not parse: that is
+ * a success, never a refusal.
+ */
+export function saveRefusal(res) {
   if (!res?.ok) return trimDot(res?.content) || 'the instance refused it'
   let data = null
   try {
@@ -211,20 +268,36 @@ function refusalOf(res) {
   } catch {
     return ''
   }
-  const r = Array.isArray(data?.refusals) ? data.refusals[0] : null
-  if (!r) return data?.ok === false ? 'the instance refused it' : ''
-  return trimDot(plainRefusal(r) || r.message || 'the instance refused it')
+  if (data && typeof data === 'object' && data.success === false) return trimDot(data.error || data.message) || 'the instance refused it'
+  return ''
 }
 
 /**
- * One press. `call(tool, args)` → `{ok, content}` (through /tools/confirm, as the person);
- * `readForm(workflowId)` → the saved form; `record` is kept with the card, index → 'saving' | 'saved',
- * so a reload never sends a save twice; `keep()` writes it down.
- * Returns `{ kind, line, record }` with the answer line the assistant is sent.
+ * The check's answer (`POST /workflows/check`): `{ok, refusals, agents}`. An
+ * answer that cannot be read is a refusal, never a pass.
  */
-export async function pressWorkflows(changes, { call, readForm, now = new Date(), tz, record = {}, keep = () => {} }) {
+export function checkRefusal(data) {
+  if (!data || typeof data !== 'object' || typeof data.ok !== 'boolean') return UNCHECKED
+  const r = Array.isArray(data.refusals) ? data.refusals[0] : null
+  if (r) return trimDot(plainRefusal(r) || r.message) || 'the instance refused it'
+  return data.ok ? '' : trimDot(data.message) || 'the instance refused it'
+}
+
+/** Who will be asked to agree: the check's `agents` that are someone else's. */
+export const askedLines = (data) => (Array.isArray(data?.agents) ? data.agents : [])
+  .filter((a) => a?.agreement === 'asked' && a.message).map((a) => a.message)
+
+/**
+ * One press. `call(tool, args)` → `{ok, content}` (through /tools/confirm, as the person);
+ * `readForm(workflowId)` → the saved form (throws; a 404 is a gone workflow);
+ * `check(body, workflowId)` → the check's answer (POST /workflows/check, as the form does);
+ * `record` is kept with the card, index → 'saving' | 'saved', so a reload never sends a save twice;
+ * `keep()` writes it down. Returns `{ kind, line, record }` with the answer line the assistant is sent.
+ */
+export async function pressWorkflows(changes, { call, readForm, check, now = new Date(), tz, record = {}, keep = () => {} }) {
   const n = changes.length
-  const names = changes.map((c) => (c.kind === 'create' ? c.definition?.name : c.set?.name || c.name) || 'this workflow')
+  // The instance's name for every saved workflow once it is read; a create's own.
+  const names = changes.map((c) => (c.kind === 'create' ? c.definition?.name : '') || 'this workflow')
   const result = Array(n).fill(null)   // { saved, words } | { refused } | { unsure }
   const forms = Array(n).fill(null)
   const bodies = Array(n).fill(null)
@@ -240,6 +313,15 @@ export async function pressWorkflows(changes, { call, readForm, now = new Date()
     if (!failed && !unsure.length) return { kind: 'done', line: `Done: Workflows: ${body}` }
     if (bad.length) return { kind: 'refused', line: `That didn't work: Workflows: ${body}` }
     return { kind: 'unsure', line: `Not sure it worked: Workflows: ${body}` }
+  }
+  const read = async (i) => {
+    try {
+      const f = await readForm(changes[i].workflow)
+      if (f?.workflow?.name) names[i] = f.workflow.name
+      return { form: f }
+    } catch (e) {
+      return { refused: isGone(e) ? GONE : UNREAD }
+    }
   }
   const firstWords = (i) => {
     const c = changes[i]
@@ -258,37 +340,47 @@ export async function pressWorkflows(changes, { call, readForm, now = new Date()
     else if (record[i] === 'saving') {
       let moved = false
       if (changes[i].kind === 'update') {
-        try {
-          moved = Number((await readForm(changes[i].workflow))?.version_no) > changes[i].read_version
-        } catch { /* unreadable: not sure */ }
+        const r = await read(i)
+        moved = Boolean(r.form) && versionOf(r.form) > changes[i].read_version
       }
       result[i] = moved ? { saved: true, words: '' } : { unsure: true }
     }
   }
   if (result.some((r) => r?.unsure)) return { ...say(false), record }
 
-  // 1. Check every change first; nothing is saved if one is refused.
+  // 1. Read and check every change first; nothing is saved if one is refused.
   for (let i = 0; i < n; i += 1) {
     if (result[i]) continue
     const c = changes[i]
-    if (c.kind === 'create') bodies[i] = c.definition
-    else if (c.kind === 'update') {
-      let form
-      try {
-        form = await readForm(c.workflow)
-      } catch {
-        result[i] = { refused: 'This workflow no longer exists' }
+    if (c.kind !== 'create') {
+      const r = await read(i)
+      if (r.refused) {
+        result[i] = { refused: r.refused }
         return { ...say(true), record }
       }
-      if (Number(form?.version_no) !== c.read_version) {
+      forms[i] = r.form
+    }
+    if (c.kind === 'create') bodies[i] = c.definition
+    else if (c.kind === 'update') {
+      if (versionOf(forms[i]) !== c.read_version) {
         result[i] = { refused: MOVED }
         return { ...say(true), record }
       }
-      forms[i] = form
-      bodies[i] = mergeUpdate(form.definition, c.set)
+      try {
+        bodies[i] = mergeUpdate(forms[i].definition, c.set)
+      } catch (e) {
+        result[i] = { refused: e.message }
+        return { ...say(true), record }
+      }
     } else continue
-    const res = await call('check_workflow', c.kind === 'update' ? { workflow_id: c.workflow, ...bodies[i] } : bodies[i])
-    const refused = refusalOf(res)
+    let answer = null
+    try {
+      answer = await check(bodies[i], c.kind === 'update' ? c.workflow : undefined)
+    } catch (e) {
+      result[i] = { refused: isGone(e) ? GONE : UNCHECKED }
+      return { ...say(true), record }
+    }
+    const refused = checkRefusal(answer)
     if (refused) {
       result[i] = { refused }
       return { ...say(true), record }
@@ -303,17 +395,13 @@ export async function pressWorkflows(changes, { call, readForm, now = new Date()
     if (c.kind === 'create') [tool, args] = ['declare_workflow', bodies[i]]
     else if (c.kind === 'update') {
       // The version is read again just before the save: a colleague's save in between stops this one.
-      let fresh
-      try {
-        fresh = await readForm(c.workflow)
-      } catch {
-        fresh = null
-      }
-      if (!fresh || Number(fresh.version_no) !== c.read_version) {
-        result[i] = { refused: fresh ? MOVED : 'This workflow no longer exists' }
+      const r = await read(i)
+      if (r.refused || versionOf(r.form) !== c.read_version) {
+        result[i] = { refused: r.refused || MOVED }
         return { ...say(true), record }
       }
-      bodies[i] = mergeUpdate(fresh.definition, c.set)
+      forms[i] = r.form
+      bodies[i] = mergeUpdate(r.form.definition, c.set)
       ;[tool, args] = ['save_workflow_version', { workflow_id: c.workflow, ...bodies[i] }]
     } else [tool, args] = [TOOL_OF[c.kind], { workflow_id: c.workflow }]
     record[i] = 'saving'
@@ -328,10 +416,11 @@ export async function pressWorkflows(changes, { call, readForm, now = new Date()
       result[i] = { unsure: true }
       return { ...say(false), record }
     }
-    if (!res.ok) {
+    const refused = saveRefusal(res)
+    if (refused) {
       delete record[i]
       keep(record)
-      result[i] = { refused: refusalOf(res) }
+      result[i] = { refused }
       return { ...say(true), record }
     }
     record[i] = 'saved'
