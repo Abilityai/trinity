@@ -11559,6 +11559,152 @@
       "description": "abilityai/trinity#5111: an agent stopped through the stop route's own helper writes no health alert row, from the health check or the heartbeat watch, and the start after it writes none either. A crash, an OOM kill, a failed start, a crash loop, a silent running agent, a crash right after a start and an unreadable Docker still alert. Real SQLite or PostgreSQL rows; only Docker, Redis and the HTTP health layers are doubles."
     },
     {
+      "file": "unit/test_ent1579_run_folder_scan.py",
+      "feature": "abilityai/trinity-enterprise#1579",
+      "added": "2026-12-16",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security",
+        "files"
+      ],
+      "description": "abilityai/trinity-enterprise#1579: command_allow_list.run_scan / run_dirs and file_path_policy run_dirs. How an agent's own text names a script (an interpreter or shell followed by a path, a ./ ~/ or $HOME/ path with a script suffix, after a cd, with a placeholder) and what each holds; text that names none holds nothing; the runs: list of template.yaml in both list forms, a declared script file, a declared home, and the template itself while it declares any path; a script directly in the home holds the home but uploads and the temp folder; more text than the limits, unreadable text and a declaration that is not a plain list of paths (the key with no value, ~ or null included) hold every file; a run folder is owner tier to change for a share holder and a key and open to read; with no run folders every verdict is what it was."
+    },
+    {
+      "file": "unit/test_ent1579_run_folders_files.py",
+      "feature": "abilityai/trinity-enterprise#1579",
+      "added": "2026-12-16",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security",
+        "files"
+      ],
+      "description": "abilityai/trinity-enterprise#1579: the Files routes and the folders an agent runs scripts from. The SHIPPED agent server refuses a share- or key-tier PUT, mkdir and DELETE in a folder a skill names or the template declares (by name and through a link), refuses a write to a file with a second name, refuses a share- or key-tier change to a template that declares run folders and a delete of a folder with a .claude folder below it, leaves the owner, the platform's own writers and every other path as before, holds every file when the folders cannot be worked out and says why, and lists the folders. The backend marks those nodes for the Files tab, audits the agent server's refusal, and refuses a share holder's and a key's write on an image from before the rule."
+    },
+    {
+      "file": "unit/test_ent1579_run_folders_hook.py",
+      "feature": "abilityai/trinity-enterprise#1579",
+      "added": "2026-12-16",
+      "categories": [
+        "agent",
+        "unit",
+        "security",
+        "guardrails"
+      ],
+      "description": "abilityai/trinity-enterprise#1579: turn-tier-guard.py driven like Claude Code does over a temp home with no allowed commands. A shared turn's Write, Edit, MultiEdit or NotebookEdit into a folder the agent runs scripts from asks the platform and is refused with the owner-only text; the owner's turn goes on; a path outside every run folder costs no lookup; reading stays open; a declared folder is held; a file with a second name is not written; when the folders cannot be worked out every file is held and the refusal says why."
+    },
+    {
+      "file": "unit/test_ent1579_run_folder_inputs.py",
+      "feature": "abilityai/trinity-enterprise#1579",
+      "added": "2026-12-17",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security",
+        "files"
+      ],
+      "description": "abilityai/trinity-enterprise#1579: which way the run-folder scan leans on each input it cannot be sure of. A script directly in the home makes the home a run folder; more forms of naming a script; a runs: declaration in a form the reader does not take, links that never settle, text over the limits or unreadable hold every file; a script in a folder the text does not fix is held by its name; the cause comes with every such answer; the program configuration and imports are read; the cost of one scan is bounded."
+    },
+    {
+      "file": "unit/test_ent1579_loaded_config_paths.py",
+      "feature": "abilityai/trinity-enterprise#1579",
+      "added": "2026-12-17",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security",
+        "files"
+      ],
+      "description": "abilityai/trinity-enterprise#1579: files a runtime loads as instructions or program configuration are owner tier below the owner, in all three copies of the path policy: a .claude folder at any depth (the folder itself as well as the files in it), the .agents/skills folder, the voice session's fallback prompt file at the top, OpenCode's configuration and .opencode folder; the Files tab marks them."
+    },
+    {
+      "file": "unit/test_ent1579_run_folder_bounds.py",
+      "feature": "abilityai/trinity-enterprise#1579",
+      "added": "2026-12-17",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security",
+        "files",
+        "guardrails"
+      ],
+      "description": "abilityai/trinity-enterprise#1579: a run folder the agent's text names only in part. A placeholder or a cd to one before the folder holds every folder that ends the same way; no folder fixed holds the script's name anywhere and the folder of each such file; a cd up to a placeholder holds that folder; a glob alone is read at the top; a variable the text assigns is read as each value; a script word with nothing fixed holds every file. Each case checks what a share holder can no longer write and what stays open. The policy's pattern reading part by part; the agent server's refusals, its look inside a folder before a delete, its list; the hook beside a held name; more lines that may run something than one scan reads holds every file, while that many are read and prose does not count."
+    },
+    {
+      "file": "unit/test_ent1579_scripts_and_run_folders.py",
+      "feature": "abilityai/trinity-enterprise#1579",
+      "added": "2026-12-17",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security",
+        "files",
+        "guardrails"
+      ],
+      "description": "abilityai/trinity-enterprise#1579: the scripts folder (held by name, and where a scripts link leads) and the other folders an agent runs, applied together at both doors. Over a temp home with and without a skill that runs a script elsewhere: the agent server and the turn guard refuse a share- or key-tier write to a file whose other name lies in the scripts folder, where a scripts link leads (inside the home or outside it) or in another held folder, and, with neither a list of allowed commands nor a scripts folder in the way, write a file whose names all lie in open folders; a key's write is judged by a share holder's table for the other name; with no scripts folder and no list, a second name in a place held by name on every agent (a runner's cache, a nested .claude folder, a shell startup file) is refused too; while a list exists (both doors) or a scripts folder exists (turn guard), every file with a second name is refused, as before; a path the allowed commands hold keeps their reason when a run folder holds it too; where a scripts link leads is held before that folder exists; a refusal in the scripts folder and one in another run folder each name their own reason (both rule run_folder, the turn guard's code owner_only_run_folder); the Files list marks where a scripts link leads."
+    },
+    {
+      "file": "unit/test_ent1579_run_slots.py",
+      "feature": "abilityai/trinity-enterprise#1579",
+      "added": "2026-12-17",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security",
+        "files",
+        "guardrails"
+      ],
+      "description": "abilityai/trinity-enterprise#1579: the reading of the agent's text, checked at the places a run's script stands in the test matrix: the word after an interpreter past its options and their values, code after -c and eval, exec and source, a command's name in a shell block or a program's configuration, and what $(...) runs. Whatever the shell fills in there is read by what it leaves fixed, a default as its value, and a word with nothing fixed holds every file; checked at each place in the matrix. Text that is not a command line holds nothing. The platform's own seeded settings hold nothing. A top-level scripts folder and the npx and uvx caches are owner tier. A bare script name is held wherever it lies. One scan's words and time are bounded. A named run folder's refusal in a shared turn says why. With no allowed commands and no scripts folder, a file with a second name is refused only when that name is held. A folder delete looks inside up to its bound."
+    },
+    {
+      "file": "unit/test_ent1579_run_commands.py",
+      "feature": "abilityai/trinity-enterprise#1579",
+      "added": "2026-12-17",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security",
+        "files",
+        "guardrails"
+      ],
+      "description": "abilityai/trinity-enterprise#1579: a command named in the places these tests list holds its folder: a path written as the command's name in a shell-labelled code block (alone, after assignments, after the starters listed in the file, after ;, &&, ||, |, then, do, quoted, after a prompt, on a continued line, in a function, in $(...) and backquotes), the last command of a subshell while a case pattern stays a pattern, the command and args of a hook or an MCP server in skill, agent and command frontmatter, and a skill's !`...` line. A program run from an environment's bin holds that environment. OpenCode's state folder under the temp folder is owner tier; the rest of the temp folder stays open. The top of the home is listed a bounded number of entries. Checked at the agent server and the turn-tier hook."
+    },
+    {
+      "file": "unit/test_ent1579_run_scan_work.py",
+      "feature": "abilityai/trinity-enterprise#1579",
+      "added": "2026-12-17",
+      "categories": [
+        "backend",
+        "agent",
+        "unit",
+        "security",
+        "files",
+        "guardrails"
+      ],
+      "description": "abilityai/trinity-enterprise#1579: the run-folder scan's reading is bounded in size, counted not timed: no reading step takes in more than one line (64 KiB), one scan reads at most 4 MiB, every re-reading counted, and looks at its clock as it goes; a shell line too long for the quick look for a command is read whole, and that look's work between two looks at the clock is bounded; a Windows line end counts as one line; a name held anywhere is matched in time bounded by the lengths, with the answers it had before; a longer line, too many lines, an over-long frontmatter or configuration file hold every file; folders are listed entry by entry up to their bound; the folders above the paths a scan holds are counted before any is listed, and past their bound every file is held; peak allocation on 8 MB of text, and on the deepest paths a text can name, stays small under a 1 GiB limit. The file-tool guard stops its own work at its deadline and holds a shared call while an owner's goes on."
+    },
+    {
+      "file": "../src/frontend/tests/unit/filesPanelRunHold.spec.js",
+      "feature": "abilityai/trinity-enterprise#1579",
+      "added": "2026-12-17",
+      "categories": [
+        "frontend",
+        "unit",
+        "security",
+        "files"
+      ],
+      "description": "abilityai/trinity-enterprise#1579: the Files tab tells a person below the owner why files are held. Below the owner tier, a held file's note gives the share sentence and then the list answer's run_hold reason; with no reason in the answer the note is the share sentence alone; a file that is not held shows no reason; a file held by an allowed command keeps that sentence alone."
+    },
+    {
       "file": "unit/test_ent1685_shared_file_types.py",
       "feature": "abilityai/trinity-enterprise#1685",
       "added": "2026-12-16",
