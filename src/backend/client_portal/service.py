@@ -49,6 +49,7 @@ import config
 from config import PORTAL_SOURCE_CHANNEL
 from services import login_policy_gate, skill_gate_map_service, turn_context
 from services import execution_attribution  # ent#1105
+from services.execution_envelope import failure_words
 from services.skill_gate_errors import SkillApprovalRequired, SkillGateError
 from services.channel_completion_report import (
     COMPLETION_SOURCE_DONE, COMPLETION_SOURCE_FAILED, COMPLETION_SOURCE_NOTICE,
@@ -3625,7 +3626,7 @@ async def portal_chat(agent_name: str, message: str, email: str,
             category="cancelled", retryable=False,
         )
     if status == "failed":
-        err = (getattr(result, "error", "") or "").lower()
+        err = failure_words(result).lower()  # #1512: never a script's own output
         # #2320: the execution engine already answered "what kind of failure was
         # this" — `TaskExecutionResult.error_code`. This branch was matching
         # substrings of the human-readable error instead, which is both fragile

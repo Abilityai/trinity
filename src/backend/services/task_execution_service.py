@@ -55,6 +55,7 @@ from services import event_dispatch_service
 from services import execution_attribution  # ent#1105
 from services import channel_completion_report
 from services import peer_skill_policy, skill_gate_service
+from services import script_playbook_service  # #1512
 from services.skill_gate_errors import SkillApprovalRequired, SkillGateError
 from services.platform_audit_service import AuditEventType, platform_audit_service
 # #2048: stdlib-only leaf by construction, so this cannot cycle back through the
@@ -353,7 +354,10 @@ _AUTONOMOUS_TRIGGERS = frozenset(
     # reading its reply.
     {"schedule", "webhook", "loop", "event", "fan_out", "agent", "reminder",
      "a2a", "operator_response", "operator_ending", "retry", "self_task",
-     "skill_gate", "caller_wake", "project_steward"}
+     "skill_gate", "caller_wake", "project_steward",
+     # trinity-enterprise#1550: a step of a declared run; the runner reads
+     # its end from the execution row, nobody reads its reply.
+     "run_step"}
 )
 
 
@@ -1171,6 +1175,7 @@ def result_from_execution_row(execution_id: str) -> Optional[TaskExecutionResult
         raw_response=raw_response,
         error=error,
         error_code=error_code,
+        script_run=isinstance(getattr(execution, "script_run", None), str),  # #1512
     )
 
 
@@ -1848,6 +1853,10 @@ class TaskExecutionService:
         # to the agent, which applies it to `--max-turns`; None ⇒ the agent's
         # own guardrail. Queued for a pull pilot, frozen by the skill gate.
         max_turns: Optional[int] = None,
+        # #1512: the form the caller built `message` for ("script" | "model").
+        # None ⇒ today's behaviour. Given and the other form resolves, the row
+        # ends `script_form_mismatch` before the script or the model turn.
+        expected_form: Optional[str] = None,
         # abilityai/trinity-enterprise#1108: this producer's explicit opt-in to
         # the durable backlog at capacity (`overflow_policy="queue_persistent"`),
         # whether or not the agent is a pull pilot. Off, the #2391 pilot gate
@@ -2049,9 +2058,40 @@ class TaskExecutionService:
                         source_channel_client=source_channel_client,
                         max_turns=max_turns,
                         continues_execution_id=continues_execution_id,
+                        expected_form=expected_form,
                         source_matched_user_id=source_matched_user_id,
                     ),
                 )
+
+            # ---- 1c. Script playbook (#1512) --------------------------------
+            # After the gate backstop (a gated or ungranted caller never causes
+            # an exec) and before admission: a script call never reaches a model
+            # process, is never queued for a pull worker (the overflow payload
+            # above is discarded) and takes its slot in the runner. None ⇒ not a
+            # script call; this path continues exactly as before.
+            script_result = await script_playbook_service.dispatch(
+                agent_name, message,
+                execution_id=execution_id,
+                start_activity=lambda: start_dispatch_activity(
+                    agent_name=agent_name,
+                    message=message,
+                    execution_id=execution_id,
+                    triggered_by=triggered_by,
+                    source_agent_name=source_agent_name,
+                    source_user_id=source_user_id,
+                    parent_activity_id=parent_activity_id,
+                    extra_activity_details=extra_activity_details,
+                ),
+                timeout_seconds=timeout_seconds,
+                triggered_by=triggered_by,
+                max_parallel=lambda: db.get_max_parallel_tasks(agent_name),  # read only for a script call
+                schedule_env=script_playbook_service.schedule_env_from(schedule_context),
+                message_preview=message[:100] if message else "",
+                slot_held=slot_already_held,
+                expected_form=expected_form,
+            )
+            if script_result is not None:
+                return _with_switch(script_result, state)
 
             # ---- 2. Acquire capacity slot ------------------------------------
             slot_acquired, admission_denied = await self._admission_gate(

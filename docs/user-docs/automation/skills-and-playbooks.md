@@ -216,6 +216,20 @@ A skill's `SKILL.md` frontmatter can declare:
 - `user-invocable:` — whether the skill can be run from its card and is offered in `/` autocomplete (default true).
 - `allowed-tools:` — the tools the skill may use, as Claude Code reads it. Write it in Claude Code's comma-separated form (`allowed-tools: Read, Bash, Bash(git:*)`) or as a YAML list (`[Read, Bash]`); both give the same list, and a comma inside parentheses (`Bash(npm run lint, npm test)`) stays part of one entry. Trinity reports this list in the agent's skill listing but does not enforce it — a Trinity run is restricted by the schedule, loop, or task's own allowed tools.
 - `argument-hint:` — the argument syntax shown on the skill's card and in `/` autocomplete. The unquoted bracket idiom (`argument-hint: [file]`) is kept as written.
+- `parameters:` and `results:` — the values the playbook takes and the values it gives back. Each is a list of up to 16 entries; an entry has a `name` (lower_snake_case: lowercase letters, digits and `_`, starting with a letter or `_`, at most 63 characters, unique within the list), an optional one-line `description` (at most 200 characters) and an optional `type`, one of `string`, `number`, `integer`, `boolean`, `object` or `array`. They are advisory: the agent's skill listing reports them (also from its last-known copy while the agent is stopped) so a form can offer them, but nothing checks a run against them. A list that breaks any of these rules is left out of the listing whole, with a warning in the agent's log; the playbook still lists with its other fields. A playbook that declares neither is listed as before. The listing reports a playbook under its frontmatter `name:`, with its folder name in `dir`. An agent reports these fields once it runs on a base image that includes this change.
+
+  ```yaml
+  parameters:
+    - name: topic
+      description: What the brief is about
+      type: string
+    - name: max_items
+      type: integer
+  results:
+    - name: summary
+      description: The finished brief
+      type: string
+  ```
 - `requires:` with `packages`, `binaries`, and `env` lists.
 - `category:` — one short line, such as `project-management`. It only feeds the category filter in the Library and the Assign skills picker; nothing else reads it, no card shows it, and it is not returned by the MCP skill tools.
 - `deprecated:` and `superseded-by:` — retire a skill (see [Deprecated skills](#deprecated-skills)).
@@ -243,6 +257,46 @@ Inside the agent, the Skills tab, the `/` popup, and the chat empty state read e
 4. Or, in **Chat**, type `/` to autocomplete a skill command.
 
 **Run** needs the agent running. On a stopped agent, **Own skills** still shows the last list the platform saw (*Showing its skills as of …*) with **Run** disabled, and says *Start the agent to see its own skills* only if there is no such list.
+
+### Script playbooks: run a script with no model
+
+A playbook can run a script instead of a model. Add `script:` to its `SKILL.md` frontmatter, naming an executable file in the playbook's own folder:
+
+```markdown
+---
+name: nightly-check
+description: Checks disk and backups and prints a JSON summary
+script: run.sh
+---
+```
+
+Call it the way you call any playbook: `/nightly-check --full`, from a schedule, **Run** on the Skills tab, the chat, another agent, MCP or fan-out. The text after the name reaches the script as its arguments (split the way a shell would, but never run by one) and as JSON in `TRINITY_ARGS_JSON`. The script runs in the agent's container as the agent's own user, in its home folder.
+
+What you get back:
+
+- **Exit 0** succeeds, and the script's output is the result. Output that is entirely JSON is marked as JSON.
+- **Any other exit** fails, and the output is kept on the failed run.
+- **120 seconds at most.** A run stops at 120 seconds, or at the agent's execution timeout if that is shorter. The limit is enforced inside the container, so the script and anything it started end even if the platform restarts. Long jobs (backups, large data pulls) are not supported yet.
+- Output over 256 KB (errors: 32 KB) is cut and says so: the `[output cut at N bytes]` line gives the bytes actually returned, which can be fewer than the limit, because the cut also drops the end of the last partial line (at least 512 characters, at most 4096 of that line) so a masked secret is never left half-shown. Secrets in it are masked like any other run.
+- **Stop** on the run ends the script. A script run is never retried automatically; a schedule's next run is the retry.
+
+The playbook list shows a **script** badge on these playbooks, and MCP `list_playbooks` marks them `script: true`. Each run records which playbook and file ran, the file's sha256, the agent repository's commit and whether the playbook folder had uncommitted changes, the exit code and whether output was cut. The audit log has a row when the run starts, when it ends, and for every refusal.
+
+**Trust model.** A script runs with the agent's own environment and credentials, as a command in a model turn would. Its result is whatever it printed: the platform does not check it. Who may start it is decided exactly as for any playbook: approval gates, a peer's grant and the caller's access to the shell all apply, and each one refuses when it cannot be read. An agent in read-only mode, or with a tool-access profile or deny list, refuses script playbooks, because a script could not be held to those limits. The refusal names the reason (for example `script_no_shell` or `script_refused_read_only`).
+
+The badge needs an agent on the current base image; the scripts themselves run on older agents too.
+
+**Name and folder.** A script playbook answers to its folder name only. If its frontmatter `name` differs from the folder, every call is refused with `script_declaration_invalid` — rename one to match the other.
+
+**Limits.** The platform runs a script only when the message *starts* with `/name`. A model that opens a script playbook's files during its own turn (for example "please run /nightly-check" in the middle of a message) reads them as text, like any file; that is outside script playbooks. Every `/name` call now costs one lookup in the agent's container to see whether it names a script playbook; if the agent is running but that lookup fails twice, the call fails with `script_resolve_failed` rather than going on to a model. If the script file changes between that lookup and the moment it starts, the run is refused with `script_changed` and nothing runs.
+
+**What the guards do not cover.** These limits are accepted, not oversights:
+
+- The file's fingerprint (sha256) is checked inside the container immediately before the script starts, but the check reads the file and the start reads it again. Something already running as the agent could swap the file in that short window. It could equally run anything it liked, so the window affects the record of what ran, not who may run code.
+- The 120-second bound and a cancel reach the processes that keep the run's environment and its session. A process the script deliberately detaches (a new session, a cleared environment, or `sudo`) can outlive both, because the agent has a shell and `sudo` by design. "No run outlives its row" holds for the run's record, not for every process a script chooses to set loose.
+- At most two scripts run at once per agent, and the platform runs at most `script_runner_pool_size` at once (default 8; read when the runner starts, so a change applies after a backend restart). A call over either bound fails with `script_capacity`, and the detail says which bound it hit.
+- A playbook folder reached through a symbolic link anywhere on its path, or a script file with more than one hard link, is refused with `script_outside_playbook`.
+- A run stopped while it is still being set up can show its audit row for the end (cancelled) before its row for the start. Nothing ran: the script was never started.
 
 ### Requiring approval for a skill
 
@@ -337,6 +391,7 @@ Source management is for **admins** — an admin signed in, an admin's own `user
 - Assignment happens per agent. There is no fleet-wide "assign to everything" action.
 - A skill's `allowed-tools` frontmatter is informational in Trinity, not a restriction. Limit a run's tools on the schedule, loop, or task instead.
 - The declared-`skills_root` layout supports a single flat directory, one level deep. Nested layouts require a future schema version, which current installations refuse (falling back to the probe) rather than misread.
+- A script playbook that leaves behind a silent background process holding its output open keeps one output-reader thread on the platform until that process ends. The run itself has finished and no memory grows; ending the process, or the agent's container, frees the thread.
 
 ## See Also
 
