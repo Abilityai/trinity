@@ -14,6 +14,26 @@
 - **Run tier**: what tier a schedule's runs get, and why, is shown on every schedule read: `requirements/auth.md` §2.12.1 (#4281)
 - **Flow**: `docs/memory/feature-flows/scheduling.md`
 
+#### 10.1.1 The agent's owner stops a schedule someone else created (abilityai/trinity-enterprise#1627)
+- **Status**: ✅ Implemented (2026-12-17). Open source, no entitlement gate: schedules and sharing are core.
+- **Why**: the owner could already switch such a schedule off, but with no record and nobody told; deleting it needed a take-over; its webhook kept starting runs while it was off; and its creator could still edit, switch on and delete it after losing access to the agent.
+- **Who may do what**:
+  - **Disable / enable** (`POST …/disable`, `…/enable`): the agent's owner tier, as before (the owner, an admin, an agent key at its owner's tier). The creator switches their own schedule through `PUT {enabled}`. The creator may switch a schedule on again after the owner switched it off (no hold).
+  - **Delete**: the creator, the agent's owner, or an admin. The owner's right is a person's (a JWT or their own `user` key) and is bound to the creator read in the same statement, so a take-over between the read and the write refuses the delete.
+  - **Edit**: still the creator or an admin. The owner's edit is refused 403 `schedule_edit_creator_only`, whose message offers a take-over only when `can_take_over` would be true.
+  - **An agent's key** edits or deletes only a schedule its own owner created; any other is refused 403 `schedule_created_by_another_person`, on an admin-owned agent too. The system key keeps today's rule. Disable and enable are unchanged.
+  - **The creator** edits, switches and deletes only while they have access to the agent: `PUT` and `DELETE` answer the uniform 404 otherwise, like the read.
+- **The webhook**: switching off a schedule someone else created also turns its webhook off (`webhook_enabled = 0`; the token, the URL and the signing secret are kept), so a call answers 403. Switching it on again, by anyone (the fleet resume included), turns it back on. The creator switching their own schedule off leaves the webhook alone (webhook-only schedules rely on it).
+- **The record**: every enable, disable and delete that changed the schedule writes an audit row, `configuration/schedule_enabled | schedule_disabled | schedule_deleted`, target the agent, with the schedule id and name, the creator's id, and the key used (`mcp_key_id`, `mcp_scope`); `schedule_disabled` also says whether the webhook was stopped. Never the prompt, never an address. A switch to the state it already has, or a second delete, writes nothing.
+- **The creator is told** when someone else disables or deletes their schedule (not when it is switched on, not for their own change):
+  - an agent notification (category `schedule`), which everyone with access to the agent sees, polled, not broadcast;
+  - a mail to the creator's own account address, only when this install's own mail provider can send (never relayed), and not to a suspended account;
+  - both name who acted by role only ("The agent's owner", "An admin", "The agent"), never a username, and carry the schedule name bounded (control characters removed, at most 120 characters); the mail subject is fixed;
+  - at most 5 per schedule per hour, so switching it off and on cannot flood anyone;
+  - both run after the response is sent; neither can fail or delay the action.
+- **Stated limits**: the creator can switch it on again, or create the same schedule again, while they have access; a run already started, queued or waiting for an approval still runs; the admin pause-all, resume-all and emergency stop tell nobody, and resume-all switches these schedules on too; after a person is removed from the agent, their schedules keep running until someone stops them; in a shared person's turn the agent's key may still disable any schedule (a deliberate rule, now recorded); restoring a deleted schedule is admin-only, through the API.
+- **Tests**: `tests/unit/test_ent1627_owner_stops_schedule.py`; `src/frontend/tests/unit/scheduleStop1627.mount.spec.js`
+
 ### 10.2 Autonomy Mode
 - **Status**: ✅ Implemented (2026-01-01); gate semantics corrected 2026-08-03 (#1945)
 - **Description**: Master gate for agent autonomous operation
