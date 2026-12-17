@@ -644,6 +644,29 @@ def test_a_failed_read_of_the_asking_turn_never_opens_the_lift(world, wired, sea
     assert _no_run(item)
 
 
+@pytest.mark.parametrize("answerer", [DECIDER, OWNER])
+def test_an_asking_turn_whose_own_turn_is_gone_runs_nothing_new(world, wired, seats, answerer):
+    """The ask came from a continuation whose turn can no longer be read (pruned):
+    whose turn it is cannot be told, so neither the seated decider's yes nor the
+    owner's starts a new turn (`is_own_turn` raises; "cannot read" read as "not
+    theirs" would lift). The answer wakes as before."""
+    seats.seat(DECIDER, "approver")
+    continuation = _turn(world, "visitor", trigger="operator_response",
+                         continues_execution_id="zq1675-pruned-turn")
+    raising = _turn(world, "visitor", trigger="operator_response",
+                    continues_execution_id=continuation)
+    _, item = _raise_to(wired, world, raising, "approver" if answerer == DECIDER else None)
+    from services.operator_queue_service import _CONTINUES_TURN_KEY
+    context = item.get("context")
+    context = json.loads(context) if isinstance(context, str) else (context or {})
+    assert context.get(_CONTINUES_TURN_KEY) == continuation     # recorded, readable
+    assert T.rated_turn(db, world.agent, db.get_execution(continuation)) is None
+    woken = _answer(wired, item, _person(world, answerer))
+    _not_their_run(world, item, woken, who=answerer)
+    (dispatch,) = [a for a in wired.audits if a.get("event_action") == "operator_resume_dispatch"]
+    assert dispatch["details"].get("lift_refused") == "unreadable"
+
+
 # ---------------------------------------------------------------------------
 # what the decider is told before answering (the card)
 # ---------------------------------------------------------------------------
