@@ -597,3 +597,37 @@ def test_there_is_no_schedule_delete_that_skips_the_record_and_the_notice():
     assert not hasattr(type(live), "delete_schedule")
     assert callable(getattr(type(live), "delete_schedule_with_outcome", None))
 
+
+def test_a_new_url_for_a_webhook_the_owner_stopped_stays_off_until_the_schedule_is_switched_on(
+        client, world, mail):
+    """A rotation replaces the URL (ent#77: a credential-rotation event); it is
+    not a switch. Without this, the creator's new URL started runs of a schedule
+    the owner had switched off, while the list still showed it off."""
+    sid, token = _with_webhook(client, world)
+    assert call(client, world, "owner", "POST", f"/{sid}/disable").status_code == 200
+
+    rotated = call(client, world, "mate", "POST", f"/{sid}/webhook")
+    assert rotated.status_code == 200
+    # The answer says it too, or the Schedules tab shows a live URL.
+    assert rotated.json()["webhook_enabled"] is False
+    row = stored(sid)
+    assert row["webhook_token"] not in (None, token)
+    assert (row["enabled"], row["webhook_enabled"]) == (0, 0)
+    resp, reached = _webhook_call(row["webhook_token"])
+    assert resp.status_code == 403 and reached == []
+
+    assert call(client, world, "owner", "POST", f"/{sid}/enable").status_code == 200
+    resp, reached = _webhook_call(row["webhook_token"])
+    assert resp.status_code == 202 and reached
+
+
+def test_a_creators_own_switched_off_schedule_still_gets_a_live_url(client, world, mail):
+    """The webhook-only schedule (switched off, run by URL) keeps working: the
+    creator's own disable never stops the webhook, and neither does a rotation."""
+    sid, token = _with_webhook(client, world)
+    assert call(client, world, "mate", "PUT", f"/{sid}", json={"enabled": False}).status_code == 200
+    assert call(client, world, "mate", "POST", f"/{sid}/webhook").status_code == 200
+    row = stored(sid)
+    assert (row["enabled"], row["webhook_enabled"]) == (0, 1)
+    resp, reached = _webhook_call(row["webhook_token"])
+    assert resp.status_code == 202 and reached

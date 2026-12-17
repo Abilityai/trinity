@@ -502,7 +502,7 @@ switchSchedule()                  db.switch_schedule(id, on, actor_id=)
 
 **Access Control:** `OwnedAgent` on `/enable` and `/disable` (owner or admin). The creator switches their own schedule through `PUT .../schedules/{id}` with `{enabled}`, which takes `AuthorizedAgent` and the same `switch_schedule` pinned to the creator (trinity-enterprise#1627).
 
-**Stopping someone else's schedule (trinity-enterprise#1627):** a disable by anyone but the creator also stops its webhook (`webhook_enabled = 0`, token kept; the webhook route answers 403 "Webhook is disabled for this schedule"), and any enable restores it. A switch that changed the schedule writes `configuration/schedule_enabled|schedule_disabled`; a disable of someone else's tells the creator: a notification on the agent (category `schedule`, not broadcast) and, when this install's own mail provider can send, a mail to their account address. The Edit form sends `enabled` only when it was changed.
+**Stopping someone else's schedule (trinity-enterprise#1627):** a disable by anyone but the creator also stops its webhook (`webhook_enabled = 0`, token kept; the webhook route answers 403 "Webhook is disabled for this schedule"), a new URL made for it meanwhile stays off too (`generate_webhook_token`), and any enable restores it. A switch that changed the schedule writes `configuration/schedule_enabled|schedule_disabled`; a disable of someone else's tells the creator: a notification on the agent (category `schedule`, not broadcast) and, when this install's own mail provider can send, a mail to their account address. The Edit form sends `enabled` only when it was changed.
 
 **Files:**
 - `src/frontend/src/components/SchedulesPanel.vue` - toggleSchedule() / switchSchedule()

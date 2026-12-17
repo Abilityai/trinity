@@ -1425,13 +1425,17 @@ async def generate_webhook(
     webhook_url = _build_webhook_url(request, token)
     logger.info(f"Webhook token generated for schedule {schedule_id} by {current_user.username}")
 
+    # trinity-enterprise#1627: a new URL for a webhook stopped by the owner's
+    # disable stays off, so the answer reads the flag the write left.
+    stored = await asyncio.to_thread(db.get_webhook_status, schedule_id)
+
     # ent#77: rotating the token clears any prior signing secret (revoke path in
     # db resets auth), so a freshly-minted token always reports auth off — the
     # caller re-enables signing via POST .../webhook/secret.
     return WebhookStatusResponse(
         schedule_id=schedule_id,
         has_token=True,
-        webhook_enabled=True,
+        webhook_enabled=bool(stored and stored["webhook_enabled"]),
         webhook_url=webhook_url,
         auth_enabled=False,
         has_secret=False,
