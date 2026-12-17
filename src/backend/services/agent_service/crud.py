@@ -2829,9 +2829,38 @@ async def _create_env_with_model_source(
     return env_vars, auto_assigned_subscription_id, prepared
 
 
-async def _ask_model_source(config: AgentConfig) -> bool:
+_MODEL_SOURCE_NEEDS_A_PERSON = {
+    "code": "model_source_needs_a_person",
+    "message": (
+        "An agent cannot choose the model source or level for an agent it creates. "
+        "A person chooses them on the agent's page."
+    ),
+}
+
+
+def _refuse_agent_named_model_source(config: AgentConfig, current_user) -> None:
+    """ent#1597 (F1, ruled): who pays for an agent is a person's choice. The
+    choose/change routes take `require_person`, so an explicit `model_source`
+    or `model_tier` on a create by an agent principal (an agent-scoped key, or
+    a loopback vouched for an agent; ghost creates included) is refused here,
+    before the provider is asked and so before anything is minted."""
+    if current_user is None:
+        return
+    if not (getattr(current_user, "agent_name", None)
+            or getattr(current_user, "vouched_source_agent", None)):
+        return
+    if (config.model_source or "").strip() or (config.model_tier or "").strip():
+        raise HTTPException(status_code=403, detail=dict(_MODEL_SOURCE_NEEDS_A_PERSON))
+
+
+async def _ask_model_source(config: AgentConfig, current_user=None) -> bool:
     """The provider's answer for a create (E5), as an HTTP refusal when it
-    refuses. False with no provider."""
+    refuses. False with no provider.
+
+    An agent principal that names neither field still reaches the provider:
+    the instance default level is the admin's standing choice, and it applies
+    to an agent-made agent as to any other create."""
+    _refuse_agent_named_model_source(config, current_user)
     try:
         prepared = await model_source_provider.prepare_create(config.name, config.runtime, config)
     except model_source_provider.ModelSourceCreateRefused as e:
@@ -4634,7 +4663,7 @@ async def create_agent_internal(
     # trinity-enterprise#1597 (ruling 3): the model source provider is asked
     # before anything is minted or staged, so a refused create leaves no MCP
     # key, file or row. With no provider this is False and nothing else runs.
-    model_source_prepared = await _ask_model_source(config)
+    model_source_prepared = await _ask_model_source(config, current_user)
     try:
         (
             config_path,

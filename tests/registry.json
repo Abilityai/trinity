@@ -11768,6 +11768,17 @@
       "description": "abilityai/trinity-enterprise#1597: a scheduled task whose stored pin or stored default the managed model source refuses ends failed in the provider's words through the real execute_task, with nothing sent to the agent."
     },
     {
+      "file": "unit/test_ent1597_agent_create_source.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "agent-lifecycle"
+      ],
+      "description": "abilityai/trinity-enterprise#1597: an agent principal naming the model source or level on a create (ghost included) is refused with a coded 403 before the provider is asked; a person's create is unchanged; the instance default still reaches an agent-made create."
+    },
+    {
       "file": "../src/backend/enterprise/tests/test_ent1597_runtime_offer.py",
       "feature": "abilityai/trinity-enterprise#1597",
       "added": "2026-12-17",
