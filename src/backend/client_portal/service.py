@@ -3467,6 +3467,7 @@ async def portal_chat(agent_name: str, message: str, email: str,
         from services import memory_service
         retrieved = await memory_service.recall_for_turn(memory_service.pending_turn(
             agent_name, "public", source_user_email=email, source_channel=PORTAL_SOURCE_CHANNEL,
+            source_channel_chat_id=session_id,
         ), message)
     except Exception as e:  # noqa: BLE001 — never block a portal turn on memory
         logger.debug("portal memory recall skipped for %s: %s", agent_name, e)
