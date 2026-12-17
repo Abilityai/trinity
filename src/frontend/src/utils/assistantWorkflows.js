@@ -62,6 +62,8 @@ const WORDED = new Set(['key', 'name', 'agent', 'playbook', 'irreversible', 'aft
 const OTHER_LINE = 'Other settings change in this step'
 const UNDONE = 'Cannot be undone: it runs only after a person says yes, and whoever starts the run or set its schedule cannot be the one who approves it.'
 
+const lower = (t) => String(t || '').replace(/^./, (c) => c.toLowerCase())
+const noDot = (t) => String(t || '').trim().replace(/\.+$/, '')
 const playbookWords = (s) => (s?.playbook ? `the playbook ${s.playbook}` : 'no playbook named')
 
 // A create's (or an added step's) keys with words of their own; every other key is opened (Must 2).
@@ -72,7 +74,7 @@ const pick = (o, skip) => Object.fromEntries(Object.entries(o || {}).filter(([k]
 function stepRows(s, i, agentLabel, { added = false } = {}) {
   const rows = []
   const name = String(s?.name || '').trim() || 'Unnamed step'
-  if (s?.kind === 'approval') rows.push({ text: `${i + 1}. ${name}: ${roleWords(s.approver?.role, agentLabel(s.approver?.agent))} approves` })
+  if (s?.kind === 'approval') rows.push({ text: `${i + 1}. ${name}: ${lower(roleWords(s.approver?.role, agentLabel(s.approver?.agent)))} approves` })
   else rows.push({ text: `${i + 1}. ${name}: runs ${playbookWords(s)} on ${agentLabel(s?.agent)}` })
   if (s?.irreversible) rows.push({ text: UNDONE, strong: true })
   if (s?.instructions || s?.with) rows.push({ text: 'Instructions', open: [s.instructions || '', s.with ? JSON.stringify(s.with, null, 2) : ''].filter(Boolean).join('\n\n') })
@@ -98,10 +100,10 @@ function limitsRows(limits, catalog) {
   const open = limits?.open_runs ?? d.open_runs
   const starts = limits?.starts ?? d.starts
   const parts = []
-  if (open != null) parts.push(`At most ${open} run${open === 1 ? '' : 's'} open at once`)
+  if (open != null) parts.push(`at most ${open} run${open === 1 ? '' : 's'} open at once`)
   if (starts?.count != null) parts.push(`at most ${starts.count} start${starts.count === 1 ? '' : 's'} ${starts.per === 'day' ? 'a day' : 'an hour'}`)
-  const said = parts.length ? `${parts.join(', ')}.` : "The instance's default limits."
-  return [{ text: `Limits: ${said}${limits ? '' : " (the instance's defaults)"}` }]
+  if (!parts.length) return [{ text: "Limits: the instance's defaults." }]
+  return [{ text: `Limits: ${parts.join(', ')}${limits ? '' : " (the instance's defaults)"}.` }]
 }
 
 function startersWords(starters, agentLabel) {
@@ -122,7 +124,7 @@ function scheduleWords(schedule, opts, customText = '') {
 function scheduleRow(schedule, opts) {
   const w = firstRunWords(schedule, { now: opts.now, tz: opts.tz })
   const rows = [{ text: `Starts: ${scheduleWords(schedule, opts)}`, open: schedule ? JSON.stringify(schedule) : undefined }]
-  if (w.line !== 'starts by hand') rows.push({ text: `The ${w.line}.` })
+  if (w.row) rows.push({ text: w.row })
   if (w.clockChange) rows.push({ text: w.clockChange })
   return rows
 }
@@ -168,7 +170,7 @@ export function changeRows(change, { saved = null, savedName = '', catalog = nul
     if ((now_.name || '') !== (was.name || '')) rows.push({ text: `Name: ${was.name || 'unnamed'} → ${now_.name || 'unnamed'}` })
     if ((now_.agent || '') !== (was.agent || '')) rows.push({ text: `Runs on: ${agentLabel(was.agent)} → ${agentLabel(now_.agent)}` })
     if ((now_.playbook || '') !== (was.playbook || '')) rows.push({ text: 'It runs a different playbook', open: `${was.playbook || ''} → ${now_.playbook || ''}` })
-    if (!same(now_.approver, was.approver)) rows.push({ text: `Who approves: ${was.approver ? roleWords(was.approver.role, agentLabel(was.approver.agent)) : 'nobody'} → ${now_.approver ? roleWords(now_.approver.role, agentLabel(now_.approver.agent)) : 'nobody'}` })
+    if (!same(now_.approver, was.approver)) rows.push({ text: `Who approves: ${was.approver ? lower(roleWords(was.approver.role, agentLabel(was.approver.agent))) : 'nobody'} → ${now_.approver ? lower(roleWords(now_.approver.role, agentLabel(now_.approver.agent))) : 'nobody'}` })
     if (Boolean(now_.irreversible) !== Boolean(was.irreversible)) rows.push({ text: now_.irreversible ? UNDONE : 'No longer marked as one that cannot be undone.', strong: Boolean(now_.irreversible) })
     if (!same(now_.instructions, was.instructions) || !same(now_.with, was.with)) rows.push({ text: 'Instructions', open: [now_.instructions || '', now_.with ? JSON.stringify(now_.with, null, 2) : ''].filter(Boolean).join('\n\n') })
     if (!same(now_.after, was.after)) rows.push({ text: 'It waits for different steps', open: JSON.stringify({ after: now_.after ?? null }) })
@@ -182,14 +184,14 @@ export function changeRows(change, { saved = null, savedName = '', catalog = nul
   }
   if (set.schedule !== undefined && !same(set.schedule, before.schedule ?? null)) {
     // was: the instance's own sentence for the saved schedule; will be: the page's words, never the saved one's
-    rows.push({ text: `Starts: ${customText || scheduleWords(before.schedule, opts)} → ${set.schedule === null ? BY_HAND : scheduleWords(set.schedule, opts)}`, open: JSON.stringify({ was: before.schedule ?? null, will_be: set.schedule }) })
+    rows.push({ text: `Starts: ${noDot(customText || scheduleWords(before.schedule, opts))} → ${set.schedule === null ? BY_HAND : scheduleWords(set.schedule, opts)}`, open: JSON.stringify({ was: before.schedule ?? null, will_be: set.schedule }) })
     if (set.schedule) {
       const w = firstRunWords(set.schedule, opts)
-      if (w.line !== 'starts by hand' && w.line !== 'a custom schedule') rows.push({ text: `The ${w.line}.` })
+      if (w.row) rows.push({ text: w.row })
       if (w.clockChange) rows.push({ text: w.clockChange })
     }
   }
-  if (set.starters !== undefined && !same(set.starters, before.starters)) rows.push({ text: `${STARTERS_TITLE}: ${startersWords(before.starters, agentLabel)} → ${startersWords(set.starters, agentLabel)}` })
+  if (set.starters !== undefined && !same(set.starters, before.starters)) rows.push({ text: `${STARTERS_TITLE}: ${startersWords(before.starters, agentLabel)} → ${startersWords(set.starters, agentLabel)}.` })
   return rows
 }
 
@@ -234,6 +236,8 @@ export function firstRunWords(schedule, { now = new Date(), tz = ownZone(), cust
     p = parts(next, tz)
   }
   const line = `first run ${p.weekday} ${p.day} ${p.month} ${p.hour}:${p.minute} your time`
+  // The card's row; `line` stays as it is for the answer line.
+  const row = `First run: ${p.weekday} ${p.day} ${p.month}, ${p.hour}:${p.minute} your time.`
   let clockChange = ''
   const base = offsetMinutes(next, tz)
   for (let d = 1; d <= 366; d += 1) {
@@ -253,7 +257,7 @@ export function firstRunWords(schedule, { now = new Date(), tz = ownZone(), cust
       break
     }
   }
-  return { line, clockChange }
+  return { line, row, clockChange }
 }
 
 // -- the press --------------------------------------------------------------

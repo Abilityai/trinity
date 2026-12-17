@@ -76,13 +76,13 @@ describe('a create shows its limits (correction 4)', () => {
   it('the instance defaults when none are given', () => {
     const rows = changeRows({ kind: 'create', definition: saved }, { catalog })
     const shown = rows.map((r) => r.text).join('\n')
-    expect(shown).toContain('At most 1 run open at once')
+    expect(shown).toContain('Limits: at most 1 run open at once, at most 10 starts an hour (the instance\'s defaults).')
     expect(shown).toContain('at most 10 starts an hour')
   })
   it('its own when given', () => {
     const rows = changeRows({ kind: 'create', definition: { ...saved, limits: { open_runs: 3, starts: { count: 2, per: 'day' } } } }, { catalog })
     const shown = rows.map((r) => r.text).join('\n')
-    expect(shown).toContain('At most 3 runs open at once')
+    expect(shown).toContain('Limits: at most 3 runs open at once, at most 2 starts a day.')
     expect(shown).toContain('at most 2 starts a day')
   })
 })
@@ -217,13 +217,13 @@ describe('the words of a step and of an update (items 6, 7)', () => {
       schedule: { cron: '0 9 * * 2', enabled: true }, starters: [],
       stations_replace: [{ key: 'ok', station: { ...withApproval.stations[2], approver: { role: 'approver', agent: 'mailer' } } }],
     } }, { saved: withApproval, savedName: 'Weekly report', now, customText: 'Every Monday at 09:00 UTC.' }).map((r) => r.text).join('\n')
-    expect(shown).toMatch(/Starts: Every Monday at 09:00 UTC\. → Tuesdays at 09:00 UTC/)
-    expect(shown).toContain("Who can start a run: The workflow's owner, its stop owner and admins. These agents too: scout → The workflow's owner, its stop owner and admins")
+    expect(shown).toMatch(/Starts: Every Monday at 09:00 UTC → Tuesdays at 09:00 UTC/)
+    expect(shown).toContain("Who can start a run: The workflow's owner, its stop owner and admins. These agents too: scout → The workflow's owner, its stop owner and admins.")
     expect(shown).toMatch(/Who approves: .+ → .+/)
   })
   it('a new schedule the page has no words for never borrows the saved schedule\'s sentence', () => {
     const shown = changeRows({ kind: 'update', set: { schedule: { cron: '*/7 3 * * *', enabled: true } } }, { saved, savedName: 'Weekly report', now, customText: 'Every Monday at 09:00 UTC.' }).map((r) => r.text).join('\n')
-    expect(shown).toContain('Starts: Every Monday at 09:00 UTC. → A custom schedule.')
+    expect(shown).toContain('Starts: Every Monday at 09:00 UTC → A custom schedule.')
   })
 })
 
@@ -245,5 +245,32 @@ describe('nothing that is saved is hidden, on a create and an added step (Must 2
     expect(rows.map((r) => r.text)).toContain('Runs only when ready to send is true.')
     const other = rows.find((r) => r.text === 'Other settings of this step')
     expect(JSON.parse(other.open)).toMatchObject({ check: step.check, inputs: step.inputs, outputs: step.outputs, extra_flag: 1, after: ['send'] })
+  })
+})
+
+describe('the wording, in the reviewer\'s words (item 6)', () => {
+  const now = new Date('2026-12-17T16:00:00Z')
+  const appr = { key: 'ok', kind: 'approval', name: 'Approve', after: ['draft'], approver: { role: 'primary', agent: 'writer' } }
+  it('the approver mid-sentence starts lower-case, on a step and in Who approves', () => {
+    const shown = changeRows({ kind: 'create', definition: { ...saved, stations: [saved.stations[0], appr] } }, { catalog }).map((r) => r.text)
+    expect(shown).toContain('2. Approve: the primary of writer approves')
+    const upd = changeRows({ kind: 'update', set: { stations_replace: [{ key: 'ok', station: { ...appr, approver: { role: 'primary', agent: 'mailer' } } }] } }, { saved: { ...saved, stations: [saved.stations[0], appr] }, savedName: 'W' }).map((r) => r.text)
+    expect(upd).toContain('Who approves: the primary of writer → the primary of mailer')
+  })
+  it('limits: one full stop, after the bracket; the fallback said once', () => {
+    expect(changeRows({ kind: 'create', definition: saved }, { catalog }).map((r) => r.text)).toContain("Limits: at most 1 run open at once, at most 10 starts an hour (the instance's defaults).")
+    expect(changeRows({ kind: 'create', definition: saved }, { catalog: null }).map((r) => r.text)).toContain("Limits: the instance's defaults.")
+  })
+  it('no full stop inside before → after; the starters row ends with one', () => {
+    const shown = changeRows({ kind: 'update', set: { schedule: { cron: '0 9 * * 1', enabled: true }, starters: ['scout'] } }, { saved: { ...saved, schedule: undefined, starters: [] }, savedName: 'W', now }).map((r) => r.text)
+    const starts = shown.find((t) => t.startsWith('Starts: '))
+    expect(starts).toMatch(/^Starts: A person starts each run → \S/)
+    expect(starts).not.toMatch(/\. →/)
+    expect(shown).toContain("Who can start a run: The workflow's owner, its stop owner and admins → The workflow's owner, its stop owner and admins. These agents too: scout.")
+  })
+  it('the first run row', () => {
+    const shown = changeRows({ kind: 'create', definition: saved }, { catalog, now, tz: 'Europe/Lisbon' }).map((r) => r.text)
+    expect(shown).toContain('First run: Monday 21 December, 09:00 your time.')
+    expect(firstRunWords(saved.schedule, { now, tz: 'Europe/Lisbon' }).line).toBe('first run Monday 21 December 09:00 your time')
   })
 })
