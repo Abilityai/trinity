@@ -431,6 +431,14 @@ def test_the_guard_runs_none_of_them_as_the_script_node_runs(world, monkeypatch,
     assert "The owner allows these commands in every turn: `resources/search/run.sh`." in said
 
 
+def test_a_list_written_before_keeps_an_owners_script_named_like_a_launcher(world):
+    own = [{"program": "/bin/bash", "script": f"jobs/{name}", "options": []} for name in ("watch", "script", "time")]
+    own.append({"program": "/usr/bin/python3", "script": "jobs/screen", "options": []})
+    _older_list(world, own + [PLAIN])
+    held = world.acl.load(world.list_path, world.home)
+    assert held["entries"] == own + [PLAIN] and held["skipped"] == 0
+
+
 def test_the_guard_runs_no_link_that_leads_to_one_of_them(world, monkeypatch, capsys):
     real = Path(world.home).parent / "vendor/deno"
     real.parent.mkdir(parents=True)

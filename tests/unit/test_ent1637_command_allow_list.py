@@ -139,8 +139,8 @@ def test_the_problem_says_which_entry():
     ("bunx", "launcher"), ("deno", "config_first"), ("deno2", "config_first"), ("bun1.1", "config_first"),
     ("tsx", "config_first"), ("ts-node10", "config_first"), ("ts-node-esm", "config_first"),
     ("R", "config_first"), ("Rscript4.4", "config_first"), ("java", "config_first"), ("java17", "config_first"),
-    ("vite-node", "config_first"), ("jiti", "config_first"), ("esno", "config_first"),
-    ("pnpx", "launcher"), ("corepack", "launcher"),
+    ("vite-node", "config_first"), ("jiti", "config_first"), ("esno", "config_first"), ("esmo", "config_first"),
+    ("pnpx", "launcher"), ("corepack", "launcher"), ("yarnpkg", "launcher"),
     ("search.sh", None), ("jq", None), ("search", None),
 ])
 def test_known_shells_interpreters_and_launchers_are_told_apart(name, kind):
@@ -432,7 +432,9 @@ def test_a_list_written_before_the_refusal_runs_none_of_them(tmp_path, home):
     ({"program": "/usr/local/bin/esno", "script": "tools/app.ts"}, "allowed_command_config_first", "esno"),
     ({"program": "/usr/local/bin/pnpx"}, "allowed_command_launcher", "pnpx"),
     ({"program": "/usr/local/bin/corepack"}, "allowed_command_launcher", "corepack"),
-    # Node starting one of them: the script is judged as the program is
+    ({"program": "node_modules/.bin/esmo", "script": "tools/app.ts"}, "allowed_command_config_first", "esmo"),
+    ({"program": "/usr/local/bin/yarnpkg"}, "allowed_command_launcher", "yarnpkg"),
+    # Node starting one of them from `node_modules` (`.bin` included): the script is judged as the program is
     ({"program": "/usr/local/bin/node", "script": "node_modules/.bin/tsx"}, "allowed_command_config_first", "tsx"),
     ({"program": "/usr/local/bin/node", "script": "node_modules/tsx/dist/cli.mjs"}, "allowed_command_config_first", "tsx"),
     ({"program": "/usr/local/bin/node", "script": "tools/node_modules/ts-node/dist/bin.js"},
@@ -442,6 +444,8 @@ def test_a_list_written_before_the_refusal_runs_none_of_them(tmp_path, home):
     ({"program": "/usr/local/bin/node", "script": "node_modules/npm/bin/npm-cli.js"}, "allowed_command_launcher", "npm"),
     ({"program": "/usr/local/bin/node", "script": "node_modules/corepack/dist/corepack.js"},
      "allowed_command_launcher", "corepack"),
+    ({"program": "/usr/local/bin/node", "script": "node_modules/.bin/esmo"}, "allowed_command_config_first", "esmo"),
+    ({"program": "/usr/local/bin/node", "script": "node_modules/.bin/watch"}, "allowed_command_launcher", "watch"),
     # ... and so is a program that is one of their own files
     ({"program": "node_modules/tsx/dist/cli.mjs"}, "allowed_command_config_first", "tsx"),
 ])
@@ -450,16 +454,37 @@ def test_a_runner_is_refused_as_the_program_or_as_the_script_node_runs(entry, co
     assert problem is not None and (problem.code, problem.message.split(" ", 1)[0]) == (code, name)
 
 
-@pytest.mark.parametrize("entry", [
+# An owner's own script outside `node_modules` is judged by where it leads, never by its
+# name: these were accepted before the runner rule and stay accepted (review of #5295).
+OWN_SCRIPTS = [
+    {"program": "/bin/bash", "script": "jobs/watch"},
+    {"program": "/bin/bash", "script": "jobs/script"},
+    {"program": "/bin/bash", "script": "jobs/time"},
+    {"program": "/usr/bin/python3", "script": "jobs/screen"},
+]
+
+
+@pytest.mark.parametrize("entry", OWN_SCRIPTS + [
     {"program": "/usr/local/bin/node", "script": "tools/search.mjs"},
     {"program": "/usr/local/bin/node", "script": "src/tsx/app.js"},          # a folder named tsx is no package
     {"program": "/usr/local/bin/node", "script": "node_modules/search-kit/cli.js"},
     {"program": "/usr/local/bin/node", "script": "node_modules/tsx-tools/cli.js"},     # another package
     {"program": "/usr/local/bin/node", "script": "node_modules/.bin/search-kit"},
 ])
-def test_an_ordinary_node_script_is_still_allowed(entry):
+def test_an_owners_own_script_is_judged_by_where_it_leads_not_by_its_name(entry):
     entries, problem = acl.clean_entries([entry])
     assert problem is None and entries
+
+
+@pytest.mark.parametrize("entry", OWN_SCRIPTS)
+def test_an_owners_own_script_named_like_a_launcher_runs(home, entry):
+    script = Path(home) / entry["script"]
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text("echo ok\n")
+    entry = dict(entry, options=[])
+    assert acl.clean_entry(entry, home)[1] is None
+    assert acl.entry_state(entry, home) == "ok"
+    assert check(f"{entry['program']} {entry['script']}", home, entries=[entry]).allowed
 
 
 def test_a_script_that_leads_to_a_runners_own_code_cannot_be_used(home):

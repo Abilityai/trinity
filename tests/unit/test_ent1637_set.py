@@ -191,6 +191,13 @@ def test_a_save_stores_the_list_with_a_counter_and_puts_it_in_the_container(worl
     assert view["entries"][1]["folders"] == ["tools/", "venv/"]
 
 
+@pytest.mark.parametrize("script", ["jobs/watch", "jobs/script", "jobs/time"])
+def test_an_owners_script_named_like_a_launcher_is_saved(world, script):
+    own = {"program": "/bin/bash", "script": script, "options": []}
+    save([own])
+    assert world.rows.cfg["allowed_commands"]["entries"] == [own]
+
+
 def test_the_counter_only_grows_also_when_the_list_is_emptied(world):
     save([PLAIN])
     save([])
