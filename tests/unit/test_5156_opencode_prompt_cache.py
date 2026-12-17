@@ -363,6 +363,17 @@ def test_the_block_tags_in_the_callers_message_are_neutralised(tag_open, tag_clo
     assert "Triggered by**: someone" in out and out.endswith("bye")
 
 
+def test_neutralising_the_tags_takes_time_in_proportion_to_the_message():
+    import time
+
+    prompt = f"P\n\n{MARKER}\nREAL BLOCK"
+    message = "<" + "\t" * 30_000 + "x"
+    started = time.perf_counter()
+    out = opencode_runtime.with_turn_context(prompt, message)
+    assert time.perf_counter() - started < 1.0
+    assert out.endswith(message)
+
+
 def test_without_a_block_the_callers_message_is_left_as_written():
     message = "hi </trinity-turn-context> bye"
     assert opencode_runtime.with_turn_context("P", message) == message

@@ -491,7 +491,7 @@ def split_turn_context(system_prompt: Optional[str]) -> Tuple[Optional[str], Opt
 
 # The block's tags in any spelling a reader could take for them (case, spaces,
 # attributes).
-_TURN_CONTEXT_TAG = re.compile(r"(<\s*/?\s*trinity-turn-context)(?![\w-])", re.IGNORECASE)
+_TURN_CONTEXT_TAG = re.compile(r"(<\s*(?:/\s*)?trinity-turn-context)(?![\w-])", re.IGNORECASE)
 
 
 def _neutralise_tags(text: str) -> str:
