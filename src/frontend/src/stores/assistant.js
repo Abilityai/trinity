@@ -328,6 +328,39 @@ function usageWords(a) {
   return ''
 }
 
+/** ent#1697: a whole number of credits, as people write it ("4,200"). */
+function creditCount(n) {
+  return Math.max(0, Math.round(Number(n) || 0)).toLocaleString('en-US')
+}
+
+/**
+ * ent#1697: the header line when the allowance is counted in credits; '' when it is not
+ * (an older instance), so the line below reads as before. A trial has no reset: it shows the
+ * end date its allowance still carries (the instance keeps it), else it ends when its credits
+ * are used. A trial ended on its days is said by planLine before this. Nothing left: the
+ * instance's own notice when it sends one. The cost of the last turn is not shown.
+ */
+function creditsLine(a, pro) {
+  const c = a?.credits
+  if (!c || typeof c !== 'object' || typeof c.left !== 'number') return ''
+  const plan = pro ? 'Trinity Pro · ' : ''
+  const resets = dayOf(c.resets_at)
+  const when = resets ? ` · resets ${resets}` : ''
+  if (Math.round(c.left) <= 0) {
+    const notice = typeof a.notice === 'string' ? a.notice.trim() : ''
+    return notice ? `${plan}${notice}` : `${plan}No credits left${when}`
+  }
+  const left = creditCount(c.left)
+  const noun = Math.round(c.left) === 1 ? 'credit' : 'credits'
+  if (!pro && c.resets_at == null) {
+    const until = dayOf(a.trial_ends_at)
+    if (until) return `${left} trial ${noun} left · until ${until}`
+    if (typeof a.days_left === 'number') return `${left} trial ${noun} left · ${a.days_left} ${a.days_left === 1 ? 'day' : 'days'} left`
+    return `${left} trial ${noun} left; the trial ends when they are used`
+  }
+  return `${plan}${left} ${noun} left${when}`
+}
+
 /** ent#1424: what the owner's own agent used of the same allowance, said once it used any. */
 function agentUsed(a) {
   const n = a?.agent_messages_used
@@ -400,6 +433,22 @@ export const useAssistantStore = defineStore('assistant', {
     // ent#1320: none while the assistant is off. Its followers have stopped and left
     // their cards as they were, so the launcher must not say it is working.
     following: (state) => (offOf(state) ? 0 : state.messages.reduce((n, m) => n + (m.cards || []).filter((c) => c.state === 'making').length, 0)),
+    /**
+     * ent#1697: what the credits were spent on, one line each, in the words the instance sends
+     * (its `label`, and how many when it says). No kind of spending is named here, so one the
+     * panel has never heard of still shows. Empty when the allowance is not in credits.
+     */
+    creditsSpent: (state) => {
+      if (offOf(state) || !state.status?.contacted || state.status.reachable === false) return []
+      const list = state.status?.allowance?.credits?.spent_by
+      if (!Array.isArray(list)) return []
+      return list
+        .filter((m) => m && typeof m.label === 'string' && m.label.trim() && Math.round(Number(m.spent) || 0) > 0)
+        .map((m) => {
+          const count = typeof m.count === 'number' && m.count > 0 ? `${creditCount(m.count)} ` : ''
+          return `${creditCount(m.spent)} on ${count}${m.label.trim()}`
+        })
+    },
     /** One line for the header: the plan and what is left of the allowance. */
     planLine: (state) => {
       const s = state.status
@@ -407,12 +456,16 @@ export const useAssistantStore = defineStore('assistant', {
       if (!s?.contacted) return 'Ask it anything about this instance'
       if (s.reachable === false) return "Can't reach Trinity right now"
       const a = s.allowance
-      if (s.plan === 'pro') return 'Trinity Pro'
-      if (!a) return 'Free'
+      const pro = s.plan === 'pro'
       // The trial's other limit is its days (Abilityai/trinity-gateway#37); absent on an older gateway.
       // trinity-enterprise#1661: the date the trial ends, read live from the gateway; absent on an older one.
-      const until = dayOf(a.trial_ends_at)
-      if (a.reached === 'days') return until ? `Free trial ended on ${until}` : 'Free trial ended'
+      const until = dayOf(a?.trial_ends_at)
+      // ent#1697: ended on its days whatever its credits say, so this comes before the credits line.
+      if (!pro && a?.reached === 'days') return until ? `Free trial ended on ${until}` : 'Free trial ended'
+      const credits = creditsLine(a, pro)
+      if (credits) return credits
+      if (pro) return 'Trinity Pro'
+      if (!a) return 'Free'
       const days = typeof a.days_left === 'number'
         ? ` · ${a.days_left} ${a.days_left === 1 ? 'day' : 'days'} left${until ? `, until ${until}` : ''}` : ''
       const left = `Free · ${a.messages_left} ${a.messages_left === 1 ? 'message' : 'messages'} left`

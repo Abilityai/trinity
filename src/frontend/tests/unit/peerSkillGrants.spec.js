@@ -51,6 +51,9 @@ describe('PeerSkillGrants (mounted)', () => {
       const { wrapper } = await mountAs(role)
       const text = wrapper.get('[data-testid="peer-skill-grants-reach"]').text()
       expect(text).toContain('within the reach of the person the turn is for')
+      // trinity-enterprise#1622: every seat the instance counts, not the primary alone.
+      expect(text).toContain('the people seated on it (viewers excepted)')
+      expect(text).not.toContain('primary person')
       expect(text).toContain('not for someone it is only shared with')
     }
   })

@@ -2636,6 +2636,9 @@ class ConnectorPlaybook(BaseModel):
     description: Optional[str] = None
     argument_hint: Optional[str] = None
     automation: Optional[str] = None
+    # #1512: True when the playbook declares `script:` — it runs as a script,
+    # with no model. A mark only; the file name is not sent to the caller.
+    script: bool = False
 
 
 class McpExternalAccessStatus(BaseModel):
@@ -2748,6 +2751,19 @@ class ConnectorRunReceipt(BaseModel):
     for a run still going). A read: it never takes a claim or starts a run."""
     state: str
     execution_id: Optional[str] = None
+
+
+class ConnectorChatAnswer(BaseModel):
+    """What the chat route answers a connector key (trinity-enterprise#1681):
+    the reply and the run's identity. Built from these named fields, so a field
+    a turn's answer gains later stays out until it is named here."""
+    run_id: Optional[str] = None
+    agent: str
+    status: str                       # finished
+    response: Optional[str] = None    # the agent's reply
+    started_at: Optional[str] = None
+    completed_at: Optional[str] = None
+    message: str
 
 
 # ---------------------------------------------------------------------------

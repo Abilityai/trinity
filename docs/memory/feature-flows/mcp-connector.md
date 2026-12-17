@@ -192,6 +192,17 @@ email, so it stays as sensitive as the rest of the internal surface.
 returns a flat 403 rather than writing an `access_requests` row, because that gate
 runs per tool call and would otherwise be a spam vector (§7.6).
 
+**Turn tier (abilityai/trinity-enterprise#1625):** after the per-call gate, `dispatch_chat` asks
+`turn_tier_service.door_match(db, agent, email)` and stamps the account as
+`source_matched_user_id` on the row it creates in advance (`create_chat_execution`, Part C
+below), the row the turn is rated from (owner or admin `owner`, a shared person
+`(share, person, uid)`); it passes the same account to the dispatch. The gate already
+requires access and sign-in creates the account, so every keyless caller is matched and a
+shared caller has no shell. A failing lookup answers `502` before the row exists and
+dispatches nothing. The request body cannot name the
+account (`McpInlineChatRequest` has no such field; the email is the MCP session's,
+bound at `verify_login`). OAuth sign-in is not part of this.
+
 ## Part C — a run longer than the tool call (trinity-enterprise#1412)
 
 An MCP client gives a tool call about half a minute. The MCP server therefore waits
@@ -294,7 +305,9 @@ reply over and forgets the key, so the call after it starts a new run.
 The row for this door is created in `mcp_auth_service.create_chat_execution`, before
 dispatch. A door that creates its own row stamps whose turn it is itself (`execute_task`
 stamps nothing on a row it was handed), so the helper takes every attribution column as a
-keyword and offers the new row to `execution_attribution.record_row`.
+keyword (today the verified email and the account its door matched,
+abilityai/trinity-enterprise#1625) and offers the new row to
+`execution_attribution.record_row`.
 
 **Gated playbooks.** A request the skill gate holds answers `pending_approval`. Nothing
 is sent to a connector key later, and the hint the MCP server appends for that case names
@@ -342,3 +355,50 @@ caller, so `get_result` cannot read it.
 `connector-long-runs.test.ts` (the real `TrinityClient` over a stubbed `fetch`),
 `inline-auth.test.ts`; `tests/unit/test_1412_connector_receipt.py` (the keyed read and the
 fence), `tests/unit/test_848_mcp_inline_auth.py` (the email session's claim and row).
+
+## Part D — what a connector key sends and is answered (trinity-enterprise#1681)
+
+A connector key reaches its agent through `POST /api/agents/{agent}/chat`, the route every
+caller uses. For this principal the route takes less and answers less. Requirements:
+`docs/memory/requirements/mcp.md` §7.5.
+
+```
+POST /api/agents/{agent}/chat   (connector key)     routers/chat.py  chat_with_agent
+  │  connector_service.is_connector_principal(current_user)
+  │  request: message + caller_wait_ms            refused_chat_fields → 422
+  │           any other field set                  connector_field_not_allowed
+  ▼           (before the project check, the claim, the slot and the row)
+the turn runs as for every caller
+  ▼
+answer:   a reply            → connector_service.chat_answer   ConnectorChatAnswer
+          a replay           → the same function, over the stored snapshot
+          a run still going  → status queued_timeout + the run id
+          a failed turn      → connector_service.chat_error_detail: code + one sentence
+```
+
+- **The answer is built from named fields**: `run_id`, `agent`, `status`, `response`, `started_at`, `completed_at`, `message`
+  (`models.ConnectorChatAnswer`). Nothing is copied from the turn's answer by default, so a
+  field that answer gains later stays out until it is named. The two times are read from the
+  run's row; a row that cannot be read costs the times, never the reply.
+- **A replay is shaped at the answer**, not at the store, so a snapshot of any age is
+  answered the same way.
+- **A failed turn** keeps the route's status and headers (`X-Trinity-Error-Code`,
+  `X-Trinity-Execution-Id`, `Retry-After`). Its body is the code, one fixed sentence, and the
+  retry hint when the turn gave one.
+- **The request is an allow-list too** (`connector_service.CHAT_REQUEST_FIELDS`): the message
+  and the wait the connector tools send with every call. `model`, `project_id` and `wake`
+  are refused, and so is a field the request model gains later, until it is named.
+  `X-Source-Agent` is refused for every principal that is not that agent
+  (`resolve_source_agent`), and the calling-turn header is kept for an agent key only.
+- **The tools hold the same fields.** `run_playbook` and `ask` pass a reply through
+  `connectorAnswer` (`tools/connector.ts`), which builds the same named fields and adds
+  `execution_id` beside `run_id`, as `get_result` does. Receipts, gate answers and the
+  client's busy answer are not replies and are not touched.
+- **The keyless door** answers its own named model (`McpInlineChatResponse`: `agent`,
+  `response`, `execution_id`); the tool gives both doors one shape.
+- **Every other principal** (a signed-in session, a personal key, an agent calling an
+  agent) sends and receives what it did.
+
+**Tests.** `tests/unit/test_ent1681_connector_chat_answer.py` (the route, driven with its
+three service calls replaced: fresh, replayed, receipt, failed, refused fields, the other
+principals), `src/mcp-server/src/connector.test.ts` (the tools).

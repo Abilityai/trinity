@@ -1522,6 +1522,13 @@ DISPATCH_FIELDS: Dict[str, str] = {
     # platform while it ran. The approved run is rated as that turn, as the
     # request would have been.
     "continues_execution_id": FREEZE,
+    # #1512: the form the caller built the message for (script or model turn),
+    # like the turn cap a property of the task. The approved run states it to
+    # the door, which refuses a replay whose playbook is no longer in that form.
+    "expected_form": FREEZE,
+    # abilityai/trinity-enterprise#1625: the account the request's door matched. The
+    # approved run is rated as that account, as the request would have been.
+    "source_matched_user_id": FREEZE,
     # trinity#3653: set on a requester's wake-up only; an approved run is the
     # requester's own request and never carries a binding agent of its own.
     "source_channel_agent": DROP,
@@ -1897,7 +1904,7 @@ async def _end_not_run(record, decider, why: str) -> str:
 #: all three are platform-framed turns no person wrote — and so is the project
 #: steward wake (trinity-enterprise#1236).
 _PERSONLESS_REPLAY_TRIGGERS = frozenset({"operator_response", "operator_ending", "caller_wake",
-                                         "project_steward"})
+                                         "project_steward", "run_step"})
 
 
 def _replay_actor(record: Mapping[str, Any], frozen: Mapping[str, Any]):
@@ -1912,7 +1919,8 @@ def _replay_actor(record: Mapping[str, Any], frozen: Mapping[str, Any]):
         source_channel=frozen.get("source_channel"),
         source_user_email=frozen.get("source_user_email"),
         source_agent_name=frozen.get("source_agent_name"),
-        continues_execution_id=frozen.get("continues_execution_id"))
+        continues_execution_id=frozen.get("continues_execution_id"),
+        source_matched_user_id=frozen.get("source_matched_user_id"))
 
 
 def _replays_without_shell(record: Mapping[str, Any]) -> bool:
@@ -1931,7 +1939,7 @@ def _replays_without_shell(record: Mapping[str, Any]) -> bool:
     tier, kind, _ = turn_tier_service.turn_actor(db, agent, execution=_replay_actor(record, frozen))
     # The fence's rule, so a seated person's request keeps the lift it has
     # today (trinity-enterprise#1318; `approver_run_service._wake_has_shell`).
-    return turn_tier_service.restricts_standing_work(db, agent, tier, kind)
+    return turn_tier_service.restricts_owner_tier(db, agent, tier, kind)
 
 
 def approver_lift(record: Mapping[str, Any], row: Optional[Mapping[str, Any]]) -> Optional[int]:
@@ -1959,7 +1967,9 @@ def approver_lift(record: Mapping[str, Any], row: Optional[Mapping[str, Any]]) -
 # the project it was attributed to. Nothing else the requester chose (model,
 # tools, timeout, turn cap, subscription) and nothing that names the requester
 # (email, key, calling agent, chat, the continued turn).
-_LIFTED_KEEPS = (REPLAY_MESSAGE, FROZEN_PROJECT, FROZEN_PROJECT_REQUESTED)
+# The stated form (#1512) is kept too: it only ever refuses, so a lifted
+# approval never runs a script where a model turn was approved, or the reverse.
+_LIFTED_KEEPS = (REPLAY_MESSAGE, FROZEN_PROJECT, FROZEN_PROJECT_REQUESTED, "expected_form")
 
 
 def _lifted(frozen: Mapping[str, Any], approver: int) -> Dict[str, Any]:
@@ -2040,6 +2050,16 @@ async def _dispatch_approved(record: Dict[str, Any], execution_id: str) -> str:
     if room_id:
         framing = await asyncio.to_thread(_room_framing, room_id)
         system_prompt = "\n\n".join(part for part in (system_prompt, framing) if part)
+    # #1512 (trinity#5252 review, item 3): on a pull pilot the persistent
+    # overflow is the worker's queue, which would run a script call (or a
+    # frozen form gone stale) as a model turn. Such a call takes a push slot
+    # and reaches the script door, carrying the form to check.
+    from services import script_playbook_service
+    expected_form = frozen.get("expected_form")
+    door_form = await script_playbook_service.pilot_door_form(
+        agent, message, triggered_by=triggered_by, expected_form=expected_form)
+    if door_form is not None:
+        overflow_policy, expected_form = "reject", door_form
     request = ParallelTaskRequest(
         message=message,
         model=frozen.get("model"),
@@ -2067,6 +2087,7 @@ async def _dispatch_approved(record: Dict[str, Any], execution_id: str) -> str:
             source_channel_thread=frozen.get("source_channel_thread"),
             source_channel_client=frozen.get("source_channel_client"),
             continues_execution_id=frozen.get("continues_execution_id"),
+            source_matched_user_id=frozen.get("source_matched_user_id"),
         ),
         execution_id=execution_id,
         schedule_id=frozen.get(FROZEN_SCHEDULE),
@@ -2104,6 +2125,7 @@ async def _dispatch_approved(record: Dict[str, Any], execution_id: str) -> str:
                 collaboration_activity_id=None,
                 is_self_task=False,
                 self_task_activity_id=None,
+                expected_form=expected_form,
             ),
         )
     except Exception as exc:
@@ -2135,6 +2157,7 @@ async def _dispatch_approved(record: Dict[str, Any], execution_id: str) -> str:
         user_email=frozen.get("source_user_email"),
         subscription_id=frozen.get("subscription_id"),
         triggered_by_override=triggered_by,
+        expected_form=expected_form,
     ))
     _inflight.add(task)
     task.add_done_callback(_inflight.discard)

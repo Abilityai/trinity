@@ -156,20 +156,72 @@ The read-only part applies at once; the tool list applies when the agent restart
 
 Under **Settings › Guardrails › Bounds › Manage rules**, the **Channel and public visitors may run commands** switch decides what the agent may do for conversations from Slack, Telegram, WhatsApp, a public link, voice or a paid call:
 
-- **On** (the default, so channel agents keep working as before): those conversations can use the shell, schedule standing work, and a Gemini, Codex or OpenCode agent answers them. The shell reaches everything the agent can, so turn this off if those visitors should not.
-- **Off**: they get answers without running commands. On a Gemini, Codex or OpenCode agent, a visitor's message is refused; a public-link visitor sees *This agent isn't taking conversations from public links right now. Please contact its owner.*
+- **On**: those conversations can use the shell, and a Gemini, Codex or OpenCode agent answers them. The shell reaches everything the agent can, so turn this off if those visitors should not.
+- **Off** (the default for new agents): they get answers without running commands. On a Gemini, Codex or OpenCode agent, a visitor's message is refused; a public-link visitor sees *This agent isn't taking conversations from public links right now. Please contact its owner.*
 
-The switch saves as soon as you change it and applies to the next message, with no restart. People you share the agent with never get the shell, whatever this switch says, except the agent's primary person (below). If Trinity cannot read the agent's guardrail settings (for example, the stored settings are damaged), it treats the switch as **off** for that message and records a warning in the backend log (`visitor_shell_unreadable`).
+The switch saves as soon as you change it and applies to the next message, with no restart. People you share the agent with never get the shell, whatever this switch says, except people seated on the agent (below). A sender on one of these doors whose verified email belongs to an account with access to the agent is not a visitor: the owner and an admin get everything, a seated person with reach gets the agent in full while the **Seated people get the agent in full** switch is on ([below](#people-seated-on-the-agent)), and anyone else with access, a seated person otherwise included, is a shared person, without the shell — in a direct Telegram or WhatsApp conversation, a public link with email verification, and a keyless MCP connection; a Slack sender is always a visitor (see [Channels and messaging](../faq/channels-and-messaging.md#does-the-agent-treat-me-as-its-owner-when-i-message-it-from-telegram-whatsapp-or-a-public-link)). If Trinity cannot read the agent's guardrail settings (for example, the stored settings are damaged), it treats the switch as **off** for that message and records a warning in the backend log (`visitor_shell_unreadable`).
 
-### The Agent's Primary Person
+**Visitors and standing work.** Whatever this switch says, a visitor's conversation (and that of a seated person with reach, while the owner's switch is on, below) cannot make the agent create a schedule, a loop, a reminder, an event or an event subscription: the request is refused with `standing_work_refused`. While the switch is on, though, a visitor can run commands, and a visitor who can run commands can leave work behind (a process, or a run it starts on the agent) that sets these up after the conversation has ended. Leave the switch off unless you trust those visitors with the agent. While a visitor's conversation is running on the agent, the agent's own key cannot set up standing work at all, even for a run of yours (`standing_work_turn_running`); try again once that conversation ends, or set it up yourself in Trinity. Reading, disabling a schedule and cancelling a reminder stay open.
 
-On an instance where people are seated on agents, the person an admin seated as **primary** has the agent work in full for them: commands, its own playbooks and the tools you added, on every runtime, in their own chat, in the Workspace, in a run of a schedule they created, and when another agent calls this one during their turn. The agent must also be shared with them; a seat alone gives nothing. A seat on the built-in system agent gives nothing either, whatever the switch says.
+**Agents from before the default changed** kept the setting they had: an agent whose visitors could run commands still can, and its owner gets one alert in the Operating Room, *Visitors can run commands on this agent*. Leave it on only if you trust those visitors with the agent. A person with an account is treated as themselves only where their door matched them (above). In a group, in any Slack conversation, on a public link without email verification, in a Telegram or WhatsApp chat where they have not signed in with `/login`, or under an address that is not their account's, they are a visitor, and turning the switch off takes the shell from them there too.
+
+### People Seated on the Agent
+
+On an instance where people are seated on agents, a person an admin seated as **primary**, **approver** or **collaborator** has the agent work in full for them: commands, its own playbooks and the tools you added, on every runtime, in their own chat, in the Workspace, in a run of a schedule they created, and when another agent calls this one during their turn. The agent must also be shared with them; a seat alone gives nothing. A **viewer** seat gives no extra reach. A seat on the built-in system agent gives nothing either, whatever the switch says.
 
 During their turn the agent still cannot use Trinity to change its settings, credentials, instructions, keys or sharing, cannot set up schedules, loops, reminders or events, and reads only that person's executions and chat history. With commands it can still read and edit the files in its own home, its instructions and `.env` included (see below). If the agent asks you to approve something for them, your approval runs as your own turn, as before.
 
-The **The agent works in full for its primary person** switch, below the visitor switch, turns this off for one agent (on by default). Off, the primary is treated like anyone else the agent is shared with, and the refusal says the owner turned it off. It saves on change and applies to the next message, with no restart. On a Gemini CLI or Codex agent a turn already running finishes first. Changing it takes a signed-in owner or admin: a key cannot change it, and a save that leaves it out keeps what is stored. If Trinity cannot read the agent's guardrail settings, it treats this switch as **off** for that message too (`seat_reach_unreadable` in the backend log). The switch appears only where people can be seated on agents.
+When two people use the agent at the same time, a seated person's turn can still look up, by id, its own run, the runs it started, and the result of work the agent started for that person in an earlier turn. Lists of executions, and the person's earlier conversations, come back empty or not found until the other turn ends. While a turn with no account behind it is running (a channel or public-link visitor, a Workspace client with no account), the lookups by id are refused as well.
 
-**On means you trust this person with what the agent can reach.** The shell reaches everything the agent can: its own files, which it can also edit (its instructions and playbooks, which later turns follow, and its `.env`), and the agent's own key. That key reaches this agent, the agents it may call or created, and what its permissions to change itself allow; it does not reach admin functions, and sharing and key management always take a person. A user's own Trinity key kept in the agent's `.env` would give them that user's access, so do not keep one there. Turn the switch off for an agent whose secrets this person should not see. Turning the switch off later, or removing the seat, takes nothing back: a key or a secret a turn already read stays read, so in that case replace the agent's secrets.
+The **Seated people get the agent in full** switch, below the visitor switch, turns this off for one agent (on by default). One switch covers all three kinds. Off, each of them is treated like anyone else the agent is shared with, and the refusal says the owner turned it off. It saves on change and applies to the next message, with no restart. On a Gemini CLI or Codex agent a turn already running finishes first. Changing it takes a signed-in owner or admin: a key cannot change it, and a save that leaves it out keeps what is stored. If Trinity cannot read the agent's guardrail settings, it treats this switch as **off** for that message too (`seat_reach_unreadable` in the backend log). The switch appears only where people can be seated on agents.
+
+**On means you trust these people with what the agent can reach.** The shell reaches everything the agent can: its own files, which it can also edit (its instructions and playbooks, which later turns follow, and its `.env`), and the agent's own key. That key reaches this agent, the agents it may call or created, and what its permissions to change itself allow; it does not reach admin functions, and sharing and key management always take a person. A user's own Trinity key kept in the agent's `.env` would give them that user's access, so do not keep one there. Turn the switch off for an agent whose secrets these people should not see. Turning the switch off later, or removing the seat, takes nothing back: a key or a secret a turn already read stays read, so in that case replace the agent's secrets.
+
+## Commands for Everyone
+
+People you share an agent with, Workspace clients and, with the visitor switch off, visitors get answers without commands. Some agents are built around one script, for example a search over their own knowledge, and answer poorly without it. Where the owner can allow commands, **Settings › Guardrails › Commands for everyone** lists the commands this agent may run in every conversation, also for those people. Every other command stays refused for them as before.
+
+### Allowing a Command
+
+**Allow a command** asks for three things:
+
+- **Program or interpreter**: a path inside the agent, for example `resources/search/run.sh` or `venv/bin/python`. Always a path, never a bare name such as `python3`.
+- **Script**: only when the first field is a shell or an interpreter, for example `tools/search.py`. An interpreter alone would run any code, so it is refused without a script.
+- **Fixed options**: optional words that must always follow, for example `--json`.
+
+Up to 20 commands. A program that starts other programs (`env`, `sudo`, `xargs`, `git`, `npm` and the like) cannot be allowed; allow the script itself. Bun, Deno, tsx, ts-node, R and Java cannot be allowed yet: before your script starts, each reads files from a folder that is not locked. A script directly in the agent's home or in the home's own `bin`, in a shared folder, in a folder people's uploads land in (`uploads/`, `inbox/`) or in a temp folder is refused too: put it in a folder of its own. Only the agent's owner or an admin changes the list, from a signed-in session: a key cannot. Each change is recorded in the audit log. If the list was changed in another tab or by another admin since you opened it, your save is refused and the list is loaded again.
+
+On a running agent a change applies to the next command, with no restart. On a stopped agent it applies when the agent starts. If a removal could not reach the running agent, the command is refused from then on anyway and Settings asks for a restart. Each row shows the command's state: **Active**, **Applies when the agent starts**, **File not found in the agent**, or **Cannot be used** with the reason.
+
+### What the Agent May Type
+
+In a conversation that cannot run commands, the agent runs an allowed command only as one plain line:
+
+- the allowed program by its path, alone: no second command (`;`, `&&`, `||`, `|`, `&`), no `cd` first, no redirection, no variable set before it;
+- for an interpreter, nothing between it and the script (`-c`, `-m` and every other option are refused);
+- arguments in quotes, with no `$`, backtick, backslash, line break or tab anywhere in the line. An amount is written without the sign: `2,000,000 USD`;
+- not in the background.
+
+The agent is told the fix when a line is refused, and usually succeeds on the second try. A question that holds a quote or a semicolon passes: inside quotes they are plain text.
+
+### Whose Folder It Is
+
+While an agent has allowed commands, the folders they run from are yours alone to change: each script's folder with everything under it, the interpreter's environment, `node_modules` and `package.json` above them, the home's `bin`, and the hidden files and folders at the top of the home (the temp folder `.tmp` stays open). People you share the agent with and keys can still read these, and cannot write, create or delete there, in a conversation or through the Files tab. Each row names its folders. **Changes to existing behaviour:** before you allow a first command, a person you shared the agent with could change those files.
+
+### Before You Allow a Command
+
+**An allowed command runs for anyone who can talk to the agent.** Trinity makes the command line safe; it cannot see what your script does with its arguments. Read the script first:
+
+- **An argument must never become code, a shell command, a URL or a file path without a check.** A question pasted into `python3 -c "..."` runs any Python; a raw option pasted into a URL adds parameters; a free path option can read `.env`. Pass arguments as arguments, and check numbers and fixed choices.
+- **No free file path or output path as an option**, and nothing that starts a shell or runs other programs.
+- **The script changes to its own folder first.** A program loads code from the folder the command is started in: `python3 -c` and `python3 -m` import modules from there, and Node looks for `node_modules` from there upward. That folder is the agent's home, where any conversation can write a file. Start the script with a change to its own folder (which only you can change), or run Python with `-P`.
+- **Programs it calls by name come from system folders.** If you added a folder inside the home to `PATH`, a conversation can change a program that is already there. A file written by a file tool is not executable, so it cannot add a new one.
+- **Config and data it reads live in its own folder**, not elsewhere in the home.
+- **The command runs as the agent's user**, which can use `sudo`, and reads what the agent can read: keep secrets out of the agent's environment where you can.
+- **Whoever can push to the agent's repository changes the script.**
+- An argument that starts with `-` reaches the program as an option.
+
+The list has no effect on a Gemini CLI, Codex or OpenCode agent, or [while Claude Code is not running the hooks](#when-claude-code-is-not-running-the-hooks): there a conversation that cannot run commands is refused before it starts. An agent on an older image needs the image updated and a restart; Settings says so.
 
 ## Per-Agent Configuration
 
@@ -185,8 +237,8 @@ Owners can tighten guardrails for specific agents. Overrides are additive -- you
 | `extra_bash_deny` | list (max 50) | Additional bash patterns to block |
 | `extra_path_deny` | list (max 50) | Additional paths to protect |
 | `disallowed_tools` | list (max 50) | Claude Code tools to disable. Normally set through a [tool access profile](#tool-access) |
-| `visitor_shell` | bool | Whether channel and public-link visitors may run commands ([Visitors and the Shell](#visitors-and-the-shell)); default on |
-| `primary_reach` | bool | Whether the agent works in full for its primary person ([The Agent's Primary Person](#the-agents-primary-person)); default on. Changed only from a signed-in session; kept when a save leaves it out |
+| `visitor_shell` | bool | Whether channel and public-link visitors may run commands ([Visitors and the Shell](#visitors-and-the-shell)); off when not set (new agents are created with `false`). A save that leaves it out turns it off |
+| `primary_reach` | bool | Whether the agent works in full for the people seated on it ([People Seated on the Agent](#people-seated-on-the-agent)); default on. The key kept its first name. Changed only from a signed-in session; kept when a save leaves it out |
 
 **Run limits in a template or a manifest.** The three limits can also be declared where the agent is defined, as a `run_limits:` map with the same keys and ranges. It goes at the top level of `template.yaml`, on an agent entry in a [system manifest](../collaboration/system-manifest.md), or in the `POST /api/agents` body:
 
@@ -214,7 +266,7 @@ A task that stops at its turn limit fails with HTTP `422` and the error code `ma
 4. Click **Save**
 5. **Restart the agent** — the save is listed as **Guardrail rules** in the bar at the top of Settings, with a **Restart now** button
 
-The rules editor exposes the turn limits, the visitor switch and, where people can be seated on agents, the primary person switch. Disallowed tools are set through [Tool access](#tool-access) above; the extra deny lists are API-only. A UI save preserves both, so it never wipes overrides set via the API. The execution timeout has its own control under **Settings › General › Execution** (see [Agent Configuration](agent-configuration.md#execution-timeout)).
+The rules editor exposes the turn limits, the visitor switch and, where people can be seated on agents, the seated people switch. Disallowed tools are set through [Tool access](#tool-access) above; the extra deny lists are API-only. A UI save preserves both, so it never wipes overrides set via the API. The execution timeout has its own control under **Settings › General › Execution** (see [Agent Configuration](agent-configuration.md#execution-timeout)).
 
 The same pane reads everything else that bounds the agent: [permissions to change itself](agent-configuration.md#permissions-to-change-itself), how many of its skills need approval (**Open Skills** to change them), the autonomy switch (read-only here; the chip in the header is the control), cross-model validation when the instance has the matching entitlement, and the [dispatch circuit breaker](agent-configuration.md#dispatch-circuit-breaker).
 
@@ -311,6 +363,7 @@ See [Backend API Docs](http://localhost:8000/docs) for full request/response sch
 - **Built-in commands keep their shell lines** -- Claude Code's built-in commands and bundled skills still run their own fixed commands as they load, with no hook. Shell lines in your own and installed skills are off (see above).
 - **Claude Code only** -- The hooks apply to Claude Code. Codex honours read-only mode through its sandbox and OpenCode through its permissions; Gemini CLI turns are not covered. The turn limit applies to Claude Code, and on OpenCode to tasks only.
 - **Partial UI coverage** -- Settings › Guardrails manages tool access, turn limits and the visitor switch, and Settings › General the execution timeout; the extra deny lists are configured via the API.
+- **Allowed commands are checked on the command line only** -- What an allowed script does with its arguments, and what it loads from the folder it is started in, is yours to review (see [Before You Allow a Command](#before-you-allow-a-command)).
 
 ## See Also
 
