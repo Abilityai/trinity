@@ -11601,6 +11601,18 @@
         "unit"
       ],
       "description": "The Vite dev server sends the production Content-Security-Policy. Resolves vite.config.js the way vite does, registers the real trinity-security-headers middleware, runs it for the requests a page load makes (the SPA HTML, /login, the Vite client, the app entry, a component, a public file) and reads the header it set: script-src equals the one in security-headers.conf ('self' only, no 'unsafe-' source) on every response, and every directive matches the production policy. No listener is started."
+    },
+    {
+      "file": "unit/test_dashboard_link_widget_address.py",
+      "feature": "abilityai/trinity-enterprise#1738",
+      "added": "2026-12-16",
+      "categories": [
+        "backend",
+        "unit",
+        "dashboard",
+        "security"
+      ],
+      "description": "The agent server's real validate_widget accepts a dashboard link widget's url only when it is an http:// or https:// address with a plain host, a path in the Trinity app starting with a single slash that stays in the app, or a mailto: or tel: address; any other address, an empty or non-string value, or one over 2048 characters makes the widget invalid with a message naming url, and validate_dashboard strips only that widget, lists it in the warnings and keeps the rest of the section. The cases come from tests/fixtures/link_addresses.json, which the frontend spec src/frontend/tests/unit/webLink.spec.js reads too, and a generated corpus from the same file must give the accepted count and SHA-256 recorded there, so the agent-side rule and the panel's render rule accept the same addresses."
     }
   ]
 }
