@@ -1187,6 +1187,7 @@ async def _settle(agent_name: str, envelope, record: dict, *, activity_id: Optio
     ``claimed``: the record `_claim` already won for this envelope (a stop
     claims before it signals, so no exit the signal causes can claim first);
     the claim is then not made again."""
+    from services.execution_envelope import TaskExecutionResult
     from services.task_execution_service import get_task_execution_service
 
     eid = envelope.execution_id
@@ -1198,6 +1199,8 @@ async def _settle(agent_name: str, envelope, record: dict, *, activity_id: Optio
     try:
         result = await get_task_execution_service().apply_result(
             agent_name, envelope, activity_id=activity_id, release_slot=False)
+        if isinstance(result, TaskExecutionResult):
+            result.script_run = True  # `failure_words` reads it
     except Exception as e:
         logger.error("[script-playbook] terminal write for %s raised: %s", eid, e)
         if call is not None:
@@ -1278,9 +1281,11 @@ def _standing_result(eid: str, envelope):
         if envelope is None:
             from models import TaskExecutionStatus
             return TaskExecutionResult(execution_id=eid, status=TaskExecutionStatus.CANCELLED,
-                                       response="", error="Execution cancelled by user")
+                                       response="", error="Execution cancelled by user",
+                                       script_run=True)
         return TaskExecutionResult(execution_id=eid, status=envelope.status, response="",
-                                   error=envelope.error, error_code=envelope.error_code)
+                                   error=envelope.error, error_code=envelope.error_code,
+                                   script_run=True)
     status = _status_value(row.status)
     if status not in ("success", "failed", "cancelled", "skipped"):
         # Claimed, not yet written: a stop claims before it signals and
@@ -1293,10 +1298,11 @@ def _standing_result(eid: str, envelope):
         if record.get("terminal") == "cancelled":
             from models import TaskExecutionStatus
             return TaskExecutionResult(execution_id=eid, status=TaskExecutionStatus.CANCELLED,
-                                       response="", error="Execution cancelled by user")
+                                       response="", error="Execution cancelled by user",
+                                       script_run=True)
     return TaskExecutionResult(execution_id=eid, status=row.status,
                                response=getattr(row, "response", None) or "",
-                               error=getattr(row, "error", None))
+                               error=getattr(row, "error", None), script_run=True)
 
 
 async def fail_refused(agent_name: str, playbook: str, refusal: "ScriptPlaybookRefusal", *,

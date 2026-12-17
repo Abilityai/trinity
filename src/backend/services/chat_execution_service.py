@@ -55,7 +55,7 @@ from services.docker_service import get_agent_container
 from services import agent_call_limiter
 from services.agent_call_limiter import BackendAgentCallBudgetExhausted
 from services.model_context import DEFAULT_CONTEXT_WINDOW
-from services.execution_envelope import TaskExecutionErrorCode
+from services.execution_envelope import TaskExecutionErrorCode, failure_words
 from services import wake_policy  # ent#1102: the receipt reports the caller's wake policy
 from services.task_execution_service import (
     _compute_context_used,
@@ -2815,7 +2815,8 @@ def _map_task_failure(name, result, *, idem):
             # the MCP client reads as its own wait running out.
             raise ChatDispatchError(422, result.error, headers=code_headers)
         idempotency_service.fail(idem)
-        if "at capacity" in (result.error or "") or getattr(
+        words = failure_words(result)  # #1512: never a script's own output
+        if "at capacity" in words or getattr(
             getattr(result, "error_code", None), "value", None
         ) == TaskExecutionErrorCode.CAPACITY.value:
             # #2919: the capacity rejection carries no code, so `capacity`
@@ -2826,7 +2827,7 @@ def _map_task_failure(name, result, *, idem):
                 429, f"Agent '{name}' is at capacity. Try again later.",
                 headers=code_headers or _error_code_headers(TaskExecutionErrorCode.CAPACITY),
             )
-        elif "timed out" in (result.error or ""):
+        elif "timed out" in words:
             # #4891: the run exists (failed, transcript kept), so the answer
             # names it; without the id the caller had no handle to read it by.
             # Still a plain string with "timed out" in it, as readers expect.
@@ -3150,6 +3151,7 @@ async def _dispatch_sync_backlog(*, name, execution_id, sync_effective_timeout, 
             session_id=row.claude_session_id,
             error=error,
             error_code=error_code,
+            script_run=isinstance(getattr(row, "script_run", None), str),  # #1512
             raw_response={
                 "response": row.response or "",
                 "cost": row.cost,

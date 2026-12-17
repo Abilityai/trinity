@@ -1212,6 +1212,10 @@ class ScheduleExecutionsMixin:
         then the full record before the terminal write). NULL is the model-run
         mark, so this setter never writes it. Returns whether a row was updated.
 
+        The same UPDATE clears ``model_used``: every door stamps a model before
+        the script step knows the call is a script (the scheduler and loops at
+        creation, `execute_task` on resolve), and no model ran.
+
         ``claim_terminal=True`` is the one-terminal claim (ruling 2026-12-08):
         the record carries ``terminal`` and is written only while the row is
         non-terminal AND no earlier record claimed a terminal. One atomic
@@ -1239,7 +1243,7 @@ class ScheduleExecutionsMixin:
             result = conn.execute(
                 update(schedule_executions)
                 .where(and_(*conds))
-                .values(script_run=json.dumps(script_run, sort_keys=True))
+                .values(script_run=json.dumps(script_run, sort_keys=True), model_used=None)
             )
             return result.rowcount > 0
 
@@ -1280,8 +1284,9 @@ class ScheduleExecutionsMixin:
         model left the row NULL while it ran on the resolved one.
 
         Guarded on ``model_used IS NULL``: it only ever FILLS a blank. A row
-        stamped at creation with an explicit model is never rewritten. Returns
-        whether the stamp landed.
+        stamped at creation with an explicit model is never rewritten, and a
+        script playbook run (#1512) stays blank: no model ran. Returns whether
+        the stamp landed.
         """
         if not execution_id or not model:
             return False
@@ -1290,6 +1295,7 @@ class ScheduleExecutionsMixin:
             .where(and_(
                 schedule_executions.c.id == execution_id,
                 schedule_executions.c.model_used.is_(None),
+                schedule_executions.c.script_run.is_(None),
             ))
             .values(model_used=model)
         )

@@ -1175,6 +1175,7 @@ def result_from_execution_row(execution_id: str) -> Optional[TaskExecutionResult
         raw_response=raw_response,
         error=error,
         error_code=error_code,
+        script_run=isinstance(getattr(execution, "script_run", None), str),  # #1512
     )
 
 
