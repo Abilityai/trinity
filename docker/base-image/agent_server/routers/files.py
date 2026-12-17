@@ -80,6 +80,13 @@ _HIDDEN_PATH_REFUSAL = {
     "message": "While the owner allows commands for everyone, only the owner or an admin changes "
                "hidden files at the top of the agent's home.",
 }
+# trinity-enterprise#1579: the agent's `scripts` folder holds the scripts its
+# skills run, so a caller below the owner tier does not change it.
+_RUN_FOLDER_REFUSAL = {
+    "code": "run_folder",
+    "message": "Only the agent's owner or an admin can change the agent's scripts folder, and this "
+               "path is in it or leads into it. A share covers the agent's other files.",
+}
 _HARD_LINK_REFUSAL = {
     "code": "hard_linked_file",
     "message": "This file has a second name, which may be inside a folder only the owner changes, "
@@ -117,6 +124,21 @@ def _refuse_command_folder(target: Path, verb: str, tier: Optional[str]) -> None
             return
         if stat_mod.S_ISREG(found.st_mode) and found.st_nlink > 1:
             raise HTTPException(status_code=403, detail=dict(_HARD_LINK_REFUSAL))
+
+
+def _refuse_run_folder(target: Path, verb: str, tier: Optional[str]) -> None:
+    """A caller the backend rates below the owner tier does not change the
+    agent's `scripts` folder (trinity-enterprise#1579). The backend refused the
+    path as named; here it is judged as resolved, so a link into the folder
+    and the folder a `scripts` link leads to are held too, which only this
+    side of the platform can see. No tier is the platform's own writer or the
+    owner; any value this image does not know is held like a key."""
+    if tier is None or tier == _policy.OWNER:
+        return
+    home = _home_str()
+    linked = _policy.run_folder_targets(home, os.path.realpath)
+    if _policy.in_run_folder(str(target), home, verb=verb, linked=linked):
+        raise HTTPException(status_code=403, detail=dict(_RUN_FOLDER_REFUSAL))
 
 
 def _log_failure(what: str, exc: BaseException) -> None:
@@ -253,6 +275,7 @@ def _mutation_target(path: str, verb: str, tier: Optional[str] = None) -> tuple[
     lexical = Path(named)
     target = lexical.parent.resolve() / lexical.name
     _refuse_outside_home(target)
+    _refuse_run_folder(target, verb, tier)
     _refuse_class_change(named, target, verb)
     _refuse_command_folder(target, verb, tier)
     return target, named
