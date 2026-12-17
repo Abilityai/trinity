@@ -1151,11 +1151,12 @@ class TestApprovals:
         from services import approver_run_service as approver
         db = _Db()
         row = {"agent_name": A}
-        assert approver._wake_has_shell(db, row, _row(A, uid=OWNER), None) is True
-        assert approver._wake_has_shell(db, row, _row(A), None) is False     # shared, as today
+        owner = approver.Approver(OWNER)
+        assert approver._wake_does_it(db, row, _row(A, uid=OWNER), owner, None) is True
+        assert approver._wake_does_it(db, row, _row(A), owner, None) is False     # shared, as today
         _seat((MATE, A))
         assert tts.turn_actor(db, A, execution=_row(A)) == SEATED
-        assert approver._wake_has_shell(db, row, _row(A), None) is False     # seated: unchanged
+        assert approver._wake_does_it(db, row, _row(A), owner, None) is False     # seated: unchanged
 
     def test_a_gated_request_of_a_seated_person_keeps_the_lift(self, monkeypatch):
         from services import skill_gate_service as gate

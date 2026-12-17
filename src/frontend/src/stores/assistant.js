@@ -19,12 +19,15 @@
  */
 import { defineStore } from 'pinia'
 import api from '../api'
+import { pressWorkflows } from '../utils/assistantWorkflows'
+import { workflowsLabel } from '../utils/assistantCards'
 import { useOnboardingStore } from './onboarding'
 import { buildContext, buildFleet, describePage } from '../utils/assistantContext'
 import { acceptCards, agentWords, buildOutcome, cardAgents, CARD_ACTIONS, cardButton, cardLabel, cardNote, CLAUDE_KINDS, claudeCard, claudeReadBack, claudeSwitchFor, credentialLine, outcomeLine, readBackOutcome, runCard, stalledOutcome, switchingWords, switchProgress, builtBeforeReload, USE_CLAUDE_TIMEOUT_MS, useClaude, validBuild, webLink, withBrain } from '../utils/assistantCards'
 import { useAgentsStore } from './agents'
 import { useNetworkStore } from './network'
 import { useAuthStore } from './auth'
+import { useEnterpriseStore } from './enterprise'
 import { useFirstRunStore } from './firstRun'
 import { examplesOutOfSight, examplesShownOnRequest, examplesToHide, firstResultSeen, inFirstSession, markFirstResultSeen, resultPath } from '../utils/firstSession'
 import { markPrivateOffer, privateLine } from '../utils/privateAccess'
@@ -35,6 +38,7 @@ export const FEATURE_ID = 'assistant'
 
 const BASE = '/api/enterprise/assistant'
 const STEP_TIMEOUT_MS = 260000
+const WORKFLOWS_FEATURE = 'workflow_runs'   // ent#1756: the same entitlement the workflow pages are gated by
 const BUILD_TIMEOUT_MS = 600000
 const BUILD_POLL_MS = 5000       // ent#1449: a build the reload caught, read back from the instance's agents
 const BUILD_STILL_MS = 60000     // the same few of its agents there for this long: the build is over (none there waits for BUILD_TIMEOUT_MS)
@@ -877,13 +881,20 @@ export const useAssistantStore = defineStore('assistant', {
         // ent#1409: the assistant knows where the company brain stands, from the instance.
         // Never more than a short wait: a slow brain leaves the turn without it.
         const brainState = brainContext(await this.brainForTurn())
+        // ent#1756: a turn never waits on the entitlements read. Known: the turn says workflow_cards
+        // where the instance has workflows. Not known yet: the turn goes without it and the read is
+        // started beside it (once per page load), so a slow or failed read never holds a message.
+        const enterprise = useEnterpriseStore()
+        if (!enterprise.featureFlagsLoaded) enterprise.loadFeatureFlags().catch(() => {})
         const { data } = await this._step('/turn', {
           turn_id: newTurnId(),
           conversation_id: this.conversationId,
           message: clicked.length ? `${clicked.join('\n')}\n${message}` : message,
           context: { ...buildContext(route, fleet.filter((a) => !this.outOfSight(fleet).has(a.name))), ...(said ? { said } : {}), ...setupSteps(),
             // trinity-enterprise#1355: the assistant leads this session and follows its script for it.
-            ...(firstSession ? { first_session: true } : {}), ...(brainState ? { brain: brainState } : {}) },
+            ...(firstSession ? { first_session: true } : {}), ...(brainState ? { brain: brainState } : {}),
+            // ent#1756: only where the instance has workflows; this page can draw their card.
+            ...(enterprise.isEntitled(WORKFLOWS_FEATURE) ? { workflow_cards: true } : {}) },
           counted,
         })
         reached = true
@@ -1682,6 +1693,7 @@ export const useAssistantStore = defineStore('assistant', {
       // ent#1320: no card is acted on while the assistant is off, including a build
       // ticked "create when ready" whose follower finishes during a refused turn.
       if (!entry || entry.state !== 'open' || offOf(this)) return
+      if (entry.card.action === 'unshown') return   // ent#1756: a line, nothing to answer
       if (!confirm) {
         entry.state = 'declined'
         // ent#1409: a "Not now" to the company brain is kept, so it is not offered again.
@@ -1716,6 +1728,8 @@ export const useAssistantStore = defineStore('assistant', {
         useNetworkStore().fetchAgents().catch(() => {})
       } else if (entry.card.action === 'tool') {
         outcome = await this.confirmTool(entry.card, entry.label)
+      } else if (entry.card.action === 'workflows') {
+        outcome = await this.confirmWorkflows(entry)
       } else if (entry.card.action === 'feedback') {
         outcome = await this.sendFeedback(entry.card, entry.label, route)
       } else if (entry.card.action === 'use-claude') {
@@ -1865,6 +1879,62 @@ export const useAssistantStore = defineStore('assistant', {
         const kind = code && code < 500 ? 'refused' : 'unsure'
         return { kind, reason, line: outcomeLine(kind, label, reason) }
       }
+    },
+
+    /**
+     * ent#1756: one press on the workflows card. Every change is checked, then
+     * saved in order through /tools/confirm, as the person; the first refusal
+     * stops the rest. `entry.record` is kept with the conversation, so a reload
+     * during a press never sends a save twice.
+     */
+    async confirmWorkflows(entry) {
+      const call = async (tool, args) => {
+        try {
+          const { data } = await api.post(`${BASE}/tools/confirm`, { tool, args }, { timeout: STEP_TIMEOUT_MS })
+          return { ok: Boolean(data?.ok), content: String(data?.content || '') }
+        } catch (error) {
+          const code = error?.response?.status
+          if (code && code < 500) return { ok: false, content: words(error, `Trinity refused it (${code}).`) }
+          return null   // no answer: not sure it ran
+        }
+      }
+      entry.record = entry.record || {}
+      const out = await pressWorkflows(entry.card.changes, {
+        call,
+        readForm: (id) => this.readWorkflowForm(id),
+        check: (body, id) => this.checkWorkflow(body, id),
+        record: entry.record,
+        keep: () => this.keep(),
+      })
+      return { kind: out.kind, reason: out.line.replace(/^[^:]+: Workflows: /, ''), line: out.line }
+    },
+
+    /** ent#1756 Must 4: the workflows card's label, by the names the card read from the instance. */
+    nameWorkflowsCard(messageId, cardId, read) {
+      const entry = this.messages.find((m) => m.id === messageId)?.cards?.find((c) => c.id === cardId)
+      if (!entry || entry.card?.action !== 'workflows') return
+      const label = workflowsLabel(entry.card, read)
+      if (label === entry.label) return
+      entry.label = label
+      this.keep()
+    },
+
+    /** ent#1756: a saved workflow's form, read as the person (the page's own read). */
+    async readWorkflowForm(workflowId) {
+      const { data } = await api.get(`/api/enterprise/workflows/${encodeURIComponent(workflowId)}/form`)
+      return data
+    },
+
+    /** ent#1756: every refusal a save would meet and who is asked to agree, as the workflow form checks (writes nothing). */
+    async checkWorkflow(body, workflowId) {
+      const { data } = await api.post('/api/enterprise/workflows/check', body, { params: workflowId ? { workflow_id: workflowId } : {} })
+      return data
+    },
+
+    /** ent#1756: the workflow catalog, for the instance's default limits. */
+    async readWorkflowCatalog() {
+      const { data } = await api.get('/api/enterprise/workflows/catalog')
+      return data
     },
 
     /** Run a change that cannot be undone, now that the person pressed the button. */

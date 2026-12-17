@@ -13,13 +13,14 @@ from urllib.parse import urlparse
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
-from models import ApiKeyTest, ApiKeyUpdate, OpenCodeDefaultModelUpdate, ResendKeyRequest, User
+from models import ApiKeyTest, ApiKeyUpdate, ModelSourceConnect, OpenCodeDefaultModelUpdate, ResendKeyRequest, User
 from database import db
 from dependencies import get_current_user, assert_admin
 from services.platform_audit_service import platform_audit_service, AuditEventType
-from services import platform_keys_service, runtime_catalog
+from services import model_source_service, platform_keys_service, runtime_catalog
 from services.agent_service.helpers import validate_runtime_model
 from services.settings_service import (
+    OPENCODE_BASE_URL_SETTING,
     PLATFORM_DEFAULT_MODEL_OPENCODE_KEY,
     clear_secret_setting,
     get_gemini_api_key,
@@ -187,8 +188,6 @@ async def test_gemini_key(
 # value in the agent's `.env` or `template.yaml runtime.env` always wins.
 # Takes effect on the agent's next recreate, like the platform Anthropic key.
 
-_OPENCODE_BASE_URL_SETTING = 'opencode_default_provider_base_url'
-
 
 @router.get("/opencode-provider")
 async def get_opencode_provider_settings(current_user: User = Depends(get_current_user)):
@@ -318,16 +317,49 @@ async def update_opencode_default_base_url(
     assert_admin(current_user)
     value = (base_url or '').strip()
     if not value:
-        deleted = db.delete_setting(_OPENCODE_BASE_URL_SETTING)
-        await _audit_key_change(request, current_user, _OPENCODE_BASE_URL_SETTING, "delete")
+        deleted = db.delete_setting(OPENCODE_BASE_URL_SETTING)
+        await _audit_key_change(request, current_user, OPENCODE_BASE_URL_SETTING, "delete")
         return {"success": True, "deleted": bool(deleted), "default_provider_base_url": None}
     parsed = urlparse(value)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise HTTPException(
             status_code=400,
-            detail=f"{_OPENCODE_BASE_URL_SETTING} must be an absolute http(s) URL, "
+            detail=f"{OPENCODE_BASE_URL_SETTING} must be an absolute http(s) URL, "
                    "e.g. 'http://10.0.0.5:11434'.",
         )
-    db.set_setting(_OPENCODE_BASE_URL_SETTING, value)
-    await _audit_key_change(request, current_user, _OPENCODE_BASE_URL_SETTING, "update")
+    db.set_setting(OPENCODE_BASE_URL_SETTING, value)
+    await _audit_key_change(request, current_user, OPENCODE_BASE_URL_SETTING, "update")
     return {"success": True, "default_provider_base_url": value}
+
+
+@router.put("/model-source")
+async def connect_model_source(
+    body: ModelSourceConnect,
+    request: Request,
+    current_user: User = Depends(get_current_user)
+):
+    """Finish setup on a model source other than Claude (trinity-enterprise#1388).
+
+    Admin-only. `openrouter` takes a key and a model, `local` an
+    OpenAI-compatible address and a model. The source is asked first and saved
+    only if it answered and has the model; otherwise 400 `model_source_refused`
+    names the field and the reason, and nothing is stored. On an instance with
+    no Claude credential, new agents then default to OpenCode, which is what
+    runs on either source.
+    """
+    assert_admin(current_user)
+    try:
+        if body.source == "openrouter":
+            saved = await model_source_service.connect_openrouter(body.api_key, body.model)
+        else:
+            saved = await model_source_service.connect_local(body.base_url, body.model)
+    except model_source_service.ModelSourceRefused as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "model_source_refused", "field": exc.field, "message": exc.message, "error": exc.message},
+        )
+    await _audit_key_change(
+        request, current_user, "model_source", "update", source=body.source, model=saved["model"],
+        default_runtime_changed=saved["default_runtime_changed"],
+    )
+    return {"success": True, **saved}

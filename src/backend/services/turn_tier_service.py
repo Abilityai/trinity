@@ -18,9 +18,11 @@ the runs it started (`dependencies.acting_turn_reach`, #4173).
            by something set up at owner tier (a schedule rates as its creator)
   share    anyone else, in one of two kinds:
              person   a person the agent is shared with
-             visitor  a turn with no platform user: a channel (Slack, Telegram,
-                      WhatsApp), a public link, a paid call, whose door matched
-                      no account (below)
+             visitor  a turn with no platform user that came in through a
+                      door visitors arrive by (`VISITOR_TRIGGERS`): a channel
+                      (Slack, Telegram, WhatsApp), a public link, a keyless MCP
+                      connection, a paid call, an A2A call from outside the
+                      platform, whose door matched no account (below)
   unknown  the execution does not exist, or belongs to another agent
 
 The shell (and running on Gemini/Codex, which no hook can scope) is owner tier,
@@ -41,6 +43,14 @@ any other person; one with no recorded creator is the owner's. A schedule that
 cannot be read (gone, another agent's, or a failed read) has no known creator,
 so the run fails closed to a shared `person` with no account: never a visitor,
 whom `visitor_shell` would give the shell and the owner-tier routes (#4281).
+
+The same holds for every other row that names nobody and did not come in
+through a visitor's door: a turn the agent sent while acting for a person with
+no account or for a visitor, a wake for an ask that recorded no turn, the
+approved replay of a request held from such a turn, a trigger added later. Who
+drove it cannot be told from the row, so it is a shared `person` with nobody
+behind it. A visitor's own turn at the door keeps what `visitor_shell` gives
+it; what that turn sends on does not.
 
 A Workspace turn carries no `source_user_id` either: it is stamped with the
 signed-in person's email (`source_channel="portal"`). That email is the
@@ -126,7 +136,8 @@ person. The link is written only by the platform (`continuation_origin`), and
 only for a turn that was RUNNING on the same agent when it was recorded; an
 agent-written id never becomes one. A link that cannot be followed (the turn
 was pruned, or is another agent's) rates a shared person with nobody behind it:
-no shell, no reads. A row with no link is rated as before. A delegated callee
+no shell, no reads. A row with no link names nobody, and is rated the same way.
+A delegated callee
 row also records its caller's turn (the turn its wake continues), but only a
 continuation trigger follows the link: a callee is rated by the delegation rule.
 
@@ -202,8 +213,9 @@ NO_SINGLE_ORIGIN = "no-single-origin"
 # Turns with no platform user that only something set up at owner tier starts.
 # A schedule-backed row (schedule, webhook, retry, validation, manual) is rated
 # by the schedule's creator first, below; these are what is left. `self_task` is
-# not here: a self-task row always carries its caller, and a row that does not
-# (a visitor's turn dispatching one) must not read as the owner's.
+# not here: a self-task row carries its caller, and a row that does not (sent
+# while acting for a person with no account, or for a visitor) must not read as
+# the owner's; it is a shared person with nobody behind it.
 OWNER_CONFIGURED_TRIGGERS = frozenset({
     "schedule", "system", "reminder", "loop", "validation", "webhook", "manual", "event",
     # trinity-enterprise#1236: the project steward wake runs only on an agent
@@ -233,6 +245,15 @@ _PERSON_EMAIL_CHANNELS = frozenset({PORTAL_SOURCE_CHANNEL, ROOM_SOURCE_CHANNEL})
 # channel), a public-link session (`public`) and a keyless MCP caller (`mcp`).
 # `source_matched_user_id` is read only on these triggers.
 DOOR_TRIGGERS = frozenset({"slack", "telegram", "whatsapp", "public", "mcp"})
+
+# The doors visitors arrive by: the doors above, a paid call (`paid`) and an A2A
+# call from outside the platform (`a2a`, an x402 payer or an AAuth peer). A row
+# that names nobody is a visitor's only on one of these. Every other such row (a
+# turn the agent sent while acting for someone, a wake that recorded no turn, a
+# trigger added later) is a shared person with nobody behind it: `visitor_shell`
+# is the owner's choice for the people at these doors, not for work nobody can
+# attribute.
+VISITOR_TRIGGERS = DOOR_TRIGGERS | frozenset({"paid", "a2a"})
 
 
 def _user_tier(db, user_id, agent_name: str) -> str:
@@ -415,7 +436,8 @@ def _provider_rates_owner(db, user_id: int, agent_name: str) -> bool:
 # `source_user_id`. Such a step runs at its agent's own tier, but only when the
 # registered provider confirms the row is a live step it dispatched: with no
 # provider (an OSS build), a provider that answers anything but True, or one
-# that raises, the row rates as a visitor's turn. The trigger is not in
+# that raises, the row names nobody and came through no visitor's door, so it
+# rates a shared person with nobody behind it. The trigger is not in
 # `OWNER_CONFIGURED_TRIGGERS` on purpose: its owner tier is never a label.
 
 RUN_STEP_TRIGGER = "run_step"
@@ -442,8 +464,8 @@ def _run_step_confirmed(db, agent_name: str, execution) -> bool:
         return False
     try:
         return provider(db, agent_name, execution) is True
-    except Exception:  # noqa: BLE001 — fail closed: a visitor's turn
-        logger.warning("[turn_tier] run-step provider failed; rating as a visitor", exc_info=True)
+    except Exception:  # noqa: BLE001 — fail closed: a shared person, nobody behind it
+        logger.warning("[turn_tier] run-step provider failed; rating as a shared person", exc_info=True)
         return False
 
 
@@ -1143,7 +1165,9 @@ def continuation_origin(db, agent_name: str, execution_id: Optional[str]) -> Opt
     `execution_id` names when it is RUNNING on `agent_name` (the ent#734 rule
     for an id the agent's process can send), at its root when it is itself a
     continuation. None for `manual`, an unknown, finished or foreign id, or an
-    unreadable lookup: the row then has no link and is rated as before."""
+    unreadable lookup: the row then has no link and is rated by what else it
+    carries (a continuation with no link names nobody: a shared person with
+    nobody behind it)."""
     if (not isinstance(execution_id, str) or not execution_id
             or execution_id == MANUAL_EXECUTION_ID or len(execution_id) > 128):
         return None
@@ -1213,6 +1237,61 @@ def owner_tier_person(db, agent_name: str, user_id) -> Optional[int]:
         return None
 
 
+def seated_tier_person(db, agent_name: str, user_id) -> Optional[int]:
+    """`user_id` as an int when that person's own turn on `agent_name` is rated
+    `(owner, seat, them)` now — seated, the owner's `primary_reach` on, able to
+    open the agent — and their account is active; else None
+    (trinity-enterprise#1675: whose approval runs as their own seated turn).
+    A hub member is not a seated person here. Never raises: a deleted,
+    suspended or unreadable account is None."""
+    person = _int_or_none(user_id)
+    if person is None:
+        return None
+    try:
+        user = db.get_user_by_id(person)
+        if not user or user.get("suspended_at"):
+            return None
+        return person if _person_tier(db, person, agent_name) == (OWNER, SEAT, person) else None
+    except Exception:  # noqa: BLE001 - fail closed: an unreadable answer lifts nobody
+        return None
+
+
+def _turn_account(db, agent_name: str, execution) -> Optional[int]:
+    """The platform account a person's turn is for, as `turn_actor` reads it:
+    `source_user_id`, else the account of a Workspace or room turn's email,
+    else the account a door matched (abilityai/trinity-enterprise#1625), else
+    the creator of the schedule the run belongs to. None for a turn no person
+    is behind (a visitor, an email with no account, an unreadable schedule)."""
+    person = _int_or_none(_field(execution, "source_user_id"))
+    if person is not None:
+        return person
+    workspace, person = _workspace_person(db, execution)
+    if workspace:
+        return person
+    door, person = _door_person(db, execution)
+    if door:
+        return person
+    _, schedule = _schedule_of(db, agent_name, execution)
+    return _int_or_none(_field(schedule, "owner_id")) if schedule is not None else None
+
+
+def is_own_turn(db, agent_name: str, origin, person) -> bool:
+    """Is `origin`, the turn that raised an ask, this person's own turn — the
+    same account, rated now exactly as a turn they start
+    (trinity-enterprise#1675)? Then their answer continues it, and nothing new
+    runs. RAISES when the turn cannot be read: a False here lets an approval
+    run as a new turn, so "could not read" must not look like "not theirs"."""
+    person = _int_or_none(person)
+    if person is None:
+        return False
+    root = rated_turn(db, agent_name, origin)
+    if root is None:
+        raise LookupError(f"the asking turn on {agent_name} cannot be read")
+    if _turn_account(db, agent_name, root) != person:
+        return False
+    return turn_actor(db, agent_name, execution=origin) == _person_tier(db, person, agent_name)
+
+
 def turn_actor(db, agent_name: str, execution_id: Optional[str] = None, *,
                execution=None) -> Tuple[str, Optional[str], Optional[int]]:
     """(tier, kind, person id) for a turn, by `execution_id` or by the row itself
@@ -1260,7 +1339,11 @@ def _rate(db, agent_name: str, execution, hops: int) -> Tuple[str, Optional[str]
             return OWNER, None, None
         if trigger == RUN_STEP_TRIGGER and _run_step_confirmed(db, agent_name, execution):
             return OWNER, None, None
-        return SHARE, VISITOR, None
+        if trigger in VISITOR_TRIGGERS:
+            return SHARE, VISITOR, None
+        # Nobody on the row and no visitor's door: who drove it cannot be told,
+        # so it is held as a shared person with nobody behind it.
+        return SHARE, PERSON, None
     tier, kind, person = _person_tier(db, user_id, agent_name)
     if tier == SHARE and _delegation_runs_as_owner(db, agent_name, execution, person):
         return OWNER, DELEGATED, person
@@ -1452,7 +1535,9 @@ def turn_origin_user_id(db, principal) -> Optional[int]:
     An agent's key resolves to the agent's OWNER, so a turn it dispatches while
     acting for a shared person (a self-task, a call to another agent, a fan-out)
     would run as the owner. It carries that person instead, or no user for a
-    visitor, so the child turn is no higher than its parent (ruling 2026-10-19)."""
+    visitor or a person with no account, so the child turn is no higher than its
+    parent (ruling 2026-10-19): a row that names nobody and did not come in
+    through a visitor's door is a shared person with nobody behind it."""
     acting = acting_turn(db, principal)
     if acting is None or _is_the_owners_own(acting):
         return getattr(principal, "id", None)
@@ -1469,13 +1554,17 @@ def _is_the_owners_own(acting: Tuple[str, Optional[str], Optional[int]]) -> bool
 
 
 def turn_origin_is_unnamed_person(db, principal) -> bool:
-    """Whether this caller acts in a turn for a person who has no account
-    (trinity-enterprise#1392).
+    """Whether this caller acts in a turn rated a shared person with nobody
+    behind it (trinity-enterprise#1392): a person who has no account, and every
+    other turn whose row names nobody and did not come in through a visitor's
+    door (a task the agent sent while acting for such a person or for a
+    visitor, a wake for an ask that recorded no turn, whoever answered). A
+    visitor's own turn at the door is not one.
 
     `turn_origin_user_id` answers None for such a turn, as it does for a
-    visitor's. A producer whose row carries nothing but that id would then be
-    rated a visitor, which `visitor_shell` may give the shell, where the turn
-    that dispatched it has none. Such a producer asks this first and refuses."""
+    visitor's, and the row it stamps is rated a shared person with nobody
+    behind it (`_rate`), never a visitor. A producer that must not act for a
+    person it cannot name (placing a phone call) asks this first and refuses."""
     acting = acting_turn(db, principal)
     return (
         acting is not None
