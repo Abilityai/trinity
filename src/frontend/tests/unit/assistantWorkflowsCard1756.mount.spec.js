@@ -125,3 +125,17 @@ describe('the workflows card (ent#1756)', () => {
     expect(check2.mock.calls[0][0].stations[0].check).toBe('b')
   })
 })
+
+describe('a reload during a press (Must 3)', () => {
+  for (const mark of ['saved', 'saving']) {
+    it(`a change the record marks ${mark} is not "changed since the assistant read it": the press finishes`, async () => {
+      const entry = { ...updateEntry(), record: { 0: mark } }
+      const w = mount(AssistantWorkflowsCard, { props: { entry, live: true, readForm: async () => formOf(4), check: async () => ready, ...opts } })
+      await flushPromises()
+      expect(w.find('[data-testid="assistant-workflows-moved"]').exists()).toBe(false)
+      expect(w.text()).not.toContain('changed since the assistant read it')
+      expect(saveBtn(w).attributes('disabled')).toBeUndefined()
+      expect(w.emitted('press')).toHaveLength(1)
+    })
+  }
+})

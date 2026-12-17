@@ -68,8 +68,18 @@ async function readAll(only = null) {
 }
 const readAgain = () => readAll((i) => reads[i] === 'failed' || checks[i] === 'failed')
 
+// Must 3: a change this press already saved (or was saving) when the page reloaded.
+// Its version moved because of that save, so it is never read as "changed since the
+// assistant read it": the press finishes on its own, and its record says what was saved.
+const recorded = (i) => ['saved', 'saving'].includes(props.entry.record?.[i])
+const resumed = () => changes().some((c, i) => recorded(i))
+
 onMounted(() => {
   if (!props.live || props.entry.state !== 'open') return
+  if (resumed()) {
+    emit('press')
+    return
+  }
   readAll()
 })
 
@@ -98,15 +108,15 @@ const blocks = computed(() => changes().map((c, i) => {
     reading: reading(i),
     readFailed: reads[i] === 'failed',
     gone: reads[i] === 'gone',
-    moved: c.kind === 'update' && reads[i] === 'ok' && versionOf(form) !== c.read_version,
+    moved: c.kind === 'update' && !recorded(i) && reads[i] === 'ok' && versionOf(form) !== c.read_version,
     missing: rows.some((r) => r.refused),
     checkFailed: checks[i] === 'failed',
     refused: checked ? checkRefusal(ck) : '',
     asked: checked ? askedLines(ck) : [],
   }
 }))
-const blocked = computed(() => blocks.value.some((b) => b.reading || b.readFailed || b.gone || b.moved || b.missing || b.checkFailed || b.refused)
-  || (props.live && changes().some((c, i) => c.kind !== 'create' && props.readForm && !reads[i])))
+const blocked = computed(() => !resumed() && (blocks.value.some((b) => b.reading || b.readFailed || b.gone || b.moved || b.missing || b.checkFailed || b.refused)
+  || (props.live && changes().some((c, i) => c.kind !== 'create' && props.readForm && !reads[i]))))
 const MOVED_LINE = 'This workflow was changed since the assistant read it. Ask the assistant to read it again.'
 const GONE_LINE = 'This workflow no longer exists, or you can no longer see it.'
 const READ_FAILED_LINE = 'The saved workflow could not be read just now.'
