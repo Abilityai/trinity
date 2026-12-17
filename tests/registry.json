@@ -11779,6 +11779,17 @@
       "description": "abilityai/trinity-enterprise#1597: an agent principal naming the model source or level on a create (ghost included) is refused with a coded 403 before the provider is asked; a person's create is unchanged; the instance default still reaches an agent-made create."
     },
     {
+      "file": "unit/test_ent1597_output_scanner_prefixes.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "agent-runtime",
+        "guardrails"
+      ],
+      "description": "abilityai/trinity-enterprise#1597: the tool-output scanner redacts values starting with a prefix named in TRINITY_EXTRA_SECRET_PREFIXES (carried into the root-owned runtime config at boot, the response sanitizer's rule); an empty or missing list changes nothing."
+    },
+    {
       "file": "../src/backend/enterprise/tests/test_ent1597_runtime_offer.py",
       "feature": "abilityai/trinity-enterprise#1597",
       "added": "2026-12-17",

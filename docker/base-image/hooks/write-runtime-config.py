@@ -11,6 +11,7 @@ the credential scanner are NOT overridable from env.
 """
 import json
 import os
+import re
 import sys
 
 BASELINE_PATH = "/opt/trinity/guardrails-baseline.json"
@@ -23,6 +24,13 @@ ALLOW_LIST_PATH = "/opt/trinity/command-allow-list.json"
 HOOKS_DIR = "/opt/trinity/hooks"
 MAX_STRING_LEN = 256
 MAX_LIST_LEN = 50
+# ent#1597 (F2): key prefixes the platform names in the container env, the
+# same list and rule the agent server's response sanitizer reads
+# (`utils/credential_sanitizer.py`). Read here, as root at boot, because the
+# output scanner runs under `env -i`; the agent cannot change the container env
+# or this file. Never taken from AGENT_GUARDRAILS.
+EXTRA_SECRET_PREFIXES_ENV = "TRINITY_EXTRA_SECRET_PREFIXES"
+_EXTRA_PREFIX_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{2,31}")
 
 
 def _sanitise_string_list(value) -> list:
@@ -32,6 +40,17 @@ def _sanitise_string_list(value) -> list:
     for item in value[:MAX_LIST_LEN]:
         if isinstance(item, str) and item and len(item) <= MAX_STRING_LEN:
             out.append(item)
+    return out
+
+
+def _extra_secret_prefixes(raw) -> list:
+    """The valid prefixes in a comma-separated list, in order; a blank or
+    too-short prefix would redact ordinary text, so it is dropped."""
+    out = []
+    for prefix in (raw or "").split(","):
+        prefix = prefix.strip()
+        if _EXTRA_PREFIX_RE.fullmatch(prefix) and prefix not in out:
+            out.append(prefix)
     return out
 
 
@@ -100,6 +119,12 @@ def main() -> int:
             for field in OVERRIDABLE_STRING_LISTS:
                 if field in override:
                     config[field] = _sanitise_string_list(override[field])
+
+    prefixes = _extra_secret_prefixes(os.environ.get(EXTRA_SECRET_PREFIXES_ENV))
+    if prefixes:
+        config["extra_secret_prefixes"] = prefixes
+    else:
+        config.pop("extra_secret_prefixes", None)
 
     os.makedirs(os.path.dirname(RUNTIME_PATH), exist_ok=True)
     tmp_path = RUNTIME_PATH + ".tmp"
