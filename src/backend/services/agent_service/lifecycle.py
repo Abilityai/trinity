@@ -1983,6 +1983,11 @@ def apply_claude_auth_env(
     callers have always differed there.
     """
     if not is_claude_runtime(runtime):
+        # A held key row decides on any runtime (ruling 5): the provider is
+        # asked and its refusal stops the recreate, never a silent fall back
+        # to the agent's own key.
+        if model_source_provider.is_managed(agent_name, runtime):
+            model_source_provider.agent_env(agent_name, runtime)
         model_source_provider.clear_env(env_vars)
         env_vars.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
         if non_claude_drops_api_key:

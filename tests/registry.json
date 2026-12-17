@@ -11746,6 +11746,50 @@
       ]
     },
     {
+      "file": "unit/test_ent1597_container_start_refusal.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "agent-lifecycle"
+      ],
+      "description": "abilityai/trinity-enterprise#1597: a container start the managed model source refuses answers 409 with the provider's code and sentence on every route that builds a container (app-level handler, registration pinned); a recreate of an agent holding a key row asks the provider on any runtime."
+    },
+    {
+      "file": "unit/test_ent1597_scheduled_refusal.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "execution"
+      ],
+      "description": "abilityai/trinity-enterprise#1597: a scheduled task whose stored pin or stored default the managed model source refuses ends failed in the provider's words through the real execute_task, with nothing sent to the agent."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_ent1597_runtime_offer.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise"
+      ],
+      "description": "abilityai/trinity-enterprise#1597: private module: which runtimes are offered the managed model source, the refusal sentences, and a held row on a runtime not offered failing closed."
+    },
+    {
+      "file": "../src/backend/enterprise/tests/test_ent1597_review_fixes.py",
+      "feature": "abilityai/trinity-enterprise#1597",
+      "added": "2026-12-17",
+      "categories": [
+        "unit",
+        "backend",
+        "enterprise"
+      ],
+      "description": "abilityai/trinity-enterprise#1597: private module: review fixes — a held row decides, one way off the source under the writer lock, leaving never fails on a busy lock, usage totals to an admin only."
+    },
+    {
       "file": "unit/test_ent1685_shared_file_types.py",
       "feature": "abilityai/trinity-enterprise#1685",
       "added": "2026-12-16",

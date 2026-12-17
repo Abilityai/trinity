@@ -56,6 +56,7 @@ from services import execution_attribution  # ent#1105
 from services import channel_completion_report
 from services import peer_skill_policy, skill_gate_service
 from services import model_source_provider  # ent#1597
+from services.model_catalog import InvalidModelError  # ent#1597
 from services import script_playbook_service  # #1512
 from services.skill_gate_errors import SkillApprovalRequired, SkillGateError
 from services.platform_audit_service import AuditEventType, platform_audit_service
@@ -1918,8 +1919,33 @@ class TaskExecutionService:
         # #831: Resolve null model → platform default so a Claude Code agent
         # always receives a concrete model string. Avoids the stale "sonnet"
         # hardcode in base-image.
-        if model is None:
-            model = _default_model_for(agent_name)
+        try:
+            model, _stamp_default = (
+                (_default_model_for(agent_name), True) if model is None
+                else (_model_for_turn(agent_name, model), False)
+            )
+        except (InvalidModelError, model_source_provider.ModelSourceUnavailable) as e:
+            # trinity-enterprise#1597: the managed model source refused the
+            # stored pin or the stored default of this run (a schedule, loop or
+            # reminder). The run ends failed in the provider's words, before any
+            # agent call — never raised out of the dispatch, never another model.
+            error_msg = model_source_provider.refusal_row_text(agent_name, str(e))
+            if execution_id:
+                db.update_execution_status(
+                    execution_id=execution_id,
+                    status=TaskExecutionStatus.FAILED,
+                    result=ExecutionResult(error=error_msg),
+                )
+            if slot_acquired:
+                await capacity.release(agent_name, execution_id or "")
+            return TaskExecutionResult(
+                execution_id=execution_id or "",
+                status=TaskExecutionStatus.FAILED,
+                response="",
+                error=model_source_provider.refusal_sentence(error_msg),
+                error_code=TaskExecutionErrorCode.MODEL_SOURCE_REFUSED,
+            )
+        if _stamp_default:
             # ent#1202: a row created elsewhere (the scheduler's reminder,
             # schedule and loop rows) was stamped before this resolution, so
             # record what the turn actually runs on. Fills a blank only.
@@ -1928,8 +1954,6 @@ class TaskExecutionService:
                     db.stamp_model_used_if_null(execution_id, model)
                 except Exception as e:  # noqa: BLE001 — never fail a turn over the stamp
                     logger.warning(f"[ent#1202] model_used stamp failed for {execution_id}: {type(e).__name__}")
-        else:
-            model = _model_for_turn(agent_name, model)
 
         # Dispatch circuit breaker (#526): combined global master-switch AND
         # per-agent opt-in. Drives the acquire() gate (this path), the
