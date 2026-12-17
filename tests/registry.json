@@ -1,6 +1,31 @@
 {
   "test_files": [
     {
+      "file": "unit/test_room_transcript_sender_lines.py",
+      "feature": "abilityai/trinity-enterprise#1765",
+      "added": "2026-12-17",
+      "categories": [
+        "backend",
+        "unit",
+        "workspace",
+        "rooms",
+        "security"
+      ],
+      "description": "One sender per post in a room's agent transcript (`shared_sessions.service._format_delta`): a post's further lines, on every break `str.splitlines()` honours, start with `TRANSCRIPT_CONTINUATION`, for a platform person, a Workspace client and an agent sender alike, so no line of one post begins as another sender's; a multi-line post keeps every line; single-line posts render byte-identically; the gate card (`_format_card`) is unchanged (no double prefix); the room's name and topic stay on the turn prompt's first line; the two posts a wake always shows stay within the transcript budget when their further lines push them past it (a post past its share keeps its first and last lines around one continuation line naming how many are left out; a post that fits is whole); an AST census over the platform tree pins the modules that read a room's posts (the room service and the mention page)."
+    },
+    {
+      "file": "unit/test_seat_run_decisions_framing.py",
+      "feature": "abilityai/trinity-enterprise#1765",
+      "added": "2026-12-17",
+      "categories": [
+        "backend",
+        "unit",
+        "workspace",
+        "security"
+      ],
+      "description": "A run addressed to a seat (ent#637, `schedule_seat_memory.build_seat_caller_prompt`) carries the seat's decisions inside the memory envelope behind the margin, under the platform's own section heading, also when there are no notes; an envelope failure carries no decision text; the autonomy dial's lines stay standing text; the seat's own turn keeps the standing decisions block; a whole-block copy-back of the seat run's block through the MEM-001 write door stores only the notes (with no dial lines in the block); a margined line of the notes that repeats the decisions section's heading stays the notes'; an AST census over the platform tree pins where the decisions text is composed and classifies every caller of `format_user_memory_block` as the person's own turn (standing block) or a run addressed to them (framed, by the literal `decisions_as_reference=True`)."
+    },
+    {
       "file": "unit/test_ent1383_choose_runtime.py",
       "feature": "abilityai/trinity-enterprise#1383",
       "added": "2026-12-04",
@@ -758,7 +783,7 @@
         "workspace",
         "rooms"
       ],
-      "description": "The edition-agnostic half of a room holding more than one person, over a real SQLite built from the platform DDL: a person seated mid-conversation reads from their join point (visible_from_seq, incremental reads too) until a backscroll grant moves the floor to 0; seat_person refuses an agent; a person who left gets the uniform 404 on read and post and the room drops out of their list, the roster keeps who left and the room says so, and they can be seated again; a moderator cannot strand other people; an agent cannot leave; a non-member gets the 404; the payload names the reader (you) and offers seating (can_seat_people) only to a platform moderator of an open room on an entitled install, never to a collaborator or an outside-client moderator; the turn prompt names two or more people present and the collaborator's limits, a departed person is not counted, and a seated colleague keeps the room internal; an @mention of a seated person becomes a tag, never a wake, and a mention that cannot be tagged never fails the message."
+      "description": "The edition-agnostic half of a room holding more than one person, over a real SQLite built from the platform DDL: a person seated mid-conversation reads from their join point (visible_from_seq, incremental reads too) until a backscroll grant moves the floor to 0; seat_person refuses an agent; a person who left gets the uniform 404 on read and post and the room drops out of their list, the roster keeps who left and the room says so, and they can be seated again; a moderator cannot strand other people; an agent cannot leave; a non-member gets the 404; the payload names the reader (you) and offers seating (can_seat_people) only to a platform moderator of an open room on an entitled install, never to a collaborator or an outside-client moderator; the turn prompt names two or more people present and the collaborator's limits, a departed person is not counted, and a seated colleague keeps the room internal; on a real wake every line of a post reads as its sender's (further lines carry the transcript margin); an @mention of a seated person becomes a tag, never a wake, and a mention that cannot be tagged never fails the message."
     },
     {
       "file": "../src/frontend/tests/unit/portalRoomPeople.mount.spec.js",
