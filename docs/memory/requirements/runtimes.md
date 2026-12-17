@@ -33,6 +33,15 @@
 - **UI**: Settings → Integrations → OpenCode provider (key written and checked, never shown back; default model; Ollama address; a Ready / Not ready badge with the reason and the fix). Settings → Agents → Default runtime for new agents. The create dialog's Runtime row is a select ("Instance default (…)" plus each runtime) that says what the chosen runtime needs and, when the instance lacks it, whether the create will be refused, before the agent exists. A runtime is sent only when the person picked one.
 - **Tests**: `tests/unit/test_ent1383_choose_runtime.py`; `src/frontend/tests/unit/runtimeSettingsPanels.mount.spec.js`, `createAgentTwoPane3792.spec.js`
 
+### 14.3b First-Run Setup Finishes on Any Working Model Source (abilityai/trinity-enterprise#1388)
+- **Status**: ✅ Implemented
+- **Description**: The one required first-run step finishes on a Claude credential, an OpenRouter key, or a local / OpenAI-compatible endpoint that needs no key. Claude is offered first and its path is unchanged.
+- **One request**: `PUT /api/settings/model-source` (admin, audited) takes `{source: "openrouter", api_key, model}` or `{source: "local", base_url, model}`. It asks the source first and saves only if the source answered and has the model. The default model is stored as `openrouter/<id>` or `ollama/<id>`. When Claude is not connected, the instance default runtime becomes `opencode`; when it is, the default is left alone.
+- **Refusal**: `400` `{code: "model_source_refused", field, message}`, shown under the field it is about. Nothing is saved. A loopback address is refused, because an agent container cannot reach the host that way. The endpoint's own response body is never repeated.
+- **When the step counts as done**: `model_source` on `GET /api/settings/feature-flags` is `claude`, `openrouter`, `local` or null. A source other than Claude counts only while new agents would run on it (the instance default runtime is `opencode`). The "agents stay idle" warning shows only when it is null.
+- **What the person is told**: the agent step names the runtime and model the first agent will run on. The seeded agents run on Claude Code, so without Claude the step says they stay idle and does not offer to open one.
+- **Tests**: `tests/unit/test_ent1388_model_source.py`; `src/frontend/tests/unit/firstRunModelSource1388.mount.spec.js`
+
 ### 14.4 OpenCode Runtime (#2981)
 - **Status**: ✅ Implemented (base image with the pinned CLI not yet published)
 - **Description**: `opencode run --format json --auto`, CLI pinned to v1.18.32; one runtime reaches OpenRouter, a local Ollama, or any OpenAI-compatible endpoint by the `provider/` prefix of the model id. Detail: [RT-OPENCODE](#rt-opencode--opencode-as-a-fourth-runtime-abilityaililu257-steps-01) below, flow [opencode-runtime.md](../feature-flows/opencode-runtime.md)
