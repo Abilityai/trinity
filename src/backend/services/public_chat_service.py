@@ -31,6 +31,7 @@ from database import PublicChatResponse
 # Through the facade: the class the facade's own db module raises.
 from database import SessionIdentifierInUseError
 from services.docker_service import get_agent_container
+from services.execution_envelope import failure_words
 from services import memory_service
 from services import turn_tier_service
 from services.platform_prompt_service import (
@@ -87,12 +88,13 @@ def raise_for_failed_public_result(agent_name: str, result) -> None:
     error = result.error or ""
     if is_turn_refused(getattr(result, "error_code", None), error):
         raise PublicChatError(status_code=403, detail=PUBLIC_TURN_REFUSED_MESSAGE)
-    if "at capacity" in error:
+    words = failure_words(result)  # #1512: never a script's own output
+    if "at capacity" in words:
         raise PublicChatError(
             status_code=429,
             detail="Agent is busy. Please try again later."
         )
-    if "timed out" in error:
+    if "timed out" in words:
         raise PublicChatError(
             status_code=504,
             detail="Request timed out. Please try again with a simpler question."

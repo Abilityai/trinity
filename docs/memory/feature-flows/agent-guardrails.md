@@ -481,7 +481,7 @@ Before this, no guardrail decision left the container: the hooks appended to `/l
 | `execution_id` | `TRINITY_EXECUTION_ID` from `/proc/<ppid>/environ`, read once per hook process; `null` past 128 chars. Attribution, not authority |
 | `session_id`, `tool_use_id` | the hook input, kept by `read_stdin_json` |
 
-Derived fields win over a caller's value of the same name, and a fault computing them still writes the legacy record (no `v`). Deny codes: `bash_deny_pattern`, `bash_agent_rule` (bash); `protected_path`, `path_agent_rule` (file); `read_only_path` (read-only); `shell_owner_only`, `shell_visitor_off`, `mcp_owner_only`, `mcp_visitor_off`, `owner_only_path`, `owner_only_search`, `tier_unreachable` (turn tier, which now records the turn's kind as `turn_kind`); `skill_refused`, `skill_check_unreachable` (skill gate). New codes need no backend change (`^[a-z0-9_]{1,64}$`).
+Derived fields win over a caller's value of the same name, and a fault computing them still writes the legacy record (no `v`). Deny codes: `bash_deny_pattern`, `bash_agent_rule` (bash); `protected_path`, `path_agent_rule` (file); `read_only_path` (read-only); `shell_owner_only`, `shell_visitor_off`, `mcp_owner_only`, `mcp_visitor_off`, `owner_only_path`, `owner_only_run_folder` (the agent's `scripts` folder, trinity-enterprise#1579), `owner_only_search`, `tier_unreachable` (turn tier, which now records the turn's kind as `turn_kind`); `skill_refused`, `skill_check_unreachable` (skill gate). New codes need no backend change (`^[a-z0-9_]{1,64}$`).
 
 **Forwarder (`agent_server/guardrail_events.py`).** `schedule_guardrail_forwarder(app)` in `main.py`, gated like the heartbeat (`TRINITY_BACKEND_URL` + `TRINITY_MCP_API_KEY`).
 

@@ -534,6 +534,29 @@ def pytest_sessionfinish(session, exitstatus):
 
 
 # ---------------------------------------------------------------------------
+# trinity-enterprise#1549: a run-context admitter is per test FILE. `import main`
+# runs the edition's register(), which hands the shared
+# services.dispatch_admission_service module the workflow runner's admitter; it
+# then refused every later file's agent-to-agent dispatch with run_lookup_failed
+# (test_3274_gate_replay, test_3526_held_chat_trace after
+# test_ent443_rooms_oss_core). Most such imports happen at COLLECTION time, which
+# for a whole run precedes every test, so the slot is cleared before a file's
+# first test as well as after its last. Production code is untouched.
+# ---------------------------------------------------------------------------
+def _clear_run_context_admitter() -> None:
+    dispatch = sys.modules.get("services.dispatch_admission_service")
+    if dispatch is not None:
+        dispatch.clear_run_context_admitter()
+
+
+def _clear_admitter_before_first_test(item) -> None:
+    module = item.getparent(pytest.Module)
+    if module is not None and not getattr(module, "_ent1549_admitter_cleared", False):
+        module._ent1549_admitter_cleared = True
+        _clear_run_context_admitter()
+
+
+# ---------------------------------------------------------------------------
 # #3390: no test may leave a package attribute and its sys.modules entry on two
 # different copies of one module (tests/module_split_guard.py has the why).
 # Hooks rather than an autouse fixture: the teardown hook runs after the item's
@@ -557,6 +580,7 @@ _SPLIT_GUARD = (
 
 @pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_runtest_setup(item):
+    _clear_admitter_before_first_test(item)
     if _SPLIT_GUARD is not None:
         _SPLIT_GUARD.before_test()
     return (yield)
@@ -564,13 +588,19 @@ def pytest_runtest_setup(item):
 
 @pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_runtest_teardown(item, nextitem):
-    if _SPLIT_GUARD is None:
-        return (yield)
     module = item.getparent(pytest.Module)
     last_in_module = nextitem is None or nextitem.getparent(pytest.Module) is not module
+    if _SPLIT_GUARD is None:
+        try:
+            return (yield)
+        finally:
+            if last_in_module:
+                _clear_run_context_admitter()
     try:
         result = yield
     finally:
+        if last_in_module:
+            _clear_run_context_admitter()
         _, unrepairable = _SPLIT_GUARD.after_test(last_in_module=last_in_module)
     if unrepairable:
         pytest.fail(
