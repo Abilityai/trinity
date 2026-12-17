@@ -363,6 +363,8 @@ The file browser feature uses a **thin router + service layer** architecture:
 
 **Path normalisation** (all three write routes): `_normalize_user_path` resolves `.`/`..` lexically, anchors relative paths at `/home/developer`, and collapses any run of leading slashes to one. The agent is sent that normalised path, never the raw input, so the check and the action read one string. The agent echoes the string it received, so the `path` / `deleted` fields and the agent's own 404/409 messages (`File not found: …`, `Directory already exists: …`) carry the absolute normalised path, not the string the caller sent.
 
+**Read-only folders** (all three write routes, core-agent.md §9.3 FR-2): after the path rules (access, the deny list, the tier table with its owner-tier folders such as `scripts/` and the allowed-command folders) and the running check, and before the image check, the backend reads the container's own `Mounts` (`files._refuse_read_only_mount`). A write or folder creation at or under a folder of the home mounted read-only (another agent's shared folder given read-only, `shared-in/<agent>`), or a delete of such a path or of a directory that holds one, is refused with 409 `{code: "read_only_folder", message, path}` before the agent is asked, which the Files tab shows as `Failed to save: This folder is mounted read-only …`. Without it the agent's file system refused the change and the route answered 500.
+
 **Response**:
 ```json
 {
