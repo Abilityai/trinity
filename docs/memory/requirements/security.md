@@ -606,9 +606,30 @@
   secret never lands in `response`, the write-back or the wake prompt.
 - **Name policy**: `services/credential_ask_policy.py` refuses a name outside the
   agent reader's charset, over 64 characters, or reserved — the agent runtime's
-  protected and routing names (mirrored from `execution_env`, parity-tested) and
+  protected and routing names (mirrored from `execution_env`, parity-tested),
   the platform-written ones (MCP key, backend URL, agent name, model credential,
-  subscription token).
+  subscription token, Nevermined payment key) and the names the platform injects at creation (mirrored
+  from `template_service`, parity-tested), every name a program the image runs
+  for the agent reads to choose its account, identity or endpoint (the
+  namespaces of the runtime CLIs and npm, gh's token names, the MCP client's
+  secrets, and on the agent's own runtime its model key and the namespaces
+  of the services its own tools sign in to, the runtime read from the
+  container as the agent does, `AGENT_RUNTIME` then the runtime label, off
+  the event loop and within 5 s, when the ask is raised and again when it is
+  answered; reserved for every runtime when the two disagree, and never
+  stored while the runtime cannot be read in time)
+  — and any name that is not a secret's:
+  an ask may name only a variable ending in `_API_KEY`, `_KEY`, `_TOKEN`,
+  `_SECRET`, `_PASSWORD`, `_PASSPHRASE`, `_PAT` or `_CREDENTIAL` (reason
+  `not_a_credential_name`), with the OpenCode runtime's documented `.env`
+  settings that are not a secret as the one named exception. Each source of
+  reserved names (the image's code, what the backend writes into an agent's
+  environment, the programs the image pins) is checked by a test that fails
+  when it grows a name the policy does not reserve
+  (`tests/unit/test_credential_ask_secret_names.py`). A value supplied through an ask
+  therefore only ever provides a secret to code that reads it by name. The
+  one function decides at raise, at answer and on the owner inject route's
+  `mode: "merge"`.
 - **Paste guard**: both Workspace chat routes refuse a message that looks like a
   credential with 422 `secret_in_message` before admission — no reply context,
   title, session row, execution row or idempotency key. The detector

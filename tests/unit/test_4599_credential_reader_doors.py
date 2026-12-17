@@ -884,6 +884,104 @@ class TestQueueFile:
         assert marker["reason"] == "invalid_credential"
         assert marker["invalid_credential"] == ["cred-bad"]
 
+    @pytest.mark.parametrize("runtime,filed", [
+        ("codex", False), ("*", False), ("claude-code", True), (None, True),
+    ], ids=["its-runtime", "runtime-ambiguous", "other-runtime", "runtime-unread"])
+    def test_an_entry_for_its_runtime_s_model_key_is_held_like_any_refused_name(
+            self, agent, people, shared, poller, monkeypatch, runtime, filed):
+        """The file channel reads the agent's runtime as the native raise does:
+        its runtime's own model key is held by name and files no row; a runtime
+        it could not read leaves the decision to the answer."""
+        from services import credential_sink
+        reads = []
+
+        def _runtime(name):
+            reads.append(name)
+            return runtime
+
+        monkeypatch.setattr(credential_sink, "read_runtime", _runtime)
+        shared.add(people["alice"])
+        _seat(primary=[people["alice"]])
+        poller.put(_entry("cred-model", context={"credential_name": "OPENAI_API_KEY"}),
+                   _entry("cred-other"))
+        poller.run()
+        assert reads == [agent]   # once per cycle, however many entries
+        rows = sorted(r["request_id"] for r in _rows(agent))
+        if filed:
+            assert rows == ["cred-model", "cred-other"]
+            assert poller.marker() is None
+        else:
+            assert rows == ["cred-other"]
+            assert poller.marker()["invalid_credential"] == ["cred-model"]
+
+    def test_the_runtime_is_read_on_a_thread_that_is_not_the_loop_s(
+            self, agent, people, shared, poller, monkeypatch):
+        """#4674 moved the poller's Docker work off the event loop; the runtime
+        read stays there with it."""
+        import threading
+        from services import credential_sink
+        threads = []
+
+        def _runtime(name):
+            threads.append(threading.current_thread())
+            return "codex"
+
+        monkeypatch.setattr(credential_sink, "read_runtime", _runtime)
+        shared.add(people["alice"])
+        _seat(primary=[people["alice"]])
+        poller.put(_entry("cred-model", context={"credential_name": "OPENAI_API_KEY"}))
+        poller.run()
+        assert poller.marker()["invalid_credential"] == ["cred-model"]
+        assert threads and threads[0].ident != threading.get_ident()
+        assert threads[0].name.startswith("docker-"), threads[0].name
+
+    def test_a_runtime_read_that_never_returns_leaves_the_cycle_prompt(
+            self, agent, people, shared, poller, monkeypatch):
+        """A daemon that never answers holds the cycle for the read's limit
+        only, other coroutines keep running, and the entry is filed: the
+        answer decides, as on the native raise."""
+        import threading
+        import time
+        from services import credential_sink
+        release = threading.Event()
+
+        def _never_returns(name):
+            release.wait(3)
+            return "codex"
+
+        monkeypatch.setattr(credential_sink, "read_runtime", _never_returns)
+        monkeypatch.setattr(credential_sink, "RUNTIME_READ_TIMEOUT_SECONDS", 0.2)
+        shared.add(people["alice"])
+        _seat(primary=[people["alice"]])
+        poller.put(_entry("cred-model", context={"credential_name": "OPENAI_API_KEY"}))
+
+        async def scenario():
+            ticks = 0
+            done = asyncio.Event()
+
+            async def ticker():
+                nonlocal ticks
+                while not done.is_set():
+                    await asyncio.sleep(0.005)
+                    ticks += 1
+
+            task = asyncio.create_task(ticker())
+            started = time.monotonic()
+            try:
+                await poller.svc._sync_agent(agent)
+            finally:
+                done.set()
+                await task
+            return ticks, time.monotonic() - started
+
+        try:
+            ticks, elapsed = asyncio.run(scenario())
+        finally:
+            release.set()
+        assert [r["request_id"] for r in _rows(agent)] == ["cred-model"]
+        assert elapsed < 2.0, elapsed
+        assert ticks >= (elapsed / 0.005) / 4, f"{ticks} ticks in {elapsed:.2f} s"
+
     def test_an_outage_leaves_a_standing_hold_marker_as_it_is(
             self, agent, people, poller, monkeypatch):
         """A cycle that could not check decides nothing about a hold: clearing

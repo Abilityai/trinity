@@ -112,6 +112,10 @@ PROTECTED_KEYS = frozenset({
     # every tier's. Refused on every runtime: no other runtime reads them, and a
     # runtime is set at creation.
     "CLAUDE_CODE_MANAGED_SETTINGS_PATH", "CLAUDE_CODE_DISABLE_ADMIN_ENV_UNION",
+    # More program start-up settings. A backstop, kept short on purpose: the
+    # owner's `.env` legitimately carries other settings, and which name a
+    # credential ask may fill is decided by the backend (`credential_ask_policy`).
+    "GIT_CONFIG_PARAMETERS", "SHELLOPTS", "PS4", "PERL5OPT", "PERL5DB",
 })
 
 # Prefix-matched companions to PROTECTED_KEYS: `GIT_CONFIG_KEY_<n>` /

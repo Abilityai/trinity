@@ -800,7 +800,7 @@ def inject_app(real_db, monkeypatch):
 
     fake = fakeredis.FakeStrictRedis(decode_responses=True)
     monkeypatch.setattr(sink, "get_breaker_redis", lambda: fake)
-    agent = _AgentServer('OTHER="keep me"\n# note\nFOO=bar\n')
+    agent = _AgentServer('OTHER="keep me"\n# note\nSERVICE_KEY=bar\n')
     monkeypatch.setattr(sink, "_agent_client", agent.client)
     monkeypatch.setattr(sink, "get_agent_container", lambda name: MagicMock())
     monkeypatch.setattr(sink, "get_agent_status_from_container",
@@ -831,16 +831,16 @@ def inject_app(real_db, monkeypatch):
 class TestMergeInject:
     def test_merge_sets_the_named_lines_and_keeps_every_other_byte(self, inject_app):
         r = inject_app.client.post(f"/api/agents/{TARGET}/credentials/inject",
-                                   json={"mode": "merge", "env": {NAME: VALUE, "FOO": "baz"}})
+                                   json={"mode": "merge", "env": {NAME: VALUE, "SERVICE_KEY": "baz"}})
         assert r.status_code == 200, r.text
         assert r.json()["files_written"] == [".env"]
         env = inject_app.agent.env_text
-        assert env.startswith('OTHER="keep me"\n# note\nFOO="baz"\n')
+        assert env.startswith('OTHER="keep me"\n# note\nSERVICE_KEY="baz"\n')
         assert env.count(f"{NAME}=") == 1 and "keep me" in env
         assert [m for m, _ in inject_app.agent.calls] == ["GET", "POST"]
         row = inject_app.audit[-1]
         assert row["event_action"] == "inject"
-        assert row["details"]["mode"] == "merge" and sorted(row["details"]["names"]) == sorted([NAME, "FOO"])
+        assert row["details"]["mode"] == "merge" and sorted(row["details"]["names"]) == sorted([NAME, "SERVICE_KEY"])
         assert VALUE not in json.dumps(inject_app.audit, default=str)
 
     def test_merge_with_files_or_without_env_is_a_named_400(self, inject_app):
@@ -858,6 +858,37 @@ class TestMergeInject:
                                    json={"mode": "merge", "env": env})
         assert r.status_code in (400, 422), r.text
         assert inject_app.agent.calls == []
+
+    @pytest.mark.parametrize("name,reason", [
+        ("EDITOR", "not_a_credential_name"),
+        ("GIT_CONFIG_PARAMETERS", "reserved"),
+    ])
+    def test_merge_sets_only_what_a_credential_ask_may_name(self, inject_app, name, reason):
+        """The receiving side of a delivery holds the asking side's rule: one
+        function decides which name a delivered value may fill."""
+        r = inject_app.client.post(f"/api/agents/{TARGET}/credentials/inject",
+                                   json={"mode": "merge", "env": {NAME: VALUE, name: "inert-value"}})
+        assert r.status_code == 422, r.text
+        detail = r.json()["detail"]
+        assert detail["code"] == "invalid_credential_name" and detail["reason"] == reason
+        assert inject_app.agent.calls == [] and inject_app.audit == []
+
+    @pytest.mark.parametrize("runtime,status", [("codex", 422), ("claude-code", 200)])
+    def test_merge_refuses_the_model_credential_of_the_agent_s_runtime(self, inject_app, monkeypatch,
+                                                                         runtime, status):
+        """Which runtime the receiving agent runs is read from its container;
+        the name its runtime reads as the model credential is not delivered."""
+        import services.credential_sink as sink
+        monkeypatch.setattr(sink, "get_agent_container",
+                            lambda name: SimpleNamespace(labels={"trinity.agent-runtime": runtime}))
+        r = inject_app.client.post(f"/api/agents/{TARGET}/credentials/inject",
+                                   json={"mode": "merge", "env": {"OPENAI_API_KEY": "inert-value"}})
+        assert r.status_code == status, r.text
+        if status == 422:
+            assert r.json()["detail"]["reason"] == "reserved"
+            assert inject_app.agent.calls == [] and inject_app.audit == []
+        else:
+            assert 'OPENAI_API_KEY="inert-value"' in inject_app.agent.env_text
 
     def test_the_default_mode_is_the_whole_file_write_unchanged(self, inject_app):
         r = inject_app.client.post(f"/api/agents/{TARGET}/credentials/inject",
@@ -889,7 +920,7 @@ class TestManifestCredentials:
         assert manifest.unknown_agent_keys == {}
         assert not [w for w in system_service.validate_manifest(manifest) if "credentials" in w]
 
-    @pytest.mark.parametrize("creds", ["[not a name]", "[1]", "[TRINITY_MCP_API_KEY]"])
+    @pytest.mark.parametrize("creds", ["[not a name]", "[1]", "[TRINITY_MCP_API_KEY]", "[EDITOR]"])
     def test_a_bad_credentials_entry_is_refused_by_name(self, creds):
         from services import system_service
         with pytest.raises(ValueError, match="credentials"):

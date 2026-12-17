@@ -194,7 +194,7 @@ const askForCredentialParameters = z.object({
     .min(1)
     .max(64)
     .describe(
-      "The environment variable the credential will be stored under, e.g. OP_SERVICE_ACCOUNT_TOKEN: letters, digits and '_', not starting with a digit, at most 64 characters. Names the platform or the agent runtime writes itself (TRINITY_*, ANTHROPIC_API_KEY and the like) are refused with invalid_credential_name.",
+      "The environment variable the credential will be stored under, e.g. OP_SERVICE_ACCOUNT_TOKEN: letters, digits and '_', not starting with a digit, at most 64 characters, ending in _API_KEY, _KEY, _TOKEN, _SECRET, _PASSWORD, _PASSPHRASE, _PAT or _CREDENTIAL (any case; OpenCode's documented .env settings excepted). A variable that is not a secret (a URL, a path, a program option) cannot be asked for: the agent's owner sets it directly. Names the platform sets itself, or that the agent's runtime or tools read for their own account (TRINITY_*, GIT_*, GITHUB_PAT, GH_TOKEN, ANTHROPIC_*, CLAUDE_*, and your runtime's own model key) are refused too, with invalid_credential_name.",
     ),
   why: z
     .string()
@@ -760,8 +760,8 @@ export function createOperatorQueueTools(
         "could fill it can open you in their Workspace, or the platform could not " +
         "check; the message names the remedy: an admin makes sure you are shared " +
         "with that person and that they can sign in, or assigns a primary person, " +
-        "or you try again), 422 invalid_credential_name (a malformed " +
-        "or reserved name; reason says which), 429 rate_limited or queue_full. Acts " +
+        "or you try again), 422 invalid_credential_name (reason: malformed, " +
+        "reserved, or not a secret: ask the owner), 429 rate_limited or queue_full. Acts " +
         "as the agent your key belongs to; there is no agent parameter. For an " +
         "agent on another Trinity, set destination with the registered instance (see the parameter).",
       parameters: askForCredentialParameters,

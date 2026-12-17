@@ -30,7 +30,14 @@ agent untouched:
    staged, so its "nothing was stored" holds for the scrub too; a failed
    inject keeps it staged (the agent may have written) and says so;
 3. the agent must be running (`agent_not_running`, 409, naming the state):
-   inject requires it, and a retry after Start is cheap;
+   inject requires it, and a retry after Start is cheap; then a name some
+   runtime reserves is checked again against the agent's runtime as read
+   from its container (`read_runtime_off_loop`: the Docker executor, never
+   the event loop, within `RUNTIME_READ_TIMEOUT_SECONDS`), which refuses what
+   that runtime reserves — a runtime that cannot be read in time stores no
+   such name (`runtime_unreadable`, 503, a retry). The raise route made the
+   same check when it could read the runtime; this one stands because the
+   runtime can change in between;
 4. one writer per agent at a time: a short Redis lease (`env_busy`, 409 while
    another sink write holds it; a lease the store cannot grant is the same
    503 as step 2 — this is the store step 2 already needed). The write below
@@ -105,6 +112,7 @@ from services import agent_env_patch, agent_env_read, credential_ask_policy, cre
 from services import a2a_client, a2a_outbound, credential_destination, runtime_secret_scrub
 from services.agent_auth import agent_httpx_client
 from services.docker_service import get_agent_container, get_agent_status_from_container
+from services.docker_utils import run_blocking
 from services.platform_audit_service import AuditEventType, platform_audit_service
 
 logger = logging.getLogger(__name__)
@@ -125,6 +133,9 @@ DESTINATION_HTTP_TIMEOUT_SECONDS = 30.0
 #: read — the Docker lookup and the agent's read endpoint — inside one budget.
 #: Past it the check cannot tell, and the raise proceeds (delivery re-checks).
 KEY_ENV_STATE_TIMEOUT_SECONDS = 5
+#: The raise-time read of the asking agent's runtime: the Docker lookup
+#: inside one budget. Past it the raise cannot tell and files the ask.
+RUNTIME_READ_TIMEOUT_SECONDS = 5
 AUDIT_ACTION = "chat_provide"
 AUDIT_ACTION_DELIVERED = "credential_delivered"
 #: Written BEFORE the request to another Trinity leaves (trinity-enterprise#1109).
@@ -163,12 +174,13 @@ def _destination_client() -> httpx.AsyncClient:
     return a2a_client._http_client(httpx.Timeout(DESTINATION_HTTP_TIMEOUT_SECONDS))
 
 
-def _check_name(name: object) -> str:
-    problem = credential_ask_policy.credential_name_problem(name)
+def _check_name(name: object, runtime: Optional[str] = None) -> str:
+    problem = credential_ask_policy.credential_name_problem(name, runtime=runtime)
     if problem is not None:
         raise CredentialSinkError(
             422, "invalid_credential_name",
-            "This ask names no environment variable the platform can set.",
+            "This ask names no environment variable the platform can set. "
+            + credential_ask_policy.refusal_message(problem),
             {"reason": problem})
     assert isinstance(name, str)
     return name
@@ -193,6 +205,44 @@ def _check_value(value: object, *, scrub_floor: bool = True) -> None:
         raise CredentialSinkError(
             422, "invalid_value",
             "A credential is one line: no line breaks and no NUL characters.")
+
+
+def read_runtime(agent_name: str) -> Optional[str]:
+    """The agent's runtime as the agent itself reads it: the container's
+    `AGENT_RUNTIME`, else its `trinity.agent-runtime` label, else Claude.
+    `ANY_RUNTIME` when what the container says is ambiguous (the two disagree,
+    or either is not the shape Docker gives), and None when there is no
+    container or it cannot be read. A blocking Docker call."""
+    try:
+        container = get_agent_container(agent_name)
+        if container is None:
+            return None
+        labels = container.labels
+        env = ((getattr(container, "attrs", None) or {}).get("Config") or {}).get("Env") or []
+    except Exception:  # noqa: BLE001 — an unreadable container is "cannot tell", never a 500
+        return None
+    if not isinstance(labels, dict) or not isinstance(env, list):
+        return credential_ask_policy.ANY_RUNTIME
+    from_env = next((str(e).partition("=")[2] for e in env
+                     if str(e).startswith("AGENT_RUNTIME=")), None)
+    from_label = labels.get("trinity.agent-runtime")
+    if from_env and from_label and (credential_ask_policy.runtime_family(from_env)
+                                    != credential_ask_policy.runtime_family(from_label)):
+        return credential_ask_policy.ANY_RUNTIME
+    return from_env or from_label or "claude-code"
+
+
+async def read_runtime_off_loop(agent_name: str) -> Optional[str]:
+    """`read_runtime` for every async caller (the raise route, the queue-file
+    poller, the answer): on the Docker executor, never on the event loop
+    (#4674), within `RUNTIME_READ_TIMEOUT_SECONDS`; None when it cannot tell
+    in time or the read fails. What None means is the caller's: the raise
+    files the ask, the answer stores no name some runtime reserves."""
+    try:
+        return await asyncio.wait_for(run_blocking(read_runtime, agent_name),
+                                      RUNTIME_READ_TIMEOUT_SECONDS)
+    except Exception:  # noqa: BLE001 — "cannot tell", never a 500
+        return None
 
 
 def _running_state(agent_name: str) -> Optional[str]:
@@ -420,6 +470,25 @@ async def _deliver(agent_name: str, values: Dict[str, str]) -> None:
             f"The agent is not running (it is {state}), so nothing was stored; start it and "
             "send the credential again.",
             {"status": state})
+    # 3b. a name some runtime reads as its own model credential: read this
+    # agent's runtime (off the loop, within its limit) and refuse it when it
+    # is this one's. A runtime that cannot be read in time stores no such
+    # name, and says so as a retry: the next read may succeed. A name no
+    # runtime reserves never waits on the read.
+    runtime_scoped = [
+        key for key in values
+        if credential_ask_policy.credential_name_problem(key) is None
+        and credential_ask_policy.credential_name_problem(
+            key, runtime=credential_ask_policy.ANY_RUNTIME) is not None]
+    if runtime_scoped:
+        runtime = await read_runtime_off_loop(agent_name)
+        if runtime is None:
+            raise CredentialSinkError(
+                503, "runtime_unreadable",
+                "The platform could not read which runtime the agent runs, so nothing was "
+                "stored; send the credential again in a minute.")
+        for key in runtime_scoped:
+            _check_name(key, runtime)
 
     # 4. one writer per agent
     lock = SingleFlightLock(f"credential_sink:lock:{agent_name}", LOCK_TTL_SECONDS,

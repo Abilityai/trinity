@@ -340,9 +340,35 @@ AES-256-GCM envelopes. What changed is how git *reads* one.
     a `credential` ask (`context.credential_name`), addressed to the reader the
     platform picks (below), never one the agent names. No options;
     the name is a variable name of at most 64
-    characters and never one the platform or the agent runtime writes itself
+    characters, never one the platform or the agent runtime writes itself
     (`services/credential_ask_policy.py`, mirrored from the agent image and held
-    in parity by test). With no single person to ask it is refused (422
+    in parity by test; the names the platform injects at creation included),
+    never one that the agent's runtime or a program the platform runs for the
+    agent (git, gh, npm, the MCP client, telemetry) reads to choose the
+    account, identity or endpoint it uses (every name in such a program's own
+    namespace, such as `ANTHROPIC_*`, `CLAUDE_*`, `CODEX_*`, `GEMINI_*`,
+    `npm_config_*`, gh's token names, and on the agent's own runtime its
+    model key and the namespaces of the services its own tools sign in to,
+    such as OpenCode's web search `EXA_*` and `PARALLEL_*`; the runtime is
+    read from the agent's container, off the event loop and within 5 s,
+    when the ask is raised and again when it is answered; the
+    Nevermined payment key the platform writes at a bind),
+    and the name of a secret: it ends in `_API_KEY`, `_KEY`, `_TOKEN`,
+    `_SECRET`, `_PASSWORD`, `_PASSPHRASE`, `_PAT` or `_CREDENTIAL` (any case).
+    A variable that is not a secret (a URL, a path, a program option) is the
+    owner's to set in the agent's Credentials, and the refusal (422
+    `invalid_credential_name`, reason `not_a_credential_name`) says so. One
+    named exception: the OpenCode runtime's documented `.env` settings that
+    are not a secret (its model lists, image and context switches, stall
+    watchdog) may be asked for; a provider's key is the owner's to set.
+    Asked for, such a setting is stored only if its value passes the secret
+    field's minimum length (8 characters, the identity scrub's floor), so in
+    practice a model list can be filled from an ask and a number or a yes/no
+    setting cannot: the owner sets those. The
+    same rule holds when the ask is answered and on the receiving side of a
+    delivery (`mode: "merge"`). A value stored while the agent ran one
+    runtime stays in `.env` if the agent is later recreated on another; the
+    answer-time check covers pending asks only. With no single person to ask it is refused (422
     `no_person`).
   - The reader must be able to open the secret field, the only way a
     credential ask is answered (#4579): the agent's primary person when the
