@@ -4664,6 +4664,9 @@ async def create_agent_internal(
     # before anything is minted or staged, so a refused create leaves no MCP
     # key, file or row. With no provider this is False and nothing else runs.
     model_source_prepared = await _ask_model_source(config, current_user)
+    # ent#1597: one abandon window from the mint to the env build, so a raise in
+    # the token-coverage or run-limits code below also abandons a prepared source.
+    env_reached = False
     try:
         (
             config_path,
@@ -4675,50 +4678,52 @@ async def create_agent_internal(
         # Phase: Agent-to-Agent Collaboration — mint the agent-scoped MCP key
         # (a rollback handle, rolled back in the except below).
         agent_mcp_key, trinity_mcp_url = _mint_agent_mcp_key(config, current_user)
+
+        # trinity-enterprise#1278: a covered repo takes the broker flag only where
+        # the platform PAT would have been baked. Unknown coverage bakes the PAT;
+        # the next start's drift check converts the container. The container
+        # authenticates its token fetch with the agent key, so no key means no
+        # broker.
+        tr.git_token_broker = github_token_provider.wants_broker(
+            coverage=(
+                await github_token_provider.coverage(tr.github_repo_for_agent)
+                if tr.github_repo_for_agent and tr.github_pat_tier == "global" and agent_mcp_key
+                else False
+            ),
+            carried_flag=False,
+            would_bake_pat=bool(tr.github_pat_for_agent),
+            has_own_pat=False,
+        )
+        # trinity-enterprise#1512: the run limits this agent is created with — the
+        # caller's (a manifest member's) over the template's, field by field —
+        # written only for a caller the guardrails route would let set them.
+        _declared_limits = run_limits_policy.merge_declared(tr.declared_run_limits, config.run_limits)
+        if _declared_limits and not _run_limits_admitted(current_user):
+            logger.warning(
+                "run_limits_held_back: %s is created with the default run limits; the "
+                "declared ones need the guardrails route's gate (a person, or an agent "
+                "holding agents.manage)", config.name)
+            _declared_limits = {}
+        # Operator ruling 2026-12-05: a declared turn limit below the platform
+        # default is raised to it (never refused: a refused build blocks the
+        # client), and the create answer says so. Every create — a template, a
+        # manifest member, a caller's body — passes this one funnel.
+        _limits_raised = run_limits_policy.raised(_declared_limits)
+        if _limits_raised:
+            logger.info("run_limit_raised_to_default: %s — %s", config.name,
+                        run_limits_policy.raised_listing(_limits_raised))
+        config.run_limits = run_limits_policy.floored(_declared_limits) or None
+
+        # From here the env build abandons a prepared source itself.
+        env_reached = True
+        env_vars, auto_assigned_subscription_id, model_source_prepared = (
+            await _create_env_with_model_source(config, agent_mcp_key, trinity_mcp_url, tr,
+                                                prepared=model_source_prepared)
+        )
     except BaseException:
-        if model_source_prepared:
+        if model_source_prepared and not env_reached:
             model_source_provider.abandon_create(config.name)
         raise
-
-    # trinity-enterprise#1278: a covered repo takes the broker flag only where
-    # the platform PAT would have been baked. Unknown coverage bakes the PAT;
-    # the next start's drift check converts the container. The container
-    # authenticates its token fetch with the agent key, so no key means no
-    # broker.
-    tr.git_token_broker = github_token_provider.wants_broker(
-        coverage=(
-            await github_token_provider.coverage(tr.github_repo_for_agent)
-            if tr.github_repo_for_agent and tr.github_pat_tier == "global" and agent_mcp_key
-            else False
-        ),
-        carried_flag=False,
-        would_bake_pat=bool(tr.github_pat_for_agent),
-        has_own_pat=False,
-    )
-    # trinity-enterprise#1512: the run limits this agent is created with — the
-    # caller's (a manifest member's) over the template's, field by field —
-    # written only for a caller the guardrails route would let set them.
-    _declared_limits = run_limits_policy.merge_declared(tr.declared_run_limits, config.run_limits)
-    if _declared_limits and not _run_limits_admitted(current_user):
-        logger.warning(
-            "run_limits_held_back: %s is created with the default run limits; the "
-            "declared ones need the guardrails route's gate (a person, or an agent "
-            "holding agents.manage)", config.name)
-        _declared_limits = {}
-    # Operator ruling 2026-12-05: a declared turn limit below the platform
-    # default is raised to it (never refused: a refused build blocks the
-    # client), and the create answer says so. Every create — a template, a
-    # manifest member, a caller's body — passes this one funnel.
-    _limits_raised = run_limits_policy.raised(_declared_limits)
-    if _limits_raised:
-        logger.info("run_limit_raised_to_default: %s — %s", config.name,
-                    run_limits_policy.raised_listing(_limits_raised))
-    config.run_limits = run_limits_policy.floored(_declared_limits) or None
-
-    env_vars, auto_assigned_subscription_id, model_source_prepared = (
-        await _create_env_with_model_source(config, agent_mcp_key, trinity_mcp_url, tr,
-                                            prepared=model_source_prepared)
-    )
 
     # trinity-enterprise#69: atomic ephemeral quota reservation, placed
     # immediately before the docker block so every later failure path releases

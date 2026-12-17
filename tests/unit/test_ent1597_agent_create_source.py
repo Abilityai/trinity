@@ -192,3 +192,67 @@ def test_no_provider_an_agent_naming_the_source_is_still_refused(monkeypatch):
         asyncio.run(mod.create_agent_internal(_config(model_source="managed"), _agent_key()))
     assert e.value.detail["code"] == "model_source_needs_a_person"
     assert seen == []
+
+
+# --- item 5: one abandon window from the mint to the env build ----------------
+
+
+class _Boom(Exception):
+    pass
+
+
+def _wire_prepared(monkeypatch, *, repo=None):
+    mod, seen = _wire(monkeypatch)
+    if repo:
+        async def _tr(*a, **k):
+            return SimpleNamespace(template_data={}, github_template_path=None, github_repo_for_agent=repo,
+                                   github_pat_tier="global", github_pat_for_agent="pat-placeholder",
+                                   declared_run_limits=None)
+        monkeypatch.setattr(mod, "_resolve_template", _tr)
+    provider = _Provider()
+    msp.register_provider(provider)
+    return mod, seen, provider
+
+
+def test_a_raise_in_the_token_coverage_abandons_the_prepared_source(monkeypatch):
+    mod, seen, provider = _wire_prepared(monkeypatch, repo="example-org/example-repo")
+
+    async def _coverage(*a, **k):
+        raise _Boom()
+
+    monkeypatch.setattr(mod.github_token_provider, "coverage", _coverage)
+    with pytest.raises(_Boom):
+        asyncio.run(mod.create_agent_internal(_config(model_source="managed"), _person()))
+    assert seen == ["staged", "mcp_key"]
+    assert provider.abandoned == ["scout"]
+
+
+def test_a_raise_in_the_run_limits_code_abandons_the_prepared_source(monkeypatch):
+    mod, seen, provider = _wire_prepared(monkeypatch)
+
+    def _merge(*a, **k):
+        raise _Boom()
+
+    monkeypatch.setattr(mod.run_limits_policy, "merge_declared", _merge)
+    with pytest.raises(_Boom):
+        asyncio.run(mod.create_agent_internal(_config(model_source="managed"), _person()))
+    assert seen == ["staged", "mcp_key"]
+    assert provider.abandoned == ["scout"]
+
+
+def test_an_env_build_failure_abandons_once(monkeypatch):
+    mod, seen, provider = _wire_prepared(monkeypatch)
+    with pytest.raises(_Stop):
+        asyncio.run(mod.create_agent_internal(_config(model_source="managed"), _person()))
+    assert provider.abandoned == ["scout"]
+
+
+def test_nothing_prepared_nothing_abandoned(monkeypatch):
+    mod, seen = _wire(monkeypatch)
+
+    def _merge(*a, **k):
+        raise _Boom()
+
+    monkeypatch.setattr(mod.run_limits_policy, "merge_declared", _merge)
+    with pytest.raises(_Boom):
+        asyncio.run(mod.create_agent_internal(_config(), _person()))
