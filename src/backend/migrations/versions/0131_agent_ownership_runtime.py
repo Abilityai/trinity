@@ -7,13 +7,13 @@ knows the value, so ``services/agent_runtime_record.py`` fills it at boot.
 that already exist (the 0052 rule). Mirrors the SQLite
 ``agent_ownership_runtime`` migration.
 
-Revision ID: 0128_agent_ownership_runtime
-Revises: 0127_operator_queue_raise_history
+Revision ID: 0131_agent_ownership_runtime
+Revises: 0130_execution_script_run
 """
 from alembic import op
 
-revision = "0128_agent_ownership_runtime"
-down_revision = "0127_operator_queue_raise_history"
+revision = "0131_agent_ownership_runtime"
+down_revision = "0130_execution_script_run"
 branch_labels = None
 depends_on = None
 

@@ -689,6 +689,39 @@
   `src/mcp-server/src/operator_queue.test.ts`;
   `src/frontend/tests/unit/{portalCredentialField,credentialAskSurfaces,portalSecretInMessage}.mount.spec.js`.
 
+
+### 20.12 Confined Irreversible Rails (#1408)
+
+An irreversible effect may run without a person in the loop only when it meets this bar. Each item is checked in code, never by the agent:
+
+1. **The agent cannot reach the rail.** The credential that makes the effect happen is held by the backend and never enters an agent turn, an agent container or an MCP tool the agent can call.
+2. **One code path performs the effect**, in the backend, outside the agent turn.
+3. **That path decides retries from the provider's answer**, never from agent judgment: a request that may have landed is never sent again.
+4. **An unknown outcome reaches a person** through the operator queue, bounded to one row per agent.
+
+Effect classes, for gating under pull re-delivery (`docs/planning/TARGET_ARCHITECTURE.md` §"Re-Delivery and Side-Effect Recovery"):
+
+| Class | Gate |
+|---|---|
+| Read / analysis only | none |
+| Reversible | `effect_guard` dedup at the sink |
+| Irreversible, confined (meets the bar above) | the rail's own deterministic gate |
+| Irreversible, un-confineable (the agent's own key, `gh`, `curl`) | the async operator queue (#1402) |
+
+**Registry — one rail today: the Nevermined x402 settle.**
+
+- Charge credential: the payer's x402 access token. It arrives on the paid door (`/api/paid/{agent}/chat`, the A2A paid gate), is verified and settled by the backend, and never reaches the agent: the execution bridge receives the message only. The seller's NVM API key is stored encrypted (Invariant #12) and is never in the read model (`NeverminedConfig`).
+- Code path: `paid_turn_service.run_paid_turn` → `nevermined_payment_service.settle_payment_once` → `settle_payment` → the SDK's `settle_permissions`. Nothing else calls the facilitator.
+- Gate: the outcome table and re-drive rules in `docs/memory/architecture/execution.md` → "Paid-turn settle outcomes". A v3 token (`payload.authorization.nonce`) is single-use at the provider, so it can be charged at most once. A v2 token can be charged again, so a v2 re-drive happens only after an answer proving nothing was charged.
+- Guard: `tests/unit/test_1408_confined_rail_guard.py` fails when the token reaches an execution bridge, when agent-side code names the NVM key or the payment-signature header, when the read model gains a key, or when a second caller of the settle appears.
+
+**Reconcile runbook (`settle_unknown`).** The operator queue shows one high-priority "Payment settlement outcome unknown" item per agent.
+
+1. List the agent's `settle_unknown` rows: Nevermined panel → payment log, or `GET /api/nevermined/settlement-failures` (admin).
+2. For each row, find the plan's redemption in the Nevermined dashboard around the row's time.
+3. Redemption present: the payer was charged; nothing to do. Redemption absent: the turn was delivered unpaid; settle it out of band or write it off.
+4. End the operator item. A later unknown settle files a new one.
+
 ---
 
 ## 26. Operator Queue & Operating Room (OPS-001)
@@ -1068,7 +1101,7 @@
 - **Implementation**: `disableSkillShellExecution: true` in its own root-owned `0444` drop-in, `/etc/claude-code/managed-settings.d/55-skill-shell.json` (the CLI reads the policy value first and only `true` counts, so `false` in a user, project or local settings file changes nothing), and the same key passed as `--settings` on every chat and task spawn (`_runtime_config.SKILL_SHELL_OFF_ARGS`), which holds while a server-managed payload makes the CLI skip the managed files (trinity-enterprise#1176). Each line becomes `[shell command execution disabled by policy]` and the skill still loads.
 - **Verified**: on the pinned 2.1.322 with no network and `false` in all three agent-writable settings files: lines ran with no setting; none ran with the drop-in, or with `--settings` with or without a cached server-managed payload; with that payload the drop-in alone did not hold.
 - **Limits, stated**: Claude Code's bundled skills and built-in commands (`/commit`, `/pr`, `/security-review`) still run their fixed git commands at load with no hook; managed skills are exempt (Trinity ships none). `PreSkillShellCommand` (Claude Code 2.1.332+) is the later second layer for the built-ins; it is not on the pinned CLI.
-- **Tests**: `tests/unit/test_ent1492_skill_shell_off.py`.
+- **Tests**: `tests/unit/test_ent1492_skill_shell_off.py`; the image build runs `hooks/skill-shell-smoke.py`, which fails unless a skill's and a command's shell lines become the notice (`tests/unit/test_ent1494_skill_shell_smoke.py`, abilityai/trinity-enterprise#1494).
 
 ### 28.3 CLI Budget & Scope Controls (GUARD-003)
 - **Status**: 🚧 Partially Implemented — `--max-turns` + `--disallowedTools` shipped in #140; chat-mode wall-clock timeout tracked in #313

@@ -33,6 +33,7 @@ A template can ship the recurring work its agent is designed to do in a `schedul
 1. Open the agent detail page and go to the scheduling section.
 2. Click **Create Schedule**.
 3. Configure: name, cron expression (e.g., `0 9 * * 1-5` for weekdays at 9 AM), message/task, timezone, and description. The presets **Daily 9 AM**, **Weekly Mon**, **Every 6h** and **Every 30m** fill the cron field for the common cadences.
+   A message of the form `/playbook [args]` naming a playbook that declares `script:` runs that script with no model, capped at 120 seconds and never retried — see [Script playbooks](skills-and-playbooks.md#script-playbooks-run-a-script-with-no-model).
 4. Optionally select a model override from the **Model** picker — Claude Opus 5.5, Fable 5.2, Sonnet 5.5, Haiku 5.5 and older models are listed, or type any model id. Left empty, the schedule uses the agent's own model (the one set under **Settings › General › Model**, or declared by its template), else the platform default model (see [Model Selection](../agents/agent-configuration.md#model-selection)). Fable 5.2 is the most capable model, for the longest and hardest tasks; Sonnet 5.5 is fast with a 1M-token context window.
 5. Enable or disable individual schedules with the toggle.
 6. View execution history with status, duration, and cost.
@@ -152,7 +153,7 @@ curl -X POST http://localhost:8000/api/agents/my-agent/schedules/SCHEDULE_ID/tak
        "delivery": "clear"}'
 ```
 
-**Run now** on such a schedule stays available to the owner and admins, and that one run has your access. An agent key cannot do it: the REST route answers `409 schedule_runs_as_shared_person`, and `trigger_agent_schedule` returns `status: "refused"` with that code and the backend's message. An agent key is refused the same way for a schedule the agent's primary person created (`409 schedule_runs_as_seated_person`). Only a run already in flight comes back as `status: "already_running"`; a refusal means nothing was started, so there is no run to wait for.
+**Run now** on such a schedule stays available to the owner and admins, and that one run has your access. An agent key cannot do it: the REST route answers `409 schedule_runs_as_shared_person`, and `trigger_agent_schedule` returns `status: "refused"` with that code and the backend's message. An agent key is refused the same way for a schedule a person seated on the agent created (`409 schedule_runs_as_seated_person`). Only a run already in flight comes back as `status: "already_running"`; a refusal means nothing was started, so there is no run to wait for.
 
 ## Delivering a Run's Output to Someone's Workspace
 

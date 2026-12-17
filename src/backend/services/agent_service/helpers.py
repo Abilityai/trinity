@@ -795,14 +795,23 @@ def check_guardrails_env_matches(container, agent_name: str) -> bool:
     # manifest wrote; the limits themselves are the keys beside it.
     # trinity-enterprise#1318: `primary_reach` is read live per turn too.
     live = {"visitor_shell", "tool_access", "run_limits_declared", "primary_reach"}
-    desired = {k: v for k, v in (db.get_guardrails_config(agent_name) or {}).items() if k not in live}
+    stored_config = db.get_guardrails_config(agent_name) or {}
+    desired = {k: v for k, v in stored_config.items() if k not in live}
 
     if not desired and not current:
         return True
     try:
         running = _json.loads(current or "{}")
+        # trinity-enterprise#1637: the allowed commands are compared on their
+        # own. A save writes them into the running container, so a list the
+        # container was not created with is drift only when that write did not
+        # happen in THIS container (a save while stopped, a write that failed).
+        from services import command_allow_list_service as allow_list
+        if not allow_list.container_holds(stored_config, running, container):
+            return False
+        desired.pop(allow_list.acl.CONFIG_KEY, None)
         if isinstance(running, dict):
-            running = {k: v for k, v in running.items() if k not in live}
+            running = {k: v for k, v in running.items() if k not in live and k != allow_list.acl.CONFIG_KEY}
         return running == desired
     except (_json.JSONDecodeError, ValueError):
         return False
@@ -908,15 +917,16 @@ def check_agent_mcp_key_matches(container, agent_name: str) -> bool:
 
     The env plaintext is hashed and discarded. It is NEVER logged.
 
-    Exemptions, both structural:
-      * ``trinity-system`` — its key is ``scope='system'``, so
-        ``get_agent_mcp_api_key`` (scope='agent' only) can never match it and
-        this would demand a recreate on every single start; worse, the recreate
-        would mint a ``scope='agent'`` replacement, an irreversible privilege
-        downgrade of the platform orchestrator (#1816).
-      * ephemeral ghosts — volume-less by design ("ghosts never recreate"), so a
-        recreate silently destroys the workspace mid-budget, including
-        ``~/.trinity/pending-results/`` (trinity-enterprise#69, #1083).
+    ``trinity-system`` (#4239) is checked against its own ``scope='system'``
+    row bound to its name, never against ``scope='agent'``. Its repair is
+    ``agent_mcp_key_service.rebake_system_agent_key``, which mints a system-
+    scoped key; the generic heal refuses it (an agent-scoped replacement is an
+    irreversible privilege downgrade, #1816). A running system agent is never
+    recreated, so a ``False`` here repairs on its next cold start only.
+
+    Exemption, structural: ephemeral ghosts — volume-less by design ("ghosts
+    never recreate"), so a recreate silently destroys the workspace mid-budget,
+    including ``~/.trinity/pending-results/`` (trinity-enterprise#69, #1083).
 
     Loop safety: a successful mint satisfies this predicate on the next
     evaluation (the recreate bakes the value this function hashes), so it
@@ -929,14 +939,14 @@ def check_agent_mcp_key_matches(container, agent_name: str) -> bool:
     fleet into a container recreate, so an exception reads as "no drift".
     """
     try:
-        if is_system_agent_name(agent_name):
-            return True
-        try:
-            eph = db.get_agent_ephemeral_info(agent_name)
-        except Exception:
-            return True
-        if isinstance(eph, dict) and eph.get("is_ephemeral"):
-            return True
+        system = is_system_agent_name(agent_name)
+        if not system:
+            try:
+                eph = db.get_agent_ephemeral_info(agent_name)
+            except Exception:
+                return True
+            if isinstance(eph, dict) and eph.get("is_ephemeral"):
+                return True
 
         env_list = container.attrs.get("Config", {}).get("Env", [])
         env_dict = {e.split("=", 1)[0]: e.split("=", 1)[1] for e in env_list if "=" in e}
@@ -951,7 +961,7 @@ def check_agent_mcp_key_matches(container, agent_name: str) -> bool:
         return bool(
             row
             and row.get("is_active")
-            and row.get("scope") == "agent"
+            and row.get("scope") == ("system" if system else "agent")
             and row.get("agent_name") == agent_name
         )
     except Exception as e:  # noqa: BLE001 — never churn the fleet on an error

@@ -593,11 +593,14 @@ class TestFence:
     def test_the_refusal_says_whose_turn_it_is(self, world):
         """True for a seated person too: they are a person the agent is shared with."""
         _running(world, "e-seat")
-        assert dep._turn_refusal_detail(_key("e-seat"), "standing_work") == dep.STANDING_WORK_REFUSED
+        # A standing-work refusal is coded (abilityai/trinity-enterprise#1624).
+        assert dep._turn_refusal_detail(_key("e-seat"), "standing_work") == {
+            "code": dep.STANDING_WORK_REFUSED_CODE, "message": dep.STANDING_WORK_REFUSED}
         assert dep._turn_refusal_detail(_key("e-seat"), "owner_tier") == dep.OWNER_TIER_TURN_REFUSED
         for run in (None, "e-owner"):
-            assert (dep._turn_refusal_detail(_key(run), "standing_work")
-                    == dep.STANDING_WORK_REFUSED_RUNNING_TURN)
+            assert dep._turn_refusal_detail(_key(run), "standing_work") == {
+                "code": dep.STANDING_WORK_TURN_RUNNING_CODE,
+                "message": dep.STANDING_WORK_REFUSED_RUNNING_TURN}
             assert (dep._turn_refusal_detail(_key(run), "owner_tier")
                     == dep.OWNER_TIER_TURN_REFUSED_RUNNING_TURN)
 
@@ -697,6 +700,359 @@ class TestReads:
         _running(world, "e-seat", "e-owner")
         principal = _key("e-owner")
         assert dep.acting_turn_reach(principal, dep.viewer_row_scope(principal, A)) is None
+
+
+# ---- an overlap: another turn runs on the agent at the same time ---------------------------
+# abilityai/trinity-enterprise#1622. Since the Gate 1 ruling of 2026-11-30 a turn reads
+# nothing by id while another person's held turn runs on the agent. A seated turn no longer
+# pays that for another PERSON's turn (shared or seated); a running turn with no platform
+# person (a visitor's, an email-only client's, one nobody can be read for) still closes it.
+# The rule reads the ledger and nothing else: no switch, no provider answer about the other
+# turn, so nothing here can fail open. It is acceptable because the agent's key reads at the
+# full view once no held turn runs (a stated limit, security.md 5g): when that limit is
+# closed, this read between seated people has to be looked at again.
+
+class TestOverlap:
+    @staticmethod
+    def _reach(run):
+        principal = _key(run)
+        return dep.acting_turn_reach(principal, dep.viewer_row_scope(principal, A))
+
+    @staticmethod
+    def _visitor(world, rid="e-vis"):
+        world.executions[rid] = _row(A, rid=rid, uid=None, trigger="slack", channel="slack")
+        assert tts.turn_actor(dep.db, A, rid) == (tts.SHARE, tts.VISITOR, None)
+        return rid
+
+    def test_a_shared_persons_turn_does_not_stop_a_seated_turns_reads_by_id(self, world):
+        _running(world, "e-seat", "e-other")
+        assert tts.turn_actor(dep.db, A, "e-other") == (tts.SHARE, tts.PERSON, OTHER)
+        reach = self._reach("e-seat")
+        assert reach is not None and tuple(reach) == (A, "e-seat", "e-seat", MATE)
+        own = SimpleNamespace(id="e-seat", agent_name=A, continues_execution_id=None,
+                              source_agent_name=None, execution_log=None)
+        started = SimpleNamespace(id="e-child", agent_name=B, continues_execution_id="e-seat",
+                                  source_agent_name=A, execution_log=None)
+        theirs = SimpleNamespace(id="e-other", agent_name=A, continues_execution_id=None,
+                                 source_agent_name=None, execution_log=None)
+        assert dep.row_is_acting_turns(reach, own) and dep.row_is_acting_turns(reach, started)
+        assert not dep.row_is_acting_turns(reach, theirs)
+
+    def test_another_seated_persons_turn_does_not_stop_them_either(self, world):
+        tts.clear_person_tier_providers()
+        _seat((MATE, A), (OTHER, A))
+        _running(world, "e-seat", "e-other")
+        assert tts.turn_actor(dep.db, A, "e-other") == (tts.OWNER, tts.SEAT, OTHER)
+        assert tuple(self._reach("e-seat")) == (A, "e-seat", "e-seat", MATE)
+        assert tuple(self._reach("e-other")) == (A, "e-other", "e-other", OTHER)
+
+    def test_a_wake_of_a_seated_turn_reads_what_that_turn_started(self, world):
+        world.executions["e-wake"] = _row(A, rid="e-wake", uid=None, trigger="caller_wake",
+                                          continues="e-seat")
+        _running(world, "e-wake", "e-other")
+        reach = self._reach("e-wake")
+        assert reach is not None
+        assert (reach.turn, reach.link, reach.person) == ("e-wake", "e-seat", MATE)
+
+    # -- what stays closed during the overlap (stated limits) --
+
+    @pytest.mark.parametrize("run", ["e-seat", None, "e-owner", "e-other"])
+    def test_the_lists_stay_closed(self, world, run):
+        _running(world, "e-seat", "e-other")
+        assert dep.viewer_row_scope(_key(run), A) == dep.NO_ROWS_USER_ID
+
+    def test_the_persons_own_earlier_turn_stays_closed(self, world):
+        """The reach opens the acting turn's row and what it started. A row the
+        person's scope opens outside an overlap (their earlier turn on the
+        agent) is not one of those, and the scope is no rows here."""
+        _running(world, "e-seat", "e-other")
+        principal = _key("e-seat")
+        scope = dep.viewer_row_scope(principal, A)
+        reach = dep.acting_turn_reach(principal, scope)
+        earlier = SimpleNamespace(id="e-earlier", agent_name=A, source_user_id=MATE,
+                                  continues_execution_id=None, source_agent_name=None,
+                                  execution_log=None)
+        assert reach is not None
+        assert not dep.row_is_viewers(scope, earlier.source_user_id)
+        assert not dep.row_is_acting_turns(reach, earlier)
+        assert not dep.row_is_persons_earlier_run(reach, earlier)
+        _running(world, "e-seat")                       # alone again: the scope is the person's
+        assert dep.row_is_viewers(dep.viewer_row_scope(_key("e-seat"), A), MATE)
+
+    def test_the_result_of_a_run_dispatched_for_them_earlier_is_still_read(self, world):
+        """#4818's read, as when the turn runs alone: a run the agent dispatched
+        for the turn's person in an earlier turn answers its RESULT on the
+        detail read. Another person's running turn does not stop it; a
+        visitor's does. It is the person's own run only, and never the
+        transcript."""
+        dispatched = SimpleNamespace(id="e-old", agent_name=B, source_agent_name=A, source_user_id=MATE,
+                                     continues_execution_id="e-gone", execution_log=None)
+        someone_elses = SimpleNamespace(id="e-old-2", agent_name=B, source_agent_name=A,
+                                        source_user_id=OTHER, continues_execution_id="e-gone",
+                                        execution_log=None)
+        _running(world, "e-seat")
+        alone = self._reach("e-seat")
+        assert alone.person == MATE and dep.row_is_persons_earlier_run(alone, dispatched)
+        _running(world, "e-seat", "e-other")
+        reach = self._reach("e-seat")
+        assert reach is not None and reach.person == MATE
+        assert dep.row_is_persons_earlier_run(reach, dispatched)
+        assert not dep.row_is_acting_turns(reach, dispatched)
+        assert not dep.row_is_persons_earlier_run(reach, someone_elses)
+        _running(world, "e-seat", self._visitor(world))
+        assert self._reach("e-seat") is None
+
+    # -- a turn with no platform person still closes it --
+
+    @pytest.mark.parametrize("stored", [{}, {"visitor_shell": True}, {"visitor_shell": False},
+                                        {"visitor_shell": "yes"}],
+                             ids=["not set", "on", "off", "not a boolean"])
+    def test_a_visitors_turn_still_stops_them_whatever_the_visitor_switch_reads(self, world, stored):
+        """The rule reads no switch: a setting is not what the other turn can
+        do (a turn keeps a shell it was given before the owner switched it off
+        on the runtimes that ask once), and its failure default reads as off."""
+        world.guardrails[A] = stored
+        _running(world, "e-seat", self._visitor(world))
+        assert tts.turn_actor(dep.db, A, "e-seat") == SEATED
+        assert self._reach("e-seat") is None
+
+    def test_an_email_only_clients_turn_still_stops_them(self, world):
+        world.executions["e-client"] = _row(A, rid="e-client", uid=None, trigger="public",
+                                            channel=tts.PORTAL_SOURCE_CHANNEL,
+                                            email="nobody@example.com")
+        _running(world, "e-seat", "e-client")
+        assert tts.turn_actor(dep.db, A, "e-client") == (tts.SHARE, tts.PERSON, None)
+        assert self._reach("e-seat") is None
+
+    def test_a_turn_nobody_can_be_read_for_still_stops_them(self, world):
+        world.executions["e-lost"] = _row(A, rid="e-lost", uid=None, trigger="caller_wake",
+                                          continues="gone")
+        _running(world, "e-seat", "e-lost")
+        assert tts.turn_actor(dep.db, A, "e-lost") == (tts.SHARE, tts.PERSON, None)
+        assert self._reach("e-seat") is None
+
+    def test_one_turn_with_no_person_among_several_is_enough(self, world):
+        _running(world, "e-seat", "e-other", self._visitor(world))
+        assert self._reach("e-seat") is None
+
+    def test_a_ledger_that_cannot_be_read_opens_nothing(self, world, monkeypatch):
+        _running(world, "e-seat", "e-other")
+
+        def unreadable(agent):
+            raise RuntimeError("the ledger cannot be read")
+        monkeypatch.setattr(dep.db, "get_running_turn_attribution", unreadable)
+        assert self._reach("e-seat") is None
+
+    # -- the grant rests on the acting turn's own rating, never on the seat answer alone --
+
+    def test_with_the_owners_switch_off_the_turn_pays_the_cost_again(self, world):
+        """The provider still says yes; the rating is a shared person's."""
+        world.guardrails[A] = {tts.SEAT_REACH_KEY: False}
+        _running(world, "e-seat", "e-other")
+        assert tts.turn_actor(dep.db, A, "e-seat") == SHARED
+        assert self._reach("e-seat") is None
+
+    def test_a_seat_answer_that_fails_for_the_acting_turn_opens_nothing(self, world):
+        tts.clear_person_tier_providers()
+
+        def seats(db, user_id, agent_name):
+            raise RuntimeError("the module's table cannot be read")
+        tts.register_seat_reach_provider(seats)
+        _running(world, "e-seat", "e-other")
+        assert tts.turn_actor(dep.db, A, "e-seat") == SHARED
+        assert self._reach("e-seat") is None
+
+    def test_a_seat_answer_that_fails_for_the_other_person_changes_nothing(self, world):
+        """Forced (learnings 2026-11-27): the answer about the OTHER turn's
+        person raises, so they rate a shared person whatever they are. The rule
+        never asked what they are: a turn with a person does not close it."""
+        tts.clear_person_tier_providers()
+
+        def seats(db, user_id, agent_name):
+            if user_id == OTHER:
+                raise RuntimeError("the module's table cannot be read")
+            return (user_id, agent_name) == (MATE, A)
+        tts.register_seat_reach_provider(seats)
+        _running(world, "e-seat", "e-other")
+        assert tts.turn_actor(dep.db, A, "e-other") == (tts.SHARE, tts.PERSON, OTHER)
+        assert tuple(self._reach("e-seat")) == (A, "e-seat", "e-seat", MATE)
+
+    def test_a_finished_seated_turns_id_opens_nothing(self, world):
+        world.executions["e-seat"] = dict(world.executions["e-seat"], status="success")
+        _running(world, "e-other")
+        assert self._reach("e-seat") is None
+
+    # -- the other direction, and turns that are not seated: unchanged --
+
+    def test_a_seated_turn_still_stops_a_shared_persons_reads_by_id(self, world):
+        """The seated turn has the shell, so it could send the shared person's id."""
+        _running(world, "e-seat", "e-other")
+        assert self._reach("e-other") is None
+        _running(world, "e-other")
+        assert tuple(self._reach("e-other"))[:3] == (A, "e-other", "e-other")
+
+    def test_a_seated_turn_still_stops_a_visitors_reads_by_id(self, world):
+        visitor = self._visitor(world)
+        _running(world, "e-seat", visitor)
+        assert self._reach(visitor) is None
+        _running(world, visitor)
+        assert tuple(self._reach(visitor))[:3] == (A, visitor, visitor)
+
+    @pytest.mark.parametrize("turn,lookup", [("workspace", "get_user_by_email"),
+                                             ("schedule", "get_schedule"),
+                                             ("wake", "get_execution")])
+    def test_one_failed_lookup_never_opens_it_beside_a_visitors_turn(self, world, monkeypatch, turn, lookup):
+        """The turn's person is read apart from its rating. Whichever single
+        lookup fails, a seated person's turn beside a visitor's reads nothing
+        by id: a person that could not be read must not take the visitor's
+        turn out of the count."""
+        if turn == "workspace":
+            world.executions["e-x"] = _row(A, rid="e-x", uid=None, channel=tts.PORTAL_SOURCE_CHANNEL,
+                                           email="mate@example.com")
+        elif turn == "schedule":
+            world.schedules["s1"] = {"agent_name": A, "owner_id": MATE}
+            world.executions["e-x"] = _row(A, rid="e-x", uid=None, trigger="schedule", schedule_id="s1")
+        else:
+            world.executions["e-x"] = _row(A, rid="e-x", uid=None, trigger="caller_wake", continues="e-seat")
+        assert tts.turn_actor(dep.db, A, "e-x") == SEATED
+        _running(world, "e-x", "e-other")
+        assert self._reach("e-x") is not None            # beside another person's turn it reads
+        _running(world, "e-x", self._visitor(world))
+        real, seen = getattr(dep.db, lookup), {"n": 0, "fail": None}
+
+        def counted(*args, **kwargs):
+            seen["n"] += 1
+            if seen["n"] == seen["fail"]:
+                raise RuntimeError("the lookup failed")
+            return real(*args, **kwargs)
+        monkeypatch.setattr(dep.db, lookup, counted)
+        assert self._reach("e-x") is None                # every lookup working: the visitor's turn closes it
+        total = seen["n"]
+        assert total >= 2
+        for failing in range(1, total + 1):
+            seen.update(n=0, fail=failing)
+            assert self._reach("e-x") is None, f"{lookup} call {failing} of {total} failed"
+
+    def test_two_shared_peoples_turns_still_read_nothing_by_id(self, world):
+        tts.clear_person_tier_providers()               # nobody is seated
+        _running(world, "e-seat", "e-other")
+        assert tts.turn_actor(dep.db, A, "e-seat") == SHARED
+        assert self._reach("e-seat") is None and self._reach("e-other") is None
+
+
+# ---- a seated person's answer to a colleague's ask: today's answer -----------------------
+
+class TestSeatedAnswer:
+    """`person_may_continue` is not changed for seated people (it stays as
+    trinity-enterprise#1225 wrote it). These pin what it answers for them, so
+    that changing it is a decision: a seated person's answer or cancel
+    continues their own turn and nobody else's."""
+
+    @staticmethod
+    def _both_seated():
+        tts.clear_person_tier_providers()
+        return _seat((MATE, A), (OTHER, A))
+
+    @staticmethod
+    def _may(asked_in, answerer=MATE, email=None):
+        return tts.person_may_continue(dep.db, A, asked_in, email, user_id=answerer)
+
+    @staticmethod
+    def _visitor(world, rid="e-vis"):
+        world.executions[rid] = _row(A, rid=rid, uid=None, trigger="slack", channel="slack")
+        return rid
+
+    def test_a_seated_persons_answer_does_not_stand_as_a_seated_colleagues_turn(self, world):
+        self._both_seated()
+        assert tts.turn_actor(dep.db, A, "e-seat") == SEATED
+        assert tts.turn_actor(dep.db, A, "e-other") == (tts.OWNER, tts.SEAT, OTHER)
+        assert self._may("e-other", answerer=MATE) is False
+        assert self._may("e-seat", answerer=OTHER) is False
+        # Known by email alone (a signed-in person the caller has no id for).
+        assert self._may("e-other", answerer=None, email="mate@example.com") is False
+        assert self._may("e-seat", answerer=None, email="mate@example.com") is True     # their own
+        # An approval never runs as a seated person's own turn: that stays the
+        # owner's and an admin's (trinity-enterprise#1437).
+        assert tts.owner_tier_person(dep.db, A, MATE) is None
+
+    def test_through_the_wakes_own_link_the_wake_is_held_to_nobody(self, world):
+        """The call site: `operator_resume_service._continuation_of`, for the
+        answerer and for the canceller. The wake it records has no commands
+        and reads no rows."""
+        from services import operator_resume_service as resume
+        from services.operator_queue_service import _CONTINUES_TURN_KEY
+        self._both_seated()
+        answered = {"id": "ask-1", "agent_name": A, "context": {_CONTINUES_TURN_KEY: "e-other"},
+                    "responded_by_id": MATE, "responded_by_email": "mate@example.com"}
+        cancelled = {"id": "ask-2", "agent_name": A, "context": {_CONTINUES_TURN_KEY: "e-other"},
+                     "disposed_by_email": "mate@example.com"}
+        held = {"continues_execution_id": tts.NO_SINGLE_ORIGIN}
+        assert resume._continuation_of([answered], "mate@example.com") == held
+        assert resume._continuation_of([cancelled], "mate@example.com", MATE) == held
+        own = dict(answered, context={_CONTINUES_TURN_KEY: "e-seat"})
+        assert resume._continuation_of([own], "mate@example.com") == {"continues_execution_id": "e-seat"}
+        world.executions["e-wake"] = _row(A, rid="e-wake", uid=None, trigger="operator_response",
+                                          continues=tts.NO_SINGLE_ORIGIN)
+        tier, kind, person = tts.turn_actor(dep.db, A, "e-wake")
+        assert (tier, person) == (tts.SHARE, None)
+        assert tts.shell_allowed(dep.db, A, tier, kind) is False
+        _running(world, "e-wake")
+        assert dep.acting_turn_user_id(_key("e-wake")) == dep.NO_ROWS_USER_ID
+
+    # -- who asked, who answered: every cell --
+
+    @pytest.mark.parametrize("asked_in,answerer,stands", [
+        # the owner's or an admin's turn: only the owner or an admin
+        ("e-owner", OWNER, True), ("e-owner", ADMIN, True), ("e-owner", MATE, False), ("e-owner", OTHER, False),
+        ("e-admin", OWNER, True), ("e-admin", ADMIN, True), ("e-admin", MATE, False), ("e-admin", OTHER, False),
+        # a seated person's turn: the owner, an admin and the same person. A seated colleague no.
+        ("e-seat", OWNER, True), ("e-seat", ADMIN, True), ("e-seat", MATE, True), ("e-seat", OTHER, False),
+        ("e-other", OWNER, True), ("e-other", ADMIN, True), ("e-other", MATE, False), ("e-other", OTHER, True),
+        # a visitor's turn: nobody below the owner
+        ("e-vis", OWNER, True), ("e-vis", ADMIN, True), ("e-vis", MATE, False), ("e-vis", OTHER, False),
+    ])
+    def test_with_two_seated_people(self, world, asked_in, answerer, stands):
+        self._both_seated()
+        self._visitor(world)
+        world.executions["e-admin"] = _row(A, rid="e-admin", uid=ADMIN, trigger="chat")
+        assert self._may(asked_in, answerer=answerer) is stands
+
+    @pytest.mark.parametrize("asked_in,answerer,stands", [
+        # OTHER has no seat the provider counts (a seat that gives no reach, or a share alone).
+        ("e-seat", OTHER, False),       # they answer a seated person's ask
+        ("e-other", MATE, False),       # a seated person answers theirs
+        ("e-other", OTHER, True),       # their own turn, as before
+        ("e-owner", OTHER, False), ("e-vis", OTHER, False),
+        ("e-seat", OWNER, True), ("e-other", ADMIN, True),
+    ])
+    def test_with_a_person_the_provider_does_not_count(self, world, asked_in, answerer, stands):
+        self._visitor(world)
+        assert tts.turn_actor(dep.db, A, "e-other") == (tts.SHARE, tts.PERSON, OTHER)
+        assert self._may(asked_in, answerer=answerer) is stands
+
+    @pytest.mark.parametrize("asked_in", ["e-owner", "e-seat", "e-other", "e-vis"])
+    @pytest.mark.parametrize("email", [None, "", "nobody@example.com", "not-an-address"])
+    def test_an_answerer_with_no_account_never_stands(self, world, asked_in, email):
+        self._both_seated()
+        self._visitor(world)
+        assert self._may(asked_in, answerer=None, email=email) is False
+
+    def test_an_owner_tier_asking_turn_is_never_a_seated_persons_to_continue(self, world):
+        """A turn a provider rates the owner's (`member`) and a delegated one
+        are owner tier with a person on record, as a seated turn is. Neither
+        is a seated person's to continue, and a member's answer does not
+        continue a seated turn."""
+        self._both_seated()
+        tts.register_person_tier_provider(lambda db, uid, agent: (uid, agent) == (OTHER, A))
+        assert tts.turn_actor(dep.db, A, "e-other") == (tts.OWNER, tts.MEMBER, OTHER)
+        assert self._may("e-other", answerer=MATE) is False            # a member's asking turn
+        assert self._may("e-seat", answerer=OTHER) is False            # a member answering
+        tts.clear_person_tier_providers()
+        _seat((MATE, A))
+        world.shares.discard(("other", A))
+        world.executions["e-del"] = _row(A, rid="e-del", uid=OTHER, caller=B, trigger="agent")
+        assert tts.turn_actor(dep.db, A, "e-del") == (tts.OWNER, tts.DELEGATED, OTHER)
+        assert self._may("e-del", answerer=MATE) is False
 
 
 # ---- schedule reads rate a seated creator as the run does --------------------------------

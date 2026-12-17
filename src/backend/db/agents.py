@@ -12,6 +12,7 @@ to focused mixin classes in db/agent_settings/:
 - GitPATMixin: Per-agent GitHub PAT management (#347)
 """
 
+import json
 from datetime import datetime
 from typing import Optional, List, Dict
 
@@ -154,6 +155,12 @@ class AgentOperations(
                 # ent#329 ``DEFAULT 0`` baked into the column, so an OMITTED
                 # column would stamp every new agent as an explicit OFF.
                 operator_resume_enabled=None,
+                # abilityai/trinity-enterprise#1624: channel and public-link
+                # visitors may not run commands on a new agent until its owner
+                # says so. A missing value reads off too; it is written so an
+                # older backend (after a rollback) and a reader of the stored
+                # guardrails both see the same answer.
+                guardrails_config=json.dumps({"visitor_shell": False}),
             )
             if is_ephemeral:
                 values.update(

@@ -373,6 +373,21 @@ _WOULD_MINT_KEY_MESSAGE = (
 )
 
 
+def _warn_if_pilot_without_key(agent_name: str, env_vars: dict) -> None:
+    """#3590 / #4239: a pull pilot whose final container env has no usable
+    ``TRINITY_MCP_API_KEY`` runs no worker, while the backend routes its work to
+    the durable queue. An empty value counts as missing: the agent server's
+    gate reads it as unset, and the recreate path replays it from Config.Env."""
+    if env_vars.get("TRINITY_PULL_MODE") == "true" and not env_vars.get("TRINITY_MCP_API_KEY"):
+        logger.warning(
+            "[#3590] pull pilot %r built without TRINITY_MCP_API_KEY — its pull "
+            "worker cannot authenticate and queued work will not be claimed. "
+            "Start it again from stopped to re-bake the key (the system agent: "
+            "POST /api/system-agent/restart)",
+            agent_name,
+        )
+
+
 def _refuse_key_mint(reason: str) -> None:
     raise HTTPException(
         status_code=409,
@@ -435,7 +450,11 @@ async def start_agent_internal(agent_name: str, *, allow_key_mint: bool = True) 
     # leaves an inactive row, but a person's delete leaves no row, which is
     # also what the platform's own prune leaves, so the two cannot be told
     # apart and neither is healed for a caller that may not mint.
-    if not mcp_key_match and not allow_key_mint:
+    # #4239: a running system agent is never recreated (AC2 below), so nothing
+    # would be minted for it and the start stays an idempotent no-op.
+    if not mcp_key_match and not allow_key_mint and not (
+        was_already_running and is_system_agent_name(agent_name)
+    ):
         _refuse_key_mint("key_drift")
     git_coverage = await _git_token_coverage(agent_name)
     needs_recreation = (
@@ -546,9 +565,16 @@ async def start_agent_internal(agent_name: str, *, allow_key_mint: bool = True) 
         # never block a start. The predicate simply stays unsatisfied and the
         # next manual start retries.
         mcp_env_overrides = None
-        if not mcp_key_match:
-            from services.agent_mcp_key_service import heal_agent_mcp_key_env
-            mcp_env_overrides = await heal_agent_mcp_key_env(agent_name)
+        rebaked = False
+        if not mcp_key_match and is_system_agent_name(agent_name):
+            # #4239: the system key is scope='system'; the re-bake mints one and
+            # runs the recreate itself, under the regen lock. False = it did
+            # nothing, so the plain recreate below still applies the other drift.
+            from services import agent_mcp_key_service
+            rebaked = await agent_mcp_key_service.rebake_system_agent_key(container)
+        elif not mcp_key_match:
+            from services import agent_mcp_key_service
+            mcp_env_overrides = await agent_mcp_key_service.heal_agent_mcp_key_env(agent_name)
 
         # Recreate container with updated config
         # Use system user for internal operations
@@ -565,10 +591,11 @@ async def start_agent_internal(agent_name: str, *, allow_key_mint: bool = True) 
         #
         # `preserve_run_state` stays False: leaving the replacement stopped would
         # be wrong on the one path whose whole purpose is to start it.
-        await recreate_container_with_updated_config(
-            agent_name, container, "system", env_overrides=mcp_env_overrides,
-            require_running=False,
-        )
+        if not rebaked:
+            await recreate_container_with_updated_config(
+                agent_name, container, "system", env_overrides=mcp_env_overrides,
+                require_running=False,
+            )
         container = get_agent_container(agent_name)
 
     await container_start(container)
@@ -1429,6 +1456,7 @@ async def recreate_container_with_updated_config(
     # coerced to str because they go straight into the Docker `environment` dict.
     if env_overrides:
         env_vars.update({str(k): str(v) for k, v in env_overrides.items() if k})
+    _warn_if_pilot_without_key(agent_name, env_vars)
 
     try:
         new_container = await _provision_folders_and_run_agent_container(
@@ -1910,17 +1938,10 @@ async def recreate_missing_container(agent_name: str):
     # worker while the backend kept routing its work to the durable queue.
     from services.agent_service.pull_mode import apply_pull_mode_env
     apply_pull_mode_env(agent_name, env_vars)
-    if env_vars.get("TRINITY_PULL_MODE") == "true" and "TRINITY_MCP_API_KEY" not in env_vars:
-        # The worker authenticates with the agent's own key (#307/#1159), minted
-        # above; a swallowed mint leaves a pilot with the pull env and no
-        # credential to poll with — the #3590 stall with a different cause. The
-        # env is final here (no overrides follow), so this is never a false alarm.
-        logger.warning(
-            "[#3590] pull pilot %r rebuilt without TRINITY_MCP_API_KEY (key mint "
-            "failed) — its pull worker cannot authenticate and queued work will "
-            "not be claimed; regenerate the agent's MCP key and start it again",
-            agent_name,
-        )
+    # The worker authenticates with the agent's own key (#307/#1159), minted
+    # above; a swallowed mint leaves a pilot with the pull env and no credential
+    # to poll with. The env is final here (no overrides follow).
+    _warn_if_pilot_without_key(agent_name, env_vars)
 
     # trinity-enterprise#1007: no `trinity.kind` here — the create-time kind
     # lived only on the vanished container, so the rebuilt agent reads as

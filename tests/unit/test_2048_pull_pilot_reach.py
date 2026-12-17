@@ -135,7 +135,8 @@ def test_reachable_set_is_what_the_two_queueing_producers_can_actually_emit():
     # trinity-enterprise#1236: the project steward wake is the same shape — the
     # private module dispatches through `execute_task` without awaiting it and
     # reads the terminal back from the execution row.
-    result_ignored = {"skill_gate", "project_steward"}
+    # trinity-enterprise#1550: a declared run's step is the same shape.
+    result_ignored = {"skill_gate", "project_steward", "run_step"}
     assert PULL_REACHABLE_TRIGGERS == (
         (task_route_can_emit | scheduler_async_polled | db_joined | adapter_served
          | result_ignored)

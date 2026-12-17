@@ -505,8 +505,10 @@ def test_the_owners_concurrent_run_is_told_a_shared_turn_is_running(client, worl
     for turn in (world.owner_live, None):
         assert _refused(client, world, f"/api/agents/{agent}/uncensused",
                         turn=turn) == dep.OWNER_TIER_TURN_REFUSED_RUNNING_TURN
+        # abilityai/trinity-enterprise#1624: a standing-work refusal carries a code.
         assert _refused(client, world, f"/api/agents/{agent}/schedules", turn=turn, method="POST",
-                        json=SCHEDULE) == dep.STANDING_WORK_REFUSED_RUNNING_TURN
+                        json=SCHEDULE) == {"code": dep.STANDING_WORK_TURN_RUNNING_CODE,
+                                           "message": dep.STANDING_WORK_REFUSED_RUNNING_TURN}
         assert _refused(client, world, f"/owner-check?agent={agent}",
                         turn=turn) == dep.OWNER_TIER_TURN_REFUSED_RUNNING_TURN
 
@@ -516,7 +518,8 @@ def test_the_shared_persons_own_turn_keeps_its_text(client, world, shared_turn):
     assert _refused(client, world, f"/api/agents/{agent}/uncensused",
                     turn=shared_turn) == dep.OWNER_TIER_TURN_REFUSED
     assert _refused(client, world, f"/api/agents/{agent}/schedules", turn=shared_turn, method="POST",
-                    json=SCHEDULE) == dep.STANDING_WORK_REFUSED
+                    json=SCHEDULE) == {"code": dep.STANDING_WORK_REFUSED_CODE,
+                                       "message": dep.STANDING_WORK_REFUSED}
     assert _refused(client, world, f"/owner-check?agent={agent}", turn=shared_turn) == dep.OWNER_TIER_TURN_REFUSED
 
 
@@ -531,10 +534,18 @@ def test_an_unreadable_ledger_keeps_the_old_text(client, world, monkeypatch):
 
 
 def test_the_two_texts_differ_and_name_nobody():
-    for old, new in ((dep.OWNER_TIER_TURN_REFUSED, dep.OWNER_TIER_TURN_REFUSED_RUNNING_TURN),
-                     (dep.STANDING_WORK_REFUSED, dep.STANDING_WORK_REFUSED_RUNNING_TURN)):
-        assert new != old and new.startswith("A turn is running on this agent for a person")
+    # abilityai/trinity-enterprise#1624: standing work is refused to a visitor's turn
+    # whatever the switch, so its running-turn text names a visitor first and
+    # never "a visitor the owner has limited".
+    for old, new, opening in (
+            (dep.OWNER_TIER_TURN_REFUSED, dep.OWNER_TIER_TURN_REFUSED_RUNNING_TURN,
+             "A turn is running on this agent for a person"),
+            (dep.STANDING_WORK_REFUSED, dep.STANDING_WORK_REFUSED_RUNNING_TURN,
+             "A turn is running on this agent for a visitor or a person")):
+        assert new != old and new.startswith(opening)
         assert "nother turn" not in new
+    for text in (dep.STANDING_WORK_REFUSED, dep.STANDING_WORK_REFUSED_RUNNING_TURN):
+        assert "the owner has limited" not in text
 
 
 # ---- the MCP server words every code ------------------------------------------------------

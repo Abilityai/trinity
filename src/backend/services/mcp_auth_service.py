@@ -44,10 +44,12 @@ from models import (
 )
 from services import channel_login_limit, login_policy_gate, rate_limiter
 from services import execution_attribution, idempotency_service
+from services import turn_tier_service
 from services.agent_model_service import resolve_default_model
 from services.connector_service import (
     claim_receipt, fetch_live_playbooks, resolve_exposed_playbooks,
 )
+from services.execution_envelope import failure_words
 from services.settings_service import settings_service
 
 logger = logging.getLogger(__name__)
@@ -464,9 +466,10 @@ def create_chat_execution(agent: str, message: str, *, model: str, **attribution
     since #96.
 
     ``attribution`` is every ``TaskExecutionFields`` column that says whose turn
-    this is (today ``source_user_email``). It is stamped HERE or nowhere:
-    ``execute_task`` stamps none of those columns on a row it was handed, so a
-    new attribution column for this door is one more keyword at the call site.
+    this is (today ``source_user_email`` and ``source_matched_user_id``). It is
+    stamped HERE or nowhere: ``execute_task`` stamps none of those columns on a
+    row it was handed, so a new attribution column for this door is one more
+    keyword at the call site.
     ``model`` is required for the same reason (``execute_task`` records the
     model only on rows it creates, or when it had to resolve one itself).
 
@@ -527,25 +530,37 @@ async def dispatch_chat(
     # not the owner's default. Resolved before the row exists, strictly: a
     # settings read that fails must refuse the turn here, not a moment later
     # inside execute_task with a RUNNING row and no terminal writer (#3749).
-    def _open_turn() -> Tuple[Optional[str], str]:
+    def _open_turn() -> Tuple[Optional[str], str, Optional[int]]:
+        # abilityai/trinity-enterprise#1625: the address was proven by the
+        # sign-in code, so the turn is rated as its account (the gate above
+        # guarantees access). A lookup that fails refuses the turn rather than
+        # guessing either way, and it does so before the row exists.
+        try:
+            matched_user_id = turn_tier_service.door_match(db, agent, email)
+        except Exception:
+            logger.exception("[abilityai/trinity-enterprise#1625] account match failed for agent=%s", agent)
+            raise HTTPException(status_code=502, detail="Failed to process your request.")
         model = db.get_public_channel_model(agent)
         if model is None:
             model = resolve_default_model(
                 agent, strict=True, db_ops=db, settings=settings_service,
             ).model
+        # The match is stamped on the row here: `execute_task` stamps no
+        # attribution on a row it was handed, and the turn is rated from the row.
         execution_id = create_chat_execution(
             agent, message, model=model, source_user_email=email,
+            source_matched_user_id=matched_user_id,
         )
         if on_started is not None:
             on_started(execution_id)
-        return model, execution_id
+        return model, execution_id, matched_user_id
 
-    # One hop for the whole synchronous prelude (#4674): the model read, the
-    # insert and the claim update would otherwise hold the loop. If this
-    # request is cancelled while the thread runs, the row can exist with no
-    # dispatcher; that is the state a crash at this point leaves, and the
-    # stale-row sweep closes it.
-    model, execution_id = await asyncio.to_thread(_open_turn)
+    # One hop for the whole synchronous prelude (#4674): the account match, the
+    # model read, the insert and the claim update would otherwise hold the
+    # loop. If this request is cancelled while the thread runs, the row can
+    # exist with no dispatcher; that is the state a crash at this point leaves,
+    # and the stale-row sweep closes it.
+    model, execution_id, matched_user_id = await asyncio.to_thread(_open_turn)
 
     from services.task_execution_service import dispatch_and_await_terminal
 
@@ -558,13 +573,15 @@ async def dispatch_chat(
         timeout_seconds=CHAT_TIMEOUT_SECONDS,
         model=model,
         execution_id=execution_id,
+        source_matched_user_id=matched_user_id,
     )
 
     if result.status in ("failed", "cancelled"):
         error = result.error or ""
-        if "at capacity" in error:
+        words = failure_words(result)  # #1512: never a script's own output
+        if "at capacity" in words:
             raise HTTPException(status_code=429, detail="Agent is busy. Please try again later.")
-        if "timed out" in error:
+        if "timed out" in words:
             # A queued turn can outlast this wait (#3114): "timed out" says the
             # WAIT ended, not the run. "Please try again" is said only for a
             # run known to be over without an answer. Every other verdict

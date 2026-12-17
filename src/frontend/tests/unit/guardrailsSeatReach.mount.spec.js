@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 /**
- * trinity-enterprise#1318: the owner's switch for a person seated on the agent.
+ * trinity-enterprise#1318, #1622: the owner's switch for people seated on the agent.
  *
- * A person seated as primary has the agent work in full for them (commands,
- * its own playbooks and tools, a Gemini or Codex turn). The owner can turn that
- * off per agent, below the visitor switch; default on. People are seated by an
+ * A person seated as primary, approver or collaborator has the agent work in
+ * full for them (commands, its own playbooks and tools, a Gemini or Codex
+ * turn); a viewer does not. The owner can turn that off per agent, below the
+ * visitor switch; default on. The stored key kept its first name. People are seated by an
  * optional module, so without it the switch is not shown. `primary_reach` lives
  * in the same guardrails object the save replaces, so the toggle saves exactly
  * what is stored plus its own key, and every other save in the panel carries it
@@ -56,12 +57,26 @@ describe('the seat reach switch (ent#1318)', () => {
     entitled.value = false
     const { section, w } = await open({})
     expect(section().exists()).toBe(false)
-    expect(w.text()).not.toContain('primary person')
+    expect(w.text()).not.toContain('Seated people')
+    expect(w.text()).not.toContain('seated on it')
   })
 
   it('asks which modules the instance has', async () => {
     await open({})
     expect(loadFeatureFlags).toHaveBeenCalled()
+  })
+
+  it('names who it is for: the three seats that get it, and the one that does not', async () => {
+    const { toggle, section, visitor, w } = await open({})
+    expect(toggle().props('label')).toBe('Seated people get the agent in full')
+    expect(section().find('[aria-label="Seated people get the agent in full"]').exists()).toBe(true)
+    const text = section().text()
+    expect(text).toContain('people seated on this agent as primary, approver or collaborator')
+    expect(text).toContain('A viewer seat gives none of this')
+    expect(visitor().exists()).toBe(true)
+    expect(w.find('[data-testid="guardrails-visitor-shell"]').text())
+      .toContain('never run commands, except people seated on it (below)')
+    expect(w.text()).not.toContain('primary person')
   })
 
   it('reads absent as on, and says what on does and does not give', async () => {
@@ -72,12 +87,21 @@ describe('the seat reach switch (ent#1318)', () => {
     expect(text).toContain('still cannot use Trinity to change its settings')
     expect(text).toContain('its own files, which it can also edit')
     expect(text).toContain('set up schedules')
-    expect(text).toContain('you trust this person with what the agent can reach')
+    expect(text).toContain('you trust these people with what the agent can reach')
   })
 
   it('reads a stored false as off', async () => {
     const { toggle } = await open({ primary_reach: false })
     expect(toggle().props('modelValue')).toBe(false)
+  })
+
+  it('says so when it is turned back on', async () => {
+    setGuardrails.mockResolvedValue({})
+    const { toggle, notify } = await open({ primary_reach: false })
+    toggle().vm.$emit('update:modelValue', true)
+    await flushPromises()
+    expect(setGuardrails).toHaveBeenCalledWith('finance', { primary_reach: true })
+    expect(notify).toHaveBeenCalledWith('Seated people get the agent in full again', 'success')
   })
 
   it('saves what is stored plus its key, never an unsaved field edit', async () => {
@@ -90,7 +114,7 @@ describe('the seat reach switch (ent#1318)', () => {
       max_turns_chat: 10, visitor_shell: false, primary_reach: false,
     })
     expect(toggle().props('modelValue')).toBe(false)
-    expect(notify).toHaveBeenCalledWith('The primary person can no longer have the agent run commands', 'success')
+    expect(notify).toHaveBeenCalledWith('Seated people can no longer have the agent run commands', 'success')
   })
 
   // Only the switch itself sends the key. Every other save leaves it out and

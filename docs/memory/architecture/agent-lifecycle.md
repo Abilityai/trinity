@@ -26,6 +26,8 @@ Three consequences, all deliberate: `restarting` becomes reachable fleet-wide an
 
 Cost, stated because it is #1816's own bug class generalized: involuntary reboots were a free fleet-wide cold-start boundary, and `unless-stopped` removes it, so base-image adoption gets rarer. `POST /api/ops/fleet/restart` (#1912) remains the remedy and is manual.
 
+**A recreate carries the old image's defaults (trinity-enterprise#1637).** `recreate_container_with_updated_config` seeds the new environment from the old container's `Config.Env`, which holds the image defaults of the image the container was born on, so a default a newer image changed does not arrive by itself. The one case that mattered is repaired in the image, not here: `startup.sh` drops empty entries from a carried `PYTHONPATH` before it starts anything, so the fix holds however the container was made. Why an empty entry matters: `architecture/agent-runtime.md`.
+
 ### Agent SSH port binding (trinity-enterprise#1168)
 
 All three create sites passed `ports={'22/tcp': <int>}`, and docker-py publishes a bare int on every host interface (`HostConfig.PortBindings['22/tcp'][0].HostIp == ""` → `0.0.0.0`). With rootful Docker that publication bypasses ufw (Docker's own iptables rules run first), so a host whose firewall said "22, 80, 443 only" still answered pre-auth sshd on 2222–2262 — on a default install where `ssh_access_enabled` is off and the listener serves nobody. Requirements: `roadmap.md` §16.2 SSH-BIND-001..005.

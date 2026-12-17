@@ -333,9 +333,9 @@ def test_the_sqlite_migration_adds_two_nullable_columns(tmp_path):
 
 
 def test_the_alembic_revision_chains_on_the_previous_head():
-    path = _BACKEND / "migrations" / "versions" / "0128_agent_ownership_runtime.py"
+    path = _BACKEND / "migrations" / "versions" / "0131_agent_ownership_runtime.py"
     spec = importlib.util.spec_from_file_location("rev0128", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    assert mod.down_revision == "0127_operator_queue_raise_history"
+    assert mod.down_revision == "0130_execution_script_run"
     assert mod._COLUMNS == ("runtime", "runtime_model")

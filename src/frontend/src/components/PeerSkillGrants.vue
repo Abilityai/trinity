@@ -13,7 +13,7 @@
     <p class="mt-1 mb-3 text-sm text-gray-600 dark:text-gray-400" data-testid="peer-skill-grants-reach">
       This agent can run the skills an agent declares itself. A skill assigned from the skills library needs a grant per skill.
       Either way, the called agent runs it within the reach of the person the turn is for: a skill that runs commands
-      works for that agent's owner and, where people are seated on agents, its primary person, not for someone it is only shared with.
+      works for that agent's owner and, where people are seated on agents, the people seated on it (viewers excepted), not for someone it is only shared with.
     </p>
 
     <div v-if="view.state === 'loading'" class="h-16 rounded-lg bg-gray-100 dark:bg-gray-750 animate-pulse" aria-hidden="true"></div>
