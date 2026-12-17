@@ -37,6 +37,7 @@ _PLATFORM_MODEL_CACHE_TTL = 60.0
 # let the agent's own `get_default_model()` decide" — a hardcoded local-model
 # id here would be wrong on every install that does not run that model.
 PLATFORM_DEFAULT_MODEL_OPENCODE_KEY = "platform_default_model_opencode"
+OPENCODE_BASE_URL_SETTING = "opencode_default_provider_base_url"
 
 # #894: current-gen models an agent owner may select as a per-agent override for
 # public-facing channels. Derived from the single source of truth,
@@ -347,7 +348,7 @@ class SettingsService:
         Not a credential (a URL), so a plain setting.
         """
         return (
-            self.get_setting('opencode_default_provider_base_url')
+            self.get_setting(OPENCODE_BASE_URL_SETTING)
             or os.getenv('OPENCODE_DEFAULT_PROVIDER_BASE_URL', '')
         ).strip()
 
