@@ -21,6 +21,22 @@ so no package copy can bypass it — and applies two rules:
      parent-chain check gets wrong — while a foreign process (systemd
      --user, PID 1, an unrelated container) sits in a different cgroup.
      This is the same membership the production sweep keys on.
+  3. AND the target must be a process THIS SESSION STARTED (#5297). Inside an
+     agent container every execution shares one cgroup (`0::/`), so rule 2
+     alone let a test that reached the real orphan sweep SIGKILL the sibling
+     executions' runtimes and MCP servers. "Started by this session" is: the
+     target descends from this process by its parent chain, OR its initial
+     environment carries this session's random token (`_TOKEN_VAR`, set at
+     install and inherited by every child; `subprocess.Popen` with an explicit
+     `env=` gets it added). The token is what keeps a test's own process
+     killable after it detaches (`setsid`, double fork, reparented to init).
+     A sibling started before OR after the session never inherits it.
+     Rejected: a start-time rule (a sibling can start after the session), the
+     cgroup rule alone (shared in a container), a parent chain alone (a
+     detached child loses it), a child subreaper (leaves zombies that read as
+     alive to the liveness probes these tests poll), and an off switch of any
+     kind. The token cannot turn the guard off: it only vouches for processes
+     that carry this session's own random value.
 
 A refused signal raises `ForeignProcessSignal` (NOT an `OSError`, which the
 production code swallows) AND is recorded, so the autouse fixture in
@@ -34,6 +50,8 @@ guesses would refuse legitimate child cleanup).
 from __future__ import annotations
 
 import os
+import secrets
+import subprocess
 from pathlib import Path
 from typing import List, Optional, Set
 
@@ -42,6 +60,13 @@ _real_kill = os.kill
 _real_killpg = os.killpg
 _installed = False
 _session_cgroup: Optional[str] = None
+_session_pid: Optional[int] = None
+
+#: The per-session token variable (rule 3). Its VALUE is random per session, so
+#: a process outside the session cannot carry it by accident, and setting the
+#: variable anywhere disables nothing.
+_TOKEN_VAR = "TRINITY_TEST_SESSION_TOKEN"
+_token_entry: Optional[bytes] = None
 
 #: Every refused signal since the last `consume_violations()` — the autouse
 #: fixture turns a non-empty list into a test failure.
@@ -71,6 +96,37 @@ def _in_session_cgroup(pid: int) -> bool:
     if cg is None:
         return False
     return cg == _session_cgroup or cg.startswith(_session_cgroup.rstrip("/") + "/")
+
+
+def _carries_session_token(pid: int) -> bool:
+    if _token_entry is None:
+        return False
+    try:
+        env = (_PROC / str(pid) / "environ").read_bytes()
+    except OSError:
+        return False  # unreadable (another uid) → not ours: fail closed
+    return _token_entry in env.split(b"\0")
+
+
+def _descends_from_session(pid: int) -> bool:
+    root = _session_pid if _session_pid is not None else os.getpid()
+    seen: Set[int] = set()
+    cur: Optional[int] = pid
+    while cur is not None and cur > 1 and cur not in seen:
+        if cur == root or cur == os.getpid():
+            return True
+        seen.add(cur)
+        cur = _ppid(cur)
+    return False
+
+
+def _started_by_session(pid: int) -> bool:
+    """Rule 3 (#5297): the session started this process."""
+    return _descends_from_session(pid) or _carries_session_token(pid)
+
+
+def _is_ours(pid: int) -> bool:
+    return _in_session_cgroup(pid) and _started_by_session(pid)
 
 
 def _is_gone(pid: int) -> bool:
@@ -170,11 +226,12 @@ def guarded_kill(pid: int, sig: int, /) -> None:
         _refuse("os.kill", pid, sig, "target is this process or an ancestor of it")
     if not (_PROC / str(pid)).exists():
         return _real_kill(pid, sig)  # gone — let the real ESRCH surface
-    if _in_session_cgroup(pid):
+    if _is_ours(pid):
         return _real_kill(pid, sig)
     if _is_gone(pid):
         return _real_kill(pid, sig)  # #4138: exited during the cgroup read
-    _refuse("os.kill", pid, sig, "target is not in the test session's cgroup")
+    _refuse("os.kill", pid, sig, "target is not in the test session's cgroup, "
+            "or was not started by the test session (#5297)")
 
 
 def guarded_killpg(pgid: int, sig: int, /) -> None:
@@ -194,11 +251,31 @@ def guarded_killpg(pgid: int, sig: int, /) -> None:
     # them has no readable cgroup and looked foreign, so a group that was all
     # ours was refused. Ask again whether it is still there before refusing; a
     # member that is still alive and still not ours is refused as before.
-    foreign = [m for m in live if not _in_session_cgroup(m)]
+    foreign = [m for m in live if not _is_ours(m)]
     foreign = [m for m in foreign if not _is_gone(m)]
     if not foreign:
         return _real_killpg(pgid, sig)
-    _refuse("os.killpg", pgid, sig, "group contains a process outside the session cgroup")
+    _refuse("os.killpg", pgid, sig, "group contains a process outside the session cgroup, "
+            "or one the test session did not start (#5297)")
+
+
+def _tag_explicit_envs() -> None:
+    """A child started with an explicit `env=` would not inherit the token;
+    add it so that child, too, stays killable after it detaches."""
+    orig = subprocess.Popen.__init__
+    if getattr(orig, "_session_tagged", False):
+        return
+
+    def __init__(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+        env = kwargs.get("env")
+        if env is not None and _token_entry is not None:
+            env = dict(env)
+            env[_TOKEN_VAR] = _token_entry.decode().split("=", 1)[1]
+            kwargs["env"] = env
+        orig(self, *args, **kwargs)
+
+    __init__._session_tagged = True  # type: ignore[attr-defined]
+    subprocess.Popen.__init__ = __init__  # type: ignore[method-assign]
 
 
 def install() -> bool:
@@ -209,6 +286,15 @@ def install() -> bool:
     _session_cgroup = _cgroup_of(os.getpid())
     if _session_cgroup is None:
         return False
+    global _session_pid, _token_entry
+    _session_pid = os.getpid()
+    # Always fresh, never inherited: a value already in the environment may
+    # have been put there by an agent for every process it starts, siblings
+    # included, and would then vouch for them. Each xdist worker makes its own.
+    token = secrets.token_hex(16)
+    os.environ[_TOKEN_VAR] = token
+    _token_entry = f"{_TOKEN_VAR}={token}".encode()
+    _tag_explicit_envs()
     os.kill = guarded_kill  # type: ignore[assignment]
     os.killpg = guarded_killpg  # type: ignore[assignment]
     _installed = True

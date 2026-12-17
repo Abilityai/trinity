@@ -217,6 +217,7 @@ class TestTerminateProcessGroup:
 
 
 @pytest.mark.unit
+@pytest.mark.usefixtures("no_orphan_sweep")  # #5297: drain_reader_threads runs the real sweep
 class TestDrainReaderThreads:
     """drain_reader_threads() unwinds readers stuck on pipe held by grandchild."""
 
