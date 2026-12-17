@@ -226,3 +226,24 @@ describe('the words of a step and of an update (items 6, 7)', () => {
     expect(shown).toContain('Starts: Every Monday at 09:00 UTC. → A custom schedule.')
   })
 })
+
+describe('nothing that is saved is hidden, on a create and an added step (Must 2)', () => {
+  const step = { key: 'send', name: 'Send', after: ['draft'], agent: 'mailer', playbook: 'send', when: { field: 'ready_to_send', equals: true }, check: { field: 'ok' }, inputs: { to: 'x' }, outputs: ['sent'], extra_flag: 1 }
+  const def = { name: 'Report', slug: 'report', stop_owner: 'ada', odd_top: { a: 1 }, stations: [{ key: 'draft', name: 'Draft', after: [], agent: 'writer', playbook: 'draft-report' }, step] }
+  it('a create words `when` and opens every other step key and top-level key to its exact values', () => {
+    const rows = changeRows({ kind: 'create', definition: def }, { catalog })
+    const when = rows.find((r) => r.text.startsWith('Runs only when'))
+    expect(when.text).toBe('Runs only when ready to send is true.')
+    expect(JSON.parse(when.open)).toEqual({ when: step.when })
+    const other = rows.find((r) => r.text === 'Other settings of this step')
+    expect(JSON.parse(other.open)).toEqual({ check: step.check, inputs: step.inputs, outputs: step.outputs, extra_flag: 1 })
+    const top = rows.find((r) => r.text === 'Other settings of this workflow')
+    expect(JSON.parse(top.open)).toEqual({ slug: 'report', stop_owner: 'ada', odd_top: { a: 1 } })
+  })
+  it('an added step shows the same lines', () => {
+    const rows = changeRows({ kind: 'update', set: { stations_add: [{ after_key: 'send', station: { ...step, key: 'send2', after: ['send'] } }] } }, { saved, savedName: 'Weekly report' })
+    expect(rows.map((r) => r.text)).toContain('Runs only when ready to send is true.')
+    const other = rows.find((r) => r.text === 'Other settings of this step')
+    expect(JSON.parse(other.open)).toMatchObject({ check: step.check, inputs: step.inputs, outputs: step.outputs, extra_flag: 1, after: ['send'] })
+  })
+})

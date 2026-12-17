@@ -5,7 +5,7 @@
  * out the first run, and runs the press: check all, then save in order, stop
  * at the first refusal. Nothing the model wrote about the change is shown.
  */
-import { roleWords, plainRefusal } from '@/views/enterprise/workflows/workflowForm'
+import { roleWords, plainRefusal, words } from '@/views/enterprise/workflows/workflowForm'
 import { cronToChoice, nextRun, scheduleSentence, scheduleState, BY_HAND } from '@/views/enterprise/workflows/workflowSchedule'
 import { STARTERS_TITLE, PEOPLE_LINE, AGENTS_LINE } from '@/views/enterprise/workflows/workflowStarters'
 
@@ -64,13 +64,25 @@ const UNDONE = 'Cannot be undone: it runs only after a person says yes, and whoe
 
 const playbookWords = (s) => (s?.playbook ? `the playbook ${s.playbook}` : 'no playbook named')
 
-function stepRows(s, i, agentLabel) {
+// A create's (or an added step's) keys with words of their own; every other key is opened (Must 2).
+const STEP_WORDED = new Set(['key', 'name', 'agent', 'playbook', 'irreversible', 'kind', 'approver', 'instructions', 'with', 'when'])
+const TOP_WORDED = new Set(['name', 'stations', 'schedule', 'starters', 'limits'])
+const pick = (o, skip) => Object.fromEntries(Object.entries(o || {}).filter(([k]) => !skip.has(k)))
+
+function stepRows(s, i, agentLabel, { added = false } = {}) {
   const rows = []
   const name = String(s?.name || '').trim() || 'Unnamed step'
   if (s?.kind === 'approval') rows.push({ text: `${i + 1}. ${name}: ${roleWords(s.approver?.role, agentLabel(s.approver?.agent))} approves` })
   else rows.push({ text: `${i + 1}. ${name}: runs ${playbookWords(s)} on ${agentLabel(s?.agent)}` })
   if (s?.irreversible) rows.push({ text: UNDONE, strong: true })
   if (s?.instructions || s?.with) rows.push({ text: 'Instructions', open: [s.instructions || '', s.with ? JSON.stringify(s.with, null, 2) : ''].filter(Boolean).join('\n\n') })
+  if (s?.when) {
+    const w = s.when
+    rows.push({ text: w.field ? `Runs only when ${words(w.field)} is ${w.equals === undefined ? '…' : String(w.equals)}.` : 'Runs only on a condition', open: JSON.stringify({ when: w }, null, 2) })
+  }
+  // A create's diagram draws `after`; an added step's place is otherwise unsaid.
+  const rest = pick(s, added ? new Set([...STEP_WORDED].filter((k) => k !== 'after')) : new Set([...STEP_WORDED, 'after']))
+  if (Object.keys(rest).length) rows.push({ text: 'Other settings of this step', open: JSON.stringify(rest, null, 2) })
   return rows
 }
 
@@ -131,6 +143,7 @@ export function changeRows(change, { saved = null, savedName = '', catalog = nul
       ...scheduleRow(d.schedule, opts),
       ...startersRows(d.starters, agentLabel),
       ...limitsRows(d.limits, catalog),
+      ...(Object.keys(pick(d, TOP_WORDED)).length ? [{ text: 'Other settings of this workflow', open: JSON.stringify(pick(d, TOP_WORDED), null, 2) }] : []),
     ]
   }
   if (change.kind !== 'update') {
@@ -162,7 +175,7 @@ export function changeRows(change, { saved = null, savedName = '', catalog = nul
     const other = otherChanged(was, now_)
     if (other) rows.push(other)
   }
-  for (const r of set.stations_add || []) rows.push(...stepRows(r.station, index(r.station?.key), agentLabel).map((row, k) => (k ? row : { ...row, text: `New step ${row.text}` })))
+  for (const r of set.stations_add || []) rows.push(...stepRows(r.station, index(r.station?.key), agentLabel, { added: true }).map((row, k) => (k ? row : { ...row, text: `New step ${row.text}` })))
   for (const key of set.stations_remove || []) {
     const was = (before.stations || []).find((s) => s.key === key)
     rows.push({ text: `Removed step: ${was?.name || 'a step'}` })
