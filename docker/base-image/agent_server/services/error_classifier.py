@@ -174,9 +174,11 @@ def model_source_refusal(
     """``{source_status, source_code, message}`` when Claude Code printed a
     refusal of the managed model source, else None. Reads the stream parser's
     error first, then ``text`` (stderr). The bracket is never in ``message``."""
-    codes = model_source_codes()
-    if not codes:
+    # ent#1597: the marker alone decides; an empty code list only means no
+    # bracket names a code, and the unreachable branch below still runs.
+    if not execution_env.model_source_managed():
         return None
+    codes = model_source_codes()
     sources = [metadata.error_message or "" if metadata is not None else "", text or ""]
     for source in sources:
         for line in source.splitlines():

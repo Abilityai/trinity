@@ -432,3 +432,42 @@ async def test_chat_types_unreachable(managed, shim, monkeypatch, stream, stderr
         await _chat()
     assert exc.value.status_code == 400
     assert exc.value.detail["source_code"] == "unreachable"
+
+
+# --------------------------------------------------------------------------- #
+# ent#1597: "unreachable" depends only on the source marker, never on the code
+# list being non-empty. A managed container whose baseline carries no list (or an
+# empty one) still reads an uncoded 5xx or a refused connection as unreachable,
+# never as an auth failure (503, the breaker) or a billing one (429).
+
+@pytest.fixture(params=["absent", "empty"])
+def managed_without_codes(request, managed, monkeypatch):
+    if request.param == "absent":
+        monkeypatch.delitem(execution_env.INITIAL_ENV, "TRINITY_MODEL_SOURCE_CODES")
+    else:
+        monkeypatch.setitem(execution_env.INITIAL_ENV, "TRINITY_MODEL_SOURCE_CODES", "")
+    assert execution_env.model_source_managed()
+    assert error_classifier.model_source_codes() == frozenset()
+
+
+@pytest.mark.parametrize("text,status", [(U503, 503), (U502, 502), (UCONN, None)])
+def test_unreachable_is_typed_with_no_code_list(managed_without_codes, text, status):
+    refusal = error_classifier.model_source_refusal(None, text)
+    assert refusal is not None
+    assert refusal["source_code"] == "unreachable"
+    assert refusal["source_status"] == status
+    assert not error_classifier._is_auth_failure_message(refusal["message"])
+
+
+@pytest.mark.parametrize("shape", sorted(_UNREACHABLE_SHAPES))
+def test_headless_types_unreachable_with_no_code_list(managed_without_codes, shape):
+    exc = _finalize(_UNREACHABLE_SHAPES[shape]())
+    assert exc.status_code not in (429, 503)        # not billing, not auth
+    assert exc.status_code == 400
+    assert exc.detail["error_code"] == "model_source_refused"
+    assert exc.detail["source_code"] == "unreachable"
+
+
+def test_a_bracket_is_not_a_code_with_no_code_list(managed_without_codes):
+    """An empty list names no code: a bracketed 503 is still only unreachable."""
+    assert error_classifier.model_source_refusal(None, T503)["source_code"] == "unreachable"
