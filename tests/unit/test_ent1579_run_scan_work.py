@@ -49,6 +49,11 @@ from services import file_path_policy as policy
 
 pytestmark = pytest.mark.unit
 
+# The cases that run the scan under an address-space limit: only Linux enforces
+# `RLIMIT_AS`.
+under_a_memory_limit = pytest.mark.skipif(
+    sys.platform != "linux", reason="RLIMIT_AS is enforced on Linux only")
+
 _REPO = Path(__file__).resolve().parents[2]
 _MODULE = _REPO / "src/backend/services/command_allow_list.py"
 _HOOKS = _REPO / "docker/base-image/hooks"
@@ -172,6 +177,7 @@ def test_the_reading_takes_in_one_line_at_a_time_and_stops_at_its_total(home, sh
     assert seen["cause"] in (None,) + acl.RUN_NOT_KNOWN
 
 
+@under_a_memory_limit
 @pytest.mark.parametrize("shape", ["one_line_open_double_quote", "one_line_of_escapes", "one_line_of_placeholders",
                                    "short_lines", "assignments"])
 def test_the_scan_of_eight_megabytes_of_text_stays_small_in_memory(home, shape):
@@ -213,6 +219,7 @@ print(json.dumps({"causes": causes, "peak": tracemalloc.get_traced_memory()[1], 
 """
 
 
+@under_a_memory_limit
 @pytest.mark.parametrize("shape", list(DEEP))
 def test_the_folders_above_the_scripts_are_counted_before_they_are_listed(home, shape):
     """Both answers the Files routes ask for (as named, and as the files
@@ -613,6 +620,7 @@ def test_a_program_configuration_too_large_holds_every_file(home):
     assert cause(home) == acl.RUN_OVER_LIMIT
 
 
+@under_a_memory_limit
 def test_a_large_program_configuration_stays_small_in_memory(home):
     put(home, ".mcp.json", "[" + "{}, " * (SIZE // 4) + "{}]")
     seen = _scan_in_child(home, memory_limit=1024 * MIB)
